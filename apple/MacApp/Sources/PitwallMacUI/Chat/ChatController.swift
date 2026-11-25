@@ -480,6 +480,7 @@ public final class ChatController {
     /// state says now.
     public func render() {
         installHooks()
+        syncModelCatalog()
         guard let selection = selection() else {
             shell.setHeaderCenter(nil, width: 0)
             placePanes()
@@ -553,7 +554,9 @@ public final class ChatController {
         if slot.rowsAreStale || nested != slot.nested {
             slot.rowsAreStale = false
             slot.nested = nested
-            list.setRows(ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale), hasOlder: state.hasOlder && slot.model != nil)
+            list.setRows(
+                ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale, agents: agents(onHost: shown.hostID)),
+                hasOlder: state.hasOlder && slot.model != nil)
         }
         pane.parent = parentLink(of: record, in: shown)
         // The list draws at the next display frame. With no window on the
@@ -563,9 +566,7 @@ public final class ChatController {
         var composer = ComposerModel()
         composer.draft = draft(of: shown.chatID)
         composer.modelID = record.model
-        let freshModels = freshModelChoices(inWorkspace: shown.workspaceID, onHost: shown.hostID)
-        composer.newChatModels = freshModels.filter { $0.agent != record.agent }
-        if self.shown == shown { chatSettings.setModelCatalog(freshModels) }
+        composer.newChatModels = freshModelChoices(inWorkspace: shown.workspaceID, onHost: shown.hostID).filter { $0.agent != record.agent }
         composer.effort = record.effort
         // The account picker (card A36a): only an agent `claude` changes
         // its account, and only among the accounts of its organization.
@@ -578,12 +579,8 @@ public final class ChatController {
         if !agents(onHost: shown.hostID).isEmpty {
             composer.agentName = AgentChoices.name(of: record.agent, in: agents(onHost: shown.hostID))
         }
-        if !record.capabilities.isEmpty {
-            composer.capabilities = record.capabilities
-            if ChatCapabilities(record.capabilities).hasModelList {
-                composer.modelList = modelList(of: shown, model: record.model)
-            }
-        }
+        if !record.capabilities.isEmpty { composer.capabilities = record.capabilities }
+        composer.modelList = modelList(of: shown, record: record)
         composer.attachments = attachments[shown.chatID] ?? []
         composer.queue = ChatRows.queue(state)
         composer.hostName = host?.name ?? ""
@@ -659,17 +656,17 @@ public final class ChatController {
         // accounts of its organization, unless its entry names a model
         // provider (CONTRACTS-5.md 3.6, 18.2).
         let entry = agentEntry(agent, onHost: chat.hostID)
-        let kind: String
         switch entry.kind {
-        case .claude: kind = "claude"
-        case .codex where entry.modelProvider.provider.isEmpty: kind = "codex"
+        case .claude: break
+        case .codex where entry.modelProvider.provider.isEmpty: break
         default: return []
         }
+        let kind = AgentKinds.id(entry.kind)
         guard let selection = selection(), selection.workspace.workspaceID == chat.workspaceID,
             let work = work(ofHost: chat.hostID),
             let organization = work.organizations.first(where: { $0.organizationID == selection.project?.organizationID })
         else { return [] }
-        if kind == "claude" { return ChatAccounts.names(of: organization.accounts) }
+        if entry.kind == .claude { return ChatAccounts.names(of: organization.accounts) }
         var names: [String] = []
         for account in organization.accounts where account.agent == kind && !names.contains(account.name) {
             names.append(account.name)
@@ -979,29 +976,28 @@ public final class ChatController {
     }
 
     /// Card A951. The model and the effort of the Chat page for a new chat
-    /// of `agentID` on `hostID`, each only when the agent's list holds it as
-    /// the composer's menus know it: Claude Code's own (`AgentModels`), or
-    /// the lists that this host gave for chats of that agent. Else empty:
-    /// nothing is sent, and the agent starts with its default, as before.
+    /// of `agentID` on `hostID`. The model is of one agent: another agent
+    /// starts with its default. Each is checked against the lists this host
+    /// gave for that agent (its chats' lists, then the entry's own); with no
+    /// list yet the saved model is sent as it is, since it came from a host's
+    /// list (an app with no list of its own never drops it). A model that a
+    /// list lacks is not sent: the agent starts with its default.
     /// Card A951b: a list's efforts are of the model its chat had when it was
     /// asked (CONTRACTS-5.md 11), so the effort is taken only from a list of
     /// the model the new chat starts with ("" for the default): an effort of
-    /// another model could fail the first prompt (7.2).
+    /// another model could fail the first prompt (7.2). Claude Code's efforts
+    /// are the same for each model: any of its lists holds them.
     func newChatChoices(agent agentID: String, onHost hostID: String) -> (model: String, effort: String) {
-        let model = chatSettings.newChatModel
+        let entry = agentEntry(agentID, onHost: hostID)
+        let model = chatSettings.newChatAgent == entry.agentID ? chatSettings.newChatModel : ""
         let effort = chatSettings.newChatEffort
         guard !model.isEmpty || !effort.isEmpty else { return ("", "") }
-        if agentEntry(agentID, onHost: hostID).kind == .claude {
-            return (
-                AgentModels.models.contains { $0.id == model } ? model : "",
-                AgentModels.efforts.contains { $0.id == effort } ? effort : "")
-        }
-        let lists = knownModelLists(of: agentID, onHost: hostID)
-        guard let any = lists.first else {
-            return (chatSettings.newChatAgent == agentID && chatSettings.value(of: .model).contains("/") ? model : "", "")
-        }
-        let start = any.list.models.contains { $0.id == model } ? model : ""
-        let efforts = lists.first { $0.model == start }?.list.efforts ?? []
+        let chatLists = knownModelLists(of: entry.agentID, onHost: hostID)
+        let lists = chatLists.map(\.list) + [part5.agentLists.list(host: hostID, agent: entry.agentID)].compactMap { $0 }
+        let isClaude = entry.kind == .claude
+        guard let any = lists.first else { return (model, isClaude ? effort : "") }
+        let start = lists.contains { $0.models.contains { $0.id == model } } ? model : ""
+        let efforts = isClaude ? any.efforts : (chatLists.first { $0.model == start }?.list.efforts ?? [])
         return (start, efforts.contains(effort) ? effort : "")
     }
 
@@ -1305,8 +1301,11 @@ public final class ChatController {
         case .pickEffort(let id):
             pick(effort: id, in: shown)
         case .modelMenuOpened, .retryModels:
-            // Card A42: the list of the engine, asked at each open (11.3).
-            askModels(shown, model: record(of: shown)?.model ?? state(in: shown).chat.model)
+            // Card A42: the list of the engine, asked at each open (11.3),
+            // for an agent that lists its models.
+            let record = record(of: shown) ?? state(in: shown).chat
+            guard listsModels(record, onHost: shown.hostID) else { return }
+            askModels(shown, model: record.model)
             renderPane(slot)
         case .pickAccount(let name):
             // The owner confirms first: the sheet lists the costs (card A36a).

@@ -92,7 +92,8 @@ struct DashboardState: Equatable, Sendable {
     /// its own dot, the hosts in their order: the k-th dot of a chat is of the k-th host whose rail lists it. The copy
     /// kept is the first whose workspace did not move away, with its own dot: the live chat on the target host.
     @MainActor
-    static func make(hosts: [WorkHost], dots: [ChatDotInfo]) -> DashboardState {
+    /// `lists`: the last model lists of each host, which name a chat's model.
+    static func make(hosts: [WorkHost], dots: [ChatDotInfo], lists: ModelLists = ModelLists()) -> DashboardState {
         var listing: [String: [Int]] = [:]
         for (index, host) in hosts.enumerated() {
             let rows = Set(WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows).map(\.id))
@@ -123,7 +124,7 @@ struct DashboardState: Equatable, Sendable {
             titles[chat.chatID] = title
             places[chat.chatID] = (name, workspace?.branch ?? "")
             var agent = DashboardAgent(
-                id: chat.chatID, hostID: host.chip.id, workspaceID: chat.workspaceID, name: name, model: model(of: chat, agents: host.work.agents),
+                id: chat.chatID, hostID: host.chip.id, workspaceID: chat.workspaceID, name: name, model: model(of: chat, agents: host.work.agents, lists: lists, hostID: host.chip.id),
                 task: title, status: DashboardAgent.Status(dot.dot), changedMs: chat.activeMs >= knownFrom ? chat.activeMs : nil)
             if title.caseInsensitiveCompare(name) == .orderedSame, let branch = workspace?.branch, !branch.isEmpty {
                 agent.task = branch
@@ -172,11 +173,11 @@ struct DashboardState: Equatable, Sendable {
         return state
     }
 
-    /// The model as the picker names it, else the agent of the chat as the registry names it.
-    static func model(of chat: PWChat, agents: [PWAgent]) -> String {
-        if !chat.model.isEmpty { return AgentModels.name(chat.model) }
-        if let entry = agents.first(where: { $0.agentID == chat.agent }), !entry.name.isEmpty { return entry.name }
-        return chat.agent.isEmpty ? "Claude Code" : chat.agent.prefix(1).uppercased() + chat.agent.dropFirst()
+    /// The model as the picker names it (the host's last list of the agent), else the agent of the chat as the
+    /// registry names it (`AgentKinds.name(ofAgent:in:)`).
+    static func model(of chat: PWChat, agents: [PWAgent], lists: ModelLists = ModelLists(), hostID: String = "") -> String {
+        if !chat.model.isEmpty { return lists.name(of: chat.model, agent: chat.agent, host: hostID) }
+        return AgentKinds.name(ofAgent: chat.agent, in: agents)
     }
 
     /// Why a chat waits, or what failed, in the web's plain words.

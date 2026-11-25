@@ -90,17 +90,6 @@ public enum McpLoginFlow {
 extension AppModel {
     // MARK: The Tools drawer
 
-    /// The name of the agent of a chat, for the head of the Tools drawer.
-    /// An agent that is not one of the three shows its ID.
-    static func agentName(_ agent: String) -> String {
-        switch agent {
-        case "claude": "Claude Code"
-        case "codex": "Codex"
-        case "opencode": "OpenCode"
-        default: agent
-        }
-    }
-
     /// A text for the owner. The error of a host is its message.
     static func text(of error: any Error) -> String {
         switch error {
@@ -119,7 +108,8 @@ extension AppModel {
     func toolsDrawerModel() -> ToolsDrawerModel? {
         guard let shown = chat.shown, let listed = chatTools, listed.chatID == shown.chatID, let host = hosts[shown.hostID] else { return nil }
         let agent = host.work.chats.first { $0.chatID == shown.chatID }?.agent ?? ""
-        var model = ToolsDrawerModel(tools: listed.tools, agentName: Self.agentName(agent), servers: host.tools.servers)
+        // The registry's name, else the kinds table's (`AgentKinds`).
+        var model = ToolsDrawerModel(tools: listed.tools, agentName: AgentKinds.name(ofAgent: agent, in: host.work.agents), servers: host.tools.servers)
         model.changedKeys = toolsChanged.keys(of: shown.chatID)
         return model
     }

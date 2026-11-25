@@ -778,7 +778,7 @@ private struct PhoneChatLive: View {
                     },
                     startsChat: startsChat)
             } else if opened {
-                PhoneNothingToShow(text: PhoneRoot.nothingToShow, back: back)
+                PhoneNothingToShow(text: PhoneRoot.nothingToShow(host: PhoneRoot.hostName(of: model, recordID: recordID)), back: back)
             } else {
                 PhoneTheme.Color.bg.ignoresSafeArea()
             }
@@ -816,7 +816,7 @@ private struct PhoneTerminalLive: View {
             if let values = PhoneRoot.terminalValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 TerminalScreen(values: values, actions: PhoneRoot.terminalActions(of: model, recordID: recordID, back: back, hostRow: hostRow))
             } else if opened {
-                PhoneNothingToShow(text: PhoneRoot.nothingToShow, back: back)
+                PhoneNothingToShow(text: PhoneRoot.nothingToShow(host: PhoneRoot.hostName(of: model, recordID: recordID)), back: back)
             } else {
                 PhoneTheme.Color.bg.ignoresSafeArea()
             }
@@ -1154,7 +1154,8 @@ extension PhoneRoot {
                     id: tab.chatID, title: tab.title.isEmpty ? "New chat" : tab.title, state: PhoneAgentState(dot(of: tab, facts: facts)),
                     selected: tab.chatID == chat.chatID)
             },
-            blocks: blocks, model: AgentModels.name(source.model), effort: AgentModels.effortName(source.effort),
+            blocks: blocks, model: model.modelLists.name(of: source.model, agent: source.agent, host: recordID),
+            effort: ModelChoices.effortName(source.effort),
             catchingUp: model.chatCatchingUp, chatID: chat.chatID, running: state == .starting || state == .running || state == .compacting,
             hasOlder: chat.state.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
             effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil,
@@ -1452,7 +1453,17 @@ extension PhoneAgentState {
 extension PhoneRoot {
     /// What the screens say when a workspace has no chat or no terminal to
     /// show: with a way back.
-    static let nothingToShow = "Nothing to show here yet. Open this workspace on your Mac to start a chat or a terminal."
+    static let nothingToShow = nothingToShow(host: "")
+
+    /// What a workspace of the host `host` with no chat and no terminal shows.
+    static func nothingToShow(host: String) -> String {
+        "Nothing to show here yet. Open this workspace on \(ChatScreen.hostName(host)) to start a chat or a terminal."
+    }
+
+    /// The name of the record `recordID`, for the lines that name its host.
+    static func hostName(of model: PhoneModel, recordID: String) -> String {
+        model.hosts.first { $0.id == recordID }?.record.name ?? ""
+    }
 
     /// The build of this app, sent in `hello` (information, 2.1).
     static var appBuild: String {

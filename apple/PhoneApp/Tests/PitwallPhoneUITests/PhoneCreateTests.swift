@@ -104,10 +104,10 @@ import Testing
     let workspaceID = PhoneSample.chatWorkspace.id
     model.watchChat(chatID, on: record)
 
-    // A Claude chat offers Claude's own lists, as the Mac's pickers.
+    // A Claude chat offers the host's Claude list (the fixture's, as the engine gives it), as the Mac's pickers.
     let choices = try await model.choices(ofChat: chatID, on: record)
-    #expect(choices.models.map(\.id) == AgentModels.models.map(\.id))
-    #expect(choices.efforts.map(\.name) == AgentModels.efforts.map(\.name))
+    #expect(choices.models.map(\.id) == ["", "fable", "opus", "sonnet", "haiku"])
+    #expect(choices.efforts.map(\.name) == ["Default", "Low", "Medium", "High", "Extra high", "Max"])
 
     // A pick reaches the host and comes back on the menus.
     try await model.pick(model: "sonnet", chat: chatID, on: record)

@@ -58,7 +58,7 @@ public struct AgentMenuLine: Equatable, Sendable, Identifiable {
 public enum AgentChoices {
     /// The IDs of the three built-in entries, in the order of the menu
     /// (CONTRACTS-5.md 3.2).
-    public static let builtInIDs = ["claude", "codex", "opencode"]
+    public static let builtInIDs = AgentKinds.all.map(\.builtInID).filter { !$0.isEmpty }
 
     /// The agents in the order of the menu: the entries whose `agent_id` is
     /// in `builtInIDs`, in the order of `builtInIDs`; then every other
@@ -110,8 +110,7 @@ public enum AgentChoices {
                 id: agent.agentID, name: name, note: "\(name) is not logged in", isBlocked: true,
                 buttons: [AgentLineButton(title: "Log in…", action: .logIn)])
         }
-        let showsTested = agent.kind == .codex || agent.flavor == "opencode"
-        if showsTested, !status.tested, !status.version.isEmpty {
+        if AgentKinds.of(agent)?.showsTested == true, !status.tested, !status.version.isEmpty {
             return AgentMenuLine(id: agent.agentID, name: name, note: "\(name) \(status.version), not tested with Bastion")
         }
         return AgentMenuLine(id: agent.agentID, name: name)
@@ -128,7 +127,7 @@ public enum AgentChoices {
     /// when an entry of `agents` has that ID; else "claude".
     public static func agentForNewChat(remembered: String?, agents: [PWAgent]) -> String {
         if let remembered, agents.contains(where: { $0.agentID == remembered }) { return remembered }
-        return "claude"
+        return AgentKinds.claude.builtInID
     }
 
     /// The account that a new chat of `agent` would get, for `check_agent`
@@ -146,10 +145,8 @@ public enum AgentChoices {
         switch agent.kind {
         case .codex where !agent.modelProvider.provider.isEmpty:
             return ""
-        case .claude:
-            return accounts.first { $0.agent == "claude" }?.name ?? "a"
-        case .codex:
-            return accounts.first { $0.agent == "codex" }?.name ?? "a"
+        case .claude, .codex:
+            return accounts.first { $0.agent == AgentKinds.id(agent.kind) }?.name ?? "a"
         default:
             return "a"
         }
@@ -161,7 +158,7 @@ public enum AgentChoices {
     /// of an agent that was removed, CONTRACTS-5.md section 21 rule 2):
     /// the `agentID` itself.
     public static func name(of agentID: String, in agents: [PWAgent]) -> String {
-        let id = agentID.isEmpty ? "claude" : agentID
+        let id = AgentKinds.orClaude(agentID)
         guard let entry = agents.first(where: { $0.agentID == id }), !entry.name.isEmpty else { return id }
         return entry.name
     }

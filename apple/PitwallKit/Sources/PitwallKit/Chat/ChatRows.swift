@@ -388,7 +388,7 @@ public struct TurnEndRow: Equatable, Sendable, Identifiable {
     /// The ID of the entry: `turn-<turn_id>`.
     public var id: String
     public var gapAbove: ChatGap
-    /// `AgentModels.name` of the model of the last `assistantText` item
+    /// `ModelChoices.name` of the model of the last `assistantText` item
     /// with the `turnID` of this entry that has a model. With none: of the
     /// model of the first entry of `usage` of the turn. With none: empty.
     public var model: String
@@ -831,7 +831,7 @@ public enum ChatRows {
     /// The text of the `.working` row of a chat that starts (`make`).
     private static func starting(_ chat: PWChat, agents: [PWAgent]) -> String {
         // An empty agent is an engine before part 5: always Claude.
-        let agent = chat.agent.isEmpty ? "claude" : chat.agent
+        let agent = AgentKinds.orClaude(chat.agent)
         if let name = agents.first(where: { $0.agentID == agent })?.name, !name.isEmpty { return "Starting \(name)" }
         return agent == "claude" ? "Starting Claude" : "Starting"
     }
@@ -923,8 +923,8 @@ public enum ChatRows {
     }
 
     private static func modelName(entry: ChatEntry, turn: ChatTurn, models: [String: String]) -> String {
-        if let model = models[entry.turnID] { return AgentModels.name(model) }
-        if let first = turn.usage.first, !first.model.isEmpty { return AgentModels.name(first.model) }
+        if let model = models[entry.turnID] { return ModelChoices.name(model) }
+        if let first = turn.usage.first, !first.model.isEmpty { return ModelChoices.name(first.model) }
         return ""
     }
 
@@ -1541,67 +1541,5 @@ public struct AgentChoice: Equatable, Sendable, Identifiable {
         self.id = id
         self.name = name
         self.note = note
-    }
-}
-
-/// The models and the efforts of Claude, by name. These are data of the
-/// app, not limits of the protocol, so they are here and not in `Limits`.
-public enum AgentModels {
-    /// The choices of the model picker for the agent `claude`, in order.
-    /// An alias lets the agent pick its newest model of that family.
-    public static let models: [AgentChoice] = [
-        AgentChoice(id: "", name: "Default", note: "The model of your Claude settings"),
-        AgentChoice(id: "fable", name: "Fable 5.2", note: "For the hardest work"),
-        AgentChoice(id: "opus", name: "Opus 5.5", note: "Deep work"),
-        AgentChoice(id: "sonnet", name: "Sonnet 5.5", note: "Everyday work"),
-        AgentChoice(id: "haiku", name: "Haiku 5.5", note: "Fast and light"),
-    ]
-
-    /// The choices of the effort picker, in order: the values of `claude --effort`.
-    public static let efforts: [AgentChoice] = [
-        AgentChoice(id: "", name: "Default", note: ""),
-        AgentChoice(id: "low", name: "Low", note: ""),
-        AgentChoice(id: "medium", name: "Medium", note: ""),
-        AgentChoice(id: "high", name: "High", note: ""),
-        AgentChoice(id: "xhigh", name: "Extra high", note: ""),
-        AgentChoice(id: "max", name: "Max", note: ""),
-    ]
-
-    /// The name of a model for the owner. The first of these that fits:
-    /// 1. An `id` of `models` (the empty text too): the name of that choice.
-    /// 2. The form `claude-<family>-<major>`, `claude-<family>-<major>-<minor>`,
-    ///    or one of the two with `-<date>` at its end. The parts are what
-    ///    is between the "-". The family is only letters. Major and minor
-    ///    are 1 or 2 digits each. The date is 8 digits. It gives the family
-    ///    with its first letter in upper case, a space, and
-    ///    "<major>.<minor>" or "<major>": `claude-opus-5-5` "Opus 5.5",
-    ///    `claude-haiku-4-5-20251001` "Haiku 4.5", `claude-sonnet-4-20250514`
-    ///    "Sonnet 4".
-    /// 3. Any other text: as it is.
-    public static func name(_ modelID: String) -> String {
-        if let choice = models.first(where: { $0.id == modelID }) { return choice.name }
-        let parts = modelID.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count >= 3, parts[0] == "claude" else { return modelID }
-        var core = parts
-        if core.count >= 4, let last = core.last, last.count == 8, last.allSatisfy(\.isNumber) {
-            core.removeLast()
-        }
-        guard core.count == 3 || core.count == 4 else { return modelID }
-        let family = core[1]
-        let major = core[2]
-        guard !family.isEmpty, family.allSatisfy(\.isLetter), (1...2).contains(major.count), major.allSatisfy(\.isNumber) else { return modelID }
-        var result = String(family.prefix(1)).uppercased() + String(family.dropFirst()) + " " + major
-        if core.count == 4 {
-            let minor = core[3]
-            guard (1...2).contains(minor.count), minor.allSatisfy(\.isNumber) else { return modelID }
-            result += "." + minor
-        }
-        return result
-    }
-
-    /// The name of an effort for the owner: the name of the choice of
-    /// `efforts` with this `id` (the empty text too). Any other text: as it is.
-    public static func effortName(_ effort: String) -> String {
-        efforts.first(where: { $0.id == effort })?.name ?? effort
     }
 }

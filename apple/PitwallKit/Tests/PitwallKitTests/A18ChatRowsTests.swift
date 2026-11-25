@@ -775,7 +775,12 @@ private func json(_ input: [String: Any]) throws -> String {
     #expect(outline(rows(chat.state)) == ["user prompt-p1", "working working"])
 }
 
+// The owner approved replacing the app's own Claude list (25 Nov 2026): the
+// aliases are named by the host's list (here the fixture's, as the engine
+// gives it), a full ID by its form, and an effort by `ModelChoices.effortName`.
 @Test func a18_theNamesOfModelsAndEfforts() {
+    var lists = ModelLists()
+    lists.remember(AgentSamples.claudeModels, host: "home", agent: "claude")
     let names = [
         "": "Default", "fable": "Fable 5.2", "opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "haiku": "Haiku 5.5", "claude-opus-5-5": "Opus 5.5", "claude-fable-5-2": "Fable 5.2",
         "claude-haiku-4-5-20251001": "Haiku 4.5", "claude-sonnet-4-20250514": "Sonnet 4", "claude-opus-4-10": "Opus 4.10", "claude-3-5-sonnet-20241022": "claude-3-5-sonnet-20241022",
@@ -783,12 +788,17 @@ private func json(_ input: [String: Any]) throws -> String {
         "Opus": "Opus", "claude-opus-5-5[1m]": "claude-opus-5-5[1m]",
     ]
     for (id, name) in names {
-        #expect(AgentModels.name(id) == name, "\(id)")
+        #expect(lists.name(of: id, agent: "claude", host: "home") == name, "\(id)")
     }
-    #expect(AgentModels.models.map(\.id) == ["", "fable", "opus", "sonnet", "haiku"])
-    #expect(AgentModels.models.map(\.note) == ["The model of your Claude settings", "For the hardest work", "Deep work", "Everyday work", "Fast and light"])
-    #expect(AgentModels.efforts.map(\.id) == ["", "low", "medium", "high", "xhigh", "max"])
-    #expect(["", "low", "medium", "high", "xhigh", "max", "turbo"].map { AgentModels.effortName($0) } == ["Default", "Low", "Medium", "High", "Extra high", "Max", "turbo"])
+    // With no list yet, an alias reads as it is; a full ID still reads by its form.
+    #expect(lists.name(of: "opus", agent: "claude", host: "work") == "opus")
+    #expect(lists.name(of: "claude-opus-5-5", agent: "", host: "work") == "Opus 5.5")
+    #expect(lists.name(of: "opus", agent: "", host: "home") == "Opus 5.5", "an empty agent is Claude Code")
+    let choices = ModelChoices.models(AgentSamples.claudeModels, current: "")
+    #expect(choices.map(\.id) == ["", "fable", "opus", "sonnet", "haiku"])
+    #expect(choices.map(\.note) == ["The model of your Claude settings", "For the hardest work", "Deep work", "Everyday work", "Fast and light"])
+    #expect(ModelChoices.efforts(AgentSamples.claudeModels.efforts, current: "").map(\.id) == ["", "low", "medium", "high", "xhigh", "max"])
+    #expect(["", "low", "medium", "high", "xhigh", "max", "turbo"].map { ModelChoices.effortName($0) } == ["Default", "Low", "Medium", "High", "Extra high", "Max", "Turbo"])
 }
 
 @Test func a18_theRowThatSaysTheAgentWorks() {

@@ -15,7 +15,12 @@ private let createLog = Logger(subsystem: "dev.pitwall.phone", category: "create
 struct PhoneCreateError: Error, Equatable, Sendable {
     var message: String
 
-    static let notConnected = PhoneCreateError(message: "your Mac is not connected")
+    static let notConnected = notConnected("")
+
+    /// The host `host` (its record's name) is not connected; "your Mac" with no name.
+    static func notConnected(_ host: String) -> PhoneCreateError {
+        PhoneCreateError(message: "\(ChatScreen.hostName(host)) is not connected")
+    }
 
     /// The host's own words for a refusal (`CommandError.message`, written for
     /// people); a lost connection or an answer of another kind gets one line.
@@ -27,12 +32,17 @@ struct PhoneCreateError: Error, Equatable, Sendable {
 }
 
 extension PhoneModel {
+    /// The record `recordID` is not connected: the error names its host.
+    func notConnected(_ recordID: String) -> PhoneCreateError {
+        .notConnected(hosts.first { $0.id == recordID }?.record.name ?? "")
+    }
+
     /// "+" of the chat tabs: `create_chat` in `workspaceID` on `recordID`, then
     /// that chat is watched (on screen). Uses an explicit model, then the saved
     /// default, then the workspace's latest agent (CONTRACTS-5.md 18.1).
     /// No history is copied. Throws a `PhoneCreateError`.
     func newChat(inWorkspace workspaceID: String, on recordID: String, choosing choice: NewChatModel? = nil) async throws {
-        guard let connection = connection(ofRecord: recordID) else { throw PhoneCreateError.notConnected }
+        guard let connection = connection(ofRecord: recordID) else { throw notConnected(recordID) }
         let chats = hosts.first { $0.id == recordID }?.work.chats(ofWorkspace: workspaceID) ?? []
         let selected = choice ?? defaultNewChatModel
         let agent = selected?.agent ?? chats.max { $0.createdMs < $1.createdMs }?.agent ?? ""
@@ -49,7 +59,7 @@ extension PhoneModel {
     /// host names it and sets it up in steps; it is `CREATING` until `READY`.
     /// Returns its ID. Throws a `PhoneCreateError`.
     func newWorkspace(projectID: String, on recordID: String) async throws -> String {
-        guard let connection = connection(ofRecord: recordID) else { throw PhoneCreateError.notConnected }
+        guard let connection = connection(ofRecord: recordID) else { throw notConnected(recordID) }
         var create = PWCreateWorkspace()
         create.projectID = projectID
         do {

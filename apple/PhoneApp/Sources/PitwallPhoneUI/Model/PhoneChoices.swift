@@ -4,9 +4,9 @@ import os
 
 // The model and effort menus of the composer (owner, 21 Nov 2026: they only
 // showed on the phone). The same lists as the Mac's pickers (CONTRACTS-5.md
-// section 11): Claude's own (`AgentModels`), or the list that the host gives
-// for an agent with "model_list". A pick is `update_chat`, as on the Mac; the
-// next turn of the chat runs with it.
+// section 11): the host gives every list, Claude Code's too (25 Nov 2026).
+// A pick is `update_chat`, as on the Mac; the next turn of the chat runs
+// with it.
 
 private let pickLog = Logger(subsystem: "dev.pitwall.phone", category: "pick")
 
@@ -26,10 +26,10 @@ struct PhoneChoices: Equatable, Sendable {
 }
 
 extension PhoneModel {
-    /// The menus of `chatID` on `recordID`: the host's list when the chat has
-    /// "model_list"; Claude's own lists for a Claude chat (the efforts only
-    /// with "effort"); else none. Fresh-chat choices include other agents.
-    /// Failed lists leave a notice alongside the available choices.
+    /// The menus of `chatID` on `recordID`: the host's list for a Claude Code
+    /// chat and a chat with "model_list" (the efforts only with "effort");
+    /// else none. Fresh-chat choices include other agents. Failed lists
+    /// leave a notice alongside the available choices.
     func choices(ofChat chatID: String, on recordID: String) async throws -> PhoneChoices {
         var result: PhoneChoices
         do { result = try await currentChoices(ofChat: chatID, on: recordID) }
@@ -46,46 +46,70 @@ extension PhoneModel {
         let project = host.work.projects.first { $0.projectID == workspace?.projectID }
         let accounts = host.work.organizations.first { $0.organizationID == project?.organizationID }?.accounts ?? []
         var lists: [String: PWModelList] = [:]
-        for agent in host.work.agents where agent.kind != .claude {
-            let account = AgentChoices.account(forNewChat: agent, accounts: accounts)
-            guard let chat = host.work.chats.first(where: { $0.agent == agent.agentID && $0.account == account }) else { continue }
-            do { lists[agent.agentID] = try await connection.listModels(chat.chatID) }
-            catch {
+        for agent in host.work.agents {
+            do {
+                if agent.kind == .claude || (agent.kind == .codex && !agent.hasModelProvider) {
+                    // The entry's own list, before any chat of it.
+                    lists[agent.agentID] = try await agentList(agent, on: recordID, connection: connection)
+                    continue
+                }
+                // An ACP entry lists its models only inside a chat.
+                let account = AgentChoices.account(forNewChat: agent, accounts: accounts)
+                guard let chat = host.work.chats.first(where: { $0.agent == agent.agentID && $0.account == account }) else { continue }
+                lists[agent.agentID] = try await connection.listModels(chat.chatID)
+            } catch {
                 pickLog.error("new chat models failed: \(String(describing: error), privacy: .public)")
-                result.notices.append("\(agent.name): \(PhoneCreateError.of(error).message)")
+                result.notices.append("\(AgentKinds.name(of: agent)): \(PhoneCreateError.of(error).message)")
             }
         }
         result.newChatModels = NewChatModel.choices(agents: host.work.agents, lists: lists)
         return result
     }
 
+    /// `list_models { agent_id }`, kept as the agent's last list. Claude Code
+    /// on an older engine has none: "Default" alone.
+    private func agentList(_ agent: PWAgent, on recordID: String, connection: Connection) async throws -> PWModelList {
+        let list: PWModelList
+        do { list = try await connection.listModels(agentID: agent.agentID) }
+        catch {
+            guard let fallback = ModelChoices.list(after: error, kind: agent.kind) else { throw error }
+            list = fallback
+        }
+        modelLists.remember(list, host: recordID, agent: agent.agentID)
+        return list
+    }
+
     private func currentChoices(ofChat chatID: String, on recordID: String) async throws -> PhoneChoices {
         guard let host = hosts.first(where: { $0.id == recordID }), let chat = host.work.chats.first(where: { $0.chatID == chatID }) else {
             return PhoneChoices()
         }
-        if chat.capabilities.contains("model_list") {
-            guard let connection = connection(ofRecord: recordID) else { throw PhoneCreateError.notConnected }
-            do {
-                let list = try await connection.listModels(chatID)
-                // As the Mac's picker: "Default" first, so a chat on the agent's default shows its check.
-                return PhoneChoices(
-                    models: ModelChoices.models(list, current: chat.model).map { PhoneChoice(id: $0.id, name: $0.name) },
-                    efforts: chat.capabilities.contains("effort") ? list.efforts.map { PhoneChoice(id: $0, name: AgentModels.effortName($0)) } : [])
-            } catch {
+        let id = AgentKinds.orClaude(chat.agent)
+        let kind = host.work.agents.first { $0.agentID == id }?.kind ?? (id == AgentKinds.claude.builtInID ? .claude : nil)
+        guard kind == .claude || chat.capabilities.contains("model_list") else { return PhoneChoices() }
+        guard let connection = connection(ofRecord: recordID) else { throw notConnected(recordID) }
+        let list: PWModelList
+        do {
+            list = try await connection.listModels(chatID)
+            modelLists.remember(list, host: recordID, agent: id)
+        } catch {
+            if let kind, let fallback = ModelChoices.list(after: error, kind: kind) {
+                list = fallback
+            } else {
                 pickLog.error("list_models failed: \(String(describing: error), privacy: .public)")
                 throw PhoneCreateError.of(error)
             }
         }
-        let kind = host.work.agents.first { $0.agentID == chat.agent }?.kind
-        guard kind == .claude || (kind == nil && (chat.agent.isEmpty || chat.agent == "claude")) else { return PhoneChoices() }
-        let claude = { (choices: [AgentChoice]) in choices.map { PhoneChoice(id: $0.id, name: $0.name) } }
-        return PhoneChoices(models: claude(AgentModels.models), efforts: chat.capabilities.contains("effort") ? claude(AgentModels.efforts) : [])
+        // As the Mac's pickers: "Default" first, so a chat on the agent's default shows its check.
+        let efforts = chat.capabilities.contains("effort") ? ModelChoices.efforts(list.efforts, current: chat.effort) : []
+        return PhoneChoices(
+            models: ModelChoices.models(list, current: chat.model).map { PhoneChoice(id: $0.id, name: $0.name) },
+            efforts: efforts.map { PhoneChoice(id: $0.id, name: $0.name) })
     }
 
     /// A pick of a menu: `update_chat` with the model or the effort. Throws a
     /// `PhoneCreateError`.
     func pick(model: String? = nil, effort: String? = nil, chat chatID: String, on recordID: String) async throws {
-        guard let connection = connection(ofRecord: recordID) else { throw PhoneCreateError.notConnected }
+        guard let connection = connection(ofRecord: recordID) else { throw notConnected(recordID) }
         do {
             _ = try await connection.updateChat(chatID, model: model, effort: effort)
         } catch {

@@ -1,5 +1,8 @@
 import AppKit
+import OSLog
 import PitwallKit
+
+private let modelsLogger = Logger(subsystem: "pitwall", category: "chat.models")
 
 // Card A42 (lead). The wiring of part 5 in the window: the views of cards
 // A37 to A41 joined to the connection and the stores. The agent menu of
@@ -21,6 +24,11 @@ struct AgentWiring {
     /// What the model picker knows of `list_models`, by chat, with the
     /// model that the chat had when it was asked: the efforts depend on it.
     var modelLists: [String: (state: ModelPickerState, model: String)] = [:]
+    /// The last list of each agent on each host, from a chat's list or the
+    /// entry's own (`list_models { agent_id }`): names without a request.
+    var agentLists = ModelLists()
+    /// The entries whose own list is on its way, as "<host>/<agent>".
+    var askingAgents: Set<String> = []
     /// The chats whose next choice in a picker is followed by `retry_chat`:
     /// "Choose a model" of a blocked chat.
     var retryAfterPick: Set<String> = []
@@ -84,27 +92,53 @@ enum AgentSheet {
 }
 
 extension ChatController {
+    /// The menu of new chats opens: each Claude Code and Codex entry whose
+    /// list did not come yet, and none of whose chats has one or asks for
+    /// one, is asked for it (an ACP entry lists its models only inside a
+    /// chat; an entry with a model provider has them in the registry).
     func askFreshModels(inWorkspace workspaceID: String, onHost hostID: String) {
         let chats = work(ofHost: hostID)?.chats ?? []
-        for agent in agents(onHost: hostID) where agent.kind == .codex {
-            let account = newChatAccount(agent.agentID, workspaceID: workspaceID, onHost: hostID)
-            guard let chat = chats.first(where: { $0.agent == agent.agentID && $0.account == account }) else { continue }
-            if let known = part5.modelLists[chat.chatID] {
-                switch known.state {
-                case .loading, .loaded: continue
-                case .failed: break
-                }
+        for agent in agents(onHost: hostID) where agent.kind == .claude || (agent.kind == .codex && !agent.hasModelProvider) {
+            guard part5.agentLists.list(host: hostID, agent: agent.agentID) == nil else { continue }
+            let chatHasOne = chats.contains { chat in
+                guard chat.agent == agent.agentID, let known = part5.modelLists[chat.chatID] else { return false }
+                if case .failed = known.state { return false }
+                return true
             }
-            askModels(ShownChat(hostID: hostID, workspaceID: chat.workspaceID, chatID: chat.chatID), model: chat.model)
+            if !chatHasOne { askAgentModels(agent, onHost: hostID) }
         }
     }
 
-    /// Fresh-chat choices use lists from the same host and account as the new chat.
+    /// `list_models { agent_id }`: the list of an entry before any chat of it.
+    /// A refusal leaves the menus with "Default" alone; it is logged, never a
+    /// toast: nothing waits on it.
+    func askAgentModels(_ agent: PWAgent, onHost hostID: String) {
+        let key = "\(hostID)/\(agent.agentID)"
+        guard let connection = connection(hostID), part5.askingAgents.insert(key).inserted else { return }
+        let list = enqueue(on: connection, ofHost: hostID) { try await $0.listModels(agentID: agent.agentID) }
+        Task {
+            defer { self.part5.askingAgents.remove(key) }
+            do {
+                self.part5.agentLists.remember(try await list.value, host: hostID, agent: agent.agentID)
+            } catch {
+                if Task.isCancelled || error is CancellationError { return }
+                guard let fallback = ModelChoices.list(after: error, kind: agent.kind) else {
+                    modelsLogger.error("list_models of \(agent.agentID, privacy: .public): \(Self.text(of: error), privacy: .public)")
+                    return
+                }
+                self.part5.agentLists.remember(fallback, host: hostID, agent: agent.agentID)
+            }
+            self.render()
+        }
+    }
+
+    /// Fresh-chat choices use lists from the same host and account as the new
+    /// chat, else the entry's own list.
     func freshModelChoices(inWorkspace workspaceID: String, onHost hostID: String) -> [NewChatModel] {
         let registry = agents(onHost: hostID)
         let chats = work(ofHost: hostID)?.chats ?? []
         var lists: [String: PWModelList] = [:]
-        for agent in registry where agent.kind != .claude {
+        for agent in registry {
             let account = newChatAccount(agent.agentID, workspaceID: workspaceID, onHost: hostID)
             for chat in chats where chat.agent == agent.agentID && chat.account == account {
                 if case .loaded(let list)? = part5.modelLists[chat.chatID]?.state {
@@ -112,8 +146,42 @@ extension ChatController {
                     break
                 }
             }
+            if lists[agent.agentID] == nil { lists[agent.agentID] = part5.agentLists.list(host: hostID, agent: agent.agentID) }
         }
         return NewChatModel.choices(agents: registry, lists: lists)
+    }
+
+    // MARK: - The default model of Settings
+
+    /// The first machine that is connected: the Settings default of a new
+    /// chat names no machine, so it offers that one's lists.
+    private func firstConnectedHost() -> WorkHost? {
+        currentHosts().first { isReady($0.chip.id) }
+    }
+
+    /// Settings > Chat offers the lists of the first connected machine, or
+    /// "Connect a machine to choose" with none.
+    func syncModelCatalog() {
+        chatSettings.wantsModels = { [weak self] in self?.askSettingsModels() }
+        guard let host = firstConnectedHost() else {
+            chatSettings.setModelCatalog(nil)
+            return
+        }
+        let hostID = host.chip.id
+        let registry = host.work.agents
+        var lists: [String: PWModelList] = [:]
+        for agent in registry { lists[agent.agentID] = part5.agentLists.list(host: hostID, agent: agent.agentID) }
+        let claude = registry.first { $0.kind == .claude }.flatMap { lists[$0.agentID] }
+        chatSettings.setModelCatalog(NewChatModel.choices(agents: registry, lists: lists), efforts: claude?.efforts ?? [])
+    }
+
+    /// The Model row of Settings shows: Claude Code's entry of the first
+    /// connected machine is asked for its list, once.
+    private func askSettingsModels() {
+        guard let host = firstConnectedHost() else { return }
+        for agent in host.work.agents where agent.kind == .claude {
+            if part5.agentLists.list(host: host.chip.id, agent: agent.agentID) == nil { askAgentModels(agent, onHost: host.chip.id) }
+        }
     }
 
     // MARK: - The registry
@@ -130,11 +198,11 @@ extension ChatController {
     /// The entry of an agent. With none (a chat of an agent that was
     /// removed), an entry with only its ID.
     func agentEntry(_ agentID: String, onHost hostID: String) -> PWAgent {
-        let id = agentID.isEmpty ? "claude" : agentID
+        let id = AgentKinds.orClaude(agentID)
         if let entry = agents(onHost: hostID).first(where: { $0.agentID == id }) { return entry }
         var entry = PWAgent()
         entry.agentID = id
-        if id == "claude" { entry.kind = .claude }
+        if id == AgentKinds.claude.builtInID { entry.kind = .claude }
         return entry
     }
 
@@ -162,6 +230,12 @@ extension ChatController {
     /// The fixture mode gives the model list of a sample chat.
     func setModelList(_ list: PWModelList, ofChat chatID: String, model: String) {
         part5.modelLists[chatID] = (.loaded(list), model)
+    }
+
+    /// The fixture mode gives the list of an agent entry of a host, as
+    /// `list_models { agent_id }` would.
+    func setModelList(_ list: PWModelList, ofAgent agentID: String, onHost hostID: String) {
+        part5.agentLists.remember(list, host: hostID, agent: agentID)
     }
 
     // MARK: - The agent of a new chat (18.1)
@@ -585,33 +659,56 @@ extension ChatController {
 
     // MARK: - The model picker (18.2, section 11)
 
-    /// What the model picker of a chat with `model_list` shows. A list of
-    /// another model of the chat is asked again: its efforts are of that one.
-    func modelList(of chat: ShownChat, model: String) -> ModelPickerState? {
-        guard let known = part5.modelLists[chat.chatID] else { return nil }
-        if known.model != model, known.state != .loading {
-            askModels(chat, model: model)
+    /// The agent of a chat lists its models: Claude Code always (the host
+    /// holds its list, 25 Nov 2026), any other with `model_list`.
+    func listsModels(_ record: PWChat, onHost hostID: String) -> Bool {
+        agentEntry(record.agent, onHost: hostID).kind == .claude || ChatCapabilities(record.capabilities).hasModelList
+    }
+
+    /// What the model picker of a chat shows. A list of another model of the
+    /// chat is asked again: its efforts are of that one. A chat with no list
+    /// of its own yet shows the last list of its agent on the host; an agent
+    /// that lists no models offers "Default" alone.
+    func modelList(of chat: ShownChat, record: PWChat) -> ModelPickerState? {
+        guard listsModels(record, onHost: chat.hostID) else {
+            return .loaded(part5.agentLists.list(host: chat.hostID, agent: record.agent) ?? ModelChoices.defaultOnly)
+        }
+        guard let known = part5.modelLists[chat.chatID] else {
+            return part5.agentLists.list(host: chat.hostID, agent: record.agent).map { .loaded($0) }
+        }
+        if known.model != record.model, known.state != .loading {
+            askModels(chat, model: record.model)
             return part5.modelLists[chat.chatID]?.state
         }
         return known.state
     }
 
     /// `list_models`: the picker waits with a spinner, then shows the
-    /// models, or the error with "Try again".
+    /// models, or the error with "Try again". Claude Code on an older engine
+    /// has no list: "Default" alone, with no error.
     func askModels(_ chat: ShownChat, model: String) {
         part5.modelLists[chat.chatID] = (.loading, model)
+        let agent = agentEntry(record(of: chat)?.agent ?? state(in: chat).chat.agent, onHost: chat.hostID)
         guard let connection = connection(chat.hostID) else {
-            part5.modelLists[chat.chatID] = (.failed("no connection to this host"), model)
+            // The last list of the agent stays shown; with none, the reason.
+            let last = part5.agentLists.list(host: chat.hostID, agent: agent.agentID)
+            part5.modelLists[chat.chatID] = (last.map { .loaded($0) } ?? .failed("no connection to this host"), model)
             return
         }
         let list = enqueue(on: connection, ofHost: chat.hostID) { try await $0.listModels(chat.chatID) }
         Task {
             let state: ModelPickerState
             do {
-                state = .loaded(try await list.value)
+                let models = try await list.value
+                self.part5.agentLists.remember(models, host: chat.hostID, agent: agent.agentID)
+                state = .loaded(models)
             } catch {
-                state = .failed(Self.text(of: error))
-                if self.shown != chat { self.notice("The model list did not load: \(Self.text(of: error))") }
+                if let fallback = ModelChoices.list(after: error, kind: agent.kind) {
+                    state = .loaded(fallback)
+                } else {
+                    state = .failed(Self.text(of: error))
+                    if self.shown != chat, !(error is CancellationError) { self.notice("The model list did not load: \(Self.text(of: error))") }
+                }
             }
             // A newer question of the same chat wins.
             guard self.part5.modelLists[chat.chatID]?.model == model, self.part5.modelLists[chat.chatID]?.state == .loading else { return }
@@ -700,7 +797,7 @@ extension ChatController {
         // moved is off there, and sends nothing (CONTRACTS-8.md 7.12).
         guard !action.sendsForTheWorkspace || movedReason(of: chat) == nil else { return }
         let record = record(of: chat) ?? state(in: chat).chat
-        let agentID = record.agent.isEmpty ? "claude" : record.agent
+        let agentID = AgentKinds.orClaude(record.agent)
         let account = record.account
         switch action {
         case .copyInstall(let command):

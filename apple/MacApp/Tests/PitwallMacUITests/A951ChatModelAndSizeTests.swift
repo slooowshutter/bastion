@@ -31,6 +31,10 @@ private final class A951Stores {
     init() throws {
         defaults = try #require(UserDefaults(suiteName: suite))
         chat = ChatSettings(defaults: defaults)
+        // The lists of the first connected machine (the fixture's, as the engine gives them): the app has no
+        // list of its own since 25 Nov 2026.
+        chat.setModelCatalog(
+            NewChatModel.choices(agents: AgentSamples.agents, lists: ["claude": AgentSamples.claudeModels]), efforts: AgentSamples.claudeModels.efforts)
         appearance = AppearanceSettings(defaults: defaults)
     }
 
@@ -287,8 +291,9 @@ private final class A951Window {
     #expect(chatRows.map(\.id).prefix(3) == ["chat.model", "chat.effort", "chat.send"])
     #expect(ChatSetting.model.group == "New messages" && ChatSetting.effort.group == "New messages")
     #expect(ChatSetting.effort.description == "More effort thinks longer before it acts.")
-    #expect(ChatSetting.effort.choices.map(\.label) == ["The agent's default", "Low", "Medium", "High", "Extra high", "Max"])
-    #expect(ChatSetting.model.choices.map(\.label) == ["The agent's default", "Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"])
+    #expect(stores.chat.effortChoices.map(\.label) == ["The agent's default", "Low", "Medium", "High", "Extra high", "Max"])
+    #expect(stores.chat.modelChoices.prefix(5).map(\.label) == ["The agent's default", "Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"])
+    #expect(stores.chat.modelChoices.contains { $0.value == "codex/" && $0.label == "Codex default" }, "each agent's default, from the lists")
     let appearanceRows = model.pageRows.filter { $0.page.id == .appearance }.map(\.row)
     #expect(appearanceRows.map(\.id) == ["appearance.chatSize", "appearance.tabCounts", "appearance.motion"])
     #expect(AppearanceRow.chatSizes.map(\.label) == ["Small", "Default", "Large", "Larger"])

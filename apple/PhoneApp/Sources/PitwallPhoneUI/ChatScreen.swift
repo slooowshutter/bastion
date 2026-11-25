@@ -119,9 +119,16 @@ private struct HostRowSlot: Layout {
 // MARK: The chat of a host (card A722)
 
 extension ChatScreen {
+    /// The host as a line names it: its record's name. A host can be Linux,
+    /// so only a host with no name reads "your Mac".
+    static func hostName(_ name: String) -> String { name.isEmpty ? "your Mac" : name }
+
     /// The line under the field when a send did not reach the host (the
-    /// lead's words).
-    static let sendFailedLine = "Your message did not reach your Mac. Try again."
+    /// lead's words), for a host with no name.
+    static let sendFailedLine = sendFailedLine(host: "")
+
+    /// The line under the field when a send did not reach the host `host`.
+    static func sendFailedLine(host: String) -> String { "Your message did not reach \(hostName(host)). Try again." }
 
     /// The line under the tabs when "+" made no chat: the host's reason.
     static func newChatFailedLine(_ reason: String) -> String {
@@ -134,8 +141,12 @@ extension ChatScreen {
     }
 
     /// The line in the composer when Stop was tapped while the host is not
-    /// connected (`ChatValues.connected`): nothing was sent.
-    static let stopFailedLine = "The turn was not stopped: \(PhoneCreateError.notConnected.message)."
+    /// connected (`ChatValues.connected`): nothing was sent. For a host with
+    /// no name.
+    static let stopFailedLine = stopFailedLine(host: "")
+
+    /// The line in the composer when Stop was tapped while the host `host` is not connected.
+    static func stopFailedLine(host: String) -> String { "The turn was not stopped: \(PhoneCreateError.notConnected(host).message)." }
 
     /// The chat of a host (9.1, 9.3): the same views as the sample, from
     /// `values`, with `actions`. `CatchingUpBar` (card A708) shows above the
@@ -1025,7 +1036,7 @@ private struct Composer: View {
                 .padding(.horizontal, Z.textSide)
                 .padding(.top, Z.textTop)
             if composer.showsError(chat: chat) {
-                Text(ChatScreen.sendFailedLine)
+                Text(ChatScreen.sendFailedLine(host: live?.values.workspace.machine.name ?? ""))
                     .phoneFont(A.detailSize)
                     .foregroundStyle(C.del)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1034,7 +1045,7 @@ private struct Composer: View {
                     .accessibilityIdentifier("composer.error")
             }
             if composer.showsStopError(chat: chat) {
-                Text(ChatScreen.stopFailedLine)
+                Text(ChatScreen.stopFailedLine(host: live?.values.workspace.machine.name ?? ""))
                     .phoneFont(A.detailSize)
                     .foregroundStyle(C.del)
                     .fixedSize(horizontal: false, vertical: true)

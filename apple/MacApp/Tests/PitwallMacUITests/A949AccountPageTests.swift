@@ -30,7 +30,7 @@ import Testing
     #expect(text(root, OrganizationSettingsID.name) == "Fitfight" && text(root, OrganizationSettingsID.gitName) == "Ana at Fitfight")
     #expect(text(root, OrganizationSettingsID.gitEmail) == "ana@example.com")
     // The accounts in their order, each with its agent and place, a Claude account with its share.
-    #expect(content.accounts.map(\.line) == ["Claude, used first", "Claude, used second", "Codex, used first"])
+    #expect(content.accounts.map(\.line) == ["Claude Code, used first", "Claude Code, used second", "Codex, used first"])
     #expect(content.accounts.map(\.badge) == ["A", "B", "C"] && content.accounts.map(\.fiveHour) == [21, 100, nil])
     #expect(["a1", "a2", "a3"].allSatisfy { find(root, OrganizationSettingsID.account($0)) != nil })
     #expect(try a949Ticked(root, OrganizationSettingsID.accountChange)?.hasPrefix("Manual") == true)

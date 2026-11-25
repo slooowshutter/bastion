@@ -253,6 +253,9 @@ public final class PhoneModel {
     /// Only the live app supplies persistent preferences; fixtures stay in memory.
     var modelPreferences: UserDefaults?
     var defaultNewChatModel: NewChatModel?
+    /// The last model list of each agent on each host, by record: a chat
+    /// names its model ("Opus 5.5" for `opus`) without a request.
+    var modelLists = ModelLists()
 
     func saveDefaultModel(_ choice: NewChatModel) {
         defaultNewChatModel = choice

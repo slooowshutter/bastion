@@ -47,30 +47,54 @@ public enum ModelChoices {
     /// The note of a choice that the agent does not list.
     public static let notListed = "Not in the list of the agent"
 
-    /// The choices of the model picker of a chat with `model_list`, in order:
+    /// The choices of the model picker, in order:
     ///
-    /// 1. "Default": `id` "", `name` "Default", and as its `note` the name
-    ///    of the first model of `list` with `is_default` (its `name`, or its
-    ///    `id` when the name is empty); "" when none has it.
-    /// 2. One for each model of `list.models`, in order: `id` = its `id`,
-    ///    `name` = its `name` (its `id` when the name is empty), `note` "".
-    ///    A model whose `id` came before is left out.
+    /// 1. "Default": `id` "", `name` "Default". Its `note`: the `note` of
+    ///    the model of `list` with the `id` "" (the agent's own setting, as
+    ///    Claude Code's list has it) when there is one; else the name of the
+    ///    first model with `is_default` (its `name`, or its `id` when the
+    ///    name is empty); "" when none has it.
+    /// 2. One for each other model of `list.models`, in order: `id` = its
+    ///    `id`, `name` = its `name` (its `id` when the name is empty),
+    ///    `note` = its `note`. A model whose `id` came before is left out.
     /// 3. When `current` is not empty and no model has that `id` (the owner
     ///    named it by hand): one more, `id` and `name` = `current`, `note`
     ///    `notListed`.
     public static func models(_ list: PWModelList, current: String) -> [AgentChoice] {
+        let own = list.models.first { $0.id.isEmpty }
         let defaultModel = list.models.first(where: \.isDefault)
-        let defaultName = defaultModel.map { $0.name.isEmpty ? $0.id : $0.name } ?? ""
+        let defaultName = own?.note ?? defaultModel.map { $0.name.isEmpty ? $0.id : $0.name } ?? ""
         var choices = [AgentChoice(id: "", name: "Default", note: defaultName)]
-        // A set keeps a list of thousands of models linear.
-        var seen: Set<String> = []
+        // A set keeps a list of thousands of models linear; "" is Default.
+        var seen: Set<String> = [""]
         for model in list.models where seen.insert(model.id).inserted {
-            choices.append(AgentChoice(id: model.id, name: model.name.isEmpty ? model.id : model.name, note: ""))
+            choices.append(AgentChoice(id: model.id, name: model.name.isEmpty ? model.id : model.name, note: model.note))
         }
         if !current.isEmpty, !seen.contains(current) {
             choices.append(AgentChoice(id: current, name: current, note: notListed))
         }
         return choices
+    }
+
+    /// The list of an agent that has none to give: "Default" alone. An
+    /// engine before 25 Nov 2026 refuses `list_models` for Claude Code with
+    /// `FAILED_PRECONDITION` (the app had its own list then).
+    public static let defaultOnly: PWModelList = {
+        var model = PWModelChoice()
+        model.name = "Default"
+        model.isDefault = true
+        var list = PWModelList()
+        list.models = [model]
+        return list
+    }()
+
+    /// What a failed `list_models` of a chat or an entry of `kind` leaves in
+    /// the picker: `defaultOnly` for Claude Code refused with
+    /// `FAILED_PRECONDITION` (an older engine: no error to show); else `nil`,
+    /// the error shows.
+    public static func list(after error: any Error, kind: PWAgentKind) -> PWModelList? {
+        guard kind == .claude, let refused = error as? CommandError, refused.code == .failedPrecondition else { return nil }
+        return defaultOnly
     }
 
     /// The choices of the effort picker of a chat with `effort`, in order:
@@ -91,25 +115,55 @@ public enum ModelChoices {
         return choices
     }
 
-    /// The name of an effort: the name of `AgentModels.efforts` for that
-    /// `id` ("" is "Default", "xhigh" is "Extra high"); any other text with
-    /// its first letter in upper case ("ultra" is "Ultra", "minimal" is
-    /// "Minimal").
+    /// The name of an effort: "Default" for "", "Extra high" for "xhigh",
+    /// any other text with its first letter in upper case ("max" is "Max",
+    /// "ultra" is "Ultra"). The host's lists hold only ids.
     public static func effortName(_ effort: String) -> String {
-        if let choice = AgentModels.efforts.first(where: { $0.id == effort }) { return choice.name }
-        guard let first = effort.first else { return effort }
-        return first.uppercased() + effort.dropFirst()
+        if effort.isEmpty { return "Default" }
+        if effort == "xhigh" { return "Extra high" }
+        return effort.prefix(1).uppercased() + effort.dropFirst()
     }
 
-    /// What the model picker shows for a chat with `model_list`: "Default"
-    /// for an empty `modelID`; the name of the model of `list` with that
-    /// `id` (its `id` when the name is empty); else `AgentModels.name(modelID)`.
+    /// What the model picker shows: "Default" for an empty `modelID`; the
+    /// name of the model of `list` with that `id` (its `id` when the name is
+    /// empty); else `name(modelID)`.
     public static func label(modelID: String, list: PWModelList?) -> String {
         if modelID.isEmpty { return "Default" }
         if let model = list?.models.first(where: { $0.id == modelID }) {
             return model.name.isEmpty ? model.id : model.name
         }
-        return AgentModels.name(modelID)
+        return name(modelID)
+    }
+
+    /// The name of a model id that no list names. The form
+    /// `claude-<family>-<major>`, `claude-<family>-<major>-<minor>`, or one
+    /// of the two with `-<date>` at its end, that the agent reports for a
+    /// turn: the parts are what is between the "-". The family is only
+    /// letters. Major and minor are 1 or 2 digits each. The date is 8
+    /// digits. It gives the family with its first letter in upper case, a
+    /// space, and "<major>.<minor>" or "<major>": `claude-opus-5-5` "Opus
+    /// 5.5", `claude-haiku-4-5-20251001` "Haiku 4.5",
+    /// `claude-sonnet-4-20250514` "Sonnet 4". "" is "Default". Any other
+    /// text: as it is.
+    public static func name(_ modelID: String) -> String {
+        if modelID.isEmpty { return "Default" }
+        let parts = modelID.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 3, parts[0] == "claude" else { return modelID }
+        var core = parts
+        if core.count >= 4, let last = core.last, last.count == 8, last.allSatisfy(\.isNumber) {
+            core.removeLast()
+        }
+        guard core.count == 3 || core.count == 4 else { return modelID }
+        let family = core[1]
+        let major = core[2]
+        guard !family.isEmpty, family.allSatisfy(\.isLetter), (1...2).contains(major.count), major.allSatisfy(\.isNumber) else { return modelID }
+        var result = String(family.prefix(1)).uppercased() + String(family.dropFirst()) + " " + major
+        if core.count == 4 {
+            let minor = core[3]
+            guard (1...2).contains(minor.count), minor.allSatisfy(\.isNumber) else { return modelID }
+            result += "." + minor
+        }
+        return result
     }
 
     /// The text that the menu shows in the place of the models, or `nil`

@@ -55,12 +55,11 @@ public struct ComposerModel: Equatable, Sendable {
     /// (`AgentChoices.name(of:in:)`). Empty: no chip, as in part 3. Card
     /// A39 also names the agent with it in the menu of the model picker.
     public var agentName = ""
-    /// Card A39. `Chat.capabilities`. `nil`: the composer of part 3, with
-    /// every control as before. Not `nil`: the controls follow "The pickers
-    /// by capability".
+    /// Card A39. `Chat.capabilities`. `nil`: a chat of a host of an older
+    /// part, Claude Code's. The controls follow "The pickers by capability".
     public var capabilities: [String]?
     /// Card A39. What the model picker knows of `list_models`. `nil`: not
-    /// asked yet. Read only with the capability `model_list`.
+    /// asked yet.
     public var modelList: ModelPickerState?
     public var attachments: [ComposerAttachment] = []
     /// The prompts that wait, from `ChatRows.queue`.
@@ -79,10 +78,15 @@ public struct ComposerModel: Equatable, Sendable {
 
     public init() {}
 
-    /// What the model picker shows.
-    public var modelLabel: String { AgentModels.name(modelID) }
+    /// What the model picker shows: the name of `modelID` in the list of
+    /// `modelList` when it is `.loaded`, else as `ModelChoices.name` gives it.
+    public var modelLabel: String {
+        var loaded: PWModelList?
+        if case .loaded(let list)? = modelList { loaded = list }
+        return ModelChoices.label(modelID: modelID, list: loaded)
+    }
     /// What the effort picker shows.
-    public var effortLabel: String { AgentModels.effortName(effort) }
+    public var effortLabel: String { ModelChoices.effortName(effort) }
 }
 
 /// One thing of a paste that is not text.
@@ -105,16 +109,14 @@ public enum ComposerAction: Equatable, Sendable {
     case send(String)
     /// Stop the turn that runs.
     case stop
-    /// A choice of the model picker: an `id` of `AgentModels.models`, or
-    /// with the capability `model_list` an `id` of `ModelChoices.models`
-    /// or the name that the owner typed in the popover "Another model…"
+    /// A choice of the model picker: an `id` of `ModelChoices.models`, or
+    /// the name that the owner typed in the popover "Another model…"
     /// (card A39).
     case pickModel(String)
-    /// A choice of the effort picker: an `id` of `AgentModels.efforts`, or
-    /// with the capability `effort` of `ModelChoices.efforts` (card A39).
+    /// A choice of the effort picker: an `id` of `ModelChoices.efforts` (card A39).
     case pickEffort(String)
-    /// Card A39. The model picker of a chat with `model_list` opens: its
-    /// owner sets `modelList` to `.loading` and asks `list_models`.
+    /// Card A39. The model picker opens: for a chat whose agent lists its
+    /// models, its owner sets `modelList` to `.loading` and asks `list_models`.
     case modelMenuOpened
     /// Card A39. "Try again" of a model list that failed.
     case retryModels
@@ -260,8 +262,7 @@ public enum ComposerID {
 ///
 /// **The pickers.** Each is an `NSPopUpButton`, or a button with a `menu`
 /// that it opens. Beside what AppKit adds, the menu has one item for each
-/// choice of `AgentModels.models` (or `AgentModels.efforts`), in order: its
-/// title is the name of the choice, its `representedObject` is the `id` of
+/// choice (below), in order: its title is the name of the choice, its `representedObject` is the `id` of
 /// the choice (a `String`), and its `state` is `.on` for the choice whose
 /// `id` is `model.modelID` (or `model.effort`). Each item has its own
 /// `target` and `action`, so `menu.performActionForItem(at:)` picks it as a
@@ -287,14 +288,14 @@ public enum ComposerID {
 /// **The agent (card A37).** The row has no agent chip (the web's, card
 /// A912): the agent heads the menu of the model picker.
 ///
-/// **The pickers by capability (card A39).** When `model.capabilities` is
-/// not `nil`, the model picker, the effort picker and the account picker
-/// above are replaced by these, in this order, in the same places and
-/// looks (CONTRACTS-5.md 18.2). Let `c` be
-/// `ChatCapabilities(model.capabilities)`.
+/// **The pickers by capability (card A39).** The model picker, the effort
+/// picker and the account picker, in this order (CONTRACTS-5.md 18.2). Let
+/// `c` be `ChatCapabilities(model.capabilities)`; with no capabilities (a
+/// chat of a host of an older part, always Claude Code's) `c` has
+/// `effort` and `account`. The app has no list of models of its own: every
+/// list is the host's (`list_models`, 25 Nov 2026).
 /// - **The model picker** (`ComposerID.model`) is always shown.
-///   - Without `c.hasModelList`: the picker of part 3, as above.
-///   - With it: the text of the pill is `ModelChoices.label(modelID:list:)`
+///   - The text of the pill is `model.modelLabel`: `ModelChoices.label(modelID:list:)`
 ///     with the list of `model.modelList` when it is `.loaded`, else `nil`.
 ///     The menu has a delegate: when it opens (`menuWillOpen(_:)`) the view
 ///     sends `.modelMenuOpened`. Its items, by `model.modelList`:
@@ -311,7 +312,7 @@ public enum ComposerID {
 ///       `representedObject` is `ComposerID.retryModels`, which sends
 ///       `.retryModels`.
 ///     - Else one item for each choice of `ModelChoices.models(list,
-///       current: model.modelID)`, as the items of part 3 are: the title is
+///       current: model.modelID)`, as the items above are: the title is
 ///       the name, the `representedObject` the `id`, the `state` `.on` for
 ///       the `id` that is `model.modelID`, the `subtitle` the note on macOS
 ///       14.4 and newer. A pick sends `.pickModel(id)`.
@@ -342,12 +343,10 @@ public enum ComposerID {
 ///     separator and "Another model…" stay.
 /// - **The effort picker** (`ComposerID.effort`) is shown only with
 ///   `c.hasEffort`. Its text is `ModelChoices.effortName(model.effort)`.
-///   Its items, as the items of part 3 (title, `representedObject`,
-///   `state`, `subtitle`), are `ModelChoices.efforts(_:current:)` with
-///   `model.effort` and: with `c.hasModelList`, the `efforts` of
-///   `model.modelList` when it is `.loaded`, else none; without it, the
-///   `id`s of `AgentModels.efforts` other than "". A pick sends
-///   `.pickEffort(id)`.
+///   Its items, as above (title, `representedObject`, `state`,
+///   `subtitle`), are `ModelChoices.efforts(_:current:)` with
+///   `model.effort` and the `efforts` of `model.modelList` when it is
+///   `.loaded`, else none. A pick sends `.pickEffort(id)`.
 /// - **The account picker** (`ComposerID.account`): with
 ///   `c.accountIsMenu`, as card A36a above (a menu with two names or more,
 ///   no pill with fewer). Without it, nothing (the web's row, card A912).
@@ -840,35 +839,25 @@ public final class ComposerView: NSView {
     }
 
     /// Card A39: adds the pickers of "The pickers by capability" to the row,
-    /// after the agent chip and before the attach button.
-    private func buildPickersByCapability(_ capabilities: ChatCapabilities) {
+    /// after the agent chip and before the attach button. A chat with no
+    /// capabilities is of a host of an older part: Claude Code's, with the
+    /// effort and the account pickers.
+    private func buildPickers(_ capabilities: ChatCapabilities?) {
         let enabled = storedModel.isEnabled
 
-        let model: PickerPill
-        if capabilities.hasModelList {
-            var loaded: PWModelList?
-            if case .loaded(let list)? = storedModel.modelList { loaded = list }
-            model = PickerPill(
-                text: ModelChoices.label(modelID: storedModel.modelID, list: loaded), weight: Look.modelWeight, color: Theme.Color.text)
-            model.identifier = NSUserInterfaceItemIdentifier(ComposerID.model)
-            refreshListMenu()
-            model.menu = listMenu
-        } else {
-            model = makePickerPill(
-                id: ComposerID.model, text: storedModel.modelLabel, weight: Look.modelWeight, color: Theme.Color.text,
-                choices: AgentModels.models, current: storedModel.modelID, selector: #selector(modelItemPicked(_:)))
-        }
+        let model = PickerPill(text: storedModel.modelLabel, weight: Look.modelWeight, color: Theme.Color.text)
+        model.identifier = NSUserInterfaceItemIdentifier(ComposerID.model)
+        refreshListMenu()
+        model.menu = listMenu
         model.isEnabled = enabled
         modelPill = model
         addControl(model)
 
-        if capabilities.hasEffort {
-            var efforts = AgentModels.efforts.map(\.id).filter { !$0.isEmpty }
-            if capabilities.hasModelList {
-                if case .loaded(let list)? = storedModel.modelList { efforts = list.efforts } else { efforts = [] }
-            }
+        if capabilities?.hasEffort ?? true {
+            var efforts: [String] = []
+            if case .loaded(let list)? = storedModel.modelList { efforts = list.efforts }
             let effort = makePickerPill(
-                id: ComposerID.effort, text: ModelChoices.effortName(storedModel.effort), weight: .regular, color: Theme.Color.soft,
+                id: ComposerID.effort, text: storedModel.effortLabel, weight: .regular, color: Theme.Color.soft,
                 choices: ModelChoices.efforts(efforts, current: storedModel.effort), current: storedModel.effort,
                 selector: #selector(effortItemPicked(_:)))
             effort.isEnabled = enabled
@@ -876,13 +865,11 @@ public final class ComposerView: NSView {
             addControl(effort)
         }
 
-        if capabilities.accountIsMenu {
-            if storedModel.accounts.count >= 2 {
-                let account = makeAccountPill()
-                account.isEnabled = enabled
-                accountPill = account
-                addControl(account)
-            }
+        if capabilities?.accountIsMenu ?? true, storedModel.accounts.count >= 2 {
+            let account = makeAccountPill()
+            account.isEnabled = enabled
+            accountPill = account
+            addControl(account)
         }
     }
 
@@ -976,30 +963,6 @@ public final class ComposerView: NSView {
         return row
     }
 
-    /// The model, effort and account pickers of part 3 and card A36a.
-    private func buildPartThreePickers(enabled: Bool) {
-        let model = makePickerPill(
-            id: ComposerID.model, text: storedModel.modelLabel, weight: Look.modelWeight, color: Theme.Color.text,
-            choices: AgentModels.models, current: storedModel.modelID, selector: #selector(modelItemPicked(_:)))
-        model.isEnabled = enabled
-        modelPill = model
-        addControl(model)
-
-        let effort = makePickerPill(
-            id: ComposerID.effort, text: storedModel.effortLabel, weight: .regular, color: Theme.Color.soft,
-            choices: AgentModels.efforts, current: storedModel.effort, selector: #selector(effortItemPicked(_:)))
-        effort.isEnabled = enabled
-        effortPill = effort
-        addControl(effort)
-
-        if storedModel.accounts.count >= 2 {
-            let account = makeAccountPill()
-            account.isEnabled = enabled
-            accountPill = account
-            addControl(account)
-        }
-    }
-
     private func buildControls() {
         buildRow()
         buildSendOrStop()
@@ -1035,11 +998,7 @@ public final class ComposerView: NSView {
 
         // Card A912. The web's row has no agent chip: the agent heads the
         // model's menu instead.
-        if let capabilities = storedModel.capabilities {
-            buildPickersByCapability(ChatCapabilities(capabilities))
-        } else {
-            buildPartThreePickers(enabled: enabled)
-        }
+        buildPickers(storedModel.capabilities.map(ChatCapabilities.init))
         appendNewChatModels()
 
         let attach = makeRoundButton(
@@ -1501,9 +1460,9 @@ public final class ComposerView: NSView {
 }
 
 extension ComposerView: NSMenuDelegate {
-    /// The model menu of a chat with `model_list` opens: its owner asks the
-    /// engine for the list. A list that comes while it is open changes the
-    /// items of the same menu in place (`refreshListMenu`).
+    /// The model menu opens: its owner asks the host for the list. A list
+    /// that comes while it is open changes the items of the same menu in
+    /// place (`refreshListMenu`).
     public func menuWillOpen(_ menu: NSMenu) {
         if menu === listMenu { onAction?(.modelMenuOpened) }
         if !storedModel.newChatModels.isEmpty { onAction?(.newChatMenuOpened) }

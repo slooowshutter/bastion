@@ -59,13 +59,10 @@ final class AgentLoadsState: ObservableObject {
 
         func agent(_ id: String) -> Agent? { agents.first { $0.id == id } }
 
-        /// "claude", "codex" or "acp": the `agent` of an organization's accounts for that kind.
+        /// "claude", "codex" or "acp": the `agent` of an organization's accounts for that kind (`AgentKinds`).
+        /// A kind this build does not know counts as ACP, as before.
         static func accountKind(_ kind: PWAgentKind) -> String {
-            switch kind {
-            case .claude: "claude"
-            case .codex: "codex"
-            default: "acp"
-            }
+            AgentKinds.of(kind)?.id ?? AgentKinds.id(.acp)
         }
 
         /// The aliases of the accounts for the agent, each once, in the organizations' order. None: `[""]`, the

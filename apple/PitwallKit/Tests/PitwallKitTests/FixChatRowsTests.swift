@@ -102,10 +102,10 @@ private func oldRestorePoint(entries: [ChatEntry], forID id: String) -> UInt32? 
 private func oldModelName(entry: ChatEntry, turn: ChatTurn, entries: [ChatEntry]) -> String {
     for candidate in entries.reversed() {
         if case .item(let item) = candidate.body, item.kind == .assistantText, candidate.turnID == entry.turnID, !item.model.isEmpty {
-            return AgentModels.name(item.model)
+            return ModelChoices.name(item.model)
         }
     }
-    if let first = turn.usage.first, !first.model.isEmpty { return AgentModels.name(first.model) }
+    if let first = turn.usage.first, !first.model.isEmpty { return ModelChoices.name(first.model) }
     return ""
 }
 
