@@ -459,8 +459,9 @@ struct UsageBar: View {
     }
 }
 
-/// The ledger of the page in its theme: its tabs and pickers send what the owner did to `onAction`.
-private struct UsageLedgerView: NSViewRepresentable {
+/// A928's ledger in a theme (the Usage page's, the Dashboard's): its tabs and pickers send what the owner did to
+/// `onAction`.
+struct UsageLedgerView: NSViewRepresentable {
     let model: UsageSheetModel
     let tokens: StyleTokens
     let onAction: @MainActor (UsageSheetAction) -> Void

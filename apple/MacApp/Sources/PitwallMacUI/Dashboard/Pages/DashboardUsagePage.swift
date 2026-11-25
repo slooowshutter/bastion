@@ -483,7 +483,7 @@ private struct DashboardUsageHistory: View {
                 DashboardSmallButton(title: "Show in Settings", look: look) { usage.openSettings() }
                     .accessibilityIdentifier(DashboardUsageID.settings)
             }
-            DashboardUsageLedger(model: usage.ledger, tokens: look.tokens) { usage.send($0) }
+            UsageLedgerView(model: usage.ledger, tokens: look.tokens) { usage.send($0) }
                 .frame(height: UsageLedger.height)
                 .padding(.top, 14)
         }
@@ -492,25 +492,6 @@ private struct DashboardUsageHistory: View {
         .dashboardCard(look)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(DashboardUsageID.history)
-    }
-}
-
-/// A928's ledger in the Dashboard's theme: its tabs and pickers send what the owner did to `onAction`.
-private struct DashboardUsageLedger: NSViewRepresentable {
-    let model: UsageSheetModel
-    let tokens: StyleTokens
-    let onAction: @MainActor (UsageSheetAction) -> Void
-
-    func makeNSView(context: Context) -> UsageLedger {
-        let ledger = UsageLedger(model: model, tokens: tokens)
-        ledger.onAction = onAction
-        return ledger
-    }
-
-    func updateNSView(_ ledger: UsageLedger, context: Context) {
-        ledger.onAction = onAction
-        ledger.tokens = tokens
-        if ledger.model != model { ledger.model = model }
     }
 }
 

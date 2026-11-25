@@ -269,6 +269,20 @@ public enum ChatBlockViews {
     /// Card A725. The note of a request with an option that this build does
     /// not know (CONTRACTS-7.md 2.6).
     public static let needsNewerApp = "This request needs a newer Bastion. Update Bastion on this Mac to answer it."
+    static let hiddenSpaceNote = "This command holds long runs of spaces."
+    static let inputCutNote = "The host cut this input: it is too long to show whole."
+
+    /// The notes of an approval card on what it shows (`summary` as
+    /// `shownSummary` gives it): long runs of spaces, an input the host
+    /// cut, a request that needs a newer app. The Dashboard's pages show
+    /// the same.
+    static func notes(of summary: ApprovalSummary) -> [String] {
+        var notes: [String] = []
+        if summary.hasHiddenSpace { notes.append(hiddenSpaceNote) }
+        if summary.inputCut { notes.append(inputCutNote) }
+        if summary.needsNewerApp { notes.append(needsNewerApp) }
+        return notes
+    }
 
     /// The view of a `.tools`, `.reasoning` or `.approval` row, with the
     /// frame `(0, 0, width, height(for: row, width: width, expanded:
@@ -832,10 +846,10 @@ public enum ChatBlockViews {
                 y = addNote(card, at: y, text: "\(laidOut) lines: scroll to read all", color: Theme.Color.mute, id: ChatBlockID.approvalLinesNote(approval.requestID))
             }
             if summary.hasHiddenSpace {
-                y = addNote(card, at: y, text: "This command holds long runs of spaces.", color: Theme.Color.orange, id: ChatBlockID.approvalSpaceNote(approval.requestID))
+                y = addNote(card, at: y, text: hiddenSpaceNote, color: Theme.Color.orange, id: ChatBlockID.approvalSpaceNote(approval.requestID))
             }
             if summary.inputCut {
-                y = addNote(card, at: y, text: "The host cut this input: it is too long to show whole.", color: Theme.Color.orange, id: ChatBlockID.approvalCutNote(approval.requestID))
+                y = addNote(card, at: y, text: inputCutNote, color: Theme.Color.orange, id: ChatBlockID.approvalCutNote(approval.requestID))
             }
             if summary.needsNewerApp {
                 y = addNote(card, at: y, text: needsNewerApp, color: Theme.Color.orange, id: ChatBlockID.approvalNewerNote(approval.requestID))
