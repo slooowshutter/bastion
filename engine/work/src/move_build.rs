@@ -52,8 +52,11 @@ const CHECKED_OUT: &str = "the branch is checked out in another folder";
 /// `HEAD` of the checkpoint does not (lead, check of E809b).
 const BRANCH_AHEAD: &str = "the branch has new commits since the archive: make a new workspace from it";
 
-/// The allowances of project config, NULL on the target (7.8 step 8, W5).
-const ALLOWANCES: [pb::AgentKind; 3] = [pb::AgentKind::Claude, pb::AgentKind::Codex, pb::AgentKind::Acp];
+/// The allowances of project config, NULL on the target (7.8 step 8, W5):
+/// one for each kind of agent.
+fn allowances() -> impl Iterator<Item = pb::AgentKind> {
+    pitwall_agent::decode::AGENTS.iter().map(|spec| spec.pb_kind)
+}
 
 fn moved(error: MoveError) -> EngineError {
     EngineError::internal("a move of the files of a package", error)
@@ -222,7 +225,7 @@ impl Engine {
             let id = &workspace.workspace_id;
             s.update_workspace(&workspace)?;
             s.use_name(&workspace.project_id, &workspace.name)?;
-            for kind in ALLOWANCES {
+            for kind in allowances() {
                 s.set_config_ok(id, kind, None)?;
             }
             for chat in chats {
@@ -1050,7 +1053,7 @@ mod tests {
                 })
                 .expect("a prompt");
             store.insert_checkpoint(&step_6).expect("the row of step 6");
-            for kind in ALLOWANCES {
+            for kind in allowances() {
                 store.set_config_ok(&id, kind, Some("allowed here")).expect("an allowance");
             }
         }
@@ -1084,7 +1087,7 @@ mod tests {
             let rows = store.checkpoints_of(&id, 100).expect("read");
             assert_eq!(rows, vec![step_6.clone(), package[1].clone(), package[0].clone()], "{run}");
             assert_eq!(store.checkpoint_seq(&id).expect("read"), 3);
-            for kind in ALLOWANCES {
+            for kind in allowances() {
                 assert_eq!(store.config_ok(&id, kind).expect("read"), None, "{run}: {kind:?}");
             }
         }

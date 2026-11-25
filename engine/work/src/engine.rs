@@ -1451,7 +1451,7 @@ impl Engine {
         organization.name = check_name("an organization", &organization.name)?;
         for account in &organization.accounts {
             check_name("an account", &account.name)?;
-            if !is_valid_id(&account.account_id) || !["claude", "codex", "acp"].contains(&account.agent.as_str()) {
+            if !is_valid_id(&account.account_id) || pitwall_agent::decode::AgentKind::from_name(&account.agent).is_none() {
                 return Err(EngineError::invalid(
                     "an account has a UUID as its ID, and its agent is claude, codex or acp",
                 ));

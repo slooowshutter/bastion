@@ -204,6 +204,16 @@ impl Family {
         FAMILIES.into_iter().find(|family| family.name() == name)
     }
 
+    /// The names of the agent's own sub-agents: a sub-agent of the owner
+    /// may not take one (CONTRACTS-4.md 12.1). Empty for Codex.
+    pub fn builtin_agents(self) -> &'static [&'static str] {
+        match self {
+            Family::Claude => &["claude", "explore", "general-purpose", "plan", "statusline-setup", "web-fetch"],
+            Family::Codex => &[],
+            Family::OpenCode => &crate::acp::wire::BUILT_IN_AGENTS,
+        }
+    }
+
     /// The fixed lists of 10.3 (Codex, OpenCode). Empty for Claude.
     pub fn builtins(self) -> &'static [&'static str] {
         match self {

@@ -49,6 +49,11 @@ impl AgentKind {
         AGENTS.iter().find(|spec| spec.name == name).map(|spec| spec.kind)
     }
 
+    /// The kind of the protocol's kind. `None` for `UNSPECIFIED`.
+    pub fn from_pb(kind: pb::AgentKind) -> Option<AgentKind> {
+        AGENTS.iter().find(|spec| spec.pb_kind == kind).map(|spec| spec.kind)
+    }
+
     /// The family of the built-in tools of an entry of this kind and
     /// `flavor` (CONTRACTS-4.md section 1). `None` for an ACP agent that is
     /// not OpenCode.
@@ -62,6 +67,8 @@ impl AgentKind {
 #[derive(Debug)]
 pub struct AgentSpec {
     pub kind: AgentKind,
+    /// The kind in the protocol (`Agent.kind`).
+    pub pb_kind: pb::AgentKind,
     /// The text form of the kind (`AgentKind::name`).
     pub name: &'static str,
     /// The `DECODER_VERSION` of its decoder (CONTRACTS-5.md 4.4).
@@ -82,6 +89,22 @@ pub struct AgentSpec {
     /// CONTRACTS-5.md 3.6 (`capability`). An entry with a model provider
     /// has no `account` and no `limits` (17.2).
     pub capabilities: &'static [&'static str],
+    /// After each handshake a chat takes the capabilities that the agent
+    /// gave (3.6); else it keeps those of its kind.
+    pub handshake_capabilities: bool,
+    /// The config folder of the account `a` in the home folder; an account
+    /// `<x>` has `<folder>-<x>` (CONTRACTS-5.md 13.1). Empty: one login only.
+    pub config_folder: &'static str,
+    /// It speaks JSON-RPC: the answer to a request of the agent needs the
+    /// JSON `id` of that request (4.4 rule 4).
+    pub json_rpc: bool,
+    /// The decisions that answer an approval of this kind (9.1), and the
+    /// refusal of another one.
+    pub approval_options: &'static [pb::ApprovalOption],
+    pub approval_rule: &'static str,
+    /// An approval can also be answered with one of the agent's own
+    /// choices (`choice_id`).
+    pub approval_choices: bool,
     /// False for a line of the agent that the journal does not keep, from
     /// its parse (`None`: not JSON).
     journaled: fn(Option<&Value>) -> bool,
@@ -127,6 +150,7 @@ impl AgentSpec {
 pub static AGENTS: [AgentSpec; 3] = [
     AgentSpec {
         kind: AgentKind::Claude,
+        pb_kind: pb::AgentKind::Claude,
         name: "claude",
         decoder_version: claude::decode::DECODER_VERSION,
         limits: true,
@@ -168,12 +192,20 @@ pub static AGENTS: [AgentSpec; 3] = [
         // The values of `claude --effort`.
         efforts: &["low", "medium", "high", "xhigh", "max"],
         capabilities: &CLAUDE_CAPABILITIES,
+        // Claude keeps its list of part 3.
+        handshake_capabilities: false,
+        config_folder: ".claude",
+        json_rpc: false,
+        approval_options: &[pb::ApprovalOption::AllowOnce, pb::ApprovalOption::Deny],
+        approval_rule: "an approval is answered with ALLOW_ONCE or DENY",
+        approval_choices: false,
         journaled: claude_journaled,
         new: || Box::new(claude::decode::Decoder::new()),
         from_state: |state| Ok(Box::new(claude::decode::Decoder::from_state(state)?)),
     },
     AgentSpec {
         kind: AgentKind::Codex,
+        pb_kind: pb::AgentKind::Codex,
         name: "codex",
         decoder_version: codex::decode::DECODER_VERSION,
         limits: true,
@@ -188,12 +220,23 @@ pub static AGENTS: [AgentSpec; 3] = [
             capability::ACCOUNT,
             capability::LIMITS,
         ],
+        handshake_capabilities: true,
+        config_folder: ".codex",
+        json_rpc: true,
+        approval_options: &[
+            pb::ApprovalOption::AllowOnce,
+            pb::ApprovalOption::Deny,
+            pb::ApprovalOption::DenyAndStop,
+        ],
+        approval_rule: "an approval of Codex is answered with ALLOW_ONCE, DENY or DENY_AND_STOP",
+        approval_choices: false,
         journaled: codex_journaled,
         new: || Box::new(codex::decode::Decoder::new()),
         from_state: |state| Ok(Box::new(codex::decode::Decoder::from_state(state)?)),
     },
     AgentSpec {
         kind: AgentKind::Acp,
+        pb_kind: pb::AgentKind::Acp,
         name: "acp",
         decoder_version: acp::decode::DECODER_VERSION,
         limits: false,
@@ -202,6 +245,16 @@ pub static AGENTS: [AgentSpec; 3] = [
         models: &[],
         efforts: &[],
         capabilities: &[capability::MODEL_LIST],
+        handshake_capabilities: true,
+        config_folder: "",
+        json_rpc: true,
+        approval_options: &[
+            pb::ApprovalOption::AllowOnce,
+            pb::ApprovalOption::AllowSession,
+            pb::ApprovalOption::Deny,
+        ],
+        approval_rule: "an approval of an ACP agent is answered with a choice, or ALLOW_ONCE, ALLOW_SESSION or DENY",
+        approval_choices: true,
         // Every line of an ACP agent is journaled.
         journaled: |_| true,
         new: || Box::new(acp::decode::Decoder::new()),
@@ -494,6 +547,21 @@ mod table_tests {
             assert_eq!(spec.kind as usize, place);
             assert_eq!(spec.kind.spec().name, spec.name);
         }
+    }
+
+    #[test]
+    fn fix_agents_engine_each_kind_of_the_protocol_has_its_row() {
+        for spec in &AGENTS {
+            assert_eq!(AgentKind::from_pb(spec.pb_kind), Some(spec.kind));
+            // A kind with accounts has their folders, and the capability.
+            assert_eq!(
+                !spec.config_folder.is_empty(),
+                spec.capabilities.contains(&capability::ACCOUNT),
+                "{}",
+                spec.name
+            );
+        }
+        assert_eq!(AgentKind::from_pb(pb::AgentKind::Unspecified), None);
     }
 
     #[test]

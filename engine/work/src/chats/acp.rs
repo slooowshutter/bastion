@@ -333,7 +333,8 @@ impl Engine {
     /// config` loads the project's config and its plugins, and `debug
     /// agent` would run what it wrote (E61 round 2, items 2 and 3).
     pub(super) async fn acp_prepare(&self, chat: &Chat, token: u64, agent: &pb::Agent) -> Result<AcpPrep, Failed> {
-        let opencode = agent.flavor == "opencode";
+        // The flavor of the agent table whose built-in tools are OpenCode's.
+        let opencode = super::family_of(agent) == Some(Family::OpenCode);
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         self.not_archived(&workspace).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
@@ -440,7 +441,8 @@ impl Engine {
             instruction,
         } = prep;
         let agent = &program.agent;
-        let opencode = agent.flavor == "opencode";
+        // The flavor of the agent table whose built-in tools are OpenCode's.
+        let opencode = super::family_of(agent) == Some(Family::OpenCode);
         let allowed = if opencode && !allowed {
             let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
             let project = self.project(&workspace.project_id).map_err(Failed::retry)?;

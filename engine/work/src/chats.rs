@@ -943,12 +943,7 @@ fn epoch_of(cuts: u32) -> u32 {
 /// The kind of an agent entry (CONTRACTS-5.md 3.1). `None` for
 /// `UNSPECIFIED`, which the registry never holds.
 fn kind_of_entry(agent: &pb::Agent) -> Option<AgentKind> {
-    match agent.kind() {
-        pb::AgentKind::Claude => Some(AgentKind::Claude),
-        pb::AgentKind::Codex => Some(AgentKind::Codex),
-        pb::AgentKind::Acp => Some(AgentKind::Acp),
-        pb::AgentKind::Unspecified => None,
-    }
+    AgentKind::from_pb(agent.kind())
 }
 
 /// The family of an agent entry (CONTRACTS-4.md section 1): the kind
@@ -1375,8 +1370,8 @@ impl Engine {
                     st.agent_version = started.agent_version.clone();
                     builtins = Some(start::builtins_of(&started.tools));
                     // CONTRACTS-5.md 3.6: after each handshake the answer of
-                    // the agent. Claude keeps its list of part 3.
-                    if st.decoder.kind() != AgentKind::Claude {
+                    // the agent, for a kind that takes it.
+                    if st.decoder.kind().spec().handshake_capabilities {
                         self.take_capabilities(&chat.chat_id, st, &started.capabilities);
                     }
                 }
@@ -1384,9 +1379,9 @@ impl Engine {
                     approval = true;
                     // The answer of Codex and of ACP needs the JSON `id` of
                     // the request of the agent (CONTRACTS-5.md 4.4 rule 4).
-                    let request = match (st.decoder.kind(), source) {
-                        (AgentKind::Claude, _) | (_, Source::Engine | Source::Sent) => Value::Null,
-                        _ => parsed.clone().unwrap_or(Value::Null),
+                    let request = match source {
+                        Source::Agent if st.decoder.kind().spec().json_rpc => parsed.clone().unwrap_or(Value::Null),
+                        _ => Value::Null,
                     };
                     st.pending.push(Pending {
                         request_id: requested.request_id.clone(),
@@ -3209,7 +3204,7 @@ impl Engine {
     /// keeps its account (`INVALID_ARGUMENT` for another one).
     fn check_new_account(&self, chat: &Chat, st: &State, account: &str) -> Result<(), EngineError> {
         let kind = st.decoder.kind();
-        if kind == AgentKind::Acp {
+        if kind.spec().config_folder.is_empty() {
             return match account {
                 "a" => Ok(()),
                 named => Err(EngineError::not_found(format!("an ACP agent has no account {named}"))),
@@ -3237,12 +3232,7 @@ impl Engine {
                 kind.name()
             )));
         }
-        let home = &self.inner.options.home;
-        let folder = match kind {
-            AgentKind::Claude => Some(accounts::config_folder(home, account)),
-            _ => accounts::account_folder(home, kind.name(), account),
-        };
-        if !folder.is_some_and(|folder| folder.is_dir()) {
+        if !accounts::account_folder(&self.inner.options.home, kind.name(), account).is_some_and(|folder| folder.is_dir()) {
             return Err(failed(
                 ErrorCode::FailedPrecondition,
                 format!("account {account} is not logged in on this host"),
@@ -3533,28 +3523,14 @@ impl Engine {
         let decision = pb::ApprovalOption::try_from(answer.decision).unwrap_or(pb::ApprovalOption::Unspecified);
         let mut st = chat.state.lock().await;
         let kind = st.decoder.kind();
-        let offered = match kind {
-            AgentKind::Claude => matches!(decision, pb::ApprovalOption::AllowOnce | pb::ApprovalOption::Deny),
-            AgentKind::Codex => matches!(
-                decision,
-                pb::ApprovalOption::AllowOnce | pb::ApprovalOption::Deny | pb::ApprovalOption::DenyAndStop
-            ),
-            AgentKind::Acp => matches!(
-                decision,
-                pb::ApprovalOption::AllowOnce | pb::ApprovalOption::AllowSession | pb::ApprovalOption::Deny
-            ),
-        };
-        if kind != AgentKind::Acp && !answer.choice_id.is_empty() {
+        let spec = kind.spec();
+        if !spec.approval_choices && !answer.choice_id.is_empty() {
             return Err(EngineError::invalid(
                 "an approval of this agent has no choices: answer with the decision",
             ));
         }
-        if answer.choice_id.is_empty() && !offered {
-            return Err(EngineError::invalid(match kind {
-                AgentKind::Claude => "an approval is answered with ALLOW_ONCE or DENY",
-                AgentKind::Codex => "an approval of Codex is answered with ALLOW_ONCE, DENY or DENY_AND_STOP",
-                AgentKind::Acp => "an approval of an ACP agent is answered with a choice, or ALLOW_ONCE, ALLOW_SESSION or DENY",
-            }));
+        if answer.choice_id.is_empty() && !spec.approval_options.contains(&decision) {
+            return Err(EngineError::invalid(spec.approval_rule));
         }
         if kind == AgentKind::Claude {
             let live = |st: &State| st.run.as_ref().filter(|_| st.process.is_some()).map(|run| run.generation);
@@ -3817,14 +3793,11 @@ impl Engine {
         }
     }
 
-    /// The limit rule of CONTRACTS-6.md 9.2 holds for the chat: its kind is
-    /// `claude`, or `codex` with no model provider (CONTRACTS-5.md 12.4).
+    /// The limit rule of CONTRACTS-6.md 9.2 holds for the chat: its kind
+    /// has limits (`claude`, `codex`) and it has no model provider
+    /// (CONTRACTS-5.md 12.4).
     fn limit_rule(&self, st: &State) -> bool {
-        match st.decoder.kind() {
-            AgentKind::Claude => true,
-            AgentKind::Codex => !st.model_provider,
-            AgentKind::Acp => false,
-        }
+        st.decoder.kind().spec().limits && !st.model_provider
     }
 
     /// A turn ended at a usage limit (CONTRACTS-6.md 9.2), for the kind of
