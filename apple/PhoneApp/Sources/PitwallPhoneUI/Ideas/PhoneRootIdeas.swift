@@ -5,7 +5,8 @@ import SwiftUI
 // launch, its values from the store and the talk, and its actions. Card
 // A1101: the talks, the voice settings, and a Talk that waits for its host.
 // Card A1501 (CONTRACTS-15.md 4.5, 4.7): the shared inbox at the start, the
-// host records for the share extension, and the photos of the rows.
+// host records for the share extension, and the photos of the rows. Card
+// A1803 (CONTRACTS-18.md 7): the posts of X, Build it and Asks of that host.
 
 extension PhoneRoot {
     /// An idea that is in no list any more.
@@ -19,10 +20,13 @@ extension PhoneRoot {
     /// takes what the share extension left before anything else (4.7), and
     /// each change of the host records is copied for the extension
     /// (`SharedHosts`), in the shared folder of `shared` (the App Group).
+    /// Card A1803: `xFetch` reads X's addresses (the fixture's own pictures).
     static func ideasParts(
-        model: PhoneModel, folder: PhoneFolder, shared: SharedFolder? = SharedFolder.standard()
+        model: PhoneModel, folder: PhoneFolder, shared: SharedFolder? = SharedFolder.standard(),
+        xFetch: @escaping @Sendable (URL) async throws -> Data = XStore.download
     ) -> (IdeasStore, VoiceTalk) {
-        let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: .firstRecord(of: model), inbox: shared?.inbox)
+        let host = IdeasHost.firstRecord(of: model)
+        let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: host, inbox: shared?.inbox, x: XStore(host: host, fetch: xFetch))
         ideas.takeShared()
         if let hosts = shared?.hosts {
             model.recordsChanged = { records in
@@ -46,13 +50,14 @@ extension PhoneRoot {
     /// section, the talks, the pill of the first record (no color while it
     /// shows a row), the notes of the lists, the talk and the voice settings.
     /// Card A1501: the first photo of each row, from `pictures` when given.
+    /// Card A1803: the posts, the line of the sync, the asks and Build it.
     static func ideasValues(ideas: IdeasStore, talk: VoiceTalk, hosts: [PhoneHost], now: Date, pictures: IdeaPhotoCache? = nil) -> IdeasValues {
         let first = hosts.first
         let ready = ideas.hostReady
         let settings = talk.settings.settings
         let all = ideas.all
         let tiles = thumbs(of: all, pictures: pictures)
-        return IdeasValues(
+        var values = IdeasValues(
             host: first.map { machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: PhoneTheme.Color.mute),
             hostMuted: first?.row != nil,
             sections: IdeasScreen.sections(
@@ -66,6 +71,8 @@ extension PhoneRoot {
             talks: TalksPage.sections(ideas.talks, now: now),
             talksNote: IdeasScreen.note(list: ideas.talksList, hostReady: ready, hostName: ideas.hostName),
             stale: !ready && (ideas.list == .loaded || ideas.talksList == .loaded))
+        ideas.x.fill(&values, now: now)
+        return values
     }
 
     /// The first photo of each idea at the size of a row, as `pictures` has it.
@@ -95,14 +102,16 @@ extension PhoneRoot {
 
     /// The actions of the Ideas tab: Talk, Stop and Resume on the talk,
     /// Return in the field saves a typed idea, a row opens its idea or its
-    /// talk, the row of the voice settings opens the sheet.
+    /// talk, the row of the voice settings opens the sheet. Card A1803: a
+    /// post's row opens it, a started ask opens its workspace.
     static func ideasActions(
         ideas: IdeasStore, talk: VoiceTalk, open: @escaping @MainActor @Sendable (String) -> Void,
         openTalk: @escaping @MainActor @Sendable (String) -> Void = { _ in }, voice: @escaping @MainActor @Sendable () -> Void = {},
         compose: @escaping @MainActor @Sendable (String) -> Void = { _ in },
-        loadPhoto: @escaping @MainActor @Sendable (String) async -> Void = { _ in }
+        loadPhoto: @escaping @MainActor @Sendable (String) async -> Void = { _ in },
+        openPost: @escaping @MainActor @Sendable (String) -> Void = { _ in }, openAsk: @escaping @MainActor @Sendable (String) -> Void = { _ in }
     ) -> IdeasActions {
-        IdeasActions(
+        var actions = IdeasActions(
             talk: { talk.start() },
             stop: { talk.stop() },
             save: { text in
@@ -116,7 +125,9 @@ extension PhoneRoot {
             openTalk: openTalk,
             voice: voice,
             compose: compose,
-            loadPhoto: loadPhoto)
+            loadPhoto: loadPhoto, openPost: openPost, openAsk: openAsk)
+        ideas.x.fill(&actions)
+        return actions
     }
 
     /// Resume under the end line: the talk that just ended, with its title

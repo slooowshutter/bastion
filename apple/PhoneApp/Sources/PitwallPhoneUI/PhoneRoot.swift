@@ -56,6 +56,18 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     /// Card A3101: the machines sheet over the workspaces, one Mac connected
     /// and one that does not answer.
     case machines
+    /// Card A1803 (CONTRACTS-18.md 7): ideas and posts of X in one list.
+    case ideasX = "ideas-x"
+    /// A post with four photos.
+    case xPostPhotos = "x-post-photos"
+    /// A post with a video.
+    case xPostVideo = "x-post-video"
+    /// A long post that quotes another.
+    case xPostQuote = "x-post-quote"
+    /// The Build it sheet over a post.
+    case buildIt = "build-it"
+    /// The Asks page of the Ideas tab.
+    case asks
 
     /// The values of the Ideas tab that this screen shows, or nil for a
     /// screen that is not the Ideas tab.
@@ -67,14 +79,29 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .ideasTalks: PhoneIdeasSample.talksPage
         case .ideasOffline: PhoneIdeasSample.offline
         case .ideasPhotos: PhoneIdeaPhotosSample.list
+        case .ideasX: PhoneXSample.list()
+        case .asks: PhoneXSample.asksPage
         case .workspaces, .chat, .terminal, .idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard,
-            .addToIdea, .machines:
+            .addToIdea, .machines, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt:
             nil
         }
     }
 
     /// The screens over the Ideas tab that `--screen` opens with no tab.
-    static let overIdeas: [PhoneScreen] = [.idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard, .addToIdea]
+    static let overIdeas: [PhoneScreen] = [
+        .idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard, .addToIdea, .xPostPhotos, .xPostVideo,
+        .xPostQuote, .buildIt,
+    ]
+
+    /// Card A1803: the post of a screen of one post.
+    var xPostID: String? {
+        switch self {
+        case .xPostPhotos: PhoneXSample.photosPostID
+        case .xPostVideo, .buildIt: PhoneXSample.videoPostID
+        case .xPostQuote: PhoneXSample.quotePostID
+        default: nil
+        }
+    }
 }
 
 extension PhoneScreen {
@@ -85,8 +112,25 @@ extension PhoneScreen {
         case .workspaces: WorkspacesScreen().phoneTabBar(.workspaces)
         case .chat: ChatScreen()
         case .terminal: TerminalScreen()
-        case .ideas, .ideasEmpty, .ideasTalking, .ideasTalks, .ideasOffline, .ideasPhotos:
+        case .ideas, .ideasEmpty, .ideasTalking, .ideasTalks, .ideasOffline, .ideasPhotos, .ideasX, .asks:
             IdeasScreen(values: ideasSample ?? PhoneIdeasSample.empty).phoneTabBar(.ideas, talking: self == .ideasTalking)
+        case .xPostPhotos, .xPostVideo, .xPostQuote:
+            if let values = xPostID.flatMap({ PhoneXSample.values(ofPost: $0) }) {
+                XPostScreen(values: values, build: PhoneXSample.build)
+            }
+        case .buildIt:
+            if let values = xPostID.flatMap({ PhoneXSample.values(ofPost: $0) }) {
+                PhoneSheetPicture {
+                    XPostScreen(values: values, build: PhoneXSample.build)
+                } sheet: {
+                    BuildItSheet(
+                        source: .post(
+                            id: values.post.id, name: values.post.authorName, username: values.post.username, verified: values.post.verified,
+                            line: "We stopped merging what one agent wrote alone.", avatar: values.avatar),
+                        choices: PhoneXSample.build, start: { _, _ in },
+                        draft: "A second agent reviews each diff before the merge, as in this post. Start with its review prompt.")
+                }
+            }
         case .idea: IdeaScreen(values: PhoneIdeasSample.idea, edit: {})
         case .talk: TalkScreen(values: PhoneTalksSample.talkValues)
         case .voice: PhoneVoiceSheetPicture()
@@ -257,7 +301,7 @@ public struct PhoneRoot: View {
         case .terminal: return [.chat(id), .terminal(id)]
         // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
         case .ideas, .ideasEmpty, .ideasTalking, .idea, .ideasTalks, .ideasOffline, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
-            .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea, .machines:
+            .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea, .machines, .ideasX, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt, .asks:
             return []
         }
     }
@@ -525,7 +569,14 @@ struct PhoneLiveRoot: View {
             NavigationStack(path: $ideaPath) {
                 PhoneIdeasLive(
                     model: model, ideas: ideas, talk: talk, flow: ideaFlow, open: { ideaPath.append(.idea($0)) },
-                    openTalk: { ideaPath.append(.talk($0)) }
+                    openTalk: { ideaPath.append(.talk($0)) }, openPost: { ideaPath.append(.post($0)) },
+                    openAsk: { [model, ideas] askID in
+                        // A started ask opens its workspace, on the workspaces tab (CONTRACTS-18.md 7).
+                        guard let ask = ideas.x.asks.first(where: { $0.askID == askID }), let recordID = model.hosts.first?.id,
+                            PhoneRoot.canOpen(workspaceID: ask.workspaceID, recordID: recordID, in: model.hosts)
+                        else { return }
+                        path = [.chat(recordID: recordID, workspaceID: ask.workspaceID)]
+                    }
                 )
                 .phoneTabBar(.ideas, talking: talk.phase != .idle, select: select)
                 .phoneHidesNavigationBar()
@@ -546,10 +597,22 @@ struct PhoneLiveRoot: View {
         let back: @MainActor @Sendable () -> Void = { [$ideaPath] in
             if !$ideaPath.wrappedValue.isEmpty { $ideaPath.wrappedValue.removeLast() }
         }
+        // Card A1803: the link of "Started in <project>" goes back to the Asks page.
+        let showAsks: @MainActor @Sendable () -> Void = { [$ideaPath, ideas] in
+            $ideaPath.wrappedValue = []
+            ideas.x.showAsks()
+        }
         switch route {
         case .idea(let ideaID):
             PhoneIdeaLive(
-                ideas: ideas, flow: ideaFlow, ideaID: ideaID, back: back, openTalk: { [$ideaPath] in $ideaPath.wrappedValue.append(.talk($0)) })
+                ideas: ideas, flow: ideaFlow, ideaID: ideaID, back: back, openTalk: { [$ideaPath] in $ideaPath.wrappedValue.append(.talk($0)) },
+                showAsks: showAsks)
+        case .post(let postID):
+            if let values = ideas.x.values(ofPost: postID, now: Date()) {
+                XPostScreen(values: values, build: ideas.x.buildChoices, actions: ideas.x.postActions(back: back, showAsks: showAsks))
+            } else {
+                PhoneNothingToShow(text: XStore.postGone, back: back)
+            }
         case .talk(let talkID):
             PhoneTalkLive(
                 ideas: ideas, talk: talk, talkID: talkID, back: back, openIdea: { [$ideaPath] in $ideaPath.wrappedValue.append(.idea($0)) },
@@ -604,10 +667,12 @@ struct PhoneLiveRoot: View {
     }
 }
 
-/// A screen over the Ideas tab (card A1101): an idea, or a talk.
+/// A screen over the Ideas tab (card A1101): an idea, or a talk. Card
+/// A1803: a post of X.
 enum IdeasRoute: Hashable, Sendable {
     case idea(String)
     case talk(String)
+    case post(String)
 }
 
 /// The Ideas tab on the store and the talk of the app (card A1001). The
@@ -621,6 +686,9 @@ private struct PhoneIdeasLive: View {
     let flow: IdeaFlow
     let open: @MainActor @Sendable (String) -> Void
     let openTalk: @MainActor @Sendable (String) -> Void
+    /// Card A1803: a post's row, and a started ask.
+    let openPost: @MainActor @Sendable (String) -> Void
+    let openAsk: @MainActor @Sendable (String) -> Void
 
     @State private var voiceOpen = false
 
@@ -629,7 +697,8 @@ private struct PhoneIdeasLive: View {
             values: PhoneRoot.ideasValues(ideas: ideas, talk: talk, hosts: model.hosts, now: Date(), pictures: flow.pictures),
             actions: PhoneRoot.ideasActions(
                 ideas: ideas, talk: talk, open: open, openTalk: openTalk, voice: { [$voiceOpen] in $voiceOpen.wrappedValue = true },
-                compose: { [flow] in flow.compose($0) }, loadPhoto: { [flow] in await flow.pictures.load($0, .thumb) }))
+                compose: { [flow] in flow.compose($0) }, loadPhoto: { [flow] in await flow.pictures.load($0, .thumb) }, openPost: openPost,
+                openAsk: openAsk))
             .task { await ideas.refreshAll() }
             .sheet(isPresented: $voiceOpen) {
                 VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
@@ -697,8 +766,13 @@ private struct PhoneIdeaLive: View {
     let back: @MainActor @Sendable () -> Void
     /// Card A1101: "From the talk of <date>" opens the talk.
     let openTalk: @MainActor @Sendable (String) -> Void
+    /// Card A1803: the link of "Started in <project>".
+    let showAsks: @MainActor @Sendable () -> Void
 
     @State private var full: PhoneIdea?
+    /// Card A1803: the Build it sheet, and "Started in <project>" after it.
+    @State private var building = false
+    @State private var started: String?
     @State private var failure: String?
     @State private var attempt = 0
 
@@ -719,7 +793,30 @@ private struct PhoneIdeaLive: View {
                     back: back, retry: { attempt += 1 }, openTalk: openTalk,
                     edit: { [flow, full] in flow.edit(ideaID, base: full) },
                     openPhoto: { [flow] index in flow.open(idea.photos, at: index) },
-                    loadPhoto: { [flow] in await flow.pictures.load($0, .large) })
+                    loadPhoto: { [flow] in await flow.pictures.load($0, .large) },
+                    // An idea that waits is not on the host yet: Build it has nothing to start from.
+                    build: ideas.isPending(ideaID) ? nil : { @MainActor @Sendable [$building] in $building.wrappedValue = true })
+                .sheet(isPresented: $building) {
+                    BuildItSheet(
+                        source: .idea(id: ideaID, title: idea.title), choices: ideas.x.buildChoices,
+                        start: { [ideas, $started] request, askID in
+                            try await ideas.x.startBuild(request, askID: askID)
+                            let project = ideas.x.buildChoices.projects.first { $0.id == request.projectID }?.name ?? ""
+                            withAnimation(.spring(duration: 0.35)) { $started.wrappedValue = project }
+                            Task {
+                                try? await Task.sleep(for: .seconds(6))
+                                withAnimation(.easeOut(duration: 0.25)) { if $started.wrappedValue == project { $started.wrappedValue = nil } }
+                            }
+                        })
+                }
+                .overlay(alignment: .bottom) {
+                    if let started {
+                        BuildStartedBanner(project: started, showAsks: showAsks)
+                            .padding(.horizontal, PhoneTheme.Metric.side)
+                            .padding(.bottom, PhoneTheme.X.bannerBottom)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
             } else {
                 PhoneNothingToShow(text: PhoneRoot.ideaGone, back: back)
             }
@@ -1474,7 +1571,8 @@ extension PhoneRoot {
             let model = try model(for: start, folder: folder, life: life, names: SystemDeviceName())
             let notifier = LocalNotifier(model: model, bundleIdentifier: Bundle.main.bundleIdentifier, makeCenter: systemNotificationCenter)
             notifier.push = pushHandler(model: model, notifier: notifier)
-            let (ideas, talk) = ideasParts(model: model, folder: folder)
+            // Card A1803: the fixture host stands in for X's pictures too.
+            let (ideas, talk) = ideasParts(model: model, folder: folder, xFetch: start == .fixture ? FixtureHost.xPicture : XStore.download)
             return .ready(
                 model: model, life: life, flow: PairingFlow(phoneName: model.phoneName, actions: pairingActions(of: model, onPaired: { notifier.paired() })),
                 notifier: notifier, ideas: ideas, talk: talk)
