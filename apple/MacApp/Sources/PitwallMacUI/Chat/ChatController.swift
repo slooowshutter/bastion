@@ -820,8 +820,8 @@ public final class ChatController {
             return
         case .catchingUp(let id, let behind):
             // The Mac shows no "catching up" mark for a chat. Card A966b:
-            // answers from outside its card wait for it, and a followed
-            // chat draws once at the end of a replay.
+            // answers from outside its card wait for it, and the window
+            // draws once when it falls behind and once at the end of a replay.
             noteCatchingUp(id, behind, from: hostID)
             return
         case .reset(let id, _), .event(let id, _):

@@ -61,14 +61,14 @@ enum AnswerRefusal: Equatable {
     /// The chat's card does not offer this answer, or has it off.
     case notOffered
 
-    /// Why a page's answers are off while the stream of its chat catches up.
+    /// Why a page's answers are off while the stream of its chat catches up, on a line of its own.
     static let catchingUpWords = "Catching up with its host"
 
-    /// In the words of a page.
+    /// In the words of a page, after "Not answered:" or "The answer was not sent:".
     var words: String {
         switch self {
         case .noConnection: "no connection to this host"
-        case .catchingUp: Self.catchingUpWords
+        case .catchingUp: "the chat is catching up with its host"
         case .moved(let reason): reason
         case .notWaiting: "it no longer waits"
         case .notOffered: "its card does not offer this answer"
@@ -192,7 +192,7 @@ extension ChatController {
         }
         if let moved = movedReason(of: chat) { return .moved(moved) }
         guard Self.offeredAnswers(approval.request).contains(where: { $0.answer == answer && $0.isOn }) else { return .notOffered }
-        if !inFront { followed?.lastError = nil }
+        followed?.lastError = nil
         let call = enqueue(on: connection, ofHost: hostID) { connection in
             switch answer {
             case .decision(let decision): try await connection.answerApproval(requestID, in: chatID, decision: decision)
@@ -205,18 +205,24 @@ extension ChatController {
                 done(nil)
             } catch {
                 let text = Self.text(of: error)
-                if inFront {
-                    self.fail("The answer was not sent", text, in: chat)
-                } else {
-                    // A chat with no pane has no place for the error: it is kept for its page, and logged.
-                    self.follows.chats[key]?.lastError = text
-                    self.notice("The answer was not sent: \(text)")
-                    self.changed()
-                }
+                self.answerNotSent(text, ofChat: chatID, onHost: hostID)
                 done(text)
             }
         }
         return nil
+    }
+
+    /// Says that an answer to a chat was not sent: above its composer when
+    /// it has a pane; else kept for its page (a followed chat) and logged,
+    /// never on the pane of another chat.
+    func answerNotSent(_ text: String, ofChat chatID: String, onHost hostID: String) {
+        if let slot = slots[chatID], slot.chat.hostID == hostID {
+            fail("The answer was not sent", text, in: slot.chat)
+            return
+        }
+        follows.chats[ChatKey(hostID: hostID, chatID: chatID)]?.lastError = text
+        notice("The answer was not sent: \(text)")
+        changed()
     }
 
     /// A sample of the fixture mode as a chat of `hostID`: it stands for
@@ -352,12 +358,14 @@ extension ChatController {
     }
 
     /// Card A966b. The stream of a chat, in front or followed, is behind or
-    /// current again. A followed chat draws once at each change: not at each
-    /// event of a replay, which comes while it is behind.
+    /// current again. The window draws once at each change, for a chat with
+    /// a pane too: the Dashboard's pages turn its answers off and on again
+    /// (A966). A followed chat draws nothing at each event of a replay,
+    /// which comes while it is behind.
     func noteCatchingUp(_ chatID: String, _ behind: Bool, from hostID: String) {
         let key = ChatKey(hostID: hostID, chatID: chatID)
         let changedNow = behind ? follows.behind.insert(key).inserted : follows.behind.remove(key) != nil
-        if changedNow, follows.chats[key] != nil { changed() }
+        if changedNow { changed() }
     }
 
     /// An event of the stream of a chat with no pane: one followed takes it.

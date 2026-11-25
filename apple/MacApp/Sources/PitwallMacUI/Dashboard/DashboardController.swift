@@ -124,7 +124,7 @@ final class DashboardController {
         switch action {
         case .approval(let requestID, let answer):
             guard let refused = chat.answer(requestID, with: answer, ofChat: shown.chatID, onHost: shown.hostID, done: done) else { return }
-            if refused == .noConnection { chat.fail("The answer was not sent", refused.words, in: shown) }
+            if refused == .noConnection { chat.answerNotSent(refused.words, ofChat: shown.chatID, onHost: shown.hostID) }
             done(refused.words)
         case .notice(let rowID, let notice):
             chat.run(notice, rowID: rowID, in: shown)

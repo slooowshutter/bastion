@@ -134,7 +134,7 @@ private final class A966dClock {
         #expect(chat.answer("r1", with: .decision(.allowOnce), ofChat: chatID, onHost: host) { _ in } == .catchingUp)
         var said: String?
         DashboardController.send(.approval(requestID: "r1", .decision(.allowOnce)), for: behind, chat: chat) { said = $0 }
-        #expect(said == AnswerRefusal.catchingUpWords)
+        #expect(said == AnswerRefusal.catchingUp.words)
 
         // Current: both pages offer the chat card's own buttons.
         chat.receive(.catchingUp(chatID: chatID, false), from: host)
@@ -149,7 +149,7 @@ private final class A966dClock {
         // Behind again (a reconnect): what each page drew before answers nothing, and the host gets nothing.
         chat.receive(.catchingUp(chatID: chatID, true), from: host)
         #expect(!agents.answer(try #require(request.buttons.first { $0.title == "Allow" }), request: request, of: try agent()))
-        #expect(agents.refusal(of: "r1", of: try agent()) == "Not answered: \(AnswerRefusal.catchingUpWords).")
+        #expect(agents.refusal(of: "r1", of: try agent()) == "Not answered: the chat is catching up with its host.")
         #expect(!model.perform(try a959Button(drawn, "Allow").action, for: drawn))
         #expect(model.needsYouDone.isEmpty && !model.needsYouAnswer(NeedsYouKey.request(host, chatID, "r1")).sending)
 
@@ -177,4 +177,74 @@ private final class A966dClock {
         throw error
     }
     await link.stop()
+}
+
+/// A chat of the sample workspace that no sample state holds: its card comes from its stream.
+private func a966dLiveChat() -> PWChat {
+    var chat = PWChat()
+    chat.chatID = "chat-live"
+    chat.workspaceID = Fixture.chatWorkspaceID
+    chat.agent = "claude"
+    chat.model = "opus"
+    chat.title = "Live chat"
+    chat.createdMs = 1_794_493_390_000
+    chat.activeMs = chat.createdMs
+    chat.state = .requiresAction
+    chat.pendingApprovals = 1
+    return chat
+}
+
+@MainActor @Test func a966_needsYouRedrawsWhenTheStreamOfAChatWithAPaneFallsBehindAndCatchesUp() async throws {
+    try await withA35 { bench in
+        let live = a966dLiveChat()
+        a35ChangeWork(bench) { $0.chats.append(live) }
+        let window = bench.window
+        let dashboard = try #require(window.dock.controller.dashboard)
+        let box = A959States()
+        dashboard.model.clock = { box.now }
+        dashboard.model.needsYou.uptime = { box.uptime }
+        // As the app joins it (`AppWindow.open`): each change of the app reads the tab again. No tick reads it here.
+        let changed = bench.chat.changed
+        bench.chat.changed = { [weak dashboard] in
+            changed()
+            dashboard?.refresh()
+        }
+        // The Dashboard in a group of its own, the live chat in front of the chats' group: it has a pane.
+        let view = window.view
+        let chats = try #require(view.model.groups.first { $0.tabs.contains { $0.hasPrefix("chat:") } }).id
+        window.dock.controller.openDashboard(page: .needsYou)
+        let tab = DashboardController.panelID
+        view.change(using: tab) { $0.move(tab, to: chats, edge: .right) }
+        bench.layout()
+        bench.chat.send(ChatTabsAction.select(live.chatID))
+        bench.layout()
+        try await a35Until("the live chat is watched") { await bench.host.subscribed.contains("session:\(live.chatID)") }
+        // Its stream starts with its record and a request; each new watch gets the start again, as a host gives it.
+        var started = 0
+        try await a35Until("the item asks, its answers on") {
+            bench.layout()
+            let watches = await bench.host.subscribed.filter { $0 == "session:\(live.chatID)" }.count
+            if watches > started {
+                started = watches
+                await bench.host.resetSession(live)
+                await bench.host.sendSession(a966dAsk("req-p", "make deploy", seq: 1), of: live.chatID)
+            }
+            dashboard.refresh()
+            let item = dashboard.model.needsYouItems.first { $0.agent.id == live.chatID }
+            return item?.approval?.requestID == "req-p" && item?.offReason == nil
+        }
+        #expect(bench.chat.slots[live.chatID]?.model != nil, "a chat with a pane")
+
+        // Its stream falls behind (a reconnect), as the connection says it: the page draws again with its answers off.
+        bench.chat.receive(.catchingUp(chatID: live.chatID, true), from: Fixture.workHostID)
+        let behind = try a959Item(dashboard, live.chatID)
+        #expect(behind.offReason == AnswerRefusal.catchingUpWords)
+        #expect(!behind.buttons.isEmpty && behind.buttons.allSatisfy { !$0.isOn })
+
+        // It catches up: the page draws again with its answers on.
+        bench.chat.receive(.catchingUp(chatID: live.chatID, false), from: Fixture.workHostID)
+        let current = try a959Item(dashboard, live.chatID)
+        #expect(current.offReason == nil)
+        #expect(current.buttons.map(\.title) == ["Allow", "Deny"] && current.buttons.allSatisfy(\.isOn))
+    }
 }

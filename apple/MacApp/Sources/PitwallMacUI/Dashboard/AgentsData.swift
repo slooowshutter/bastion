@@ -566,8 +566,7 @@ final class AgentsLink: ObservableObject {
         let key = Self.key(drawn.requestID, of: agent)
         guard !sending.contains(key) else { return false }
         guard isArmed(drawn, of: agent) else { return refuse(key, "Not answered: it came into view just now. Click again in a moment.") }
-        let shown = Self.shown(agent)
-        if let why = why(agent, in: chat) { return refuse(key, "Not answered: \(why).") }
+        if let moved = chat.movedReason(of: Self.shown(agent)) { return refuse(key, "Not answered: \(moved).") }
         // The request as it waits now, read as the block reads it: all of it must be what was drawn, its whole
         // input, what is under it, its detail, its notes and its buttons.
         guard var state = held(agent, in: chat), let live = state.approvals.first(where: { $0.id == drawn.requestID }) else {
@@ -588,7 +587,7 @@ final class AgentsLink: ObservableObject {
         }
         if refused == .noConnection {
             let words = AnswerRefusal.noConnection.words
-            chat.fail("The answer was not sent", words, in: shown)
+            chat.answerNotSent(words, ofChat: agent.id, onHost: agent.hostID)
             failed(key, words)
             return false
         }
