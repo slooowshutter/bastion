@@ -263,6 +263,10 @@ private let a1801Photo: Data = {
     return bitmap.representation(using: .png, properties: [:]) ?? Data()
 }()
 
+/// How long a catcher of these tests waits: a whole run of the MacApp suite has held the main thread for ten minutes
+/// and more, past the app's `X_LOGIN_WAIT`, which would close a catcher in the middle of a test.
+private let a1801CatcherWait: TimeInterval = 3_600
+
 /// A feed on the two hosts, with the test's clock, browser, pasteboard and photo; its catcher cannot listen unless a
 /// test gives one.
 @MainActor
@@ -277,7 +281,7 @@ private final class A1801Bench {
         feed.now = { a1801Now }
         let (opened, copied) = (opened, copied)
         feed.actions = VaultActions(
-            open: { opened.values.append($0) }, copy: { copied.values.append($0) },
+            open: { opened.values.append($0) }, copy: { copied.values.append($0) }, catcher: { OAuthCatcher(wait: a1801CatcherWait) },
             listen: { _ in throw OAuthCatcherError.listen("a test with no catcher") }, photo: { _ in a1801Photo })
     }
 
@@ -288,6 +292,14 @@ private final class A1801Bench {
     }
 
     func row(_ id: String) -> VaultRow? { feed.facts.row(id) }
+
+    /// Waits until X's page opened `count` times in all; a sign-in that ends with an error first fails the test then,
+    /// with its words, never after the whole wait.
+    func pageOpens(_ count: Int = 1) async throws {
+        let (opened, feed) = (opened, feed)
+        try await waitUntil("X's page opens (\(count))", seconds: 60) { opened.values.count >= count || feed.facts.accountError != nil }
+        #expect(feed.facts.accountError == nil && opened.values.count == count, "the sign-in ended: \(feed.facts.accountError ?? "")")
+    }
 
     /// The keys of the owner on Home Mac, set as the engine keeps them.
     func fill() {
@@ -811,7 +823,7 @@ private func a1801FreePort() async throws -> UInt16 {
     // A second click while it runs does nothing.
     bench.feed.signIn(hostID: "home")
     let opened = bench.opened
-    try await waitUntil("X's page opens in the browser", seconds: 60) { !opened.values.isEmpty }
+    try await bench.pageOpens()
     #expect(catchers.catchers.count == 1 && bench.hosts.begins().count == 1)
     // `begin_x_login` with X's port; the page is X's, with its state.
     #expect(bench.hosts.begins().first?.value.redirectPort == 47_615 && bench.hosts.begins().first?.hostID == "home")
@@ -840,7 +852,7 @@ private func a1801FreePort() async throws -> UInt16 {
     bench.shown()
     bench.feed.signIn(hostID: "home")
     let opened = bench.opened
-    try await waitUntil("X's page opens", seconds: 60) { !opened.values.isEmpty }
+    try await bench.pageOpens()
     let port = try #require(catchers.ports.first)
     // Another page sends the browser to the catcher with a state of its own, or none: refused, and the wait goes on.
     #expect(try await a1801Follow(port: port, query: "state=forged&code=evil").status == 400)
@@ -858,7 +870,7 @@ private func a1801FreePort() async throws -> UInt16 {
     // A page of an old sign-in sent to a new one: the host says it is too old.
     bench.hosts.home.pending = "an-old-state"
     bench.feed.signIn(hostID: "home")
-    try await waitUntil("X's page opens again", seconds: 60) { opened.values.count == 2 }
+    try await bench.pageOpens(2)
     let state = try a1801State(of: opened.values[1])
     bench.hosts.home.pending = "replaced-by-another-begin"
     _ = try await a1801Follow(port: try #require(catchers.ports.last), query: "state=\(state)&code=good-code")
@@ -874,12 +886,11 @@ private func a1801FreePort() async throws -> UInt16 {
     let port = try await a1801FreePort()
     bench.feed.actions.listen = { catcher in _ = try await catcher.start(port: port, path: VaultX.callbackPath, page: VaultX.browserText) }
     bench.shown()
-    let opened = bench.opened
     let feed = bench.feed
     for round in 1...3 {
         bench.feed.signIn(hostID: "home")
-        try await waitUntil("X's page opens, round \(round)", seconds: 60) { opened.values.count == round || feed.facts.accountError != nil }
-        #expect(feed.facts.accountError == nil && feed.facts.account == .waiting, "round \(round): \(feed.facts.accountError ?? "")")
+        try await bench.pageOpens(round)
+        #expect(feed.facts.account == .waiting, "round \(round)")
         bench.feed.cancelSignIn()
     }
     #expect(bench.hosts.begins().count == 3 && bench.hosts.finishes().isEmpty)
@@ -936,8 +947,7 @@ private final class A1801Door {
     #expect(bench.hosts.begins().isEmpty && bench.feed.facts.accountError == nil)
     // The next sign-in goes on, with a catcher of its own.
     bench.feed.signIn(hostID: "home")
-    let opened = bench.opened
-    try await waitUntil("X's page opens", seconds: 60) { !opened.values.isEmpty }
+    try await bench.pageOpens()
     #expect(starts.values == ["stopped", "listening"] && bench.feed.facts.account == .waiting && bench.hosts.begins().count == 1)
     bench.feed.cancelSignIn()
 }
@@ -946,7 +956,7 @@ private final class A1801Door {
     // Another app holds the port of the sign-in: the catcher says so, with the port, and nothing goes to the host. (A
     // port of the test's: the app's, 47615, is the PitwallKit tests'.)
     #expect(VaultX.busyText(port: Limits.xLoginPort) == "Another app holds port 47615. Close it and try again.")
-    let holder = OAuthCatcher(wait: 30)
+    let holder = OAuthCatcher(wait: a1801CatcherWait)
     defer { holder.stop() }
     let port = try await holder.start()
     let bench = A1801Bench()
@@ -955,7 +965,7 @@ private final class A1801Door {
     bench.shown()
     bench.feed.signIn(hostID: "home")
     let feed = bench.feed
-    try await waitUntil("the sign-in stops", seconds: 60) { feed.facts.accountError != nil }
+    try await waitUntil("the sign-in stops", seconds: 60) { feed.facts.accountError != nil || !bench.opened.values.isEmpty }
     #expect(feed.facts.accountError == "Another app holds port \(port). Close it and try again.")
     #expect(feed.facts.account == .signedOut(problem: "") && bench.hosts.begins().isEmpty)
     holder.stop()
@@ -967,7 +977,7 @@ private final class A1801Door {
     bench.feed.signIn(hostID: "home")
     #expect(feed.facts.accountError == nil)
     let opened = bench.opened
-    try await waitUntil("X's page opens", seconds: 60) { !opened.values.isEmpty }
+    try await bench.pageOpens()
     let state = try a1801State(of: opened.values.last)
     let back = try await a1801Follow(port: try #require(catchers.ports.last), query: "error=access_denied&state=\(state)")
     #expect(back.status == 200 && back.body.contains("X said: access_denied. You can close this tab."))
@@ -988,7 +998,7 @@ private final class A1801Door {
     bench.shown()
     bench.feed.signIn(hostID: "home")
     let opened = bench.opened
-    try await waitUntil("X's page opens", seconds: 60) { !opened.values.isEmpty }
+    try await bench.pageOpens()
     let state = try a1801State(of: opened.values.first)
     bench.feed.chooseHost("local")
     #expect(catchers.catchers.first?.isOpen == false)
@@ -1106,8 +1116,7 @@ private let a1801Themes: [(theme: String, custom: ThemeCustom?, name: String)] =
         let catchers = A1801Catchers()
         full.feed.actions.listen = { try await catchers.listen($0) }
         full.feed.signIn(hostID: "home")
-        let opened = full.opened
-        try await waitUntil("X's page opens", seconds: 60) { !opened.values.isEmpty }
+        try await full.pageOpens()
         try window.shotOfThePage("a1801-signing-in-\(look).png")
         full.feed.cancelSignIn()
 
@@ -1194,8 +1203,7 @@ private let a1801Themes: [(theme: String, custom: ThemeCustom?, name: String)] =
     bench.feed.actions.listen = { try await catchers.listen($0) }
     bench.shown()
     bench.feed.signIn(hostID: "home")
-    let opened = bench.opened
-    try await waitUntil("X's page opens", seconds: 60) { !opened.values.isEmpty }
+    try await bench.pageOpens()
     #expect(bench.feed.facts.account == .waiting)
     // The catcher stops by itself, the sign-in still running: the page says so, and Sign in with X is back.
     try #require(catchers.catchers.first).stop()

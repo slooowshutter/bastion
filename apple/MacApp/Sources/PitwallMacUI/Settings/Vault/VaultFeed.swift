@@ -57,6 +57,9 @@ struct VaultActions {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
+    /// The catcher of a sign-in: it closes `X_LOGIN_WAIT` after it starts with no redirect waited for, and as long
+    /// after the page opens. A test gives one that waits longer than the stalls of a whole run of the suite.
+    var catcher: @MainActor () -> OAuthCatcher = { OAuthCatcher(wait: Limits.xLoginWait) }
     /// Starts the catcher of a sign-in: on `X_LOGIN_PORT` at `/x/callback`. A test listens on a port of its own.
     var listen: @MainActor (OAuthCatcher) async throws -> Void = { catcher in
         _ = try await catcher.start(port: Limits.xLoginPort, path: VaultX.callbackPath, page: VaultX.browserText)
@@ -566,7 +569,7 @@ final class VaultFeed: ObservableObject {
         guard isCurrent(number) else { return }
         // The catcher is the sign-in's from now: a Cancel stops it, also while it starts. A catcher before it (a sign-in
         // cancelled a moment ago) lets the port go first.
-        let catcher = OAuthCatcher(wait: Limits.xLoginWait)
+        let catcher = actions.catcher()
         let before = lastCatcher
         lastCatcher = catcher
         self.catcher = catcher

@@ -76,7 +76,7 @@ private let a1801Page: @Sendable (OAuthRedirect) -> String = { redirect in
 /// A catcher of X on its fixed port, once the port is free: a catcher that a test before stopped lets it go a few
 /// milliseconds later (its listener closes on its own queue), and a run of these tests in another process (a gate of
 /// another workspace) may hold it for a moment.
-private func a1801Listen(wait: TimeInterval = 10) async throws -> OAuthCatcher {
+private func a1801Listen(wait: TimeInterval = 60) async throws -> OAuthCatcher {
     let start = ContinuousClock.now
     while true {
         let catcher = OAuthCatcher(wait: wait)
@@ -117,15 +117,15 @@ struct A1801FixedPortTests {
 
     @Test func a1801_aCatcherSaysWhenItsPortIsFreeAgain() async throws {
         // Never started: nothing to wait for.
-        await OAuthCatcher(wait: 10).released()
+        await OAuthCatcher(wait: 60).released()
         // Stopped while it listens: once `released` returns, another catcher takes the same port at the first try (a
         // port of the system's choice, made fixed here: no other test asks for it by its number).
-        let probe = OAuthCatcher(wait: 10)
+        let probe = OAuthCatcher(wait: 60)
         let port = try await probe.start()
         probe.stop()
         await probe.released()
         for _ in 1...6 {
-            let catcher = OAuthCatcher(wait: 10)
+            let catcher = OAuthCatcher(wait: 60)
             #expect(try await catcher.start(port: port, path: "/x/callback", page: a1801Page) == port)
             catcher.stop()
             await catcher.released()
@@ -137,7 +137,7 @@ struct A1801FixedPortTests {
         _ = try await waiting.value
         await catcher.released()
         let holder = try await a1801Listen()
-        let busy = OAuthCatcher(wait: 10)
+        let busy = OAuthCatcher(wait: 60)
         await #expect(throws: OAuthCatcherError.busy(Limits.xLoginPort)) {
             try await busy.start(port: Limits.xLoginPort, path: "/x/callback", page: a1801Page)
         }
@@ -149,7 +149,7 @@ struct A1801FixedPortTests {
     @Test func a1801_aBusyPortIsSaidAsSuch() async throws {
         let holder = try await a1801Listen()
         defer { holder.stop() }
-        let second = OAuthCatcher(wait: 10)
+        let second = OAuthCatcher(wait: 60)
         defer { second.stop() }
         await #expect(throws: OAuthCatcherError.busy(Limits.xLoginPort)) {
             try await second.start(port: Limits.xLoginPort, path: "/x/callback", page: a1801Page)
@@ -182,7 +182,7 @@ struct A1801FixedPortTests {
 }
 
 @Test func a1801_theMcpLoginKeepsAPortOfTheSystemsChoiceAndItsPath() async throws {
-    let catcher = OAuthCatcher(wait: 10)
+    let catcher = OAuthCatcher(wait: 60)
     defer { catcher.stop() }
     let port = try await catcher.start()
     #expect(port != 0 && port != Limits.xLoginPort)
