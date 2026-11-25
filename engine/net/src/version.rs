@@ -19,7 +19,8 @@
 //! `TalkReset`, which `conn.rs` refuses on version 1, so none of them ever
 //! goes to a client of version 1. And the photos of ideas of part 15
 //! (CONTRACTS-15.md, "Protocol rules"): commands 128 and 129, results 85
-//! and 86.
+//! and 86. And the database browser of part 13
+//! (CONTRACTS-13.md section 9): commands 121 to 127, results 81 to 84.
 //!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
 //! `prost` drops an unknown field (CONTRACTS.md 13, decision 3), and keeps an
@@ -127,6 +128,14 @@ pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineEr
                 // Part 15 (CONTRACTS-15.md, "Protocol rules").
                 | Body::PutIdeaPhoto(_)
                 | Body::ReadIdeaPhoto(_)
+                // Part 13 (CONTRACTS-13.md section 9).
+                | Body::ListDataConnections(_)
+                | Body::ReadDataSchema(_)
+                | Body::ReadDataStructure(_)
+                | Body::ReadDataRows(_)
+                | Body::RunDataQuery(_)
+                | Body::ReadDataCell(_)
+                | Body::StopDataRun(_)
         )
     );
     if version < 2 && new_in_2 {

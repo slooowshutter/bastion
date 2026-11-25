@@ -21,6 +21,9 @@ pub mod codex_profile;
 pub mod config_digest;
 pub mod copy;
 pub mod create;
+// Part 13 (CONTRACTS-13.md), card E1301: the database browser. Its
+// `postgres.rs` is card E1302, its `sqlite.rs` card E1303.
+pub mod data;
 pub mod device_run;
 mod device_tool;
 pub mod diff;
