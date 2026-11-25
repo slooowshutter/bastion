@@ -34,7 +34,7 @@ use tracing::warn;
 
 use crate::files;
 use crate::git::Env;
-use crate::helpers::field_len;
+use crate::helpers::{Group, field_len};
 use crate::tools::{self, Tools};
 
 /// The message of `TOOL_FAILED` when `git grep` failed (2.1). What git
@@ -398,6 +398,8 @@ async fn search_git(tools: &Tools, workspace: &Path, env: &Env, query: &str, sto
         .kill_on_drop(true)
         .spawn()
         .map_err(|error| search_failed(format!("git grep did not start: {error}")))?;
+    // Killed whole when the search is dropped (its talk or call ended).
+    let mut group = Group::of(&child);
     let said = tokio::spawn(read_said(child.stderr.take()));
     let deadline = tokio::time::Instant::from_std(stop.deadline);
     let needle = Needle::new(query);
@@ -406,7 +408,7 @@ async fn search_git(tools: &Tools, workspace: &Path, env: &Env, query: &str, sto
         Ok(Reading::End { output }) => match tokio::time::timeout_at(deadline, child.wait()).await {
             Ok(Ok(status)) => Some((status, output)),
             Ok(Err(error)) => {
-                stop_child(&mut child).await;
+                stop_child(&mut child, &mut group).await;
                 said.abort();
                 return Err(search_failed(error));
             }
@@ -414,18 +416,19 @@ async fn search_git(tools: &Tools, workspace: &Path, env: &Env, query: &str, sto
         },
         Ok(Reading::Stopped) => None,
         Err(error) => {
-            stop_child(&mut child).await;
+            stop_child(&mut child, &mut group).await;
             said.abort();
             return Err(search_failed(error));
         }
     };
     let Some((status, output)) = status else {
         // The count or the time stopped the search before git ended.
-        stop_child(&mut child).await;
+        stop_child(&mut child, &mut group).await;
         said.abort();
         found.results.complete = false;
         return Ok(found);
     };
+    group.ended();
     match status.code() {
         Some(0) => Ok(found),
         // No line holds the text.
@@ -545,12 +548,8 @@ async fn read_records(child: &mut Child, needle: &Needle, found: &mut Found, sto
 /// Stops git and what it started: a kill of its whole group, as
 /// `tools::run` does at its time limit. Then waits for it, so that no
 /// zombie stays.
-async fn stop_child(child: &mut Child) {
-    if let Some(group) = child.id().and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
-        && let Err(error) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-    {
-        warn!(%error, "git grep could not be stopped");
-    }
+async fn stop_child(child: &mut Child, group: &mut Group) {
+    group.kill();
     if let Err(error) = child.wait().await {
         warn!(%error, "the end of git grep could not be read");
     }
