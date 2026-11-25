@@ -85,7 +85,7 @@ private func a28cPrompts(_ bench: A35Bench) async -> [PWSendPrompt] {
             ),
             (
                 a28cGit(ahead: 2, pullRequest: .open, checks: [("CI / test", .failed), ("Lint", .passed), ("Typecheck", .failed)]), "Fix checks",
-                "These checks failed on pull request #131: CI / test, Typecheck. Read their logs with gh, fix the cause, run the tests, then commit and push."
+                "Checks failed on pull request #131. List them with gh pr checks 131, read the logs of the failed ones with gh, fix the cause, run the tests, then commit and push."
             ),
             (
                 a28cGit(ahead: 2, pullRequest: .draft, checks: [("Lint", .passed)]), "Merge",

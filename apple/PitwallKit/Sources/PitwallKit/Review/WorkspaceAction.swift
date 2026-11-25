@@ -45,8 +45,10 @@ public enum WorkspaceAction: Equatable, Sendable, CaseIterable {
         self == .merge && git.pullRequest.checksPending > 0 ? Self.checksRunning : nil
     }
 
-    /// The prompt as 5.6 writes it, with "<base>", "<number>" and
-    /// "<checks>" where their values go. `nil`: Archive sends no prompt.
+    /// The prompt as 5.6 writes it, with "<base>" and "<number>" where
+    /// their values go. `nil`: Archive sends no prompt. No text from GitHub
+    /// goes in (a name of a check is anyone's who can push a workflow): the
+    /// agent reads the failed checks itself.
     public var promptTemplate: String? {
         switch self {
         case .archive:
@@ -60,7 +62,7 @@ public enum WorkspaceAction: Equatable, Sendable, CaseIterable {
         case .resolveConflicts:
             "Pull request #<number> has conflicts with <base>. Fetch, merge origin/<base> into this branch, and resolve every conflict so that the work of both sides stays. Run the tests, then commit and push. Do not rebase: the branch is already on GitHub."
         case .fixChecks:
-            "These checks failed on pull request #<number>: <checks>. Read their logs with gh, fix the cause, run the tests, then commit and push."
+            "Checks failed on pull request #<number>. List them with gh pr checks <number>, read the logs of the failed ones with gh, fix the cause, run the tests, then commit and push."
         case .merge:
             "Merge pull request #<number> with gh pr merge <number> --squash. If it is a draft, mark it ready first with gh pr ready. If GitHub refuses, tell me why and change nothing else."
         }
@@ -68,27 +70,25 @@ public enum WorkspaceAction: Equatable, Sendable, CaseIterable {
 
     /// The prompt that a click sends. `base`: the base branch of the
     /// project, "main" when empty. `number`: the number of the pull
-    /// request. `failedChecks`: the names of its failed checks.
-    public func prompt(base: String, number: UInt32, failedChecks: [String]) -> String? {
-        promptTemplate.map { Self.fill($0, base: base, number: number, failedChecks: failedChecks) }
+    /// request.
+    public func prompt(base: String, number: UInt32) -> String? {
+        promptTemplate.map { Self.fill($0, base: base, number: number) }
     }
 
     /// The tooltip of the enabled button: the first sentence of its prompt.
-    /// Cut on the template, so a ". " in a name of a check or a branch
-    /// never cuts it short.
-    public func tooltip(base: String, number: UInt32, failedChecks: [String]) -> String? {
+    /// Cut on the template, so a ". " in the name of a branch never cuts
+    /// it short.
+    public func tooltip(base: String, number: UInt32) -> String? {
         promptTemplate.map { template in
             let first = template.range(of: ". ").map { String(template[..<$0.lowerBound]) + "." } ?? template
-            return Self.fill(first, base: base, number: number, failedChecks: failedChecks)
+            return Self.fill(first, base: base, number: number)
         }
     }
 
-    /// Each field replaced in one pass, so a value that holds "<base>" (a
-    /// name of a check) is never replaced again.
-    private static func fill(_ template: String, base: String, number: UInt32, failedChecks: [String]) -> String {
-        // Every failed check can be past the cut of `CHECKS_MAX`: the agent lists them itself.
-        let checks = failedChecks.isEmpty ? "see gh pr checks \(number)" : failedChecks.joined(separator: ", ")
-        let values = ["<base>": base.isEmpty ? "main" : base, "<number>": "\(number)", "<checks>": checks]
+    /// Each field replaced in one pass, so a base branch that holds
+    /// "<number>" is never replaced again.
+    private static func fill(_ template: String, base: String, number: UInt32) -> String {
+        let values = ["<base>": base.isEmpty ? "main" : base, "<number>": "\(number)"]
         var text = ""
         var rest = Substring(template)
         while let open = rest.firstIndex(of: "<"), let close = rest[open...].firstIndex(of: ">") {

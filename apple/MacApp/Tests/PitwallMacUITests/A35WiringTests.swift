@@ -443,7 +443,7 @@ private func promptTaken(_ send: PWSendPrompt) -> PWCommandResult.OneOf_Result {
         #expect(press(root, PullRequestBarID.action))
         try await a35Until("the prompt was sent") { await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }.count == 1 }
         let sent = await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }
-        #expect(sent[0].chatID == Fixture.chatIDs[0] && sent[0].blocks.map(\.text) == [WorkspaceAction.push.prompt(base: "main", number: 0, failedChecks: [])])
+        #expect(sent[0].chatID == Fixture.chatIDs[0] && sent[0].blocks.map(\.text) == [WorkspaceAction.push.prompt(base: "main", number: 0)])
         #expect(await bench.commands { if case .pushBranch(let push) = $0 { push } else { nil } }.isEmpty, "the agent pushes, not the app")
         bench.layout()
         try shoot(root, size: Theme.Metric.referenceSize, as: "a35-push-prompt.png")
@@ -462,7 +462,7 @@ private func promptTaken(_ send: PWSendPrompt) -> PWCommandResult.OneOf_Result {
         #expect(text(root, BehindID.text) == "Behind origin/main by 3" && isShown(root, BehindID.rebase))
         // A failed check: "Fix checks", whose tooltip names it.
         #expect(text(root, PullRequestBarID.action) == "Fix checks" && isOn(root, PullRequestBarID.action))
-        #expect(find(root, PullRequestBarID.action)?.toolTip == "These checks failed on pull request #412: ci / test.")
+        #expect(find(root, PullRequestBarID.action)?.toolTip == "Checks failed on pull request #412.")
         #expect(isShown(root, PullRequestBarID.error) && find(root, PullRequestBarID.error)?.toolTip == "GitHub did not answer")
         bench.layout()
         #expect(cutLabels(try #require(find(root, ReviewID.header))).isEmpty)

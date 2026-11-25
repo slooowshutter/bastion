@@ -89,7 +89,7 @@ private func git(
 
 @Test func a28c_thePromptsOfTheContract() {
     func prompt(_ action: WorkspaceAction) -> String? {
-        action.prompt(base: "main", number: 131, failedChecks: ["CI / test", "Typecheck"])
+        action.prompt(base: "main", number: 131)
     }
     #expect(prompt(.archive) == nil, "Archive opens the archive sheet, with no prompt")
     #expect(
@@ -110,7 +110,7 @@ private func git(
     )
     #expect(
         prompt(.fixChecks)
-            == "These checks failed on pull request #131: CI / test, Typecheck. Read their logs with gh, fix the cause, run the tests, then commit and push."
+            == "Checks failed on pull request #131. List them with gh pr checks 131, read the logs of the failed ones with gh, fix the cause, run the tests, then commit and push."
     )
     #expect(
         prompt(.merge)
@@ -119,37 +119,33 @@ private func git(
 }
 
 @Test func a28c_theBaseIsMainWhenEmptyAndEachValueGoesInOnce() {
-    let empty = WorkspaceAction.resolveConflicts.prompt(base: "", number: 7, failedChecks: [])
+    let empty = WorkspaceAction.resolveConflicts.prompt(base: "", number: 7)
     #expect(empty?.hasPrefix("Pull request #7 has conflicts with main. Fetch, merge origin/main into this branch") == true)
-    let release = WorkspaceAction.createPullRequest.prompt(base: "release/2.0", number: 0, failedChecks: [])
+    let release = WorkspaceAction.createPullRequest.prompt(base: "release/2.0", number: 0)
     #expect(release?.hasPrefix("Open a pull request of this branch into release/2.0 with gh.") == true)
-    // A value that holds a field is not filled again.
-    let odd = WorkspaceAction.fixChecks.prompt(base: "main", number: 9, failedChecks: ["lint <base>"])
-    #expect(odd == "These checks failed on pull request #9: lint <base>. Read their logs with gh, fix the cause, run the tests, then commit and push.")
-    // Every failed check past the cut of `CHECKS_MAX`: the agent lists them.
-    let unlisted = WorkspaceAction.fixChecks.prompt(base: "main", number: 9, failedChecks: [])
-    #expect(unlisted?.hasPrefix("These checks failed on pull request #9: see gh pr checks 9. Read their logs") == true)
+    // A base that holds a field is not filled again.
+    let odd = WorkspaceAction.createPullRequest.prompt(base: "x<number>", number: 9)
+    #expect(odd?.hasPrefix("Open a pull request of this branch into x<number> with gh.") == true)
     for action in WorkspaceAction.allCases {
-        let text = action.prompt(base: "main", number: 1, failedChecks: ["a"]) ?? ""
-        #expect(!text.contains("<base>") && !text.contains("<number>") && !text.contains("<checks>"), "\(action)")
+        let text = action.prompt(base: "main", number: 1) ?? ""
+        #expect(!text.contains("<base>") && !text.contains("<number>"), "\(action)")
     }
 }
 
 @Test func a28c_theTooltipIsTheFirstSentenceOfThePrompt() {
     func tooltip(_ action: WorkspaceAction) -> String? {
-        action.tooltip(base: "main", number: 131, failedChecks: ["Web tests. Again", "Typecheck"])
+        action.tooltip(base: "main", number: 131)
     }
     #expect(tooltip(.archive) == nil)
     #expect(tooltip(.commitAndPush) == "Commit every change in this workspace with a short message that says what changed, then push this branch to origin.")
     #expect(tooltip(.push) == "Push this branch to origin.")
     #expect(tooltip(.createPullRequest) == "Open a pull request of this branch into main with gh.")
     #expect(tooltip(.resolveConflicts) == "Pull request #131 has conflicts with main.")
-    // A ". " in the name of a check does not cut the sentence.
-    #expect(tooltip(.fixChecks) == "These checks failed on pull request #131: Web tests. Again, Typecheck.")
+    #expect(tooltip(.fixChecks) == "Checks failed on pull request #131.")
     #expect(tooltip(.merge) == "Merge pull request #131 with gh pr merge 131 --squash.")
     for action in WorkspaceAction.allCases {
-        let prompt = action.prompt(base: "main", number: 131, failedChecks: ["Typecheck"])
-        let first = action.tooltip(base: "main", number: 131, failedChecks: ["Typecheck"])
+        let prompt = action.prompt(base: "main", number: 131)
+        let first = action.tooltip(base: "main", number: 131)
         #expect(first.map { prompt?.hasPrefix($0) == true } ?? (prompt == nil), "\(action)")
     }
 }

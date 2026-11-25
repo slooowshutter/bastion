@@ -393,7 +393,7 @@ public final class ReviewController {
         bar.action = action
         bar.isEnabled = off == nil
         bar.isSending = key.map(sendingAction.contains) ?? false
-        bar.tooltip = off ?? action.tooltip(base: Self.baseBranch(selection), number: git.pullRequest.number, failedChecks: Self.failedChecks(git))
+        bar.tooltip = off ?? action.tooltip(base: Self.baseBranch(selection), number: git.pullRequest.number)
         return bar
     }
 
@@ -412,10 +412,6 @@ public final class ReviewController {
         return branch.isEmpty ? "main" : branch
     }
 
-    /// The names of the failed checks of the pull request, for "Fix checks".
-    private static func failedChecks(_ git: PWGitState) -> [String] {
-        git.pullRequest.checks.filter { $0.state == .failed }.map(\.name)
-    }
 
     /// CONTRACTS-6.md 5.1: a GitHub origin, and an organization with a
     /// GitHub login.
@@ -1271,7 +1267,7 @@ public final class ReviewController {
             // One at a time: a second click would send the step twice, and
             // two turns would commit or merge at once.
             guard !sendingAction.contains(key),
-                let prompt = step.prompt(base: Self.baseBranch(selection), number: git.pullRequest.number, failedChecks: Self.failedChecks(git))
+                let prompt = step.prompt(base: Self.baseBranch(selection), number: git.pullRequest.number)
             else { return }
             sendingAction.insert(key)
             Task {

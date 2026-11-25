@@ -173,13 +173,13 @@ Decided by the owner on 25 Nov 2026 (`notes/2026-11-25-owner-notes-pr-buttons.md
 | 7 | An open or draft PR with `checks_pending` above 0 | Merge, off, with the tooltip "Checks are still running" | Nothing |
 | 8 | An open or draft PR | Merge | Prompt 6 |
 
-No row holds: no button. The prompt goes to the chat on the screen, or to a new chat when the workspace has none, exactly as "Rebase" (section 6): the same `sendPrompt`, so a checkpoint comes first and a prompt sent while a turn runs waits in the queue (CONTRACTS-3.md 7.4). One at a time for a workspace: the button is off while its prompt is on its way. The tooltip of an enabled button is the first sentence of its prompt. `<base>` is the base branch of the project (`main` when empty), `<number>` the number of the PR, `<checks>` the names of the failed checks, joined with ", " (none in the list, when all are past the cut of `CHECKS_MAX`: `see gh pr checks <number>`).
+No row holds: no button. The prompt goes to the chat on the screen, or to a new chat when the workspace has none, exactly as "Rebase" (section 6): the same `sendPrompt`, so a checkpoint comes first and a prompt sent while a turn runs waits in the queue (CONTRACTS-3.md 7.4). One at a time for a workspace: the button is off while its prompt is on its way. The tooltip of an enabled button is the first sentence of its prompt. `<base>` is the base branch of the project (`main` when empty), `<number>` the number of the PR, No text from GitHub goes into a prompt: the name of a check is anyone's who can push a workflow, so the agent lists the failed checks itself.
 
 1. `Commit every change in this workspace with a short message that says what changed, then push this branch to origin. If a hook fails, fix the cause and try again. Never use --no-verify or a plain --force.`
 2. `Push this branch to origin. If origin has commits that this branch does not have, merge them in first, then push. Never use --no-verify or a plain --force.`
 3. `Open a pull request of this branch into <base> with gh. First commit and push anything that is left. Give it a short title, and a body that says what changed and how it was tested. Then tell me its number.`
 4. `Pull request #<number> has conflicts with <base>. Fetch, merge origin/<base> into this branch, and resolve every conflict so that the work of both sides stays. Run the tests, then commit and push. Do not rebase: the branch is already on GitHub.`
-5. `These checks failed on pull request #<number>: <checks>. Read their logs with gh, fix the cause, run the tests, then commit and push.`
+5. `Checks failed on pull request #<number>. List them with gh pr checks <number>, read the logs of the failed ones with gh, fix the cause, run the tests, then commit and push.`
 6. `Merge pull request #<number> with gh pr merge <number> --squash. If it is a draft, mark it ready first with gh pr ready. If GitHub refuses, tell me why and change nothing else.`
 
 "Rebase" (section 6) stays as it is, beside the button.
