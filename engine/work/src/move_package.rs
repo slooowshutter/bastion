@@ -599,6 +599,20 @@ fn shared_entries(main: &Path, checked: &[String]) -> Result<Vec<PackEntry>, Eng
     Ok(outermost(entries))
 }
 
+/// What the shared folders `checked` of the main folder `main` add to a
+/// package: the bytes of `shared.pack` as `pack_bytes` counts them, so a
+/// name in them that cannot travel refuses at the prepare. An entry that
+/// `shared_entries` refuses (a link on the way to it) counts nothing here:
+/// step 4 refuses it, with its package folder made then.
+pub(crate) fn shared_bytes(main: &Path, checked: &[String]) -> Result<u64, EngineError> {
+    let folders: Vec<String> = checked
+        .iter()
+        .filter(|entry| shared_entries(main, std::slice::from_ref(*entry)).is_ok())
+        .cloned()
+        .collect();
+    Ok(crate::move_pack::pack_bytes(&shared_entries(main, &folders)?)?)
+}
+
 /// True when a part of the path is a folder that a build makes again: never
 /// in a package (7.4).
 pub(crate) fn rebuilt(path: &str, settings: &pb::ProjectSettings) -> bool {

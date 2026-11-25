@@ -23,7 +23,7 @@ use prost::Message;
 
 use crate::checkpoint::git_fed;
 use crate::engine::{Engine, MOVE_OUT, failed, now_ms};
-use crate::helpers::hidden;
+use crate::helpers::{blocking, hidden};
 use crate::lost::{self, Lost};
 use crate::move_chats_out::chats_out;
 use crate::move_out_end::FINISHED;
@@ -254,10 +254,6 @@ impl Engine {
         let too_large = self.too_large_bytes(&workspace, &project).await.map_err(hidden(LOOK_FAILED))?;
         disk_refusal(too_large, free)?;
         limit_refusal(too_large)?;
-        let thin = !self.pb_project(&project).await.origin_url.is_empty();
-        let bytes = self.measure(&workspace, &project, thin).await.map_err(hidden(LOOK_FAILED))?.bytes;
-        disk_refusal(bytes, free)?;
-        limit_refusal(bytes)?;
         if ask
             .include_shared
             .iter()
@@ -265,6 +261,16 @@ impl Engine {
         {
             return Err(EngineError::invalid(NOT_SHARED));
         }
+        let thin = !self.pb_project(&project).await.origin_url.is_empty();
+        let bytes = self.measure(&workspace, &project, thin).await.map_err(hidden(LOOK_FAILED))?.bytes;
+        // `shared.pack` too, as step 4 makes it.
+        let (main, checked) = (PathBuf::from(&project.main_path), ask.include_shared.clone());
+        let shared = blocking(move || move_package::shared_bytes(&main, &checked))
+            .await
+            .map_err(hidden(LOOK_FAILED))?;
+        let bytes = bytes.saturating_add(shared);
+        disk_refusal(bytes, free)?;
+        limit_refusal(bytes)?;
         if !is_valid_id(&ask.target_host_id) || ask.target_host_id == self.registry().host_id() {
             return Err(EngineError::invalid(BAD_TARGET));
         }
@@ -865,6 +871,45 @@ mod tests {
         assert_eq!(text(2 * GB + 1), "this host needs 3 GB free to make the package");
         assert_eq!(text(MOVE_DISK_SPARE_BYTES), "this host needs 2 GB free to make the package");
         assert_eq!(text(5 * GB - 1), "this host needs 5 GB free to make the package");
+    }
+
+    /// The lead's finding 5: a shared folder that a move takes is measured
+    /// at the prepare as `shared.pack` holds it, and a name in it that
+    /// cannot travel refuses before anything is stopped. The old prepare
+    /// measured none, made the move row, stopped the chats, and failed at
+    /// step 4.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_a_shared_name_that_cannot_travel_refuses_at_the_prepare() {
+        let w = EngineWorld::new("exit 1").await;
+        let project = w.project("alpha", r#"{"sharedFolders": ["data"]}"#).await;
+        write(&w.main("alpha").join("data/bad\u{1}name.txt"), "x");
+        let workspace = w.workspace(&project.project_id).await;
+        let id = workspace.workspace_id.clone();
+        let error = refused("move_out_prepare", prepare(&w, &id, &new_id(), &["data"], false).await);
+        assert_eq!(error.code, ErrorCode::FailedPrecondition as i32);
+        assert!(error.message.contains("cannot travel"), "{}", error.message);
+        let stored = w.stored_workspace(&id);
+        assert_eq!(stored.state, WorkspaceState::Ready as i32, "{stored:?}");
+        assert!(intents(&w).is_empty(), "{:?}", intents(&w));
+        assert!(move_rows(&w).is_empty(), "{:?}", move_rows(&w));
+        w.registry.shutdown().await;
+    }
+
+    /// `shared_bytes` counts the files of the shared folders, no link
+    /// followed, as `shared.pack` holds them.
+    #[test]
+    fn fix_agents_engine_the_shared_folders_of_a_move_are_measured() {
+        let top = tempfile::tempdir().expect("a folder");
+        let main = top.path().join("main");
+        std::fs::create_dir_all(main.join("data/deep")).expect("folders");
+        std::fs::write(main.join("data/a.txt"), "12345").expect("write");
+        std::fs::write(main.join("data/deep/b.txt"), "123").expect("write");
+        std::os::unix::fs::symlink(top.path(), main.join("data/link")).expect("a link");
+        assert_eq!(move_package::shared_bytes(&main, &["data".into()]).expect("measured"), 8);
+        assert_eq!(move_package::shared_bytes(&main, &["missing".into()]).expect("nothing"), 0);
+        std::fs::create_dir_all(main.join("data/.GIT")).expect("a folder");
+        let error = move_package::shared_bytes(&main, &["data".into()]).expect_err("a .git part");
+        assert_eq!(error.code, ErrorCode::FailedPrecondition);
     }
 
     /// A shared folder is walked with no link followed; one with a link on

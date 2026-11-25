@@ -609,6 +609,36 @@ impl Reader<'_> {
     }
 }
 
+/// The bytes of what `write_pack` would write of `entries` (the data of
+/// each file, read from the metadata, no link followed), with no pack
+/// made: `PackError::CannotTravel` for a path that breaks the path rule,
+/// as the writer would refuse it. For the measure of a prepare (7.3), so a
+/// name that cannot travel refuses before anything is stopped.
+pub fn pack_bytes(entries: &[PackEntry]) -> Result<u64, PackError> {
+    fn walk(path: &mut Vec<u8>, from: &Path) -> Result<u64, PackError> {
+        if path_rule(path).is_err() {
+            return Err(PackError::CannotTravel(shown(path)));
+        }
+        let meta = std::fs::symlink_metadata(from).map_err(io("look at", from))?;
+        if !meta.is_dir() {
+            return Ok(if meta.is_file() { meta.len() } else { 0 });
+        }
+        let mut bytes = 0u64;
+        for child in std::fs::read_dir(from).map_err(io("read the folder", from))? {
+            let name = child.map_err(io("read the folder", from))?.file_name();
+            let end = path.len();
+            path.push(b'/');
+            path.extend_from_slice(name.as_bytes());
+            bytes = bytes.saturating_add(walk(path, &from.join(&name))?);
+            path.truncate(end);
+        }
+        Ok(bytes)
+    }
+    entries.iter().try_fold(0u64, |bytes, entry| {
+        Ok(bytes.saturating_add(walk(&mut entry.path.as_bytes().to_vec(), &entry.from)?))
+    })
+}
+
 /// The path rule of CONTRACTS-6.md 3.1, on bytes: the path, or why not.
 fn path_rule(bytes: &[u8]) -> Result<&str, &'static str> {
     let path = std::str::from_utf8(bytes).map_err(|_| "not UTF-8")?;
