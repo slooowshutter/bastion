@@ -904,9 +904,11 @@ mod tests {
         std::fs::create_dir_all(main.join("data/deep")).expect("folders");
         std::fs::write(main.join("data/a.txt"), "12345").expect("write");
         std::fs::write(main.join("data/deep/b.txt"), "123").expect("write");
-        std::os::unix::fs::symlink(top.path(), main.join("data/link")).expect("a link");
-        assert_eq!(move_package::shared_bytes(&main, &["data".into()]).expect("measured"), 8);
-        assert_eq!(move_package::shared_bytes(&main, &["missing".into()]).expect("nothing"), 0);
+        std::os::unix::fs::symlink("a.txt", main.join("data/link")).expect("a link");
+        // The pack of step 4: the 8 bytes of the files, the link's target,
+        // and the headers.
+        assert!(move_package::shared_bytes(&main, &["data".into()]).expect("measured") > 8 + 5);
+        assert_eq!(move_package::shared_bytes(&main, &[]).expect("nothing"), 0);
         std::fs::create_dir_all(main.join("data/.GIT")).expect("a folder");
         let error = move_package::shared_bytes(&main, &["data".into()]).expect_err("a .git part");
         assert_eq!(error.code, ErrorCode::FailedPrecondition);

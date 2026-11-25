@@ -605,12 +605,16 @@ fn shared_entries(main: &Path, checked: &[String]) -> Result<Vec<PackEntry>, Eng
 /// `shared_entries` refuses (a link on the way to it) counts nothing here:
 /// step 4 refuses it, with its package folder made then.
 pub(crate) fn shared_bytes(main: &Path, checked: &[String]) -> Result<u64, EngineError> {
+    // No folder checked: step 4 makes no `shared.pack`.
+    if checked.is_empty() {
+        return Ok(0);
+    }
     let folders: Vec<String> = checked
         .iter()
         .filter(|entry| shared_entries(main, std::slice::from_ref(*entry)).is_ok())
         .cloned()
         .collect();
-    Ok(crate::move_pack::pack_bytes(&shared_entries(main, &folders)?)?)
+    Ok(crate::move_pack::pack_bytes(PackKind::Shared, &shared_entries(main, &folders)?)?.bytes)
 }
 
 /// True when a part of the path is a folder that a build makes again: never
