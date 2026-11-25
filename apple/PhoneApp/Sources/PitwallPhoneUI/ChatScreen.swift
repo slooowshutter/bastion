@@ -1082,6 +1082,8 @@ private struct Composer: View {
             guard !Task.isCancelled, chat == requestedChat else { return }
             choices = loaded
         } catch {
+            // Another chat, or the screen went: the command was dropped, no failure to show.
+            if Task.isCancelled { return }
             choicesFailure = PhoneCreateError.of(error).message
         }
     }

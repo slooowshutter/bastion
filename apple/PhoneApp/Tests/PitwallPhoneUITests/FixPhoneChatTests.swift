@@ -271,3 +271,24 @@ private struct FixDownDialer: TransportDialer {
     #expect(!commands.contains { if case .interruptChat = $0 { true } else { false } }, "the stop was not queued")
     await model.stop()
 }
+
+// MARK: - A cancelled command is no failure (item 1, on the phone)
+
+@MainActor @Test func fix_aPhotoLoadCancelledByItsTileIsNoFailure() async {
+    // `Connection.run` now ends a cancelled caller with `CancellationError`,
+    // as a tile that scrolls away cancels its load.
+    let cache = IdeaPhotoCache(bytes: { _ in
+        try await Task.sleep(for: .seconds(30))
+        return Data()
+    })
+    let load = Task { await cache.load("fix-photo", .thumb) }
+    try? await Task.sleep(for: .milliseconds(50))
+    load.cancel()
+    await load.value
+    #expect(cache.failed.isEmpty, "the tile does not show a failure; it loads again when it comes back")
+
+    // A load that fails on its own still marks the tile.
+    let broken = IdeaPhotoCache(bytes: { _ in throw CancellationError() })
+    await broken.load("fix-photo", .thumb)
+    #expect(broken.failed == ["fix-photo"])
+}

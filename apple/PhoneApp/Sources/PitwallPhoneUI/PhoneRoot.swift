@@ -675,6 +675,8 @@ private struct PhoneTalkLive: View {
                 full = try await ideas.readTalk(talkID)
                 failure = nil
             } catch {
+                // The screen went or asks again: the command was dropped, no failure to show.
+                if Task.isCancelled { return }
                 ideasLog.error("read_talk failed: \(String(describing: error), privacy: .public)")
                 failure = IdeasStore.reason(error, host: ideas.hostName)
             }
@@ -730,6 +732,8 @@ private struct PhoneIdeaLive: View {
                 full = try await ideas.read(ideaID)
                 failure = nil
             } catch {
+                // The screen went or asks again: the command was dropped, no failure to show.
+                if Task.isCancelled { return }
                 ideasLog.error("read_idea failed: \(String(describing: error), privacy: .public)")
                 failure = IdeasStore.reason(error, host: ideas.hostName)
             }
