@@ -215,7 +215,8 @@ impl Store {
     pub fn insert_usage(&self, rows: &UsageRows) -> Result<()> {
         let tx = self.conn().unchecked_transaction()?;
         {
-            let mut statement = tx.prepare(
+            // Cached, as the two below: they run at the end of every turn.
+            let mut statement = tx.prepare_cached(
                 "INSERT OR IGNORE INTO usage_turn (chat_id, turn_id, model, ts_ms, organization_id, workspace_id, \
                  agent, agent_version, account, subagent_of, input_new, cache_read, cache_write, output, reasoning, \
                  cost_reported_usd, duration_ms, status, segment, \"offset\") \
@@ -247,7 +248,7 @@ impl Store {
             }
         }
         {
-            let mut statement = tx.prepare(
+            let mut statement = tx.prepare_cached(
                 "INSERT OR IGNORE INTO tool_call (chat_id, turn_id, item_id, ts_ms, tool, source, duration_ms, \
                  status, approval, input_bytes, output_bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
@@ -268,7 +269,7 @@ impl Store {
             }
         }
         {
-            let mut statement = tx.prepare(
+            let mut statement = tx.prepare_cached(
                 "INSERT OR IGNORE INTO limit_sample (ts_ms, account, agent, \"window\", used_percent, resets_at_ms, \
                  status, source, \"trigger\", chat_id, turn_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;

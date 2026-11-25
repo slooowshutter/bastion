@@ -75,18 +75,15 @@ impl Store {
     /// the talk holds `TALK_LINES_MAX` lines already, and nothing is stored.
     pub fn add_talk_line(&self, talk_id: &str, part: u32, who: &str, text: &str, at_ms: i64) -> Result<Option<pb::TalkLine>> {
         let tx = self.conn().unchecked_transaction()?;
-        let (count, seq): (i64, u32) = tx.query_row(
-            "SELECT COUNT(*), COALESCE(MAX(seq), 0) + 1 FROM talk_line WHERE talk_id = ?1",
-            [talk_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        // Cached, as the insert: a talk adds a line each time someone speaks.
+        let (count, seq): (i64, u32) = tx
+            .prepare_cached("SELECT COUNT(*), COALESCE(MAX(seq), 0) + 1 FROM talk_line WHERE talk_id = ?1")?
+            .query_row([talk_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
         if count >= TALK_LINES_MAX as i64 {
             return Ok(None);
         }
-        tx.execute(
-            "INSERT INTO talk_line (talk_id, seq, part, who, text, at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![talk_id, seq, part, who, text, at_ms],
-        )?;
+        tx.prepare_cached("INSERT INTO talk_line (talk_id, seq, part, who, text, at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
+            .execute(params![talk_id, seq, part, who, text, at_ms])?;
         tx.commit()?;
         Ok(Some(pb::TalkLine {
             seq,

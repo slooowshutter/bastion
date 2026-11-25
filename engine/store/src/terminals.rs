@@ -142,7 +142,8 @@ const UPSERT_TERMINAL: &str = "INSERT INTO terminal \
 impl Store {
     /// Every terminal, in the order of `created_ms`, then of the ID.
     pub fn terminals(&self) -> Result<Vec<TerminalRow>> {
-        let mut statement = self.conn().prepare(SELECT_TERMINALS)?;
+        // Cached, as the writes below: each write of the registry runs them.
+        let mut statement = self.conn().prepare_cached(SELECT_TERMINALS)?;
         let rows = statement.query_map([], |row| {
             Ok(RawTerminal {
                 terminal_id: row.get(0)?,
@@ -175,31 +176,31 @@ impl Store {
         let state = if terminal.running { "running" } else { "exited" };
         let what = format!("terminal {}", terminal.terminal_id);
         self.conn()
-            .execute(
-                UPSERT_TERMINAL,
-                params![
-                    terminal.terminal_id,
-                    terminal.workspace_id,
-                    terminal.name,
-                    terminal.folder,
-                    i64::from(terminal.folder_private),
-                    terminal.git_login_id,
-                    i64::from(terminal.cols),
-                    i64::from(terminal.rows),
-                    created_ms,
-                    i64::from(terminal.restarts),
-                    state,
-                    i64::from(terminal.pid),
-                    pid_start,
-                ],
-            )
+            .prepare_cached(UPSERT_TERMINAL)?
+            .execute(params![
+                terminal.terminal_id,
+                terminal.workspace_id,
+                terminal.name,
+                terminal.folder,
+                i64::from(terminal.folder_private),
+                terminal.git_login_id,
+                i64::from(terminal.cols),
+                i64::from(terminal.rows),
+                created_ms,
+                i64::from(terminal.restarts),
+                state,
+                i64::from(terminal.pid),
+                pid_start,
+            ])
             .map_err(|error| sqlite_error(error, &what))?;
         Ok(())
     }
 
     /// Removes the row. A terminal that is not there is no error.
     pub fn remove_terminal(&self, terminal_id: &str) -> Result<()> {
-        self.conn().execute("DELETE FROM terminal WHERE terminal_id = ?1", [terminal_id])?;
+        self.conn()
+            .prepare_cached("DELETE FROM terminal WHERE terminal_id = ?1")?
+            .execute([terminal_id])?;
         Ok(())
     }
 
@@ -228,11 +229,10 @@ impl Store {
     /// The stored result of a command: the bytes of its `CommandResult`.
     /// `None` when there is none, or when it is older than `ttl_ms` at `now_ms`.
     pub fn stored_result(&self, command_id: &str, now_ms: u64, ttl_ms: u64) -> Result<Option<Vec<u8>>> {
-        let found = self.conn().query_row(
-            "SELECT at_ms, result FROM command_result WHERE command_id = ?1",
-            [command_id],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
-        );
+        let found = self
+            .conn()
+            .prepare_cached("SELECT at_ms, result FROM command_result WHERE command_id = ?1")?
+            .query_row([command_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)));
         match found {
             Ok((at_ms, result)) => {
                 let at_ms = to_u64(at_ms, "at_ms")?;
@@ -251,10 +251,9 @@ impl Store {
     /// Stores a result. A second call with the same ID keeps the first result.
     pub fn store_result(&self, command_id: &str, at_ms: u64, result: &[u8]) -> Result<()> {
         let at_ms = into_i64(at_ms, "at_ms")?;
-        self.conn().execute(
-            "INSERT OR IGNORE INTO command_result (command_id, at_ms, result) VALUES (?1, ?2, ?3)",
-            params![command_id, at_ms, result],
-        )?;
+        self.conn()
+            .prepare_cached("INSERT OR IGNORE INTO command_result (command_id, at_ms, result) VALUES (?1, ?2, ?3)")?
+            .execute(params![command_id, at_ms, result])?;
         Ok(())
     }
 
