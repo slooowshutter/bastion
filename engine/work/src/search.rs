@@ -15,16 +15,14 @@
 //! **Errors hold no path of the host.** What git printed, and the cause of
 //! a file that could not be read, go to the log only.
 
-use std::io::Read;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
-    BINARY_SNIFF_BYTES, FILE_LIST_MAX, FILE_READ_MAX_BYTES, SEARCH_COUNT_MAX, SEARCH_LINE_MAX_BYTES, SEARCH_LINE_SCAN_MAX_BYTES,
-    SEARCH_LINES_MAX, SEARCH_QUERY_MAX_BYTES, SEARCH_QUERY_MIN_CHARS, SEARCH_RESULT_BYTES, SEARCH_TIMEOUT, TOOL_DRAIN,
-    TOOL_OUTPUT_MAX_BYTES, TOOL_TIMEOUT,
+    BINARY_SNIFF_BYTES, FILE_LIST_MAX, SEARCH_COUNT_MAX, SEARCH_LINE_MAX_BYTES, SEARCH_LINE_SCAN_MAX_BYTES, SEARCH_LINES_MAX,
+    SEARCH_QUERY_MAX_BYTES, SEARCH_QUERY_MIN_CHARS, SEARCH_RESULT_BYTES, SEARCH_TIMEOUT, TOOL_DRAIN, TOOL_OUTPUT_MAX_BYTES, TOOL_TIMEOUT,
 };
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -36,6 +34,7 @@ use tracing::warn;
 
 use crate::files;
 use crate::git::Env;
+use crate::helpers::field_len;
 use crate::tools::{self, Tools};
 
 /// The message of `TOOL_FAILED` when `git grep` failed (2.1). What git
@@ -181,12 +180,6 @@ fn char_floor(bytes: &[u8], at: usize) -> usize {
         cut -= 1;
     }
     cut
-}
-
-/// The length of a field of tag 1 to 15 that holds `len` bytes: the tag,
-/// the length, the bytes.
-fn field_len(len: usize) -> usize {
-    1 + prost::length_delimiter_len(len) + len
 }
 
 // ------------------------------------------------- 1.1.3 counts and budgets
@@ -650,20 +643,10 @@ fn scan_files(workspace: &Path, project: &ProjectRow, needle: &Needle, paths: &[
 /// `None`: not searched, because it is not a plain file, is above
 /// `FILE_READ_MAX_BYTES`, or holds a NUL in its first `BINARY_SNIFF_BYTES`.
 fn read_text(workspace: &Path, project: &ProjectRow, path: &str) -> Result<Option<Vec<u8>>, EngineError> {
-    let place = files::resolve(workspace, project, path)?;
-    let seen = std::fs::symlink_metadata(&place).map_err(|error| EngineError::internal("a file of the search", error))?;
-    if !seen.file_type().is_file() || seen.len() > FILE_READ_MAX_BYTES {
-        return Ok(None);
+    match files::read_small(workspace, project, path)? {
+        files::Small::Bytes(bytes) if !bytes.iter().take(BINARY_SNIFF_BYTES).any(|&byte| byte == 0) => Ok(Some(bytes)),
+        _ => Ok(None),
     }
-    let file = files::open_checked(&place, &seen)?;
-    let mut bytes = Vec::new();
-    file.take(FILE_READ_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| EngineError::internal("a file of the search", error))?;
-    if bytes.len() as u64 > FILE_READ_MAX_BYTES || bytes.iter().take(BINARY_SNIFF_BYTES).any(|&byte| byte == 0) {
-        return Ok(None);
-    }
-    Ok(Some(bytes))
 }
 
 #[cfg(test)]

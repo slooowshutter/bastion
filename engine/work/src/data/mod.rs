@@ -207,6 +207,27 @@ impl Drop for Run {
     }
 }
 
+/// A name in SQL, the same in Postgres and SQLite (3.7 rule 4): in `"…"`,
+/// every `"` doubled.
+fn ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The primary key's columns of `object`, in key order.
+fn key_columns(object: &pb::DataObject) -> Vec<&pb::DataColumn> {
+    let mut keys: Vec<&pb::DataColumn> = object.columns.iter().filter(|column| column.key_position > 0).collect();
+    keys.sort_by_key(|column| column.key_position);
+    keys
+}
+
+/// The column of an answer for a column of the kept schema.
+fn result_column(column: &pb::DataColumn) -> pb::DataResultColumn {
+    pb::DataResultColumn {
+        name: column.name.clone(),
+        r#type: column.r#type.clone(),
+    }
+}
+
 /// A lock whose holder panicked still guards sound data: each change under
 /// it is one insert or one remove.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

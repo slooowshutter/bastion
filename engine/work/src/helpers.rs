@@ -63,6 +63,12 @@ fn remove_left(path: &Path) {
     }
 }
 
+/// The bytes of a field of tag 1 to 15 that holds `len` bytes in a
+/// protobuf message: the tag, the length, the bytes.
+pub(crate) fn field_len(len: usize) -> usize {
+    1 + prost::length_delimiter_len(len) + len
+}
+
 /// Disk work on a blocking thread: a package or a folder can be gigabytes.
 pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, EngineError> + Send + 'static) -> Result<T, EngineError> {
     tokio::task::spawn_blocking(work)

@@ -1258,6 +1258,42 @@ fn read_blocking(workspace: &Path, project: &ProjectRow, read: &pb::ReadFile) ->
     })
 }
 
+/// A plain file of a workspace opened with the rules of `read_file` (3.1:
+/// the path rule, `O_NOFOLLOW`, the inode check), and its size as the look
+/// saw it. `None`: something else than a plain file is there. The search
+/// and the database finder open their files with it.
+pub(crate) fn open_plain(workspace: &Path, project: &ProjectRow, path: &str) -> Result<Option<(std::fs::File, u64)>, EngineError> {
+    let place = resolve(workspace, project, path)?;
+    let seen = std::fs::symlink_metadata(&place).map_err(read_failed)?;
+    if !seen.file_type().is_file() {
+        return Ok(None);
+    }
+    Ok(Some((open_checked(&place, &seen)?, seen.len())))
+}
+
+/// What `read_small` found.
+pub(crate) enum Small {
+    Bytes(Vec<u8>),
+    /// Something else than a plain file.
+    NotPlain,
+    /// Above `FILE_READ_MAX_BYTES`, when looked at or when read.
+    TooBig,
+}
+
+/// A plain file of a workspace (`open_plain`), read whole.
+pub(crate) fn read_small(workspace: &Path, project: &ProjectRow, path: &str) -> Result<Small, EngineError> {
+    let Some((mut file, length)) = open_plain(workspace, project, path)? else {
+        return Ok(Small::NotPlain);
+    };
+    if length > FILE_READ_MAX_BYTES {
+        return Ok(Small::TooBig);
+    }
+    match read_bounded(&mut file).map_err(read_failed)? {
+        (_, true) => Ok(Small::TooBig),
+        (bytes, false) => Ok(Small::Bytes(bytes)),
+    }
+}
+
 /// Reads the whole file, and says when the read found more than
 /// `FILE_READ_MAX_BYTES` bytes even though the look said less.
 fn read_bounded(file: &mut std::fs::File) -> std::io::Result<(Vec<u8>, bool)> {
