@@ -121,6 +121,7 @@ impl Engine {
             .cloned()
             .unwrap_or_default();
         let unpushed = git::unpushed(self.tools()?, &folder, &workspace.branch, &project.settings.base_branch, &env).await?;
+        let uncommitted = git::uncommitted(self.tools()?, &folder, &env).await?;
         let asked = self
             .inner
             .git
@@ -134,6 +135,7 @@ impl Engine {
             pull_request: asked.by_branch.get(&workspace.branch).cloned(),
             pr_error: asked.error,
             unpushed,
+            uncommitted,
             branch: workspace.branch,
             behind,
             ahead,

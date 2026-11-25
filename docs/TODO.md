@@ -101,7 +101,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 | Conductor setting | What it does | You use it | In Pitwall today | Proposal |
 |---|---|---|---|---|
 | General prompt | A text added to every chat of the project | No | Partly: the start instruction of section 22.3 has fixed content | Add: one own text for each project, added to the start instruction |
-| Prompts for code review, create PR, fix errors, resolve conflicts | The text behind each action button | No | Partly: the rebase button has one fixed text (B5) | Add: the text of each action can be changed for a project. Designed in section 28 |
+| Prompts for code review, create PR, fix errors, resolve conflicts | The text behind each action button | No | Partly: fixed texts for Rebase (B5) and, since 25 Nov, the one action button of CONTRACTS-6.md 5.6 (commit and push, push, create PR, resolve conflicts, fix checks, merge) | Add: the text of each action can be changed for a project. Designed in section 28 |
 | Prompt for the branch name | How an LLM names the branch | No | No, by your decision: a random city and no LLM (B6) | Not needed |
 
 ### Agents and model addresses
@@ -119,7 +119,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 |---|---|---|---|---|
 | Branch prefix, and its kind | A prefix for new branches | Yes: "none" | Yes: no prefix by default, one can be set for a team (B6) | Done |
 | Delete the branch at archive | Removes the branch with the workspace | No | No. Archive keeps the branch (B13) | Add as a setting, off by default, and only for a merged local branch |
-| Archive when the PR merges | Archives the workspace by itself | No | No | Add. You archived 1,210 of 1,262 workspaces by hand |
+| Archive when the PR merges | Archives the workspace by itself | No | Partly: since 25 Nov the action button says "Archive" once the PR is merged (CONTRACTS-6.md 5.6), one click, not by itself | Add. You archived 1,210 of 1,262 workspaces by hand |
 | Set the upstream at the first push | Makes `git push` work with no extra step | No | Yes, always | Done |
 
 ### Models and chats

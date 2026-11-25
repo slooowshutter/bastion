@@ -218,6 +218,17 @@ pub fn rewrite_host_event(version: u32, event: &mut Event) {
     }
 }
 
+/// A `git:` state as a connection of `version` gets it: protocol 1 has no
+/// `uncommitted` and no `conflicts` (CONTRACTS-6.md 5.6 rule 4).
+pub fn rewrite_git_state(version: u32, state: &mut pb::GitState) {
+    if version < 2 {
+        state.uncommitted = 0;
+        if let Some(pull_request) = &mut state.pull_request {
+            pull_request.conflicts = false;
+        }
+    }
+}
+
 /// A command result as a connection of `version` gets it: the results
 /// that hold a workspace, a checkpoint or the events of a chat
 /// (CONTRACTS-8.md 3.3). Nothing changes on version 2.
@@ -230,6 +241,7 @@ pub fn rewrite_result(version: u32, result: &mut pb::CommandResult) {
         Some(Outcome::Checkpoint(checkpoint)) => old_checkpoint(checkpoint),
         Some(Outcome::Checkpoints(list)) => list.checkpoints.iter_mut().for_each(old_checkpoint),
         Some(Outcome::Events(list)) => list.events.retain_mut(|event| rewrite_agent_event(version, event)),
+        Some(Outcome::PullRequest(pull_request)) => pull_request.conflicts = false,
         _ => {}
     }
 }
@@ -306,6 +318,42 @@ mod tests {
     }
 
     /// `ring` is a dependency for the cards of part 7; this proves it builds.
+    #[test]
+    fn e44c_protocol_1_gets_no_uncommitted_and_no_conflicts() {
+        let pull_request = pb::PullRequest {
+            number: 7,
+            conflicts: true,
+            ..Default::default()
+        };
+        let state = pb::GitState {
+            uncommitted: 3,
+            unpushed: 1,
+            pull_request: Some(pull_request.clone()),
+            ..Default::default()
+        };
+        let mut old = state.clone();
+        rewrite_git_state(1, &mut old);
+        assert_eq!((old.uncommitted, old.unpushed), (0, 1));
+        assert_eq!(old.pull_request.as_ref().map(|pr| (pr.number, pr.conflicts)), Some((7, false)));
+        let mut new = state.clone();
+        rewrite_git_state(2, &mut new);
+        assert_eq!(new, state);
+
+        let mut result = pb::CommandResult {
+            result: Some(Outcome::PullRequest(pull_request)),
+            ..Default::default()
+        };
+        rewrite_result(1, &mut result);
+        assert!(matches!(
+            result.result,
+            Some(Outcome::PullRequest(pb::PullRequest {
+                conflicts: false,
+                number: 7,
+                ..
+            }))
+        ));
+    }
+
     #[test]
     fn e702_unit_ring_builds() {
         assert_eq!(ring::digest::digest(&ring::digest::SHA256, b"").as_ref().len(), 32);

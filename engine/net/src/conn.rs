@@ -586,7 +586,7 @@ async fn subscribe_to(
             talk: None,
         },
         StreamName::Git(id) => Subscription {
-            task: tokio::spawn(git_stream(host.registry.clone(), id, handle, outbox.clone())),
+            task: tokio::spawn(git_stream(host.registry.clone(), id, handle, version, outbox.clone())),
             session: None,
             talk: None,
         },
@@ -727,7 +727,7 @@ async fn host_stream(registry: Registry, handle: u16, version: u32, outbox: Outb
 
 /// The `git:` stream of one subscriber: the state of now, then each new
 /// state (CONTRACTS-2.md section 9).
-async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbox: Outbox) {
+async fn git_stream(registry: Registry, workspace_id: String, handle: u16, version: u32, outbox: Outbox) {
     let handle = u32::from(handle);
     let ended = |error: EngineError| {
         FromHost::StreamError(pb::StreamError {
@@ -748,7 +748,8 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbo
         }
     };
     let mut seq = 0;
-    let state = states.borrow_and_update().clone();
+    let mut state = states.borrow_and_update().clone();
+    version::rewrite_git_state(version, &mut state);
     let reset = pb::ResumeReset {
         handle,
         epoch: registry.epoch(),
@@ -760,7 +761,8 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbo
     }
     while states.changed().await.is_ok() {
         seq += 1;
-        let state = states.borrow_and_update().clone();
+        let mut state = states.borrow_and_update().clone();
+        version::rewrite_git_state(version, &mut state);
         let event = pb::GitEvent {
             handle,
             seq,

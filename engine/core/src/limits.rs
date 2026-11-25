@@ -402,7 +402,7 @@ pub const PR_TITLE_MAX: usize = 256;
 pub const PR_BODY_MAX_BYTES: usize = 65_536;
 
 /// Between two asks of the pull requests of a project.
-pub const PR_INTERVAL: Duration = Duration::from_secs(60);
+pub const PR_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Pull requests of one ask.
 pub const PR_LIST_MAX: usize = 200;

@@ -307,6 +307,31 @@ pub async fn unpushed(tools: &Tools, worktree: &Path, branch: &str, base: &str, 
     Ok(0)
 }
 
+/// The files of the worktree that git names as changed, untracked ones
+/// included (CONTRACTS-6.md 5.6 rule 3): the records of
+/// `git status --porcelain=v1 -z --untracked-files=all --no-renames`, so a
+/// rename is two records and a path with a newline is one.
+pub async fn uncommitted(tools: &Tools, worktree: &Path, env: &Env) -> Result<u32, EngineError> {
+    let outcome = run(
+        &tools.git,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ],
+        worktree,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .await?
+    .ok("git status")?;
+    let records = outcome.stdout.split('\0').filter(|record| !record.is_empty()).count();
+    Ok(u32::try_from(records).unwrap_or(u32::MAX))
+}
+
 /// True when `git status --porcelain --ignored -- <path>` prints a line:
 /// the file has a change that is not committed, git does not track it, or
 /// git ignores it.
@@ -406,5 +431,27 @@ mod tests {
         let inside = main.join("deep/er");
         std::fs::create_dir_all(&inside).expect("folders");
         assert_eq!(common_dir(&tools(), &inside, &env()).await.expect("common dir"), main.join(".git"));
+    }
+
+    #[tokio::test]
+    async fn e44c_uncommitted_counts_each_changed_and_untracked_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        repo(&main);
+        std::fs::write(main.join("README.md"), "# test\n").expect("write");
+        std::fs::write(main.join(".gitignore"), "build/\n").expect("write");
+        git(&main, &["add", "README.md", ".gitignore"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("clean"), 0);
+
+        // One changed file, two untracked files in a new folder (each
+        // counts), one with a newline in its name, and an ignored one.
+        std::fs::write(main.join("README.md"), "# changed\n").expect("write");
+        std::fs::create_dir_all(main.join("new")).expect("folder");
+        std::fs::write(main.join("new/a.txt"), "a").expect("write");
+        std::fs::write(main.join("new/b\nc.txt"), "b").expect("write");
+        std::fs::create_dir_all(main.join("build")).expect("folder");
+        std::fs::write(main.join("build/out.o"), "o").expect("write");
+        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("changed"), 3);
     }
 }
