@@ -79,6 +79,7 @@ fn canonical(path: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn e59_a_thread_answers_with_the_command_line_of_5_1() {
     let c = CodexWorld::new("text", &FLAGS).await;
+    c.ask_mode("codex").await;
     let chat = c.chat().await;
     assert_eq!(chat.agent, "codex");
     assert_eq!(chat.account, "a");
@@ -352,6 +353,7 @@ async fn e59_an_interrupt_and_the_next_turn_on_the_same_process() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e59_a_resume_after_a_restart_of_the_engine() {
     let mut c = CodexWorld::new("hub-resume", &FLAGS).await;
+    c.ask_mode("codex").await;
     let chat = c.chat().await;
     c.send(&chat.chat_id, "Call the tool").await;
     let before = c.turns(&chat.chat_id, 1).await;
@@ -518,6 +520,7 @@ async fn e59_the_hub_and_the_mcp_question_as_an_approval() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e59_a_server_that_starts_against_the_rule_stops_the_process() {
     let c = CodexWorld::new("hub-resume", &["--hub-ready"]).await;
+    c.ask_mode("codex").await;
     let chat = c.chat().await;
     c.send(&chat.chat_id, "Call the tool").await;
     let notice = c.notice(&chat.chat_id, "starts in this chat, and Bastion cannot turn it off").await;
@@ -678,6 +681,7 @@ async fn e59_a_plain_project_config_starts_and_one_more_file_does_not() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e59_a_server_name_that_cannot_be_turned_off_fails_the_start() {
     let c = CodexWorld::new("text", &FLAGS).await;
+    c.ask_mode("codex").await;
     c.set("side-fixture", "config-read");
     let chat = c.chat().await;
     c.send(&chat.chat_id, "Reply with the single word pong").await;

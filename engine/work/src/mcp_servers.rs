@@ -329,7 +329,7 @@ fn is_token_char(c: char) -> bool {
 }
 
 /// The checks of the table of 6.1, else `INVALID_ARGUMENT`.
-fn check_server(server: &pb::McpServer) -> Result<(pb::McpTransport, pb::McpAuth), EngineError> {
+pub(crate) fn check_server(server: &pb::McpServer) -> Result<(pb::McpTransport, pb::McpAuth), EngineError> {
     let invalid = |what: &str| Err(EngineError::invalid(what.to_string()));
     if !is_valid_id(&server.server_id) {
         return invalid("the ID of a server is a UUID v4 in lower case");

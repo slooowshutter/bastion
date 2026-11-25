@@ -509,6 +509,7 @@ async fn opencode_tool(o: &OpenCode, workspace_id: &str, key: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn e417_opencode_chat_starts_with_its_deny_rules_and_subagents() {
     let o = OpenCode::new().await;
+    o.c.ask_mode("opencode").await;
     let workspace = o.c.workspace.workspace_id.clone();
     opencode_tool(&o, "", "builtin:opencode:websearch").await;
     opencode_tool(&o, &workspace, "builtin:opencode:bash").await;
@@ -582,6 +583,7 @@ async fn e417_opencode_subagents_too_large_gives_a_notice() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e417_opencode_wildcard_check_runs_on_the_new_entries() {
     let o = OpenCode::new().await;
+    o.c.ask_mode("opencode").await;
     o.c.set("debug-config", r#"{"mcp": {}, "agent": {}, "permission": {"*": "allow"}}"#);
     opencode_tool(&o, "", "builtin:opencode:websearch").await;
     o.upsert("reviewer", "", &[], "Review.").await;
@@ -766,6 +768,7 @@ async fn panel(c: &CodexWorld, chat_id: &str) -> pb::ChatTools {
 #[tokio::test(flavor = "multi_thread")]
 async fn e417_opencode_panel_lists_its_tools_and_a_switch_counts_at_the_next_start() {
     let o = OpenCode::new().await;
+    o.c.ask_mode("opencode").await;
     o.c.play("hub-resume", &[]);
     let create = Body::CreateChat(pb::CreateChat {
         workspace_id: o.c.workspace.workspace_id.clone(),
@@ -834,6 +837,7 @@ async fn e417_opencode_panel_lists_its_tools_and_a_switch_counts_at_the_next_sta
 #[tokio::test(flavor = "multi_thread")]
 async fn e417_opencode_tool_change_while_its_start_runs() {
     let o = OpenCode::new().await;
+    o.c.ask_mode("opencode").await;
     // Two processes: the first starts and stops with no prompt, the second
     // resumes its session and takes the prompt.
     o.c.play("hub-resume", &[]);
@@ -1012,6 +1016,7 @@ async fn e417_opencode_subagents_refuse_placeholders_and_built_in_names() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e417_opencode_start_leaves_out_old_rows_that_break_the_rules() {
     let o = OpenCode::new().await;
+    o.c.ask_mode("opencode").await;
     let row = |name: &str, prompt: &str, model: &str| SubAgentRow {
         subagent_id: new_id(),
         organization_id: o.c.project.organization_id.clone(),

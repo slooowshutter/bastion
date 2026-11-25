@@ -444,4 +444,35 @@ public enum Limits {
     /// The screenshot card of the app hides by itself after this, unless
     /// touched, in seconds (`SCREENSHOT_CARD_SHOWN`).
     public static let screenshotCardShown: TimeInterval = 8
+    /// A start longer than this logs a WARN line, in seconds (`START_SLOW_WARN`).
+    public static let startSlowWarn: TimeInterval = 15
+    /// A start longer than this: the app names its cause, in seconds (`START_CAUSE_AFTER`).
+    public static let startCauseAfter: TimeInterval = 10
+    /// The slowest step's time takes the accent color above this, in seconds
+    /// (`START_SLOWEST_ACCENT_AFTER`).
+    public static let startSlowestAccentAfter: TimeInterval = 2
+    /// At most one transient `start_steps` of a chat in this time, in seconds (`START_STEPS_EVERY`).
+    public static let startStepsEvery: TimeInterval = 0.25
+    /// Claude debug files kept for each chat (`DEBUG_FILES_KEPT`).
+    public static let debugFilesKept = 3
+    /// Children of one step of a start (`START_CHILDREN_MAX`).
+    public static let startChildrenMax = 200
+    /// `name` and `detail` of a child of a step, each, in bytes (`START_CHILD_TEXT_MAX_BYTES`).
+    public static let startChildTextMaxBytes = 200
+    /// Starts in one `chat_starts` (`CHAT_STARTS_LIST_MAX`).
+    public static let chatStartsListMax = 500
+
+    /// The inventory session waits this long for no pending server, in seconds (`INVENTORY_WAIT`).
+    public static let inventoryWait: TimeInterval = 30
+    /// A sign-in flow of an agent's server lives this long, in seconds (`AGENT_SIGN_IN_WAIT`).
+    public static let agentSignInWait: TimeInterval = 600
+    /// One `read_log_file`, in bytes (`LOG_READ_MAX_BYTES`).
+    public static let logReadMaxBytes = 1_048_576
+    /// The default limit of the engine's log, in MB (`ENGINE_LOG_KEEP_MB`).
+    public static let engineLogKeepMB = 50
+    /// The default age of a Claude debug file, in days (`DEBUG_KEEP_DAYS`).
+    public static let debugKeepDays = 14
+    /// The most the app reads of one log file into its viewer, in bytes: the
+    /// last 16 MiB of the size of the first answer (`LOG_VIEW_MAX_BYTES`).
+    public static let logViewMaxBytes: UInt64 = 16_777_216
 }

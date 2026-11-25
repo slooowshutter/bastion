@@ -44,6 +44,9 @@ pub mod mcp_servers;
 // E806c, `move_in.rs` E808a, `move_in_write.rs` E808b, `move_chats_in.rs`
 // E807b, `move_finish.rs` E809a, `move_build.rs` E809b, `move_old_copy.rs`
 // E809c. `engine.rs` routes the commands and the start to them.
+mod approval_modes;
+mod inventory;
+mod logs;
 pub mod move_build;
 pub mod move_chats_in;
 pub mod move_chats_out;
@@ -60,6 +63,7 @@ pub mod names;
 pub mod ports;
 pub mod project_file;
 pub mod pulls;
+mod starts;
 // Part 7 (CONTRACTS-7.md 7.3, 7.5): push. `push.rs` is card E707a,
 // `push_rows.rs` E707b, `push_key.rs` E717 and `apns.rs` E708.
 pub mod push;

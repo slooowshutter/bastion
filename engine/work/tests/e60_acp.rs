@@ -424,6 +424,7 @@ const STOPPED: Duration = Duration::from_secs(20);
 #[tokio::test(flavor = "multi_thread")]
 async fn e60_text_answers_pong_with_the_process_of_7_1() {
     let a = Acp::new("text").await;
+    a.c.ask_mode("opencode").await;
     let chat = a.chat().await;
     assert_eq!(chat.agent, "opencode");
     a.c.send(&chat.chat_id, &Acp::prompts("text", 1)[0]).await;
@@ -621,6 +622,7 @@ async fn e60_cancel_keeps_the_text_that_came() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e60_hub_resume_then_a_resume_after_a_restart() {
     let mut a = Acp::new("hub-resume").await;
+    a.c.ask_mode("opencode").await;
     let chat = a.chat().await;
     a.c.send(&chat.chat_id, &Acp::prompts("hub-resume", 1)[0]).await;
     let events = a.c.turns(&chat.chat_id, 1).await;
@@ -800,6 +802,7 @@ async fn e60_debug_config_that_does_not_end_fails_the_start_at_its_wait() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e60_debug_agent_that_does_not_end_fails_the_start_at_its_wait() {
     let a = Acp::new("text").await;
+    a.c.ask_mode("opencode").await;
     a.c.set("mode", "hang-agent");
     a.c.set(
         "debug-config",
@@ -833,6 +836,7 @@ async fn e60_debug_agent_that_does_not_end_fails_the_start_at_its_wait() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e60_an_agent_whose_rules_allow_a_command_does_not_start() {
     let a = Acp::new("text").await;
+    a.c.ask_mode("opencode").await;
     a.c.set("debug-config", r#"{"mcp": {}, "agent": {}, "permission": {"*": "allow"}}"#);
     a.c.set(
         "debug-agent",

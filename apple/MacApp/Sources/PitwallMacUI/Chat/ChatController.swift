@@ -1,5 +1,6 @@
 import AppKit
 import PitwallKit
+import os
 
 // Card A23 (lead). The chat of the selected workspace joined to its host:
 // which chat shows, its tabs and its state dots, the list and the composer
@@ -8,6 +9,8 @@ import PitwallKit
 // gives it sample chats. CONTRACTS-3.md sections 7, 8, 10, 11 and 15.
 // Card A924: a pane for each chat in front of a group of the dock, and the
 // chat in front among them (`ChatPanes.swift`).
+
+private let fullLogLogger = Logger(subsystem: "pitwall", category: "chat.fullLog")
 
 /// The chat that the window shows.
 public struct ShownChat: Equatable, Sendable {
@@ -84,6 +87,17 @@ public final class ChatController {
     var openFile: @MainActor (String) -> Void = { _ in }
     /// "Show the folder": the Files drawer at a path of the workspace.
     var showFolder: @MainActor (String) -> Void = { _ in }
+    /// Card A1201. "MCP servers…" of the cause of a slow start: the Agents
+    /// page of Settings for that host, at its servers. `nil`: the Agents
+    /// page (`openAgentsSheet`).
+    var openServers: (@MainActor (_ hostID: String) -> Void)?
+    /// Card A1205. How "Full log" of a start reaches the hosts: the app's, as
+    /// the page "Files and logs" reaches them. `nil`: no host is asked, and
+    /// the link says "No log for this start".
+    var logFiles: FilesSource?
+    /// Card A1205. Where "Full log" opens a file: a debug file opens in the
+    /// app's read-only window, redacted, on every host. A test gives its own.
+    var logActions = FilesActions()
 
     // MARK: State
 
@@ -146,6 +160,9 @@ public final class ChatController {
     /// the chat in front before, or the chat whose link was used.
     var bringNear: String?
     private var keyboardObservation: NSKeyValueObservation?
+    /// Card A1201. The intervals of the prompts that this app sent and whose
+    /// end did not come yet, by `prompt_id` (`ChatSignposts`).
+    var signposts: [String: ChatSignposts.Prompt] = [:]
 
     let header = ChatHeaderView()
     /// Card A966. The chats that wait on the owner, followed with no pane (`ChatFollow`).
@@ -445,6 +462,7 @@ public final class ChatController {
 
         let list = pane.list
         if list.host != host { list.host = host }
+        if list.chatID != shown.chatID { list.chatID = shown.chatID }
         // Card A945b: in a workspace that moves or moved, the buttons of the
         // list that would send are off, with the reason.
         let moved = movedReason(of: shown)
@@ -735,6 +753,7 @@ public final class ChatController {
         }
         let before = shellKey(slot)
         model.receive(event)
+        if case .event(_, let event) = event, event.seq > 0, case .prompt(let prompt)? = event.body { endSend(prompt.promptID) }
         noteEdits(event, of: slot)
         stateChanged(slot, from: before)
     }
@@ -950,7 +969,71 @@ public final class ChatController {
             answer(requestID, decision: option, in: shown)
         case .openChat(let chatID):
             open(chatID, from: shown)
+        case .startSteps(let open):
+            // Card A1201: the app's setting; every list follows it (`ChatSettings.didChange`).
+            chatSettings.setOpensStartSteps(open)
+        case .mcpServers:
+            if let openServers {
+                openServers(shown.hostID)
+            } else {
+                openAgentsSheet(onHost: shown.hostID)
+            }
+        case .fullLog(let hostID, let chatID, let start):
+            // Card A1205: only for the host and the chat the list was drawn for.
+            guard hostID == shown.hostID, chatID == shown.chatID else { return }
+            openFullLog(of: shown, start: start, in: slot)
         }
+    }
+
+    // MARK: - "Full log" (card A1205)
+
+    /// "Full log" of the steps of a start (CONTRACTS-12.md 10.5 point 3):
+    /// `list_log_files` to the host of the chat, then the chat's
+    /// `claude_debug` entry (one for each chat, named after its newest file)
+    /// opened as the page "Files and logs" opens it: in the app's read-only
+    /// window, redacted, on This Mac too. No entry, or an error of
+    /// the host: "No log for this start" beside the link, never a dialog.
+    /// Bound to the pane it was clicked in (A948b): an answer that comes once
+    /// that pane is given up is dropped.
+    func openFullLog(of chat: ShownChat, start: String, in slot: ChatPaneSlot) {
+        guard let source = logFiles else {
+            fullLogLogger.error("Full log: the app gave the chat no way to reach its host")
+            showNoLog(true, start: start, in: slot)
+            return
+        }
+        source.send(chat.hostID, .listLogFiles(PWListLogFiles())) { [weak self, weak slot] answer in
+            guard let self, let slot, self.slots[chat.chatID] === slot, slot.chat == chat else { return }
+            var file: PWLogFile?
+            switch answer {
+            case .success(.logFiles(let list)):
+                file = list.files.first { $0.kind == "claude_debug" && $0.chatID == chat.chatID }
+            case .success:
+                fullLogLogger.error("list_log_files on \(chat.hostID, privacy: .private): \(DashboardCommandFailure.unexpected.text, privacy: .public)")
+            case .failure(let failure):
+                // The host's reason can hold a path: private.
+                fullLogLogger.error("list_log_files failed on \(chat.hostID, privacy: .private): \(failure.text, privacy: .private)")
+            }
+            guard let file else { return self.showNoLog(true, start: start, in: slot) }
+            guard let host = source.hosts().first(where: { $0.id == chat.hostID }) else {
+                fullLogLogger.error("Full log: the host \(chat.hostID, privacy: .private) is not among the app's machines")
+                return self.showNoLog(true, start: start, in: slot)
+            }
+            self.showNoLog(false, start: start, in: slot)
+            let entry = FilesPageFacts.entry(
+                of: file, kind: FilesKind(raw: file.kind), hostID: chat.hostID, isLocal: host.isLocal, titles: source.chatTitles(chat.hostID),
+                nowMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
+            self.logActions.open(entry, on: host, send: source.send, tokens: Theme.style)
+        }
+    }
+
+    /// "No log for this start" beside "Full log" of the start `start`, or not.
+    private func showNoLog(_ shows: Bool, start: String, in slot: ChatPaneSlot) {
+        let key = StartStepsView.noLogKey(start)
+        var open = expanded[slot.chat.chatID] ?? []
+        guard open.contains(key) != shows else { return }
+        if shows { open.insert(key) } else { open.remove(key) }
+        expanded[slot.chat.chatID] = open
+        renderPane(slot)
     }
 
     /// "Allow" or "Deny" of an approval of the chat in front.
@@ -1340,13 +1423,17 @@ public final class ChatController {
             Task { giveBack("no connection to this host") }
             return
         }
+        // Card A1201: the click is the start of `send` and `firstRow`.
+        let promptID = PitwallID.make()
+        signposts[promptID] = ChatSignposts.begin(chatID: chat.chatID)
         // It shows as "Sending" once it leaves, before the host answers.
-        let sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID)
+        let sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID, promptID: promptID)
         Task {
             do {
                 try await sent.value
                 for file in files { self.uploaded[file.id] = nil }
             } catch {
+                self.signposts.removeValue(forKey: promptID)?.endFailed()
                 giveBack(Self.text(of: error))
             }
             if let slot = self.slots[chat.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
@@ -1508,7 +1595,9 @@ public final class ChatController {
     /// that the prompt is sent: the mark leaves the main actor once the
     /// model waits for the connection, at the same priority (the actor runs
     /// the jobs of one priority in the order they came).
-    func enqueue(_ blocks: [PWPromptBlock], through model: ChatModel, on connection: Connection, ofHost hostID: String) -> Task<Void, any Error> {
+    func enqueue(
+        _ blocks: [PWPromptBlock], through model: ChatModel, on connection: Connection, ofHost hostID: String, promptID: String = PitwallID.make()
+    ) -> Task<Void, any Error> {
         let (before, sent) = takePlace(ofHost: hostID)
         return Task(priority: Self.callPriority) {
             if let before { for await _ in before {} }
@@ -1519,7 +1608,34 @@ public final class ChatController {
                 if let slot = self.slots[model.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
                 await Self.mark(on: connection, sent: sent)
             }
-            try await model.send(blocks)
+            try await model.send(blocks, promptID: promptID)
+        }
+    }
+
+    // MARK: - Signposts (card A1201)
+
+    /// The `prompt` event of a prompt that this app sent: the end of `send`.
+    private func endSend(_ promptID: String) {
+        guard var marks = signposts[promptID], marks.send != nil else { return }
+        marks.endSend()
+        signposts[promptID] = marks.isOver ? nil : marks
+    }
+
+    /// The list of a chat put new rows in its table: the first row of the
+    /// reply to a prompt is a row after the message of that prompt that is
+    /// not a message of the owner nor a working row. Its arrival ends `firstRow`.
+    func rowsDrawn(_ rows: [ChatRow], chatID: String) {
+        for (promptID, var marks) in signposts where marks.chatID == chatID && marks.firstRow != nil {
+            guard let message = rows.firstIndex(where: { $0.id == "prompt-\(promptID)" }) else { continue }
+            let replied = rows[(message + 1)...].contains { row in
+                switch row {
+                case .user, .working: return false
+                default: return true
+                }
+            }
+            guard replied else { continue }
+            marks.endFirstRow()
+            signposts[promptID] = marks.isOver ? nil : marks
         }
     }
 

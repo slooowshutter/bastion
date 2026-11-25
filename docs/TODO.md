@@ -135,7 +135,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 | Fast mode for reviews (not in the reference) | The same, for the review action | Set to off | No | With the review action |
 | Personality, for Claude Code (not in the reference) and for Codex | The tone of the answers | Yes: "concise" for Claude Code | No | Add: it is an option that the app passes to the agent |
 | Visible models for each provider (not in the reference) | Which models the picker lists | Yes, for OpenCode | No | Add: hide and show models in the picker |
-| Tool approvals on or off, and the approval policy of Codex | If the agent asks before it runs a tool | No | Yes: permission prompts as buttons (part 3) | Add: a default approval mode for each agent |
+| Tool approvals on or off, and the approval policy of Codex | If the agent asks before it runs a tool | No | Yes: permission prompts as buttons (part 3) | Add: a default approval mode for each agent. The owner's choice of 22 Nov: auto for every agent by default, a setting for each agent to make it ask (81.6) |
 
 ### Managed settings
 
@@ -5638,7 +5638,7 @@ Asked by the owner on 17 Nov, with a slide by @poteto ("velocity without comprom
 **How.**
 
 - Swift: `OSSignposter` marks the start and the end of each moment. It is in the OS, so no new dependency, and Instruments shows the same marks for free. Key to screen: the key's own time (`NSEvent.timestamp`), to the next display frame after the text changes.
-- Rust: `tracing` spans, which the engine already has.
+- Rust: `tracing` spans. The engine had none on the start of a chat (checked 22 Nov); section 81 part D adds them, and its timings of a start are part of this log.
 - Memory is the footprint that Activity Monitor shows. CPU is the share of one core.
 - Each number is also one JSON line in a log file: the name, the time or the size, the app version, the commit, the Mac model, the size of the chat in messages, and the date.
 - A script runs a fixed scenario on the fixture data (`PitwallApp --fixture` exists already): launch, open the long chat, type 200 characters, switch, resize, then wait idle. It prints the slide's table: this build against the last build of `main`, with the change in percent.
@@ -8012,6 +8012,8 @@ From `engine/core/src/paths.rs`, `deploy/` and `CONTRACTS-6.md`. The engine's ro
 
 To check before building: what Bastion writes under a project's `.claude/` (the sub-agents the owner edits, part 4) and whether it ever writes `.mcp.json`; today the code reads both.
 
+The logs of this page (their size, level and how long they are kept) are part C of section 81, built with this page.
+
 ### 75.2 The Files page
 
 - **One section for each host**, then one for this Mac and one for each project. Each row: the path, its size, one line on what it is for, and "How it works" that opens the longer text.
@@ -8698,6 +8700,179 @@ Part 8 was 31 cards, built from 17 to 19 Nov. This is about 20 to 25 cards and o
 ### 80.13 Status
 
 Idea only. Not started. Not in PLAN.md. 80.3 needs no code and can be done with the owner. The rest needs a contract first, then cards.
+
+## 81. A Claude start that is fast, shown step by step, and fully logged (22 Nov)
+
+Asked by the owner on 22 Nov, in a chat, in the owner's words (cs-1 to cs-5 in `notes/2026-11-22-owner-notes-claude-start.md`). The brief came from a chat in the workspace `guangzhou/claude-startup-delay`. Agreed, not started. Not in PLAN.md. Part D extends section 48: one log system, not two.
+
+**What the owner asked.** At the first prompt of a new chat, the app shows "Starting Claude" with a spinner for 15 to 80 seconds, and nothing says what happens. In the owner's words: "I want to see the steps. I want to see more, more visibility into what's happening rather than just see loading."
+
+### 81.1 What was measured
+
+**Host 14 (`ssh charlot-ts`, root `/opt/pitwall`), 21 Nov.** From the `ts_ms` of each record in `state/chats/<chat>/000001.seg` (a record: `u32` length, `u8` source (1 agent stdout, 2 sent to stdin, 3 engine note), `u64` time in ms, `u32` CRC, the payload). Seconds per phase:
+
+| Chat | Prompt → spawn | Claude boot | SessionStart hooks | → user frame | → `system/init` (MCP) | → first output | Total |
+|---|---|---|---|---|---|---|---|
+| hiiiii | 0.1 | 0.3 | 32.1 | 0.7 | 24.8 | 12.4 | 70 |
+| hi | 0.1 | 0.3 | 2.3 | 11.5 | 59.6 | 9.1 | 83 |
+| 0570d77c | 0.1 | 0.3 | 41.7 | 0.3 | 17.7 | 2.2 | 62 |
+| 01e684ea | 0.1 | 0.3 | 29.8 | 0.3 | 19.1 | 2.9 | 52 |
+| 47b4b778 | 0.1 | 35.4 | 0 | 0.7 | 34.0 | 1.6 | 72 |
+| 684142f2 | 52.5 | 7.0 | 0 | 0.4 | 9.2 | 2.6 | 72 |
+| hello | 0.1 | 0.3 | 3.7 | 0.6 | 0.6 | 0 | 5 |
+
+- The engine's own work is about 0.1 s before the spawn and 0.1 s for the checkpoint. The time goes to the Claude CLI: its SessionStart hooks (2 to 42 s) and its MCP connections before `system/init` (0.6 to 60 s).
+- In 684142f2 the engine spent 52.5 s before the spawn, with no log and nothing on the screen. The likely cause is the two `git ls-files` of `claude_below`. Not proven.
+- `system/init` on host 14 listed 23 plugins and 52 MCP servers: 2 connected, 34 need sign-in, 16 failed. Claude tries a server it has not cached as "needs-auth" with a 30,000 ms timeout. That may explain the 20 to 60 s. Not proven: part D must show it.
+- The login of account `a` on host 14 (the default `~/.claude`) expired. "hiiiii", "hi" and "hello" ended with a 401 `system/api_retry`, a notice of level **info** and a turn marked **completed** (part E).
+
+**This Mac, 22 Nov.** `claude -p "say ok" --model haiku --output-format stream-json --verbose`, Claude Code 2.1.322, two runs of each:
+
+| Claude starts with | Time | MCP servers | Plugins | Skills |
+|---|---|---|---|---|
+| Its own servers (today) | 5.0 s, 4.9 s | 11 (4 connected, 4 need sign-in, 2 failed, 1 pending) | 14 | 101 |
+| `--strict-mcp-config --mcp-config '{"mcpServers":{}}'` | 2.7 s, 2.7 s | 0 | 14 | 101 |
+| Its own servers, `MCP_CONNECTION_NONBLOCKING=1` | 4.8 s (5.1 s without) | 11 | 14 | 101 |
+
+- `--strict-mcp-config` drops the servers of plugins too, and keeps every plugin's skills.
+- `MCP_CONNECTION_NONBLOCKING` made no clear change here, where the servers answer fast. To test on host 14. The binary also has `MCP_TIMEOUT`, `MCP_TIMEOUT_MS` and `MCP_CONNECT_TIMEOUT_MS`.
+- `--debug-file <path>` exists, and `--debug` takes categories (`--debug=hooks,mcp`).
+
+### 81.2 How the pieces fit (the owner asked for this plainly)
+
+- **An MCP server** is a connection to one tool (Gmail, Notion, Linear). It gives the agent actions there.
+- **A connector** is an MCP server turned on at claude.ai ("claude.ai Gmail"). The same thing, managed on claude.ai.
+- **A plugin** is a box that can hold skills (written instructions: "how to prepare a sales call"), hooks (scripts run at the start) and MCP servers. The owner installs or turns it on; Claude then picks a skill by itself when its description fits.
+- **The nine synced plugins** on host 14 (sales, marketing, product-management, design, productivity, customer-support, data, brand-voice, cowork-plugin-management) are Anthropic's "knowledge-work-plugins" for Cowork. The claude.ai organization has them "available", so Claude Code copies them into `~/.claude/plugins/synced/` on each machine. Their Google servers fail in Claude Code ("No URL configured for this server"): they work only in Cowork.
+- **What a start costs.** Skills are text: almost free. Hooks: seconds (stripe 3.1 s on this Mac). MCP servers: the slow part, worst for a dead one or one that needs a sign-in.
+- **When.** At every start of a Claude process: the first prompt of a chat, and again after a stop (idle, Retry, a change of account or model, a crash). Not once per workspace.
+- **Bastion's own servers.** The servers of Settings → Agents → MCP servers live in the engine. The engine signs in once and gives their tools to Claude, Codex and OpenCode through one server named `pitwall` (the hub, CONTRACTS-3.md 16). Add Gmail once, every agent has it.
+- **Each agent's own servers today** (CONTRACTS-5.md section 14): Claude's stay on (no `--strict-mcp-config`). Codex's and OpenCode's are off, for safety only: in the recordings of mid-November their tools ran with no question to Bastion, even in a mode that asks, so Bastion could not show the approval card. Claude's tools go through the card (`--permission-prompt-tool stdio`).
+
+### 81.3 Part A: the steps of a start, live in the chat
+
+The working row becomes a live list of steps.
+
+Collapsed (the default): the spinner, the current step, the time, a chevron.
+
+```text
+◌ Connecting MCP servers · 12 s                                   ⌄
+```
+
+Expanded:
+
+```text
+✓ Prepare workspace                                           0.1 s
+✓ Start Claude 2.1.323                                        0.3 s
+✓ Startup hooks  5/5                                         32.1 s
+    stripe                                                   31.4 s
+    codex · security-guidance · caveman · ponytail            0.2 s
+✓ Checkpoint                                                  0.1 s
+◌ MCP servers  2 connected · 34 need sign-in · 16 failed      12 s
+    ▸ Show all 52
+○ First reply
+```
+
+1. **Prepare workspace**: before the spawn (the listing, the config check). Today the app shows nothing there.
+2. **Start Claude**: the spawn to the first line, with the CLI version.
+3. **Startup hooks**: one child per hook, with its plugin and time.
+4. **Checkpoint.**
+5. **MCP servers**: one child per server, with its status and connect time, grouped by status. The failed and needs-sign-in groups start closed.
+6. **First reply**: `system/init` to the first token.
+
+Errors and retries show live as children: `Retry 2 of 10 · 401 authentication_failed`.
+
+- The accent color only for the current step and for the time of the slowest step past 2 s. The rest in the theme's secondary and tertiary text. Red only for a real error ("Login expired"). Monospaced digits, right-aligned.
+- Open or closed is saved in the settings: opened once, it stays open for the next starts.
+- At the first token the panel folds into one line that stays in the transcript: `Started in 52 s · slowest: startup hooks 32 s`. It opens again on a click.
+- A start past 10 s names the cause and the fix when known: "50 MCP servers did not connect (34 need sign-in, 16 failed)", with a button to part B.
+- Look at how GitHub Actions, Vercel build logs and Xcode's build timeline show steps. Take the best, not the look.
+- **Data.** The engine sends the steps as a transient chat event (seq 0, not journaled, as the transient path of `chats.rs`), a new message in `proto/`. At the end of the start it journals one engine note with the final timeline, so history, the CLI and the logs read the same data. The names and times of hooks and servers come from Claude's debug file (part D), read live, line by line; a line that does not match is skipped, and a step whose lines all fail shows with no children, never an error. The `mcp_servers` of `system/init` is the stable source for the final counts.
+
+### 81.4 Part B: what each agent loads, in one page
+
+The "MCP servers" section of Settings → Agents (card A948) grows into one page of everything each agent loads, for each machine and account:
+
+- **MCP servers**, grouped by source: Bastion (given to every agent), the agent's own settings (user and project), each plugin, claude.ai connectors, Codex's config, OpenCode's config.
+- **Plugins**, grouped, each with its servers, skills and hooks. The synced ones say "Synced from your claude.ai organization".
+- **Skills** and **hooks**, each with the folder it comes from. Claude lists its skills, plugins and servers in `system/init` at each start.
+- Each server: name, status (Connected, Needs sign-in, Failed with its reason, Off), source, last connect time. A server found in several places is one row with each source and a count (gmail comes from 6 plugins). A server that is both in Bastion and in an agent's own settings says so.
+- **Actions.** On a server: Sign in, Reconnect, Turn off, and **Give to every agent**: it copies the server into Bastion, so all three agents get it through the hub. The owner signs in once more there: the agent keeps its own login in its own store. On a plugin: Turn off the whole plugin. One action turns off every server that has not connected in its last N starts (N to set, through `CONTRACTS.md`).
+- **How, for Claude.** The CLI 2.1.322 takes control requests on the channel that carries `initialize`: `mcp_status`, `mcp_toggle {serverName, enabled}`, `mcp_reconnect`, `mcp_authenticate {serverName, redirectUri, redirectUriOnly}` then `mcp_oauth_callback_url`, `mcp_clear_auth`, `claude_authenticate {loginWithClaudeAi}`, `reload_plugins`. A plugin: `claude plugin disable|enable <plugin>` on that machine, then `reload_plugins`. These are internal calls of the Agent SDK, not in the public docs: test each one before building on it. A sign-in on a remote host: the host gives the link, the app opens it in the browser of the Mac in front, then sends the final redirect URL back.
+- What stays on claude.ai: its connectors and the list of plugins the organization offers. Bastion shows their status and opens the right claude.ai page.
+- To check and write here: does a synced plugin turned off stay off after the next sync?
+- **The same rule for the three agents** (the owner's ask: "They should not be any difference"). Test Codex and OpenCode again: does each now ask Bastion before a tool of its own servers? One that asks gets its own servers back on, as Claude. One that does not ask keeps them off only in a mode that asks before tools (81.6); in auto mode they are on, since nothing asks anyway.
+
+### 81.5 Part C: the logs, in the Files page of section 75
+
+Not a page of its own: section 75 (22 Nov, from another chat) is a Files page of every file Bastion keeps. Part C is its logs, built as one page with it. It lists every log and data file that Bastion and the agents write, for each machine:
+
+| File | Written by | Where | What for |
+|---|---|---|---|
+| Chat journal `chats/<id>/*.seg` | Engine | `<root>/state` | The whole record of each chat. The chat on the screen is drawn from it |
+| `pitwall.db` | Engine | same | Chats, prompts, turns, usage, checkpoints, accounts |
+| `pitwalld.log`, `.err.log`, `.out.log` | Engine, and macOS for the raw output | same | Connections, warnings, errors, crash output |
+| `keeper.log` | Terminal keeper | same | Keeps terminals alive across an engine restart |
+| Terminal logs `terminals/<id>/*.seg` | Engine | same | Every byte of each terminal: the terminal history |
+| Claude debug files (part D) | Claude | next to the chat journal | Why a start is slow |
+| The app's timing log (section 48) | Mac app | the Mac | Times and sizes of the app |
+
+For each file or group: the path, the size, the last write, and whether it is being written. Actions: open, show in Finder (local) or copy the path, delete or clear, the engine log level (`PITWALL_LOG`) of a machine, and a limit per kind in days and MB. At the top, the disk use of each machine. A remote host sends the list over the protocol.
+
+### 81.6 The approval mode of each agent
+
+- **Today** every agent asks: Claude with `--permission-prompt-tool stdio`, Codex with `approvalPolicy` `on-request`, OpenCode with `ask` forced for commands and edits (CONTRACTS-5.md 7.1). Each agent has its own modes: Claude default, accept edits, plan, auto and bypass; Codex `untrusted`, `on-request` and `never`; OpenCode `allow`, `ask` and `deny` for each tool.
+- **The owner's choice:** "I want to keep everything in auto mode. I don't want the agent to ask me any questions." Auto for every agent by default, and a setting for each agent (and for each machine) to make it ask. A smaller model on OpenCode may need a stricter mode: the setting is per agent for that reason. The row of section 2 points here.
+- This changes the rules of CONTRACTS-5.md 7.1 and section 14. A contract change, decided before any card.
+
+### 81.7 Part D: the data behind the steps (extends section 48)
+
+1. **Claude's debug file.** Every Claude process starts with `--debug-file <root>/state/chats/<chat>/claude-<n>.txt`. One file per process start, not per message. Claude writes it, as plain text on the machine that runs the chat. Not in `pitwall.db`, not in the app: the app asks the engine for it ("Full log" in the panel, or part C). The last 3 files of a chat are kept; all go when the chat is archived. The files hold MCP HTTP headers: mode 0600, and never in a report or a log line without redaction. Whether to keep only `--debug=hooks,mcp,api`: decided after a test shows the filtered file still has the `[STARTUP]` lines.
+2. **Engine `tracing` spans**: `chat.start{chat, workspace, account, host}`, one child per step, and the pre-spawn steps that write nothing today: both `claude_below` runs, both `claude_checked` runs, the checkpoint lock wait, each checkpoint git command. One INFO line per start with every time and the MCP counts. One WARN line past 15 s, naming the slowest step (15 s through `CONTRACTS.md` and `limits.rs`).
+3. **One `chat_start` row per start** in `pitwall.db`, as `usage_turn`: ms per step, hook ms, MCP counts by status, Claude version, host, account.
+4. **CLI.** `pitwall chat timings <chat>`: the table of 81.1 for each start of a chat. `pitwall starts --last 20`: the slowest recent starts. `pitwall chat raw` prints the time of each record.
+5. **The app.** `OSSignposter` from Send to the first row, as section 48 says.
+
+### 81.8 Part E: fixes
+
+1. An auth failure is an error, in red, with "Log in again on <machine>" (the browser flow of 81.4, so no `ssh`). The turn is not "completed". If possible, a warning before the start: check whether the `/usage` probe ("the limit probe gives no window", logged several times on host 14 on 21 Nov) saw the expired login first.
+2. The pre-spawn phase shows "Prepare workspace" (part A). The app never shows a blank chat while the engine works.
+3. The cause of the 20 to 60 s on host 14, found with part D, written here with numbers.
+
+### 81.9 Order
+
+1. **The owner, now, no code:** log in again on host 14: `ssh charlot-ts`, then `claude /login` (account `a`, the default `~/.claude`).
+2. **A, D and E** first: the steps need the data of D, and E is small.
+3. **B, with 81.6** (one contract change for the servers and the modes of the three agents).
+4. **C.**
+
+Before each part, measure on host 14 the way 81.1 does; after it, measure again with the same kind of chat. UI: `--fixture --screenshot` for each state of the panel (collapsed, expanded while connecting, finished, auth error, pre-spawn) and for the pages of B and C, checked before they are shown.
+
+### 81.10 Open questions, each with a proposal
+
+1. Turn off the nine synced plugins on host 14? Proposed: no; part B shows them, and the owner decides with the numbers on the screen.
+2. Lower `MCP_TIMEOUT` for a Bastion chat? Proposed: test on host 14 with part D first; if it cuts the wait, a value through `CONTRACTS.md`.
+3. A server both in Bastion and in Claude's own settings reaches Claude twice. Proposed: the page says so and offers to turn off Claude's copy.
+
+### 81.10b Measured with the new engine (23 Nov)
+
+This Mac, a scratch engine built from the branch, a real Claude Code 2.1.330 chat on Haiku, "Reply with the single word: ready" (`pitwall chat timings`):
+
+| Prepare | Start Claude | Hooks | Checkpoint | MCP servers | First reply | Total | MCP |
+|---|---|---|---|---|---|---|---|
+| 0.0 | 0.6 | 1.0 | 0.2 | 6.8 | 0.7 | 9.3 s | 5 connected, 4 need sign-in, 3 failed |
+
+The MCP step is most of the start here too. Host 14 is not measured yet: its Claude is logged out (`ssh charlot-ts`, then `claude /login`).
+
+### 81.11 Status
+
+Built as part 12 (`CONTRACTS-12.md`) on the branch `yellowknife/claude-startup-delay-chat`, 22 to 23 Nov: cards E1201 to E1204 (engine) and A1201 to A1206 (Mac), each reviewed, the security findings fixed (E1203c, E1203d, E1204b). Parts A, B, C, D, E and 81.6 are in. Not in PLAN.md.
+
+Left for later, each small:
+- Host 14 measured with the new engine once its Claude is logged in again (81.10b has this Mac).
+- The chat's red on a light custom theme is pale (about 2.5:1): a light-aware red in the chat palette, which also touches the diff colors (the design of A907).
+- The Delete question of a chat's debug files reads `writing`; the engine keeps the newest file while the chat's process runs. They differ for a minute after a stop.
+- 81.10 questions 2 and 3 (a lower `MCP_TIMEOUT`, a server both in Bastion and in Claude's settings) wait for the numbers of host 14.
 
 ## 82. "Needs you" as a workbench: fill the card on the right, then one Send; PRs from GitHub in the list; a visual for each item, made as data (23 Nov)
 
@@ -10498,3 +10673,4 @@ Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 
 - Idea added 23 Nov, from the owner's voice message of 21 Nov, idea only and not started, hyper important: 100, explainers of a project's stack and architecture in pictures and animations, at four levels of understanding, in a file that the owner comments on, made by an Explainer role that returns data. Not in PLAN.md. It builds on 72 and adds what 72 lacks: animation, levels, comments, and explainers for the whole life of the project. 99 is held by PR #122, the levels of agents, written the same day from the same message. 100 points at 16, 28, 32, 38, 42, 44, 51, 56, 59, 60, 66, 70, 72, 73, 93 and 94. One sentence in 72.4 and one in 72.5 point at 100, and question 7 of 72.10 points at 100.6. "Still to do for this list" stays at 102, where PR #132 moved it.
 - Idea added 21 Nov, written again on develop on 23 Nov, idea only and not started: 71, feedback from the users of an app built with the SDK, sorted by an agent and ranked on the dashboard by effort and impact. Not in PLAN.md. It was PR #92, which targets main; this copy targets develop, where 71 was kept free for it. 71 points at 17.6, 39, 39.2, 40, 43, 65 and 66. One sentence in 39 and one in 66 point at 71. "Still to do for this list" stays at 102.
 - Idea added 25 Nov, idea only and not started: 105, ask about a part of an answer: the owner highlights words in an answer, and a small side chat answers next to them, from a fork of the chat with no tools, with nothing sent in the chat. Not in PLAN.md. 103 is PR #130 and 104 was this list, so it took 105. 105 points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19. One sentence in 82.4 points at 105. "Still to do for this list" moved from 104 to 106.
+- Idea added 22 Nov, agreed and built 22 to 23 Nov (part 12, PR #129): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6.

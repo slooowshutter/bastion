@@ -61,6 +61,11 @@ import PitwallMacUI
 //                                              handoff (the default: the tab "Get started" closes into the chat, then step 1).
 //                                              With --screenshot: drawn into the PNG at the step's picture moment, and ends.
 //                                              Help → Play the Tour plays it in the app, on the sample, in place of the window
+//   PitwallApp --fixture --start-steps [state] the chat in front during the start of Claude (card A1201): prepare, collapsed (the
+//                                              default: the MCP servers connect), expanded (the same, its steps open),
+//                                              finished (the folded line), cause (a start slowed by its MCP servers, with
+//                                              "MCP servers…"), auth-error (a login that expired); "-open" after finished, cause
+//                                              or auth-error opens its folded line
 
 let arguments = CommandLine.arguments
 
@@ -413,6 +418,8 @@ MainActor.assumeIsolated {
                 dock.showSearch()
                 dock.search?.find(text)
             }
+            // Card A1201. The steps of a start in the chat in front.
+            if arguments.contains("--start-steps") { dock.showStartStepsSample(choice(after: "--start-steps")) }
             // Card A926. Part 8's screens on the dock window.
             if arguments.contains("--moved-rows") { dock.showMovedRowsSample(choice(after: "--moved-rows")) }
             if arguments.contains("--move-sheet") { dock.showMoveSample(choice(after: "--move-sheet")) }

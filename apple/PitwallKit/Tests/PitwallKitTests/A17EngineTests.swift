@@ -336,7 +336,8 @@ private func expectSame(_ first: ChatState, _ second: ChatState, _ what: Comment
         let answers = items(state, .assistantText)
         #expect(answers.map(\.text) == ["ready"])
         #expect(answers.first?.model == "claude-haiku-5-5")
-        #expect(state.entries.count == 3, "\(state.entries.map(\.id))")
+        // And the line of the start of the agent (part 12), before the answer.
+        #expect(state.entries.count == 4 && state.entries.contains { $0.id.hasPrefix("start-") }, "\(state.entries.map(\.id))")
         #expect(state.entries.map(\.id).last == "turn-\(state.entries[0].turnID)")
         #expect(!state.entries.contains { $0.isStreaming })
         let turn = try #require(turns(state).first)

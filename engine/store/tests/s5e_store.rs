@@ -41,7 +41,7 @@ fn s5e_a_store_of_version_3_moves_to_4_and_its_chats_get_the_claude_capabilities
     store_of_version_3(&path);
 
     let store = Store::open(&path, 9_000).expect("open");
-    assert_eq!(SCHEMA_VERSION, 10);
+    assert_eq!(SCHEMA_VERSION, 14);
     assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
     // The chats are kept as they were.
     let chat = store.chat("c1").expect("read").expect("the chat");

@@ -272,6 +272,10 @@ public final class AppModel {
         chat.notice = { [weak self] text in self?.notice(text) }
         // Card A948: the agents of a host are the Settings window's Agents page.
         chat.part5.openAgentsPage = { [weak self] _ in self?.openSettings(.agents) }
+        // Card A1201: "MCP servers…" of a slow start, as the one of the host's menu.
+        chat.openServers = { [weak self] hostID in self?.openServersSheet(onHost: hostID) }
+        // Card A1205: "Full log" of a start reaches the hosts as the page "Files and logs" does.
+        chat.logFiles = .app(self)
         chat.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.review.hasSheet == true || self?.usage.hasSheet == true
                 || self?.archive.hasSheet == true || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true

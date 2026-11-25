@@ -41,6 +41,9 @@ mod project_config;
 mod read;
 mod run_agent;
 mod start;
+// Part 12 (CONTRACTS-12.md sections 2, 3 and 5): the steps of a start of a
+// Claude process, card E1201.
+mod steps;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -74,11 +77,15 @@ use pitwall_term::procinfo;
 use pitwall_term::pty::ProcessIdentity;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard, broadcast, mpsc, watch};
+use tracing::Instrument;
 
 use crate::engine::{Engine, failed, now_ms, workspace_env, workspace_folder};
 
-pub use read::{RawRecord, raw_records, rebuild_usage};
+pub use read::{RawRecord, local_time, raw_records, rebuild_usage};
 pub use start::check_journal;
+// Card E1202: the inventory of an agent in a workspace takes the check of
+// CONTRACTS-5.md 5.10 that a chat start takes (`project_config_check`).
+pub(crate) use project_config::Check;
 
 /// The waits of the conversations of part 5 (CONTRACTS-5.md section 20).
 /// `default()` takes each from `limits.rs`; a test sets short ones with
@@ -399,6 +406,10 @@ pub(crate) struct State {
     /// 17.2): no account to change, no limit windows, no limit rule. Read
     /// from the entry at `create_chat` and at each start.
     model_provider: bool,
+    /// The steps of the start of a Claude process that runs now
+    /// (CONTRACTS-12.md section 2): from `begin_start` to the first output
+    /// of the agent, a failure or a stop.
+    start: Option<steps::Start>,
 }
 
 /// What a start of a process made beside the lock, before its program runs
@@ -514,6 +525,14 @@ struct Run {
     /// That check failed since: the process stops at the end of its turn,
     /// by `SIGKILL` to its group (`begin_stop`), and the prompts wait.
     config_refused: bool,
+    /// The approval mode that the process started in (CONTRACTS-12.md 9.6):
+    /// compared with the mode of now before each prompt (`wants_new_tools`).
+    mode: pb::ApprovalMode,
+    /// A Claude process: the `mcp_toggle` requests of 9.4 with no answer
+    /// yet, by request ID, each with its server and whether it turns that
+    /// server off. No prompt goes to the process before they are answered
+    /// (`claude_toggled`), or `AGENT_INIT_WAIT` passed (`toggle_timer`).
+    toggles: HashMap<String, (String, bool)>,
 }
 
 struct Turn {
@@ -1066,6 +1085,17 @@ impl State {
     /// stream now.
     fn open_events(&self) -> Vec<pb::AgentEvent> {
         let mut events = Vec::new();
+        // The steps of a start that runs (CONTRACTS-12.md 2.3): a chat
+        // opened during a start is never blank.
+        if let Some(start) = &self.start {
+            let mut event = pb::AgentEvent {
+                ts_ms: now_ms(),
+                body: Some(EventBody::StartSteps(start.to_pb())),
+                ..Default::default()
+            };
+            pitwall_agent::notes_events::bound(&mut event);
+            events.push(event);
+        }
         for item in &self.open {
             events.push(item.started.clone());
             for channel in &item.channels {
@@ -1490,6 +1520,10 @@ impl Engine {
             resume: st.row.native_session_id.clone(),
             disallowed_tools: tools.disallowed.clone(),
             agents_json: tools.agents_json.clone(),
+            // Made by `start_claude` right before the spawn.
+            debug_file: None,
+            // CONTRACTS-12.md 9.6: the mode of the digest of this start.
+            approval_mode: tools.mode,
         })
     }
 
@@ -1559,14 +1593,21 @@ impl Engine {
     /// below of the listing); the stop of the owner is compared once more
     /// right before the program runs.
     fn begin_start(&self, chat: &Arc<Chat>, st: &mut State) {
+        let again = st.starting.is_some();
         st.start_tokens += 1;
         let token = st.start_tokens;
         st.starting = Some((token, st.stops_seen));
+        // CONTRACTS-12.md 2.1: the steps of a start, for Claude only.
+        if st.decoder.kind() == AgentKind::Claude {
+            self.start_begins(chat, st, again);
+        }
         // `list_models` waits for this start's own end, not for the failure
         // of an older one (E61 second check, item 3).
         st.acp.failed = None;
         let (engine, chat) = (self.clone(), chat.clone());
-        tokio::spawn(async move { engine.start_beside(chat, token).await });
+        // In the step `prepare` of a Claude start (CONTRACTS-12.md 5).
+        let prepare = steps::step_now(st);
+        tokio::spawn(async move { engine.start_beside(chat, token).await }.instrument(prepare));
     }
 
     /// A start beside the lock runs for the chat, and no stop of the owner
@@ -1600,17 +1641,25 @@ impl Engine {
         // A panic below must not leave the chat with a start that never
         // ends (lead item 16).
         let _free = StartGuard { chat: chat.clone(), token };
-        let begun = {
+        let (begun, listing) = {
             let mut st = chat.state.lock().await;
-            match self.start_holds(&chat, &st, token) {
+            // CONTRACTS-12.md section 5: the listing of a Claude start is
+            // timed in the step `prepare`.
+            let listing = match &st.start {
+                Some(start) => tracing::info_span!(parent: start.step_span(), "claude_below"),
+                None => tracing::Span::none(),
+            };
+            let begun = match self.start_holds(&chat, &st, token) {
                 Ok(false) => return self.start_taken_back(&chat, &mut st, token),
                 Ok(true) => self.entry_of(&mut st).map(|agent| (agent, st.row.account.clone())),
                 Err(failed) => Err(failed),
-            }
+            };
+            (begun, listing)
         };
         let prepared = match begun {
             Ok((agent, account)) => self
                 .prepare_start(&chat, token, &agent, &account)
+                .instrument(listing)
                 .await
                 .map(|prepared| (prepared, account)),
             Err(failed) => Err(failed),
@@ -1636,6 +1685,12 @@ impl Engine {
         st.acp.models_only = false;
         if let Err(failed) = started {
             self.notice_with(&chat, &mut st, pb::NoticeLevel::Error, &failed.text, failed.action, &failed.subject);
+            // A start that a stop took back says nothing, and was stopped.
+            let outcome = match failed.text.is_empty() {
+                true => steps::Outcome::Stopped,
+                false => steps::Outcome::Failed,
+            };
+            self.end_start(&chat, &mut st, outcome);
             // `list_models` answers with the text of the notice (11.2).
             if st.decoder.kind() == AgentKind::Acp && !failed.text.is_empty() {
                 st.acp.failed = Some(failed.text.clone());
@@ -1657,6 +1712,7 @@ impl Engine {
         }
         st.starting = None;
         st.acp.models_only = false;
+        self.end_start(chat, st, steps::Outcome::Stopped);
         self.park_again(chat, st);
         self.publish_chat(st);
     }
@@ -1705,13 +1761,31 @@ impl Engine {
         let ClaudePrep { agent, below } = prep;
         let tools = self.tool_start(&st.row).await.map_err(Failed::retry)?;
         let program = claude_program(self.paths()).map_err(|error| claude_failed(error, true))?;
-        let spec = self.agent_spec(st, &tools, program).map_err(Failed::retry)?;
-        self.claude_checked(&chat.workspace_id, &st.row.agent, Ok(below), false).await?;
+        let mut spec = self.agent_spec(st, &tools, program).map_err(Failed::retry)?;
+        let checked = match &st.start {
+            Some(start) => tracing::info_span!(parent: start.step_span(), "claude_checked"),
+            None => tracing::Span::none(),
+        };
+        let agent_id = st.row.agent.clone();
+        self.claude_checked(&chat.workspace_id, &agent_id, Ok(below), false)
+            .instrument(checked)
+            .await?;
+        // CONTRACTS-12.md section 3: Claude's debug file of this process,
+        // made empty by the engine; with none the start goes on. Before the
+        // last check of a stop: a stop during this await starts nothing.
+        match steps::new_debug_file(&chat.dir).await {
+            Ok(file) => spec.debug_file = Some(file),
+            Err(error) => {
+                tracing::warn!(%error, chat = %chat.chat_id, "the debug file of a Claude start could not be made: it starts with no debug flags")
+            }
+        }
         self.pause_point("claude:spawn").await;
         if !self.start_holds(chat, st, token)? {
             return Err(Failed::stopped());
         }
         self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
+        // The engine calls spawn: the end of `prepare` (2.2).
+        self.start_step(chat, st, steps::PREPARE);
         let (process, output) = match AgentProcess::start(&spec, &chat.chat_id) {
             Ok(started) => started,
             Err(error) => {
@@ -1738,9 +1812,27 @@ impl Engine {
             run.init_id = init_id.clone();
             // CONTRACTS-4.md 10.6: what the tools put on its command line.
             run.digest = tools.digest();
+            run.mode = tools.mode;
             // Its place passed the check above: the end of each turn of the
             // workspace checks it again (5.10).
             run.config_checked = true;
+        }
+        // The steps of the start follow this process; its debug file is
+        // read while the start runs (2.4).
+        if let Some(start) = st.start.as_mut() {
+            start.generation = Some(generation);
+            if let Some(file) = spec.debug_file.clone() {
+                self.watch_debug_file(chat.clone(), start.start_id.clone(), file);
+            }
+            let cached = self
+                .inner
+                .agent_status
+                .get(&agent, &st.row.account, Instant::now())
+                .map(|status| status.version)
+                .unwrap_or_default();
+            if start.set_version(&cached) {
+                self.start_changed(chat, st);
+            }
         }
         tokio::spawn(self.clone().init_timer(chat.clone(), generation));
         if tools.too_large {
@@ -1800,7 +1892,18 @@ impl Engine {
         }
         st.listing = Some(generation);
         let stops = st.stops_seen;
-        tokio::spawn(self.clone().listed_before_prompt(chat.clone(), generation, stops));
+        // CONTRACTS-12.md section 5: in the step `checkpoint`, the listing
+        // in a span of its own.
+        let listing = match &st.start {
+            Some(start) => tracing::info_span!(parent: start.step_span(), "listed_before_prompt"),
+            None => tracing::Span::none(),
+        };
+        let step = steps::step_now(st);
+        tokio::spawn(
+            self.clone()
+                .listed_before_prompt(chat.clone(), generation, stops, listing)
+                .instrument(step),
+        );
     }
 
     /// The listing of `list_before_prompt` for the process `generation`,
@@ -1817,9 +1920,10 @@ impl Engine {
         chat: Arc<Chat>,
         generation: u64,
         stops: u64,
+        listing: tracing::Span,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
-            let listed = self.claude_below(&chat.workspace_id).await;
+            let listed = self.claude_below(&chat.workspace_id).instrument(listing).await;
             let mut st = chat.state.lock().await;
             if st.listing == Some(generation) {
                 st.listing = None;
@@ -1967,7 +2071,10 @@ impl Engine {
         }
         st.started += 1;
         let generation = st.started;
-        let note = notes::process(process.pid(), &st.agent_version, resume, &st.row.account);
+        // With the host, which the notice of a login that failed names
+        // (CONTRACTS-12.md 7.1).
+        let host = crate::move_in::host_name();
+        let note = notes::process_on_host(process.pid(), &st.agent_version, resume, &st.row.account, &host);
         st.process = Some(process);
         st.run = Some(Run {
             generation,
@@ -1981,6 +2088,9 @@ impl Engine {
             stale: false,
             config_checked: false,
             config_refused: false,
+            // Each kind sets the mode of its start right after this.
+            mode: pb::ApprovalMode::Unspecified,
+            toggles: HashMap::new(),
         });
         st.had_process = true;
         tokio::spawn(self.clone().read_process(chat.clone(), generation, output));
@@ -1994,7 +2104,7 @@ impl Engine {
     async fn read_process(self, chat: Arc<Chat>, generation: u64, mut output: mpsc::Receiver<Output>) {
         while let Some(output) = output.recv().await {
             match output {
-                Output::Line(line) => self.on_frame(&chat, &line).await,
+                Output::Line(line) => self.on_frame(&chat, generation, &line).await,
                 Output::TooLong => self.on_too_long(&chat, generation).await,
                 Output::NotWritten => self.on_not_written(&chat, generation).await,
                 Output::Exit { code, signal } => {
@@ -2005,8 +2115,11 @@ impl Engine {
         }
     }
 
-    async fn on_frame(&self, chat: &Arc<Chat>, line: &[u8]) {
+    async fn on_frame(&self, chat: &Arc<Chat>, generation: u64, line: &[u8]) {
         let mut st = chat.state.lock().await;
+        // The steps of a start, before the frame: the note of a start that
+        // ends comes before the first output (CONTRACTS-12.md 2.3).
+        self.start_frame(chat, &mut st, generation, line);
         let recorded = match self.record(chat, &mut st, Source::Agent, line) {
             Ok(recorded) => recorded,
             Err(error) => {
@@ -2024,6 +2137,7 @@ impl Engine {
                         "retry",
                         "",
                     );
+                    self.end_start(chat, &mut st, steps::Outcome::Failed);
                     self.begin_stop(chat, &mut st, "stopped");
                     self.publish_chat(&mut st);
                 }
@@ -2125,8 +2239,19 @@ impl Engine {
                 if let Some(run) = st.run.as_mut() {
                     run.ready = true;
                 }
-                self.set_slot(&chat.chat_id, Some(Instant::now()));
-                self.start_head(chat, st, false).await;
+                // Up to the user frame: the step `checkpoint` of a start
+                // (CONTRACTS-12.md 5).
+                let checkpoint = steps::step_now(st);
+                async {
+                    let sent = self.send_server_choices(chat, st).await;
+                    self.set_slot(&chat.chat_id, Some(Instant::now()));
+                    // With toggles to answer, their last answer gives the head.
+                    if sent && st.run.as_ref().is_some_and(|run| run.toggles.is_empty()) {
+                        self.start_head(chat, st, false).await;
+                    }
+                }
+                .instrument(checkpoint)
+                .await;
             }
             // The decoder made the notice of the error, with the words of
             // the agent and no action; the notice of the engine after it
@@ -2135,10 +2260,139 @@ impl Engine {
             // `exit`: it must not wait for that note.
             Some(false) => {
                 self.notice_with(chat, st, pb::NoticeLevel::Error, REFUSED_START, "retry", "");
+                self.end_start(chat, st, steps::Outcome::Failed);
                 self.begin_stop(chat, st, "stopped");
             }
-            None => {}
+            None => self.claude_toggled(chat, st, recorded).await,
         }
+    }
+
+    /// CONTRACTS-12.md 9.4: the servers the owner turned off or on in
+    /// Bastion, as `mcp_toggle` before the user frame. Claude saves a toggle
+    /// for one folder only, so every start sends them all, the ones turned
+    /// back on too. Each one sent waits for its answer on the run
+    /// (`Run::toggles`, `claude_toggled`), at most `AGENT_INIT_WAIT`
+    /// (`toggle_timer`). False when the start failed: in `AUTO` choices that
+    /// cannot be read, or a toggle that turns a server off and cannot be
+    /// sent (`toggles_failed`); in `ASK` such an error is logged and the
+    /// start goes on, a card still guards each tool.
+    async fn send_server_choices(&self, chat: &Arc<Chat>, st: &mut State) -> bool {
+        let Some((generation, auto)) = st.run.as_ref().map(|run| (run.generation, run.mode == pb::ApprovalMode::Auto)) else {
+            return false;
+        };
+        let choices = match self.server_choices(&st.row.agent) {
+            Ok(choices) => choices,
+            Err(error) => {
+                tracing::warn!(chat = %chat.chat_id, %error, auto, "the servers turned off in Bastion could not be read");
+                if auto {
+                    self.toggles_failed(chat, st, None);
+                }
+                return !auto;
+            }
+        };
+        for (server, off) in choices {
+            let request_id = new_id();
+            let line = pitwall_agent::claude::inventory::mcp_toggle(&request_id, &server, !off);
+            match self.send_line(chat, st, &line, None).await {
+                Ok(()) => {
+                    if let Some(run) = st.run.as_mut() {
+                        run.toggles.insert(request_id, (server, off));
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(chat = %chat.chat_id, %error, %server, off, auto, "a server choice could not be sent to the agent");
+                    if auto && off {
+                        self.toggles_failed(chat, st, Some(&server));
+                        return false;
+                    }
+                }
+            }
+        }
+        if st.run.as_ref().is_some_and(|run| !run.toggles.is_empty()) {
+            tokio::spawn(self.clone().toggle_timer(chat.clone(), generation));
+        }
+        true
+    }
+
+    /// A `control_response` of a Claude process that is ready: the answer
+    /// to one of its `mcp_toggle` requests (9.4). An error that turned a
+    /// server off fails the start in `AUTO`; any other error is logged. The
+    /// last answer gives the head of the queue.
+    async fn claude_toggled(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded) {
+        let Some((request_id, subtype)) = &recorded.response else { return };
+        let Some(run) = st.run.as_mut().filter(|run| run.ready) else {
+            return;
+        };
+        let Some((server, off)) = run.toggles.remove(request_id) else {
+            return;
+        };
+        let (auto, done) = (run.mode == pb::ApprovalMode::Auto, run.toggles.is_empty());
+        if subtype != "success" {
+            tracing::warn!(chat = %chat.chat_id, %server, off, auto, %subtype, "Claude did not take a server choice of Bastion");
+            if auto && off {
+                return self.toggles_failed(chat, st, Some(&server));
+            }
+        }
+        if done {
+            let checkpoint = steps::step_now(st);
+            self.start_head(chat, st, false).instrument(checkpoint).await;
+        }
+    }
+
+    /// `AGENT_INIT_WAIT` after the toggles of the Claude process
+    /// `generation` were sent (9.4): those with no answer yet are given up.
+    /// In `AUTO` one that turns a server off fails the start; else the head
+    /// of the queue goes on.
+    async fn toggle_timer(self, chat: Arc<Chat>, generation: u64) {
+        tokio::time::sleep(self.agent_waits().init).await;
+        let mut st = chat.state.lock().await;
+        let Some(run) = st
+            .run
+            .as_mut()
+            .filter(|run| run.generation == generation && !run.toggles.is_empty())
+        else {
+            return;
+        };
+        let auto = run.mode == pb::ApprovalMode::Auto;
+        let left = std::mem::take(&mut run.toggles);
+        if st.process.is_none() {
+            return;
+        }
+        let mut off_left = None;
+        for (server, off) in left.into_values() {
+            tracing::warn!(chat = %chat.chat_id, %server, off, auto, "Claude did not answer a server choice of Bastion in time");
+            if off {
+                off_left = Some(server);
+            }
+        }
+        match off_left.filter(|_| auto) {
+            Some(server) => self.toggles_failed(&chat, &mut st, Some(&server)),
+            None => {
+                let checkpoint = steps::step_now(&st);
+                self.start_head(&chat, &mut st, false).instrument(checkpoint).await;
+            }
+        }
+        self.publish_chat(&mut st);
+    }
+
+    /// The start of a Claude process in `AUTO` failed at the server choices
+    /// of 9.4 (`server`: the one that was not turned off; none: the choices
+    /// could not be read): the notice with `retry`, and the process stops
+    /// before any prompt reaches it. This is the reader task or a timer: it
+    /// does not wait for the note `exit`.
+    fn toggles_failed(&self, chat: &Chat, st: &mut State, server: Option<&str>) {
+        let text = match server {
+            Some(server) => format!(
+                "The MCP server {server} is off in Bastion, and Claude did not turn it off. The agent was stopped. \
+                 The log of the engine has the cause."
+            ),
+            None => "The MCP servers turned off in Bastion could not be read. The agent was stopped. \
+                     The log of the engine has the cause."
+                .to_string(),
+        };
+        self.notice_with(chat, st, pb::NoticeLevel::Error, &text, "retry", "");
+        self.end_start(chat, st, steps::Outcome::Failed);
+        self.begin_stop(chat, st, "stopped");
     }
 
     /// A line of the agent above the limit of a record was dropped
@@ -2179,6 +2433,7 @@ impl Engine {
             "retry",
             "",
         );
+        self.end_start(chat, &mut st, steps::Outcome::Failed);
         self.begin_stop(chat, &mut st, "stopped");
         self.publish_chat(&mut st);
     }
@@ -2190,6 +2445,7 @@ impl Engine {
         self.free_slot(&chat.chat_id);
         let reason = run.as_ref().and_then(|run| run.reason);
         let ready = run.as_ref().is_some_and(|run| run.ready);
+        let refused = run.as_ref().is_some_and(|run| run.config_refused);
         let kind = st.decoder.kind();
         if kind == AgentKind::Claude && reason.is_none() && run.is_some_and(|run| !run.ready) {
             self.notice_with(
@@ -2200,6 +2456,16 @@ impl Engine {
                 "retry",
                 "",
             );
+        }
+        // A start of this process that did not end (CONTRACTS-12.md 2.2):
+        // an end that the engine caused is a stop; a crash, or a place that
+        // failed its check, a failure.
+        if st.start.as_ref().is_some_and(|start| start.generation == Some(generation)) {
+            let outcome = match reason {
+                Some(_) if !refused => steps::Outcome::Stopped,
+                _ => steps::Outcome::Failed,
+            };
+            self.end_start(chat, &mut st, outcome);
         }
         let note = notes::exit(code, signal.as_deref(), reason.unwrap_or("crashed"));
         if let Err(error) = self.record(chat, &mut st, Source::Engine, &note) {
@@ -2253,10 +2519,22 @@ impl Engine {
     }
 
     /// True when the tools of the live process changed (CONTRACTS-4.md
-    /// 10.6): it is stopped when no turn runs, and the next one starts with
-    /// the new command line.
+    /// 10.6), or the approval mode that the chat runs in is not the one
+    /// that the process started in (CONTRACTS-12.md 9.6): it is stopped
+    /// when no turn runs, and the next one starts with the new command
+    /// line. A mode that cannot be read counts as changed.
     fn wants_new_tools(&self, st: &State) -> bool {
-        st.process.is_some() && st.run.as_ref().is_some_and(|run| run.stale)
+        let Some(run) = st.run.as_ref().filter(|_| st.process.is_some()) else {
+            return false;
+        };
+        run.stale
+            || match self.chat_approval_mode(&st.row.chat_id, &st.row.agent) {
+                Ok(mode) => mode != run.mode,
+                Err(error) => {
+                    tracing::error!(%error, chat = %st.row.chat_id, "the approval mode of a chat could not be read: its process starts again");
+                    true
+                }
+            }
     }
 
     /// Takes the process of a chat out and stops it in a task of its own:
@@ -2360,6 +2638,7 @@ impl Engine {
             started.elapsed().as_secs()
         );
         self.notice_with(&chat, &mut st, pb::NoticeLevel::Error, &text, "retry", "");
+        self.end_start(&chat, &mut st, steps::Outcome::Failed);
         self.stop_process(&chat, st, "stopped").await;
     }
 
@@ -2392,6 +2671,8 @@ impl Engine {
     /// latest: a chat that is busy for longer must not hold the engine.
     pub async fn stop_agents(&self) {
         self.chats().stopping.store(true, Ordering::SeqCst);
+        // CONTRACTS-12.md 9.1: every inventory session of Claude ends too.
+        self.end_inventory_sessions(None);
         // The outside servers stop before the agents (CONTRACTS-4.md 21.4).
         self.stop_mcp_servers().await;
         let deadline = tokio::time::Instant::now() + AGENTS_STOP_MAX;
@@ -2444,6 +2725,11 @@ impl Engine {
         // queue of a chat in `LIMIT_WAIT` waits for the owner's choice
         // (CONTRACTS-6.md 9.2).
         if st.again.is_none() && !st.again_accepted() && (st.queue.is_empty() || st.limit_wait().is_some()) {
+            // A ready process with nothing to send: no first reply comes
+            // for its start (CONTRACTS-12.md 2.1).
+            if st.run.as_ref().is_some_and(|run| run.ready && run.toggles.is_empty()) {
+                self.end_start(chat, st, steps::Outcome::Stopped);
+            }
             return;
         }
         match (&st.run, st.process.is_some()) {
@@ -2456,6 +2742,9 @@ impl Engine {
                 self.back_to_first(chat, st);
                 self.begin_start(chat, st);
             }
+            // CONTRACTS-12.md 9.4: the answers to the server choices of a
+            // Claude start come here again (`claude_toggled`, `toggle_timer`).
+            (Some(run), true) if run.ready && !run.toggles.is_empty() => {}
             // The head waits for a process with the default model, or with
             // no session of before.
             (Some(run), true) if run.ready && (self.wants_default_model(st) || self.wants_new_session(st) || self.wants_new_tools(st)) => {
@@ -2489,7 +2778,12 @@ impl Engine {
                 if st.decoder.kind() != AgentKind::Codex && !self.pictures_ready(chat, st, &mut listed) {
                     return;
                 }
-                if claude && !self.claude_config_holds(chat, st, listed).await {
+                let holds = match &st.start {
+                    Some(start) => tracing::info_span!(parent: start.step_span(), "claude_config_holds"),
+                    None => tracing::Span::none(),
+                };
+                if claude && !self.claude_config_holds(chat, st, listed).instrument(holds).await {
+                    self.end_start(chat, st, steps::Outcome::Failed);
                     return;
                 }
                 // Before the checkpoint: a restore must see the turn.
@@ -2504,6 +2798,7 @@ impl Engine {
                         "retry",
                         "",
                     );
+                    self.end_start(chat, st, steps::Outcome::Failed);
                 }
                 chat.in_turn.store(st.turn.is_some(), Ordering::SeqCst);
             }
@@ -2649,7 +2944,13 @@ impl Engine {
             }
         }
         let turn_id = new_id();
-        self.checkpoint_note(chat, st, pb::CheckpointKind::BeforePrompt, &turn_id).await;
+        let checkpoint = match &st.start {
+            Some(start) => tracing::info_span!(parent: start.step_span(), "take_checkpoint"),
+            None => tracing::Span::none(),
+        };
+        self.checkpoint_note(chat, st, pb::CheckpointKind::BeforePrompt, &turn_id)
+            .instrument(checkpoint)
+            .await;
         // The row of the turn holds the state before its note (section 9 rule 1).
         let decoder_state = st.decoder.state();
         let first_seq = st.row.last_seq + 1;
@@ -2681,7 +2982,10 @@ impl Engine {
         match kind {
             AgentKind::Claude => {
                 let (line, journaled) = user_frame(&blocks, &pictures);
-                self.send_line(chat, st, &line, journaled.as_deref()).await
+                self.send_line(chat, st, &line, journaled.as_deref()).await?;
+                // The user frame is written: the end of `checkpoint` (2.2).
+                self.start_step(chat, st, steps::CHECKPOINT);
+                Ok(())
             }
             AgentKind::Codex => self.codex_prompt(chat, st, &blocks).await,
             AgentKind::Acp => self.acp_prompt(chat, st, &blocks, &pictures).await,
@@ -3057,6 +3361,7 @@ impl Engine {
         self.record(chat, st, Source::Engine, &notes::cancel(prompt_id))?;
         self.store(|s| s.set_chat_prompt_state(&chat.chat_id, prompt_id, pb::PromptState::Cancelled))?;
         st.queue.retain(|queued| queued.row.prompt_id != prompt_id);
+        self.start_without_prompt(chat, st);
         Ok(())
     }
 
@@ -3093,6 +3398,7 @@ impl Engine {
             // before the queue: it goes with it.
             st.again = None;
             st.again_id = None;
+            self.start_without_prompt(&chat, &mut st);
         }
         let open = st.turn.as_ref().filter(|turn| !turn.interrupted).map(|turn| turn.turn_id.clone());
         if let Some(turn_id) = open
@@ -3283,6 +3589,9 @@ impl Engine {
     /// second one returned (E61 second check, item 4).
     fn owner_stop(&self, chat: &Chat, st: &mut State, stop: u64) -> Option<AgentProcess> {
         st.stops_seen = st.stops_seen.max(stop);
+        // CONTRACTS-12.md 2.2: the step that ran is `FAILED`, and the start
+        // is done.
+        self.end_start(chat, st, steps::Outcome::Stopped);
         st.want_start = false;
         st.codex.restart = false;
         st.acp.models_only = false;
@@ -3343,6 +3652,16 @@ impl Engine {
     /// start beside the lock is gone with its group: no agent writes into
     /// the worktree after that.
     pub(crate) async fn stop_chats_of(&self, workspace_id: &str) {
+        // CONTRACTS-12.md 9.1: an inventory session of Claude in its folder ends too.
+        match self
+            .workspace(workspace_id)
+            .and_then(|workspace| Ok(workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace)))
+        {
+            Ok(folder) => self.end_inventory_sessions(Some(&folder)),
+            Err(error) => {
+                tracing::warn!(%error, workspace = workspace_id, "the inventory sessions of a workspace that stops were not ended")
+            }
+        }
         let stops: Vec<_> = self
             .all_chats()
             .into_iter()
@@ -3720,6 +4039,7 @@ impl State {
             frame_check: None,
             stops_seen: 0,
             model_provider: false,
+            start: None,
         }
     }
 }
@@ -4147,6 +4467,44 @@ mod start_stop_tests {
         assert!(notices(&a.c.events(&chat.chat_id).await).is_empty());
     }
 
+    /// Card E1203c (CONTRACTS-12.md 9.6): `set_approval_mode` answers only
+    /// after the hook marked every live process whose digest changed. While
+    /// the lock of a chat with an idle process is held, no answer comes;
+    /// once it is free, the answer comes after that process was stopped, so
+    /// a prompt sent right after it can never reach it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1203_set_approval_mode_answers_after_the_live_processes_are_marked() {
+        let c = CodexWorld::new("text", &[]).await;
+        c.set("mode", "e1203");
+        let chat = c.chat().await;
+        c.send(&chat.chat_id, "one").await;
+        c.turns(&chat.chat_id, 1).await;
+        c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+            .await;
+        let engine = &c.w.engine;
+        let held = engine.chat(&chat.chat_id).expect("the chat");
+        let lock = held.state.lock().await;
+        let set = pb::SetApprovalMode {
+            agent: "codex".into(),
+            mode: pb::ApprovalMode::Ask as i32,
+        };
+        let mut answer = pin!(engine.set_approval_mode(set));
+        let early = tokio::time::timeout(Duration::from_millis(500), answer.as_mut()).await;
+        assert!(early.is_err(), "an answer before the hook saw the live process");
+        drop(lock);
+        answer.await.expect("set_approval_mode");
+        assert!(
+            held.state.lock().await.process.is_none(),
+            "the idle process of AUTO still takes prompts"
+        );
+        let stopped = |c: &CodexWorld| c.notes(&chat.chat_id, "exit").iter().any(|note| note["reason"] == "stopped");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !stopped(&c) {
+            assert!(Instant::now() < deadline, "the process was never stopped");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
     /// Item 6b, Claude: its start lists the places below the workspace
     /// folder beside the lock (card E66c), then holds the lock from its
     /// check of 5.10 to the program. A stop that counts after that check,
@@ -4201,6 +4559,7 @@ mod start_stop_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn e61_no_debug_agent_after_the_stop_of_the_engine() {
         let a = AcpWorld::new("text").await;
+        a.c.ask_mode("opencode").await;
         a.c.set("debug-config", WILDCARD);
         let chat = a.chat_of("opencode", DEEPSEEK).await;
         pause_at(&a.c.w.engine, "acp:debug-agent");

@@ -608,6 +608,8 @@ impl Engine {
         }
         // Part 6: the ports of the workspaces, while a client watches.
         tokio::spawn(crate::ports::watch(Arc::downgrade(&engine.inner)));
+        // Part 12 (CONTRACTS-12.md 10.2, 10.3), card E1204: the kept log level, and the retention of the logs.
+        crate::logs::start(&engine);
         // The terminal of a login that lived through the restart, or got a
         // new shell: its end is still the sign to ask `gh` again.
         for row in engine.store(|s| s.terminals())? {
@@ -1001,6 +1003,22 @@ impl Engine {
             // the owner's, and a voice session talks for him. An agent sends
             // feedback only through the hub tool `send_feedback`. The rule of
             // `set_voice_key` from `cli` needs the voice file: `voice.rs`.
+            // Part 12 (CONTRACTS-12.md 9.2, 9.3, 9.6, 10.2): what an agent
+            // loads, its approval mode and the logs are the owner's; an agent
+            // on the host speaks as `cli` and must never change its own mode
+            // or read a log.
+            Body::ListAgentInventory(_)
+            | Body::AgentInventoryAction(_)
+            | Body::FinishAgentSignIn(_)
+            | Body::SetApprovalMode(_)
+            | Body::ListLogFiles(_)
+            | Body::LogFileAction(_)
+            | Body::SetLogSettings(_)
+            | Body::ReadLogFile(_)
+                if cli =>
+            {
+                refused("Use the app.")
+            }
             Body::SaveIdea(_)
             | Body::ListIdeas(_)
             | Body::ReadIdea(_)
@@ -1306,6 +1324,20 @@ impl Engine {
             Body::RunDataQuery(query) => self.run_data_query(query).await.map(Outcome::DataResult),
             Body::ReadDataCell(read) => self.read_data_cell(read).await.map(Outcome::DataResult),
             Body::StopDataRun(stop) => self.stop_data_run(stop).map(done),
+            // Part 12 (CONTRACTS-12.md 4.2), card E1201: `starts.rs`.
+            Body::ListChatStarts(list) => self.list_chat_starts(&list).map(Outcome::ChatStarts),
+            // Part 12, wave 2 (CONTRACTS-12.md 9.2, 9.3), card E1202: `inventory.rs`.
+            Body::ListAgentInventory(list) => self.list_agent_inventory(list).await.map(Outcome::AgentInventory),
+            Body::AgentInventoryAction(action) => self.agent_inventory_action(action).await,
+            Body::FinishAgentSignIn(finish) => self.finish_agent_sign_in(finish).await.map(Outcome::AgentInventory),
+            // Part 12, wave 2 (CONTRACTS-12.md 9.6), card E1203: `approval_modes.rs`.
+            Body::ListApprovalModes(_) => self.list_approval_modes().map(Outcome::ApprovalModes),
+            Body::SetApprovalMode(set) => self.set_approval_mode(set).await.map(Outcome::ApprovalModes),
+            // Part 12, wave 3 (CONTRACTS-12.md 10.2), card E1204: `logs.rs`.
+            Body::ListLogFiles(_) => self.list_log_files().await.map(Outcome::LogFiles),
+            Body::LogFileAction(action) => self.log_file_action(action).await.map(Outcome::LogFiles),
+            Body::SetLogSettings(set) => self.set_log_settings(set).await.map(Outcome::LogFiles),
+            Body::ReadLogFile(read) => self.read_log_file(read).await.map(Outcome::LogChunk),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -2112,6 +2144,16 @@ fn body_name(body: &Body) -> &'static str {
         Body::RunDataQuery(_) => "run_data_query",
         Body::ReadDataCell(_) => "read_data_cell",
         Body::StopDataRun(_) => "stop_data_run",
+        Body::ListChatStarts(_) => "list_chat_starts",
+        Body::ListAgentInventory(_) => "list_agent_inventory",
+        Body::AgentInventoryAction(_) => "agent_inventory_action",
+        Body::FinishAgentSignIn(_) => "finish_agent_sign_in",
+        Body::ListApprovalModes(_) => "list_approval_modes",
+        Body::SetApprovalMode(_) => "set_approval_mode",
+        Body::ListLogFiles(_) => "list_log_files",
+        Body::LogFileAction(_) => "log_file_action",
+        Body::SetLogSettings(_) => "set_log_settings",
+        Body::ReadLogFile(_) => "read_log_file",
     }
 }
 

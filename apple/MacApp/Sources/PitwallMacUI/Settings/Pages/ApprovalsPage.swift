@@ -24,6 +24,11 @@ import SwiftUI
 //   The engine holds the hooks, MCP servers and allowed tools of a
 //   repository's agent config until the owner's "Start anyway", once in
 //   each workspace and again when the files change (CONTRACTS-5.md 5.10).
+// Card A1203: first on the page, "Agents ask before they act"
+// (CONTRACTS-12.md 9.8): for the machine chosen, each agent entry with
+// "Auto" / "Ask", as its engine keeps it (`ApprovalsModes.swift`). "Restore
+// the defaults" leaves these: each machine's engine keeps them, and the
+// default, Auto, is the direction where agents ask less.
 // Left out:
 // - "On This Mac" of the web's switches: the Local engine has no device
 //   tool (its own agents run here already; 14.2 rule 3), so no card of this
@@ -34,10 +39,14 @@ import SwiftUI
 extension SettingsPage {
     static let approvals = SettingsPage(
         id: .approvals, label: "Approvals", glyph: .shieldCheck, category: "Approvals",
-        rows: { model in ApprovalsPageRows.rows(model.app?.alwaysAllow) },
-        view: { model in AnyView(ApprovalsPageView(model: model, feed: model.app.map(ApprovalsFeed.of))) },
+        rows: { model in (model.app.map { ApprovalModesFeed.of($0).searchRows() } ?? []) + ApprovalsPageRows.rows(model.app?.alwaysAllow) },
+        view: { model in
+            AnyView(ApprovalsPageView(model: model, feed: model.app.map(ApprovalsFeed.of), modes: model.app.map(ApprovalModesFeed.of)))
+        },
         results: { model, found in
-            AnyView(ApprovalsResults(tokens: model.tokens, feed: model.app.map(ApprovalsFeed.of), found: Set(found.map(\.id))))
+            AnyView(
+                ApprovalsResults(
+                    model: model, feed: model.app.map(ApprovalsFeed.of), modes: model.app.map(ApprovalModesFeed.of), found: Set(found.map(\.id))))
         },
         // "Restore the defaults" turns every "Always" off (card A952b).
         store: { model in model.app.map(ApprovalsFeed.of) })
@@ -207,41 +216,64 @@ private struct LockGlyph: Shape {
 private struct ApprovalsPageView: View {
     @ObservedObject var model: SettingsModel
     let feed: ApprovalsFeed?
+    let modes: ApprovalModesFeed?
 
     var body: some View {
         SettingsPane(model: model, title: "Approvals") {
-            ApprovalsContent(tokens: model.tokens, feed: feed, found: nil)
+            ApprovalsContent(model: model, feed: feed, modes: modes, found: nil)
         }
-        .onAppear { feed?.appeared() }
-        .onDisappear { feed?.disappeared() }
+        .onAppear {
+            feed?.appeared()
+            modes?.appeared()
+        }
+        .onDisappear {
+            feed?.disappeared()
+            modes?.disappeared()
+        }
     }
 }
 
 /// The rows that a search found.
 private struct ApprovalsResults: View {
-    let tokens: StyleTokens
+    let model: SettingsModel
     let feed: ApprovalsFeed?
+    let modes: ApprovalModesFeed?
     let found: Set<String>
 
     var body: some View {
-        ApprovalsContent(tokens: tokens, feed: feed, found: found)
-            .onAppear { feed?.appeared() }
-            .onDisappear { feed?.disappeared() }
+        ApprovalsContent(model: model, feed: feed, modes: modes, found: found)
+            .onAppear {
+                feed?.appeared()
+                modes?.appeared()
+            }
+            .onDisappear {
+                feed?.disappeared()
+                modes?.disappeared()
+            }
     }
 }
 
 /// The page's rows; with `found`, only those, as the results of a search show them.
 struct ApprovalsContent: View {
-    let tokens: StyleTokens
+    let model: SettingsModel
     let feed: ApprovalsFeed?
+    let modes: ApprovalModesFeed?
     let found: Set<String>?
+
+    private var tokens: StyleTokens { model.tokens }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let modes {
+                ApprovalModesSection(model: model, tokens: tokens, feed: modes, found: found)
+            } else if found == nil {
+                SettingsHeading(title: ApprovalsPageRows.modesHeading, tokens: tokens, first: true) { EmptyView() }
+                ApprovalsQuiet(text: "No machine yet.", tokens: tokens)
+            }
             if let feed {
                 ApprovalsAlways(tokens: tokens, feed: feed, found: found)
             } else if found == nil {
-                SettingsHeading(title: ApprovalsPageRows.alwaysHeading, tokens: tokens, first: true) { EmptyView() }
+                SettingsHeading(title: ApprovalsPageRows.alwaysHeading, tokens: tokens) { EmptyView() }
                 ApprovalsQuiet(text: "No machine yet.", tokens: tokens)
             }
             if found?.contains(ApprovalsPageRows.askFirst) ?? true {
@@ -274,7 +306,7 @@ private struct ApprovalsAlways: View {
         if let hosts = feed.hosts {
             let switches = hosts.filter { found?.contains(ApprovalsPageRows.always($0.hostID)) ?? true }
             if found == nil {
-                SettingsHeading(title: ApprovalsPageRows.alwaysHeading, tokens: tokens, first: true) { EmptyView() }
+                SettingsHeading(title: ApprovalsPageRows.alwaysHeading, tokens: tokens) { EmptyView() }
                 if hosts.isEmpty {
                     ApprovalsQuiet(text: "No other machine yet: only agents on another machine ask to run a command on this Mac.", tokens: tokens)
                 }
@@ -324,7 +356,7 @@ private struct ApprovalsAlways: View {
                     .padding(.top, AgentsMetrics.buttonSpacing)
             }
         } else if found == nil {
-            SettingsHeading(title: "The “Always allow” button", tokens: tokens, first: true) { EmptyView() }
+            SettingsHeading(title: "The “Always allow” button", tokens: tokens) { EmptyView() }
             ApprovalsQuiet(text: "The device tool is off: its allow list was not read.", tokens: tokens)
         }
     }
@@ -367,10 +399,12 @@ private struct AllowedRow: View {
     }
 }
 
-/// A row as the web's `SettingRow`: its label and what it does at the left, its control at the right.
-private struct ApprovalsRow<Control: View>: View {
+/// A row as the web's `SettingRow`: its label and what it does at the left, its control at the right; under the
+/// label, why its last change failed (card A1203).
+struct ApprovalsRow<Control: View>: View {
     let label: String
     var note: String?
+    var error: String?
     let tokens: StyleTokens
     @ViewBuilder var control: () -> Control
 
@@ -388,6 +422,9 @@ private struct ApprovalsRow<Control: View>: View {
                         .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
                         .padding(.top, SettingsMetrics.descriptionGap)
                 }
+                if let error {
+                    AgentsErrorLine(text: error, tokens: tokens).frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
@@ -398,7 +435,7 @@ private struct ApprovalsRow<Control: View>: View {
 }
 
 /// A quiet line where a list has nothing to show.
-private struct ApprovalsQuiet: View {
+struct ApprovalsQuiet: View {
     let text: String
     let tokens: StyleTokens
 

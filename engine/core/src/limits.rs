@@ -1155,3 +1155,78 @@ pub const DATA_IDLE_CLOSE: Duration = Duration::from_secs(300);
 
 /// SQLite waits this long for a writer's lock (CONTRACTS-13.md 3.3).
 pub const DATA_SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+/// A start longer than this logs one WARN line naming its slowest step
+/// (CONTRACTS-12.md section 5).
+pub const START_SLOW_WARN: Duration = Duration::from_secs(15);
+
+/// A start longer than this: the app names its cause (CONTRACTS-12.md 8.6).
+pub const START_CAUSE_AFTER: Duration = Duration::from_secs(10);
+
+/// The time of the slowest step takes the accent color above this
+/// (CONTRACTS-12.md 8.3).
+pub const START_SLOWEST_ACCENT_AFTER: Duration = Duration::from_secs(2);
+
+/// At most one transient `start_steps` of a chat in this time
+/// (CONTRACTS-12.md 2.3).
+pub const START_STEPS_EVERY: Duration = Duration::from_millis(250);
+
+/// How often the engine reads what Claude added to its debug file during a
+/// start (CONTRACTS-12.md 2.4).
+pub const DEBUG_FILE_POLL: Duration = Duration::from_millis(200);
+
+/// Claude debug files kept for each chat (CONTRACTS-12.md section 3).
+pub const DEBUG_FILES_KEPT: usize = 3;
+
+/// What the engine reads of one debug file during a start (4 MiB).
+pub const DEBUG_FILE_READ_MAX_BYTES: u64 = 4_194_304;
+
+/// Children of one step of a start; more are not sent.
+pub const START_CHILDREN_MAX: usize = 200;
+
+/// `name` and `detail` of a child of a step, each, in UTF-8 bytes.
+pub const START_CHILD_TEXT_MAX_BYTES: usize = 200;
+
+/// Starts in one `chat_starts` (`list_chat_starts`).
+pub const CHAT_STARTS_LIST_MAX: usize = 500;
+
+/// The inventory session waits this long for no `pending` server
+/// (CONTRACTS-12.md 9.1).
+pub const INVENTORY_WAIT: Duration = Duration::from_secs(30);
+
+/// An inventory session with no command for this long ends (9.1).
+pub const INVENTORY_IDLE: Duration = Duration::from_secs(300);
+
+/// Inventory sessions at once on a host (9.1).
+pub const INVENTORY_SESSIONS_MAX: usize = 2;
+
+/// An inventory is read again after this (9.2).
+pub const INVENTORY_FRESH: Duration = Duration::from_secs(600);
+
+/// Items of each list of an `AgentInventory` (9.2).
+pub const INVENTORY_ITEMS_MAX: usize = 1_000;
+
+/// A sign-in flow of an agent's server lives this long (9.3).
+pub const AGENT_SIGN_IN_WAIT: Duration = Duration::from_secs(600);
+
+/// A log file written in this time is `writing` (CONTRACTS-12.md 10.2).
+pub const LOG_WRITING_WINDOW: Duration = Duration::from_secs(60);
+
+/// One `read_log_file`, in bytes (1 MiB).
+pub const LOG_READ_MAX_BYTES: usize = 1_048_576;
+
+/// How often the engine applies the retention of the logs (10.3).
+pub const LOG_SWEEP_EVERY: Duration = Duration::from_secs(3_600);
+
+/// The default limit of the engine's log, in MB (10.1).
+pub const ENGINE_LOG_KEEP_MB: u32 = 50;
+
+/// The default age of a Claude debug file, in days (10.1).
+pub const DEBUG_KEEP_DAYS: u32 = 14;
+
+/// The most the app reads of one log file into its viewer: the last 16 MiB
+/// of the size of the first answer (CONTRACTS-12.md 10.5).
+pub const LOG_VIEW_MAX_BYTES: u64 = 16_777_216;
+
+/// How often the inventory session asks `mcp_status` while a server is
+/// `pending` (CONTRACTS-12.md 9.1).
+pub const INVENTORY_STATUS_EVERY: Duration = Duration::from_secs(1);

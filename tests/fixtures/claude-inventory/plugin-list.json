@@ -1,0 +1,125 @@
+[
+  {
+    "id": "caveman@caveman",
+    "version": "92f892f2b997",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/Users/owner/.claude/plugins/cache/caveman/caveman/92f892f2b997",
+    "installedAt": "2026-04-11T08:53:45.041Z",
+    "lastUpdated": "2026-04-11T08:53:45.041Z",
+    "errors": [
+      "Path escapes plugin directory: /Users/owner/.claude/plugins/cache/caveman/caveman/92f892f2b997/skills/compress/SKILL.md (skills) — it resolves to /Users/owner/.claude/plugins/marketplaces/caveman/caveman-compress/SKILL.md, outside the plugin directory"
+    ],
+    "errorDetails": [
+      {
+        "type": "path-traversal",
+        "plugin": "caveman",
+        "component": "skills",
+        "path": "/Users/owner/.claude/plugins/cache/caveman/caveman/92f892f2b997/skills/compress/SKILL.md"
+      }
+    ],
+    "projectEnabled": false
+  },
+  {
+    "id": "code-review@claude-plugins-official",
+    "version": "1.0.1",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/Users/owner/.claude-b/plugins/cache/claude-plugins-official/code-review/1.0.1",
+    "installedAt": "2026-03-30T20:09:16.246Z",
+    "lastUpdated": "2026-10-28T10:05:49.570Z",
+    "projectEnabled": false
+  },
+  {
+    "id": "codex@openai-codex",
+    "version": "1.0.2",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/Users/owner/.claude/plugins/cache/openai-codex/codex/1.0.2",
+    "installedAt": "2026-04-01T10:43:54.461Z",
+    "lastUpdated": "2026-04-01T10:43:54.461Z",
+    "projectEnabled": false
+  },
+  {
+    "id": "context7@claude-plugins-official",
+    "version": "73c8cf3ea7e2",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/Users/owner/.claude-b/plugins/cache/claude-plugins-official/context7/73c8cf3ea7e2",
+    "installedAt": "2026-04-11T08:52:57.112Z",
+    "lastUpdated": "2026-11-21T01:28:22.974Z",
+    "mcpServers": {
+      "context7": {
+        "type": "http",
+        "url": "https://mcp.context7.com/mcp?client=claude-code-plugin"
+      }
+    },
+    "projectEnabled": false
+  },
+  {
+    "id": "feature-dev@claude-plugins-official",
+    "version": "1.0.1",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/Users/owner/.claude-b/plugins/cache/claude-plugins-official/feature-dev/1.0.1",
+    "installedAt": "2026-04-11T08:52:47.218Z",
+    "lastUpdated": "2026-10-28T10:05:49.568Z",
+    "projectEnabled": false
+  },
+  {
+    "id": "frontend-design@claude-plugins-official",
+    "version": "1.1.1",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/Users/owner/.claude-b/plugins/cache/claude-plugins-official/frontend-design/1.1.1",
+    "installedAt": "2026-04-11T08:51:41.313Z",
+    "lastUpdated": "2026-10-28T10:05:49.569Z",
+    "projectEnabled": false
+  },
+  {
+    "id": "ponytail@ponytail",
+    "version": "4.2.0",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/Users/owner/.claude/plugins/cache/ponytail/ponytail/4.2.0",
+    "installedAt": "2026-06-14T18:55:29.053Z",
+    "lastUpdated": "2026-06-14T18:55:29.053Z",
+    "projectEnabled": false
+  },
+  {
+    "id": "security-guidance@claude-plugins-official",
+    "version": "2.0.21",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/Users/owner/.claude-b/plugins/cache/claude-plugins-official/security-guidance/2.0.21",
+    "installedAt": "2026-04-11T08:52:49.053Z",
+    "lastUpdated": "2026-11-20T21:10:14.443Z",
+    "projectEnabled": false
+  },
+  {
+    "id": "stripe@claude-plugins-official",
+    "version": "0.11.17",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/Users/owner/.claude/plugins/cache/claude-plugins-official/stripe/0.11.17",
+    "installedAt": "2026-08-15T11:19:35.243Z",
+    "lastUpdated": "2026-10-20T20:08:26.650Z",
+    "mcpServers": {
+      "stripe": {
+        "type": "http",
+        "url": "https://mcp.stripe.com"
+      }
+    },
+    "projectEnabled": false
+  },
+  {
+    "id": "swift-lsp@claude-plugins-official",
+    "version": "1.0.0",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/Users/owner/.claude/plugins/cache/claude-plugins-official/swift-lsp/1.0.0",
+    "installedAt": "2026-03-01T12:45:02.593Z",
+    "lastUpdated": "2026-03-01T12:45:02.593Z",
+    "projectEnabled": false
+  }
+]
