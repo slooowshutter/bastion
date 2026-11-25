@@ -3115,7 +3115,7 @@ At the next real limit on one account: record the stream frames at the limit (AR
 
 ## 24. "Retrying (3/10)": show the agent's retries, and what happens when the laptop sleeps
 
-**Status, 25 Nov 2026: part 19, cards E1901 and A1901 (CONTRACTS-3.md 5.11).** E1901 is built: the stored event `api_retry` from Claude's frame and from Codex's `error` with `willRetry`, `Chat.retry` until the next frame of the model, `CLAUDE_CODE_MAX_RETRIES=15` (24.7 question 1, choice b), the thresholds of question 2 (3 s or the second try) in the limits. A1901 (the line in the Mac and iPhone chat, the sidebar mark, the banner) waits: the Mac's disk was too full to build the apps. Left out: our own retry loop and the restart of a dead turn (24.4 point 3, 24.7 choice c), `CLAUDE_CODE_RETRY_WATCHDOG` (24.6), retries of ACP agents (they print none).
+**Status, 25 Nov 2026: built in part 19, cards E1901 and A1901 (CONTRACTS-3.md 5.11).** The stored event `api_retry` from Claude's frame and from Codex's `error` with `willRetry`; `Chat.retry` until the next frame of the model; `CLAUDE_CODE_MAX_RETRIES=15` (24.7 question 1, choice b); the line only from a wait of 3 s or the second try (question 2). The Mac shows the line in place of "Working" with a countdown and the tries a click opens, "retrying" on the row of the workspace, and the line at the top of the window from 2 chats; the iPhone shows the same line above the composer. Left out: our own retry loop and the restart of a dead turn (24.4 point 3, 24.7 choice c), `CLAUDE_CODE_RETRY_WATCHDOG` (24.6), retries of ACP agents (they print none), a mark on the chat's tab in the dock, and the "Retries" item of the status bar (its catalog entry stays unfed).
 
 Asked by the owner on 12 Nov, in chat, in the owner's words:
 

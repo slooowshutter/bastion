@@ -33,6 +33,8 @@ public enum WorkID {
     public static func rowName(_ workspaceID: String) -> String { "work.rowName.\(workspaceID)" }
     public static func mark(_ workspaceID: String) -> String { "work.mark.\(workspaceID)" }
     public static func rowMachine(_ workspaceID: String) -> String { "work.rowMachine.\(workspaceID)" }
+    /// Card A1901. "retrying" of a row whose agent retries a request.
+    public static func rowRetrying(_ workspaceID: String) -> String { "work.rowRetrying.\(workspaceID)" }
     public static let footer = "work.footer"
     public static let footerName = "work.footerName"
 }
@@ -92,6 +94,13 @@ public final class WorkspaceListView: NSView {
     /// failed).
     var agentDots: [String: AgentDot] = [:] {
         didSet { if agentDots != oldValue { rebuild() } }
+    }
+
+    /// Card A1901. The workspaces with a chat whose agent retries a request
+    /// (CONTRACTS-3.md 5.11): their row keeps its mark, with a small
+    /// "retrying" beside its name.
+    var retrying: Set<String> = [] {
+        didSet { if retrying != oldValue { rebuild() } }
     }
 
     /// Card A914. The machine of the list when it is not the usual one (the
@@ -240,7 +249,7 @@ public final class WorkspaceListView: NSView {
                     let moving = moveStates[row.id]
                     let view = ListRow(
                         row: row, selected: row.id == selectedWorkspaceID, mark: Self.mark(of: row, dot: agentDots[row.id], moving: moving == .moving),
-                        machine: machine, readOnly: moving != nil)
+                        machine: machine, readOnly: moving != nil, retrying: retrying.contains(row.id))
                     view.onClick = { [weak self] in self?.send(.select(workspaceID: row.id)) }
                     view.contextMenu = { [weak self] in self?.rowMenu?(row.id) }
                     view.onRetry = { [weak self] in self?.send(.retry(workspaceID: row.id)) }
@@ -530,11 +539,16 @@ private final class ListRow: HoverButton {
     private let detailField: FadingLabel?
     private let chip: NSView?
     private let chipField: NSTextField?
+    /// Card A1901. "retrying", in the warning color on a wash of it, as
+    /// the machine's chip, when an agent of the workspace retries a request.
+    private static let retryWash: CGFloat = 0.14
+    private let retryChip: NSView?
+    private let retryField: NSTextField?
     private var actions: [QuietButton] = []
 
     /// `readOnly`: card A926, a workspace that moves or moved (part 8,
     /// 7.12): its name is in `faint`, selected or not.
-    init(row: WorkspaceRow, selected: Bool, mark: AgentDot, machine: HostChip?, readOnly: Bool = false) {
+    init(row: WorkspaceRow, selected: Bool, mark: AgentDot, machine: HostChip?, readOnly: Bool = false, retrying: Bool = false) {
         self.selected = selected
         // The web's `speaks`: an agent that waits, failed or wrote unseen.
         let speaks = mark == .needsYou || mark == .error || mark == .unread
@@ -560,15 +574,32 @@ private final class ListRow: HoverButton {
             chip = nil
             chipField = nil
         }
+        if retrying {
+            let field = shellLabel("retrying", font: Theme.Font.ui(Theme.List.chipSize), color: Theme.Color.amber)
+            field.identifier = NSUserInterfaceItemIdentifier(WorkID.rowRetrying(row.id))
+            let box = FlippedView()
+            box.wantsLayer = true
+            box.layer?.backgroundColor = Theme.Color.amber.withAlphaComponent(Self.retryWash).cgColor
+            box.layer?.cornerRadius = Theme.List.chipRadius
+            box.addSubview(field)
+            box.toolTip = "An agent of this workspace retries a request"
+            retryChip = box
+            retryField = field
+        } else {
+            retryChip = nil
+            retryField = nil
+        }
         super.init()
         identifier = NSUserInterfaceItemIdentifier(WorkID.row(row.id))
         toolTip = machine.map { "\(row.name), on \($0.name)" } ?? row.name
-        setAccessibilityLabel(mark == .idle ? row.name : "\(row.name), \(mark.label.lowercased())")
+        let state = [mark == .idle ? nil : mark.label.lowercased(), retrying ? "retrying" : nil].compactMap { $0 }
+        setAccessibilityLabel(([row.name] + state).joined(separator: ", "))
         layer?.cornerRadius = Theme.List.rowRadius
         if let markView { addSubview(markView) }
         addSubview(nameField)
         if let detailField { addSubview(detailField) }
         if let chip { addSubview(chip) }
+        if let retryChip { addSubview(retryChip) }
         if row.status == .failed {
             let retry = QuietButton(title: "Try again", id: WorkID.retry(row.id))
             retry.onClick = { [weak self] in self?.onRetry?() }
@@ -621,6 +652,15 @@ private final class ListRow: HoverButton {
             chip.frame = NSRect(
                 x: right - width, y: (nameMiddle - Theme.List.chipHeight / 2).rounded(), width: width, height: Theme.List.chipHeight)
             chipField.frame = NSRect(x: Theme.List.chipPaddingX, y: ((Theme.List.chipHeight - size.height) / 2).rounded(), width: size.width, height: size.height)
+            right -= width + Theme.List.rowInnerGap
+        }
+        retryChip?.isHidden = showsActions
+        if let retryChip, let retryField, !showsActions {
+            let size = fittedSize(retryField)
+            let width = size.width + 2 * Theme.List.chipPaddingX
+            retryChip.frame = NSRect(
+                x: right - width, y: (nameMiddle - Theme.List.chipHeight / 2).rounded(), width: width, height: Theme.List.chipHeight)
+            retryField.frame = NSRect(x: Theme.List.chipPaddingX, y: ((Theme.List.chipHeight - size.height) / 2).rounded(), width: size.width, height: size.height)
             right -= width + Theme.List.rowInnerGap
         }
         if let markView {

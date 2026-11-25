@@ -460,6 +460,9 @@ struct ChatValues: Equatable, Sendable {
     /// Card A725. The banner of the host of this chat when it is newer than
     /// this app, at the top of the chat.
     var newerHost: NewerHostBanner? = nil
+    /// Card A1901. The retry line above the composer while the agent retries
+    /// a request and its newest try shows (`RetryLine.shows`), or nil.
+    var retry: RetryRow? = nil
 
     /// The sample of card A701, as the pictures show it.
     static let sample = ChatValues(

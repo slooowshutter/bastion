@@ -66,6 +66,9 @@ import PitwallMacUI
 //                                              finished (the folded line), cause (a start slowed by its MCP servers, with
 //                                              "MCP servers…"), auth-error (a login that expired); "-open" after finished, cause
 //                                              or auth-error opens its folded line
+//   PitwallApp --fixture --retry [state]       "Review before merge" in front, its agent retrying at an overloaded Anthropic
+//                                              (card A1901): one (that chat only), many (the default: two more chats retry, and
+//                                              the window shows its line at the top), open (many, with the tries open)
 
 let arguments = CommandLine.arguments
 
@@ -420,6 +423,8 @@ MainActor.assumeIsolated {
             }
             // Card A1201. The steps of a start in the chat in front.
             if arguments.contains("--start-steps") { dock.showStartStepsSample(choice(after: "--start-steps")) }
+            // Card A1901. The agent retries: its line, the marks of the list, the line at the top.
+            if arguments.contains("--retry") { dock.showRetrySample(choice(after: "--retry")) }
             // Card A926. Part 8's screens on the dock window.
             if arguments.contains("--moved-rows") { dock.showMovedRowsSample(choice(after: "--moved-rows")) }
             if arguments.contains("--move-sheet") { dock.showMoveSample(choice(after: "--move-sheet")) }

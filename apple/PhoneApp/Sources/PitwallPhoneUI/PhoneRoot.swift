@@ -20,6 +20,9 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     case workspaces
     /// One chat, with an approval that waits.
     case chat
+    /// Card A1901: the same chat while its agent retries a request at an
+    /// overloaded Anthropic.
+    case chatRetry = "chat-retry"
     /// One terminal of a workspace.
     case terminal
     /// Card A1001: the Ideas tab with its ideas.
@@ -67,8 +70,8 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .ideasTalks: PhoneIdeasSample.talksPage
         case .ideasOffline: PhoneIdeasSample.offline
         case .ideasPhotos: PhoneIdeaPhotosSample.list
-        case .workspaces, .chat, .terminal, .idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard,
-            .addToIdea, .machines:
+        case .workspaces, .chat, .chatRetry, .terminal, .idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
+            .photoViewer, .screenshotCard, .addToIdea, .machines:
             nil
         }
     }
@@ -84,6 +87,10 @@ extension PhoneScreen {
         switch self {
         case .workspaces: WorkspacesScreen().phoneTabBar(.workspaces)
         case .chat: ChatScreen()
+        case .chatRetry:
+            ChatScreen(
+                tabs: PhoneChatSample.retryTabs, blocks: PhoneChatSample.retryBlocks, retry: PhoneChatSample.retry,
+                retryNow: { PhoneChatSample.retryNow })
         case .terminal: TerminalScreen()
         case .ideas, .ideasEmpty, .ideasTalking, .ideasTalks, .ideasOffline, .ideasPhotos:
             IdeasScreen(values: ideasSample ?? PhoneIdeasSample.empty).phoneTabBar(.ideas, talking: self == .ideasTalking)
@@ -253,7 +260,7 @@ public struct PhoneRoot: View {
         let id = PhoneSample.chatWorkspace.id
         switch screen {
         case .workspaces: return []
-        case .chat: return [.chat(id)]
+        case .chat, .chatRetry: return [.chat(id)]
         case .terminal: return [.chat(id), .terminal(id)]
         // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
         case .ideas, .ideasEmpty, .ideasTalking, .idea, .ideasTalks, .ideasOffline, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
@@ -1152,7 +1159,15 @@ extension PhoneRoot {
             blocks: blocks, model: AgentModels.name(source.model), effort: AgentModels.effortName(source.effort),
             catchingUp: model.chatCatchingUp, chatID: chat.chatID, running: state == .starting || state == .running || state == .compacting,
             hasOlder: chat.state.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
-            effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil)
+            effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil,
+            retry: retryRow(of: chat.state))
+    }
+
+    /// Card A1901. The retry line of a chat: its retry while the newest try
+    /// shows (`RetryLine.shows`), or nil.
+    static func retryRow(of state: ChatState) -> RetryRow? {
+        guard let retry = state.retry, RetryLine.shows(retry.newest.retry) else { return nil }
+        return RetryLine.row(retry, timeZone: .current, locale: .current)
     }
 
     /// The values of the terminal screen of the workspace `workspaceID` from
