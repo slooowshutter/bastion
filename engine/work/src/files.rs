@@ -56,7 +56,7 @@ use tracing::warn;
 
 use crate::copy::matches;
 use crate::git::Env;
-use crate::tools::{Tools, run_to_file};
+use crate::tools::{Tools, run_to_vec};
 
 /// The start of the name of the temporary file of a write (3.4 rule 3).
 /// The whole name is this plus a new UUID (`pitwall_protocol::ids::new_id`).
@@ -389,11 +389,9 @@ pub(crate) struct Item {
 /// `list_files` (3.2): one page of the tree of a workspace.
 ///
 /// `tools.git` is the program. `env` goes to every git run. Each of the
-/// three git lists below can be long: run them with
-/// `crate::tools::run_to_file` and `TOOL_TIMEOUT`. `tmp` is a folder that
-/// exists, for the output files: name them `pitwall-files-<new uuid>`
-/// (`pitwall_protocol::ids::new_id`) and remove them before the function
-/// returns, in every case. `after` is the last path of the page before, and empty
+/// three git lists below can be long: they run with
+/// `crate::tools::run_to_vec` and `TOOL_TIMEOUT`. `_tmp` is not used any
+/// more: the lists never go through a file. `after` is the last path of the page before, and empty
 /// for the first page. It is compared as bytes and not checked.
 ///
 /// # A project of kind `GIT`
@@ -498,7 +496,7 @@ pub(crate) struct Item {
 ///
 /// A git command that does not start, does not end in time or ends with a
 /// status that is not 0: `TOOL_FAILED` with `LIST_FAILED`, the cause in the
-/// log. A file of `tmp` that cannot be read: the same.
+/// log. A list longer than `TOOL_WHOLE_OUTPUT_MAX_BYTES`: the same.
 ///
 /// # A project of kind `FOLDER`
 ///
@@ -519,13 +517,13 @@ pub async fn list_files(
     workspace: &Path,
     project: &ProjectRow,
     env: &Env,
-    tmp: &Path,
+    _tmp: &Path,
     after: &str,
 ) -> Result<pb::FileList, EngineError> {
     if project.kind == pb::ProjectKind::Folder {
         return list_folder(workspace, project, after).await;
     }
-    list_git(tools, workspace, project, env, tmp, after).await
+    list_git(tools, workspace, project, env, after).await
 }
 
 /// A page of a project of kind `FOLDER`: the walk runs off the runtime.
@@ -545,51 +543,17 @@ async fn list_folder(workspace: &Path, project: &ProjectRow, after: &str) -> Res
     .map_err(|error| EngineError::internal("the file list", error))?
 }
 
-/// A page of a project of kind `GIT`: four git runs, then the parse and
-/// the walks off the runtime. The output files go away in every case.
-async fn list_git(
-    tools: &Tools,
-    workspace: &Path,
-    project: &ProjectRow,
-    env: &Env,
-    tmp: &Path,
-    after: &str,
-) -> Result<pb::FileList, EngineError> {
-    let files = [
-        tmp.join(format!("pitwall-files-{}", new_id())),
-        tmp.join(format!("pitwall-files-{}", new_id())),
-        tmp.join(format!("pitwall-files-{}", new_id())),
-        tmp.join(format!("pitwall-files-{}", new_id())),
-    ];
-    let result = gather_git(tools, workspace, project, env, &files, after).await;
-    for path in &files {
-        if let Err(error) = std::fs::remove_file(path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            warn!(%error, "a temporary file of the list could not be removed");
-        }
-    }
-    result
-}
-
-/// The four git lists, their output read, then `build_git_list`.
-async fn gather_git(
-    tools: &Tools,
-    workspace: &Path,
-    project: &ProjectRow,
-    env: &Env,
-    files: &[PathBuf; 4],
-    after: &str,
-) -> Result<pb::FileList, EngineError> {
-    run_list(
+/// A page of a project of kind `GIT`: four git runs, read whole, then the
+/// parse and the walks off the runtime.
+async fn list_git(tools: &Tools, workspace: &Path, project: &ProjectRow, env: &Env, after: &str) -> Result<pb::FileList, EngineError> {
+    let first = run_list(
         tools,
         &["ls-files", "-s", "--cached", "--others", "--exclude-standard", "-z"],
         workspace,
         env,
-        &files[0],
     )
     .await?;
-    run_list(
+    let second = run_list(
         tools,
         &[
             "--no-optional-locks",
@@ -601,21 +565,16 @@ async fn gather_git(
         ],
         workspace,
         env,
-        &files[1],
     )
     .await?;
-    run_list(
+    let copies = run_list(
         tools,
         &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
         workspace,
         env,
-        &files[2],
     )
     .await?;
-    let staged_links = staged_gitlinks(tools, workspace, env, &files[3]).await?;
-    let first = read_output(&files[0]).await?;
-    let second = read_output(&files[1]).await?;
-    let copies = read_output(&files[2]).await?;
+    let staged_links = staged_gitlinks(tools, workspace, env).await?;
     let workspace = workspace.to_path_buf();
     let project = project.clone();
     let after = after.to_string();
@@ -631,13 +590,13 @@ async fn gather_git(
 /// are compared with those of `git ls-tree -r -z --full-tree HEAD`, which
 /// reads no work tree. `None`: the worktree has no commit yet, so each
 /// gitlink of the index is added.
-async fn staged_gitlinks(tools: &Tools, workspace: &Path, env: &Env, out: &Path) -> Result<Option<Vec<u8>>, EngineError> {
+async fn staged_gitlinks(tools: &Tools, workspace: &Path, env: &Env) -> Result<Option<Vec<u8>>, EngineError> {
     let args = ["ls-tree", "-r", "-z", "--full-tree", "HEAD"];
-    let outcome = run_to_file(&tools.git, &args, workspace, env, TOOL_TIMEOUT, out)
+    let (outcome, listed) = run_to_vec(&tools.git, &args, workspace, env, TOOL_TIMEOUT)
         .await
         .map_err(list_failed)?;
     if outcome.success() {
-        return read_output(out).await.map(Some);
+        return Ok(Some(listed));
     }
     match crate::git::commit_of(tools, workspace, "HEAD", env).await {
         Ok(None) => Ok(None),
@@ -729,11 +688,11 @@ fn parse_staged_gitlinks(first: &[u8], head: Option<&[u8]>, map: &mut BTreeMap<V
     }
 }
 
-/// One git list, to a file. A command that does not start, does not end in
+/// One git list, read whole. A command that does not start, does not end in
 /// time or ends with a status that is not 0: `LIST_FAILED`, the cause in
 /// the log.
-async fn run_list(tools: &Tools, args: &[&str], workspace: &Path, env: &Env, out: &Path) -> Result<(), EngineError> {
-    let outcome = run_to_file(&tools.git, args, workspace, env, TOOL_TIMEOUT, out)
+async fn run_list(tools: &Tools, args: &[&str], workspace: &Path, env: &Env) -> Result<Vec<u8>, EngineError> {
+    let (outcome, listed) = run_to_vec(&tools.git, args, workspace, env, TOOL_TIMEOUT)
         .await
         .map_err(list_failed)?;
     if !outcome.success() {
@@ -743,12 +702,7 @@ async fn run_list(tools: &Tools, args: &[&str], workspace: &Path, env: &Env, out
             outcome.stderr.trim()
         )));
     }
-    Ok(())
-}
-
-/// The bytes of the output of one git list.
-async fn read_output(path: &Path) -> Result<Vec<u8>, EngineError> {
-    tokio::fs::read(path).await.map_err(list_failed)
+    Ok(listed)
 }
 
 /// The paths of both sources, the roots and the copy list, then one page.

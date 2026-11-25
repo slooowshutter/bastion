@@ -868,21 +868,15 @@ async fn held_by(tools: &Tools, worktree: &Path, env: &Env, commit: &str, left_o
     if left_out.is_empty() {
         return Ok(None);
     }
-    let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
-    let scratch = Scratch::new(&git_dir).await?;
-    run_to_file(
+    let (done, listed) = run_to_vec(
         &tools.git,
         &["ls-tree", "-r", "-z", "--name-only", commit],
         worktree,
         env,
         TOOL_TIMEOUT,
-        &scratch.list,
     )
-    .await?
-    .ok("git ls-tree")?;
-    let listed = tokio::fs::read(&scratch.list)
-        .await
-        .map_err(|error| EngineError::internal("the list of files of a checkpoint", error))?;
+    .await?;
+    done.ok("git ls-tree")?;
     let files: HashSet<&[u8]> = listed.split(|byte| *byte == 0).collect();
     let held = left_out.iter().find(|path| match path.strip_suffix(b"/") {
         // A repository of its own: the checkpoint has it as a link entry,
