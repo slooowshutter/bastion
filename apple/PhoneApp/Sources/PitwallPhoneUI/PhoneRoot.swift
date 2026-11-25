@@ -53,6 +53,9 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     case screenshotCard = "screenshot-card"
     /// The Add to an idea sheet (4.6).
     case addToIdea = "add-to-idea"
+    /// Card A3101: the machines sheet over the workspaces, one Mac connected
+    /// and one that does not answer.
+    case machines
 
     /// The values of the Ideas tab that this screen shows, or nil for a
     /// screen that is not the Ideas tab.
@@ -65,7 +68,7 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .ideasOffline: PhoneIdeasSample.offline
         case .ideasPhotos: PhoneIdeaPhotosSample.list
         case .workspaces, .chat, .terminal, .idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard,
-            .addToIdea:
+            .addToIdea, .machines:
             nil
         }
     }
@@ -116,6 +119,12 @@ extension PhoneScreen {
                 IdeasScreen(values: PhoneIdeasSample.values()).phoneTabBar(.ideas)
             } sheet: {
                 AddToIdeaSheet(values: PhoneIdeaPhotosSample.addToIdea)
+            }
+        case .machines:
+            PhoneSheetPicture {
+                WorkspacesScreen(machines: PhoneSample.machines).phoneTabBar(.workspaces)
+            } sheet: {
+                MachinesSheet(machines: PhoneSample.machines)
             }
         }
     }
@@ -248,17 +257,18 @@ public struct PhoneRoot: View {
         case .terminal: return [.chat(id), .terminal(id)]
         // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
         case .ideas, .ideasEmpty, .ideasTalking, .idea, .ideasTalks, .ideasOffline, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
-            .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea:
+            .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea, .machines:
             return []
         }
     }
 
-    /// The screen of the Ideas tab that `--screen` asks for, or nil.
+    /// The screen of the Ideas tab that `--screen` asks for, or nil. Also
+    /// the machines sheet (card A3101), which the root draws the same way.
     static func ideasScreen(for arguments: [String]) -> PhoneScreen? {
         guard let flag = arguments.firstIndex(of: "--screen"), arguments.indices.contains(flag + 1),
             let screen = PhoneScreen(rawValue: arguments[flag + 1])
         else { return nil }
-        return PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil ? screen : nil
+        return PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil || screen == .machines ? screen : nil
     }
 
     public var body: some View {
@@ -277,7 +287,7 @@ public struct PhoneRoot: View {
     /// `--screen`: the sample with no connection, as `PhoneSnapshot` draws it.
     private var sampleStack: some View {
         NavigationStack(path: $path) {
-            WorkspacesScreen(workspaces: workspaces, onOpen: { path.append(.chat($0.id)) })
+            WorkspacesScreen(workspaces: workspaces, onOpen: { path.append(.chat($0.id)) }, machines: PhoneSample.machines)
                 .phoneTabBar(.workspaces)
                 .phoneHidesNavigationBar()
                 .navigationDestination(for: PhoneRoute.self) { route in
@@ -963,14 +973,16 @@ extension PhoneRoot {
             return model
         case .fixture:
             #if DEBUG || targetEnvironment(simulator)
-            let fixture = try FixtureHost.folder(in: folder.url)
+            // Card A3101: `--away-mac` adds a second Mac that never answers.
+            let away = ProcessInfo.processInfo.arguments.contains("--away-mac")
+            let fixture = try FixtureHost.folder(in: folder.url, away: away)
             // Card A725: `--newer-host` makes the fixture a host newer than this app.
             let newer = ProcessInfo.processInfo.arguments.contains("--newer-host")
             // The fixture forgets the banners closed in a run before: each start shows them.
             UserDefaults.standard.removePersistentDomain(forName: FixtureHost.defaultsSuite)
             return PhoneModel(
                 records: fixture.records, pairing: fixture.pairing, keys: try FixtureHost.keys(), life: life, names: names,
-                colorFor: PhoneTheme.nextFreeColor, build: appBuild, makeDialer: { _ in FixtureDialer(world: FixtureWorld(newer: newer)) }, hasTailnet: { true },
+                colorFor: PhoneTheme.nextFreeColor, build: appBuild, makeDialer: { FixtureHost.dialer($0, newer: newer) }, hasTailnet: { true },
                 defaults: UserDefaults(suiteName: FixtureHost.defaultsSuite) ?? .standard)
             #else
             throw PhoneStartError.noFixture
@@ -1016,6 +1028,9 @@ extension PhoneRoot {
     /// known. A workspace is known by its record and its ID: `recordIDs`.
     /// The pill of the first record has no color (`hostMuted`) while that host
     /// shows a row; the machine of a workspace keeps its own.
+    /// `machines` (card A3101): each host with its state and the count of
+    /// its listed workspaces, of those working and of those that need the
+    /// owner.
     static func workspacesValues(
         hosts: [PhoneHost], facts: [String: PhoneChatFacts], notificationsOff: Bool, now: Date, newer: Set<String> = []
     ) -> WorkspacesValues {
@@ -1043,7 +1058,14 @@ extension PhoneRoot {
             catchingUp: hosts.contains { $0.catchingUp && $0.row == nil },
             hostRows: hosts.compactMap { host in host.row.map { PairedHostRow(recordID: host.id, name: host.record.name, row: $0) } },
             notificationsOff: notificationsOff, projects: projects(of: hosts),
-            newerHosts: hosts.filter { newer.contains($0.id) }.map(newerBanner))
+            newerHosts: hosts.filter { newer.contains($0.id) }.map(newerBanner),
+            machines: hosts.map { host in
+                let states = rows.filter { $0.recordID == host.id }.map(\.workspace.state)
+                return PhoneMachineRow(
+                    recordID: host.id, machine: machine(of: host.record), address: PairingAddress.text(of: host.record.endpoint),
+                    link: PhoneMachineRow.link(of: host), workspaces: states.count, working: states.filter { $0 == .working }.count,
+                    needsYou: states.filter { $0 == .needsYou }.count)
+            })
     }
 
     /// Card A725. The banner of `host`, newer than this app.

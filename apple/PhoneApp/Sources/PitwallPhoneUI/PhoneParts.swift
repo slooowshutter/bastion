@@ -313,6 +313,9 @@ struct WorkspacesValues: Equatable, Sendable {
     /// Card A725. The banner of each host that is newer than this app, in
     /// the order of the records, under the rows of 5.3.
     var newerHosts: [NewerHostBanner] = []
+    /// Card A3101. Every paired host, in the order of the records, for the
+    /// pill and the machines sheet that it opens.
+    var machines: [PhoneMachineRow] = []
 
     /// The sample of card A701, as the pictures show it.
     static let sample = WorkspacesValues(
@@ -322,7 +325,8 @@ struct WorkspacesValues: Equatable, Sendable {
 }
 
 /// What the workspaces screen does (card A708). Each closure is wired by
-/// `PhoneRoot` to `PhoneModel` or to the stack. The host pill only shows.
+/// `PhoneRoot` to `PhoneModel` or to the stack. The host pill opens the
+/// machines sheet (card A3101), whose rows use `tryAgain` and `pairAgain`.
 struct WorkspacesActions: Sendable {
     /// A tap on a row: the chat of that workspace opens.
     var open: @MainActor @Sendable (PhoneWorkspace) -> Void
@@ -672,6 +676,8 @@ struct NewerHostBar: View {
 struct PairedHostRowView: View {
     var row: PairedHostRow
     var actions: WorkspacesActions
+    /// What is around the panel: the screen's `bg`, or a sheet's `surface`.
+    var backdrop = PhoneTheme.Color.bg
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -725,7 +731,7 @@ struct PairedHostRowView: View {
         )
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.vertical, A.detailTop)
-        .background(PhoneTheme.Color.bg)
+        .background(backdrop)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("host-row.\(row.recordID)")
     }

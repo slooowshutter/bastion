@@ -213,6 +213,19 @@ enum PhoneTheme {
         static let chevron: CGFloat = 13
     }
 
+    /// Card A3101: the rows of the machines sheet.
+    enum Machines {
+        static let glyph: CGFloat = 40
+        static let glyphRadius: CGFloat = 10
+        static let glyphIcon: CGFloat = 17
+        static let glyphGap: CGFloat = 12
+        /// The color of the machine under its glyph, and on its edge.
+        static let glyphWash: Double = 0.14
+        static let glyphEdge: Double = 0.28
+        /// The chevron of the host pill, that says it opens.
+        static let pillChevron: CGFloat = 9
+    }
+
     enum Approval {
         static let radius: CGFloat = 16
         static let border: CGFloat = 1
