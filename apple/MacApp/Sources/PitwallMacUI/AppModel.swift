@@ -1425,10 +1425,15 @@ public final class AppModel {
         guard let workspaceID = await work.newWorkspace(projectID: projectID, onHost: hostID) else {
             throw AppError.host(lastNotice ?? "no workspace was made")
         }
+        // As the wait for the engine above: under a loaded suite the clock
+        // alone ran out (25 Nov 2026), so the host also gets its looks.
         let ready = ContinuousClock.now + .seconds(60)
+        var readyLooks = 0
         while work.selected?.workspace.state != .ready {
-            guard ContinuousClock.now < ready, work.selected?.workspace.state != .failed else {
-                throw AppError.host("the workspace was not ready: \(work.selected?.workspace.error.message ?? "60 seconds are over")")
+            readyLooks += 1
+            guard ContinuousClock.now < ready || readyLooks < Self.scriptWaitLooks, work.selected?.workspace.state != .failed else {
+                let cause = work.selected?.workspace.error.message ?? ""
+                throw AppError.host("the workspace was not ready: \(cause.isEmpty ? "60 seconds are over" : cause)")
             }
             try await Task.sleep(for: .milliseconds(50))
         }

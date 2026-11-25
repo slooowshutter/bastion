@@ -17,6 +17,14 @@ use pitwall_protocol::pb::ErrorCode;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::task::JoinSet;
 
+/// A plain `fsync`, as SQLite does by default. `File::sync_all` is
+/// `F_FULLFSYNC` on a Mac, a flush of the whole drive cache that takes
+/// seconds under load: making one workspace writes several files, and the
+/// Mac suite's `a16_` then ran out of its 60 seconds (25 Nov 2026).
+fn sync(file: &File) -> io::Result<()> {
+    Ok(rustix::fs::fsync(file)?)
+}
+
 /// Makes the new file `path` (never an existing one, and no link followed)
 /// with `mode`, less the umask as `open` does, fills it with `fill`, and
 /// syncs it to the disk. On any failure after the open the file is removed.
@@ -27,7 +35,7 @@ pub(crate) fn write_new(path: &Path, mode: u32, fill: impl FnOnce(&mut File) -> 
         .mode(mode)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(path)?;
-    let written = fill(&mut file).and_then(|()| file.sync_all());
+    let written = fill(&mut file).and_then(|()| sync(&file));
     if written.is_err() {
         drop(file);
         remove_left(path);
@@ -113,7 +121,7 @@ pub(crate) fn write_via_at(
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut file = File::from(openat(folder, temp, flags, Mode::from_raw_mode(mode as RawMode))?);
     let written = fill(&mut file)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| sync(&file))
         .and_then(|()| Ok(renameat(folder, temp, folder, name)?));
     if written.is_err()
         && let Err(error) = unlinkat(folder, temp, AtFlags::empty())
