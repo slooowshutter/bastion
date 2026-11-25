@@ -53,6 +53,17 @@ pub(crate) fn temp_beside(target: &Path) -> PathBuf {
     target.with_file_name(format!(".{name}.pitwall-{:032x}.tmp", rand::random::<u128>()))
 }
 
+/// Removes what is at `path`, no link followed: a folder with all it holds,
+/// else the file or the link itself. Nothing there is no error.
+pub(crate) fn remove_any(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Removes a file that a failed write made; a removal that fails too is a
 /// `warn` line with its cause.
 fn remove_left(path: &Path) {

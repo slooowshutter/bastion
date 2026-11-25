@@ -198,11 +198,9 @@ pub async fn worktree_add(
 ) -> Result<(), EngineError> {
     let mut create = true;
     if again {
-        let listing = run(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT)
-            .await?
-            .ok("git worktree list")?;
+        let listing = worktree_list(tools, main, env).await?;
         // Only a worktree of ours on exactly this branch may be replaced.
-        create = !worktree_on_branch(&listing.stdout, folder, branch);
+        create = !worktree_on_branch(&listing, folder, branch);
         worktree_remove(tools, main, folder, env).await?;
     }
     let flag = if create { "-b" } else { "-B" };
@@ -219,14 +217,19 @@ pub async fn worktree_add(
     Ok(())
 }
 
+/// `git worktree list --porcelain`, whole: a project with hundreds of
+/// workspaces lists more than `run` keeps.
+async fn worktree_list(tools: &Tools, main: &Path, env: &Env) -> Result<String, EngineError> {
+    let (done, listed) = run_to_vec(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT).await?;
+    done.ok("git worktree list")?;
+    Ok(String::from_utf8_lossy(&listed).into_owned())
+}
+
 /// `git worktree remove --force <folder>` when git knows the folder, then
 /// `git worktree prune`. A folder that git does not know and that exists
 /// on disk is removed from the disk. No error when nothing is there.
 pub async fn worktree_remove(tools: &Tools, main: &Path, folder: &Path, env: &Env) -> Result<(), EngineError> {
-    let listing = run(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT)
-        .await?
-        .ok("git worktree list")?;
-    if worktree_known(&listing.stdout, folder) {
+    if worktree_known(&worktree_list(tools, main, env).await?, folder) {
         let folder_text = folder.to_string_lossy();
         run(
             &tools.git,
@@ -241,15 +244,7 @@ pub async fn worktree_remove(tools: &Tools, main: &Path, folder: &Path, env: &En
     run(&tools.git, &["worktree", "prune"], main, env, TOOL_TIMEOUT)
         .await?
         .ok("git worktree prune")?;
-    if let Ok(metadata) = std::fs::symlink_metadata(folder) {
-        let removed = if metadata.is_dir() {
-            std::fs::remove_dir_all(folder)
-        } else {
-            std::fs::remove_file(folder)
-        };
-        removed.map_err(|error| EngineError::internal("remove the folder of a worktree", error))?;
-    }
-    Ok(())
+    crate::helpers::remove_any(folder).map_err(|error| EngineError::internal("remove the folder of a worktree", error))
 }
 
 /// `(behind, ahead)` of `HEAD` of the worktree against `origin/<base>`:

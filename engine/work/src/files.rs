@@ -901,61 +901,24 @@ fn walk_root_dir(
     if *cut {
         return;
     }
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) => {
-            warn!(%error, "a folder of the roots could not be read");
-            return;
+    walk(dir, prefix, &mut |_, _| true, &mut |_, relative, metadata| {
+        if *count >= limit {
+            *cut = true;
+            return false;
         }
-    };
-    let mut names: Vec<(Vec<u8>, PathBuf)> = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry) => names.push((entry.file_name().as_bytes().to_vec(), entry.path())),
-            Err(error) => warn!(%error, "an entry of the roots could not be read"),
+        *count += 1;
+        if std::str::from_utf8(&relative).is_err() {
+            skipped.insert(relative);
+            return true;
         }
-    }
-    names.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, path) in names {
-        if *cut {
-            return;
-        }
-        let metadata = match std::fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                warn!(%error, "an entry of the roots could not be looked at");
-                continue;
-            }
-        };
-        let file_type = metadata.file_type();
-        if file_type.is_dir() {
-            if name.eq_ignore_ascii_case(b".git") {
-                continue;
-            }
-            let mut child = prefix.to_vec();
-            child.extend_from_slice(&name);
-            child.push(b'/');
-            walk_root_dir(&path, &child, map, skipped, count, cut, limit);
-        } else if file_type.is_file() {
-            if *count >= limit {
-                *cut = true;
-                return;
-            }
-            let mut relative = prefix.to_vec();
-            relative.extend_from_slice(&name);
-            *count += 1;
-            if std::str::from_utf8(&relative).is_err() {
-                skipped.insert(relative);
-                continue;
-            }
-            map.entry(relative.clone()).or_insert_with(|| Item {
-                path: relative,
-                kind: Some(pb::FileKind::File),
-                git: pb::FileGitState::Ignored,
-                bytes: Some(metadata.len()),
-            });
-        }
-    }
+        map.entry(relative.clone()).or_insert_with(|| Item {
+            path: relative,
+            kind: Some(pb::FileKind::File),
+            git: pb::FileGitState::Ignored,
+            bytes: Some(metadata.len()),
+        });
+        true
+    });
 }
 
 /// One folder of a project of kind `FOLDER`. `.git`, the rebuild folders
@@ -974,73 +937,84 @@ pub(crate) fn walk_folder(
     if *cut {
         return;
     }
+    let mut enter = |name: &[u8], relative: &[u8]| {
+        let rebuild = REBUILD_FOLDERS.iter().any(|folder| name == folder.as_bytes())
+            || project.settings.rebuildable.iter().any(|entry| match entry.contains('/') {
+                true => relative == entry.as_bytes(),
+                false => name == entry.as_bytes(),
+            });
+        !rebuild
+    };
+    walk(dir, prefix, &mut enter, &mut |name, relative, metadata| {
+        if name.starts_with(WRITE_PREFIX.as_bytes()) {
+            return true;
+        }
+        if items.len() >= limit {
+            *cut = true;
+            return false;
+        }
+        match String::from_utf8(relative.clone()) {
+            Ok(_) => items.push(Item {
+                path: relative,
+                kind: Some(pb::FileKind::File),
+                git: pb::FileGitState::Clean,
+                bytes: Some(metadata.len()),
+            }),
+            Err(_) => *skipped += 1,
+        }
+        true
+    });
+}
+
+/// What `walk` does with a plain file: its name, its path, its metadata.
+type OnFile<'a> = dyn FnMut(&[u8], Vec<u8>, &std::fs::Metadata) -> bool + 'a;
+
+/// The walk that `walk_root_dir` and `walk_folder` share: the names of each
+/// folder in byte order, no link followed and none listed, a folder named
+/// `.git` in any case never entered. `enter` gets the name and the path
+/// (from `prefix`) of a folder and says whether it is walked; `file` gets
+/// the name, the path and the metadata of each plain file and answers false
+/// to stop. False: the walk was stopped.
+fn walk(dir: &Path, prefix: &[u8], enter: &mut dyn FnMut(&[u8], &[u8]) -> bool, file: &mut OnFile<'_>) -> bool {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
-            warn!(%error, "a folder could not be read");
-            return;
+            warn!(%error, "a folder of a walk could not be read");
+            return true;
         }
     };
     let mut names: Vec<(Vec<u8>, PathBuf)> = Vec::new();
     for entry in entries {
         match entry {
             Ok(entry) => names.push((entry.file_name().as_bytes().to_vec(), entry.path())),
-            Err(error) => warn!(%error, "an entry could not be read"),
+            Err(error) => warn!(%error, "an entry of a walk could not be read"),
         }
     }
     names.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, path) in names {
-        if *cut {
-            return;
-        }
         let metadata = match std::fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) => {
-                warn!(%error, "an entry could not be looked at");
+                warn!(%error, "an entry of a walk could not be looked at");
                 continue;
             }
         };
+        let mut relative = prefix.to_vec();
+        relative.extend_from_slice(&name);
         let file_type = metadata.file_type();
         if file_type.is_dir() {
-            if name.eq_ignore_ascii_case(b".git") || REBUILD_FOLDERS.iter().any(|folder| name.as_slice() == folder.as_bytes()) {
+            if name.eq_ignore_ascii_case(b".git") || !enter(&name, &relative) {
                 continue;
             }
-            let mut relative = prefix.to_vec();
-            relative.extend_from_slice(&name);
-            let rebuild = project.settings.rebuildable.iter().any(|entry| {
-                if entry.contains('/') {
-                    relative.as_slice() == entry.as_bytes()
-                } else {
-                    name.as_slice() == entry.as_bytes()
-                }
-            });
-            if rebuild {
-                continue;
+            relative.push(b'/');
+            if !walk(&path, &relative, enter, file) {
+                return false;
             }
-            let mut child = relative;
-            child.push(b'/');
-            walk_folder(&path, &child, project, items, skipped, cut, limit);
-        } else if file_type.is_file() {
-            if name.starts_with(WRITE_PREFIX.as_bytes()) {
-                continue;
-            }
-            if items.len() >= limit {
-                *cut = true;
-                return;
-            }
-            let mut relative = prefix.to_vec();
-            relative.extend_from_slice(&name);
-            match String::from_utf8(relative.clone()) {
-                Ok(_) => items.push(Item {
-                    path: relative,
-                    kind: Some(pb::FileKind::File),
-                    git: pb::FileGitState::Clean,
-                    bytes: Some(metadata.len()),
-                }),
-                Err(_) => *skipped += 1,
-            }
+        } else if file_type.is_file() && !file(&name, relative, &metadata) {
+            return false;
         }
     }
+    true
 }
 
 /// The files of the copy list (`project.settings.copy_list`): a plain file

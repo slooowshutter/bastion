@@ -31,7 +31,7 @@ use pitwall_term::session::State as SessionState;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::engine::{Engine, copy_step, failed, now_ms};
-use crate::helpers::hidden;
+use crate::helpers::{blocking, hidden};
 use crate::lost::{self, Choices, LostList};
 use crate::moves::{self, Conflict, MoveError};
 use crate::tools::{Tools, run, run_to_vec};
@@ -55,12 +55,18 @@ const ARCHIVE_STOPPED: &str =
     "the archive stopped at a step. The log of the engine has the cause. Send the archive again: it goes on from that step.";
 const RESTORE_STOPPED: &str =
     "the restore stopped at a step. The log of the engine has the cause. Send the restore again: it goes on from that step.";
-/// The file in `state/archive/<id>` that says: the removal of the worktree
-/// began.
-const REMOVING: &str = "removing";
-/// What an archive keeps of `<git folder>/worktrees/<id>/`.
-const GIT_PARTS: [&str; 3] = ["modules", "logs", "refs"];
-const FOLDER_THERE: &str = "the folder of this workspace is there already: move it away first";
+/// The file in `state/archive/<id>` (and in the folder of a move, for its
+/// old copy) that says: the removal of the worktree began. From then on the
+/// worktree is never looked at again: one that is half removed must never
+/// become a checkpoint or a lost list.
+pub(crate) const REMOVING: &str = "removing";
+/// What an archive (and the old copy of a move) keeps of
+/// `<git folder>/worktrees/<id>/`: the git folders of its submodules, the
+/// reflog of its `HEAD`, its own refs.
+pub(crate) const GIT_PARTS: [&str; 3] = ["modules", "logs", "refs"];
+/// CONTRACTS-6.md 7.5 step 2: a folder at the place of the worktree that is
+/// not a worktree of the project.
+pub(crate) const FOLDER_THERE: &str = "the folder of this workspace is there already: move it away first";
 const DELETE_STOPPED: &str = "the delete stopped. The log of the engine has the cause. Send the delete again: it goes on.";
 
 /// The files in the git folder of a worktree that say that git is in the
@@ -86,6 +92,37 @@ enum Stop {
 
 fn move_error(error: MoveError) -> EngineError {
     EngineError::internal("the move of a file of an archive", error)
+}
+
+/// What is at `path`, with no link followed. `None`: nothing.
+async fn look(path: &Path) -> Result<Option<std::fs::Metadata>, EngineError> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(EngineError::internal("a look at a worktree", error)),
+    }
+}
+
+/// The mark `REMOVING` in `folder` (made when missing), on the disk with
+/// its name before the removal begins.
+pub(crate) async fn mark_removal(folder: &Path) -> Result<(), EngineError> {
+    let folder = folder.to_path_buf();
+    blocking(move || {
+        let marked = std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::File::create(folder.join(REMOVING))?.sync_all())
+            .and_then(|()| std::fs::File::open(&folder)?.sync_all());
+        marked.map_err(|error| EngineError::internal("the mark of a removal", error))
+    })
+    .await
+}
+
+/// Moves `GIT_PARTS` of the own git folder `own` of a worktree into `to`
+/// (`Conflict::Beside`): they go with the worktree.
+pub(crate) async fn keep_git_parts(own: &Path, to: &Path) -> Result<(), EngineError> {
+    for part in GIT_PARTS {
+        moved(own.join(part), to.join(part), Conflict::Beside).await.map_err(move_error)?;
+    }
+    Ok(())
 }
 
 /// A move on a blocking thread: a folder can hold gigabytes.
@@ -724,18 +761,8 @@ impl Engine {
         // owner moves it away. A folder with no `.git` goes on only after
         // the mark: a removal that stopped half way.
         let marked = tokio::fs::symlink_metadata(&mark).await.is_ok();
-        match tokio::fs::symlink_metadata(folder).await {
-            Ok(meta) => {
-                let foreign = !meta.is_dir()
-                    || (self.own_git_folder(main, folder, &env).await?.is_none()
-                        && (!marked || tokio::fs::symlink_metadata(folder.join(".git")).await.is_ok()));
-                if foreign {
-                    tracing::error!(workspace = %id, folder = %folder.display(), "the folder of a worktree that is archived is not a worktree of its project: nothing of it was removed");
-                    return Err(failed(ErrorCode::FailedPrecondition, FOLDER_THERE));
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(EngineError::internal("a look at a worktree", error)),
+        if look(folder).await?.is_some() {
+            self.own_worktree(id, main, folder, &env, marked).await?;
         }
         if !marked {
             if self.own_git_folder(main, folder, &env).await?.is_some() {
@@ -774,23 +801,13 @@ impl Engine {
                         EngineError::internal("the removal of a worktree", format!("{}: nothing was removed", error.message))
                     })?;
             }
-            let marked = (|| {
-                std::fs::create_dir_all(&kept)?;
-                std::fs::File::create(&mark)?.sync_all()?;
-                std::fs::File::open(&kept)?.sync_all()
-            })();
-            marked.map_err(|error| EngineError::internal("the mark of a removal", error))?;
+            mark_removal(&kept).await?;
         }
         // What git keeps for this worktree alone, in its own folder inside
-        // the repository, which goes with the worktree: the git folders of
-        // its submodules, the reflog of its `HEAD`, and its own refs. They
-        // can hold commits that are nowhere else.
+        // the repository, which goes with the worktree. It can hold commits
+        // that are nowhere else.
         if let Some(own) = self.own_git_folder(main, folder, &env).await? {
-            for part in GIT_PARTS {
-                moved(own.join(part), kept.join("git").join(part), Conflict::Beside)
-                    .await
-                    .map_err(move_error)?;
-            }
+            keep_git_parts(&own, &kept.join("git")).await?;
         }
         self.crash_point("archive:7:modules").await;
         {
@@ -840,6 +857,33 @@ impl Engine {
         Ok(Some(own))
     }
 
+    /// The own git folder of the worktree at `folder`, which is there. A
+    /// link or a file at its place, or a `.git` that names a git folder that
+    /// is not this worktree's (CONTRACTS-8.md 7.11 a), is not the engine's:
+    /// nothing of it is used, moved or removed, and the owner moves it away
+    /// (`FOLDER_THERE`). With the mark `REMOVING` (`marked`) a folder with no
+    /// `.git` is a worktree that git removed in part: `None`, and the removal
+    /// goes on.
+    pub(crate) async fn own_worktree(
+        &self,
+        id: &str,
+        main: &Path,
+        folder: &Path,
+        env: &git::Env,
+        marked: bool,
+    ) -> Result<Option<PathBuf>, EngineError> {
+        let real = look(folder).await?.is_some_and(|meta| meta.is_dir());
+        let own = match real {
+            true => self.own_git_folder(main, folder, env).await?,
+            false => None,
+        };
+        if own.is_none() && (!real || !marked || look(&folder.join(".git")).await?.is_some()) {
+            tracing::error!(workspace = %id, folder = %folder.display(), "the folder of a worktree is not a worktree of its project: nothing of it was used or removed");
+            return Err(failed(ErrorCode::FailedPrecondition, FOLDER_THERE));
+        }
+        Ok(own)
+    }
+
     /// Removes the worktree of a workspace from git and from the disk. The
     /// caller holds the line of the project, and knows that nothing of the
     /// owner is in the folder that is not kept elsewhere.
@@ -867,15 +911,10 @@ impl Engine {
         // Only the folder of this workspace, by its ID: never another path.
         if folder == self.worktree_folder(id)? {
             let left = folder.to_path_buf();
-            tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&left) {
-                Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&left),
-                Ok(_) => std::fs::remove_file(&left),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error),
+            blocking(move || {
+                crate::helpers::remove_any(&left).map_err(|error| EngineError::internal("remove the folder of a worktree", error))
             })
-            .await
-            .map_err(|error| EngineError::internal("remove the folder of a worktree", error))?
-            .map_err(|error| EngineError::internal("remove the folder of a worktree", error))?;
+            .await?;
         }
         run(&tools.git, &["worktree", "prune"], main, env, TOOL_TIMEOUT)
             .await?

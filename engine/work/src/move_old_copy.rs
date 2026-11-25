@@ -15,16 +15,16 @@
 //! the journal of each chat as `chats/<chat_id>/`, and the git parts under
 //! `git/`. So no part can take the name of another.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::TOOL_TIMEOUT;
 use pitwall_protocol::ids::is_valid_id;
 use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
 use pitwall_store::CheckpointRow;
 
-use crate::engine::{Engine, failed, now_ms};
+use crate::archive::{REMOVING, keep_git_parts, mark_removal};
+use crate::engine::{Engine, now_ms};
 use crate::helpers::blocking;
 use crate::move_build::OLD_COPY;
 use crate::move_finish::Finishing;
@@ -36,17 +36,14 @@ const FILES: &str = "files";
 const CONTEXT: &str = "context";
 const CHATS: &str = "chats";
 const GIT: &str = "git";
-/// What `old-copy/git/` keeps of `<git folder>/worktrees/<name>/`: the git
-/// folders of its submodules, the reflog of its `HEAD`, its own refs.
-const GIT_PARTS: [&str; 3] = ["modules", "logs", "refs"];
-/// The file in `state/moves/<move_id>/` that says: the removal of the old
-/// copy began. From then on its worktree is never looked at again: a
-/// worktree that is half removed must never become a checkpoint or a lost
-/// list (as the mark `removing` of an archive).
-const REMOVING: &str = "removing";
-/// The text of CONTRACTS-6.md 7.5 step 2 (step 9 says it too): a folder at
-/// the place of the worktree that is not a worktree of the project.
-const FOLDER_THERE: &str = "the folder of this workspace is there already: move it away first";
+
+// The tests of this file read these through `super::*`.
+#[cfg(test)]
+use crate::archive::{FOLDER_THERE, GIT_PARTS};
+#[cfg(test)]
+use pitwall_protocol::pb::ErrorCode;
+#[cfg(test)]
+use std::path::PathBuf;
 
 /// What is at `path`, with no link followed. `None`: nothing.
 async fn look(path: &Path) -> Result<Option<std::fs::Metadata>, EngineError> {
@@ -113,21 +110,11 @@ impl Engine {
         self.keep_journals(id, &old_copy).await?;
         self.crash_point("move_in:6:journals").await;
         if worktree {
-            let path = removing.clone();
-            blocking(move || {
-                let synced = std::fs::File::create(&path)
-                    .and_then(|mark| mark.sync_all())
-                    .and_then(|()| path.parent().map_or(Ok(()), |folder| std::fs::File::open(folder)?.sync_all()));
-                synced.map_err(|error| EngineError::internal("the mark of the removal of an old copy", error))
-            })
-            .await?;
+            mark_removal(&f.folder).await?;
             // 3. What git keeps for this worktree alone, in its own folder
             // inside the repository, which goes with the worktree.
             if let Some(own) = &own {
-                for part in GIT_PARTS {
-                    let (src, dest) = (own.join(part), old_copy.join(GIT).join(part));
-                    blocking(move || kept(&src, &dest)).await?;
-                }
+                keep_git_parts(own, &old_copy.join(GIT)).await?;
             }
             self.crash_point("move_in:6:git").await;
             // 4. In the line of the project, as an archive removes it.
@@ -141,32 +128,6 @@ impl Engine {
             }
             _ => Ok(()),
         }
-    }
-
-    /// The own git folder of the worktree at `folder`, which is there. A
-    /// link or a file at its place, or a `.git` that names a git folder that
-    /// is not this worktree's (7.11 a), is not the engine's: nothing of it is
-    /// used, moved or removed, and the owner moves it away. With the mark
-    /// `REMOVING` a folder with no `.git` is a worktree that git removed in
-    /// part: `None`, and the removal goes on.
-    async fn own_worktree(
-        &self,
-        id: &str,
-        main: &Path,
-        folder: &Path,
-        env: &git::Env,
-        marked: bool,
-    ) -> Result<Option<PathBuf>, EngineError> {
-        let real = look(folder).await?.is_some_and(|meta| meta.is_dir());
-        let own = match real {
-            true => self.own_git_folder(main, folder, env).await?,
-            false => None,
-        };
-        if own.is_none() && (!real || !marked || look(&folder.join(".git")).await?.is_some()) {
-            tracing::error!(workspace = %id, folder = %folder.display(), "the folder of an old copy is not a worktree of its project: nothing of it was used or removed");
-            return Err(failed(ErrorCode::FailedPrecondition, FOLDER_THERE));
-        }
-        Ok(own)
     }
 
     /// Point 2, on each run: `take_after` with `last` the highest row here
