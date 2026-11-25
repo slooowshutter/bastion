@@ -857,15 +857,23 @@ public final class ChatController {
     /// chats, when the host removes the workspace. Archived, a workspace
     /// loses only its selected chat: "Restore" brings its chats back, and
     /// they must not all show as unread, nor lose a draft.
+    ///
+    /// A move keeps the IDs of a workspace and of its chats, and "Remove the
+    /// old copy" removes them from the source host: an ID that another host
+    /// still lists keeps its keys (its unread marks, its selected chat, a
+    /// draft that is not sent yet).
     private func forgetKeys(_ message: PWHostMessage, from hostID: String) {
         guard case .hostEvent(let hostEvent)? = message.body else { return }
+        // The hosts now, not the copy of a pass: the event is applied.
+        let others = hosts().filter { $0.chip.id != hostID }
+        func elsewhere(chat id: String) -> Bool { others.contains { $0.work.chats.contains { $0.chatID == id } } }
         switch hostEvent.event {
         case .chatRemoved(let removed)?:
-            forgetChat(removed.id)
+            if !elsewhere(chat: removed.id) { forgetChat(removed.id) }
         case .workspaceRemoved(let removed)?:
-            forgetSelected(ofWorkspace: removed.id)
+            if !others.contains(where: { $0.work.workspaces.contains { $0.workspaceID == removed.id } }) { forgetSelected(ofWorkspace: removed.id) }
             // The host keeps the chats of a removed workspace in its list until it removes each.
-            for chat in chats(ofWorkspace: removed.id, onHost: hostID) { forgetChat(chat.chatID) }
+            for chat in chats(ofWorkspace: removed.id, onHost: hostID) where !elsewhere(chat: chat.chatID) { forgetChat(chat.chatID) }
         case .workspaceUpserted(let workspace)? where workspace.state == .archived:
             forgetSelected(ofWorkspace: workspace.workspaceID)
         default:
@@ -1654,7 +1662,7 @@ public final class ChatController {
             case .noProgress: "The host does not take this file"
             case .noPath: "The host gave no path"
             }
-        default: "\(error)"
+        default: AppModel.text(of: error)
         }
     }
 
@@ -1792,6 +1800,8 @@ public final class ChatController {
     }
 
     func fail(_ what: String, _ error: any Error, in chat: ShownChat? = nil) {
+        // A command whose task was cancelled (its view went) failed for nobody.
+        if error is CancellationError { return }
         fail(what, Self.text(of: error), in: chat)
     }
 

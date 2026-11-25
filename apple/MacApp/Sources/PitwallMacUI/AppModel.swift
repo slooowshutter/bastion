@@ -1032,7 +1032,7 @@ public final class AppModel {
             if effect == .subscribeAgain {
                 // The connection follows the `host` stream by itself: a gap
                 // there ends with a new snapshot at the next connection.
-                notice("\(host.record.name): an event of the terminal list is missing")
+                log("\(host.record.name): an event of the terminal list is missing")
             }
             WorkStore.reduce(&host.work, message)
             PortsStore.reduce(&host.ports, message)
@@ -1276,12 +1276,19 @@ public final class AppModel {
         Task {
             do {
                 try await newTerminal(onHost: hostID, workspaceID: workspaceID, size: size)
-            } catch AppError.host {
-                // `newTerminal` told the owner already.
             } catch {
-                notice("\(hosts[hostID]?.record.name ?? "The machine") did not open a terminal: \(Self.text(of: error))")
+                if let text = Self.terminalFailure(error, hostName: hosts[hostID]?.record.name ?? "The machine") { notice(text) }
             }
         }
+    }
+
+    /// What the owner reads when no terminal opened: `nil` for a refusal of
+    /// the host, which `newTerminal` told already (one toast, not two), and
+    /// for a request that was cancelled.
+    static func terminalFailure(_ error: any Error, hostName: String) -> String? {
+        if case AppError.host = error { return nil }
+        if error is CancellationError { return nil }
+        return "\(hostName) did not open a terminal: \(text(of: error))"
     }
 
     /// The size that a new terminal will have when nothing says it: the
@@ -2011,6 +2018,12 @@ public final class AppModel {
         if newerHosts.received(event, from: hostID) { render() }
     }
 
+    /// For diagnostics only: the log, never a toast. A routine event that
+    /// recovers by itself, or one the owner cannot act on, goes here.
+    func log(_ text: String) {
+        NSLog("Pitwall: %@", text)
+    }
+
     /// Tells the owner: the log, and the toast of a problem at the foot
     /// of the window, unless a chat shows that same text above its
     /// composer already.
@@ -2151,7 +2164,7 @@ extension AppModel {
                     do {
                         _ = try await self.newTerminal(onHost: record.id)
                     } catch {
-                        self.notice("No terminal was opened on \(record.name): \(error)")
+                        if let text = Self.terminalFailure(error, hostName: record.name) { self.notice(text) }
                     }
                     return
                 }

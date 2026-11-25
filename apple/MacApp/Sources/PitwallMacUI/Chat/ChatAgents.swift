@@ -3,6 +3,7 @@ import OSLog
 import PitwallKit
 
 private let modelsLogger = Logger(subsystem: "pitwall", category: "chat.models")
+private let agentsLogger = Logger(subsystem: "pitwall", category: "chat.agents")
 
 // Card A42 (lead). The wiring of part 5 in the window: the views of cards
 // A37 to A41 joined to the connection and the stores. The agent menu of
@@ -345,7 +346,7 @@ extension ChatController {
         _ agentID: String, account: String, onHost hostID: String, then: @escaping @MainActor (PWAgentStatus) -> Void
     ) {
         guard let connection = connection(hostID) else {
-            notice("check_agent \(agentID): no connection to this host")
+            agentsLogger.error("check_agent \(agentID, privacy: .public): no connection to this host")
             return
         }
         let check = enqueue(on: connection, ofHost: hostID) { try await $0.checkAgent(agentID, account: account) }
@@ -356,7 +357,8 @@ extension ChatController {
                 self.agentStatusChanged(onHost: hostID)
                 then(status)
             } catch {
-                self.notice("check_agent \(agentID): \(Self.text(of: error))")
+                // The line keeps its last state: a log, not a toast.
+                agentsLogger.error("check_agent \(agentID, privacy: .public): \(Self.text(of: error), privacy: .public)")
             }
         }
     }

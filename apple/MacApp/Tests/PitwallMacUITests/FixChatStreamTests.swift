@@ -221,3 +221,46 @@ private func seenBench() throws -> (window: FixtureDock, defaults: CountingDefau
     chat.receive(event(.workspaceRemoved(removed)), from: Fixture.workHostID)
     #expect(defaults.object(forKey: "pitwall.chat.seen.\(chatID)") == nil && defaults.object(forKey: "pitwall.chat.draft.\(chatID)") == nil)
 }
+
+// From the check of the "mac" work: a move keeps the IDs, and "Remove the old copy" removes the chats and the
+// workspace from the source host while the destination still lists them. Their keys stay: the chats do not all
+// turn unread, the selection stays, and a draft that was not sent is kept.
+@MainActor @Test func dyn_aMoveCleanupKeepsTheKeysThatTheOtherHostStillLists() throws {
+    let (window, defaults, suite, chatID) = try seenBench()
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let chat = window.chat
+    let workspaceID = Fixture.chatWorkspaceID
+    // The destination: the second host of the window, with the moved workspace and its chats.
+    var hosts = chat.hosts()
+    let source = try #require(hosts.firstIndex { $0.chip.id == Fixture.workHostID })
+    let destination = try #require(hosts.indices.first { $0 != source })
+    hosts[destination].work.workspaces += hosts[source].work.workspaces.filter { $0.workspaceID == workspaceID }
+    hosts[destination].work.chats += hosts[source].work.chats.filter { $0.workspaceID == workspaceID }
+    let both = hosts
+    chat.hosts = { both }
+    defaults.set(5, forKey: "pitwall.chat.seen.\(chatID)")
+    defaults.set("a draft", forKey: "pitwall.chat.draft.\(chatID)")
+    defaults.set(chatID, forKey: "pitwall.chat.selected.\(workspaceID)")
+    func event(_ body: PWHostEvent.OneOf_Event) -> PWHostMessage {
+        var message = PWHostMessage()
+        message.hostEvent.event = body
+        return message
+    }
+    var removed = PWRemoved()
+    removed.id = chatID
+    chat.receive(event(.chatRemoved(removed)), from: Fixture.workHostID)
+    removed.id = workspaceID
+    chat.receive(event(.workspaceRemoved(removed)), from: Fixture.workHostID)
+    #expect(defaults.integer(forKey: "pitwall.chat.seen.\(chatID)") == 5)
+    #expect(defaults.string(forKey: "pitwall.chat.draft.\(chatID)") == "a draft")
+    #expect(defaults.string(forKey: "pitwall.chat.selected.\(workspaceID)") == chatID)
+
+    // Gone from the destination too: now they go.
+    chat.hosts = { [hosts[source]] }
+    removed.id = chatID
+    chat.receive(event(.chatRemoved(removed)), from: Fixture.workHostID)
+    removed.id = workspaceID
+    chat.receive(event(.workspaceRemoved(removed)), from: Fixture.workHostID)
+    #expect(defaults.object(forKey: "pitwall.chat.seen.\(chatID)") == nil && defaults.object(forKey: "pitwall.chat.draft.\(chatID)") == nil)
+    #expect(defaults.object(forKey: "pitwall.chat.selected.\(workspaceID)") == nil)
+}

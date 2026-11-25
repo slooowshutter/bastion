@@ -90,12 +90,18 @@ public enum McpLoginFlow {
 extension AppModel {
     // MARK: The Tools drawer
 
-    /// A text for the owner. The error of a host is its message.
+    /// A text for the owner. The error of a host is its message; one of the
+    /// connection reads as a sentence, never as its case.
     static func text(of error: any Error) -> String {
         switch error {
         case let error as CommandError: error.message
         case AppError.noSuchHost: "it is not one of the machines of this app"
         case AppError.host(let message): message
+        case ConnectionError.tooManyCommands: "Too many requests are waiting for this machine. Try again when it is connected."
+        case ConnectionError.stopped: "the connection to this machine closed"
+        case ConnectionError.handshakeTimeout: "this machine did not answer in time"
+        case ConnectionError.badHandshake: "this machine answered in a way Bastion does not understand"
+        case is CancellationError: "it was cancelled"
         default: "\(error)"
         }
     }
@@ -313,10 +319,11 @@ extension AppModel {
             }
         case .upsert(let server):
             serversCommand("The server was not saved", onHost: hostID, save: serversFormNumber) { _ = try await $0.upsertMcpServer(server) }
-        case .setSecret(let serverID, let slot, let value):
-            // The value lives in this closure only, until the command is sent (11.4).
+        case .setSecret(let serverID, let slot, let value, let seenTarget):
+            // The value lives in this closure only, until the command is sent (11.4). A server that changed on
+            // another device is refused: the page shows the host's words, and its row the server as it is now.
             serversCommand("The secret \(slot) was not saved", onHost: hostID, afterSave: true) {
-                try await $0.setMcpSecret(serverID: serverID, slot: slot, value: value)
+                try await $0.setMcpSecret(serverID: serverID, slot: slot, value: value, seenTarget: seenTarget)
             }
         case .setToolState(let organizationID, let key, let state):
             serversCommand("The server was not turned off in another organization", onHost: hostID, afterSave: true) {
@@ -689,7 +696,7 @@ extension AppModel {
         for action in actions {
             guard case .remove(let requestID) = action else { continue }
             guard let hostID = devicePanels[requestID]?.card.hostRecord else {
-                notice("A device card that timed out has no panel: request \(requestID)")
+                log("A device card that timed out has no panel: request \(requestID)")
                 return
             }
             perform(actions, host: hostID)
@@ -766,7 +773,7 @@ extension AppModel {
     /// `answer_device_run` to the host that sent the request.
     private func answerDevice(_ requestID: String, _ decision: PWDeviceDecision, _ result: PWDeviceRunResult?, host hostID: String) {
         guard let host = hosts[hostID] else {
-            notice("An answer of the device tool has no host: request \(requestID)")
+            log("An answer of the device tool has no host: request \(requestID)")
             return
         }
         let connection = host.connection

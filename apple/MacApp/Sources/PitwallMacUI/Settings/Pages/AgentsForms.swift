@@ -288,7 +288,7 @@ final class McpServersState: ObservableObject {
         // Only the slots of the form now (card A948b).
         for slot in Self.slots(of: form).map(\.slot).sorted() {
             guard let value = form.typedSecrets[slot], !value.isEmpty else { continue }
-            send(.setSecret(serverID: form.serverID, slot: slot, value: value))
+            send(.setSecret(serverID: form.serverID, slot: slot, value: value, seenTarget: form.target(of: slot)))
         }
         self.form?.typedSecrets = [:]
         replacing = []

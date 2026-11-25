@@ -32,12 +32,16 @@ extension Connection {
 
     /// `set_mcp_secret`. `value` goes into this one command and nowhere
     /// else: it is not kept, logged or put into an error. Empty: the secret
-    /// is removed.
-    public func setMcpSecret(serverID: String, slot: String, value: String) async throws {
+    /// is removed. `seenTarget`: where the owner saw the secret going, the
+    /// server's `url` for "header" and "oauth", its `command[0]` for an
+    /// "env:" slot; the host refuses it when the server changed meanwhile
+    /// (`FAILED_PRECONDITION`, CONTRACTS-4.md section 5).
+    public func setMcpSecret(serverID: String, slot: String, value: String, seenTarget: String = "") async throws {
         var set = PWSetMcpSecret()
         set.serverID = serverID
         set.slot = slot
         set.value = value
+        set.seenTarget = seenTarget
         guard case .done = try await result(of: .setMcpSecret(set)) else { throw Self.otherKind }
     }
 

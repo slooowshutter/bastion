@@ -251,6 +251,17 @@ public struct McpServerForm: Equatable, Sendable {
     /// transport only (STDIO: `command` from the split and `env_names`,
     /// `auth` `NONE`; HTTP: `url`, `auth`, and `header_name` for `HEADER`).
     /// Call it only when `validate()` is empty.
+    /// Where a secret of `slot` goes, as the form shows it: the URL for
+    /// "header" and "oauth", the program (`command[0]`) for an "env:" slot;
+    /// empty for any other (CONTRACTS-4.md section 5, `seen_target`). It is
+    /// what the upsert of the same save sends, so a server that another
+    /// device changed after it is refused, never sent the secret.
+    public func target(of slot: String) -> String {
+        if slot == "header" || slot == "oauth" { return url }
+        guard slot.hasPrefix("env:") else { return "" }
+        return (try? CommandSplit.split(commandLine))?.first ?? ""
+    }
+
     public func server() -> PWMcpServer {
         var server = PWMcpServer()
         server.serverID = serverID
@@ -356,8 +367,10 @@ public enum McpServersAction: Equatable, Sendable {
     case cancel
     /// "Save" of a valid form, then the two actions below.
     case upsert(PWMcpServer)
-    /// One for each typed secret, after `.upsert`.
-    case setSecret(serverID: String, slot: String, value: String)
+    /// One for each typed secret, after `.upsert`. `seenTarget`: where the
+    /// form showed the secret going (`McpServerForm.target(of:)`); the host
+    /// refuses it when the server changed on another device meanwhile.
+    case setSecret(serverID: String, slot: String, value: String, seenTarget: String)
     /// For a new server: one `.setToolState(o, "server:<name>", .off)` for
     /// each organization `o` but `onIn`, right after `.upsert` (6.1).
     case setToolState(organizationID: String, key: String, state: PWToolState)
