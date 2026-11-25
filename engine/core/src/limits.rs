@@ -1230,3 +1230,10 @@ pub const LOG_VIEW_MAX_BYTES: u64 = 16_777_216;
 /// How often the inventory session asks `mcp_status` while a server is
 /// `pending` (CONTRACTS-12.md 9.1).
 pub const INVENTORY_STATUS_EVERY: Duration = Duration::from_secs(1);
+
+// ------------------------------------------ fix wave "net" (25 Nov 2026)
+
+/// The pause of a listener after a connection that it could not take, for
+/// example when the engine has no file handle left: it goes on accepting
+/// after it, and does not spin.
+pub const ACCEPT_RETRY_WAIT: Duration = Duration::from_millis(100);
