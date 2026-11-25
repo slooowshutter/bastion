@@ -7,21 +7,24 @@
 // over the last hour (KPI Chart), what works on it now and the commands always allowed on it.
 
 import "./machines.css";
-import { Laptop, Monitor, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
+import { ChevronLeft, ChevronRight, Laptop, Monitor, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AgentTrail, type TrailStep } from "@/components/ui/agent-trail-clean";
 import { Badge } from "@/components/ui/badge-clean";
 import { Button } from "@/components/ui/button-clean";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card-clean";
 import { KpiChart } from "@/components/ui/kpi-chart-clean";
+import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import { Switch } from "@/components/ui/switch-clean";
 import { say } from "../../data-area/kit";
 import { allowList, fmt, type DashAgent, type HostId } from "../data";
 import { setDashboardPage } from "../index";
 import { AgentMark, PageFrame } from "../kit";
 import { clockNow, selectAgent, useClock, useDashboard } from "../state";
-import { cpuOf, loadHistory, loginsToDo, macById, macList, machinesStore, memoryOf, phone, readiness, setupSteps, terminalsOn, workspacesOn, type Mac, type SetupStep } from "./machines.data";
+import { cpuOf, loadBackMost, loadHistory, loadMean, loadPeriod, loadRanges, loadStory, loadTip, loginsToDo, macById, macList, machinesStore, memoryOf, phone, readiness, setupSteps, terminalsOn, workspacesOn, type LoadRange, type Mac, type SetupStep } from "./machines.data";
 import { installTool, logInTool, toolboxNow, useToolbox } from "./tools.data";
+import { useLayout } from "../../notion-layout/store";
+import { NotionMachines } from "../../notion-layout/machines";
 
 const code = "font-[family-name:var(--code-font)]";
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -88,10 +91,40 @@ function Fact({ label, children, tone }: { label: string; children: ReactNode; t
     );
 }
 
+/** The period of the load chart: its name, the arrows that step to the one before or after, and the range. */
+function LoadControls({ range, back }: { range: LoadRange; back: number }) {
+    const most = loadBackMost(range);
+    const step = (by: number) => machinesStore.set(() => ({ loadBack: back + by }));
+    return (
+        <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5">
+            <span className="text-[12.5px] tabular-nums" style={{ color: "var(--at-soft)" }} aria-live="polite">
+                {loadPeriod(range, back)}
+            </span>
+            <span className="flex items-center">
+                <Button variant="ghost" size="sm" icon={<ChevronLeft size={15} strokeWidth={1.8} />} aria-label="Earlier" title={back >= most ? "Older minutes are not kept: Settings, Machines, Keep minutes for" : "Earlier"} disabled={back >= most} onClick={() => step(1)} />
+                <Button variant="ghost" size="sm" icon={<ChevronRight size={15} strokeWidth={1.8} />} aria-label="Later" title="Later" disabled={!back} onClick={() => step(-1)} />
+            </span>
+            <SegmentedControl<LoadRange>
+                variant="tray"
+                size="sm"
+                aria-label="Range of the load chart"
+                value={range}
+                onChange={(value) => machinesStore.set(() => ({ loadRange: value, loadBack: 0 }))}
+                options={(Object.keys(loadRanges) as LoadRange[]).map((id) => ({ value: id, label: loadRanges[id].label }))}
+            />
+        </div>
+    );
+}
+
 /** A setup that runs: the plan it walks, where it is, and when the step it is on began. */
 type Run = { host: HostId; plan: SetupStep[]; step: number; item: number; since: number };
 
+/** The page in the layout in front: its Notion version, given the Classic one to show until it is built. */
 export function Page() {
+    return useLayout() === "notion" ? <NotionMachines fallback={<ClassicPage />} /> : <ClassicPage />;
+}
+
+function ClassicPage() {
     const dash = useDashboard();
     const now = useClock(3000);
     const state = machinesStore.use();
@@ -181,7 +214,8 @@ export function Page() {
         }
         return { ...base, state: "done", duration: step.fact, substeps: lines(step.items.length) };
     });
-    const history = useMemo(() => loadHistory(mac.id), [mac.id]);
+    const history = useMemo(() => loadHistory(mac.id, state.loadRange, state.loadBack), [mac.id, state.loadRange, state.loadBack]);
+    const average = loadMean(history.cpu);
     const series = useMemo(
         () => [
             { label: "Processor", color: "var(--at-accent)", values: history.cpu },
@@ -391,17 +425,24 @@ export function Page() {
                 </div>
 
                 <div className="grid min-w-0 gap-4">
-                    <div data-demo="machines-load">
+                    <div data-demo="machines-load" className="@container relative">
+                        {/* The range sits in the chart's title row when there is room, above the chart when not. A new range draws its lines in again. */}
+                        <div className="relative mb-2 @[620px]:absolute @[620px]:right-4 @[620px]:top-[13px] @[620px]:z-[1] @[620px]:mb-0">
+                            <LoadControls range={state.loadRange} back={state.loadBack} />
+                        </div>
                         <KpiChart
-                            key={mac.id}
+                            key={`${mac.id}.${state.loadRange}.${state.loadBack}`}
                             className="!max-w-none"
-                            title={`Load on ${mac.name}, last hour`}
-                            value={`${cpuOf(mac.id, now)}%`}
+                            title={`Average load on ${mac.name}`}
+                            value={average === null ? "Asleep" : `${average}%`}
                             labels={history.labels}
+                            tooltipLabels={history.tips}
+                            tooltipList={(index) => loadTip(history, index, mac)}
                             series={series}
                             format={(value) => `${Math.round(value)}%`}
                             defaultIndex={history.labels.length - 1}
-                            footer={`${Math.round(memoryOf(mac.id, now))} of ${mac.memory} GB of memory in use, ${mac.disk - mac.diskUsed} of ${mac.disk} GB of disk free`}
+                            emptyText={`${mac.name} slept the whole time`}
+                            footer={loadStory(history, mac)}
                         />
                     </div>
                     <Card as="section" data-demo="machines-work">

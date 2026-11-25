@@ -528,7 +528,7 @@ async function prepare({ ctx, rig, setScene, setCardShown, setHandOff, setKeys }
 
 /** The workspaces at the left. The space they take comes from the chat, so every group keeps the default layout's size. */
 function addWorkspaces(api: DockviewApi) {
-    api.addPanel({ ...tool("workspaces", "Workspaces"), position: { referencePanel: CHAT, direction: "left" }, initialWidth: SIZES.workspaces });
+    api.addPanel({ ...tool("workspaces", "Sidebar"), position: { referencePanel: CHAT, direction: "left" }, initialWidth: SIZES.workspaces });
     api.getPanel("changes")?.group.api.setSize({ width: SIZES.tools });
     api.getPanel("workspaces")?.group.api.setSize({ width: SIZES.workspaces });
 }

@@ -9,8 +9,8 @@
 // that is on everywhere shows one block, "On everywhere". A mark turns it on or off for one agent.
 
 import "./tools.css";
-import { Ban, Check } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Ban, Check, ChevronRight, UserRound } from "lucide-react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { AgentPlan, type AgentPlanStatus, type PlanStep } from "@/components/ui/agent-plan-clean";
 import { Badge } from "@/components/ui/badge-clean";
 import { Button } from "@/components/ui/button-clean";
@@ -22,16 +22,35 @@ import { Spinner } from "@/components/ui/spinner-clean";
 import { Switch } from "@/components/ui/switch-clean";
 import { Tooltip } from "@/components/ui/tooltip-clean";
 import { say } from "../../data-area/kit";
+import { organizations } from "../../shared/data";
 import { hosts, type HostId } from "../data";
 import { PageFrame } from "../kit";
 import { macById } from "./machines.data";
-import { changeServer, cliTools, createStore, gapsBetween, installTool, installedAnywhere, logInTool, loginsMissing, macs, mcpClients, onEverywhere, sameEverywhere, toolGroups, toolboxNow, useMcp, useToolbox, usedBy, warningFor, type CliTool, type Gap, type McpClient, type McpServer } from "./tools.data";
+import { accountsOf, changeServer, cliTools, createStore, gapsBetween, installTool, installedAnywhere, logInTool, loginsMissing, macs, makeDefault, orgsUsing, mcpClients, onEverywhere, sameEverywhere, toolGroups, toolboxNow, useMcp, useToolbox, usedBy, warningFor, type CliTool, type Gap, type McpClient, type McpServer } from "./tools.data";
 
 const code = "font-[family-name:var(--code-font)]";
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const listed = (words: string[]) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`);
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const macName = (host: HostId) => hosts[host].name;
+
+/** The account a plain command uses on a Mac, and how many more it is logged in to there. */
+function Who({ accounts, className = "" }: { accounts: string[]; className?: string }) {
+    const more = accounts.length - 1;
+    return (
+        <span className={`tools-cell__who ${className}`} title={more ? `Logged in as ${listed(accounts)}. ${accounts[0]} is the default` : `Logged in as ${accounts[0]}`}>
+            <UserRound size={12} strokeWidth={2} aria-hidden />
+            <span className="sr-only">Logged in as </span>
+            <span className="tools-cell__name">{accounts[0]}</span>
+            {more ? (
+                <span className="tools-cell__more">
+                    +{more}
+                    <span className="sr-only"> more</span>
+                </span>
+            ) : null}
+        </span>
+    );
+}
 
 type Part = "tools" | "mcp";
 /** What the owner chose on this page. It lives through a change of page. */
@@ -84,15 +103,26 @@ export function Page() {
         mark(`${tool.id}@all`, null);
         say(`Installed ${tool.command} ${tool.latest} on every Mac${tool.login ? ". It is not logged in yet" : ""}`);
     };
-    const logIn = async (tool: CliTool, host: HostId) => {
-        const key = `${tool.id}@${host}`;
+    /** `account`: from its row under the tool, a login to that account. */
+    const logIn = async (tool: CliTool, host: HostId, account?: string) => {
+        const key = account ? `${tool.id}@${host}#${account}` : `${tool.id}@${host}`;
+        const before = toolboxNow()[tool.id]?.[host]?.accounts ?? [];
         mark(key, "login");
         say(`Opened the login of ${tool.command} in a terminal on ${macName(host)}`);
         await sleep(1700);
-        logInTool(tool.id, host);
+        const who = logInTool(tool.id, host, account);
         mark(key, null);
-        say(`${tool.command} is logged in on ${macName(host)}`);
+        // A tool with one login replaces it: say so, it is the one thing that changes for the other account.
+        const replaced = !tool.login?.many && before.length && before[0] !== who ? `, in place of ${before[0]}` : "";
+        say(`${tool.command} is logged in as ${who} on ${macName(host)}${replaced}`);
     };
+    const setDefault = (tool: CliTool, host: HostId, account: string) => {
+        makeDefault(tool.id, host, account);
+        say(`${tool.command} uses ${account} by default on ${macName(host)}${tool.login?.orgs ? ". Each organization's agents keep their own" : ""}`);
+    };
+    /** The tools whose accounts are unfolded under their row. */
+    const [unfolded, setUnfolded] = useState<string[]>([]);
+    const fold = (id: string) => setUnfolded((now) => (now.includes(id) ? now.filter((item) => item !== id) : [...now, id]));
 
     // "Make this Mac match": the plan follows the two Macs and what is installed, until it runs.
     const pair = `${state.from}>${state.to}`;
@@ -218,106 +248,190 @@ export function Page() {
                                         </tr>
                                         {group.tools.map((tool) => {
                                             const same = sameEverywhere(tool.id, box);
+                                            const accounts = tool.login ? accountsOf(tool.id, box) : [];
+                                            const open = accounts.length > 1 && unfolded.includes(tool.id);
                                             const warnings = macs.flatMap((id) => {
                                                 const needs = warningFor(tool, id, box);
                                                 return needs ? [`${needs} needs it on ${macName(id)}`] : [];
                                             });
                                             return (
-                                                <tr key={tool.id} data-tool={tool.id}>
-                                                    <th scope="row">
-                                                        <span className="tools-table__name">
-                                                            {tool.name}
-                                                            <code className={code}>{tool.command}</code>
-                                                        </span>
-                                                        <span className="tools-table__does">{tool.does}</span>
-                                                        {warnings.map((warning) => (
-                                                            <span key={warning} className="tools-table__warning">
-                                                                {warning}
+                                                <Fragment key={tool.id}>
+                                                    <tr data-tool={tool.id}>
+                                                        <th scope="row">
+                                                            <span className="tools-table__name">
+                                                                {tool.name}
+                                                                <code className={code}>{tool.command}</code>
                                                             </span>
-                                                        ))}
-                                                    </th>
-                                                    {same ? (
-                                                        <td colSpan={macs.length}>
-                                                            <span className="tools-same">
-                                                                <span>Same on every Mac</span>
-                                                                <span className="tabular-nums">
-                                                                    {same.version}
-                                                                    {same.login ? `, logged in as ${tool.login?.who}` : ""}
+                                                            <span className="tools-table__does">{tool.does}</span>
+                                                            {warnings.map((warning) => (
+                                                                <span key={warning} className="tools-table__warning">
+                                                                    {warning}
                                                                 </span>
-                                                            </span>
-                                                        </td>
-                                                    ) : !installedAnywhere(tool.id, box) ? (
-                                                        <td colSpan={macs.length} data-state={busy[`${tool.id}@all`] ? "busy" : "missing"}>
-                                                            {busy[`${tool.id}@all`] ? (
-                                                                <span className="tools-same" data-quiet>
-                                                                    <span className="flex items-center gap-2">
-                                                                        <Spinner size={13} />
-                                                                        Installing on every Mac
+                                                            ))}
+                                                            {accounts.length > 1 ? (
+                                                                <button type="button" className="tools-table__fold" aria-expanded={open} onClick={() => fold(tool.id)} data-demo={tool.id === "gh" ? "tools-accounts" : undefined}>
+                                                                    <ChevronRight size={13} strokeWidth={2} aria-hidden />
+                                                                    {accounts.length} accounts
+                                                                </button>
+                                                            ) : null}
+                                                        </th>
+                                                        {same ? (
+                                                            <td colSpan={macs.length}>
+                                                                <span className="tools-same">
+                                                                    <span>Same on every Mac</span>
+                                                                    <span className="tabular-nums">
+                                                                        {same.version}
+                                                                        {same.accounts?.length ? <Who accounts={same.accounts} className="ml-3" /> : null}
                                                                     </span>
                                                                 </span>
-                                                            ) : (
-                                                                <button type="button" className="tools-same" data-quiet aria-label={`Install ${tool.command} on every Mac`} onClick={() => void installEverywhere(tool)}>
-                                                                    <span className="tools-cell__rest">Not installed on any Mac</span>
-                                                                    <span className="tools-cell__act">Install on every Mac</span>
-                                                                </button>
-                                                            )}
-                                                        </td>
-                                                    ) : (
-                                                        macs.map((id) => {
-                                                            const have = box[tool.id]?.[id];
-                                                            const doing = busy[`${tool.id}@${id}`];
-                                                            const old = have && have.version !== tool.latest;
-                                                            if (doing) {
-                                                                return (
-                                                                    <td key={id} data-mac={id} data-state="busy">
-                                                                        <span className="tools-cell" data-busy>
+                                                            </td>
+                                                        ) : !installedAnywhere(tool.id, box) ? (
+                                                            <td colSpan={macs.length} data-state={busy[`${tool.id}@all`] ? "busy" : "missing"}>
+                                                                {busy[`${tool.id}@all`] ? (
+                                                                    <span className="tools-same" data-quiet>
+                                                                        <span className="flex items-center gap-2">
                                                                             <Spinner size={13} />
-                                                                            {doing === "install" ? (have ? "Updating" : "Installing") : "Logging in"}
+                                                                            Installing on every Mac
                                                                         </span>
-                                                                    </td>
+                                                                    </span>
+                                                                ) : (
+                                                                    <button type="button" className="tools-same" data-quiet aria-label={`Install ${tool.command} on every Mac`} onClick={() => void installEverywhere(tool)}>
+                                                                        <span className="tools-cell__rest">Not installed on any Mac</span>
+                                                                        <span className="tools-cell__act">Install on every Mac</span>
+                                                                    </button>
+                                                                )}
+                                                            </td>
+                                                        ) : (
+                                                            macs.map((id) => {
+                                                                const have = box[tool.id]?.[id];
+                                                                const doing = busy[`${tool.id}@${id}`];
+                                                                const old = have && have.version !== tool.latest;
+                                                                if (doing) {
+                                                                    return (
+                                                                        <td key={id} data-mac={id} data-state="busy">
+                                                                            <span className="tools-cell" data-busy>
+                                                                                <Spinner size={13} />
+                                                                                {doing === "install" ? (have ? "Updating" : "Installing") : "Logging in"}
+                                                                            </span>
+                                                                        </td>
+                                                                    );
+                                                                }
+                                                                if (!have) {
+                                                                    return (
+                                                                        <td key={id} data-mac={id} data-state="missing">
+                                                                            <button type="button" className="tools-cell" data-quiet aria-label={`Install ${tool.command} on ${macName(id)}`} onClick={() => void install(tool, id)}>
+                                                                                <span className="tools-cell__rest">Not installed</span>
+                                                                                <span className="tools-cell__act">Install</span>
+                                                                            </button>
+                                                                        </td>
+                                                                    );
+                                                                }
+                                                                // Every cell says both things at once: the version, and for a tool with a login the account it uses there.
+                                                                const facts = (
+                                                                    <span className="tools-cell__rest tabular-nums">
+                                                                        <span>
+                                                                            {have.version}
+                                                                            {old ? <small data-tone="amber"> Older</small> : null}
+                                                                        </span>
+                                                                        {!tool.login ? null : have.accounts?.length ? (
+                                                                            <small>
+                                                                                <Who accounts={have.accounts} />
+                                                                            </small>
+                                                                        ) : (
+                                                                            <small data-tone="amber">Not logged in</small>
+                                                                        )}
+                                                                    </span>
                                                                 );
-                                                            }
-                                                            if (!have) {
                                                                 return (
-                                                                    <td key={id} data-mac={id} data-state="missing">
-                                                                        <button type="button" className="tools-cell" data-quiet aria-label={`Install ${tool.command} on ${macName(id)}`} onClick={() => void install(tool, id)}>
-                                                                            <span className="tools-cell__rest">Not installed</span>
-                                                                            <span className="tools-cell__act">Install</span>
-                                                                        </button>
+                                                                    <td key={id} data-mac={id} data-state={old ? "old" : have.accounts?.length === 0 ? "logged-out" : "ok"}>
+                                                                        {old ? (
+                                                                            <button type="button" className="tools-cell" aria-label={`Update ${tool.command} on ${macName(id)} to ${tool.latest}`} onClick={() => void install(tool, id)}>
+                                                                                {facts}
+                                                                                <span className="tools-cell__act">Update to {tool.latest}</span>
+                                                                            </button>
+                                                                        ) : have.accounts?.length === 0 ? (
+                                                                            <button type="button" className="tools-cell" aria-label={`Log in to ${tool.command} on ${macName(id)}`} onClick={() => void logIn(tool, id)}>
+                                                                                {facts}
+                                                                                <span className="tools-cell__act">Log in</span>
+                                                                            </button>
+                                                                        ) : (
+                                                                            <span className="tools-cell">{facts}</span>
+                                                                        )}
                                                                     </td>
                                                                 );
-                                                            }
-                                                            return (
-                                                                <td key={id} data-mac={id} data-state={old ? "old" : have.login === false ? "logged-out" : "ok"}>
-                                                                    {old ? (
-                                                                        <button type="button" className="tools-cell" aria-label={`Update ${tool.command} on ${macName(id)} to ${tool.latest}`} onClick={() => void install(tool, id)}>
-                                                                            <span className="tools-cell__rest tabular-nums">
-                                                                                {have.version}
-                                                                                <small data-tone="amber">Older</small>
-                                                                            </span>
-                                                                            <span className="tools-cell__act">Update to {tool.latest}</span>
-                                                                        </button>
-                                                                    ) : have.login === false ? (
-                                                                        <button type="button" className="tools-cell" aria-label={`Log in to ${tool.command} on ${macName(id)}`} onClick={() => void logIn(tool, id)}>
-                                                                            <span className="tools-cell__rest tabular-nums">
-                                                                                {have.version}
-                                                                                <small data-tone="amber">Not logged in</small>
-                                                                            </span>
-                                                                            <span className="tools-cell__act">Log in</span>
-                                                                        </button>
-                                                                    ) : (
-                                                                        <span className="tools-cell tabular-nums">
-                                                                            <span className="tools-cell__rest">
-                                                                                {have.version}
-                                                                                {have.login ? <small>Logged in</small> : null}
-                                                                            </span>
-                                                                        </span>
-                                                                    )}
-                                                                </td>
-                                                            );
-                                                        })
-                                                    )}
-                                                </tr>
+                                                            })
+                                                        )}
+                                                    </tr>
+                                                    {/* One row for each account, the same columns: where it is logged in, and which one a plain command uses. */}
+                                                    {open
+                                                        ? accounts.map((account) => {
+                                                              const orgs = orgsUsing(tool, account).map((org) => organizations.find((item) => item.id === org)?.name ?? org);
+                                                              return (
+                                                                  <tr key={account} className="tools-account" data-tool={tool.id} data-account={account}>
+                                                                      <th scope="row">
+                                                                          <span className="tools-account__name">
+                                                                              <UserRound size={13} strokeWidth={2} aria-hidden />
+                                                                              {account}
+                                                                          </span>
+                                                                          {orgs.length ? <span className="tools-table__does">The agents of {listed(orgs)} use it</span> : null}
+                                                                      </th>
+                                                                      {macs.map((id) => {
+                                                                          const have = box[tool.id]?.[id];
+                                                                          const at = have?.accounts?.indexOf(account) ?? -1;
+                                                                          if (busy[`${tool.id}@${id}#${account}`]) {
+                                                                              return (
+                                                                                  <td key={id} data-mac={id} data-state="busy">
+                                                                                      <span className="tools-cell" data-busy>
+                                                                                          <Spinner size={13} />
+                                                                                          Logging in
+                                                                                      </span>
+                                                                                  </td>
+                                                                              );
+                                                                          }
+                                                                          if (!have) {
+                                                                              return (
+                                                                                  <td key={id} data-mac={id} data-state="missing">
+                                                                                      <span className="tools-cell" data-quiet>
+                                                                                          <span className="tools-cell__rest">Not installed</span>
+                                                                                      </span>
+                                                                                  </td>
+                                                                              );
+                                                                          }
+                                                                          if (at === 0) {
+                                                                              return (
+                                                                                  <td key={id} data-mac={id} data-state="default">
+                                                                                      <span className="tools-cell" title={`What a plain ${tool.command} uses on ${macName(id)}`}>
+                                                                                          <span className="tools-cell__rest tools-account__default">
+                                                                                              <span>
+                                                                                                  <Check size={13} strokeWidth={2.25} aria-hidden />
+                                                                                                  Default
+                                                                                              </span>
+                                                                                          </span>
+                                                                                      </span>
+                                                                                  </td>
+                                                                              );
+                                                                          }
+                                                                          return (
+                                                                              <td key={id} data-mac={id} data-state={at > 0 ? "logged-in" : "logged-out"}>
+                                                                                  {at > 0 ? (
+                                                                                      <button type="button" className="tools-cell" aria-label={`Make ${account} the default of ${tool.command} on ${macName(id)}`} onClick={() => setDefault(tool, id, account)}>
+                                                                                          <span className="tools-cell__rest">Logged in</span>
+                                                                                          <span className="tools-cell__act">Make default</span>
+                                                                                      </button>
+                                                                                  ) : (
+                                                                                      <button type="button" className="tools-cell" data-quiet aria-label={`Log in to ${tool.command} as ${account} on ${macName(id)}`} onClick={() => void logIn(tool, id, account)}>
+                                                                                          <span className="tools-cell__rest">Not logged in</span>
+                                                                                          <span className="tools-cell__act">Log in</span>
+                                                                                      </button>
+                                                                                  )}
+                                                                              </td>
+                                                                          );
+                                                                      })}
+                                                                  </tr>
+                                                              );
+                                                          })
+                                                        : null}
+                                                </Fragment>
                                             );
                                         })}
                                     </tbody>

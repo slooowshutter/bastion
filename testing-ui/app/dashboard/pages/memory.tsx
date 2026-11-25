@@ -14,6 +14,7 @@ import { column } from "../kit";
 import { toReal, useDashboard } from "../state";
 import { kinds, recalls, startMemories, type Memory } from "./memory.data";
 import "./memory.css";
+import "./flat-shell.css";
 
 /** The screen's words, in the app's: rules come first and apply everywhere, a memory that waits was guessed by an agent. */
 const labels: MemoryLabels = {
