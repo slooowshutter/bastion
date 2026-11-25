@@ -102,8 +102,7 @@ final class DashboardController {
         func since(_ agent: DashboardAgent) -> DashboardAgent {
             var agent = agent
             agent.children = agent.children.map(since)
-            guard agent.status == .needsYou,
-                let held = NeedsYouItem.heldState(ShownChat(hostID: agent.hostID, workspaceID: agent.workspaceID, chatID: agent.id), in: chat),
+            guard agent.status == .needsYou, let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID),
                 let approval = held.approvals.first, let entry = held.entries.last(where: { $0.id == approval.itemID }), entry.tsMs >= DashboardState.knownFrom
             else { return agent }
             agent.waitsSinceMs = entry.tsMs
@@ -113,37 +112,20 @@ final class DashboardController {
         return state
     }
 
-    /// Card A959. A button of "Needs you", sent as the chat's own card sends it: an approval as the chat's answer
-    /// does (`ChatController.answer`: the same call, in the same queue of its host, a failure said in the chat as
-    /// "The answer was not sent"), with the chat's guard of a workspace that moves or moved; a notice's button
-    /// through the chat's `run`, which checks it itself. Card A959b: `done` gets the error in the chat's words, or
-    /// nil once the host took it.
+    /// Card A959. A button of "Needs you", sent as the chat's own card sends it: an approval through the chat's guarded
+    /// answer (`ChatController.answer(_:with:ofChat:onHost:done:)`: the same call, in the same queue of its host, a
+    /// failure said for the chat as "The answer was not sent"), which also answers a chat followed in the background
+    /// (A966) and sends nothing while its stream catches up or its workspace moves or moved; a notice's button through
+    /// the chat's `run`, which checks it itself. Card A959b: `done` gets the error in the chat's words, or nil once
+    /// the host took it.
     static func send(_ action: NeedsYouAction, for item: NeedsYouItem, chat: ChatController?, done: @escaping @MainActor (String?) -> Void) {
         guard let chat else { return done("no chat") }
         let shown = ShownChat(hostID: item.agent.hostID, workspaceID: item.agent.workspaceID, chatID: item.agent.id)
         switch action {
         case .approval(let requestID, let answer):
-            if let moved = chat.movedReason(of: shown) { return done(moved) }
-            guard let connection = chat.connection(shown.hostID) else {
-                chat.fail("The answer was not sent", "no connection to this host", in: shown)
-                return done("no connection to this host")
-            }
-            let chatID = shown.chatID
-            let call = chat.enqueue(on: connection, ofHost: shown.hostID) { connection in
-                switch answer {
-                case .decision(let decision): try await connection.answerApproval(requestID, in: chatID, decision: decision)
-                case .choice(let id, let kind): try await connection.answerApproval(requestID, in: chatID, decision: kind, choiceID: id)
-                }
-            }
-            Task {
-                do {
-                    try await call.value
-                    done(nil)
-                } catch {
-                    chat.fail("The answer was not sent", error, in: shown)
-                    done(ChatController.text(of: error))
-                }
-            }
+            guard let refused = chat.answer(requestID, with: answer, ofChat: shown.chatID, onHost: shown.hostID, done: done) else { return }
+            if refused == .noConnection { chat.fail("The answer was not sent", refused.words, in: shown) }
+            done(refused.words)
         case .notice(let rowID, let notice):
             chat.run(notice, rowID: rowID, in: shown)
             done(nil)

@@ -6,10 +6,11 @@ import PitwallKit
 // each agent that is stopped on the owner, as the rail's dot says it (an
 // approval, a question of the engine, a usage limit, a last turn that failed).
 // For a chat whose state the app holds (its chat is open in front of a group,
-// or a sample of the fixture), the item carries the chat's own rows
-// (`ChatRows.make`, as the chat draws them) and so the very buttons of its
-// card; for another, what its record says, and "Open the chat". The web's
-// group the app has no data for (the defaults that stand) is left out.
+// followed in the background, or a sample of the fixture), the item carries
+// the chat's own rows (`ChatRows.make`, as the chat draws them) and so the
+// very buttons of its card; for another, what its record says, and "Open the
+// chat". The web's group the app has no data for (the defaults that stand) is
+// left out.
 //
 // Card A959b. Everything is keyed by host, chat and request: a request ID of
 // Codex ("<process>:<rpc id>") repeats across chats. A chat's rows are made
@@ -96,7 +97,8 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
     let project: String
     /// The agent's own words before it asked: the text of its turn just before the approval. Empty: none.
     let said: String
-    /// Why its card is off: its workspace moves or moved, in the chat's words (A945b). `nil`: on.
+    /// Why its card is off: its workspace moves or moved, in the chat's words (A945b), or the stream of its chat
+    /// that asks catches up (A966). `nil`: on.
     let offReason: String?
 
     /// Host and chat: a chat ID is unique on its host only.
@@ -354,15 +356,6 @@ extension NeedsYouItem {
         .map(\.element)
     }
 
-    /// The state of a chat that the app holds for this host: a sample of the fixture, or the chat's pane, when that
-    /// pane is of this very chat of this host (`ChatController.state(in:)` finds a chat by its ID alone).
-    @MainActor
-    static func heldState(_ shown: ShownChat, in chat: ChatController) -> ChatState? {
-        if let sample = chat.sampleState(shown.chatID), !sample.chat.chatID.isEmpty { return sample }
-        guard let slot = chat.slots[shown.chatID], slot.chat == shown, let state = slot.model?.state, !state.chat.chatID.isEmpty else { return nil }
-        return state
-    }
-
     @MainActor
     private static func item(_ agent: DashboardAgent, chat: ChatController?, host: WorkHost?, reader: NeedsYouReader) -> NeedsYouItem {
         let shown = ShownChat(hostID: agent.hostID, workspaceID: agent.workspaceID, chatID: agent.id)
@@ -371,11 +364,12 @@ extension NeedsYouItem {
         let hostName = host?.chip.name ?? ""
         let offReason = chat?.movedReason(of: shown)
         let record = chat?.record(of: shown)
-        let held = chat.flatMap { heldState(shown, in: $0) }
+        // Card A966: by host and chat, a chat followed in the background too.
+        let held = chat?.heldState(ofChat: agent.id, onHost: agent.hostID)
         let read = held.map { reader.read($0, key: NeedsYouKey.item(agent.hostID, agent.id), timeZone: chat?.timeZone ?? .current, locale: chat?.locale ?? .current) }
         let rows = read?.rows ?? []
-        func make(_ kind: Kind, said: String = "") -> NeedsYouItem {
-            NeedsYouItem(agent: agent, kind: kind, hostName: hostName, project: project, said: said, offReason: offReason)
+        func make(_ kind: Kind, said: String = "", off: String? = offReason) -> NeedsYouItem {
+            NeedsYouItem(agent: agent, kind: kind, hostName: hostName, project: project, said: said, offReason: off)
         }
         if agent.status == .failed {
             // The last turn that failed, and its words.
@@ -407,7 +401,9 @@ extension NeedsYouItem {
         }
         let approvals = rows.compactMap { row -> ApprovalRow? in if case .approval(let approval) = row { approval } else { nil } }
         if !approvals.isEmpty, let first = rows.firstIndex(where: { if case .approval = $0 { true } else { false } }) {
-            return make(.asks(approvals), said: said(before: first, in: rows))
+            // While its stream catches up, what is held may be old: its answers wait (CONTRACTS-7.md section 10).
+            let behind = chat?.isBehind(ofChat: agent.id, onHost: agent.hostID) == true
+            return make(.asks(approvals), said: said(before: first, in: rows), off: offReason ?? (behind ? AnswerRefusal.catchingUpWords : nil))
         }
         if record?.state == .limitWait { return make(.limit) }
         return make(.waits)
