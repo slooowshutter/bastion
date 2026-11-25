@@ -105,6 +105,12 @@ pub enum PackError {
     },
 }
 
+/// `FAILED_PRECONDITION` `DAMAGED` for a package of another host that a
+/// check refused, the cause in the log only (as `PackError::Damaged`).
+pub(crate) fn damaged_package(why: impl std::fmt::Display) -> EngineError {
+    PackError::Damaged(why.to_string()).into()
+}
+
 impl From<PackError> for EngineError {
     /// `Damaged`: `FAILED_PRECONDITION` `the package is damaged`, the cause in
     /// the log only. `SameName`, `CannotTravel`: `FAILED_PRECONDITION` with

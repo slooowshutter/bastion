@@ -25,6 +25,7 @@ use pitwall_protocol::pb::ErrorCode;
 use pitwall_store::CheckpointRow;
 
 use crate::engine::{Engine, failed, now_ms};
+use crate::helpers::blocking;
 use crate::move_build::OLD_COPY;
 use crate::move_finish::Finishing;
 use crate::moves::{self, Conflict};
@@ -54,14 +55,6 @@ async fn look(path: &Path) -> Result<Option<std::fs::Metadata>, EngineError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(EngineError::internal("a look at the old copy", error)),
     }
-}
-
-/// Disk work on a blocking thread: a folder of the old copy can hold
-/// gigabytes.
-async fn blocking(work: impl FnOnce() -> Result<(), EngineError> + Send + 'static) -> Result<(), EngineError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| EngineError::internal("the disk work of an old copy", error))?
 }
 
 /// `moves::move_into` with `Conflict::Beside`. A `src` that is gone moved

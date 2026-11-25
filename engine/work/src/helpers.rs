@@ -1,13 +1,17 @@
 //! Small helpers that several files of the crate had each written again
-//! (fix wave "work", 25 Nov 2026): the atomic write of a file, and the
-//! process group of a child with the drain of its pipes.
+//! (fix wave "work", 25 Nov 2026): the atomic write of a file, the process
+//! group of a child with the drain of its pipes, disk work on a blocking
+//! thread, the error that a client reads, and a lock that a panic does not
+//! poison.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use pitwall_core::EngineError;
 use pitwall_core::limits::TOOL_DRAIN;
+use pitwall_protocol::pb::ErrorCode;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::task::JoinSet;
 
@@ -56,6 +60,27 @@ fn remove_left(path: &Path) {
         && error.kind() != io::ErrorKind::NotFound
     {
         tracing::warn!(path = %path.display(), %error, "a file of a failed write could not be removed");
+    }
+}
+
+/// Disk work on a blocking thread: a package or a folder can be gigabytes.
+pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, EngineError> + Send + 'static) -> Result<T, EngineError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| EngineError::internal("a task on a blocking thread", error))?
+}
+
+/// An error for a client: one of git or of the disk (`TOOL_FAILED`,
+/// `INTERNAL`) becomes `text` with its code, its cause in the log only: it
+/// can hold a path of the host. Every other error says what the owner can
+/// do, and stays.
+pub(crate) fn hidden(text: &'static str) -> impl Fn(EngineError) -> EngineError {
+    move |error| match error.code {
+        ErrorCode::ToolFailed | ErrorCode::Internal => {
+            tracing::error!(%error, client_reads = text, "a step failed");
+            EngineError::new(error.code, text)
+        }
+        _ => error,
     }
 }
 

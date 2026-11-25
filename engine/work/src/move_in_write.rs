@@ -22,11 +22,15 @@ use pitwall_protocol::ids::is_valid_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 use pitwall_store::{IntentRow, MoveRow, MoveRowState, MoveSide};
+
+// The tests of this file encode manifests through `super::*`.
+#[cfg(test)]
 use prost::Message;
 
 use crate::engine::{Engine, MOVE_IN, failed, now_ms};
 use crate::move_in::normalized_origin;
 use crate::move_out_end::FINISHED;
+use crate::move_package::manifest_of;
 use crate::tools::run;
 
 /// The text of a cancel from step 5 of `move_in_finish` on (7.9).
@@ -59,20 +63,6 @@ pub(crate) fn move_lock(folder: &Path) -> Arc<Mutex<()>> {
     let lock = Arc::new(Mutex::new(()));
     locks.insert(folder.to_path_buf(), Arc::downgrade(&lock));
     lock
-}
-
-/// The open intents `move_in` of a workspace: `move_in_finish` began, and
-/// the highest step says where it stands. Empty when it has none.
-fn finish_intents(engine: &Engine, workspace_id: &str) -> Result<Vec<IntentRow>, EngineError> {
-    Ok(engine
-        .store(|s| s.open_intents())?
-        .into_iter()
-        .filter(|intent| intent.kind == MOVE_IN && intent.subject_id == workspace_id)
-        .collect())
-}
-
-fn manifest_of(row: &MoveRow) -> Result<pb::MoveManifest, EngineError> {
-    pb::MoveManifest::decode(row.manifest.as_slice()).map_err(|error| EngineError::internal("the manifest of a move", error))
 }
 
 /// Appends `data` to the file at `path` when the file holds `offset` bytes
@@ -195,7 +185,7 @@ impl Engine {
         let row = self
             .store(|s| s.move_row(&ask.move_id))?
             .ok_or_else(|| EngineError::not_found(NO_MOVE))?;
-        if row.side != MoveSide::In || row.state != MoveRowState::Open || !finish_intents(self, &row.workspace_id)?.is_empty() {
+        if row.side != MoveSide::In || row.state != MoveRowState::Open || !self.open_intents_of(MOVE_IN, &row.workspace_id)?.is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, NOT_OPEN));
         }
         let manifest = manifest_of(&row)?;
@@ -255,7 +245,8 @@ impl Engine {
             MoveRowState::Finished => return Err(failed(ErrorCode::FailedPrecondition, FINISHED)),
             MoveRowState::Open => {}
         }
-        let intents = finish_intents(self, &row.workspace_id)?;
+        // `move_in_finish` began: the highest step says where it stands.
+        let intents = self.open_intents_of(MOVE_IN, &row.workspace_id)?;
         if intents.iter().any(|intent| intent.step >= ROW_STEP) {
             return Err(failed(ErrorCode::FailedPrecondition, PAST_CANCEL));
         }

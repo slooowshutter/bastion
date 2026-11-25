@@ -31,6 +31,7 @@ use pitwall_term::session::State as SessionState;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::engine::{Engine, copy_step, failed, now_ms};
+use crate::helpers::hidden;
 use crate::lost::{self, Choices, LostList};
 use crate::moves::{self, Conflict, MoveError};
 use crate::tools::{Tools, run, run_to_file};
@@ -81,19 +82,6 @@ enum Stop {
     /// The workspace stays in `ARCHIVING` or `RESTORING` with this error,
     /// and the owner sends the command again.
     Stay(EngineError),
-}
-
-/// An error for a client: one of git or of the disk becomes `text`, and its
-/// cause goes to the log. Every other error says what the owner can do, and
-/// holds no path of the host.
-fn hidden(text: &'static str) -> impl Fn(EngineError) -> EngineError {
-    move |error| match error.code {
-        ErrorCode::ToolFailed | ErrorCode::Internal => {
-            tracing::error!(%error, "a step of an archive, a restore or a delete failed");
-            failed(error.code, text)
-        }
-        _ => error,
-    }
 }
 
 fn move_error(error: MoveError) -> EngineError {
@@ -206,11 +194,18 @@ impl Engine {
         }
     }
 
-    fn open_intent_of(&self, kind: &str, workspace_id: &str) -> Result<Option<IntentRow>, EngineError> {
+    /// The open intents of `kind` whose subject is `subject_id`.
+    pub(crate) fn open_intents_of(&self, kind: &str, subject_id: &str) -> Result<Vec<IntentRow>, EngineError> {
         Ok(self
             .store(|s| s.open_intents())?
             .into_iter()
-            .find(|intent| intent.kind == kind && intent.subject_id == workspace_id))
+            .filter(|intent| intent.kind == kind && intent.subject_id == subject_id)
+            .collect())
+    }
+
+    /// The first of `open_intents_of`.
+    pub(crate) fn open_intent_of(&self, kind: &str, subject_id: &str) -> Result<Option<IntentRow>, EngineError> {
+        Ok(self.open_intents_of(kind, subject_id)?.into_iter().next())
     }
 
     fn close(&self, intent_id: &str) {
@@ -1429,8 +1424,9 @@ impl Engine {
         Ok(intent.step == kind.step() && !came_back)
     }
 
-    /// The step of the open intent `move_in` of a workspace (7.8), if any.
-    fn move_in_step(&self, workspace_id: &str) -> Result<Option<u32>, EngineError> {
+    /// The step of the open intent `move_in` of a workspace (7.8), if any:
+    /// `move_in_finish` began.
+    pub(crate) fn move_in_step(&self, workspace_id: &str) -> Result<Option<u32>, EngineError> {
         Ok(self.open_intent_of(crate::engine::MOVE_IN, workspace_id)?.map(|intent| intent.step))
     }
 
@@ -1613,8 +1609,7 @@ impl Engine {
         env: &git::Env,
         record: &pitwall_store::MoveRow,
     ) -> Result<Option<String>, EngineError> {
-        use prost::Message;
-        let manifest = match pb::MoveManifest::decode(record.manifest.as_slice()) {
+        let manifest = match crate::move_package::manifest_of(record) {
             Ok(manifest) => manifest,
             Err(error) => {
                 tracing::warn!(%error, workspace = %id, move_id = %record.move_id, "the manifest of the move of an old copy cannot be read: every file counts as changed");
@@ -1734,7 +1729,6 @@ impl Engine {
     /// host's own. On a send back whose step 12 did not end, nothing goes
     /// (those paths can still be the old copy's), and a log line says so.
     async fn remove_session_files(&self, workspace: &pb::Workspace, chats: &[pitwall_store::ChatRow]) -> Result<(), EngineError> {
-        use prost::Message;
         let id = &workspace.workspace_id;
         match self.move_in_step(id)? {
             Some(step) if step > CHATS_STEP => {}
@@ -1747,7 +1741,7 @@ impl Engine {
             _ => return Ok(()),
         }
         let row = self.store(|s| s.move_row(&workspace.move_id))?;
-        let manifest = match row.map(|row| pb::MoveManifest::decode(row.manifest.as_slice())) {
+        let manifest = match row.map(|row| crate::move_package::manifest_of(&row)) {
             Some(Ok(manifest)) => manifest,
             Some(Err(error)) => {
                 tracing::warn!(%error, workspace = %id, "the manifest of a half-made copy cannot be read: the session files of its chats stay");

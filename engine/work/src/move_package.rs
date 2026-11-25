@@ -19,7 +19,8 @@ use pitwall_core::limits::{MOVE_PACKAGE_MAX_BYTES, MOVE_ROWS_MAX_BYTES, REBUILD_
 use pitwall_protocol::ids::is_valid_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::{ErrorCode, LostWhy};
-use pitwall_store::{ChatRow, ProjectRow};
+use pitwall_store::{ChatRow, MoveRow, ProjectRow};
+use prost::Message;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -27,6 +28,7 @@ use crate::checkpoint::git_fed;
 use crate::copy::matches;
 use crate::engine::Engine;
 use crate::git::{Env, commit_of};
+use crate::helpers::blocking;
 use crate::lost::Lost;
 use crate::move_chats_out::chats_out;
 use crate::move_pack::{PackEntry, PackError, PackKind, write_pack};
@@ -45,6 +47,11 @@ pub const LOST_JSON: &str = "lost.json";
 
 /// `MoveManifest.version` of this build (7.7, the lack `VERSION`).
 pub const MANIFEST_VERSION: u32 = 1;
+
+/// The manifest stored in a `move` row.
+pub(crate) fn manifest_of(row: &MoveRow) -> Result<pb::MoveManifest, EngineError> {
+    pb::MoveManifest::decode(row.manifest.as_slice()).map_err(|error| EngineError::internal("the manifest of a move", error))
+}
 
 /// The text of a package above the limit (7.3 step 4), followed by the
 /// limit in GB (`max_bytes / 2^30`, rounded down) and ` GB`.
@@ -734,13 +741,6 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
     remove_old(path)?;
     crate::helpers::write_new(path, 0o600, |file| file.write_all(bytes))
         .map_err(|error| EngineError::internal(&format!("write {}", path.display()), error))
-}
-
-/// Disk work on a blocking thread.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, EngineError> + Send + 'static) -> Result<T, EngineError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| EngineError::internal("the package of a move", error))?
 }
 
 // The tests below need a whole engine and a workspace full of work, as the

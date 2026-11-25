@@ -18,9 +18,13 @@ use pitwall_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
 use pitwall_store::{ChatRow, CheckpointRow, MoveRowState, Store, StoreError};
 
 use crate::engine::{Engine, copy_step, failed, now_ms};
+use crate::helpers::{blocking, hidden};
 use crate::move_chats_in::place_chats;
 use crate::move_finish::{BRANCH_HAS_MORE, BRANCH_ON_HOST, Finishing};
 use crate::move_in_write::remove_folder;
+use crate::move_pack::damaged_package as damaged;
+// The tests of this file read the text through `super::*`.
+#[cfg(test)]
 use crate::move_pack::DAMAGED;
 use crate::move_package::{CHATS_PACK, MoveChatRow, MoveCheckpointRow, SHARED_PACK, WORKTREE_PACK};
 use crate::moves::{self, Conflict, MoveError};
@@ -51,34 +55,8 @@ const BRANCH_AHEAD: &str = "the branch has new commits since the archive: make a
 /// The allowances of project config, NULL on the target (7.8 step 8, W5).
 const ALLOWANCES: [pb::AgentKind; 3] = [pb::AgentKind::Claude, pb::AgentKind::Codex, pb::AgentKind::Acp];
 
-/// An error of git, of the disk or of the store becomes `BUILD_STOPPED`,
-/// its cause in the log. An error that says what the owner can do stays.
-fn hidden(error: EngineError) -> EngineError {
-    match error.code {
-        ErrorCode::ToolFailed | ErrorCode::Internal => {
-            tracing::error!(%error, "a step of move_in_finish failed");
-            failed(error.code, BUILD_STOPPED)
-        }
-        _ => error,
-    }
-}
-
-/// `FAILED_PRECONDITION` `move_pack::DAMAGED`. The cause goes to the log
-/// only: the package came from another host.
-fn damaged(why: impl std::fmt::Display) -> EngineError {
-    tracing::error!(%why, "a package of a move was refused");
-    failed(ErrorCode::FailedPrecondition, DAMAGED)
-}
-
 fn moved(error: MoveError) -> EngineError {
     EngineError::internal("a move of the files of a package", error)
-}
-
-/// Disk work of a step on a blocking thread: a package can be gigabytes.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, EngineError> + Send + 'static) -> Result<T, EngineError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| EngineError::internal("a step of move_in_finish", error))?
 }
 
 impl Engine {
@@ -129,7 +107,7 @@ impl Engine {
     /// brought with the same number and the same content; any other row here
     /// with the number of a row of the package refuses it as damaged.
     pub(crate) async fn move_build(&self, finishing: &mut Finishing, from: u32) -> Result<pb::Workspace, EngineError> {
-        self.build_steps(finishing, from).await.map_err(hidden)
+        self.build_steps(finishing, from).await.map_err(hidden(BUILD_STOPPED))
     }
 
     async fn build_steps(&self, f: &mut Finishing, from: u32) -> Result<pb::Workspace, EngineError> {

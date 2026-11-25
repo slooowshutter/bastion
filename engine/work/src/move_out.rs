@@ -23,6 +23,7 @@ use prost::Message;
 
 use crate::checkpoint::git_fed;
 use crate::engine::{Engine, MOVE_OUT, failed, now_ms};
+use crate::helpers::hidden;
 use crate::lost::{self, Lost};
 use crate::move_chats_out::chats_out;
 use crate::move_out_end::FINISHED;
@@ -67,18 +68,6 @@ struct Measured {
     /// The whole lost list, read once for `bytes` and `stays`.
     lost: Vec<Lost>,
     new_session_chats: Vec<String>,
-}
-
-/// A git or disk error becomes `LOOK_FAILED`, with its cause in the log.
-/// Every other error says what the owner can do.
-fn hidden(error: EngineError) -> EngineError {
-    match error.code {
-        ErrorCode::ToolFailed | ErrorCode::Internal => {
-            tracing::error!(%error, "a look at a workspace for a move failed");
-            failed(error.code, LOOK_FAILED)
-        }
-        _ => error,
-    }
 }
 
 /// `DISK` when `free` bytes do not hold a package of `bytes` and
@@ -184,16 +173,16 @@ impl Engine {
     pub(crate) async fn preview_move(&self, ask: pb::PreviewMove) -> Result<pb::MovePreview, EngineError> {
         let (workspace, project) = self.archivable(&ask.workspace_id).await?;
         let id = workspace.workspace_id.clone();
-        let mut head = move_package::manifest_head(self, &id).await.map_err(hidden)?;
+        let mut head = move_package::manifest_head(self, &id).await.map_err(hidden(LOOK_FAILED))?;
         let measured = self
             .measure(&workspace, &project, !head.origin_url.is_empty())
             .await
-            .map_err(hidden)?;
+            .map_err(hidden(LOOK_FAILED))?;
         head.bytes = measured.bytes;
         let (main, entries) = (PathBuf::from(&project.main_path), project.settings.shared_folders.clone());
         let shared = tokio::task::spawn_blocking(move || entries.iter().map(|entry| shared_folder(&main, entry)).collect())
             .await
-            .map_err(|error| hidden(EngineError::internal("the shared folders of a move", error)))?;
+            .map_err(|error| hidden(LOOK_FAILED)(EngineError::internal("the shared folders of a move", error)))?;
         let stays: Vec<Lost> = measured
             .lost
             .into_iter()
@@ -257,16 +246,16 @@ impl Engine {
         if !self.queued_chats_of(&id).is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, QUEUED));
         }
-        let free = free_bytes(self.paths().root()).await.map_err(hidden)?;
+        let free = free_bytes(self.paths().root()).await.map_err(hidden(LOOK_FAILED))?;
         // The files too large for a checkpoint travel in `worktree.pack`:
         // their size alone can refuse, before the lost list of the preview
         // reads the worktree (its `git ls-files --eol` reads every
         // untracked file whole).
-        let too_large = self.too_large_bytes(&workspace, &project).await.map_err(hidden)?;
+        let too_large = self.too_large_bytes(&workspace, &project).await.map_err(hidden(LOOK_FAILED))?;
         disk_refusal(too_large, free)?;
         limit_refusal(too_large)?;
         let thin = !self.pb_project(&project).await.origin_url.is_empty();
-        let bytes = self.measure(&workspace, &project, thin).await.map_err(hidden)?.bytes;
+        let bytes = self.measure(&workspace, &project, thin).await.map_err(hidden(LOOK_FAILED))?.bytes;
         disk_refusal(bytes, free)?;
         limit_refusal(bytes)?;
         if ask
@@ -286,7 +275,7 @@ impl Engine {
             tracing::warn!(move_id = %stale.move_id, workspace = %id, "an open move of a READY workspace is cancelled first");
             self.back_in_line(&stale.move_id, &id).await?;
         }
-        for stale in self.move_out_intents(&id)? {
+        for stale in self.open_intents_of(MOVE_OUT, &id)? {
             tracing::warn!(intent = %stale.intent_id, workspace = %id, "an open intent move_out of a READY workspace is closed first");
             self.store(|s| s.close_intent(&stale.intent_id, now_ms()))?;
         }
@@ -336,9 +325,7 @@ impl Engine {
         }) else {
             return Ok(None);
         };
-        pb::MoveManifest::decode(row.manifest.as_slice())
-            .map(Some)
-            .map_err(|error| EngineError::internal("the manifest of a move", error))
+        move_package::manifest_of(&row).map(Some)
     }
 
     /// Steps 1 to 5 of a prepare, with the intent at step 1. An error leaves
@@ -469,7 +456,7 @@ impl Engine {
         let finished = self
             .store(|s| s.move_row(move_id))?
             .is_some_and(|row| row.state == MoveRowState::Finished);
-        let intents = self.move_out_intents(workspace_id)?;
+        let intents = self.open_intents_of(MOVE_OUT, workspace_id)?;
         if finished || intents.iter().any(|intent| intent.step >= 6) {
             return Err(failed(ErrorCode::FailedPrecondition, FINISHED));
         }
@@ -508,15 +495,6 @@ impl Engine {
         self.publish_workspace(&workspace);
         removed?;
         Ok(workspace)
-    }
-
-    /// The open intents `move_out` of a workspace.
-    fn move_out_intents(&self, workspace_id: &str) -> Result<Vec<pitwall_store::IntentRow>, EngineError> {
-        Ok(self
-            .store(|s| s.open_intents())?
-            .into_iter()
-            .filter(|intent| intent.kind == MOVE_OUT && intent.subject_id == workspace_id)
-            .collect())
     }
 
     /// What the package of a workspace would hold now, without shared
