@@ -636,3 +636,21 @@ private func expectSame(_ first: ChatState, _ second: ChatState, _ what: Comment
         #expect(client.failures.isEmpty)
     }
 }
+
+// The apps take every model list from the host (25 Nov 2026). The fixtures answer with `AgentSamples.claudeModels`:
+// it must be the engine's own list, for a Claude chat and for the entry before any chat.
+@Test @MainActor func dyn_theFixturesClaudeListIsTheEngines() async throws {
+    try await withEngine("text") { rig in
+        let client = try await rig.client()
+        let workspaceID = try await client.workspaceID()
+        let created = try await client.connection.createChat(workspaceID: workspaceID)
+        #expect(created.capabilities.contains("model_list"), "every Claude chat lists its models")
+        let ofChat = try await client.connection.listModels(created.chatID)
+        let ofEntry = try await client.connection.listModels(agentID: "claude")
+        for list in [ofChat, ofEntry] {
+            #expect(list.models == AgentSamples.claudeModels.models)
+        }
+        #expect(ofChat.efforts == AgentSamples.claudeModels.efforts)
+        await #expect(throws: CommandError.self) { _ = try await client.connection.listModels(agentID: "no-such-agent") }
+    }
+}
