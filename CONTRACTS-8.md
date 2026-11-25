@@ -92,6 +92,7 @@ Part 8 only adds to protocol 2 (CONTRACTS-7.md 6.5: "the schema only adds to pro
 pitwall machine probe   <ssh name> [--update] [test options]
 pitwall machine install <ssh name> [--update] [--device-name <name>] [--now] [--programs <folder>] [test options]
 pitwall machine remove  <ssh name> [test options]
+pitwall machine back    <ssh name> [--now] [test options]
 test options: --root <dir> --port <n> --label-suffix <s> [--ssh-config <file>]
 ```
 
@@ -112,7 +113,7 @@ The tool runs on the client Mac. It is the one place of the install logic (D2): 
 The tool writes, before the script, one line for each, in this order, each value in single quotes with every `'` written `'\''`:
 
 ```
-PW_MODE='probe'            probe | root | install | token | remove
+PW_MODE='probe'            probe | root | install | token | remove | back
 PW_ROOT='/opt/pitwall'     the root
 PW_PORT='7433'
 PW_SUFFIX=''               the test label suffix, or empty
@@ -169,6 +170,15 @@ gui_job() { launchctl print "gui/$uid/$1" > /dev/null 2>&1; }
 linger() { loginctl show-user "$user" -p Linger --value 2> /dev/null; }
 # The root is a folder of this user, not a link: a link under /tmp can be another user's, and can change.
 mine() { [ ! -L "$PW_ROOT" ] && [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; }
+# One certificate and a fixed identifier keep macOS's privacy grants from one
+# build to the next (deploy/signing-keychain.sh). With no keychain: ad-hoc.
+sign() {
+    kc=$HOME/Library/Keychains/pitwall-signing.keychain-db
+    if [ -f "$kc" ]; then
+        security unlock-keychain -p "" "$kc" \
+            && codesign --force --sign "Pitwall Engine Signing" --identifier "dev.pitwall.$2" --timestamp=none "$1"
+    else codesign --force --sign - "$1"; fi
+}
 
 probe() {
     say os "$os"; say arch "$arch"; say user "$user"; say home "$HOME"
@@ -222,12 +232,8 @@ make_root() {
     say step root
 }
 
-install_programs() {
-    for program in pitwalld pitwall; do
-        chmod 0755 "$staged/$program" || fail program
-        if [ "$os" = macos ]; then codesign --force --sign - "$staged/$program" > /dev/null 2>&1 || fail codesign; fi
-    done
-    [ "$("$staged/pitwalld" --build 2> /dev/null)" = "$PW_BUILD" ] || fail build
+# The turns of chats that run end first, unless PW_NOW. The tool of now asks its engine.
+wait_turns() {
     if [ "$PW_NOW" = 0 ] && [ -x "$PW_ROOT/bin/pitwall" ]; then
         tries=0
         while :; do
@@ -239,6 +245,27 @@ install_programs() {
             sleep "$PW_TURN_STEP"
         done
     fi
+}
+
+# The engine that an update replaces stays as pitwalld.prev and pitwall.prev, for
+# the mode back (CONTRACTS-8.md 5.6). The same build again keeps the one before it.
+keep_previous() {
+    { [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwall" ]; } || return 0
+    old=$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)
+    if [ -n "$old" ] && [ "$old" != "$PW_BUILD" ]; then
+        { mv -f "$PW_ROOT/bin/pitwalld" "$PW_ROOT/bin/pitwalld.prev" \
+            && mv -f "$PW_ROOT/bin/pitwall" "$PW_ROOT/bin/pitwall.prev"; } || fail program
+    fi
+}
+
+install_programs() {
+    for program in pitwalld pitwall; do
+        chmod 0755 "$staged/$program" || fail program
+        if [ "$os" = macos ]; then sign "$staged/$program" "$program" > /dev/null 2>&1 || fail codesign; fi
+    done
+    [ "$("$staged/pitwalld" --build 2> /dev/null)" = "$PW_BUILD" ] || fail build
+    wait_turns
+    keep_previous
     { mv -f "$staged/pitwalld" "$PW_ROOT/bin/pitwalld" && mv -f "$staged/pitwall" "$PW_ROOT/bin/pitwall"; } || fail program
     say step programs
 }
@@ -246,6 +273,11 @@ install_programs() {
 install_macos() {
     { mkdir -p "$agents" && cp "$staged/engine.plist" "$agents/$engine.plist" \
         && cp "$staged/keeper.plist" "$agents/$keeper.plist"; } || fail service
+    restart_macos
+}
+
+# The engine starts again with the program at its fixed path. A Keeper that runs stays.
+restart_macos() {
     launchctl bootout "gui/$uid/$engine" > /dev/null 2>&1
     tries=0
     while gui_job "$engine"; do
@@ -260,11 +292,15 @@ install_linux() {
     { mkdir -p "$units" && cp "$staged/engine.service" "$units/$unit_engine" \
         && cp "$staged/keeper.service" "$units/$unit_keeper"; } || fail service
     systemctl --user daemon-reload || fail service
-    systemctl --user is-active --quiet "$unit_keeper" || systemctl --user start "$unit_keeper" || fail service
-    systemctl --user restart "$unit_engine" || fail service
+    restart_linux
     if [ -z "$PW_SUFFIX" ]; then
         systemctl --user enable "$unit_keeper" "$unit_engine" > /dev/null 2>&1 || fail service
     fi
+}
+
+restart_linux() {
+    systemctl --user is-active --quiet "$unit_keeper" || systemctl --user start "$unit_keeper" || fail service
+    systemctl --user restart "$unit_engine" || fail service
 }
 
 install() {
@@ -275,6 +311,11 @@ install() {
     # What `doctor` checks as the services of this root (CONTRACTS-8.md 6.1).
     printf '{"engine": "%s", "keeper": "%s"}\n' "$e" "$k" > "$PW_ROOT/state/service.json" || fail service
     say step services
+    started
+}
+
+# The engine answers doctor, with a Keeper.
+started() {
     tries=0
     until tool doctor 2> /dev/null | awk '$1 == "ok" && $2 == "engine" { f = 1 } END { exit !f }'; do
         tries=$((tries + 1)); [ "$tries" -gt "$PW_ENGINE_TRIES" ] && fail engine; sleep 0.1
@@ -285,6 +326,25 @@ install() {
 }
 
 token() { mine || fail root_owner; tool token new -- "$PW_NAME" || fail token; }
+
+# Back to the engine that the last update replaced (CONTRACTS-8.md 5.6). It and the
+# engine of now trade places, so a second back goes forward again. The services stay.
+back() {
+    mine || fail root_owner
+    for program in pitwalld pitwall; do
+        { [ -O "$PW_ROOT/bin/$program.prev" ] && [ -x "$PW_ROOT/bin/$program.prev" ]; } || fail no_previous
+    done
+    wait_turns
+    for program in pitwalld pitwall; do
+        { mv -f "$PW_ROOT/bin/$program.prev" "$PW_ROOT/bin/$program.back" \
+            && { [ ! -e "$PW_ROOT/bin/$program" ] || mv -f "$PW_ROOT/bin/$program" "$PW_ROOT/bin/$program.prev"; } \
+            && mv -f "$PW_ROOT/bin/$program.back" "$PW_ROOT/bin/$program"; } || fail program
+    done
+    say step programs
+    if [ "$os" = macos ]; then restart_macos; else restart_linux; fi
+    say step services
+    started
+}
 
 remove() {
     [ -L "$PW_ROOT" ] && fail root_owner
@@ -311,12 +371,13 @@ case "$PW_MODE" in
     install) install ;;
     token) token ;;
     remove) remove ;;
+    back) back ;;
     *) fail mode ;;
 esac < /dev/null
 say end ok
 ```
 
-The Keeper stops first in `remove`, then the engine, as `deploy-host.sh --remove` does: the engine then stops its terminals itself (CONTRACTS-2.md 8.3). The root stays.
+The Keeper stops first in `remove`, then the engine, as `deploy-host.sh --remove` does: the engine then stops its terminals itself (CONTRACTS-2.md 8.3). The root stays. `install` keeps the engine that it replaces, and `back` puts it back (5.6).
 
 ### 4.4 The probe
 
@@ -368,7 +429,7 @@ Each step prints `run`, then `ok` or `fail`. A step that fails stops the install
 | 1 | `probe` | 4.4. Not ready: stop | the failing checks |
 | 2 | `root` | The script, mode `root` | `root_sudo`: "<root> is missing, and sudo needs a password." with the command of 4.4; `root_owner`; `folders` |
 | 3 | `copy` | `scp` of `pitwalld`, `pitwall` and the two service files of 5.3, rendered for this machine, into `<root>/state/tmp/install/` | "The copy to <name> failed." |
-| 4 | `install` | The script, mode `install`: the programs (checked by `--build` on the machine, signed ad hoc on a Mac, the wait for turns unless `--now`, renamed into `<root>/bin/`), then the services and `state/service.json`, then the engine must answer `doctor` with a Keeper | `build`, `codesign`, `turns` ("A chat of <name> still runs a turn. Install again with --now to stop it."), `linger` (with its command), `service`, `engine`, `keeper` |
+| 4 | `install` | The script, mode `install`: the programs (checked by `--build` on the machine, signed ad hoc on a Mac, the wait for turns unless `--now`, the engine of another build that was there kept as `.prev` (5.6), renamed into `<root>/bin/`), then the services and `state/service.json`, then the engine must answer `doctor` with a Keeper | `build`, `codesign`, `turns` ("A chat of <name> still runs a turn. Install again with --now to stop it."), `linger` (with its command), `service`, `engine`, `keeper` |
 | 5 | `credential` | Only with `--device-name`: the script, mode `token`, which runs `pitwall token new <device name>` on the machine. The two lines `device <id>` and `token <token>` are checked (an ID and 64 hex) and become the `credential` line | `token` |
 
 **The programs** (D4). macOS arm64: the `pitwalld` and `pitwall` beside the tool (the app's own `Contents/Helpers/`). Linux arm64 and x86_64: `Contents/Resources/engines/linux-<arch>/pitwalld` and `pitwall` of the app bundle, static, from `scripts/build-linux.sh` (card E804), with a file `BUILD` beside them that holds their build string. `--programs <folder>` replaces both with `<folder>/<os>-<arch>/` (`macos-arm64`, `linux-arm64`, `linux-x86_64`), for `deploy-host.sh` and tests. Before any copy, step 3 checks that the programs are there and that their build is the tool's: `--build` of a macOS program, the file `BUILD` for a Linux one (a Linux program cannot run on the Mac). The script checks `--build` again on the machine (`fail build`).
@@ -410,11 +471,23 @@ WantedBy=default.target
 
 ### 5.4 `deploy-host.sh` and the install
 
-`deploy-host.sh <ssh host>` calls `pitwall machine install --update` for its remote work (D2: one place; no drift; `--update` keeps the required checks of an existing host, 4.1 rule 9). It keeps for itself what a developer needs: the build from source with `PITWALL_BUILD` and its commit check, `--test` (passed as `--root /opt/pitwall-test --port 7434 --label-suffix test`: the labels `dev.pitwall.engine.test` and `dev.pitwall.keeper.test` and the folder `~/Library/LaunchAgents/` of today), `--restart-keeper` (it stops the Keeper over SSH first, as today), `--token` and `--remove` (`pitwall machine remove`). It passes `--programs` with a folder of its fresh build (`macos-arm64/`), so the programs it ships are the commit it built. `deploy-host.sh --dry-run <ssh host>` prints the command line of the tool that the real run would run, so the dry run and the real run do not differ. `deploy-host.sh --local`, `--dry-run --local` and `--print-plist` keep their code of today: the tests of card E13a stay as they are.
+`deploy-host.sh <ssh host>` calls `pitwall machine install --update` for its remote work (D2: one place; no drift; `--update` keeps the required checks of an existing host, 4.1 rule 9). It keeps for itself what a developer needs: the build from source with `PITWALL_BUILD` and its commit check, `--test` (passed as `--root /opt/pitwall-test --port 7434 --label-suffix test`: the labels `dev.pitwall.engine.test` and `dev.pitwall.keeper.test` and the folder `~/Library/LaunchAgents/` of today), `--restart-keeper` (it stops the Keeper over SSH first, as today), `--token` and `--remove` (`pitwall machine remove`). It passes `--programs` with a folder of its fresh build (`macos-arm64/`), so the programs it ships are the commit it built. `deploy-host.sh --dry-run <ssh host>` prints the command line of the tool that the real run would run, so the dry run and the real run do not differ. `deploy-host.sh <ssh host> --back` builds nothing and runs `pitwall machine back` with `--now` and the test options as given (5.6). `deploy-host.sh --local`, `--dry-run --local` and `--print-plist` keep their code of today: the tests of card E13a stay as they are.
 
 ### 5.5 In the app
 
 "Add a machine…" in the host menu (`HostChipMenu.swift`, card A802; the tool runs through `MachineTool` of the Mac app, A808): one field "SSH name", the button "Check" (`probe`), the list of checks with the text, the command and a "Copy" button for each failing one, and "Install" when `ready`. The steps show live. At the end the app adds the host record from the `credential` line: a new record ID, the name `name`, the short name its first word (at most 8 characters), the next free color of `Pairing.colors`, the endpoint `url`, the device ID; the token first into the Keychain, then the record (as `Pairing.addHost`). For a machine that has a record already (the same address), the app runs `install --update` without `--device-name`: an update. Then the sheet says "Log in to Claude in a terminal of <name>: run `claude` and follow its login." with a button that opens a terminal on the new host. Logins stay the vendor's own flow (D4); the install touches none.
+
+### 5.6 Back to the previous engine (card E1902, to-do 13)
+
+An update can be undone without losing data. The store takes care of the data (CONTRACTS-2.md 2.1); this section keeps the program to go back to.
+
+- **The kept engine.** An update keeps the engine that it replaces as `<root>/bin/pitwalld.prev` and `<root>/bin/pitwall.prev`: one engine, `ENGINES_KEPT`. It is kept by rename, after the wait for turns, just before the new programs take the fixed paths. Only an engine of another build is kept: the same build again keeps the one before it. A first install keeps nothing. This holds for `pitwall machine install` (the script, mode `install`) and for `deploy-host.sh --local`.
+- **`pitwall machine back <ssh name> [--now] [test options]`.** One step, `back`, with no probe: the script in the mode `back`, within `MACHINE_STEP_TIMEOUT`, with `PW_NOW` for `--now` and an empty `PW_BUILD`. With no probe the OS is not known, so `PW_PATH` is the PATH of the macOS template, which holds every folder of the Linux one. Status 0 when it passed, 1 when it failed, 2 for a refused argument.
+- **The mode `back`.** Both `.prev` programs must be there, of this user, and executable, else `fail no_previous` and nothing changes. Then the wait for turns of the mode `install`. Then the previous engine and the engine of now trade places, so that a second `back` goes forward again. Then the engine starts again: on a Mac `bootout`, the wait for launchd, the Keeper when it does not run, `bootstrap`; on Linux the Keeper unit when it is not active, then `restart` of the engine unit. The service files and `state/service.json` stay as the install wrote them. A Keeper that runs is left alone. Last, the engine must answer `doctor` with a Keeper, as after an install.
+- **Its texts.** `no_previous`: "There is no previous engine on <name> to go back to." `turns`: "A chat of <name> still runs a turn. Go back again with --now to stop it." `engine`: "The previous engine on <name> did not answer. Go back again to return to the engine it replaced." `keeper`: "The previous engine on <name> has no Keeper." Any other word has its text of 5.1.
+- **`deploy-host.sh --back`.** `deploy-host.sh [--dry-run] [--test] [--restart-keeper] [--now] --back (--local | <ssh host>)`. It builds nothing. An SSH host: the tool of the last build runs `pitwall machine back` (5.4). `--local`: both `.prev` programs must be there, else "there is no previous engine to go back to: <path> is missing" and status 1, in a dry run too; then step 4b (the wait for turns), the trade of places, and steps 6 to 9 of a deploy. `--back` with `--remove` or `--token` is refused, status 2.
+- **What an older engine does with a newer store**: CONTRACTS-2.md 2.1. An engine of a build before card E1902 refuses any newer store, so the first build that can be gone back to is one with E1902.
+- **Tested** with `e1902_` tests only (`engine/cli/tests/e1902_back.rs`): the script run by `sh` and `dash` with fakes in a temp root, the tool against the fake machine, `deploy-host.sh --back` as dry runs for an SSH host and as a real `--local --test` run under a temp `HOME` with a fake `launchctl`. Never against a real host.
 
 ## 6. Linux as a host
 
@@ -747,6 +820,7 @@ The Rust names go into `engine/core/src/limits.rs` (shared change S8). "Client" 
 | `MACHINE_DISK_MIN_BYTES` | 10,000,000,000 | Free bytes a machine needs for the install | `e801b_disk_at_limit` |
 | `MACHINE_OUTPUT_MAX_BYTES` | 1,048,576 | What the tool reads of one run of the script | `e801a_output_at_limit` |
 | `GIT_MIN_VERSION` | 2.31 | git of a host (the number of CONTRACTS-2.md 11, now named; `doctor` uses it) | `e801b_git_at_limit`, `e810_git_at_limit` |
+| `ENGINES_KEPT` | 1 | Engines that an update of a host keeps to go back to (5.6). The scripts hold it in the name `.prev` | `e1902_one_previous_engine_in_the_scripts` |
 
 Reused: `PORT_STABLE`, `DEVICE_NAME_MAX`, `DISK_LOW_BYTES`, `KEEPER_RETRY`, `CLONE_TIMEOUT`, `TOOL_TIMEOUT`, `TOOL_OUTPUT_MAX_BYTES` (client too: the line limit of the machine tool), `CHECKPOINT_FILE_MAX_BYTES`, `REBUILD_FOLDERS`, `LOST_LIST_MAX`, `LOST_LIST_BYTES`.
 

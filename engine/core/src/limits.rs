@@ -898,6 +898,13 @@ pub const MACHINE_OUTPUT_MAX_BYTES: usize = 1_048_576;
 /// (CONTRACTS-2.md 11, named in CONTRACTS-8.md 12).
 pub const GIT_MIN_VERSION: (u32, u32) = (2, 31);
 
+/// The engines that an update of a host keeps to go back to (CONTRACTS-8.md
+/// 5.6): one, `<root>/bin/pitwalld.prev` and `pitwall.prev`. The scripts
+/// hold it in that name, so a change of it is a change of
+/// `deploy/machine.sh` and `deploy/deploy-host.sh` (test
+/// `e1902_one_previous_engine_in_the_scripts`).
+pub const ENGINES_KEPT: usize = 1;
+
 // ------------------------------------------------ search (CONTRACTS-9.md 5)
 // Each is also in `Limits.swift`.
 
