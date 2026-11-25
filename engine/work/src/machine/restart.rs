@@ -184,8 +184,9 @@ mod tests {
         Arc::new(runner)
     }
 
+    /// Up to 15 s, for a loaded test run; it ends as soon as the state is there.
     async fn wait_for(slot: &RestartSlot, state: pb::RestartState) {
-        for _ in 0..500 {
+        for _ in 0..3_000 {
             if state_of(slot).state() == state {
                 return;
             }
@@ -203,7 +204,13 @@ mod tests {
         let turns = Arc::new(AtomicUsize::new(2));
         let counted = turns.clone();
         let task = tokio::spawn(run(slot.clone(), runner.clone(), move || counted.load(Ordering::SeqCst), short()));
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        // The task counted the turns at least once.
+        for _ in 0..3_000 {
+            if state_of(&slot).turns == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let waiting = state_of(&slot);
         assert_eq!((waiting.state(), waiting.turns), (pb::RestartState::Waiting, 2));
         assert!(runner.log().is_empty(), "nothing is asked of macOS while turns run");
@@ -228,13 +235,17 @@ mod tests {
         wait_for(&slot, pb::RestartState::Sent).await;
         assert!(started.elapsed() >= short().turn_wait, "it waited the whole wait");
         task.await.expect("the task");
-        // "Now", with a turn that runs: asked at once.
+        // "Now", with a turn that runs: asked at once, never after the turn wait (here a minute).
         let now: RestartSlot = Default::default();
         assert!(begin(&now, true));
         let started = std::time::Instant::now();
-        let task = tokio::spawn(run(now.clone(), runner.clone(), || 3, short()));
+        let long = RestartWaits {
+            turn_wait: Duration::from_secs(60),
+            ..short()
+        };
+        let task = tokio::spawn(run(now.clone(), runner.clone(), || 3, long));
         wait_for(&now, pb::RestartState::Sent).await;
-        assert!(started.elapsed() < short().turn_wait);
+        assert!(started.elapsed() < long.turn_wait);
         task.await.expect("the task");
     }
 

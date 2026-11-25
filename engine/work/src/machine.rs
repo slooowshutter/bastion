@@ -708,7 +708,8 @@ mod tests {
             panic!("no restart");
         };
         assert_eq!(restart.state(), pb::RestartState::Waiting);
-        for _ in 0..200 {
+        // Long enough for a loaded test run; it ends as soon as the restart is sent.
+        for _ in 0..3_000 {
             if restart::state_of(&engine.machine().restart).state() == pb::RestartState::Sent {
                 break;
             }
