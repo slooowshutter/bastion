@@ -1061,20 +1061,8 @@ public enum Theme {
         /// The line of a problem: 13 in `del`.
         public static let problemSize: CGFloat = 13
 
-        // MARK: Part 5 (ours): the agents sheet and the sheets of a blocked chat
+        // MARK: Part 5 (ours): the sheets of a blocked chat
 
-        /// A row of the agents sheet: 10 above and under its lines, lines
-        /// of 16, 8 between the name and the kind, the command 12
-        /// monospaced, and the line of small buttons 22 high. Card A40.
-        public static let agentRowPaddingY: CGFloat = 10
-        public static let agentLineHeight: CGFloat = 16
-        public static let agentRowGap: CGFloat = 8
-        public static let agentRowButtonHeight: CGFloat = 22
-        public static let agentCommandSize: CGFloat = 12
-        /// The variables of the form of an agent: a box of 4 lines, 6 above
-        /// and under them. Card A40.
-        public static let agentVariablesLines = 4
-        public static let agentVariablesPaddingY: CGFloat = 6
         /// A file in the confirmation of "Start anyway": its path 12.5
         /// monospaced, its text 12 monospaced with lines of 17, 8 above
         /// and under the block. Card A41.
