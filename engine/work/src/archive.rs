@@ -1009,12 +1009,8 @@ impl Engine {
                 }
             }
         }
-        let listing = run(&tools.git, &["worktree", "list", "--porcelain"], main, &env, TOOL_TIMEOUT)
-            .await
-            .and_then(|done| done.ok("git worktree list"))
-            .map_err(&look)?;
+        let listing = crate::git::worktree_list(tools, main, &env).await.map_err(&look)?;
         if listing
-            .stdout
             .lines()
             .any(|line| line.strip_prefix("branch ") == Some(branch_ref.as_str()))
         {
@@ -1478,9 +1474,7 @@ impl Engine {
         if !tokio::fs::metadata(main).await.is_ok_and(|meta| meta.is_dir()) {
             return Ok(CopyWorktree::Unlisted);
         }
-        let listed = run(&self.tools()?.git, &["worktree", "list", "--porcelain"], main, &env, TOOL_TIMEOUT)
-            .await?
-            .ok("git worktree list")?;
+        let listed = crate::git::worktree_list(self.tools()?, main, &env).await?;
         // Git writes the real path of a worktree.
         let real = match tokio::fs::canonicalize(self.paths().workspaces()).await {
             Ok(workspaces) => Some(workspaces.join(id)),
@@ -1490,7 +1484,6 @@ impl Engine {
             }
         };
         let known = listed
-            .stdout
             .lines()
             .filter_map(|line| line.strip_prefix("worktree "))
             .any(|path| Path::new(path) == folder || real.as_deref() == Some(Path::new(path)));

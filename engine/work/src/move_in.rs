@@ -845,23 +845,16 @@ impl Engine {
             return Ok(None);
         };
         let env = self.project_env(project)?;
-        let listed = run(
-            &tools.git,
-            &["worktree", "list", "--porcelain"],
-            Path::new(&project.main_path),
-            &env,
-            TOOL_TIMEOUT,
-        )
-        .await
-        .and_then(|done| done.ok("git worktree list"))
-        .map_err(|error| {
-            tracing::error!(%error, project = %project.project_id, "the worktrees of a project could not be listed for a move");
-            failed(ErrorCode::ToolFailed, WORKTREES_FAILED)
-        })?;
+        let listed = crate::git::worktree_list(tools, Path::new(&project.main_path), &env)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, project = %project.project_id, "the worktrees of a project could not be listed for a move");
+                failed(ErrorCode::ToolFailed, WORKTREES_FAILED)
+            })?;
         let own = self.paths().workspace(&manifest.workspace_id);
         let mut own = vec![own.clone(), tokio::fs::canonicalize(&own).await.unwrap_or(own)];
         own.dedup();
-        Ok(checked_out_elsewhere(&listed.stdout, branch, &own).then(|| {
+        Ok(checked_out_elsewhere(&listed, branch, &own).then(|| {
             lack(
                 MoveLackKind::Branch,
                 format!("The branch {branch} is checked out in another folder of {host}."),

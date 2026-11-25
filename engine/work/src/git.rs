@@ -219,7 +219,7 @@ pub async fn worktree_add(
 
 /// `git worktree list --porcelain`, whole: a project with hundreds of
 /// workspaces lists more than `run` keeps.
-async fn worktree_list(tools: &Tools, main: &Path, env: &Env) -> Result<String, EngineError> {
+pub(crate) async fn worktree_list(tools: &Tools, main: &Path, env: &Env) -> Result<String, EngineError> {
     let (done, listed) = run_to_vec(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT).await?;
     done.ok("git worktree list")?;
     Ok(String::from_utf8_lossy(&listed).into_owned())

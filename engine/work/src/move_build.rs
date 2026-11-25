@@ -419,14 +419,8 @@ async fn move_branch(tools: &Tools, main: &Path, env: &git::Env, branch: &str, h
             known.ok("git merge-base --is-ancestor")?;
             // `update-ref` would move it under a worktree that has it (a new
             // workspace may have taken the name after a failed step 7).
-            let listed = run(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT)
-                .await?
-                .ok("git worktree list")?;
-            if listed
-                .stdout
-                .lines()
-                .any(|line| line.strip_prefix("branch ") == Some(name.as_str()))
-            {
+            let listed = git::worktree_list(tools, main, env).await?;
+            if listed.lines().any(|line| line.strip_prefix("branch ") == Some(name.as_str())) {
                 return Err(failed(ErrorCode::FailedPrecondition, CHECKED_OUT));
             }
             run(
@@ -761,6 +755,54 @@ mod tests {
             .expect_err("refused");
         assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, CHECKED_OUT));
         assert_eq!(commit_in(&main, "refs/heads/pw-taken"), Some(first), "never moved under a worktree");
+    }
+
+    /// The lead's finding 4: the check that a branch is checked out reads
+    /// the whole worktree list. Here the main folder has the branch, and
+    /// worktrees with long paths push the list past `TOOL_OUTPUT_MAX_BYTES`;
+    /// the old check kept only the end of the list, missed the main
+    /// folder's entry, and moved the branch under it.
+    #[tokio::test]
+    async fn fix_agents_engine_a_branch_checked_out_early_in_a_long_list_is_not_moved() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        let main = top.join("main");
+        repo(&main);
+        let (tools, env) = (tools(&top, "exit 0"), git_env());
+        let first = git(&main, &["rev-parse", "HEAD"]).trim().to_string();
+        git(&main, &["checkout", "-q", "-b", "pw-here"]);
+        let head = commit_file(&main, "head.txt");
+        git(&main, &["reset", "-q", "--hard", &first]);
+        let long = "x".repeat(200);
+        let mut listed = 0;
+        let mut n = 0;
+        while listed <= pitwall_core::limits::TOOL_OUTPUT_MAX_BYTES {
+            let folder = top.join(format!("{long}/{long}/{long}/w{n}"));
+            git(
+                &main,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--no-checkout",
+                    "--detach",
+                    folder.to_str().expect("utf-8"),
+                    &first,
+                ],
+            );
+            listed = git(&main, &["worktree", "list", "--porcelain"]).len();
+            n += 1;
+        }
+        let move_id = new_id();
+        let error = move_branch(&tools, &main, &env, "pw-here", &head, &move_id)
+            .await
+            .expect_err("refused");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, CHECKED_OUT));
+        assert_eq!(
+            commit_in(&main, "refs/heads/pw-here"),
+            Some(first),
+            "never moved under the main folder"
+        );
     }
 
     // ------------------------------------------------------------ step 8

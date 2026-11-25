@@ -252,7 +252,7 @@ struct Ending {
 
 impl Drop for Ending {
     fn drop(&mut self) {
-        let mut looks = crate::helpers::lock(&self.table);
+        let mut looks = crate::helpers::lock(self.table);
         looks.threads = looks.threads.saturating_sub(1);
         if looks.by_folder.get(&self.folder).is_some_and(|look| look.id == self.id) {
             looks.by_folder.remove(&self.folder);
