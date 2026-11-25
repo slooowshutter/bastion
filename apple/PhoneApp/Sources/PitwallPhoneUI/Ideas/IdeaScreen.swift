@@ -129,6 +129,16 @@ struct IdeaScreen: View {
                 .accessibilityLabel("Back to the ideas")
                 .accessibilityIdentifier("back")
                 Spacer(minLength: 0)
+                ShareLink(item: values.share) {
+                    Image(systemName: "square.and.arrow.up")
+                        .phoneFont(H.terminalIcon, .medium)
+                        .foregroundStyle(C.soft)
+                        .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Metric.tap)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel("Share the idea")
+                .accessibilityIdentifier("idea.share")
                 if let edit {
                     Button { edit() } label: {
                         Text("Edit")
@@ -179,9 +189,21 @@ struct IdeaScreen: View {
                             .accessibilityIdentifier("idea.body")
                     }
                     if !values.summary.isEmpty {
-                        section("Summary")
-                        paragraph(values.summary, color: C.body)
-                            .accessibilityIdentifier("idea.summary")
+                        // A card, as the summary of a talk.
+                        VStack(alignment: .leading, spacing: PhoneTheme.Talks.summaryHeadGap) {
+                            Text("Summary")
+                                .phoneFont(I.sectionHeadSize, .medium)
+                                .foregroundStyle(C.mute)
+                                .accessibilityAddTraits(.isHeader)
+                            paragraph(values.summary, color: C.body)
+                                .accessibilityIdentifier("idea.summary")
+                        }
+                        .padding(PhoneTheme.Talks.summaryInside)
+                        .background(RoundedRectangle(cornerRadius: PhoneTheme.Talks.summaryRadius, style: .continuous).fill(C.surface))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: PhoneTheme.Talks.summaryRadius, style: .continuous)
+                                .strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline))
+                        .padding(.top, I.sectionTop)
                     }
                     transcript
                 }

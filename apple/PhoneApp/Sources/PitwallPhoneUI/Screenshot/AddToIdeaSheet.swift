@@ -93,7 +93,7 @@ struct AddToIdeaSheet: View {
                             .accessibilityIdentifier("addToIdea.empty")
                     }
                     ForEach(Array(Self.grouped(shown).enumerated()), id: \.element.title) { index, group in
-                        WorkspaceGroupHead(title: group.title, count: group.rows.count, first: index == 0)
+                        WorkspaceGroupHead(title: group.title, count: group.rows.count, first: index == 0, overCard: false)
                         ForEach(group.rows) { row in
                             Button { pick(row.id) } label: { AddToIdeaRowView(row: row, load: loadPhoto) }
                                 .buttonStyle(WorkspaceRowStyle())

@@ -55,6 +55,8 @@ import PitwallMacUI
 //                                              memory, ideas, talks or feedback (cards A1002 and A1102: the ideas, talks and feedback of a host in
 //                                              memory), at the fixture's moment. Shell → Dashboard, "+" and the command bar open
 //                                              it in the app and in every fixture
+//   PitwallApp --fixture --env <path>          the dock window with that env file of the sample in front, in its `.env` view
+//                                              (card A1301): web/.env.local or web/.env.example. With --screenshot: drawn into the PNG
 //   PitwallApp --fixture --tour [step]         the one-minute tour on the sample (card A962), from that step: 1 to 6, or
 //                                              handoff (the default: the tab "Get started" closes into the chat, then step 1).
 //                                              With --screenshot: drawn into the PNG at the step's picture moment, and ends.
@@ -395,6 +397,13 @@ MainActor.assumeIsolated {
                 }
                 dock.openPalette(text, animated: value(after: "--screenshot") == nil)
             }
+            if let path = value(after: "--env") {
+                // Card A1301. That env file of the sample in its tab, in front.
+                guard let review = dock.review, Fixture.reviewSample().files[path] != nil, EnvFile.isEnvFile(path) else {
+                    fail("--env: the sample has no env file \(path)")
+                }
+                review.openFile(path, line: nil)
+            }
             if arguments.contains("--split-chats") {
                 // Card A924. "Review before merge" dragged beside "Tie-break rule".
                 dock.splitChats()
@@ -408,6 +417,8 @@ MainActor.assumeIsolated {
             if arguments.contains("--moved-rows") { dock.showMovedRowsSample(choice(after: "--moved-rows")) }
             if arguments.contains("--move-sheet") { dock.showMoveSample(choice(after: "--move-sheet")) }
             if arguments.contains("--add-machine") { dock.showAddMachineSample(choice(after: "--add-machine")) }
+            // Card A3101. The machine item's menu, open: every machine and its state.
+            if arguments.contains("--machines-menu") { dock.showMachinesMenu() }
             // Card A940. The onboarding's tab, alone in the window.
             if arguments.contains("--get-started") { dock.showGetStartedSample(choice(after: "--get-started")) }
             // Card A955. The Dashboard's tab, in every fixture window; with `--dashboard`, in front and alone.

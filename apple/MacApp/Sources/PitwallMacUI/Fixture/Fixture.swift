@@ -463,7 +463,8 @@ extension Fixture {
         var sample = ReviewSample()
         let files: [(String, FileState)] = [
             (".github/workflows/ci.yml", .clean), ("AGENTS.md", .clean), ("FitFight/App.swift", .clean), ("docs/README.md", .clean),
-            ("supabase/config.toml", .clean), ("web/app/api/v1/fights/[id]/standings/route.ts", .modified), ("web/lib/http.ts", .clean),
+            ("supabase/config.toml", .clean), (envSample, .clean), (envLocal, .ignored), ("web/app/api/v1/fights/[id]/standings/route.ts", .modified),
+            ("web/lib/http.ts", .clean),
             ("web/lib/scoring/civil-day.ts", .clean), ("web/lib/scoring/score-fight.test.ts", .modified), (reviewFile, .modified),
             ("web/lib/supabase/client.ts", .clean), ("web/lib/types/database.ts", .clean), ("web/package.json", .clean),
         ]
@@ -473,6 +474,8 @@ extension Fixture {
             "web/app/api/v1/fights/[id]/standings", "web/lib", "web/lib/scoring", "web/lib/types",
         ]
         sample.files[reviewFile] = reviewFileText
+        sample.files[envLocal] = envLocalText
+        sample.files[envSample] = envSampleText
         sample.searchFiles = searchFiles
         sample.openFile = reviewFile
         sample.selectedChange = reviewFile
@@ -532,6 +535,157 @@ extension Fixture {
 
         return sample
     }
+
+    /// Card A1301. The env file of the web's sample (testing-ui/app/shared/env-samples.ts), copied into the
+    /// workspace by the copy list (so git ignores it), and its template. Every value is made up and says so.
+    public static let envLocal = "web/.env.local"
+    public static let envSample = "web/.env.example"
+
+    static let envLocalText = #"""
+        # FitFight web, on this Mac. Each workspace gets a copy (Files to copy: .env*).
+        # Never commit it: .gitignore has .env*.local.
+
+        # App
+        NEXT_PUBLIC_APP_URL=http://localhost:3000
+        LOG_LEVEL=debug # info in production
+        CRON_SECRET=cron_FAKE-7f3c9a1e5b2d8f4a6c0e9b1d
+        INVITES_PER_HOUR=40
+
+        # Supabase, the local stack (supabase start)
+        NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321
+        NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImZha2UiOnRydWV9.FAKE-signature-anon-00000000
+        SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIiwiZmFrZSI6dHJ1ZX0.FAKE-signature-service-0000
+        DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres
+
+        # Cache, rate limits and jobs
+        UPSTASH_REDIS_REST_URL=https://eu1-stirring-falcon-41822.upstash.io
+        UPSTASH_REDIS_REST_TOKEN=AaPeASQgFAKE00000000000000000000000000000000000000
+        REDIS_URL=rediss://default:FAKEpassword0000@eu1-stirring-falcon-41822.upstash.io:6379
+        QSTASH_URL=https://qstash.upstash.io
+        QSTASH_TOKEN=FAKE-qstash-token-000000000000000000000000000000
+        # Signs the calls QStash makes to /api/jobs. Two keys, so one can rotate.
+        QSTASH_CURRENT_SIGNING_KEY=sig_FAKE-current-000000000000000000
+        QSTASH_NEXT_SIGNING_KEY=sig_FAKE-next-000000000000000000000
+
+        # Group pictures and exports
+        R2_ACCOUNT_ID=FAKE0000000000000000000000000000
+        R2_ACCESS_KEY_ID=FAKE0000000000000000F3QA
+        R2_SECRET_ACCESS_KEY=FAKE-r2-secret-000000000000000000000000000000000
+        R2_BUCKET=fitfight-group-images
+        R2_PUBLIC_URL=https://images.fitfight.app
+
+        # Raw step data and search
+        MONGODB_URI=mongodb+srv://ingest:FAKEpassword@fitfight-raw.x7qpl.mongodb.net/fitfight_raw?retryWrites=true&w=majority
+        QDRANT_URL=https://3f9c1a2e-7b44-4d0e-9a1d-5c2b8e6f0a13.eu-central-1-0.aws.cloud.qdrant.io:6333
+        QDRANT_API_KEY=FAKE-qdrant-000000000000000000000000000
+        GOOGLE_APPLICATION_CREDENTIALS=./secrets/analytics-reader.json
+        BIGQUERY_DATASET=fitfight_analytics
+
+        # AI coach
+        OPENAI_API_KEY=sk-proj-FAKE-000000000000000000000000000000000000000
+        OPENAI_MODEL=gpt-5-mini
+        ANTHROPIC_API_KEY=sk-ant-api03-FAKE-0000000000000000000000000000000
+
+        # Strava
+        STRAVA_CLIENT_ID=118204
+        STRAVA_CLIENT_SECRET=FAKE00000000000000000000000000000000000ab
+        STRAVA_WEBHOOK_VERIFY_TOKEN=fitfight-local
+
+        # Payments, test mode
+        STRIPE_SECRET_KEY=sk_test_FAKE-51PqRs-000000000000000000000000000000000
+        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_FAKE-51PqRs-0000000000000000000000000000000
+        # STRIPE_WEBHOOK_SECRET=whsec_FAKE-000000000000000000000000000 # only with stripe listen
+
+        # Push to the iPhone app
+        APNS_KEY_ID=FAKE7Q2K9M
+        APNS_TEAM_ID=FAKE4R8T2N
+        APNS_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----
+        MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQgFAKEFAKEFAKEFAKE
+        FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEoAoGCCqGSM49AwEHoUQDQgAEFAKEFAKE
+        FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE
+        -----END PRIVATE KEY-----"
+
+        # Product analytics and errors
+        NEXT_PUBLIC_POSTHOG_KEY=phc_FAKE000000000000000000000000000000000000
+        NEXT_PUBLIC_POSTHOG_HOST=https://eu.i.posthog.com
+        SENTRY_DSN=https://FAKE0000000000000000000000000000@o4508123.ingest.de.sentry.io/4508124
+        SENTRY_AUTH_TOKEN=sntrys_FAKE-000000000000000000000000000
+
+        # To try the app on the phone over Wi-Fi. Set again, so this one wins.
+        NEXT_PUBLIC_APP_URL=http://fitfight.local:3000
+
+        """#
+
+    static let envSampleText = #"""
+        # FitFight web: every variable the app reads. Copy it to .env.local and fill it in.
+        # Placeholders only. Never a real key in this file.
+
+        # App
+        NEXT_PUBLIC_APP_URL=http://localhost:3000
+        LOG_LEVEL=info
+        CRON_SECRET=
+        INVITES_PER_HOUR=40
+
+        # Supabase: supabase start prints these
+        NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321
+        NEXT_PUBLIC_SUPABASE_ANON_KEY=
+        SUPABASE_SERVICE_ROLE_KEY=
+        DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres
+
+        # Cache, rate limits and jobs (Upstash console)
+        UPSTASH_REDIS_REST_URL=
+        UPSTASH_REDIS_REST_TOKEN=
+        REDIS_URL=
+        QSTASH_URL=https://qstash.upstash.io
+        QSTASH_TOKEN=
+        QSTASH_CURRENT_SIGNING_KEY=
+        QSTASH_NEXT_SIGNING_KEY=
+
+        # Group pictures and exports (Cloudflare R2)
+        R2_ACCOUNT_ID=
+        R2_ACCESS_KEY_ID=
+        R2_SECRET_ACCESS_KEY=
+        R2_BUCKET=fitfight-group-images
+        R2_PUBLIC_URL=https://images.fitfight.app
+
+        # Raw step data and search
+        MONGODB_URI=
+        QDRANT_URL=
+        QDRANT_API_KEY=
+        GOOGLE_APPLICATION_CREDENTIALS=./secrets/analytics-reader.json
+        BIGQUERY_DATASET=fitfight_analytics
+
+        # AI coach
+        OPENAI_API_KEY=
+        OPENAI_MODEL=gpt-5-mini
+        ANTHROPIC_API_KEY=
+
+        # Strava: strava.com/settings/api
+        STRAVA_CLIENT_ID=
+        STRAVA_CLIENT_SECRET=
+        STRAVA_WEBHOOK_VERIFY_TOKEN=
+
+        # Payments: the test keys of the Stripe dashboard
+        STRIPE_SECRET_KEY=sk_test_...
+        STRIPE_WEBHOOK_SECRET=whsec_...
+        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_...
+
+        # Email: invites and the weekly results
+        RESEND_API_KEY=re_...
+        EMAIL_FROM="FitFight <fights@fitfight.app>"
+
+        # Push to the iPhone app
+        APNS_KEY_ID=
+        APNS_TEAM_ID=
+        APNS_PRIVATE_KEY=
+
+        # Product analytics and errors
+        NEXT_PUBLIC_POSTHOG_KEY=
+        NEXT_PUBLIC_POSTHOG_HOST=https://eu.i.posthog.com
+        SENTRY_DSN=
+        SENTRY_AUTH_TOKEN=
+
+        """#
 
     /// The diff of `v15-drawer-changes.png` (lines 677 to 702 of the design).
     static let reviewDiff = [
