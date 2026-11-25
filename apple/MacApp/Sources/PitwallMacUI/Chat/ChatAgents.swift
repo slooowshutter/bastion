@@ -103,7 +103,7 @@ extension ChatController {
     func askFreshModels(inWorkspace workspaceID: String, onHost hostID: String) {
         let chats = work(ofHost: hostID)?.chats ?? []
         for agent in agents(onHost: hostID) where agent.kind == .claude || (agent.kind == .codex && !agent.hasModelProvider) {
-            guard part5.agentLists.list(host: hostID, agent: agent.agentID) == nil else { continue }
+            guard !part5.agentLists.isFresh(host: hostID, agent: agent.agentID) else { continue }
             let chatHasOne = chats.contains { chat in
                 guard chat.agent == agent.agentID, let known = part5.modelLists[chat.chatID] else { return false }
                 if case .failed = known.state { return false }
@@ -113,25 +113,26 @@ extension ChatController {
         }
     }
 
-    /// A chat is on the screen: when its host has no list of its agent yet,
-    /// the entry's own list is asked, once for each connection, so the chat
-    /// names its model ("Opus 5.5" for `opus`) before any menu opens. A chat
+    /// A chat is on the screen: when its host has no list of its agent from
+    /// this connection, the entry's own list is asked, once for each
+    /// connection, so the chat names its model ("Opus 5.5" for `opus`)
+    /// before any menu opens. A chat
     /// whose own list came already names it; an ACP entry lists its models
     /// only inside a chat, and a model provider's are in the registry.
     func askAgentModelsEarly(for record: PWChat, of chat: ShownChat) {
         let entry = agentEntry(record.agent, onHost: chat.hostID)
         guard entry.kind == .claude || (entry.kind == .codex && !entry.hasModelProvider),
-            part5.agentLists.list(host: chat.hostID, agent: entry.agentID) == nil, connection(chat.hostID) != nil
+            !part5.agentLists.isFresh(host: chat.hostID, agent: entry.agentID), connection(chat.hostID) != nil
         else { return }
         if case .loaded? = part5.modelLists[chat.chatID]?.state { return }
         guard part5.listsAsked.insert("\(chat.hostID)/\(entry.agentID)").inserted else { return }
         askAgentModels(entry, onHost: chat.hostID)
     }
 
-    /// The host connected again: its lists are dropped, and a shown chat
-    /// asks again.
+    /// The host connected again: its lists still name the models, with no
+    /// blink, until a shown chat's new request replaces them.
     public func reconnected(_ hostID: String) {
-        part5.agentLists.forget(host: hostID)
+        part5.agentLists.markStale(host: hostID)
         part5.listsAsked = part5.listsAsked.filter { !$0.hasPrefix("\(hostID)/") }
     }
 
@@ -206,7 +207,7 @@ extension ChatController {
     private func askSettingsModels() {
         guard let host = firstConnectedHost() else { return }
         for agent in host.work.agents where agent.kind == .claude {
-            if part5.agentLists.list(host: host.chip.id, agent: agent.agentID) == nil { askAgentModels(agent, onHost: host.chip.id) }
+            if !part5.agentLists.isFresh(host: host.chip.id, agent: agent.agentID) { askAgentModels(agent, onHost: host.chip.id) }
         }
     }
 

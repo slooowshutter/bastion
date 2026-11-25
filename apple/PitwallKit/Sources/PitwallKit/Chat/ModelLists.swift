@@ -6,19 +6,31 @@ import Foundation
 /// read "Opus 5.5" for `opus` without a request.
 public struct ModelLists: Equatable, Sendable {
     private var lists: [String: [String: PWModelList]] = [:]
+    /// The agents of each host whose list came before the host connected again.
+    private var stale: [String: Set<String>] = [:]
 
     public init() {}
 
     /// Keeps `list` as the last one of `agent` on `host`. An empty agent is
     /// Claude Code.
     public mutating func remember(_ list: PWModelList, host: String, agent: String) {
-        lists[host, default: [:]][AgentKinds.orClaude(agent)] = list
+        let agent = AgentKinds.orClaude(agent)
+        lists[host, default: [:]][agent] = list
+        stale[host]?.remove(agent)
     }
 
-    /// Drops every list of `host`: it connected again, and its engine may
-    /// list other models now.
-    public mutating func forget(host: String) {
-        lists[host] = nil
+    /// `host` connected again: its engine may list other models now. Its
+    /// lists still name the models until new answers replace them, with no
+    /// blink, but none is `isFresh` any more.
+    public mutating func markStale(host: String) {
+        stale[host] = Set(lists[host].map { Array($0.keys) } ?? [])
+    }
+
+    /// True when the list of `agent` on `host` came on the host's connection
+    /// of now: it needs no new request.
+    public func isFresh(host: String, agent: String) -> Bool {
+        let agent = AgentKinds.orClaude(agent)
+        return lists[host]?[agent] != nil && stale[host]?.contains(agent) != true
     }
 
     /// The last list of `agent` on `host`; `nil` when none came yet.

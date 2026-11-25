@@ -152,13 +152,14 @@ private let claudeChat = ShownChat(hostID: Fixture.workHostID, workspaceID: Fixt
     let composer = try #require(bench.chat.slots[claudeChat.chatID]?.pane.composer.model)
     #expect(composer.modelLabel == ModelChoices.label(modelID: composer.modelID, list: AgentSamples.claudeModels), "named by the list")
 
-    // The host connects again: its lists go, and the shown chat asks once more.
+    // The host connects again: the names stay, with no blink, and the shown chat asks once more.
     bench.chat.reconnected(Fixture.workHostID)
-    #expect(bench.chat.part5.agentLists.list(host: Fixture.workHostID, agent: "claude") == nil)
+    #expect(bench.chat.part5.agentLists.name(of: "opus", agent: "claude", host: Fixture.workHostID) == "Opus 5.5")
     bench.chat.renderPane()
+    #expect(bench.chat.slots[claudeChat.chatID]?.pane.composer.model.modelLabel == composer.modelLabel, "the name stays while it is asked")
     try await a35Until("asked again") { await bench.asked().dropFirst(before).count == 2 }
-    try await a35Until("the list came again") { bench.chat.part5.agentLists.list(host: Fixture.workHostID, agent: "claude") != nil }
+    try await a35Until("the new list came") { bench.chat.part5.agentLists.isFresh(host: Fixture.workHostID, agent: "claude") }
     bench.chat.renderPane()
-    #expect(await bench.asked().dropFirst(before).count == 2)
+    #expect(await bench.asked().dropFirst(before).count == 2, "once for this connection")
     await bench.host.stop()
 }

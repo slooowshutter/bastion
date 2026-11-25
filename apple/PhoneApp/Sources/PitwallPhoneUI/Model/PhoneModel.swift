@@ -904,8 +904,9 @@ extension PhoneModel {
             Task { await self.sendPresence(on: connection) }
         }
         if state == .ready {
-            // Its engine may list other models now: they are asked again.
-            modelLists.forget(host: recordID)
+            // Its engine may list other models now: they are asked again, and
+            // the old names stay until the answers replace them.
+            modelLists.markStale(host: recordID)
             modelListsAsked = modelListsAsked.filter { !$0.hasPrefix("\(recordID)/") }
             modelListsAsking = modelListsAsking.filter { !$0.key.hasPrefix("\(recordID)/") }
             connectionReady?(recordID)

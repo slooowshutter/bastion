@@ -66,7 +66,7 @@ extension PhoneModel {
         return result
     }
 
-    /// A chat comes on screen: when its host has no list of its agent yet,
+    /// A chat comes on screen: when its host has no list of its agent from this connection,
     /// the entry's own list is asked, so the chat names its model ("Opus
     /// 5.5" for `opus`) before any menu opens. An ACP entry lists its models
     /// only inside a chat; a model provider's are in the registry.
@@ -74,7 +74,7 @@ extension PhoneModel {
         guard let host = hosts.first(where: { $0.id == recordID }), let chat = host.work.chats.first(where: { $0.chatID == chatID }),
             let entry = host.work.agents.first(where: { $0.agentID == AgentKinds.orClaude(chat.agent) }),
             entry.kind == .claude || (entry.kind == .codex && !entry.hasModelProvider),
-            modelLists.list(host: recordID, agent: entry.agentID) == nil, let connection = connection(ofRecord: recordID)
+            !modelLists.isFresh(host: recordID, agent: entry.agentID), let connection = connection(ofRecord: recordID)
         else { return }
         Task {
             do { _ = try await agentList(entry, on: recordID, connection: connection) }

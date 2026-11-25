@@ -87,12 +87,17 @@ import Testing
     #expect(lists.name(of: "opus", agent: "claude", host: "home") == "Opus 6", "the last list wins")
 }
 
-@Test func dyn_aHostThatConnectsAgainLosesItsListsOnly() {
+@Test func dyn_aHostThatConnectsAgainKeepsItsNamesAndAsksAgain() {
     var lists = ModelLists()
+    #expect(!lists.isFresh(host: "home", agent: "claude"), "no list yet")
     lists.remember(AgentSamples.claudeModels, host: "home", agent: "claude")
     lists.remember(AgentSamples.claudeModels, host: "work", agent: "claude")
-    lists.forget(host: "home")
-    #expect(lists.list(host: "home", agent: "claude") == nil && lists.list(host: "work", agent: "claude") != nil)
+    lists.markStale(host: "home")
+    // The names stay, with no blink, but the list is asked again.
+    #expect(lists.name(of: "opus", agent: "claude", host: "home") == "Opus 5.5")
+    #expect(!lists.isFresh(host: "home", agent: "") && lists.isFresh(host: "work", agent: "claude"), "only that host")
+    lists.remember(AgentSamples.claudeModels, host: "home", agent: "")
+    #expect(lists.isFresh(host: "home", agent: "claude"), "the new answer replaces it")
 }
 
 // The head of the open steps of a start is the working row's own text: the agent's name in the host's registry.
