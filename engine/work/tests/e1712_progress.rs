@@ -211,10 +211,11 @@ fn e1712_the_table_of_stages_marks_and_rows() {
         ),
         S::Building,
         W::You,
-        "next: the agent finishes",
+        // The lead, 25 Nov: an agent that waits for an answer waits on the owner.
+        "next: answer 2 approvals",
         0,
         &no_pr(
-            ("agent_done", N, A, "An agent is working", ""),
+            ("agent_done", N, Y, "An agent waits for your answer", ""),
             ("committed", N, A, "1 file not committed, 1 commit not pushed", ""),
             ("questions", N, Y, "2 approvals wait", ""),
         ),

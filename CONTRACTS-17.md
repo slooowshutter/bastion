@@ -218,7 +218,7 @@ Each row is `DONE`, `NOT_DONE` (with who does it) or `UNKNOWN` (with why, never 
 
 | # | `id` | Shown when | Done when | Not done: who, and `text` |
 |---|---|---|---|---|
-| 1 | `agent_done` | Always | No chat of the workspace is STARTING, RUNNING, REQUIRES_ACTION or LIMIT_WAIT | Agent. "An agent is working", or "Waits at the usage limit" |
+| 1 | `agent_done` | Always | No chat of the workspace is STARTING, RUNNING, REQUIRES_ACTION or LIMIT_WAIT | You when a chat is REQUIRES_ACTION: "An agent waits for your answer" (next: "answer 2 approvals"). Else Agent: "An agent is working", or "Waits at the usage limit" |
 | 2 | `committed` | Always | `uncommitted` is 0 and `unpushed` is 0 | Agent. "3 files not committed", "2 commits not pushed" |
 | 3 | `questions` | Always | No chat has a pending approval | You. "2 approvals wait" |
 | 4 | `pr_open` | The project has a GitHub origin (`no_origin` false) | A PR of the branch is open and not a draft | Agent. "No PR yet", or "Draft" |

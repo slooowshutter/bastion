@@ -141,8 +141,21 @@ pub fn progress(facts: &Facts) -> pb::WorkspaceProgress {
     let checks = pull.map_or(&[][..], |pull| pull.checks.as_slice());
     let mut rows = Vec::new();
 
-    // 1. The agent is done.
-    rows.push(if any(&WORKING) {
+    let approvals: usize = facts.chats.iter().map(|chat| chat.pending_approvals as usize).sum();
+    // 1. The agent is done. One that waits for an answer waits on the owner,
+    // and `next` says so (the lead, 25 Nov).
+    rows.push(if any(&[SessionState::RequiresAction]) {
+        not_done(
+            AGENT_DONE,
+            LeftWho::You,
+            "An agent waits for your answer".into(),
+            match approvals {
+                0 | 1 => "answer 1 approval".into(),
+                n => format!("answer {n} approvals"),
+            },
+            "",
+        )
+    } else if any(&WORKING) {
         not_done(
             AGENT_DONE,
             LeftWho::Agent,
@@ -182,7 +195,6 @@ pub fn progress(facts: &Facts) -> pb::WorkspaceProgress {
     });
 
     // 3. No approval waits.
-    let approvals: usize = facts.chats.iter().map(|chat| chat.pending_approvals as usize).sum();
     rows.push(match approvals {
         0 => done(QUESTIONS, ""),
         1 => not_done(QUESTIONS, LeftWho::You, "1 approval waits".into(), "answer 1 approval".into(), ""),
