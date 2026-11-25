@@ -10,13 +10,13 @@
 //! the same order for every kind. A decoder keeps its own state and lets
 //! this file read and change it through `NoteState`.
 
+use std::collections::BTreeMap;
+
 use pitwall_core::limits::{
     EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, EVENT_TEXT_MAX_BYTES, ITEM_BLOCKS_EVENT_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES,
     PROMPT_PREVIEW_MAX_BYTES, START_CHILD_TEXT_MAX_BYTES, START_CHILDREN_MAX, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES,
     TOOL_TITLE_MAX,
 };
-use std::collections::BTreeMap;
-
 use pitwall_core::text::{self, shorten};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body;
@@ -39,16 +39,18 @@ pub struct OpenTurn<'a, C, A> {
 
 /// What a decoder keeps of a pending approval.
 pub trait Pending {
-    /// An engine question (CONTRACTS-4.md section 9): `item_id` is empty,
-    /// and the agent has no request to answer.
-    fn engine(item_id: &str) -> Self;
+    /// A pending approval of the tool call `item_id` with no JSON `id` to
+    /// answer: an engine question (CONTRACTS-4.md section 9, `item_id`
+    /// empty), or a request of Claude, which the engine answers by its
+    /// request ID.
+    fn of_item(item_id: &str) -> Self;
     /// The item ID of its tool call, empty for an engine question.
     fn item_id(self) -> String;
 }
 
-/// Claude keeps the item ID alone: the engine answers by the request ID.
+/// Claude keeps the item ID alone.
 impl Pending for String {
-    fn engine(item_id: &str) -> String {
+    fn of_item(item_id: &str) -> String {
         item_id.to_string()
     }
 
@@ -67,7 +69,7 @@ pub struct AgentApproval {
 }
 
 impl Pending for AgentApproval {
-    fn engine(item_id: &str) -> AgentApproval {
+    fn of_item(item_id: &str) -> AgentApproval {
         AgentApproval {
             id: Value::Null,
             item_id: item_id.to_string(),
@@ -125,7 +127,7 @@ pub trait NoteState {
     /// nothing changes.
     fn add_approval(&mut self, request_id: &str, item_id: &str) {
         if let Some(approvals) = self.approvals_mut() {
-            approvals.insert(request_id.to_string(), Self::Approval::engine(item_id));
+            approvals.insert(request_id.to_string(), Self::Approval::of_item(item_id));
         }
     }
 
