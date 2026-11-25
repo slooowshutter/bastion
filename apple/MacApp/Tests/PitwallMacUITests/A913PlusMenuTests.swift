@@ -320,15 +320,20 @@ private final class PlusRig {
         }
         rig.layout()
         let tools = try #require(rig.view.model.group(holding: "changes")).id
-        #expect(rig.view.model.groups.map(\.tabs) == [["workspaces"], ["changes", "files", "checks", "search"]])
+        // CONTRACTS-17.md 3.3 and 4.3 rule 4: the workspace's Setup terminal takes the middle, as a terminal with no chat does.
+        let setup = try #require(rig.app.host.model.tabs.first { $0.title == "Setup" }?.id)
+        #expect(rig.view.model.groups.map(\.tabs) == [["workspaces"], ["term:\(setup)"], ["changes", "files", "checks", "search"]])
 
         // New terminal, from the "+" of the tools' group: one machine, so the item opens it.
         let menu = try rig.plus(of: "changes")
         let terminalItem = try item(menu, "New terminal")
         #expect(terminalItem.submenu == nil && terminalItem.isEnabled)
         try pick(terminalItem)
-        try await a913Eventually("a terminal's tab is in the dock") { rig.app.host.model.tabs.contains { rig.view.model.group(holding: "term:\($0.id)") != nil } }
-        let terminalID = try #require(rig.app.host.model.tabs.first?.id)
+        // CONTRACTS-17.md 3.3: the new terminal is the tab that is not the Setup one.
+        try await a913Eventually("a terminal's tab is in the dock") {
+            rig.app.host.model.tabs.contains { $0.id != setup && rig.view.model.group(holding: "term:\($0.id)") != nil }
+        }
+        let terminalID = try #require(rig.app.host.model.tabs.first { $0.id != setup }?.id)
         rig.layout()
         let group = try #require(rig.view.model.group(holding: "term:\(terminalID)"))
         #expect(group.id == tools && group.active == "term:\(terminalID)", "in the group of the \"+\", in front")
