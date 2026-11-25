@@ -1516,6 +1516,10 @@ public enum Theme {
         /// read a sentence.
         public static let red = RGB(red: 0xE5, green: 0x85, blue: 0x7B)
         public static let problemTime: TimeInterval = 6
+        /// From the check of the "mac" work: a problem wraps, at most this
+        /// many lines and this wide, so a long one can be read whole.
+        public static let problemLines = 3
+        public static let problemMaxWidth: CGFloat = 560
         public static let toastIn: CFTimeInterval = 0.16
         public static let toastOut: CFTimeInterval = 0.12
 

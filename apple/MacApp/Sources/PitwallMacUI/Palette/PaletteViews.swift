@@ -683,7 +683,9 @@ final class PaletteListView: NSView {
 /// The web's `Toast`: a short line at the foot of the window after a
 /// setting changed, or when a value is refused. It lets the pointer through.
 /// A problem of the app (`isProblem`) has the sign of an alert in place of
-/// the check.
+/// the check, and wraps to at most `Theme.Bar.problemLines` lines of at
+/// most `problemMaxWidth`, the sign beside the first: a long message is read
+/// whole, not cut at one line.
 @MainActor
 final class PaletteToastView: NSView, DockRootOverlay {
     static let id = "palette.toast"
@@ -709,17 +711,37 @@ final class PaletteToastView: NSView, DockRootOverlay {
 
     private var line: NSAttributedString {
         let tokens = style.tokens
-        return PaletteText.line(text, tokens.font(Theme.Bar.toastSize), tokens.text.color())
+        let font = tokens.font(Theme.Bar.toastSize)
+        guard isProblem else { return PaletteText.line(text, font, tokens.text.color()) }
+        let wrapping = NSMutableParagraphStyle()
+        wrapping.lineBreakMode = .byWordWrapping
+        return NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: tokens.text.color(), .paragraphStyle: wrapping])
+    }
+
+    /// The sign, the gap and the paddings: the pill's width beside its text.
+    private static let chrome = 2 * Theme.Bar.toastPaddingX + Theme.Bar.toastCheck + Theme.Bar.toastGap
+
+    /// The height of one line of the text.
+    private var lineHeight: CGFloat {
+        ceil(NSAttributedString(string: "X", attributes: [.font: style.tokens.font(Theme.Bar.toastSize)]).size().height)
+    }
+
+    /// The height of the text at `width`: one line, or for a problem up to `problemLines`.
+    private func textHeight(width: CGFloat) -> CGFloat {
+        guard isProblem, width > 0 else { return lineHeight }
+        let wrapped = ceil(line.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height)
+        return min(max(wrapped, lineHeight), CGFloat(Theme.Bar.problemLines) * lineHeight)
     }
 
     private var pillRect: CGRect { bounds.insetBy(dx: Theme.Bar.shadowRoom, dy: Theme.Bar.shadowRoom) }
 
     func place(in bounds: CGRect) {
-        let width = min(
-            2 * Theme.Bar.toastPaddingX + Theme.Bar.toastCheck + Theme.Bar.toastGap + PaletteText.width(line), max(0, bounds.width - Theme.Bar.sideRoom))
+        let room = max(0, bounds.width - Theme.Bar.sideRoom)
+        let width = min(Self.chrome + PaletteText.width(line), isProblem ? min(room, Theme.Bar.problemMaxWidth) : room)
+        // One line is the web's 36; each more line adds its height.
+        let height = Theme.Bar.toastHeight + textHeight(width: width - Self.chrome) - lineHeight
         let pill = CGRect(
-            x: ((bounds.width - width) / 2).rounded(), y: bounds.height - Theme.Bar.toastBottom - Theme.Bar.toastHeight, width: width,
-            height: Theme.Bar.toastHeight)
+            x: ((bounds.width - width) / 2).rounded(), y: bounds.height - Theme.Bar.toastBottom - height, width: width, height: height)
         let target = pill.insetBy(dx: -Theme.Bar.shadowRoom, dy: -Theme.Bar.shadowRoom)
         if frame != target, !isMoving { frame = target }
     }
@@ -740,11 +762,20 @@ final class PaletteToastView: NSView, DockRootOverlay {
         ground.setFill()
         NSBezierPath(roundedRect: pill, xRadius: Theme.Bar.toastRadius, yRadius: Theme.Bar.toastRadius).fill()
         var x = pill.minX + Theme.Bar.toastPaddingX
-        let check = CGRect(x: x, y: pill.midY - Theme.Bar.toastCheck / 2, width: Theme.Bar.toastCheck, height: Theme.Bar.toastCheck)
+        let width = pill.maxX - Theme.Bar.toastPaddingX - x - Theme.Bar.toastCheck - Theme.Bar.toastGap
+        let height = textHeight(width: width)
+        let top = (pill.midY - height / 2).rounded()
+        // The sign beside the first line.
+        let firstMid = top + lineHeight / 2
+        let check = CGRect(x: x, y: firstMid - Theme.Bar.toastCheck / 2, width: Theme.Bar.toastCheck, height: Theme.Bar.toastCheck)
         let (glyph, color) = isProblem ? (PaletteGlyph.alert, Theme.Bar.red) : (PaletteGlyph.check, Theme.Bar.green)
         glyph.draw(in: check, size: Theme.Bar.toastCheck, color: color.color(), stroke: Theme.Bar.toastStroke)
         x = check.maxX + Theme.Bar.toastGap
-        PaletteText.draw(line, x: x, midY: pill.midY, width: pill.maxX - Theme.Bar.toastPaddingX - x)
+        if isProblem {
+            line.draw(with: CGRect(x: x, y: top, width: width, height: height), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        } else {
+            PaletteText.draw(line, x: x, midY: pill.midY, width: width)
+        }
     }
 
     /// In from 6 lower and clear, in 0.16 s; at once when nothing moves (`Motion`: "Less", or the Mac's "Reduce motion").

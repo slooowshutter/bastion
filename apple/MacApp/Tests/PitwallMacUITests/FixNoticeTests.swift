@@ -61,3 +61,28 @@ private func shownToast(_ dock: DockAppHost) -> PaletteToastView? {
     #expect(placed.frame.width > 0 && root.bounds.contains(placed.frame.insetBy(dx: Theme.Bar.shadowRoom, dy: Theme.Bar.shadowRoom)))
     try shoot(root, size: root.bounds.size, as: "fix-problem-toast.png")
 }
+
+// From the check of the "mac" work: a problem is said to VoiceOver at once, and a long one wraps to at most three
+// lines instead of being cut at one; a confirmation stays one line.
+@MainActor @Test func dyn_aProblemIsAnnouncedAndALongOneWraps() throws {
+    let window = try Fixture.dockWindow(style: StyleModel(defaults: MemoryDefaults()))
+    let root = window.root
+    root.setFrameSize(Theme.Metric.referenceSize)
+    root.layoutSubtreeIfNeeded()
+    var said: [String] = []
+    window.palette.announce = { text, _ in said.append(text) }
+    window.palette.say("Theme: Line under tabs, Off")
+    let confirmation = try #require(root.subviews.compactMap { $0 as? PaletteToastView }.last)
+    let oneLine = confirmation.frame.height
+    #expect(said.isEmpty, "a confirmation is not announced")
+
+    let long = "Home Mac did not open a terminal: the folder /Users/marc/code/fitfight/packages/standings-service is not there any more, "
+        + "and the workspace that held it was archived on Work Mac. Open the workspace again, then try once more."
+    window.palette.say(long, isProblem: true)
+    #expect(said == [long])
+    let problem = try #require(root.subviews.compactMap { $0 as? PaletteToastView }.last)
+    #expect(problem.frame.height > oneLine, "it wraps")
+    #expect(problem.frame.width <= Theme.Bar.problemMaxWidth + 2 * Theme.Bar.shadowRoom + 0.5)
+    #expect(root.bounds.contains(problem.frame.insetBy(dx: Theme.Bar.shadowRoom, dy: Theme.Bar.shadowRoom)))
+    try shoot(root, size: root.bounds.size, as: "dyn-problem-toast-long.png")
+}
