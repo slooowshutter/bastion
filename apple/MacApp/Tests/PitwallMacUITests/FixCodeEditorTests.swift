@@ -230,3 +230,36 @@ private struct Steps {
     view.saved(saved)
     #expect(!view.isDirty)
 }
+
+/// From the check of the "mac" work: with the find bar open and the cursor in
+/// the code, the search after a pause in typing updates the highlights and the
+/// count only. Before, it selected the next match and scrolled to it, so the
+/// next key overwrote that match.
+@MainActor @Test func dyn_aSearchAfterTypingNeverMovesTheCursor() async throws {
+    let bench = FixCodeBench(a26SampleCode, language: .typescript)
+    let view = bench.view
+    view.openFind()
+    let field = try #require(find(view, CodeViewID.findField) as? NSTextField)
+    field.stringValue = "rank"
+    NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+    let count = try #require(find(view, CodeViewID.findCount) as? NSTextField)
+    #expect(count.stringValue == "1 of 5")
+
+    // The cursor goes back into the code, at its very start, and a key is typed there.
+    let text = try #require(bench.textView)
+    text.setSelectedRange(NSRange(location: 0, length: 0))
+    bench.replace(NSRange(location: 0, length: 0), with: "x")
+    let caret = text.selectedRange()
+    #expect(caret == NSRange(location: 1, length: 0))
+    let waiting = try #require(view.pendingSearch, "a search waits for the pause")
+    await waiting.value
+    #expect(view.findMatches.count == 5, "the highlights are of the text of now")
+    #expect(text.selectedRange() == caret, "the cursor stays where the owner types")
+    bench.replace(text.selectedRange(), with: "y")
+    #expect(view.text.hasPrefix("xy"), "the next key lands at the cursor, not on a match")
+
+    // ⌘G still goes to a match.
+    let next = try #require(keyEvent("g", .command, code: 0))
+    #expect(view.handleKey(next))
+    #expect(view.findMatches.contains(text.selectedRange()))
+}

@@ -874,21 +874,26 @@ public final class CodeView: NSView {
     /// large file does not search it all.
     static let searchDelay = CodeLook.declarationDelay
 
+    /// The text was edited: the search runs again after the pause, and only
+    /// its highlights and its count change. The selection and the scroll stay
+    /// where the owner types, so the next key never lands on a match.
     private func searchSoon() {
         pendingSearch?.cancel()
         pendingSearch = Task { [weak self] in
             try? await Task.sleep(for: CodeView.searchDelay)
             guard !Task.isCancelled else { return }
-            self?.search()
+            self?.search(selecting: false)
         }
     }
 
     /// A search that waits for a pause runs now: the matches are read.
     private func searchIfPending() {
-        if pendingSearch != nil { search() }
+        if pendingSearch != nil { search(selecting: false) }
     }
 
-    private func search() {
+    /// `selecting`: the current match is selected and scrolled to (a new
+    /// query, Return, ⌘G); false after an edit of the text.
+    private func search(selecting: Bool = true) {
         pendingSearch?.cancel()
         pendingSearch = nil
         guard !findBar.isHidden else {
@@ -925,7 +930,7 @@ public final class CodeView: NSView {
             textView.layoutManager?.addTemporaryAttribute(.backgroundColor, value: Theme.Code.findMatch, forCharacterRange: range)
         }
         updateCount()
-        selectCurrentMatch(scroll: true)
+        if selecting { selectCurrentMatch(scroll: true) }
     }
 
     private func clearMatchBackgrounds() {
