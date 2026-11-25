@@ -544,11 +544,12 @@ pub struct Place<'a> {
 ///    in `place.worktree`, with `crate::tools::run` and `TOOL_TIMEOUT`.
 /// 2. `pull_requests_of` of its output; the entry of `place.branch`. None:
 ///    `Ok(None)`.
-/// 3. Else its checks: `gh pr view <number> --repo <repo> --json statusCheckRollup`
+/// 3. Else its checks: `gh pr view <number> --repo <repo> --json statusCheckRollup,mergeable`
 ///    with `run_to_file` into a new file `<tmp>/<OUTPUT_PREFIX><uuid>`
 ///    (the output can be long; `pitwall_protocol::ids::new_id`), then
 ///    `checks_of`. They fill `checks`, `checks_passed`, `checks_failed` and
-///    `checks_pending` of the pull request.
+///    `checks_pending` of the pull request, and `conflicts_of` fills
+///    `conflicts` (CONTRACTS-6.md 5.6).
 ///
 /// **A run of `gh` that fails**, here and in every function below:
 /// `TOOL_FAILED` with the message `gh_error(status, stderr)` when it ended
@@ -581,7 +582,7 @@ pub async fn open_pull_request(place: Place<'_>) -> Result<Option<pb::PullReques
     let number = pull_request.number.to_string();
     let json = gh_to_file(
         place.tools,
-        &["pr", "view", &number, "--repo", place.repo, "--json", "statusCheckRollup"],
+        &["pr", "view", &number, "--repo", place.repo, "--json", "statusCheckRollup,mergeable"],
         place.worktree,
         place.env,
         place.tmp,
@@ -592,6 +593,7 @@ pub async fn open_pull_request(place: Place<'_>) -> Result<Option<pb::PullReques
     pull_request.checks_passed = counts.passed;
     pull_request.checks_failed = counts.failed;
     pull_request.checks_pending = counts.pending;
+    pull_request.conflicts = conflicts_of(&json, pull_request.state);
     Ok(Some(pull_request))
 }
 
@@ -693,7 +695,7 @@ pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::Pul
 ///    start with `https://` and end with `/pull/<digits>`, and the digits
 ///    are the number, above 0. Anything else: `TOOL_FAILED` with
 ///    `GH_FAILED`.
-/// 7. **The read back**: `gh pr view <number> --repo <repo> --json number,url,state,isDraft,statusCheckRollup`
+/// 7. **The read back**: `gh pr view <number> --repo <repo> --json number,url,state,isDraft,statusCheckRollup,mergeable`
 ///    with `run_to_file` into `tmp`. The answer is built from that one
 ///    object: `number`, `url` and the state by the rules of
 ///    `pull_requests_of`, the checks and the counts by `checks_of`.
@@ -775,7 +777,7 @@ pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draf
             "--repo",
             place.repo,
             "--json",
-            "number,url,state,isDraft,statusCheckRollup",
+            "number,url,state,isDraft,statusCheckRollup,mergeable",
         ],
         place.worktree,
         place.env,
@@ -867,24 +869,39 @@ fn number_from_create(output: &str) -> Option<u32> {
 }
 
 /// Builds the answer of 5.3 step 7 from the object that
-/// `gh pr view … --json number,url,state,isDraft,statusCheckRollup` prints.
-/// Pure.
+/// `gh pr view … --json number,url,state,isDraft,statusCheckRollup,mergeable`
+/// prints. Pure.
 fn view_pull_request(json: &str) -> Result<pb::PullRequest, EngineError> {
     let value: Value = serde_json::from_str(json).map_err(|_| failed(GH_FAILED))?;
     let object = value.as_object().ok_or_else(|| failed(GH_FAILED))?;
     let number = number_of(object.get("number")).ok_or_else(|| failed(GH_FAILED))?;
     let (checks, counts) = checks_of(json)?;
     let is_draft = object.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+    let state = state_of(object.get("state").and_then(Value::as_str), is_draft);
     Ok(pb::PullRequest {
         existed: false,
         number,
         url: safe_url(object.get("url")),
-        state: state_of(object.get("state").and_then(Value::as_str), is_draft),
+        state,
         checks,
         checks_passed: counts.passed,
         checks_failed: counts.failed,
         checks_pending: counts.pending,
+        conflicts: conflicts_of(json, state),
     })
+}
+
+/// CONTRACTS-6.md 5.6 rule 2: true when `mergeable` of the object that
+/// `gh pr view` printed is `CONFLICTING` and the PR is open or a draft.
+/// `UNKNOWN` (GitHub has not computed it yet), no value, or an output that
+/// cannot be read: false, so a doubt never asks the agent for a merge of
+/// the base. Pure.
+fn conflicts_of(json: &str, state: i32) -> bool {
+    let open = state == PullRequestState::Open as i32 || state == PullRequestState::Draft as i32;
+    open && serde_json::from_str::<Value>(json)
+        .ok()
+        .and_then(|value| value.get("mergeable").and_then(Value::as_str).map(|word| word == "CONFLICTING"))
+        .unwrap_or(false)
 }
 
 /// One round of 5.4 for one project: its pull requests, by branch.
@@ -899,7 +916,7 @@ fn view_pull_request(json: &str) -> Result<pb::PullRequest, EngineError> {
 ///    `TOOL_TIMEOUT`. `pull_requests_of` of the file gives the answer.
 /// 2. **The checks**, for each branch of `branches` that has a pull request
 ///    in the answer, one after the other:
-///    `gh pr view <number> --repo <repo> --json statusCheckRollup`, with
+///    `gh pr view <number> --repo <repo> --json statusCheckRollup,mergeable`, with
 ///    `run_to_file` too, then `checks_of`. They fill `checks`,
 ///    `checks_passed`, `checks_failed` and `checks_pending` of that pull
 ///    request. The pull request of a branch that is not in `branches`
@@ -945,7 +962,7 @@ pub async fn round(
         let number = number.to_string();
         let checks_json = gh_to_file(
             tools,
-            &["pr", "view", &number, "--repo", repo, "--json", "statusCheckRollup"],
+            &["pr", "view", &number, "--repo", repo, "--json", "statusCheckRollup,mergeable"],
             main,
             env,
             tmp,
@@ -957,6 +974,7 @@ pub async fn round(
             pull_request.checks_passed = counts.passed;
             pull_request.checks_failed = counts.failed;
             pull_request.checks_pending = counts.pending;
+            pull_request.conflicts = conflicts_of(&checks_json, pull_request.state);
         }
     }
     Ok(by_branch)
@@ -965,6 +983,26 @@ pub async fn round(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e44c_conflicts_only_for_an_open_pr_that_github_calls_conflicting() {
+        let open = PullRequestState::Open as i32;
+        let draft = PullRequestState::Draft as i32;
+        assert!(conflicts_of(r#"{"mergeable":"CONFLICTING","statusCheckRollup":[]}"#, open));
+        assert!(conflicts_of(r#"{"mergeable":"CONFLICTING"}"#, draft));
+        for json in [
+            r#"{"mergeable":"MERGEABLE"}"#,
+            r#"{"mergeable":"UNKNOWN"}"#,
+            r#"{"mergeable":null}"#,
+            "{}",
+            "not json",
+        ] {
+            assert!(!conflicts_of(json, open), "{json}");
+        }
+        for state in [PullRequestState::Merged, PullRequestState::Closed, PullRequestState::Unspecified] {
+            assert!(!conflicts_of(r#"{"mergeable":"CONFLICTING"}"#, state as i32));
+        }
+    }
 
     #[test]
     fn e44_the_push_of_a_branch_is_a_list_of_arguments() {

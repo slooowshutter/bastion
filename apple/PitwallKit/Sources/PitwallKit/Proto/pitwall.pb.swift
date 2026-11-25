@@ -6163,107 +6163,129 @@ public nonisolated struct PWCopyAgain: Sendable {
 }
 
 /// The state of the `git:<workspace_id>` stream. Always sent whole.
-public nonisolated struct PWGitState: Sendable {
+public nonisolated struct PWGitState: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var branch: String = String()
+  public var branch: String {
+    get {_storage._branch}
+    set {_uniqueStorage()._branch = newValue}
+  }
 
   /// Commits of `origin/<base branch>` that the branch does not have.
-  public var behind: UInt32 = 0
+  public var behind: UInt32 {
+    get {_storage._behind}
+    set {_uniqueStorage()._behind = newValue}
+  }
 
   /// Commits of the branch that `origin/<base branch>` does not have.
-  public var ahead: UInt32 = 0
+  public var ahead: UInt32 {
+    get {_storage._ahead}
+    set {_uniqueStorage()._ahead = newValue}
+  }
 
   /// When the engine last fetched the project, on the clock of the host. 0: never.
-  public var fetchedMs: UInt64 = 0
+  public var fetchedMs: UInt64 {
+    get {_storage._fetchedMs}
+    set {_uniqueStorage()._fetchedMs = newValue}
+  }
 
   /// Why the last fetch failed. Empty when it worked.
-  public var fetchError: String = String()
+  public var fetchError: String {
+    get {_storage._fetchError}
+    set {_uniqueStorage()._fetchError = newValue}
+  }
 
   /// The project has no origin: nothing is ever fetched.
-  public var noOrigin: Bool = false
+  public var noOrigin: Bool {
+    get {_storage._noOrigin}
+    set {_uniqueStorage()._noOrigin = newValue}
+  }
 
   /// Part 6: the newest pull request of the branch. Unset: none.
   public var pullRequest: PWPullRequest {
-    get {_pullRequest ?? PWPullRequest()}
-    set {_pullRequest = newValue}
+    get {_storage._pullRequest ?? PWPullRequest()}
+    set {_uniqueStorage()._pullRequest = newValue}
   }
   /// Returns true if `pullRequest` has been explicitly set.
-  public var hasPullRequest: Bool {self._pullRequest != nil}
+  public var hasPullRequest: Bool {_storage._pullRequest != nil}
   /// Clears the value of `pullRequest`. Subsequent reads from it will return its default value.
-  public mutating func clearPullRequest() {self._pullRequest = nil}
+  public mutating func clearPullRequest() {_uniqueStorage()._pullRequest = nil}
 
   /// Why the last ask for the pull requests failed. Empty when it worked.
-  public var prError: String = String()
+  public var prError: String {
+    get {_storage._prError}
+    set {_uniqueStorage()._prError = newValue}
+  }
 
   /// Commits of the branch that `origin/<branch>` does not have.
-  public var unpushed: UInt32 = 0
+  public var unpushed: UInt32 {
+    get {_storage._unpushed}
+    set {_uniqueStorage()._unpushed = newValue}
+  }
+
+  /// Card E44c: files of the worktree that git names as changed, untracked
+  /// ones included (CONTRACTS-6.md 5.6). Not sent on protocol 1.
+  public var uncommitted: UInt32 {
+    get {_storage._uncommitted}
+    set {_uniqueStorage()._uncommitted = newValue}
+  }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _pullRequest: PWPullRequest? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 /// The next `git_event` has `seq + 1`.
-public nonisolated struct PWGitReset: @unchecked Sendable {
+public nonisolated struct PWGitReset: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var seq: UInt64 {
-    get {_storage._seq}
-    set {_uniqueStorage()._seq = newValue}
-  }
+  public var seq: UInt64 = 0
 
   public var state: PWGitState {
-    get {_storage._state ?? PWGitState()}
-    set {_uniqueStorage()._state = newValue}
+    get {_state ?? PWGitState()}
+    set {_state = newValue}
   }
   /// Returns true if `state` has been explicitly set.
-  public var hasState: Bool {_storage._state != nil}
+  public var hasState: Bool {self._state != nil}
   /// Clears the value of `state`. Subsequent reads from it will return its default value.
-  public mutating func clearState() {_uniqueStorage()._state = nil}
+  public mutating func clearState() {self._state = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _storage = _StorageClass.defaultInstance
+  fileprivate var _state: PWGitState? = nil
 }
 
-public nonisolated struct PWGitEvent: @unchecked Sendable {
+public nonisolated struct PWGitEvent: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var handle: UInt32 {
-    get {_storage._handle}
-    set {_uniqueStorage()._handle = newValue}
-  }
+  public var handle: UInt32 = 0
 
-  public var seq: UInt64 {
-    get {_storage._seq}
-    set {_uniqueStorage()._seq = newValue}
-  }
+  public var seq: UInt64 = 0
 
   public var state: PWGitState {
-    get {_storage._state ?? PWGitState()}
-    set {_uniqueStorage()._state = newValue}
+    get {_state ?? PWGitState()}
+    set {_state = newValue}
   }
   /// Returns true if `state` has been explicitly set.
-  public var hasState: Bool {_storage._state != nil}
+  public var hasState: Bool {self._state != nil}
   /// Clears the value of `state`. Subsequent reads from it will return its default value.
-  public mutating func clearState() {_uniqueStorage()._state = nil}
+  public mutating func clearState() {self._state = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _storage = _StorageClass.defaultInstance
+  fileprivate var _state: PWGitState? = nil
 }
 
 public nonisolated struct PWChat: @unchecked Sendable {
@@ -8020,6 +8042,11 @@ public nonisolated struct PWPullRequest: Sendable {
   public var checksFailed: UInt32 = 0
 
   public var checksPending: UInt32 = 0
+
+  /// Card E44c: GitHub says the open PR cannot merge because of conflicts
+  /// with its base (`mergeable` is `CONFLICTING`, CONTRACTS-6.md 5.6). Not
+  /// sent on protocol 1.
+  public var conflicts: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -17546,7 +17573,140 @@ nonisolated extension PWCopyAgain: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GitState"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0\u{3}no_origin\0\u{3}pull_request\0\u{3}pr_error\0\u{1}unpushed\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0\u{3}no_origin\0\u{3}pull_request\0\u{3}pr_error\0\u{1}unpushed\0\u{1}uncommitted\0")
+
+  fileprivate class _StorageClass {
+    var _branch: String = String()
+    var _behind: UInt32 = 0
+    var _ahead: UInt32 = 0
+    var _fetchedMs: UInt64 = 0
+    var _fetchError: String = String()
+    var _noOrigin: Bool = false
+    var _pullRequest: PWPullRequest? = nil
+    var _prError: String = String()
+    var _unpushed: UInt32 = 0
+    var _uncommitted: UInt32 = 0
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _branch = source._branch
+      _behind = source._behind
+      _ahead = source._ahead
+      _fetchedMs = source._fetchedMs
+      _fetchError = source._fetchError
+      _noOrigin = source._noOrigin
+      _pullRequest = source._pullRequest
+      _prError = source._prError
+      _unpushed = source._unpushed
+      _uncommitted = source._uncommitted
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularStringField(value: &_storage._branch) }()
+        case 2: try { try decoder.decodeSingularUInt32Field(value: &_storage._behind) }()
+        case 3: try { try decoder.decodeSingularUInt32Field(value: &_storage._ahead) }()
+        case 4: try { try decoder.decodeSingularUInt64Field(value: &_storage._fetchedMs) }()
+        case 5: try { try decoder.decodeSingularStringField(value: &_storage._fetchError) }()
+        case 6: try { try decoder.decodeSingularBoolField(value: &_storage._noOrigin) }()
+        case 7: try { try decoder.decodeSingularMessageField(value: &_storage._pullRequest) }()
+        case 8: try { try decoder.decodeSingularStringField(value: &_storage._prError) }()
+        case 9: try { try decoder.decodeSingularUInt32Field(value: &_storage._unpushed) }()
+        case 10: try { try decoder.decodeSingularUInt32Field(value: &_storage._uncommitted) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if !_storage._branch.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._branch, fieldNumber: 1)
+      }
+      if _storage._behind != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._behind, fieldNumber: 2)
+      }
+      if _storage._ahead != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._ahead, fieldNumber: 3)
+      }
+      if _storage._fetchedMs != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._fetchedMs, fieldNumber: 4)
+      }
+      if !_storage._fetchError.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._fetchError, fieldNumber: 5)
+      }
+      if _storage._noOrigin != false {
+        try visitor.visitSingularBoolField(value: _storage._noOrigin, fieldNumber: 6)
+      }
+      try { if let v = _storage._pullRequest {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+      } }()
+      if !_storage._prError.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._prError, fieldNumber: 8)
+      }
+      if _storage._unpushed != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._unpushed, fieldNumber: 9)
+      }
+      if _storage._uncommitted != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._uncommitted, fieldNumber: 10)
+      }
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWGitState, rhs: PWGitState) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._branch != rhs_storage._branch {return false}
+        if _storage._behind != rhs_storage._behind {return false}
+        if _storage._ahead != rhs_storage._ahead {return false}
+        if _storage._fetchedMs != rhs_storage._fetchedMs {return false}
+        if _storage._fetchError != rhs_storage._fetchError {return false}
+        if _storage._noOrigin != rhs_storage._noOrigin {return false}
+        if _storage._pullRequest != rhs_storage._pullRequest {return false}
+        if _storage._prError != rhs_storage._prError {return false}
+        if _storage._unpushed != rhs_storage._unpushed {return false}
+        if _storage._uncommitted != rhs_storage._uncommitted {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWGitReset: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".GitReset"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{1}state\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -17554,15 +17714,8 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       // allocates stack space for every case branch when no optimizations are
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
-      case 1: try { try decoder.decodeSingularStringField(value: &self.branch) }()
-      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.behind) }()
-      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.ahead) }()
-      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.fetchedMs) }()
-      case 5: try { try decoder.decodeSingularStringField(value: &self.fetchError) }()
-      case 6: try { try decoder.decodeSingularBoolField(value: &self.noOrigin) }()
-      case 7: try { try decoder.decodeSingularMessageField(value: &self._pullRequest) }()
-      case 8: try { try decoder.decodeSingularStringField(value: &self.prError) }()
-      case 9: try { try decoder.decodeSingularUInt32Field(value: &self.unpushed) }()
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.seq) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._state) }()
       default: break
       }
     }
@@ -17573,123 +17726,18 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     // allocates stack space for every if/case branch local when no optimizations
     // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
     // https://github.com/apple/swift-protobuf/issues/1182
-    if !self.branch.isEmpty {
-      try visitor.visitSingularStringField(value: self.branch, fieldNumber: 1)
+    if self.seq != 0 {
+      try visitor.visitSingularUInt64Field(value: self.seq, fieldNumber: 1)
     }
-    if self.behind != 0 {
-      try visitor.visitSingularUInt32Field(value: self.behind, fieldNumber: 2)
-    }
-    if self.ahead != 0 {
-      try visitor.visitSingularUInt32Field(value: self.ahead, fieldNumber: 3)
-    }
-    if self.fetchedMs != 0 {
-      try visitor.visitSingularUInt64Field(value: self.fetchedMs, fieldNumber: 4)
-    }
-    if !self.fetchError.isEmpty {
-      try visitor.visitSingularStringField(value: self.fetchError, fieldNumber: 5)
-    }
-    if self.noOrigin != false {
-      try visitor.visitSingularBoolField(value: self.noOrigin, fieldNumber: 6)
-    }
-    try { if let v = self._pullRequest {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    try { if let v = self._state {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
     } }()
-    if !self.prError.isEmpty {
-      try visitor.visitSingularStringField(value: self.prError, fieldNumber: 8)
-    }
-    if self.unpushed != 0 {
-      try visitor.visitSingularUInt32Field(value: self.unpushed, fieldNumber: 9)
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: PWGitState, rhs: PWGitState) -> Bool {
-    if lhs.branch != rhs.branch {return false}
-    if lhs.behind != rhs.behind {return false}
-    if lhs.ahead != rhs.ahead {return false}
-    if lhs.fetchedMs != rhs.fetchedMs {return false}
-    if lhs.fetchError != rhs.fetchError {return false}
-    if lhs.noOrigin != rhs.noOrigin {return false}
-    if lhs._pullRequest != rhs._pullRequest {return false}
-    if lhs.prError != rhs.prError {return false}
-    if lhs.unpushed != rhs.unpushed {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
-nonisolated extension PWGitReset: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".GitReset"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{1}state\0")
-
-  fileprivate class _StorageClass {
-    var _seq: UInt64 = 0
-    var _state: PWGitState? = nil
-
-      // This property is used as the initial default value for new instances of the type.
-      // The type itself is protecting the reference to its storage via CoW semantics.
-      // This will force a copy to be made of this reference when the first mutation occurs;
-      // hence, it is safe to mark this as `nonisolated(unsafe)`.
-      static nonisolated(unsafe) let defaultInstance = _StorageClass()
-
-    private init() {}
-
-    init(copying source: _StorageClass) {
-      _seq = source._seq
-      _state = source._state
-    }
-  }
-
-  fileprivate mutating func _uniqueStorage() -> _StorageClass {
-    if !isKnownUniquelyReferenced(&_storage) {
-      _storage = _StorageClass(copying: _storage)
-    }
-    return _storage
-  }
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    _ = _uniqueStorage()
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      while let fieldNumber = try decoder.nextFieldNumber() {
-        // The use of inline closures is to circumvent an issue where the compiler
-        // allocates stack space for every case branch when no optimizations are
-        // enabled. https://github.com/apple/swift-protobuf/issues/1034
-        switch fieldNumber {
-        case 1: try { try decoder.decodeSingularUInt64Field(value: &_storage._seq) }()
-        case 2: try { try decoder.decodeSingularMessageField(value: &_storage._state) }()
-        default: break
-        }
-      }
-    }
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every if/case branch local when no optimizations
-      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-      // https://github.com/apple/swift-protobuf/issues/1182
-      if _storage._seq != 0 {
-        try visitor.visitSingularUInt64Field(value: _storage._seq, fieldNumber: 1)
-      }
-      try { if let v = _storage._state {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-      } }()
-    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWGitReset, rhs: PWGitReset) -> Bool {
-    if lhs._storage !== rhs._storage {
-      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
-        let _storage = _args.0
-        let rhs_storage = _args.1
-        if _storage._seq != rhs_storage._seq {return false}
-        if _storage._state != rhs_storage._state {return false}
-        return true
-      }
-      if !storagesAreEqual {return false}
-    }
+    if lhs.seq != rhs.seq {return false}
+    if lhs._state != rhs._state {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -17699,81 +17747,41 @@ nonisolated extension PWGitEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageI
   public static let protoMessageName: String = _protobuf_package + ".GitEvent"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}seq\0\u{1}state\0")
 
-  fileprivate class _StorageClass {
-    var _handle: UInt32 = 0
-    var _seq: UInt64 = 0
-    var _state: PWGitState? = nil
-
-      // This property is used as the initial default value for new instances of the type.
-      // The type itself is protecting the reference to its storage via CoW semantics.
-      // This will force a copy to be made of this reference when the first mutation occurs;
-      // hence, it is safe to mark this as `nonisolated(unsafe)`.
-      static nonisolated(unsafe) let defaultInstance = _StorageClass()
-
-    private init() {}
-
-    init(copying source: _StorageClass) {
-      _handle = source._handle
-      _seq = source._seq
-      _state = source._state
-    }
-  }
-
-  fileprivate mutating func _uniqueStorage() -> _StorageClass {
-    if !isKnownUniquelyReferenced(&_storage) {
-      _storage = _StorageClass(copying: _storage)
-    }
-    return _storage
-  }
-
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    _ = _uniqueStorage()
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      while let fieldNumber = try decoder.nextFieldNumber() {
-        // The use of inline closures is to circumvent an issue where the compiler
-        // allocates stack space for every case branch when no optimizations are
-        // enabled. https://github.com/apple/swift-protobuf/issues/1034
-        switch fieldNumber {
-        case 1: try { try decoder.decodeSingularUInt32Field(value: &_storage._handle) }()
-        case 2: try { try decoder.decodeSingularUInt64Field(value: &_storage._seq) }()
-        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._state) }()
-        default: break
-        }
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.handle) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.seq) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._state) }()
+      default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every if/case branch local when no optimizations
-      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-      // https://github.com/apple/swift-protobuf/issues/1182
-      if _storage._handle != 0 {
-        try visitor.visitSingularUInt32Field(value: _storage._handle, fieldNumber: 1)
-      }
-      if _storage._seq != 0 {
-        try visitor.visitSingularUInt64Field(value: _storage._seq, fieldNumber: 2)
-      }
-      try { if let v = _storage._state {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-      } }()
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.handle != 0 {
+      try visitor.visitSingularUInt32Field(value: self.handle, fieldNumber: 1)
     }
+    if self.seq != 0 {
+      try visitor.visitSingularUInt64Field(value: self.seq, fieldNumber: 2)
+    }
+    try { if let v = self._state {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWGitEvent, rhs: PWGitEvent) -> Bool {
-    if lhs._storage !== rhs._storage {
-      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
-        let _storage = _args.0
-        let rhs_storage = _args.1
-        if _storage._handle != rhs_storage._handle {return false}
-        if _storage._seq != rhs_storage._seq {return false}
-        if _storage._state != rhs_storage._state {return false}
-        return true
-      }
-      if !storagesAreEqual {return false}
-    }
+    if lhs.handle != rhs.handle {return false}
+    if lhs.seq != rhs.seq {return false}
+    if lhs._state != rhs._state {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -21071,7 +21079,7 @@ nonisolated extension PWCheck: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
 
 nonisolated extension PWPullRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".PullRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}number\0\u{1}url\0\u{1}state\0\u{1}checks\0\u{3}checks_passed\0\u{3}checks_failed\0\u{3}checks_pending\0\u{1}existed\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}number\0\u{1}url\0\u{1}state\0\u{1}checks\0\u{3}checks_passed\0\u{3}checks_failed\0\u{3}checks_pending\0\u{1}existed\0\u{1}conflicts\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -21087,6 +21095,7 @@ nonisolated extension PWPullRequest: SwiftProtobuf.Message, SwiftProtobuf._Messa
       case 6: try { try decoder.decodeSingularUInt32Field(value: &self.checksFailed) }()
       case 7: try { try decoder.decodeSingularUInt32Field(value: &self.checksPending) }()
       case 8: try { try decoder.decodeSingularBoolField(value: &self.existed) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.conflicts) }()
       default: break
       }
     }
@@ -21117,6 +21126,9 @@ nonisolated extension PWPullRequest: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if self.existed != false {
       try visitor.visitSingularBoolField(value: self.existed, fieldNumber: 8)
     }
+    if self.conflicts != false {
+      try visitor.visitSingularBoolField(value: self.conflicts, fieldNumber: 9)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -21129,6 +21141,7 @@ nonisolated extension PWPullRequest: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if lhs.checksPassed != rhs.checksPassed {return false}
     if lhs.checksFailed != rhs.checksFailed {return false}
     if lhs.checksPending != rhs.checksPending {return false}
+    if lhs.conflicts != rhs.conflicts {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -1069,6 +1069,9 @@ message GitState {
   string pr_error = 8;
   // Commits of the branch that `origin/<branch>` does not have.
   uint32 unpushed = 9;
+  // Card E44c: files of the worktree that git names as changed, untracked
+  // ones included (CONTRACTS-6.md 5.6). Not sent on protocol 1.
+  uint32 uncommitted = 10;
 }
 
 // The next `git_event` has `seq + 1`.
@@ -1842,6 +1845,10 @@ message PullRequest {
   uint32 checks_passed = 5;
   uint32 checks_failed = 6;
   uint32 checks_pending = 7;
+  // Card E44c: GitHub says the open PR cannot merge because of conflicts
+  // with its base (`mergeable` is `CONFLICTING`, CONTRACTS-6.md 5.6). Not
+  // sent on protocol 1.
+  bool conflicts = 9;
 }
 
 message PreviewArchive {
