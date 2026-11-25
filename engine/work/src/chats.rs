@@ -2344,8 +2344,7 @@ impl Engine {
         // CONTRACTS-14.md section 5 rule 2: after the note `exit` of the
         // process whose resume was refused.
         if std::mem::take(&mut st.refused) && st.next_agent.is_empty() && st.run.is_none() {
-            self.session_refused(chat, &mut st).await;
-            st.want_start = true;
+            st.want_start = self.session_refused(chat, &mut st).await;
         }
         // CONTRACTS-14.md 2.4: the change of agent runs last, after
         // `gone_back`, which writes the note `limit_wait`.
@@ -3818,6 +3817,8 @@ struct Values {
     /// Of its row of `chat_session`: the newest turn of the chat when it
     /// left. Empty: none, or no row.
     last_turn_id: String,
+    /// Of that row: the account that its session is under. Empty: no row.
+    session_account: String,
 }
 
 /// Step 1 of a change of agent (CONTRACTS-14.md 2.2): what it reads before
@@ -4091,7 +4092,17 @@ impl Engine {
         let file = format!(".context/handoff/{}-{count}.md", chat.chat_id);
         let after = if returning { values.last_turn_id.clone() } else { String::new() };
         let handoff = self.read_handoff(chat, st, returning, &after, None, &file)?;
-        let again = (st.limit_wait().is_some() && !st.again_accepted()).then(|| self.again_of(chat, st));
+        // The prompt that `retry_chat` would start: the one that the
+        // automatic change of account made at the limit (CONTRACTS-6.md 9.2)
+        // and that is not accepted yet, whose change of account the pick
+        // dropped (2.1 rule 6); else, for a chat that waits, a new one.
+        let again = match &st.again {
+            Some(pending) => Some(Again {
+                prompt_id: pending.prompt_id.clone(),
+                blocks: pending.blocks.clone(),
+            }),
+            None => (st.limit_wait().is_some() && !st.again_accepted()).then(|| self.again_of(chat, st)),
+        };
         let (file, file_failed) = match handoff.turns {
             0 => (String::new(), None),
             _ => match self.handoff_file(chat, &file, &handoff.file_text) {
@@ -4139,6 +4150,7 @@ impl Engine {
                 effort,
                 native_session_id: String::new(),
                 last_turn_id: String::new(),
+                session_account: String::new(),
             });
         };
         let kept = match (kind, &entry.model_provider) {
@@ -4147,11 +4159,12 @@ impl Engine {
         };
         let or = |own: String, other: String| if own.is_empty() { other } else { own };
         Ok(Values {
-            account: if kept { row.account } else { fresh },
+            account: if kept { row.account.clone() } else { fresh },
             model: or(row.model, model),
             effort: or(row.effort, effort),
             native_session_id: row.native_session_id,
             last_turn_id: row.last_turn_id,
+            session_account: row.account,
         })
     }
 
@@ -4180,6 +4193,8 @@ impl Engine {
             ..st.row.clone()
         };
         let capabilities = first_capabilities(entry, kind);
+        let moved = (!row.native_session_id.is_empty() && !values.session_account.is_empty() && values.session_account != row.account)
+            .then(|| (values.session_account.clone(), row.account.clone(), row.native_session_id.clone()));
         self.store(|s| s.change_agent(&row, &left, &capabilities))?;
         // 5. What a kind, a process or the old wait owns starts again;
         // what the chat owns stays.
@@ -4199,6 +4214,17 @@ impl Engine {
         st.again = None;
         st.again_id = None;
         st.refused = false;
+        // An agent that comes back on another account than the one of its
+        // session (2.3: that account is gone): the session goes with it, as
+        // at a change of account (CONTRACTS-6.md 9.1 step 2, CONTRACTS-5.md
+        // 13.2), so its resume finds it.
+        if let Some((from, to, session)) = moved {
+            match kind {
+                AgentKind::Claude => self.copy_claude_session(chat, st, &from, &to, &session),
+                AgentKind::Codex => self.copy_codex_session(chat, st, &from, &to, &session),
+                AgentKind::Acp => {}
+            }
+        }
         self.publish_chat(st);
         Ok(())
     }
@@ -4346,10 +4372,12 @@ impl Engine {
     /// whose resume the agent refused: the warning, the session emptied in
     /// the chat row and in the agent's row of `chat_session`, and a second
     /// note `agent` from and to this agent, with no resume and the handoff
-    /// of every turn of the chat. The caller starts the turn again, with a
-    /// new session.
-    async fn session_refused(&self, chat: &Arc<Chat>, st: &mut State) {
+    /// of every turn of the chat. True: the caller starts the turn again,
+    /// with a new session. A note that cannot be written is an error notice
+    /// with `retry`, and nothing starts.
+    async fn session_refused(&self, chat: &Arc<Chat>, st: &mut State) -> bool {
         let agent = st.row.agent.clone();
+        let agent_of_now = agent.clone();
         let entry = match self.store(|s| s.agent(&agent)) {
             Ok(entry) => entry,
             Err(error) => {
@@ -4397,29 +4425,45 @@ impl Engine {
                 }
             },
         };
+        self.pause_point("agent:renew").await;
         let kind = st.decoder.kind().name().to_string();
         let note = AgentNote {
             from: agent.clone(),
             from_kind: kind.clone(),
             to: agent,
             kind,
-            name,
+            name: name.clone(),
             model: st.row.model.clone(),
             resume: false,
             turns: handoff.turns,
             handoff: file,
             processes: st.decoder.processes(),
         };
-        match self.record(chat, st, Source::Engine, &notes::agent(&note)) {
-            Ok(recorded) => {
-                if let Some(at) = recorded.at {
-                    st.swap = Swap {
-                        due: note.turns > 0,
-                        note: Some((at, note)),
-                    };
-                }
+        match self
+            .record(chat, st, Source::Engine, &notes::agent(&note))
+            .map(|recorded| recorded.at)
+        {
+            Ok(Some(at)) => {
+                st.swap = Swap {
+                    due: note.turns > 0,
+                    note: Some((at, note)),
+                };
+                true
             }
-            Err(error) => tracing::error!(%error, chat = %chat.chat_id, "the note of a new session could not be written"),
+            Ok(None) | Err(_) => {
+                let error = EngineError::internal("the note of a new session", "it could not be written");
+                tracing::error!(%error, chat = %chat.chat_id, "a refused resume: the note of its new session is missing");
+                // The newest note still says `resume`: its handoff is of
+                // the whole chat all the same, the session being gone.
+                if let Some((_, newest)) = st.swap.note.as_mut()
+                    && newest.to == agent_of_now
+                {
+                    newest.resume = false;
+                }
+                let text = format!("Bastion could not start a new session of {name}: {}.", cause_of(&error));
+                self.notice_with(chat, st, pb::NoticeLevel::Error, &text, "retry", "");
+                false
+            }
         }
     }
 
@@ -4433,7 +4477,10 @@ impl Engine {
         if st.unfinished.is_some()
             && let Err(error) = self.finish_change(chat, &mut st)
         {
-            tracing::error!(%error, chat = %chat.chat_id, "a change of agent could not be finished at the open of its chat");
+            // As a failure at step 4: the next start finishes it. A change
+            // that waited is not made on top of it.
+            self.change_unfinished(chat, &mut st, &error);
+            return;
         }
         let to = st.next_agent.clone();
         if to.is_empty() {
@@ -5283,6 +5330,72 @@ mod e1402_tests {
         // The chat goes on with its agent.
         w.turn(&chat.chat_id, "two", 2).await;
         assert_eq!(w.claude_prompts().len(), 2);
+        w.c.w.engine.stop_agents().await;
+    }
+
+    /// 2.2: a failure before the note in a chat that waits at a limit: the
+    /// chat keeps its agent and its wait, nothing is queued, and its limit
+    /// turn starts again on that agent at `retry_chat`, once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_failure_before_the_note_keeps_a_wait_at_a_limit() {
+        let w = SwapWorld::new().await;
+        let chat = w.chat("codex").await;
+        w.flag("limit", true);
+        w.turn(&chat.chat_id, "one", 1).await;
+        w.c.wait_listed(&chat.chat_id, "the wait", |listed| listed.state() == pb::SessionState::LimitWait)
+            .await;
+        w.c.stop_chat(&chat.chat_id).await;
+        pause_at(&w.c.w.engine, "agent:change");
+        let change = change_in_task(&w, &chat.chat_id, "claude");
+        paused(&w.c.w.engine, "agent:change").await;
+        poison(&w);
+        go_on(&w.c.w.engine);
+        let answered = change.await.expect("the task").expect("an answer");
+        w.c.w.store.clear_poison();
+        assert_eq!((answered.agent.as_str(), answered.next_agent.as_str()), ("codex", ""));
+        let listed = w.c.listed(&chat.chat_id);
+        assert_eq!((listed.state(), listed.queued), (pb::SessionState::LimitWait, 0));
+        assert!(w.c.notes(&chat.chat_id, "agent").is_empty());
+        assert!(w.c.notes(&chat.chat_id, "prompt").len() == 1, "nothing was queued");
+        let warning = notices(&w.c.events(&chat.chat_id).await).pop().expect("the warning");
+        assert!(warning.text.starts_with("Bastion could not change the agent: "), "{}", warning.text);
+        w.c.retry(&chat.chat_id).await;
+        w.c.turns(&chat.chat_id, 2).await;
+        assert_eq!(w.codex_turns().len(), 2);
+        assert!(w.claude_prompts().is_empty());
+        w.c.w.engine.stop_agents().await;
+    }
+
+    /// Section 5 rule 2 (review, finding 3): the engine dies after the
+    /// sessions of a refused resume were emptied and before the second note
+    /// `agent`. The newest note still says `resume`, but the session is
+    /// gone: the next turn gets the whole chat.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_crash_before_the_second_note_of_a_refused_resume() {
+        let mut w = SwapWorld::new().await;
+        let chat = w.chat("codex").await;
+        w.turn(&chat.chat_id, "one", 1).await;
+        w.change(&chat.chat_id, "claude", None).await.expect("to Claude");
+        w.on_agent(&chat.chat_id, "claude").await;
+        w.turn(&chat.chat_id, "two", 2).await;
+        w.change(&chat.chat_id, "codex", None).await.expect("back to Codex");
+        w.on_agent(&chat.chat_id, "codex").await;
+        w.flag("codex-refuse", true);
+        pause_at(&w.c.w.engine, "agent:renew");
+        w.send(&chat.chat_id, &["three"]).await;
+        paused(&w.c.w.engine, "agent:renew").await;
+        w.c.w.restart(false).await;
+        assert_eq!(w.c.notes(&chat.chat_id, "agent").len(), 2, "no second note");
+        assert_eq!(w.row(&chat.chat_id).native_session_id, "");
+        w.c.retry(&chat.chat_id).await;
+        w.c.turns(&chat.chat_id, 3).await;
+        let texts = codex_texts(&w.codex_turns().pop().expect("the turn"));
+        assert!(
+            texts[0].contains("> one") && texts[0].contains("> two"),
+            "the whole chat: {}",
+            texts[0]
+        );
+        assert_eq!(texts[1], "three");
         w.c.w.engine.stop_agents().await;
     }
 

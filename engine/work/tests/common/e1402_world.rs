@@ -12,8 +12,11 @@
 //!   one at `thread/resume` (refused once when `codex-refuse` is there), and
 //!   at `turn/start` (written with its thread to `codex-turns.jsonl`)
 //!   "pong" with a token count, held while `codex-hold` is there; with
-//!   `limit` (taken once) the turn ends at a usage limit. With `die-init`
-//!   (taken once, by a process that is not refused) it ends at `initialize`.
+//!   `limit` (taken once) the turn ends at a usage limit, with
+//!   `limit-after-item` (taken once) the same after its message. With
+//!   `die-init` (taken once, by a process that is not refused) it ends at
+//!   `initialize`. At the end of its stdin it writes `eof`, and waits while
+//!   `exit-hold` is there (the engine ends it after its stop wait).
 //! - `plain`: a plain ACP agent (no flavor): a new session at `session/new`,
 //!   `session/resume` (refused once when `acp-refuse` is there), and at
 //!   `session/prompt` (written with its session to `acp-prompts.jsonl`)
@@ -126,12 +129,16 @@ for line in sys.stdin:
         deadline = time.time() + 300
         while os.path.exists(at("codex-hold")) and time.time() < deadline:
             time.sleep(0.02)
+        error = {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}
         if os.path.exists(at("limit")):
             os.remove(at("limit"))
-            error = {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}
             emit({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "failed", "error": error}}})
             continue
         emit({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "item": {"type": "agentMessage", "id": "msg-%d-%d" % (os.getpid(), turns), "text": "pong"}}})
+        if os.path.exists(at("limit-after-item")):
+            os.remove(at("limit-after-item"))
+            emit({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "failed", "error": error}}})
+            continue
         count = {"totalTokens": 7, "inputTokens": 5, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 2, "reasoningOutputTokens": 0}
         emit({"method": "thread/tokenUsage/updated", "params": {"threadId": thread, "turnId": turn, "tokenUsage": {"total": count, "last": count, "modelContextWindow": 258400}}})
         emit({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "completed", "durationMs": 5}}})
@@ -139,6 +146,11 @@ for line in sys.stdin:
         emit({"id": id_, "result": {}})
     elif method is not None and id_ is not None:
         emit({"id": id_, "error": {"code": -32601, "message": "not in this stand-in"}})
+with open(at("eof"), "w") as f:
+    f.write("1")
+deadline = time.time() + 300
+while os.path.exists(at("exit-hold")) and time.time() < deadline:
+    time.sleep(0.02)
 "#;
 
 const ACP: &str = r#"#!/usr/bin/env python3
@@ -394,6 +406,33 @@ impl SwapWorld {
             assert!(Instant::now() < deadline, "never: {count} lines in {name}");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    /// Adds accounts (kind, name) to the organization, each with its config
+    /// folder on this host.
+    pub async fn accounts(&self, accounts: &[(&str, &str)]) {
+        let mut organization = self.c.w.store.lock().expect("lock").first_organization().expect("read");
+        for (kind, name) in accounts {
+            organization.accounts.push(pb::AgentAccount {
+                account_id: new_id(),
+                agent: kind.to_string(),
+                name: name.to_string(),
+            });
+            std::fs::create_dir_all(self.c.w.top.join(format!("home/.{kind}-{name}"))).expect("a config folder");
+        }
+        self.organization(organization).await;
+    }
+
+    pub async fn organization(&self, organization: pb::Organization) {
+        let update = Body::UpdateOrganization(pb::UpdateOrganization {
+            organization: Some(organization),
+        });
+        assert!(self.c.run(update).await.is_ok());
+    }
+
+    /// The place of the newest record of the journal that `what` takes.
+    pub fn place(&self, chat_id: &str, what: impl Fn(pitwall_agent::Source, &Value) -> bool) -> Option<usize> {
+        self.c.journal(chat_id).iter().rposition(|(source, line)| what(*source, line))
     }
 
     /// The handoff files of the workspace.
