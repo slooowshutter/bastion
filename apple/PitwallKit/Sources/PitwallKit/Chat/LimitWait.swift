@@ -49,6 +49,18 @@ extension ChatAccounts {
         return formatter.string(from: date)
     }
 
+    /// To-do 23 (CONTRACTS-6.md 9.4): whether a chat that waits at a limit
+    /// goes on by itself after the reset. Its own choice (`Chat.continue_at_reset`,
+    /// "on" or "off") wins; empty follows `Organization.continue_at_reset`,
+    /// which is on unless it says "off".
+    public static func goesOn(chat: String, organization: String) -> Bool {
+        switch chat {
+        case "on": true
+        case "off": false
+        default: organization != "off"
+        }
+    }
+
     /// The two values of `Organization.account_change` (CONTRACTS-6.md
     /// 9.2) and their words in the setting "Change account at a limit".
     public enum Change: String, Equatable, Sendable, CaseIterable {

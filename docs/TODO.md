@@ -2980,7 +2980,7 @@ Sources: [Codex configuration reference](https://learn.chatgpt.com/docs/config-f
 
 ## 23. Continue by itself when a usage limit resets
 
-**Built on 25 Nov 2026** (CONTRACTS-6.md 9.4): on by default for each organization, the switch "Continue after a reset" in Settings → Account, and "It goes on by itself at 3:41 PM." on the limit line. Left out: a Cancel for one chat, "Longest wait", and the `--settings` line of 23.2 point 10 (see 9.4).
+**Built on 25 Nov 2026** (CONTRACTS-6.md 9.4), for Claude Code and Codex: on by default for each organization, the switch "Continue after a reset" in Settings → Account, and on the limit line of a chat "It goes on by itself at 3:41 PM." with a switch "Go on by itself" for that chat. Left out: "Longest wait", the limit line on the iPhone, and the `--settings` line of 23.2 point 10 (see 9.4).
 
 Asked by the owner on 12 Nov (note 53), in the owner's words:
 

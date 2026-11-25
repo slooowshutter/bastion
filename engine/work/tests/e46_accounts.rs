@@ -485,6 +485,20 @@ impl World {
         (now + seconds) * 1_000
     }
 
+    /// The switch of the limit line of a chat (9.4): `update_chat` with
+    /// `continue_at_reset`.
+    async fn go_on(&self, chat_id: &str, on: bool) -> pb::Chat {
+        let update = Body::UpdateChat(pb::UpdateChat {
+            chat_id: chat_id.to_string(),
+            continue_at_reset: Some(on),
+            ..Default::default()
+        });
+        match self.run(update).await {
+            Ok(Outcome::Chat(chat)) => chat,
+            other => panic!("update_chat: {other:?}"),
+        }
+    }
+
     /// `continue_at_reset` of the organization (9.4).
     async fn continue_at_reset(&self, value: &str) {
         let mut organization = self.stored(|s| s.first_organization());
@@ -1682,6 +1696,39 @@ async fn t23_a_chat_that_the_owner_stopped_does_not_go_on_by_itself() {
     assert!(!shown.iter().any(|text| text.contains("did not go on")), "{shown:?}");
     // His retry continues it.
     w.retry(&chat).await;
+    assert_eq!(limits(&w.turns(&chat, 2).await), [true, false]);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t23_the_switch_of_the_limit_line_wins_over_the_organization() {
+    let mut w = World::new().await;
+    let (workspace, _) = w.workspace(&["a"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    let reset = w.reset_in(20, Duration::from_millis(100));
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    w.listed_when(&chat, "the chat waits", |chat| {
+        chat.state() == SessionState::LimitWait && chat.continues_at_ms > 0
+    })
+    .await;
+    // Off for this chat: its wait drops the continue, the organization stays on.
+    let listed = w.go_on(&chat, false).await;
+    assert_eq!((listed.continues_at_ms, listed.continue_at_reset.as_str()), (0, "off"));
+    assert_ne!(w.stored(|s| s.first_organization()).continue_at_reset, "off");
+    // Kept across a restart of the engine.
+    w.restart().await;
+    let listed = w.listed(&chat);
+    assert_eq!(
+        (listed.state(), listed.continues_at_ms, listed.continue_at_reset.as_str()),
+        (SessionState::LimitWait, 0, "off")
+    );
+    // The organization off, this chat on: the chat's choice wins.
+    w.reset_in(20, Duration::from_millis(100));
+    w.continue_at_reset("off").await;
+    let listed = w.go_on(&chat, true).await;
+    assert_eq!((listed.continues_at_ms, listed.continue_at_reset.as_str()), (reset + 100, "on"));
+    w.unflag("limit-a");
     assert_eq!(limits(&w.turns(&chat, 2).await), [true, false]);
     w.stop().await;
 }

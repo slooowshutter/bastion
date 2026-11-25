@@ -1738,3 +1738,43 @@ async fn e61_list_models_answers_the_start_that_runs_not_an_older_failure() {
     let models = listed.await.expect("the task").expect("the models of the newer start");
     assert!(!models.models.is_empty());
 }
+
+/// To-do 23 (CONTRACTS-6.md 9.4): a Codex chat that waits at its limit goes
+/// on by itself after the reset that Codex gave in `account/rateLimits/updated`.
+#[tokio::test(flavor = "multi_thread")]
+async fn t23_a_codex_chat_goes_on_by_itself_at_its_reset() {
+    let c = CodexWorld::new("text", &FLAGS).await;
+    c.set("mode", "limit-reset");
+    c.set("limit", "");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_secs();
+    let reset_ms = (now + 10) * 1_000;
+    c.set("resets-at", &(now + 10).to_string());
+    c.w.engine.set_agent_waits(AgentWaits {
+        reset_grace: Duration::from_millis(200),
+        reset_spacing: Duration::ZERO,
+        ..AgentWaits::default()
+    });
+    let chat = create(&c, "codex", "a", "").await.expect("a chat");
+    c.send(&chat.chat_id, "Reply with the single word pong").await;
+    c.wait_listed(&chat.chat_id, "it waits and goes on at the reset", |chat| {
+        chat.state() == pb::SessionState::LimitWait && chat.resets_at_ms == reset_ms && chat.continues_at_ms == reset_ms + 200
+    })
+    .await;
+    std::fs::remove_file(c.bin.join("limit")).expect("the flag");
+    let events = c.turns(&chat.chat_id, 2).await;
+    let ended: Vec<pb::TurnCompleted> = events.iter().filter_map(turn_completed).cloned().collect();
+    assert!(ended[0].limit);
+    assert_eq!(ended[1].status(), pb::TurnStatus::Completed);
+    let prompts: Vec<Value> = c
+        .sent_requests(&chat.chat_id, "turn/start")
+        .into_iter()
+        .map(|line| line["params"]["input"][0]["text"].clone())
+        .collect();
+    assert_eq!(
+        prompts,
+        [json!("Reply with the single word pong"), json!("Reply with the single word pong")]
+    );
+}

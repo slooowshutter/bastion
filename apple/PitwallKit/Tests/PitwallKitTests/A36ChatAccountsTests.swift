@@ -74,3 +74,12 @@ private func account(_ agent: String, _ name: String) -> PWAgentAccount {
     #expect(ChatAccounts.Change(field: "automatic") == .automatic && ChatAccounts.Change(field: "") == .automatic && ChatAccounts.Change(field: "Manual") == .automatic)
     #expect(ChatAccounts.Change.allCases.map(\.title) == ["Automatic", "Manual"] && ChatAccounts.Change.manual.rawValue == "manual")
 }
+
+/// To-do 23: the chat's own choice wins; empty follows its organization, which is on unless "off".
+@Test func t23_whetherAChatGoesOnByItself() {
+    #expect(ChatAccounts.goesOn(chat: "", organization: ""))
+    #expect(ChatAccounts.goesOn(chat: "", organization: "on"))
+    #expect(!ChatAccounts.goesOn(chat: "", organization: "off"))
+    #expect(ChatAccounts.goesOn(chat: "on", organization: "off"))
+    #expect(!ChatAccounts.goesOn(chat: "off", organization: "on"))
+}

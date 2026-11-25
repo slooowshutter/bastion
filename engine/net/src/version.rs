@@ -261,6 +261,7 @@ fn old_organization(organization: &mut pb::Organization) {
 
 fn old_chat(chat: &mut pb::Chat) {
     chat.continues_at_ms = 0;
+    chat.continue_at_reset.clear();
 }
 
 fn old_checkpoint(checkpoint: &mut pb::Checkpoint) {

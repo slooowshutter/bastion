@@ -114,19 +114,42 @@ private let boxWidth = Theme.Chat.composerMaxWidth
     await rig.stop()
 }
 
-/// To-do 23: the line says when the chat goes on by itself; in a narrow pane it wraps and nothing is cut.
-@MainActor @Test func t23_theCardSaysWhenTheChatGoesOn() throws {
+/// To-do 23: the line says when the chat goes on by itself, and the switch "Go on by itself" sits at the right of
+/// the buttons; in a narrow pane it takes a row of its own, and nothing is cut or overlaps.
+@MainActor @Test func t23_theCardSaysWhenTheChatGoesOnAndHasItsSwitch() throws {
     var model = LimitWaitModel()
     model.text = "Account a is at its limit. It resets at 3:40 PM. It goes on by itself at 3:41 PM."
     model.otherAccounts = ["b"]
-    for width in [boxWidth, 420] {
+    model.goesOn = true
+    for (width, ownRow) in [(boxWidth, false), (340, true)] {
         let view = LimitWaitView(model: model)
+        let seen = Seen<LimitWaitAction>()
+        view.onAction = { seen.actions.append($0) }
         view.frame.size = NSSize(width: width, height: 10)
         let window = host(view, size: NSSize(width: width, height: view.preferredHeight))
         _ = window
         #expect(text(view, LimitWaitID.text) == model.text)
         #expect(strays(view).isEmpty && cutLabels(view).isEmpty, "\(width): \(cutLabels(view))")
+        let toggle = try #require(find(view, LimitWaitID.goOn) as? ProjectsSwitchButton)
+        let label = try #require(find(view, LimitWaitID.goOnLabel))
+        let wait = topFrame(try #require(find(view, LimitWaitID.wait)), in: view)
+        let switchFrame = topFrame(toggle, in: view)
+        #expect(toggle.isOn && toggle.isEnabled)
+        #expect(abs(switchFrame.maxX - (width - 1 - Theme.Chat.queueRowPaddingX)) <= 1, "at the right")
+        #expect(topFrame(label, in: view).maxX <= switchFrame.minX && (switchFrame.minY > wait.maxY) == ownRow, "\(width)")
+        #expect(!topFrame(label, in: view).intersects(wait))
+        toggle.performClick(nil)
+        #expect(seen.actions == [.goOn(false)])
         let (page, size) = blackPage(view, size: NSSize(width: width, height: view.preferredHeight), inset: 12)
         _ = try shoot(page, size: size, as: "t23-limit-\(Int(width)).png")
     }
+    // Off, and not connected: the switch shows off and cannot be pressed.
+    model.goesOn = false
+    model.isEnabled = false
+    let view = LimitWaitView(model: model)
+    view.frame.size = NSSize(width: boxWidth, height: 10)
+    let window = host(view, size: NSSize(width: boxWidth, height: view.preferredHeight))
+    _ = window
+    let toggle = try #require(find(view, LimitWaitID.goOn) as? ProjectsSwitchButton)
+    #expect(!toggle.isOn && !toggle.isEnabled)
 }

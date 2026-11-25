@@ -353,6 +353,31 @@ impl Store {
         list_of(&text.ok_or_else(|| StoreError::NotFound(chat_id.to_string()))?, "capabilities")
     }
 
+    /// To-do 23: the chat's own choice of the continue at a reset: `on`,
+    /// `off`, or empty (its organization's). `NotFound` for no such chat.
+    // ponytail: a column of its own, not in `ChatRow` (49 places build one);
+    // a move to another host does not take it, and the chat follows its
+    // organization there.
+    pub fn chat_continue_at_reset(&self, chat_id: &str) -> Result<String> {
+        self.conn()
+            .query_row("SELECT continue_at_reset FROM chat WHERE chat_id = ?1", params![chat_id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(chat_id.to_string()))
+    }
+
+    /// Sets that choice. `NotFound` for no such chat.
+    pub fn set_chat_continue_at_reset(&self, chat_id: &str, value: &str) -> Result<()> {
+        let changed = self
+            .conn()
+            .execute("UPDATE chat SET continue_at_reset = ?1 WHERE chat_id = ?2", params![value, chat_id])?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(chat_id.to_string()));
+        }
+        Ok(())
+    }
+
     /// Replaces the capabilities of a chat. `NotFound` for no such chat.
     pub fn set_chat_capabilities(&self, chat_id: &str, capabilities: &[String]) -> Result<()> {
         let changed = self.conn().execute(

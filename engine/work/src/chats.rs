@@ -367,6 +367,9 @@ pub(crate) struct State {
     /// The wait that a timer of 9.4 belongs to: each wait gets the next
     /// number, so the timer of an older wait does nothing.
     wait_no: u64,
+    /// The chat's own choice of 9.4, from the switch of its limit line:
+    /// `on`, `off`, or empty (its organization's).
+    continue_choice: String,
     /// Whether the engine continued this chat at a reset since its last
     /// turn that ended without a limit. In memory only, as `limited`.
     at_reset: AtReset,
@@ -1032,6 +1035,7 @@ impl State {
                 pb::SessionState::LimitWait => self.continues_at,
                 _ => 0,
             },
+            continue_at_reset: self.continue_choice.clone(),
         }
     }
 
@@ -2990,6 +2994,22 @@ impl Engine {
                 self.begin_stop(&chat, &mut st, "stopped");
             }
         }
+        // To-do 23 (CONTRACTS-6.md 9.4): the switch of the limit line, for
+        // this chat. On: a wait arms again, also one that stopped by itself.
+        if let Some(on) = update.continue_at_reset {
+            let value = if on { "on" } else { "off" };
+            self.store(|s| s.set_chat_continue_at_reset(&chat.chat_id, value))?;
+            st.continue_choice = value.to_string();
+            st.wait_no += 1;
+            st.continues_at = 0;
+            if on {
+                st.at_reset = AtReset::No;
+                let busy = st.turn.is_some() || st.again.is_some() || st.again_accepted();
+                if st.limit_wait().is_some() && !busy {
+                    self.arm_reset(&chat, &mut st);
+                }
+            }
+        }
         self.store(|s| s.update_chat(&st.row))?;
         self.publish_chat(&mut st);
         Ok(st.chat())
@@ -3606,7 +3626,7 @@ impl Engine {
             AtReset::Stopped => return,
             AtReset::No => {}
         }
-        if !self.continues_at_reset(&chat.workspace_id) {
+        if !self.continues_at_reset(&chat.workspace_id, st) {
             return;
         }
         let kind = st.decoder.kind();
@@ -3696,7 +3716,7 @@ impl Engine {
         let archived = self
             .workspace(&chat.workspace_id)
             .and_then(|workspace| self.not_archived(&workspace));
-        if archived.is_err() || !self.continues_at_reset(&chat.workspace_id) {
+        if archived.is_err() || !self.continues_at_reset(&chat.workspace_id, &st) {
             st.continues_at = 0;
             self.publish_chat(&mut st);
             return;
@@ -3914,6 +3934,7 @@ impl State {
             limited: HashSet::new(),
             owner_account: false,
             continues_at: 0,
+            continue_choice: String::new(),
             wait_no: 0,
             at_reset: AtReset::No,
             again: None,

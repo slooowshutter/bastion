@@ -338,11 +338,13 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         queue.push(Queued { row: prompt, preview });
     }
     let capabilities = store.chat_capabilities(&chat_id)?;
+    let continue_choice = store.chat_continue_at_reset(&chat_id)?;
     let kind = decoder.kind();
     let mut state = State::new(row, journal, kind);
     state.had_process = had_process;
     state.model_provider = model_provider;
     state.capabilities = capabilities;
+    state.continue_choice = continue_choice;
     state.decoder = decoder;
     state.turn_no = turn_no;
     state.queue = queue;

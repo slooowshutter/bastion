@@ -1140,6 +1140,9 @@ message Chat {
   // To-do 23: in LIMIT_WAIT, when the engine continues the chat by itself
   // (CONTRACTS-6.md 9.4). 0: it waits for the owner. Number 18 is part 14.
   uint64 continues_at_ms = 19;
+  // To-do 23: this chat's own choice, "on" or "off", from the switch of
+  // its limit line. Empty: the choice of its organization.
+  string continue_at_reset = 20;
 }
 
 // The place of a record in the journal of its chat.
@@ -1590,6 +1593,9 @@ message UpdateChat {
   // Part 5: true forgets the session of the agent. The next process starts
   // a new one (CONTRACTS-5.md 5.5). Number 5 is part 6.
   optional bool new_session = 6;
+  // To-do 23 (CONTRACTS-6.md 9.4): the switch of the limit line, for this
+  // chat only. Number 7 is part 14.
+  optional bool continue_at_reset = 8;
 }
 
 message SendPrompt {

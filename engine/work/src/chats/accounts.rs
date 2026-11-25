@@ -425,10 +425,16 @@ impl Engine {
         Ok((kind_accounts(&organization, kind.name()), automatic))
     }
 
-    /// A chat of this workspace that waits at a limit continues by itself
-    /// after the reset (9.4): `Organization.continue_at_reset` is not
-    /// `off`. A store that does not answer: on.
-    pub(super) fn continues_at_reset(&self, workspace_id: &str) -> bool {
+    /// A chat that waits at a limit continues by itself after the reset
+    /// (9.4): its own choice when it made one, else
+    /// `Organization.continue_at_reset` is not `off`. A store that does not
+    /// answer: on.
+    pub(super) fn continues_at_reset(&self, workspace_id: &str, st: &super::State) -> bool {
+        match st.continue_choice.as_str() {
+            "on" => return true,
+            "off" => return false,
+            _ => {}
+        }
         let organization = self
             .workspace(workspace_id)
             .and_then(|workspace| self.project(&workspace.project_id))
