@@ -89,7 +89,7 @@ pub type Lines = Box<dyn FnMut(&str) + Send>;
 /// As `run`, and each line that the tool prints on stderr goes to `lines`
 /// while it runs: the text between two `\r` or `\n`, not empty, at most
 /// `TOOL_OUTPUT_MAX_BYTES` of it. The last one comes at the end of the
-/// pipe even with no line end. For git's progress (CONTRACTS-16.md 3.2),
+/// pipe even with no line end. For git's progress (CONTRACTS-17.md 3.2),
 /// which rewrites its line with `\r`. `stderr` of the answer is as `run`
 /// gives it.
 pub async fn run_with_lines(
@@ -733,10 +733,10 @@ mod tests {
         assert!(error.message.contains("did not start"), "{}", error.message);
     }
 
-    /// CONTRACTS-16.md 3.2: each line of stderr comes while the tool runs,
+    /// CONTRACTS-17.md 3.2: each line of stderr comes while the tool runs,
     /// split on `\r` and `\n`, and the answer keeps its stderr whole.
     #[tokio::test]
-    async fn e1603_each_line_of_stderr_comes_while_the_tool_runs() {
+    async fn e1703_each_line_of_stderr_comes_while_the_tool_runs() {
         let dir = tempfile::tempdir().expect("temp dir");
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
         let (into, mark) = (seen.clone(), dir.path().join("ended"));

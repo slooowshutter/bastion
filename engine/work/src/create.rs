@@ -1,8 +1,8 @@
 //! Card E31 (lead). The steps of `create_workspace`, their order, their
 //! intent, the retry and the discard (CONTRACTS-2.md section 6).
 //!
-//! Card E1602: every step writes its lines into the "Setup" terminal of the
-//! workspace, which opens when the worktree folder exists (CONTRACTS-16.md
+//! Card E1702: every step writes its lines into the "Setup" terminal of the
+//! workspace, which opens when the worktree folder exists (CONTRACTS-17.md
 //! 3.3).
 
 use std::collections::HashSet;
@@ -30,7 +30,7 @@ use crate::{git, names, project_file, shared};
 const SETUP_TERMINAL: &str = "Setup";
 
 /// A list of copied files names at most this many, then "and <n> more"
-/// (CONTRACTS-16.md 3.3).
+/// (CONTRACTS-17.md 3.3).
 const NAMES_SHOWN: usize = 5;
 
 // The theme's ANSI colors (3.3): dim for the prompt and the details, green
@@ -67,7 +67,7 @@ fn start_text(start: &Option<pb::create_workspace::Start>) -> String {
 }
 
 /// The lines that a new workspace writes into its "Setup" terminal
-/// (CONTRACTS-16.md 3.3). They wait here until the terminal is open.
+/// (CONTRACTS-17.md 3.3). They wait here until the terminal is open.
 struct SetupLog {
     began: Instant,
     lines: String,
@@ -807,7 +807,7 @@ mod tests {
     }
 
     #[test]
-    fn e1602_unit_a_long_list_of_copied_files_shows_five_names_and_how_many_more() {
+    fn e1702_unit_a_long_list_of_copied_files_shows_five_names_and_how_many_more() {
         let mut log = SetupLog::new();
         log.copied(&report(&["a", "b", "c", "d", "e"]));
         log.copied(&report(&["a", "b", "c", "d", "e", "f", "g"]));
@@ -823,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn e1602_unit_a_cause_on_lines_shows_its_first_line_and_the_rest_dim_under_it() {
+    fn e1702_unit_a_cause_on_lines_shows_its_first_line_and_the_rest_dim_under_it() {
         let mut log = SetupLog::new();
         log.failed("Taking ports", "first\n\nsecond  \nthird");
         assert_eq!(
@@ -833,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn e1602_unit_a_name_never_brings_a_control_character_into_the_terminal() {
+    fn e1702_unit_a_name_never_brings_a_control_character_into_the_terminal() {
         assert_eq!(plain("a\x1b[2Jb\r\nc\x07\u{9b}d"), "a [2Jb  c  d");
         let mut log = SetupLog::new();
         log.copied(&report(&["bad\x1b]0;title\x07.env"]));
@@ -841,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn e1602_unit_times_have_one_decimal_and_a_start_says_where_it_is_from() {
+    fn e1702_unit_times_have_one_decimal_and_a_start_says_where_it_is_from() {
         assert_eq!(seconds(Duration::from_millis(1_249)), "1.2s");
         assert_eq!(seconds(Duration::from_millis(41_850)), "41.9s");
         assert_eq!(seconds(Duration::ZERO), "0.0s");

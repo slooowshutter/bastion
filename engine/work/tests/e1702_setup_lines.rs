@@ -1,5 +1,5 @@
-//! Tests of card E1602: the "Setup" terminal of a new workspace shows each
-//! step (CONTRACTS-16.md 3.3). A real engine, registry, store and git; the
+//! Tests of card E1702: the "Setup" terminal of a new workspace shows each
+//! step (CONTRACTS-17.md 3.3). A real engine, registry, store and git; the
 //! shell of every terminal is `/bin/sh`.
 
 mod common;
@@ -163,7 +163,7 @@ async fn settled(w: &EngineWorld, body: Body) -> pb::Workspace {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e1602_a_workspace_with_no_setup_command_gets_its_setup_terminal_with_each_step() {
+async fn e1702_a_workspace_with_no_setup_command_gets_its_setup_terminal_with_each_step() {
     let w = EngineWorld::new("exit 1").await;
     let project = w.project("alpha", r#"{"sharedFolders": ["data"]}"#).await;
     let workspace = w.workspace(&project.project_id).await;
@@ -204,7 +204,7 @@ async fn e1602_a_workspace_with_no_setup_command_gets_its_setup_terminal_with_ea
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e1602_a_setup_command_runs_under_the_steps_with_the_port_of_the_workspace() {
+async fn e1702_a_setup_command_runs_under_the_steps_with_the_port_of_the_workspace() {
     let w = EngineWorld::new("exit 1").await;
     let project = w
         .project("alpha", r#"{"setupCommand": "echo \"port=$PITWALL_PORT\" > setup.out"}"#)
@@ -243,7 +243,7 @@ async fn e1602_a_setup_command_runs_under_the_steps_with_the_port_of_the_workspa
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e1602_a_setup_command_that_is_not_approved_is_said_and_waits() {
+async fn e1702_a_setup_command_that_is_not_approved_is_said_and_waits() {
     let w = EngineWorld::new("exit 1").await;
     let project = w.project("alpha", r#"{"setupCommand": "echo ran > setup.out"}"#).await;
     let workspace = w.workspace(&project.project_id).await;
@@ -264,7 +264,7 @@ async fn e1602_a_setup_command_that_is_not_approved_is_said_and_waits() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e1602_a_step_that_fails_writes_its_cause_and_a_retry_goes_on_in_the_same_terminal() {
+async fn e1702_a_step_that_fails_writes_its_cause_and_a_retry_goes_on_in_the_same_terminal() {
     let w = EngineWorld::new("exit 1").await;
     let project = w.project("alpha", "").await;
     // The engine's settings give no port block: the step PORTS fails.

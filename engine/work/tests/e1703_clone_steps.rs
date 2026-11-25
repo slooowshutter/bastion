@@ -1,4 +1,4 @@
-//! Acceptance tests of card E1603 (CONTRACTS-16.md 3.2 and 4.1): the steps
+//! Acceptance tests of card E1703 (CONTRACTS-17.md 3.2 and 4.1): the steps
 //! of a clone on the `host` stream, and the login "GitHub on this machine".
 //! A real engine, registry, store and `git`; `gh` is a script that clones a
 //! local bare repository with `git clone`, after progress lines of its own.
@@ -158,12 +158,12 @@ fn check_form(steps: &[(pb::CommandSteps, Instant)], top: &Path) {
     assert_eq!(ends.last(), Some(&true), "the last event is done");
 }
 
-/// CONTRACTS-16.md 3.2: a clone with the login of the machine sends its
+/// CONTRACTS-17.md 3.2: a clone with the login of the machine sends its
 /// steps in order, git's progress at most once per period with no path of
 /// the host, the latest line at the end of a period; protocol 1 gets none
 /// of them, and a command sent again gets its result and no new steps.
 #[tokio::test(flavor = "multi_thread")]
-async fn e1603_a_clone_sends_its_steps_in_order() {
+async fn e1703_a_clone_sends_its_steps_in_order() {
     let w = world().await;
     let command_id = new_id();
     let (result, events, seq) = run_watched(&w, &command_id, clone_body("acme/alpha", HOST_LOGIN_ID)).await;
@@ -261,11 +261,11 @@ async fn e1603_a_clone_sends_its_steps_in_order() {
     w.registry.shutdown().await;
 }
 
-/// CONTRACTS-16.md 3.2 rule 4: a step that fails is FAILED with the text of
+/// CONTRACTS-17.md 3.2 rule 4: a step that fails is FAILED with the text of
 /// the error, with no path of the host; the steps after it stay PENDING,
 /// and the result is the error as before.
 #[tokio::test(flavor = "multi_thread")]
-async fn e1603_a_failed_step_holds_its_cause_and_the_rest_stays_pending() {
+async fn e1703_a_failed_step_holds_its_cause_and_the_rest_stays_pending() {
     let w = world().await;
 
     // The clone fails: gh does not find the repository.
@@ -327,12 +327,12 @@ async fn e1603_a_failed_step_holds_its_cause_and_the_rest_stays_pending() {
     w.registry.shutdown().await;
 }
 
-/// CONTRACTS-16.md 4.1: the login of the machine is there after a start
+/// CONTRACTS-17.md 4.1: the login of the machine is there after a start
 /// when `~/.config/gh` is a folder, and not before; it works through its
 /// link; every organization with no login gets it, and one with a login
 /// keeps its own; a second start changes nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn e1603_the_login_of_the_machine_is_offered_and_given_to_organizations_with_none() {
+async fn e1703_the_login_of_the_machine_is_offered_and_given_to_organizations_with_none() {
     let mut w = EngineWorld::new(&gh_script()).await;
     let link = w.top.join("root/state/gh").join(HOST_LOGIN_ID);
     let own = w.top.join("home/.config/gh");
@@ -427,12 +427,12 @@ async fn e1603_the_login_of_the_machine_is_offered_and_given_to_organizations_wi
     w.registry.shutdown().await;
 }
 
-/// CONTRACTS-16.md 4.1 rule 1: the engine never removes the login of the
+/// CONTRACTS-17.md 4.1 rule 1: the engine never removes the login of the
 /// machine or what its link points to: the files of `~/.config/gh` stay
 /// through every start, and with `~/.config/gh` gone the link and the row
 /// stay, and work again when it is back.
 #[tokio::test(flavor = "multi_thread")]
-async fn e1603_the_link_is_never_followed_for_a_removal() {
+async fn e1703_the_link_is_never_followed_for_a_removal() {
     let mut w = world().await;
     let own = w.top.join("home/.config/gh");
     write(&own.join("config.yml"), "git_protocol: https\n");

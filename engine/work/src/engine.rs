@@ -564,7 +564,7 @@ impl Engine {
         for orphan in engine.orphans()? {
             tracing::warn!(%orphan, "an orphan of a workspace. Nothing is deleted");
         }
-        // The login "GitHub on this machine" (CONTRACTS-16.md 4.1), before
+        // The login "GitHub on this machine" (CONTRACTS-17.md 4.1), before
         // the git config of the organizations that get it.
         if let Err(error) = engine.host_login().await {
             tracing::warn!(%error, "the GitHub login of this machine could not be offered");
@@ -1399,7 +1399,7 @@ impl Engine {
         Ok(logins::login_env(&folder))
     }
 
-    /// `clone_project` with its steps on the `host` stream (CONTRACTS-16.md
+    /// `clone_project` with its steps on the `host` stream (CONTRACTS-17.md
     /// 3.2): `check` from the start (the login, the projects folder), then
     /// `clone` and `open`. The steps change no snapshot.
     async fn clone_project(&self, command_id: &str, clone: pb::CloneProject) -> Result<Outcome, EngineError> {
@@ -1589,7 +1589,7 @@ impl Engine {
         Ok(organization)
     }
 
-    /// The login "GitHub on this machine" (CONTRACTS-16.md 4.1): the host
+    /// The login "GitHub on this machine" (CONTRACTS-17.md 4.1): the host
     /// user's own `gh`, so a login that the machine has needs no new one.
     /// When `~/.config/gh` is a folder, its folder in `state/gh/` is a link
     /// to it and its row is there, and every organization with no login

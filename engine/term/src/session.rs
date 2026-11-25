@@ -408,7 +408,7 @@ impl TerminalSession {
 
     /// Writes lines of the engine on the screen and into the log, through the
     /// path of the output of the process; the process never reads them
-    /// (CONTRACTS-16.md 3.3). `bytes` are whole lines: they end with a line
+    /// (CONTRACTS-17.md 3.3). `bytes` are whole lines: they end with a line
     /// end. The note goes above what the process wrote since the last note,
     /// until the first input, and above the line of the cursor after it: so
     /// a prompt that waits is written again under the note, and never cuts

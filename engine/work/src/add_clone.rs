@@ -1,6 +1,6 @@
 //! Card E27. `list_repos` and `clone_project` (CONTRACTS-2.md sections
 //! 3.1 and 5.1). `gh` does the work, with the environment of a login.
-//! Card E1603: the steps of a clone on the `host` stream (CONTRACTS-16.md
+//! Card E1703: the steps of a clone on the `host` stream (CONTRACTS-17.md
 //! 3.2).
 
 use std::path::Path;
@@ -15,13 +15,13 @@ use pitwall_store::ProjectRow;
 use crate::add_open::AddContext;
 use crate::tools::{Tools, run, run_with_lines};
 
-/// The steps of a clone (CONTRACTS-16.md 3.2), in their order.
+/// The steps of a clone (CONTRACTS-17.md 3.2), in their order.
 pub const CLONE_STEPS: [&str; 3] = ["check", "clone", "open"];
 
 /// What puts one `command_steps` on the `host` stream.
 pub(crate) type SendSteps = Arc<dyn Fn(pb::CommandSteps) + Send + Sync>;
 
-/// The live steps of one command (CONTRACTS-16.md 3.2). Each event holds
+/// The live steps of one command (CONTRACTS-17.md 3.2). Each event holds
 /// the whole list. A change of a state goes out at once; a new detail of
 /// the running step at most once per `COMMAND_STEPS_EVERY`, and the latest
 /// one at the end of each period. Nothing goes out after the event with
@@ -399,7 +399,7 @@ pub async fn clone_project(
 }
 
 /// `clone_project`, and with `steps` (`CLONE_STEPS`, begun by the caller
-/// with `check` RUNNING) its steps go on (CONTRACTS-16.md 3.2): `clone`
+/// with `check` RUNNING) its steps go on (CONTRACTS-17.md 3.2): `clone`
 /// runs from step 4 on, as `gh repo clone <repo> <folder> -- --progress`
 /// with the last line of git's stderr as its detail, and `open` from step
 /// 5 on. The caller ends the steps with its result. A detail shows the
@@ -601,11 +601,11 @@ mod tests {
         steps.steps.iter().map(|step| step.state()).collect()
     }
 
-    /// CONTRACTS-16.md 3.2 rule 2: a burst of progress goes out at most once
+    /// CONTRACTS-17.md 3.2 rule 2: a burst of progress goes out at most once
     /// per period, the latest line at the end of it, and nothing after the
     /// last event.
     #[tokio::test]
-    async fn e1603_progress_goes_out_once_per_period_and_the_latest_at_its_end() {
+    async fn e1703_progress_goes_out_once_per_period_and_the_latest_at_its_end() {
         use StartStepState::{Done, Pending, Running};
         let (steps, sent) = recorded("/Users/ana");
         steps.next();
@@ -650,10 +650,10 @@ mod tests {
         assert!(end.steps[1].duration_ms.is_some() && end.steps[2].duration_ms.is_none());
     }
 
-    /// CONTRACTS-16.md 3.2 rules 3 and 4: a failed step holds the text of the
+    /// CONTRACTS-17.md 3.2 rules 3 and 4: a failed step holds the text of the
     /// error as one line, with no path of the host, cut at a character.
     #[tokio::test]
-    async fn e1603_a_failed_step_holds_its_cause_as_one_line_with_no_path_of_the_host() {
+    async fn e1703_a_failed_step_holds_its_cause_as_one_line_with_no_path_of_the_host() {
         use StartStepState::{Failed, Pending};
         let (steps, sent) = recorded("/Users/ana");
         steps.hide(Path::new("/Users/ana/Code/alpha"), "alpha");
@@ -688,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn e1603_the_error_of_a_clone_keeps_the_last_words_of_each_progress_line() {
+    fn e1703_the_error_of_a_clone_keeps_the_last_words_of_each_progress_line() {
         assert_eq!(
             as_on_a_terminal("Cloning into 'a'...\nReceiving objects:  1%\rReceiving objects: 50%\r\nfatal: early EOF\n"),
             "Cloning into 'a'...\nReceiving objects: 50%\nfatal: early EOF\n"

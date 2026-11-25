@@ -1,5 +1,5 @@
-//! Tests of card E1602: a note of the engine in a terminal
-//! (CONTRACTS-16.md 3.3, rules 1 and 4). Every test starts real processes.
+//! Tests of card E1702: a note of the engine in a terminal
+//! (CONTRACTS-17.md 3.3, rules 1 and 4). Every test starts real processes.
 
 mod common;
 
@@ -36,7 +36,7 @@ fn epoch(session: &TerminalSession) -> u32 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e1602_a_note_shows_on_the_screen_and_in_the_log_and_never_reaches_the_process() {
+async fn e1702_a_note_shows_on_the_screen_and_in_the_log_and_never_reaches_the_process() {
     let dir = tempfile::tempdir().expect("temp dir");
     // A shell that echoes its input: a note that reached it would show as "got:".
     let session = start("while IFS= read -r line; do echo \"got:$line\"; done", dir.path()).await;
@@ -58,7 +58,7 @@ async fn e1602_a_note_shows_on_the_screen_and_in_the_log_and_never_reaches_the_p
 /// Rule 4: a prompt that came first is written again under the notes, a
 /// prompt on two lines too, and the shell goes on where its prompt is.
 #[tokio::test(flavor = "multi_thread")]
-async fn e1602_notes_go_above_the_first_prompt_and_the_shell_goes_on_under_them() {
+async fn e1702_notes_go_above_the_first_prompt_and_the_shell_goes_on_under_them() {
     let dir = tempfile::tempdir().expect("temp dir");
     let session = start("printf 'first line\\nprompt> '; read x; echo \"read:$x\"; read y", dir.path()).await;
     wait_for(&session, "prompt> ").await;
@@ -82,7 +82,7 @@ async fn e1602_notes_go_above_the_first_prompt_and_the_shell_goes_on_under_them(
 /// After input, what the process wrote before is history: a note goes
 /// under it, above the line where the cursor is.
 #[tokio::test(flavor = "multi_thread")]
-async fn e1602_after_input_a_note_goes_above_the_line_of_the_cursor() {
+async fn e1702_after_input_a_note_goes_above_the_line_of_the_cursor() {
     let dir = tempfile::tempdir().expect("temp dir");
     let session = start("printf 'p1> '; read x; printf 'out one\\nout two\\np2> '; read y", dir.path()).await;
     wait_for(&session, "p1> ").await;
@@ -97,7 +97,7 @@ async fn e1602_after_input_a_note_goes_above_the_line_of_the_cursor() {
 
 /// Output too long to write again: the note starts on a line of its own.
 #[tokio::test(flavor = "multi_thread")]
-async fn e1602_a_note_after_a_long_line_starts_on_a_new_line() {
+async fn e1702_a_note_after_a_long_line_starts_on_a_new_line() {
     let dir = tempfile::tempdir().expect("temp dir");
     let session = start("printf '%5000s' '' | tr ' ' x; read y", dir.path()).await;
     wait_for(&session, &"x".repeat(5000)).await;

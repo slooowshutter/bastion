@@ -1,7 +1,7 @@
 //! Card E25. GitHub logins and the git config of an organization: the folder
 //! of a login, the question to `gh` if it works, and the file that
-//! `GIT_CONFIG_GLOBAL` names (CONTRACTS-2.md section 7). Card E1603: the
-//! login "GitHub on this machine" (CONTRACTS-16.md 4.1).
+//! `GIT_CONFIG_GLOBAL` names (CONTRACTS-2.md section 7). Card E1703: the
+//! login "GitHub on this machine" (CONTRACTS-17.md 4.1).
 
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -138,7 +138,7 @@ pub fn make_login_folder(folder: &Path) -> Result<(), EngineError> {
         .map_err(|error| EngineError::internal("the mode of the folder of the login", error))
 }
 
-/// The ID of the login "GitHub on this machine" (CONTRACTS-16.md 4.1): a
+/// The ID of the login "GitHub on this machine" (CONTRACTS-17.md 4.1): a
 /// fixed UUID v4.
 pub const HOST_LOGIN_ID: &str = "00000000-0000-4000-8000-00000000c1a0";
 
