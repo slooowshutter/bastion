@@ -385,7 +385,7 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
         return line
     }
 
-    /// The rows of the list (card A1603: the shared `StepRow`): a check of the probe or a step of the install, its
+    /// The rows of the list (card A1703: the shared `StepRow`): a check of the probe or a step of the install, its
     /// mark, its name in the code face, the text of the tool (wrapped, never cut), and for a failing one with a
     /// command the command in the approval card's box with "Copy".
     private func listContent() -> [StepRow.Content] {

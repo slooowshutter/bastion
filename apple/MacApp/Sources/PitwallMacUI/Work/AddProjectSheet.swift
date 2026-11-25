@@ -5,7 +5,7 @@ import PitwallKit
 // picker of the host. CONTRACTS-2.md sections 3.1, 5.1 and 5.2,
 // ARCHITECTURE.md section 22.1.
 //
-// Card A1603 (CONTRACTS-16.md 3.4 and 4.2): a dialog in the language of "Add
+// Card A1703 (CONTRACTS-17.md 3.4 and 4.2): a dialog in the language of "Add
 // a machine" (`Theme.Dialog`). The machine is a field at its top ("On <machine>
 // ▾"), the GitHub login is chosen by itself, a machine where no login works
 // shows "Log in to GitHub on <machine>" in the list's place, a clone shows its
@@ -72,7 +72,7 @@ public enum AddProjectRequest: Equatable, Sendable {
     case create(name: String, gitLoginID: String, isPrivate: Bool, organizationID: String)
 }
 
-/// Card A1603. One step of a clone as the sheet shows it (CONTRACTS-16.md 3.2 and 3.4).
+/// Card A1703. One step of a clone as the sheet shows it (CONTRACTS-17.md 3.2 and 3.4).
 public struct AddProjectStep: Equatable, Sendable {
     public enum State: Equatable, Sendable {
         case pending, running, done, failed
@@ -100,7 +100,7 @@ public struct AddProjectStep: Equatable, Sendable {
     }
 }
 
-/// Card A1603. A clone, from the click to its answer (CONTRACTS-16.md 3.4).
+/// Card A1703. A clone, from the click to its answer (CONTRACTS-17.md 3.4).
 public struct AddProjectClone: Equatable, Sendable {
     /// The IDs of the steps of a clone, in their order (3.2).
     public static let stepIDs = ["check", "clone", "open"]
@@ -208,7 +208,7 @@ public struct AddProjectClone: Equatable, Sendable {
     }
 }
 
-/// Card A1603. The project that the sheet added (CONTRACTS-16.md 4.2 rule 4).
+/// Card A1703. The project that the sheet added (CONTRACTS-17.md 4.2 rule 4).
 public struct AddedProject: Equatable, Sendable {
     public var projectID: String
     public var name: String
@@ -244,7 +244,7 @@ public struct AddProjectModel: Equatable, Sendable {
     /// The error of the last request. `nil`: none.
     public var error: String?
 
-    /// Card A1603. The machines that the field at the top lists: the connected ones, and the one the sheet talks to.
+    /// Card A1703. The machines that the field at the top lists: the connected ones, and the one the sheet talks to.
     public var machines: [HostChip] = []
     /// The machine that the sheet talks to.
     public var machineID = ""
@@ -329,7 +329,7 @@ public struct AddProjectModel: Equatable, Sendable {
         }
     }
 
-    /// Card A1603. The name of the machine that the sheet talks to.
+    /// Card A1703. The name of the machine that the sheet talks to.
     public var machineName: String {
         machines.first { $0.id == machineID }?.name ?? "this machine"
     }
@@ -349,7 +349,7 @@ public struct AddProjectModel: Equatable, Sendable {
         logins.contains { $0.state == .loggedIn }
     }
 
-    /// The login that the sheet chooses by itself (CONTRACTS-16.md 4.2 rule 2): the organization's when it works,
+    /// The login that the sheet chooses by itself (CONTRACTS-17.md 4.2 rule 2): the organization's when it works,
     /// else the first login of the machine that works. Empty: none works.
     public static func chosenLogin(organizationID: String, organizations: [PWOrganization], logins: [PWGitLogin]) -> String {
         let works = logins.filter { $0.state == .loggedIn }
@@ -379,7 +379,7 @@ public enum AddProjectAction: Equatable, Sendable {
     case setPrivate(Bool)
     case confirm(AddProjectRequest)
     case cancel
-    /// Card A1603. The machine field at the top: another machine.
+    /// Card A1703. The machine field at the top: another machine.
     case setMachine(String)
     /// "Log in" where no login works: the login terminal of the machine.
     case logIn
@@ -403,7 +403,7 @@ public enum AddProjectID {
     public static let error = "add.error"
     public static let confirm = "add.confirm"
     public static let cancel = "add.cancel"
-    /// Card A1603. The close button of the header.
+    /// Card A1703. The close button of the header.
     public static let dismiss = "add.dismiss"
     /// The machine field: a pop up button whose items have the machine's ID.
     public static let machine = "add.machine"
@@ -428,7 +428,7 @@ public enum AddProjectID {
 
 /// The words of the sheet that are ours.
 public enum AddProjectText {
-    /// "Log in to GitHub on <machine>" (CONTRACTS-16.md 4.2 rule 3).
+    /// "Log in to GitHub on <machine>" (CONTRACTS-17.md 4.2 rule 3).
     public static func logInTitle(_ machine: String) -> String { "Log in to GitHub on \(machine)" }
 
     /// The command that logs `gh` in, set in the code face.
@@ -1231,7 +1231,7 @@ private final class AddModeTab: HoverControl {
     }
 }
 
-/// The machine field (CONTRACTS-16.md 4.2 rule 1): "On <machine>" after the
+/// The machine field (CONTRACTS-17.md 4.2 rule 1): "On <machine>" after the
 /// machine's dot, and a chevron; a click opens the machines as a menu, each
 /// item with the machine's ID as its `representedObject`.
 @MainActor

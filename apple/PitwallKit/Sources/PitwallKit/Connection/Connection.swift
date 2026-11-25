@@ -544,9 +544,10 @@ public actor Connection {
     /// Sends a command and waits for its result. It keeps the command ID
     /// over a reconnect, so the host runs it one time. A command whose frame
     /// would pass `Limits.maxMessageFrame` throws `FrameError.tooLarge` at
-    /// once, and nothing of it is sent or kept.
-    public func run(_ command: PWCommand.OneOf_Body) async throws -> PWCommandResult {
-        let id = PitwallID.make()
+    /// once, and nothing of it is sent or kept. `id` is the command's
+    /// `command_id`: a caller that follows the command's live steps (part 17,
+    /// `HostState.commandSteps`) makes it first.
+    public func run(_ command: PWCommand.OneOf_Body, id: String = PitwallID.make()) async throws -> PWCommandResult {
         var message = PWClientMessage()
         message.command.commandID = id
         message.command.body = command

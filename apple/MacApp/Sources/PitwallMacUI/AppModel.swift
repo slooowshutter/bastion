@@ -232,6 +232,9 @@ public final class AppModel {
         work.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
         work.changed = { [weak self] in self?.render() }
         work.notice = { [weak self] text in self?.notice(text) }
+        // Part 17 (CONTRACTS-17.md 3.4, 4.2): the machines that answer, and the live steps of a clone.
+        work.isConnected = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
+        work.commandSteps = { [weak self] hostID in self?.hosts[hostID]?.state.commandSteps ?? [:] }
         work.showTerminal = { [weak self] terminalID in
             self?.openedTabID = terminalID
             self?.render()

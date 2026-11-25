@@ -1,10 +1,10 @@
 import AppKit
 import PitwallKit
 
-// Card A1603. "Add a project" on the fixture's dock window, for the pictures
+// Card A1703. "Add a project" on the fixture's dock window, for the pictures
 // (`PitwallApp --fixture --add-project <state> --screenshot out.png`): the
 // sheet as the app shows it, on Home Mac with the login "GitHub on this
-// machine" (CONTRACTS-16.md 4.1) and the steps of a clone as the engine sends
+// machine" (CONTRACTS-17.md 4.1) and the steps of a clone as the engine sends
 // them (`PWCommandSteps`, 3.2). Sample texts only: no host, no tool, no token.
 
 extension DockWindowController {
@@ -29,34 +29,34 @@ extension DockWindowController {
             hosts().map { host in
                 var work = host.work
                 if host.chip.id == Fixture.workHostID {
-                    work.organizations = A1603Sample.organizations(home: true)
-                    work.gitLogins = noLogin ? [A1603Sample.machineLogin(loggedIn: false)] : [A1603Sample.machineLogin(loggedIn: true), A1603Sample.fitfightLogin]
+                    work.organizations = A1703Sample.organizations(home: true)
+                    work.gitLogins = noLogin ? [A1703Sample.machineLogin(loggedIn: false)] : [A1703Sample.machineLogin(loggedIn: true), A1703Sample.fitfightLogin]
                 } else {
-                    work.organizations = A1603Sample.organizations(home: false)
-                    work.gitLogins = [A1603Sample.machineLogin(loggedIn: true)]
+                    work.organizations = A1703Sample.organizations(home: false)
+                    work.gitLogins = [A1703Sample.machineLogin(loggedIn: true)]
                 }
                 return WorkHost(chip: host.chip, work: work)
             }
         }
-        let now = A1603Sample.now
+        let now = A1703Sample.now
         work.now = { now }
-        let steps = A1603Sample.steps(state ?? "clone")
+        let steps = A1703Sample.steps(state ?? "clone")
         work.commandSteps = { hostID in
             guard hostID == Fixture.workHostID, let steps else { return [:] }
-            return [A1603Sample.commandID: steps]
+            return [A1703Sample.commandID: steps]
         }
-        work.open(.addProject(A1603Sample.model(state ?? "clone")), onHost: Fixture.workHostID)
+        work.open(.addProject(A1703Sample.model(state ?? "clone")), onHost: Fixture.workHostID)
     }
 }
 
-/// The sample data of the pictures of card A1603.
+/// The sample data of the pictures of card A1703.
 @MainActor
-enum A1603Sample {
+enum A1703Sample {
     /// The fixture's moment, as the chat's sample has it.
     static let now = Date(timeIntervalSince1970: 1_794_493_380)
     /// The `command_id` of the sample clone.
     static let commandID = "c0ffee00-0000-4000-8000-00000000a163"
-    /// The login of the machine's own `gh` (CONTRACTS-16.md 4.1).
+    /// The login of the machine's own `gh` (CONTRACTS-17.md 4.1).
     static let machineLoginID = "00000000-0000-4000-8000-00000000c1a0"
     /// "Personal": the same ID on every machine (CONTRACTS-2.md 2).
     static let personalID = "00000000-0000-4000-8000-000000000001"
@@ -155,11 +155,11 @@ enum A1603Sample {
         return model
     }
 
-    /// The cause of the failed clone: the engine's error of `gh repo clone` (CONTRACTS-16.md 3.2 rule 4).
+    /// The cause of the failed clone: the engine's error of `gh repo clone` (CONTRACTS-17.md 3.2 rule 4).
     static let failure =
         "gh repo clone failed with status 128: fatal: unable to access 'https://github.com/fitfight/fitfight-site.git/': Could not resolve host: github.com"
 
-    /// The steps of the clone in `state`, as E1603 sends them; `nil` with no clone.
+    /// The steps of the clone in `state`, as E1703 sends them; `nil` with no clone.
     static func steps(_ state: String) -> PWCommandSteps? {
         func step(_ id: String, _ state: PWStartStepState, _ detail: String = "", ms: UInt64? = nil) -> PWCommandStep {
             var step = PWCommandStep()

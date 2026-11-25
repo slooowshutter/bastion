@@ -1,7 +1,7 @@
 import AppKit
 import PitwallKit
 
-// Card A1603. The rows of a list of steps (CONTRACTS-16.md 3.4), moved here
+// Card A1703. The rows of a list of steps (CONTRACTS-17.md 3.4), moved here
 // from "Add a machine" (card A802's `AddMachineListRow`): the checks and the
 // steps of an install there, and the steps of a clone in "Add a project", are
 // one row. A row is its mark, its name, its text, and for a step of a clone
