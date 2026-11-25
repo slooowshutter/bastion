@@ -31,6 +31,7 @@ use pitwall_term::registry::Caller;
 use serde_json::{Value, json};
 
 use crate::engine::Engine;
+use crate::helpers::lock;
 
 /// Where ElevenLabs gives a signed address of an agent (its docs of 21 Nov
 /// 2026: `GET /v1/convai/conversation/get-signed-url?agent_id=…`, answer
@@ -275,7 +276,7 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
     }
     let file = paths.voice_file();
     // A panic of another call holds no state to fear: each call looks at the disk again.
-    let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = lock(&WRITING);
     if caller.device_id == CLI_DEVICE_ID {
         match std::fs::symlink_metadata(&file) {
             Ok(_) => return Err(EngineError::new(ErrorCode::FailedPrecondition, KEY_IS_SET)),

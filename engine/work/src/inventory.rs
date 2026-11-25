@@ -20,7 +20,7 @@ mod session;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use pitwall_agent::claude::inventory::{PluginParts, ServerConfig, url_host_path};
@@ -36,6 +36,7 @@ use pitwall_store::{McpServerRow, ProjectRow};
 use crate::chats::Check;
 use crate::chats::accounts::{account_folder, kind_accounts};
 use crate::engine::{Engine, Inner, failed, now_ms, workspace_env, workspace_folder};
+use crate::helpers::lock;
 use crate::mcp_servers::check_server;
 
 // The lead wires these in the start paths after E1203 merges
@@ -127,10 +128,6 @@ struct Inventories {
 /// this card may not change `engine.rs`: the state lives beside the engine,
 /// and goes with it.
 static ALL: Mutex<Vec<(Weak<Inner>, Arc<Inventories>)>> = Mutex::new(Vec::new());
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 impl Engine {
     /// `list_agent_inventory` (9.2).

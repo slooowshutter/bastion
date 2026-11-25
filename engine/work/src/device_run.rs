@@ -29,7 +29,7 @@ use rustix::process::Signal;
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinSet;
 
-use crate::helpers::{Group, drain};
+use crate::helpers::{Group, blocking, drain, login_shell};
 
 /// Runs one command (14.5 rules 2 to 9).
 ///
@@ -51,7 +51,8 @@ pub async fn run(command: &pb::RunDeviceCommand, home: &Path) -> Result<pb::Devi
     check_command(text)?;
     let cwd = resolve_cwd(&command.cwd, home)?;
     let timeout = check_timeout(command.timeout_s)?;
-    let shell = login_shell().await?;
+    // From the user database, not from `$SHELL` (14.5 rule 5, CONTRACTS.md 8.2).
+    let shell = blocking(login_shell).await?;
 
     let started = Instant::now();
     let (reader, stdout, stderr) = output_pair()?;
@@ -209,42 +210,6 @@ fn check_timeout(timeout_s: u32) -> Result<Duration, EngineError> {
         )));
     }
     Ok(Duration::from_secs(u64::from(timeout_s)))
-}
-
-/// The login shell of the user, from the user database, not from `$SHELL`
-/// (14.5 rule 5, CONTRACTS.md 8.2). The lookup blocks, so it runs on a
-/// blocking thread.
-async fn login_shell() -> Result<PathBuf, EngineError> {
-    tokio::task::spawn_blocking(login_shell_blocking)
-        .await
-        .map_err(|error| EngineError::internal("the user database lookup of the login shell", error))?
-}
-
-fn login_shell_blocking() -> Result<PathBuf, EngineError> {
-    let uid = rustix::process::getuid().as_raw().to_string();
-    // macOS keeps the user database in Directory Services; `id -P` prints the
-    // passwd entry, as `getent passwd` does on Linux.
-    let lookup = if cfg!(target_os = "macos") {
-        std::process::Command::new("id").arg("-P").arg(&uid).output()
-    } else {
-        std::process::Command::new("getent").arg("passwd").arg(&uid).output()
-    }
-    .map_err(|error| EngineError::internal("the user database lookup of the login shell", error))?;
-    if !lookup.status.success() {
-        return Err(EngineError::internal(
-            "the user database lookup of the login shell",
-            format!("the lookup ended with {}", lookup.status),
-        ));
-    }
-    let entry = String::from_utf8_lossy(&lookup.stdout);
-    let shell = entry.trim().rsplit(':').next().unwrap_or_default();
-    if shell.is_empty() {
-        return Err(EngineError::internal(
-            "the user database lookup of the login shell",
-            "the entry has no shell field",
-        ));
-    }
-    Ok(PathBuf::from(shell))
 }
 
 /// One pipe for stdout and stderr: a socket pair whose write end goes to both

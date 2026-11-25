@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use base64::Engine as _;
 use pitwall_core::{EngineError, Paths};
@@ -36,6 +36,7 @@ use pitwall_term::registry::Caller;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 
+use crate::helpers::lock;
 use crate::helpers::write_new;
 
 /// The file of the key in `<root>/state/` (12.4): the PEM text that Apple
@@ -277,7 +278,7 @@ fn private(path: &Path, mode: u32, open: u32) -> Result<(), KeyFileError> {
 /// the writes covers, so a poisoned lock is taken as it is.
 fn hold() -> MutexGuard<'static, ()> {
     static FILES: Mutex<()> = Mutex::new(());
-    FILES.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&FILES)
 }
 
 /// The steps of a write of the pair, in their order (`write_pair`).

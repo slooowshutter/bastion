@@ -37,6 +37,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::chats::claude_program;
 use crate::engine::{Engine, now_ms};
+use crate::helpers::lock;
 use crate::helpers::{Group, drain};
 use crate::push::{Dot, host_dot};
 use crate::talk_todo_pr::{self, NEED_YES, TodoChange};
@@ -486,10 +487,7 @@ async fn read_into(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept) 
     loop {
         match pipe.read(&mut buf).await {
             Ok(0) => break,
-            Ok(n) => kept
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extend_from_slice(&buf[..n]),
+            Ok(n) => lock(&kept).extend_from_slice(&buf[..n]),
             Err(error) => {
                 tracing::warn!(%error, "the output of a web search could not be read to its end");
                 break;
@@ -499,7 +497,7 @@ async fn read_into(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept) 
 }
 
 fn taken(kept: &Kept) -> Vec<u8> {
-    std::mem::take(&mut *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    std::mem::take(&mut *lock(kept))
 }
 
 /// One run of `program` (Claude Code) for `web_search`, in the new empty

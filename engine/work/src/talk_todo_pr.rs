@@ -35,6 +35,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, oneshot};
 
 use crate::engine::Engine;
+use crate::helpers::lock;
 use crate::talk_tools::voice_feedback;
 
 /// What the agent hears when a change comes with no yes of the owner just
@@ -99,7 +100,7 @@ impl TodoStarts {
     /// Takes a start for `talk_id` at `now`. False: the talk had
     /// `VOICE_TODO_STARTS_PER_HOUR` starts in the window before.
     pub(crate) fn take(&self, talk_id: &str, now: Instant) -> bool {
-        let mut kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut kept = lock(&self.kept);
         // Older starts count no more, and a talk with none is forgotten.
         kept.retain(|_, starts| {
             starts.retain(|at| now.saturating_duration_since(*at) < VOICE_TODO_STARTS_WINDOW);
@@ -115,7 +116,7 @@ impl TodoStarts {
 
     /// Gives back the start of `talk_id` taken at `at`: no workspace was made.
     pub(crate) fn give_back(&self, talk_id: &str, at: Instant) {
-        let mut kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut kept = lock(&self.kept);
         if let Some(starts) = kept.get_mut(talk_id)
             && let Some(place) = starts.iter().position(|start| *start == at)
         {

@@ -27,7 +27,7 @@ mod sqlite;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::{DATA_FILTER_VALUE_MAX_BYTES, DATA_FILTERS_MAX, DATA_RESULT_BYTES, DATA_SQL_MAX_BYTES};
@@ -38,6 +38,7 @@ use pitwall_store::ProjectRow;
 use prost::Message;
 
 use crate::engine::{Engine, failed, workspace_folder};
+use crate::helpers::lock;
 use finder::{Connection, Kind};
 
 /// The text of 3.1 rule 4.
@@ -226,12 +227,6 @@ fn result_column(column: &pb::DataColumn) -> pb::DataResultColumn {
         name: column.name.clone(),
         r#type: column.r#type.clone(),
     }
-}
-
-/// A lock whose holder panicked still guards sound data: each change under
-/// it is one insert or one remove.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 // ----------------------------------------------------- the checks of 3.1

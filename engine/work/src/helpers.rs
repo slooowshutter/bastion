@@ -8,6 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::TOOL_DRAIN;
@@ -74,6 +75,13 @@ fn remove_left(path: &Path) {
     }
 }
 
+/// The guard of `mutex`, also when a holder panicked: each lock of the
+/// crate guards data that is whole between two of its statements, so a
+/// panic leaves nothing half changed behind it.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The bytes of a field of tag 1 to 15 that holds `len` bytes in a
 /// protobuf message: the tag, the length, the bytes.
 pub(crate) fn field_len(len: usize) -> usize {
@@ -98,6 +106,29 @@ pub(crate) fn hidden(text: &'static str) -> impl Fn(EngineError) -> EngineError 
             EngineError::new(error.code, text)
         }
         _ => error,
+    }
+}
+
+/// The login shell of the user, from the user database, not from `$SHELL`
+/// (CONTRACTS.md 8.2): `id -P <uid>` on macOS, which keeps it in Directory
+/// Services, `getent passwd <uid>` elsewhere. It blocks: call it on a
+/// blocking thread.
+pub(crate) fn login_shell() -> Result<PathBuf, EngineError> {
+    let what = "the user database lookup of the login shell";
+    let uid = rustix::process::getuid().as_raw().to_string();
+    let lookup = if cfg!(target_os = "macos") {
+        std::process::Command::new("id").arg("-P").arg(&uid).output()
+    } else {
+        std::process::Command::new("getent").arg("passwd").arg(&uid).output()
+    }
+    .map_err(|error| EngineError::internal(what, error))?;
+    if !lookup.status.success() {
+        return Err(EngineError::internal(what, format!("the lookup ended with {}", lookup.status)));
+    }
+    let entry = String::from_utf8_lossy(&lookup.stdout);
+    match entry.trim().rsplit(':').next() {
+        Some(shell) if !shell.is_empty() => Ok(PathBuf::from(shell)),
+        _ => Err(EngineError::internal(what, "the entry has no shell field")),
     }
 }
 

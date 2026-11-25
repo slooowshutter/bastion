@@ -11,6 +11,7 @@ use pitwall_core::limits::{TOOL_OUTPUT_MAX_BYTES, TOOL_WHOLE_OUTPUT_MAX_BYTES};
 use pitwall_protocol::pb::ErrorCode;
 use tokio::io::AsyncReadExt;
 
+use crate::helpers::lock;
 use crate::helpers::{Group, drain};
 
 /// Where the two programs are. A test puts a script in the place of `gh`.
@@ -349,7 +350,7 @@ async fn run_with(
             let Some(max) = whole else {
                 return Ok((run, Vec::new()));
             };
-            let mut pipe = out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut pipe = lock(&out);
             if pipe.over {
                 return Err(EngineError::new(
                     ErrorCode::LimitExceeded,

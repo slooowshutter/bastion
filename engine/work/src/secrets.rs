@@ -22,6 +22,8 @@ use std::sync::Arc;
 use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::pb::ErrorCode;
 
+use crate::helpers::lock;
+
 pub use pitwall_core::Secret;
 
 const FOLDER_MODE: u32 = 0o700;
@@ -192,12 +194,6 @@ impl From<SecretError> for EngineError {
         };
         EngineError::new(code, error.to_string())
     }
-}
-
-/// A panic while a lock was held cannot leave its value half changed: the map
-/// is only replaced whole, and `()` holds nothing.
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn key(server_id: &str, slot: &str) -> String {

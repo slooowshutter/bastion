@@ -16,7 +16,7 @@ use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use pitwall_core::EngineError;
@@ -29,6 +29,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::engine::Engine;
 use crate::helpers::Group;
+use crate::helpers::lock;
 
 /// The program of an agent (3.4), in this order:
 ///
@@ -262,8 +263,9 @@ pub async fn agent_status(
 
 /// `found` of `agent_status`: an absolute path (a relative one would run
 /// from another folder than the one that was looked at) to a regular file,
-/// after links, with an execute bit.
-async fn is_found(agent_id: &str, program: &Path) -> bool {
+/// after links, with an execute bit. The login line of `open_agent_login`
+/// names a program only when it is found so.
+pub(crate) async fn is_found(agent_id: &str, program: &Path) -> bool {
     if !program.is_absolute() {
         tracing::warn!(agent = %agent_id, program = %program.display(), "the program of an agent is not an absolute path");
         return false;
@@ -397,7 +399,7 @@ impl StatusCache {
     pub fn get(&self, agent: &pb::Agent, account: &str, now: Instant) -> Option<pb::AgentStatus> {
         // A panic with the lock held cannot leave half an entry: the map
         // is still right.
-        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = lock(&self.kept);
         kept.get(&(agent.agent_id.clone(), account.to_string()))
             .filter(|kept| kept.agent == *agent && now.saturating_duration_since(kept.at) < AGENT_STATUS_FRESH)
             .map(|kept| kept.status.clone())
@@ -407,7 +409,7 @@ impl StatusCache {
     /// `status.account`, put at `now`. It replaces the one kept for the same
     /// `agent_id` and account.
     pub fn put(&self, agent: &pb::Agent, status: pb::AgentStatus, now: Instant) {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = lock(&self.kept);
         // What is no longer fresh goes, so the map holds only what can answer.
         kept.retain(|_, old| now.saturating_duration_since(old.at) < AGENT_STATUS_FRESH);
         let key = (agent.agent_id.clone(), status.account.clone());
@@ -478,18 +480,24 @@ impl Engine {
         if let Some(status) = self.inner.agent_status.get(&agent, &account, Instant::now()) {
             return Ok(status);
         }
-        let settings = read_settings(&self.inner.options.paths.settings_file()).await;
-        let agent_id = agent.agent_id.clone();
-        let command0 = agent.command.first().cloned().unwrap_or_default();
-        let path = std::env::var_os("PATH");
-        let program = tokio::task::spawn_blocking(move || find_program(&agent_id, &command0, settings.as_ref(), path.as_deref()))
-            .await
-            .map_err(|error| EngineError::internal("the search for the program of an agent", error))?;
+        let program = self.program_of(&agent).await?;
         let home = &self.inner.options.home;
         let env = agent_env(&engine_env(), &agent, home, &account);
         let status = agent_status(&agent, &account, program.as_deref(), &env, home, AGENT_STATUS_WAIT).await;
         self.inner.agent_status.put(&agent, status.clone(), Instant::now());
         Ok(status)
+    }
+
+    /// `find_program` of `agent` with the settings file and the `PATH` of
+    /// now, off the runtime. `check_agent` and `open_agent_login` look with it.
+    pub(crate) async fn program_of(&self, agent: &pb::Agent) -> Result<Option<PathBuf>, EngineError> {
+        let settings = read_settings(&self.inner.options.paths.settings_file()).await;
+        let agent_id = agent.agent_id.clone();
+        let command0 = agent.command.first().cloned().unwrap_or_default();
+        let path = std::env::var_os("PATH");
+        tokio::task::spawn_blocking(move || find_program(&agent_id, &command0, settings.as_ref(), path.as_deref()))
+            .await
+            .map_err(|error| EngineError::internal("the search for the program of an agent", error))
     }
 
     /// Step 2 of `check_agent`: whether `agent` takes `account` (13.1).

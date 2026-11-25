@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::{MOVE_CHUNK_BYTES, TOOL_TIMEOUT};
@@ -54,7 +54,7 @@ const ROW_STEP: u32 = 5;
 pub(crate) fn move_lock(folder: &Path) -> Arc<Mutex<()>> {
     static LOCKS: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
     // Each change of the map is one call: a panic leaves it whole.
-    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut locks = crate::helpers::lock(&LOCKS);
     // A lock that no call holds any more goes.
     locks.retain(|_, lock| lock.strong_count() > 0);
     if let Some(lock) = locks.get(folder).and_then(Weak::upgrade) {
@@ -181,7 +181,7 @@ impl Engine {
         let lock = move_lock(&folder);
         // A panic while it was held left at most part of a chunk, which the
         // length on the disk says: a poisoned lock is taken as it is.
-        let _one = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one = crate::helpers::lock(&lock);
         let row = self
             .store(|s| s.move_row(&ask.move_id))?
             .ok_or_else(|| EngineError::not_found(NO_MOVE))?;
@@ -281,7 +281,7 @@ impl Engine {
     fn drop_move(&self, move_id: &str, intents: &[IntentRow]) -> Result<(), EngineError> {
         let folder = self.paths().move_folder(move_id);
         let lock = move_lock(&folder);
-        let _one = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one = crate::helpers::lock(&lock);
         remove_folder(&folder).map_err(|error| {
             tracing::error!(%error, %move_id, "the folder of a cancelled move could not be removed: the move stays open");
             EngineError::internal("remove the folder of a move", error)
@@ -437,7 +437,7 @@ mod tests {
         let (free_tx, free_rx) = std::sync::mpsc::channel::<()>();
         let holder = std::thread::spawn(move || {
             let lock = move_lock(&folder);
-            let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let _held = crate::helpers::lock(&lock);
             held_tx.send(()).expect("held");
             free_rx.recv().ok();
         });

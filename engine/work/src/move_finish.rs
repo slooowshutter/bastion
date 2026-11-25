@@ -20,7 +20,6 @@ use std::collections::HashSet;
 use std::fs::{DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::{CLONE_TIMEOUT, TOOL_TIMEOUT};
@@ -524,7 +523,7 @@ impl Engine {
             // once the intent is open: when the lock is free, no write is
             // under way, and the lengths stay.
             let lock = move_lock(&barrier);
-            drop(lock.lock().unwrap_or_else(PoisonError::into_inner));
+            drop(crate::helpers::lock(&lock));
             complete(&barrier, &files)?;
             // What an earlier run unpacked is not counted by the lack `DISK`:
             // step 2 makes it again.

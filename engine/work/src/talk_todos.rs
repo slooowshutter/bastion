@@ -22,6 +22,7 @@ use pitwall_protocol::pb;
 use pitwall_store::ProjectRow;
 
 use crate::engine::Engine;
+use crate::helpers::lock;
 use crate::tools::{Tools, run, run_to_file};
 use crate::{git, project_file};
 
@@ -41,13 +42,13 @@ impl TodoCache {
     /// The text of `project_id` at `branch`, when it was read less than
     /// `VOICE_TODO_CACHE` before `now`.
     fn get(&self, project_id: &str, branch: &str, now: Instant) -> Option<Arc<str>> {
-        let kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let kept = lock(&self.kept);
         let (at, text) = kept.get(&(project_id.to_string(), branch.to_string()))?;
         (now.saturating_duration_since(*at) < VOICE_TODO_CACHE).then(|| text.clone())
     }
 
     fn put(&self, project_id: &str, branch: &str, text: Arc<str>, now: Instant) {
-        let mut kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut kept = lock(&self.kept);
         kept.insert((project_id.to_string(), branch.to_string()), (now, text));
     }
 }

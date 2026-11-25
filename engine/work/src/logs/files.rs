@@ -28,6 +28,8 @@ use rustix::io::Errno;
 
 use super::redact;
 
+use crate::helpers::lock;
+
 /// A clear, a delete and a cut of the same file at once could leave it
 /// longer than its writer made it: one at a time in this process.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -492,7 +494,7 @@ pub(super) fn act(paths: &Paths, entry: &Entry, clear: bool, running: &HashSet<S
     if let Some(reason) = entry.kind.refusal(clear) {
         return Err(EngineError::new(ErrorCode::FailedPrecondition, reason));
     }
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one = lock(&ONE_AT_A_TIME);
     if clear {
         empty(paths, entry)
     } else {
@@ -587,7 +589,7 @@ fn line_end_from(file: &File, at: u64) -> io::Result<Option<u64>> {
 /// checked, with one name (10.2). The size before and after, `None` when
 /// nothing was cut; `NOT_FOUND` when there is no such file.
 pub(super) fn cut_oldest(path: &Path, limit: u64) -> Result<Option<(u64, u64)>, EngineError> {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one = lock(&ONE_AT_A_TIME);
     let checked = one_file(path)?;
     if limit == 0 || checked.len() <= limit {
         return Ok(None);
@@ -632,7 +634,7 @@ pub(super) fn cut_oldest(path: &Path, limit: u64) -> Result<Option<(u64, u64)>, 
 /// The newest file of a chat in `running` (its Claude process runs) stays,
 /// whatever its age: its Claude writes it. The bytes of each file deleted.
 pub(super) fn sweep_debug_files(paths: &Paths, keep_days: u32, now: SystemTime, running: &HashSet<String>) -> Vec<u64> {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one = lock(&ONE_AT_A_TIME);
     let oldest = (keep_days > 0).then(|| now.checked_sub(DAY * keep_days)).flatten();
     let mut deleted = Vec::new();
     for chat in id_folders(&paths.chats()) {
