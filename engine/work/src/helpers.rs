@@ -35,11 +35,28 @@ pub(crate) fn write_new(path: &Path, mode: u32, fill: impl FnOnce(&mut File) -> 
 }
 
 /// The atomic write: `write_new` of `temp`, then a rename of `temp` over
-/// `target`. A reader sees the old file or the new one, never a part, and
-/// `temp` never stays behind after a failure.
+/// `target`, then a sync of the folder of `target`, so the rename is on
+/// the disk too. A reader sees the old file or the new one, never a part,
+/// and `temp` never stays behind after a failure. `Err`: the old file is
+/// in place.
 pub(crate) fn write_via(temp: &Path, target: &Path, mode: u32, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     write_new(temp, mode, fill)?;
-    std::fs::rename(temp, target).inspect_err(|_| remove_left(temp))
+    std::fs::rename(temp, target).inspect_err(|_| remove_left(temp))?;
+    sync_folder_of(target);
+    Ok(())
+}
+
+/// Syncs the folder of `path`. One that fails is an `error` line with its
+/// cause, not an error: the new file is in place for every reader, and
+/// only a crash before the disk writes the folder could lose the rename.
+fn sync_folder_of(path: &Path) {
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if let Err(error) = File::open(folder).and_then(|opened| opened.sync_all()) {
+        tracing::error!(folder = %folder.display(), %error, "the folder of a written file was not synced");
+    }
 }
 
 /// `write_via` with `data`, and a temporary name beside `target` that no
@@ -242,6 +259,24 @@ mod tests {
         write_new(&outside, 0o600, |file| file.write_all(b"x")).expect_err("there");
         assert_eq!(std::fs::read_to_string(&outside).expect("read"), "the owner's");
         assert!(std::fs::symlink_metadata(&link).expect("still there").is_symlink());
+    }
+
+    /// The lead's finding 8: the folder sync after the rename is part of
+    /// every atomic write. A folder that cannot be opened for it still gets
+    /// the new file: the sync failing is logged, not an error.
+    #[test]
+    fn fix_agents_engine_an_atomic_write_syncs_its_folder_and_a_failed_sync_is_no_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp");
+        let folder = dir.path().join("no-read");
+        std::fs::create_dir(&folder).expect("folder");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).expect("mode");
+        let written = write_atomic(&folder.join("file"), 0o600, b"new");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        written.expect("written");
+        assert_eq!(std::fs::read(folder.join("file")).expect("read"), b"new");
+        write_atomic(&dir.path().join("plain"), 0o600, b"x").expect("written");
+        assert_eq!(names(dir.path()), ["no-read", "plain"]);
     }
 
     #[tokio::test]

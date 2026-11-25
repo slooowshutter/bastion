@@ -308,11 +308,7 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
     let text = json!({"api_key": api_key, "agent_id": agent_id}).to_string();
     let new = new_path(&state);
     crate::helpers::write_via(&new, &file, 0o600, |opened| opened.write_all(text.as_bytes()))
-        .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))?;
-    // The rename is on disk only once the folder is synced.
-    std::fs::File::open(&state)
-        .and_then(|folder| rustix::fs::fsync(&folder).map_err(std::io::Error::from))
-        .map_err(|error| EngineError::internal(&format!("cannot sync {}", state.display()), error))
+        .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
 }
 
 /// `start_voice` with the voice file `file` and the address `signed_url` of

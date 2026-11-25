@@ -149,7 +149,7 @@ impl SecretStore {
             return Err(SecretError::Corrupt);
         }
         let (write, memory, folder) = (self.write.clone(), self.memory.clone(), self.folder.clone());
-        let synced = blocking(move || {
+        let written = blocking(move || {
             let _one_write = lock(&write);
             // The store opens at the start of the engine (21.4): a file that was
             // made unreadable since then is kept as it is too.
@@ -161,18 +161,12 @@ impl SecretStore {
             }
             let mut secrets = lock(&memory).clone();
             edit(&mut secrets);
-            let synced = write_file(&folder, &encode(&secrets)?)?;
+            write_file(&folder, &encode(&secrets)?)?;
             *lock(&memory) = secrets;
-            Ok(Some(synced))
+            Ok(Some(()))
         })
         .await?;
-        let Some(synced) = synced else {
-            return Err(SecretError::Corrupt);
-        };
-        if let Err(error) = &synced {
-            tracing::error!(%error, "the secrets folder was not synced after a write");
-        }
-        Ok(synced?)
+        written.ok_or(SecretError::Corrupt)
     }
 }
 
@@ -252,17 +246,16 @@ fn make_folder(folder: &Path) -> std::io::Result<()> {
 }
 
 /// Writes `secrets.json.new` (0600 from its creation), syncs it and renames
-/// it over `secrets.json`. The outer `Err`: the old file is whole. The inner
-/// one: the new file is in place, and the folder was not synced.
-fn write_file(folder: &Path, bytes: &[u8]) -> std::io::Result<std::io::Result<()>> {
+/// it over `secrets.json`, the folder synced after it (`write_via`). `Err`:
+/// the old file is whole.
+fn write_file(folder: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let new = folder.join(NEW_NAME);
     // A `.new` left by a crash may have another mode: never write into it.
     match std::fs::remove_file(&new) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    crate::helpers::write_via(&new, &folder.join(FILE_NAME), FILE_MODE, |file| file.write_all(bytes))?;
-    Ok(std::fs::File::open(folder).and_then(|dir| dir.sync_all()))
+    crate::helpers::write_via(&new, &folder.join(FILE_NAME), FILE_MODE, |file| file.write_all(bytes))
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> Result<T, SecretError> {
