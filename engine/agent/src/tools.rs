@@ -13,6 +13,7 @@ use pitwall_core::limits::{
     CHAT_TOOLS_MAX_BYTES, DEVICE_RUN_DEFAULT_TIMEOUT, DEVICE_RUN_MAX_TIMEOUT, HUB_DESCRIPTION_MAX_BYTES, HUB_NAME_MAX, HUB_TOOLS_MAX,
     MCP_TOOL_SCHEMA_MAX_BYTES, SUBAGENT_MODEL_MAX_BYTES, TOOL_DESCRIPTION_SHOW_BYTES, TOOL_KEY_MAX_BYTES,
 };
+use pitwall_core::text;
 use pitwall_protocol::pb;
 use pitwall_store::McpToolRow;
 use prost::Message;
@@ -515,7 +516,7 @@ pub fn offered_hub_tools(input: &ChatToolsInput) -> Vec<HubTool> {
             let whole = format!("[{}] {}", server.name, tool_row.description);
             tools.push(HubTool {
                 hub_name: hub.clone(),
-                description: cut_bytes(&whole, HUB_DESCRIPTION_MAX_BYTES).to_string(),
+                description: text::head(&whole, HUB_DESCRIPTION_MAX_BYTES).to_string(),
                 input_schema: if schema_ok { value } else { Value::Null },
                 kind: HubToolKind::Outside {
                     server: server.name.clone(),
@@ -564,18 +565,6 @@ fn hash8(tool: &str) -> String {
         let _ = write!(out, "{byte:02x}");
     }
     out
-}
-
-/// The longest prefix of `text` of at most `max` bytes that ends at a character border.
-fn cut_bytes(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 /// 10.1: a name of `A-Z`, `a-z`, `0-9`, `_` and `-`, 1 or more characters.
@@ -767,7 +756,7 @@ fn engine_entry(
         name: tool_name(family, hub),
         origin: pb::ToolOrigin::Engine as i32,
         server: String::new(),
-        description: cut_bytes(description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
+        description: text::head(description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
         state: state as i32,
         scope: scope as i32,
         locked,
@@ -811,7 +800,7 @@ fn outside_entry(input: &ChatToolsInput, server: &ServerFacts, tool_row: &McpToo
             name: tool_row.tool.clone(),
             origin: pb::ToolOrigin::Outside as i32,
             server: server.name.clone(),
-            description: cut_bytes(&tool_row.description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
+            description: text::head(&tool_row.description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
             state: pb::ToolState::On as i32,
             scope: pb::ToolScope::Default as i32,
             locked: true,
@@ -834,7 +823,7 @@ fn outside_entry(input: &ChatToolsInput, server: &ServerFacts, tool_row: &McpToo
         name: tool_name(input.family, hub),
         origin: pb::ToolOrigin::Outside as i32,
         server: server.name.clone(),
-        description: cut_bytes(&tool_row.description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
+        description: text::head(&tool_row.description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
         state: state as i32,
         scope: scope as i32,
         locked: false,

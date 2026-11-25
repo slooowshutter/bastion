@@ -15,6 +15,7 @@ use pitwall_core::limits::{
     PROMPT_PREVIEW_MAX_BYTES, START_CHILD_TEXT_MAX_BYTES, START_CHILDREN_MAX, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES,
     TOOL_TITLE_MAX,
 };
+use pitwall_core::text::{self, shorten};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body;
 use serde_json::Value;
@@ -483,14 +484,8 @@ pub(crate) fn input_json_of(input: &Value) -> (String, bool) {
 
 /// A cut text ends at a character border at or below `max` bytes.
 pub(crate) fn cut_text(text: &str, max: usize) -> (String, bool) {
-    if text.len() <= max {
-        return (text.to_string(), false);
-    }
-    let mut end = max;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_string(), true)
+    let head = text::head(text, max);
+    (head.to_string(), head.len() < text.len())
 }
 
 /// Each text block cut at `max` bytes, and true when one was cut. Other
@@ -511,20 +506,6 @@ fn cut_blocks(blocks: &[pb::PromptBlock], max: usize) -> (Vec<pb::PromptBlock>, 
         })
         .collect();
     (kept, cut)
-}
-
-/// Cuts a text at a character border at or below `max` bytes. True when
-/// it was longer.
-fn shorten(text: &mut String, max: usize) -> bool {
-    if text.len() <= max {
-        return false;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
-    true
 }
 
 /// An ID, a name, a model, a status or a path: `EVENT_NAME_MAX_BYTES`.

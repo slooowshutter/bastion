@@ -17,6 +17,7 @@
 use std::path::Path;
 
 use pitwall_core::limits::{EVENT_TEXT_MAX_BYTES, FEEDBACK_DETAILS_MAX_BYTES, FEEDBACK_TITLE_MAX_BYTES, HUB_RESULT_MAX_BYTES};
+use pitwall_core::text;
 use pitwall_protocol::pb;
 use serde_json::{Value, json};
 
@@ -474,7 +475,7 @@ pub fn call_reply(id: &Value, outcome: &CallOutcome) -> String {
         })
         .to_string(),
         CallOutcome::ServerError { server, code, message } => {
-            let message = truncate(message, EVENT_TEXT_MAX_BYTES);
+            let message = text::head(message, EVENT_TEXT_MAX_BYTES);
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -564,7 +565,7 @@ fn cut_result_line(id: &Value, texts: &[&str], keep: usize, is_error: &Value, dr
             remaining -= text.len();
             used += text.len();
         } else {
-            let part = truncate(text, remaining);
+            let part = text::head(text, remaining);
             if !part.is_empty() {
                 content.push(json!({"type": "text", "text": part}));
                 used += part.len();
@@ -586,18 +587,6 @@ fn cut_result_line(id: &Value, texts: &[&str], keep: usize, is_error: &Value, dr
 /// The text of the block that says how much of a cut result was left out.
 fn cut_line_text(left_out: usize) -> String {
     format!("[Bastion cut this result: {left_out} bytes left out]")
-}
-
-/// The first `max_bytes` bytes of `text`, never inside a character.
-fn truncate(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 /// One JSON-RPC error object.

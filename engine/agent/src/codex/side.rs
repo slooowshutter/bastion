@@ -390,12 +390,7 @@ pub fn codex_server_lines(bytes: &[u8]) -> String {
         }
     }
 
-    let joined = kept.join("\n");
-    let mut end = EVENT_TEXT_MAX_BYTES.min(joined.len());
-    while end > 0 && !joined.is_char_boundary(end) {
-        end -= 1;
-    }
-    joined[..end].to_string()
+    pitwall_core::text::head(&kept.join("\n"), EVENT_TEXT_MAX_BYTES).to_string()
 }
 
 /// True when a line after its leading spaces and tabs starts with `command`
