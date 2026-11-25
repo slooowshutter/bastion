@@ -197,7 +197,10 @@ impl HostNumbers {
             self.last = seq;
             return Some(seq);
         }
-        if matches!(event, Event::PairOfferUpserted(_) | Event::PairOfferEnded(_)) {
+        if matches!(
+            event,
+            Event::PairOfferUpserted(_) | Event::PairOfferEnded(_) | Event::CommandSteps(_)
+        ) {
             return None;
         }
         self.last += 1;

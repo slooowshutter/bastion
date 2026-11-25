@@ -337,7 +337,33 @@ message HostEvent {
     PairOfferInfo pair_offer_upserted = 30;
     // The offer ended, with the reason.
     PairOfferEnded pair_offer_ended = 31;
+    // Part 16 (CONTRACTS-16.md 3). The live steps of a command that takes
+    // long, such as `clone_project`. Not kept in the snapshot or the
+    // history. Never sent on a connection of protocol 1.
+    CommandSteps command_steps = 32;
   }
+}
+
+// The live steps of one command that takes long (CONTRACTS-16.md 3). Each
+// event holds the whole list, not a change.
+message CommandSteps {
+  // The `command_id` of the command that these steps belong to.
+  string command_id = 1;
+  // In their order. Every step of the command, PENDING until it starts.
+  repeated CommandStep steps = 2;
+  // The command ended: its `CommandResult` follows or came.
+  bool done = 3;
+}
+
+message CommandStep {
+  // A fixed ID among the steps of its command (CONTRACTS-16.md 3.1).
+  string id = 1;
+  StartStepState state = 2;
+  // One line for the owner, for example "Receiving objects 42% (1,204/2,866)".
+  // Empty while PENDING. When FAILED: the cause.
+  string detail = 3;
+  // Set when DONE or FAILED.
+  optional uint64 duration_ms = 4;
 }
 
 message TerminalRemoved {

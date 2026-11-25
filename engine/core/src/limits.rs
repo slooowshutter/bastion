@@ -1230,3 +1230,16 @@ pub const LOG_VIEW_MAX_BYTES: u64 = 16_777_216;
 /// How often the inventory session asks `mcp_status` while a server is
 /// `pending` (CONTRACTS-12.md 9.1).
 pub const INVENTORY_STATUS_EVERY: Duration = Duration::from_secs(1);
+
+// Part 16 (CONTRACTS-16.md 1): the steps of long commands, and waits that say why.
+
+/// At most one `command_steps` of a command in this time; the latest state is
+/// always sent at the end of each period (CONTRACTS-16.md 3.2).
+pub const COMMAND_STEPS_EVERY: Duration = Duration::from_millis(250);
+
+/// `detail` of one `CommandStep`, in bytes (CONTRACTS-16.md 3.2).
+pub const COMMAND_STEP_DETAIL_MAX_BYTES: usize = 200;
+
+/// A wait of the app with no answer yet says what it waits for at once, and
+/// adds how long and why after this time (CONTRACTS-16.md 2.3).
+pub const SLOW_HINT_AFTER: Duration = Duration::from_secs(5);

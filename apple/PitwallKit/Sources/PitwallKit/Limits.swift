@@ -475,4 +475,12 @@ public enum Limits {
     /// The most the app reads of one log file into its viewer, in bytes: the
     /// last 16 MiB of the size of the first answer (`LOG_VIEW_MAX_BYTES`).
     public static let logViewMaxBytes: UInt64 = 16_777_216
+
+    // Part 16 (CONTRACTS-16.md 1): the steps of long commands, and waits that say why.
+    /// At most one `command_steps` of a command in this time, in seconds (`COMMAND_STEPS_EVERY`).
+    public static let commandStepsEvery: TimeInterval = 0.25
+    /// `detail` of one `CommandStep`, in bytes (`COMMAND_STEP_DETAIL_MAX_BYTES`).
+    public static let commandStepDetailMaxBytes = 200
+    /// A wait with no answer yet adds how long and why after this time, in seconds (`SLOW_HINT_AFTER`).
+    public static let slowHintAfter: TimeInterval = 5
 }
