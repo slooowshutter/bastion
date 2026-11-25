@@ -42,17 +42,21 @@ public enum StreamName: Equatable, Hashable, Sendable {
     case host
     /// "term:<terminal_id>"
     case terminal(String)
+    /// "git:<workspace_id>" (part 2, CONTRACTS-2.md 9)
+    case git(String)
     /// "session:<chat_id>" (part 3)
     case session(String)
     /// "device" (part 4): the requests of the device tool for the device of
     /// this connection (CONTRACTS-4.md section 2).
     case device
     /// "talk:<talk_id>" (part 11): one part of a talk with the voice agent
-    /// (CONTRACTS-11.md 3.1). It has no position.
+    /// (CONTRACTS-11.md 3.1). It has no position. The ID is a UUID in lower
+    /// case, of any version.
     case talk(String)
 
-    /// Reads a stream name. `nil` for any other text, and for an ID that
-    /// `PitwallID.isValid` refuses.
+    /// Reads a stream name, as the host's `StreamName::parse` does. `nil`
+    /// for any other text, for a talk ID that `PitwallID.isLowerUUID`
+    /// refuses, and for any other ID that `PitwallID.isValid` refuses.
     public init?(_ name: String) {
         if name == "host" {
             self = .host
@@ -63,11 +67,18 @@ public enum StreamName: Equatable, Hashable, Sendable {
             return
         }
         let parts = name.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2, PitwallID.isValid(String(parts[1])) else { return nil }
+        guard parts.count == 2 else { return nil }
+        let id = String(parts[1])
+        if parts[0] == "talk" {
+            guard PitwallID.isLowerUUID(id) else { return nil }
+            self = .talk(id)
+            return
+        }
+        guard PitwallID.isValid(id) else { return nil }
         switch parts[0] {
-        case "term": self = .terminal(String(parts[1]))
-        case "session": self = .session(String(parts[1]))
-        case "talk": self = .talk(String(parts[1]))
+        case "term": self = .terminal(id)
+        case "git": self = .git(id)
+        case "session": self = .session(id)
         default: return nil
         }
     }
@@ -77,6 +88,7 @@ public enum StreamName: Equatable, Hashable, Sendable {
         switch self {
         case .host: return "host"
         case .terminal(let id): return "term:\(id)"
+        case .git(let id): return "git:\(id)"
         case .session(let id): return "session:\(id)"
         case .device: return "device"
         case .talk(let id): return "talk:\(id)"
