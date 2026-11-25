@@ -5,9 +5,14 @@
 #   deploy/deploy-host.sh [--dry-run] [--print-plist] [--test] [--restart-keeper] [--now] (--local | <ssh host>)
 #   deploy/deploy-host.sh [--dry-run] [--test] --remove (--local | <ssh host>)
 #   deploy/deploy-host.sh [--test] --token <device name> (--local | <ssh host>)
+#   deploy/deploy-host.sh [--dry-run] [--test] [--restart-keeper] [--now] --back (--local | <ssh host>)
 #
 # An SSH host: the remote work is `pitwall machine install --update` (`machine remove`
-# for --remove) of the fresh build. --local keeps the steps below (CONTRACTS-8.md 5.4).
+# for --remove, `machine back` for --back) of the fresh build. --local keeps the
+# steps below (CONTRACTS-8.md 5.4).
+#
+# A deploy keeps the engine that it replaces as bin/pitwalld.prev and bin/pitwall.prev,
+# one of each (ENGINES_KEPT). --back puts it back (CONTRACTS-8.md 5.6).
 #
 #   --test         the test engine: its own label, root and port, beside the stable one
 #   --remove       stops the engine and its Keeper and removes their LaunchAgent files. The root stays
@@ -17,6 +22,9 @@
 #   --now          does not wait for the turns of chats that run (--local: step 4b; a host: the tool waits)
 #   --token NAME   makes a device token on the host and prints "device <id>" and
 #                  "token <token>": what a client needs to pair. Nothing is deployed
+#   --back         puts back the engine that the last deploy replaced, with the same
+#                  wait for turns and the same start as a deploy. Nothing is built. The
+#                  engine of now becomes the previous one: a second --back goes forward
 #
 # The role `host` listens on the tailnet only, so Tailscale must be connected on
 # the host. With no tailnet the engine does not start, and `doctor` says so.
@@ -30,6 +38,7 @@ dry=0
 print_plist=0
 test_engine=0
 remove=0
+back=0
 restart_keeper=0
 now=0
 token_name=""
@@ -39,7 +48,7 @@ local_target=0
 host=""
 
 usage() {
-    printf 'usage: deploy-host.sh [--dry-run] [--print-plist] [--test] [--now] [--remove | --token <device name>] (--local | <ssh host>)\n' >&2
+    printf 'usage: deploy-host.sh [--dry-run] [--print-plist] [--test] [--now] [--remove | --back | --token <device name>] (--local | <ssh host>)\n' >&2
 }
 
 for arg in "$@"; do
@@ -51,6 +60,7 @@ for arg in "$@"; do
     case "$arg" in
         --dry-run) dry=1 ;;
         --remove) remove=1 ;;
+        --back) back=1 ;;
         --restart-keeper) restart_keeper=1 ;;
         --now) now=1 ;;
         --token) want_token_name=1 ;;
@@ -74,6 +84,11 @@ for arg in "$@"; do
 done
 
 if [ "$target_set" != 1 ] || [ "$want_token_name" = 1 ]; then
+    usage
+    exit 2
+fi
+# --back is a deploy of its own: not with a removal or a token.
+if [ "$back" = 1 ] && { [ "$remove" = 1 ] || [ -n "$token_name" ]; }; then
     usage
     exit 2
 fi
@@ -212,15 +227,40 @@ if [ "$remove" = 1 ]; then
     exit 0
 fi
 
+# --back (CONTRACTS-8.md 5.6) builds nothing. An SSH host: the tool of the
+# last build does the remote work, as for a deploy. --local: the previous
+# engine must be there; it takes the place of the engine of now in step 5.
+if [ "$back" = 1 ] && [ "$local_target" = 0 ]; then
+    [ "$dry" = 1 ] || [ -x "$tool" ] || { printf 'deploy-host.sh: %s is missing: build first\n' "$tool" >&2; exit 1; }
+    if [ "$restart_keeper" = 1 ]; then
+        printf 'deploy-host.sh: the Keeper starts again. Every terminal of this engine ends\n' >&2
+        stop_keeper
+    fi
+    now_option=()
+    if [ "$now" = 1 ]; then now_option=(--now); fi
+    run "$tool" machine back "$host" ${now_option[@]+"${now_option[@]}"} ${tool_test_options[@]+"${tool_test_options[@]}"}
+    exit 0
+fi
+if [ "$back" = 1 ]; then
+    for program in pitwalld pitwall; do
+        if [ ! -x "$root/bin/$program.prev" ]; then
+            printf 'deploy-host.sh: there is no previous engine to go back to: %s is missing\n' "$root/bin/$program.prev" >&2
+            exit 1
+        fi
+    done
+fi
+
 # 1. Build the engine with the commit in its build string. A host takes only
 # a client of its own build, so two different programs must never carry the
 # same string: engine code that is not committed is refused.
-if [ "$dry" = 0 ] && [ -n "$(git -C "$repo" status --porcelain -- engine proto)" ]; then
-    printf 'deploy-host.sh: engine/ or proto/ has changes that are not committed. Commit first: the build string names the commit\n' >&2
-    exit 1
+if [ "$back" = 0 ]; then
+    if [ "$dry" = 0 ] && [ -n "$(git -C "$repo" status --porcelain -- engine proto)" ]; then
+        printf 'deploy-host.sh: engine/ or proto/ has changes that are not committed. Commit first: the build string names the commit\n' >&2
+        exit 1
+    fi
+    build_sha="$(git -C "$repo" rev-parse --short=12 HEAD)"
+    ( cd "$repo/engine" && run env "PITWALL_BUILD=$build_sha" cargo build --release -p pitwall-cli )
 fi
-build_sha="$(git -C "$repo" rev-parse --short=12 HEAD)"
-( cd "$repo/engine" && run env "PITWALL_BUILD=$build_sha" cargo build --release -p pitwall-cli )
 
 # An SSH host: the tool does the rest (the root check, the copies, the
 # signing, the wait for turns, the services, the doctor check). Its programs
@@ -249,21 +289,22 @@ on_target mkdir -p "$root/bin"
 on_target mkdir -p "$root/state"
 on_target chmod 0700 "$root/state"
 
-# 3. The two programs as the new files.
-run cp "$repo/engine/target/release/pitwalld" "$root/bin/pitwalld.new"
-run cp "$repo/engine/target/release/pitwall" "$root/bin/pitwall.new"
-
+# 3. The two programs as the new files (not for --back).
 # 4. Sign each new file: with the certificate of deploy/signing-keychain.sh
 # when this Mac has it, so that macOS keeps its privacy grants; else ad-hoc.
-keychain="$HOME/Library/Keychains/pitwall-signing.keychain-db"
-for program in pitwalld pitwall; do
-    if [ -f "$keychain" ]; then
-        run security unlock-keychain -p "" "$keychain"
-        run codesign --force --sign "Pitwall Engine Signing" --identifier "dev.pitwall.$program" --timestamp=none "$root/bin/$program.new"
-    else
-        run codesign --force --sign - "$root/bin/$program.new"
-    fi
-done
+if [ "$back" = 0 ]; then
+    run cp "$repo/engine/target/release/pitwalld" "$root/bin/pitwalld.new"
+    run cp "$repo/engine/target/release/pitwall" "$root/bin/pitwall.new"
+    keychain="$HOME/Library/Keychains/pitwall-signing.keychain-db"
+    for program in pitwalld pitwall; do
+        if [ -f "$keychain" ]; then
+            run security unlock-keychain -p "" "$keychain"
+            run codesign --force --sign "Pitwall Engine Signing" --identifier "dev.pitwall.$program" --timestamp=none "$root/bin/$program.new"
+        else
+            run codesign --force --sign - "$root/bin/$program.new"
+        fi
+    done
+fi
 
 # 4b. A turn of a chat that runs ends first (PLAN.md part 3): the stop of the
 # engine would fail it (CONTRACTS-3.md decision 6). At most 10 minutes. A chat
@@ -281,9 +322,27 @@ if [ "$dry" = 0 ] && [ "$now" = 0 ]; then
     done
 fi
 
-# 5. Replace each fixed path by rename.
-on_target mv -f "$root/bin/pitwalld.new" "$root/bin/pitwalld"
-on_target mv -f "$root/bin/pitwall.new" "$root/bin/pitwall"
+# 5. Replace each fixed path by rename. The engine that this deploy replaces
+# stays as pitwalld.prev and pitwall.prev, for --back (ENGINES_KEPT,
+# CONTRACTS-8.md 5.6); the same build again keeps the one before it. --back:
+# the previous engine and the engine of now trade places, so that a second
+# --back goes forward again.
+if [ "$back" = 1 ]; then
+    for program in pitwalld pitwall; do
+        on_target mv -f "$root/bin/$program.prev" "$root/bin/$program.back"
+        on_target mv -f "$root/bin/$program" "$root/bin/$program.prev"
+        on_target mv -f "$root/bin/$program.back" "$root/bin/$program"
+    done
+else
+    old_build=""
+    if [ -x "$root/bin/pitwalld" ]; then old_build="$("$root/bin/pitwalld" --build 2>/dev/null || true)"; fi
+    if [ -n "$old_build" ] && [ "$old_build" != "$build_sha" ] && [ -x "$root/bin/pitwall" ]; then
+        on_target mv -f "$root/bin/pitwalld" "$root/bin/pitwalld.prev"
+        on_target mv -f "$root/bin/pitwall" "$root/bin/pitwall.prev"
+    fi
+    on_target mv -f "$root/bin/pitwalld.new" "$root/bin/pitwalld"
+    on_target mv -f "$root/bin/pitwall.new" "$root/bin/pitwall"
+fi
 
 # 6. Write the LaunchAgent file on the target. A new account has no such folder.
 on_target mkdir -p "$home/Library/LaunchAgents"
