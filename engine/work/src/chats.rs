@@ -561,6 +561,10 @@ struct Turn {
 pub(super) struct Swap {
     pub(super) note: Option<(RecordRef, AgentNote)>,
     pub(super) due: bool,
+    /// The second note of a refused resume is missing (section 5 rule 2):
+    /// the handoff is of the whole chat, up to the turn that takes it, and
+    /// has no file.
+    pub(super) whole: bool,
 }
 
 struct OpenItem {
@@ -2810,7 +2814,7 @@ impl Engine {
         };
         // 4.4 rules 2 to 5: the handoff of the newest note `agent` is the
         // first text block of the line of this turn, and of the line only.
-        let blocks = match self.handoff_block(chat, st, &blocks) {
+        let blocks = match self.handoff_block(chat, st, &blocks, at) {
             Some(handoff) => std::iter::once(handoff).chain(blocks).collect(),
             None => blocks,
         };
@@ -4038,6 +4042,7 @@ impl Engine {
         st.swap = Swap {
             due: note.turns > 0,
             note: Some((at, note.clone())),
+            whole: false,
         };
         self.pause_point("agent:again").await;
         // 3. The wait at a limit lived in the old decoder: it goes on as
@@ -4338,13 +4343,18 @@ impl Engine {
     /// built again from the journal, for the first turn after that note
     /// whose first text block does not start with `/`. That turn uses the
     /// handoff up, also when it cannot be built (the log says why).
-    fn handoff_block(&self, chat: &Chat, st: &mut State, blocks: &[pb::PromptBlock]) -> Option<pb::PromptBlock> {
+    fn handoff_block(&self, chat: &Chat, st: &mut State, blocks: &[pb::PromptBlock], turn_at: RecordRef) -> Option<pb::PromptBlock> {
         if !st.swap.due || !read::takes_handoff(blocks) {
             return None;
         }
         st.swap.due = false;
         let (at, note) = st.swap.note.clone()?;
         let built = (|| {
+            // The second note of a refused resume is missing: every turn,
+            // to the note `turn` of this one.
+            if std::mem::take(&mut st.swap.whole) {
+                return self.read_handoff(chat, st, false, "", Some(turn_at), "");
+            }
             let after = match note.resume {
                 true => self
                     .store(|s| s.chat_sessions(&chat.chat_id))?
@@ -4447,18 +4457,24 @@ impl Engine {
                 st.swap = Swap {
                     due: note.turns > 0,
                     note: Some((at, note)),
+                    whole: false,
                 };
                 true
             }
-            Ok(None) | Err(_) => {
-                let error = EngineError::internal("the note of a new session", "it could not be written");
-                tracing::error!(%error, chat = %chat.chat_id, "a refused resume: the note of its new session is missing");
-                // The newest note still says `resume`: its handoff is of
+            failed => {
+                let error = match failed {
+                    Err(error) => error,
+                    Ok(_) => EngineError::internal("the note of a new session", "it has no place"),
+                };
+                tracing::error!(%error, chat = %chat.chat_id, "a refused resume: the note of its new session could not be written");
+                // The newest note still says `resume`: the next turn gets
                 // the whole chat all the same, the session being gone.
                 if let Some((_, newest)) = st.swap.note.as_mut()
                     && newest.to == agent_of_now
                 {
                     newest.resume = false;
+                    st.swap.due = true;
+                    st.swap.whole = true;
                 }
                 let text = format!("Bastion could not start a new session of {name}: {}.", cause_of(&error));
                 self.notice_with(chat, st, pb::NoticeLevel::Error, &text, "retry", "");
@@ -5380,22 +5396,34 @@ mod e1402_tests {
         w.turn(&chat.chat_id, "two", 2).await;
         w.change(&chat.chat_id, "codex", None).await.expect("back to Codex");
         w.on_agent(&chat.chat_id, "codex").await;
+        // Codex comes back, resumes, and its turn takes the handoff.
+        w.turn(&chat.chat_id, "three", 3).await;
+        assert!(codex_texts(&w.codex_turns()[1])[0].starts_with("# The chat so far"));
+        w.c.stop_chat(&chat.chat_id).await;
+        // Its next resume is refused; the engine dies before the second note.
         w.flag("codex-refuse", true);
         pause_at(&w.c.w.engine, "agent:renew");
-        w.send(&chat.chat_id, &["three"]).await;
+        w.send(&chat.chat_id, &["four"]).await;
         paused(&w.c.w.engine, "agent:renew").await;
         w.c.w.restart(false).await;
         assert_eq!(w.c.notes(&chat.chat_id, "agent").len(), 2, "no second note");
         assert_eq!(w.row(&chat.chat_id).native_session_id, "");
         w.c.retry(&chat.chat_id).await;
-        w.c.turns(&chat.chat_id, 3).await;
+        w.c.turns(&chat.chat_id, 4).await;
         let texts = codex_texts(&w.codex_turns().pop().expect("the turn"));
+        assert_eq!(texts.len(), 2, "{texts:?}");
         assert!(
-            texts[0].contains("> one") && texts[0].contains("> two"),
+            texts[0].starts_with("# The chat so far") && ["> one", "> two", "> three"].iter().all(|turn| texts[0].contains(turn)),
             "the whole chat: {}",
             texts[0]
         );
-        assert_eq!(texts[1], "three");
+        assert!(!texts[0].contains("> four"), "not the turn that takes it: {}", texts[0]);
+        assert_eq!(texts[1], "four");
+        // The sent line of that turn holds it; its note `turn` does not.
+        let sent = w.c.sent_requests(&chat.chat_id, "turn/start").pop().expect("the sent line");
+        assert_eq!(sent["params"]["input"][0]["text"].as_str(), Some(texts[0].as_str()));
+        let turn = w.c.notes(&chat.chat_id, "turn").pop().expect("the note");
+        assert_eq!(turn["blocks"].as_array().map(Vec::len), Some(1));
         w.c.w.engine.stop_agents().await;
     }
 
