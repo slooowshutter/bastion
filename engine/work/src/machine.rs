@@ -45,6 +45,9 @@ pub(crate) struct Machine {
     restart_waits: Mutex<RestartWaits>,
     /// One look at "Keep awake" at a time: the loop's and `set_keep_awake`'s.
     awake_line: AsyncMutex<()>,
+    /// One write or read of `state/machine.json` at a time, with its value
+    /// in memory: the file and the memory say the same.
+    file_line: AsyncMutex<()>,
     /// One sample of `ps` at a time.
     sample_line: AsyncMutex<()>,
 }
@@ -59,6 +62,7 @@ impl Default for Machine {
             restart: Arc::default(),
             restart_waits: Mutex::new(RestartWaits::default()),
             awake_line: AsyncMutex::new(()),
+            file_line: AsyncMutex::new(()),
             sample_line: AsyncMutex::new(()),
         }
     }
@@ -248,6 +252,7 @@ impl Engine {
     /// "Keep awake" of `state/machine.json`. No file, or a value that does
     /// not read: the default, and the log says why.
     async fn load_keep_awake(&self) {
+        let _line = self.machine().file_line.lock().await;
         let file = self.paths().machine_file();
         let mode = match tokio::fs::read(&file).await {
             Ok(raw) => match serde_json::from_slice::<MachineFile>(&raw) {
@@ -273,25 +278,23 @@ impl Engine {
         }
     }
 
-    /// The turns that run now, in every workspace.
-    pub(crate) fn turns_running(&self) -> usize {
-        match self.store(|s| s.workspaces()) {
-            Ok(workspaces) => workspaces
-                .iter()
-                .map(|workspace| self.running_chats_of(&workspace.workspace_id).len())
-                .sum(),
-            Err(error) => {
-                tracing::warn!(%error, "the workspaces were not read: no turn is counted");
-                0
-            }
-        }
+    /// The turns that run now, in every workspace. An error when the
+    /// workspaces cannot be read: a count then would be a guess.
+    pub(crate) fn turns_running(&self) -> Result<usize, EngineError> {
+        let workspaces = self.store(|s| s.workspaces())?;
+        Ok(workspaces
+            .iter()
+            .map(|workspace| self.running_chats_of(&workspace.workspace_id).len())
+            .sum())
     }
 
     /// Work runs: a chat runs a turn, or a terminal runs a command in the
     /// foreground (19.4).
     async fn work_runs(&self, runner: &dyn MachineRunner) -> bool {
-        if self.turns_running() > 0 {
-            return true;
+        match self.turns_running() {
+            Ok(0) => {}
+            Ok(_) => return true,
+            Err(error) => tracing::warn!(%error, "the workspaces were not read for Keep awake: no turn is counted"),
         }
         let shells: Vec<u32> = match self.store(|s| s.terminals()) {
             Ok(rows) => rows
@@ -378,6 +381,7 @@ impl Engine {
             Ok(mode) => mode,
             Err(_) => return Err(EngineError::invalid(format!("{} is not a value of keep_awake", set.keep_awake))),
         };
+        let line = self.machine().file_line.lock().await;
         let file = self.paths().machine_file();
         let mut kept: MachineFile = match tokio::fs::read(&file).await {
             Ok(raw) => serde_json::from_slice(&raw).unwrap_or_else(|error| {
@@ -399,6 +403,7 @@ impl Engine {
         if let Ok(mut held) = self.machine().keep_awake.lock() {
             *held = mode;
         }
+        drop(line);
         tracing::info!(keep_awake = mode_name(mode), "Keep this Mac awake changed");
         self.apply_keep_awake().await;
         self.read_machine_health().await
@@ -516,12 +521,13 @@ impl Engine {
                 return Err(EngineError::new(pb::ErrorCode::FailedPrecondition, format!("{why} {fix}")));
             }
         }
-        if restart::begin(&self.machine().restart, ask.now) {
+        if let Some(generation) = restart::begin(&self.machine().restart, ask.now) {
             tracing::warn!(now = ask.now, "the owner asked to restart this Mac");
             let engine = self.clone();
             let waits = self.machine().restart_waits.lock().map(|waits| *waits).unwrap_or_default();
             tokio::spawn(restart::run(
                 self.machine().restart.clone(),
+                generation,
                 runner,
                 move || engine.turns_running(),
                 waits,

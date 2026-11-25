@@ -1249,6 +1249,17 @@ pub const HOT_PROCESS_CPU_PERCENT: u64 = 90;
 /// Mac" (79.2).
 pub const HOT_PROCESS_FOR: Duration = Duration::from_secs(3_600);
 
+/// The health says how long a process was hot in weeks from this long on
+/// ("18 weeks"), in days from `HOT_IN_DAYS_FROM` ("12 days"), in hours from
+/// `HOT_IN_HOURS_FROM` ("3 hours"), and "over an hour" below that (79.2).
+pub const HOT_IN_WEEKS_FROM: Duration = Duration::from_secs(14 * 86_400);
+
+/// See `HOT_IN_WEEKS_FROM`.
+pub const HOT_IN_DAYS_FROM: Duration = Duration::from_secs(2 * 86_400);
+
+/// See `HOT_IN_WEEKS_FROM`.
+pub const HOT_IN_HOURS_FROM: Duration = Duration::from_secs(2 * 3_600);
+
 /// A process run by a user below this ID is a process of the system: macOS
 /// gives its daemons IDs below it, and its people 501 and up.
 pub const SYSTEM_UID_BELOW: u32 = 500;
@@ -1264,9 +1275,14 @@ pub const START_NEAR_LIMIT: Duration = Duration::from_secs(30);
 /// The newest starts that the health reads (79.2).
 pub const HEALTH_STARTS_READ: usize = 50;
 
-/// One run of `sysctl`, `ps`, `pmset`, `fdesetup`, `defaults` or
-/// `osascript` for the health and the restart.
+/// One run of `sysctl`, `ps`, `pmset`, `fdesetup` or `defaults` for the
+/// health and the restart.
 pub const MACHINE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The run of `osascript` that asks loginwindow to restart (79.4): it ends
+/// when loginwindow answered the Apple event, which takes longer than a read
+/// on a Mac that is slow to answer.
+pub const RESTART_SEND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How often the engine looks whether work runs, for "Keep this Mac awake"
 /// (docs/TODO.md section 2, note 51).

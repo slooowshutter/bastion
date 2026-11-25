@@ -6,6 +6,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::process::Stdio;
+use std::time::Duration;
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::MACHINE_READ_TIMEOUT;
@@ -45,7 +46,12 @@ pub trait MachineRunner: Send + Sync {
 
     /// Runs `program` with `args`, its standard input closed, for at most
     /// `MACHINE_READ_TIMEOUT`.
-    fn run<'a>(&'a self, program: &'a str, args: &'a [String]) -> RunFuture<'a>;
+    fn run<'a>(&'a self, program: &'a str, args: &'a [String]) -> RunFuture<'a> {
+        self.run_for(program, args, MACHINE_READ_TIMEOUT)
+    }
+
+    /// `run`, for at most `wait`.
+    fn run_for<'a>(&'a self, program: &'a str, args: &'a [String], wait: Duration) -> RunFuture<'a>;
 
     /// Reads a text file of the system (`/proc/stat` on Linux).
     fn read(&self, path: &'static str) -> RunFuture<'_>;
@@ -62,7 +68,7 @@ impl MachineRunner for SystemRunner {
         std::env::consts::OS
     }
 
-    fn run<'a>(&'a self, program: &'a str, args: &'a [String]) -> RunFuture<'a> {
+    fn run_for<'a>(&'a self, program: &'a str, args: &'a [String], wait: Duration) -> RunFuture<'a> {
         Box::pin(async move {
             let child = tokio::process::Command::new(program)
                 .args(args)
@@ -72,7 +78,7 @@ impl MachineRunner for SystemRunner {
                 .kill_on_drop(true)
                 .spawn()
                 .map_err(|error| EngineError::internal(&format!("starting {program}"), error))?;
-            let output = tokio::time::timeout(MACHINE_READ_TIMEOUT, child.wait_with_output())
+            let output = tokio::time::timeout(wait, child.wait_with_output())
                 .await
                 .map_err(|_| EngineError::internal(&format!("running {program}"), "it did not end in time"))?
                 .map_err(|error| EngineError::internal(&format!("running {program}"), error))?;
@@ -184,7 +190,7 @@ pub(crate) mod fake {
             self.os
         }
 
-        fn run<'a>(&'a self, program: &'a str, args: &'a [String]) -> RunFuture<'a> {
+        fn run_for<'a>(&'a self, program: &'a str, args: &'a [String], _wait: Duration) -> RunFuture<'a> {
             Box::pin(async move {
                 let name = program.rsplit('/').next().unwrap_or(program);
                 self.log.lock().expect("log").push(format!("{name} {}", args.join(" ")));

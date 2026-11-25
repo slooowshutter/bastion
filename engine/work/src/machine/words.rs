@@ -3,7 +3,10 @@
 //! back with why and what it costs, and why a restart is refused. Plain
 //! short sentences: the app shows them as they come.
 
-use pitwall_core::limits::{AGENT_INIT_WAIT, DISK_LOW_BYTES, HOT_PROCESS_FOR, MACHINE_DISK_MIN_BYTES, START_NEAR_LIMIT};
+use pitwall_core::limits::{
+    AGENT_INIT_WAIT, DISK_LOW_BYTES, HOT_IN_DAYS_FROM, HOT_IN_HOURS_FROM, HOT_IN_WEEKS_FROM, HOT_PROCESS_CPU_PERCENT, HOT_PROCESS_FOR,
+    MACHINE_DISK_MIN_BYTES, START_NEAR_LIMIT,
+};
 use pitwall_protocol::pb;
 
 use super::read::{AutoLogin, FileVault, Hot, Power};
@@ -29,11 +32,12 @@ pub(crate) fn how_long(ms: u64) -> String {
             format!("{count} {one}s")
         }
     };
-    if ms >= 14 * DAY_MS {
+    let from = |limit: std::time::Duration| ms >= limit.as_millis() as u64;
+    if from(HOT_IN_WEEKS_FROM) {
         plural(ms / (7 * DAY_MS), "week")
-    } else if ms >= 2 * DAY_MS {
+    } else if from(HOT_IN_DAYS_FROM) {
         plural(ms / DAY_MS, "day")
-    } else if ms >= 2 * HOUR_MS {
+    } else if from(HOT_IN_HOURS_FROM) {
         plural(ms / HOUR_MS, "hour")
     } else {
         "over an hour".to_string()
@@ -42,7 +46,8 @@ pub(crate) fn how_long(ms: u64) -> String {
 
 /// A process of the system stuck at one CPU or more (19.2).
 pub(crate) fn hot_line(hot: &Hot, now_ms: u64) -> pb::HealthLine {
-    let cpus = (hot.percent + 10) / 100;
+    // A CPU counts from `HOT_PROCESS_CPU_PERCENT` of it: 190% is two.
+    let cpus = (hot.percent + (100 - HOT_PROCESS_CPU_PERCENT)) / 100;
     let share = if cpus <= 1 {
         "all of one CPU".to_string()
     } else {
