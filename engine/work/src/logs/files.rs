@@ -706,7 +706,9 @@ fn read_at(file: &File, offset: u64) -> io::Result<(Vec<u8>, u64)> {
         let line = window.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
         if let Some(open) = redact::open_end(&window[line..]) {
             end = line + open;
-            size = start + end as u64;
+            // Never below the offset asked: a reader that is past the held
+            // end already waits there.
+            size = (start + end as u64).max(offset.min(size));
         }
     }
     let from = before.min(end);
@@ -1191,7 +1193,7 @@ mod tests {
         let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("entry");
         for (part, sent) in [
             ("line one\npushed ghp_aBcDeFgH", "line one\npushed "),
-            ("line one\nAuthorization: Bearer ab", "line one\nAuthorization: "),
+            ("line one\nAuthorization: Bearer 12", "line one\nAuthorization: "),
             ("line one\nfrom https://bob:hun", "line one\nfrom "),
             ("line one\nhalf a mark gh", "line one\nhalf a mark "),
         ] {
@@ -1207,6 +1209,10 @@ mod tests {
         let (rest, size) = read(&paths, &entry, 9).expect("read");
         assert_eq!(String::from_utf8(rest).expect("text"), format!("pushed ghp_{}\n", "*".repeat(36)));
         assert_eq!(size, 9 + 7 + token.len() as u64 + 1);
+        // The check of wave 2: an offset inside the held end gets nothing,
+        // and a size that is not below it.
+        std::fs::write(paths.log_file(), "line one\npushed ghp_aBcDeFgH").expect("write");
+        assert_eq!(read(&paths, &entry, 20).expect("read"), (Vec::new(), 20));
         // A last line with no mark of a token is sent as it is.
         std::fs::write(paths.log_file(), "line one\nprogress 50%").expect("write");
         assert_eq!(read(&paths, &entry, 0).expect("read").0, b"line one\nprogress 50%");
