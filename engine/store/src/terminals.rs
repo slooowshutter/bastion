@@ -203,6 +203,28 @@ impl Store {
         Ok(())
     }
 
+    /// Makes the table hold exactly `terminals`, and stores each of
+    /// `results` (`command_id`, `at_ms`, the bytes) as `store_result` does,
+    /// in one transaction. A row that is the same already is not written.
+    pub fn sync_terminals(&self, terminals: &[TerminalRow], results: &[(String, u64, Vec<u8>)]) -> Result<()> {
+        let transaction = self.conn().unchecked_transaction()?;
+        let old = self.terminals()?;
+        for terminal in terminals.iter().filter(|terminal| !old.contains(terminal)) {
+            self.put_terminal(terminal)?;
+        }
+        for gone in old
+            .iter()
+            .filter(|row| !terminals.iter().any(|terminal| terminal.terminal_id == row.terminal_id))
+        {
+            self.remove_terminal(&gone.terminal_id)?;
+        }
+        for (command_id, at_ms, result) in results {
+            self.store_result(command_id, *at_ms, result)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// The stored result of a command: the bytes of its `CommandResult`.
     /// `None` when there is none, or when it is older than `ttl_ms` at `now_ms`.
     pub fn stored_result(&self, command_id: &str, now_ms: u64, ttl_ms: u64) -> Result<Option<Vec<u8>>> {
@@ -371,6 +393,36 @@ mod tests {
         // The same line for the prune: exactly the limit keeps it.
         assert_eq!(store.prune_results(1_500, 500).expect("prune at the limit"), 0);
         assert_eq!(store.prune_results(1_501, 500).expect("prune past the limit"), 1);
+    }
+
+    #[test]
+    fn e18_sync_terminals_writes_only_what_changed() {
+        let store = store();
+        let (kept, changed, gone) = (terminal(&new_id(), 1_000), terminal(&new_id(), 2_000), terminal(&new_id(), 3_000));
+        for row in [&kept, &changed, &gone] {
+            store.put_terminal(row).expect("put");
+        }
+        let mut now = changed.clone();
+        now.cols = 90;
+        let added = terminal(&new_id(), 4_000);
+        let result = (new_id(), 5_000u64, vec![1u8, 2]);
+
+        let before = store.conn().total_changes();
+        store
+            .sync_terminals(&[kept.clone(), now.clone(), added.clone()], std::slice::from_ref(&result))
+            .expect("sync");
+        // One update, one insert, one delete and one result: the same row is not written.
+        assert_eq!(store.conn().total_changes() - before, 4);
+        assert_eq!(store.terminals().expect("list"), [kept.clone(), now.clone(), added.clone()]);
+        assert_eq!(store.stored_result(&result.0, 5_000, 10).expect("read"), Some(vec![1, 2]));
+
+        // The same again changes nothing, and a stored result keeps its first bytes.
+        let before = store.conn().total_changes();
+        store
+            .sync_terminals(&[kept, now, added], &[(result.0.clone(), 6_000, vec![9])])
+            .expect("again");
+        assert_eq!(store.conn().total_changes() - before, 0);
+        assert_eq!(store.stored_result(&result.0, 5_000, 10).expect("read"), Some(vec![1, 2]));
     }
 
     #[test]
