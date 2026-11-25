@@ -639,7 +639,8 @@ async fn e1203_codex_an_allowed_project_config_does_not_turn_on_a_server_off_in_
     assert_eq!(notice.action, "retry");
     assert_eq!(notice.level(), pb::NoticeLevel::Error);
     assert_eq!(c.chat_starts().len(), 2, "one start more, then none");
-    assert_eq!(stops(&c, &chat.chat_id), 2);
+    // The notice comes before the exit note of the second stop is journaled.
+    until("the second stop", || stops(&c, &chat.chat_id) == 2).await;
     assert!(c.sent_requests(&chat.chat_id, "turn/start").is_empty(), "a turn ran beside it");
     let warned = notice_texts(&c, &chat.chat_id)
         .await
