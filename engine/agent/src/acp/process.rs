@@ -224,12 +224,22 @@ pub enum OutputError {
 /// and the answer does not wait for that. Nothing of the output is logged:
 /// `debug config` holds the owner's providers.
 pub async fn command_output(mut process: AgentProcess, mut output: mpsc::Receiver<Output>, wait: Duration) -> Result<Vec<u8>, OutputError> {
+    let ended = read_output(&mut output, wait).await;
+    // Also after its end: what is left of its group goes with it.
+    tokio::spawn(async move { process.stop().await });
+    ended
+}
+
+/// The output of a command as `command_output` reads it, with the process
+/// left to the caller (a stop of the owner can kill it while it runs): its
+/// lines, each with a line end, when it ends with the status 0 within
+/// `wait`.
+pub async fn read_output(output: &mut mpsc::Receiver<Output>, wait: Duration) -> Result<Vec<u8>, OutputError> {
     let deadline = tokio::time::Instant::now() + wait;
-    let mut printed = Vec::new();
-    let mut too_long = false;
-    let ended = loop {
+    let (mut printed, mut too_long) = (Vec::new(), false);
+    loop {
         match tokio::time::timeout_at(deadline, output.recv()).await {
-            Err(_) => break Err(OutputError::Wait(wait)),
+            Err(_) => return Err(OutputError::Wait(wait)),
             Ok(Some(Output::Line(line))) => {
                 printed.extend_from_slice(&line);
                 printed.push(b'\n');
@@ -237,15 +247,12 @@ pub async fn command_output(mut process: AgentProcess, mut output: mpsc::Receive
             Ok(Some(Output::TooLong)) => too_long = true,
             // Nothing is written to it.
             Ok(Some(Output::NotWritten)) => {}
-            Ok(Some(Output::Exit { code: Some(0), .. })) if !too_long => break Ok(printed),
-            Ok(Some(Output::Exit { .. })) if too_long => break Err(OutputError::TooLong),
-            Ok(Some(Output::Exit { code, signal })) => break Err(OutputError::Status { code, signal }),
-            Ok(None) => break Err(OutputError::Status { code: None, signal: None }),
+            Ok(Some(Output::Exit { code: Some(0), .. })) if !too_long => return Ok(printed),
+            Ok(Some(Output::Exit { .. })) if too_long => return Err(OutputError::TooLong),
+            Ok(Some(Output::Exit { code, signal })) => return Err(OutputError::Status { code, signal }),
+            Ok(None) => return Err(OutputError::Status { code: None, signal: None }),
         }
-    };
-    // Also after its end: what is left of its group goes with it.
-    tokio::spawn(async move { process.stop().await });
-    ended
+    }
 }
 
 // ------------------------------------------------------------ the conversation

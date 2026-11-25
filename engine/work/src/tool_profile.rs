@@ -12,6 +12,7 @@
 //! rule 8, 10.6 rule 2).
 
 use pitwall_agent::acp::wire::BUILT_IN_AGENTS;
+use pitwall_agent::hub::MCP_TOOL_PREFIX;
 use pitwall_agent::tools::{self, Family, is_model_name, parse_key};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
@@ -81,7 +82,7 @@ impl Engine {
         // A tool of the hub has its `hub:` key: as a built-in name it would
         // reach `--disallowedTools` past the lock of 10.2 rule 4.
         if let tools::ToolKey::Builtin { name, .. } = &key
-            && name.starts_with("mcp__pitwall__")
+            && name.starts_with(MCP_TOOL_PREFIX)
         {
             return Err(EngineError::invalid(format!("this is not a tool key: {}", set.key)));
         }
@@ -277,7 +278,7 @@ fn key_asks(key: &tools::ToolKey) -> bool {
 fn key_locked(key: &tools::ToolKey) -> bool {
     match key {
         tools::ToolKey::Hub(name) => name == "workspace_info",
-        tools::ToolKey::Builtin { family, name } => *family == Family::Codex && name == "apply_patch",
+        tools::ToolKey::Builtin { family, name } => *family == Family::Codex && name == tools::CODEX_APPLY_PATCH.name,
         _ => false,
     }
 }
@@ -337,9 +338,8 @@ pub fn check_subagent(subagent: &pb::SubAgent) -> Result<(), EngineError> {
     if CLAUDE_AGENT_NAMES.contains(&subagent.name.as_str()) {
         return Err(EngineError::invalid(format!("{} is a built-in agent of Claude", subagent.name)));
     }
-    let family = match subagent.family.as_str() {
-        "claude" => Family::Claude,
-        "opencode" => Family::OpenCode,
+    let family = match Family::from_name(&subagent.family) {
+        Some(family @ (Family::Claude | Family::OpenCode)) => family,
         _ => return Err(EngineError::invalid("the family of a sub-agent is claude or opencode")),
     };
     if subagent.description.is_empty() || subagent.description.len() > SUBAGENT_DESCRIPTION_MAX_BYTES {

@@ -81,12 +81,8 @@ fn status_name(status: pb::TurnStatus) -> String {
 
 /// The result of a completed turn (13.2 rule 9).
 fn completed_text(text: &str, cut: bool, title: &str) -> String {
-    let mut end = text.len().min(RUN_AGENT_RESULT_MAX_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = text[..end].to_string();
-    if cut || end < text.len() {
+    let mut out = pitwall_core::text::head(text, RUN_AGENT_RESULT_MAX_BYTES).to_string();
+    if cut || out.len() < text.len() {
         out.push_str("\n[cut by Bastion]");
     }
     out.push_str(&format!("\n(chat: {title})"));

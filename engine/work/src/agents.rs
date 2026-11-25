@@ -25,10 +25,7 @@ impl Engine {
         let stored = self.store(|s| s.upsert_agent(&agent, now_ms()))?;
         self.tool_agents_changed();
         self.registry().publish(|snapshot| {
-            match snapshot.agents.iter_mut().find(|old| old.agent_id == stored.agent_id) {
-                Some(old) => *old = stored.clone(),
-                None => snapshot.agents.push(stored.clone()),
-            }
+            crate::engine::upsert(&mut snapshot.agents, &stored, |old| old.agent_id == stored.agent_id);
             Some(pb::host_event::Event::AgentUpserted(stored.clone()))
         });
         Ok(stored)

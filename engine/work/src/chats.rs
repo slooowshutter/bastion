@@ -772,12 +772,8 @@ fn preview_of(prompt_id: &str, blocks: &[pb::PromptBlock]) -> pb::QueuedPrompt {
         .map(|block| match &block.block {
             Some(Block::Text(text)) if text.len() > PROMPT_PREVIEW_MAX_BYTES => {
                 cut = true;
-                let mut end = PROMPT_PREVIEW_MAX_BYTES;
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
                 pb::PromptBlock {
-                    block: Some(Block::Text(text[..end].to_string())),
+                    block: Some(Block::Text(pitwall_core::text::head(text, PROMPT_PREVIEW_MAX_BYTES).to_string())),
                 }
             }
             _ => block.clone(),
@@ -903,11 +899,7 @@ fn check_model(model: &str) -> Result<(), EngineError> {
 
 /// "Not a model name: <model>.", the model cut at 64 bytes (13.2 rule 3).
 fn not_a_model(model: &str) -> String {
-    let mut end = model.len().min(64);
-    while !model.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("Not a model name: {}.", &model[..end])
+    format!("Not a model name: {}.", pitwall_core::text::head(model, 64))
 }
 
 fn check_title(title: &str) -> Result<(), EngineError> {
@@ -1084,10 +1076,7 @@ impl State {
                 channel.total += delta.text.len() as u64;
                 channel.text.push_str(&delta.text);
                 if channel.text.len() > OPEN_ITEM_TEXT_MAX_BYTES {
-                    let mut start = channel.text.len() - OPEN_ITEM_TEXT_MAX_BYTES;
-                    while !channel.text.is_char_boundary(start) {
-                        start += 1;
-                    }
+                    let start = channel.text.ceil_char_boundary(channel.text.len() - OPEN_ITEM_TEXT_MAX_BYTES);
                     channel.text.drain(..start);
                 }
                 if delta.estimated_tokens.is_some() {
@@ -1287,10 +1276,7 @@ impl Engine {
             return;
         }
         self.registry().publish(|snapshot| {
-            match snapshot.chats.iter_mut().find(|old| old.chat_id == now.chat_id) {
-                Some(old) => *old = now.clone(),
-                None => snapshot.chats.push(now.clone()),
-            }
+            crate::engine::upsert(&mut snapshot.chats, &now, |old| old.chat_id == now.chat_id);
             Some(Event::ChatUpserted(now.clone()))
         });
         st.published = Some(now);

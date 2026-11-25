@@ -468,7 +468,9 @@ fn done(_: ()) -> Outcome {
     Outcome::Done(pb::Done {})
 }
 
-fn upsert<T: Clone>(list: &mut Vec<T>, item: &T, same: impl Fn(&T) -> bool) {
+/// Puts `item` in the place of the first entry of `list` that is `same`, or
+/// last when none is.
+pub(crate) fn upsert<T: Clone>(list: &mut Vec<T>, item: &T, same: impl Fn(&T) -> bool) {
     match list.iter_mut().find(|old| same(old)) {
         Some(old) => *old = item.clone(),
         None => list.push(item.clone()),
@@ -728,10 +730,8 @@ impl Engine {
 
     /// The projects folder of this host (CONTRACTS-2.md 5.1).
     pub(crate) fn projects_folder(&self) -> PathBuf {
-        let named = std::fs::read(self.paths().settings_file())
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-            .and_then(|settings| settings["projects_folder"].as_str().map(PathBuf::from));
+        let named =
+            crate::chats::engine_settings(self.paths()).and_then(|settings| settings["projects_folder"].as_str().map(PathBuf::from));
         if let Some(named) = named {
             return named;
         }

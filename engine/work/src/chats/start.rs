@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pitwall_agent::decode::{AnyDecoder, capability, decoder_version};
+use pitwall_agent::hub::MCP_TOOL_PREFIX;
 use pitwall_agent::journal::{self, Journal};
 use pitwall_agent::tools::Family;
 use pitwall_agent::{RecordRef, Source, notes};
@@ -96,7 +97,7 @@ impl ToolStart {
 
 /// The built-in list of a `session_started`, without the hub (10.3).
 pub(super) fn builtins_of(tools: &[String]) -> Vec<String> {
-    tools.iter().filter(|name| !name.starts_with("mcp__pitwall__")).cloned().collect()
+    tools.iter().filter(|name| !name.starts_with(MCP_TOOL_PREFIX)).cloned().collect()
 }
 
 /// The JSON of `--agents` (12.3): `model` and `tools` are left out when empty.
@@ -128,7 +129,7 @@ fn disallowed(organization: &HashMap<String, pb::ToolState>, workspace: &HashMap
         .filter(|key| workspace.get(*key).or_else(|| organization.get(*key)) == Some(&pb::ToolState::Off))
         .filter_map(|key| key.strip_prefix("builtin:claude:"))
         // A tool of the hub is never a built-in name (10.2 rule 4, 10.3).
-        .filter(|name| !name.starts_with("mcp__pitwall__"))
+        .filter(|name| !name.starts_with(MCP_TOOL_PREFIX))
         .map(str::to_string)
         .collect()
 }

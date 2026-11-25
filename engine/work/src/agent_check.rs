@@ -440,23 +440,6 @@ pub fn engine_env() -> Vec<(String, String)> {
         .collect()
 }
 
-/// `state/settings.json`, parsed. A file that is not there, or that is not
-/// JSON, is `None`: never an error of the command (the second one is in the
-/// log).
-pub(crate) async fn read_settings(file: &Path) -> Option<Value> {
-    let raw = match tokio::fs::read(file).await {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => {
-            tracing::warn!(file = %file.display(), %error, "the settings file cannot be read");
-            return None;
-        }
-    };
-    serde_json::from_slice(&raw)
-        .inspect_err(|error| tracing::warn!(file = %file.display(), %error, "the settings file is not JSON"))
-        .ok()
-}
-
 impl Engine {
     /// `check_agent { agent_id, account }` (section 2, 3.5).
     ///
@@ -498,13 +481,16 @@ impl Engine {
     /// `find_program` of `agent` with the settings file and the `PATH` of
     /// now, off the runtime. `check_agent` and `open_agent_login` look with it.
     pub(crate) async fn program_of(&self, agent: &pb::Agent) -> Result<Option<PathBuf>, EngineError> {
-        let settings = read_settings(&self.inner.options.paths.settings_file()).await;
+        let paths = self.inner.options.paths.clone();
         let agent_id = agent.agent_id.clone();
         let command0 = agent.command.first().cloned().unwrap_or_default();
         let path = std::env::var_os("PATH");
-        tokio::task::spawn_blocking(move || find_program(&agent_id, &command0, settings.as_ref(), path.as_deref()))
-            .await
-            .map_err(|error| EngineError::internal("the search for the program of an agent", error))
+        tokio::task::spawn_blocking(move || {
+            let settings = crate::chats::engine_settings(&paths);
+            find_program(&agent_id, &command0, settings.as_ref(), path.as_deref())
+        })
+        .await
+        .map_err(|error| EngineError::internal("the search for the program of an agent", error))
     }
 
     /// Step 2 of `check_agent`: whether `agent` takes `account` (13.1).

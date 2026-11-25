@@ -49,9 +49,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pitwall_agent::acp::process::{self, Configured, Conversation, OutputError, Setup, Step, Waits};
+use pitwall_agent::acp::process::{self, Configured, Conversation, Setup, Step, Waits};
 use pitwall_agent::acp::wire::{self, Block, OpencodeConfig};
-use pitwall_agent::claude::driver::{AgentProcess, Output};
+use pitwall_agent::claude::driver::AgentProcess;
 use pitwall_agent::tools::Family;
 use pitwall_agent::{Source, rpc};
 use pitwall_core::EngineError;
@@ -60,7 +60,6 @@ use pitwall_protocol::pb;
 use pitwall_protocol::pb::prompt_block::Block as PromptBlock;
 use pitwall_store::ProjectRow;
 use serde_json::Value;
-use tokio::sync::mpsc;
 
 use super::start::{AGENTS_TOO_LARGE, ToolStart};
 use super::{Chat, Failed, IMAGE_TYPES, Picture, Program, Recorded, State, approval_note, hub_tool, start_instruction};
@@ -265,31 +264,6 @@ struct SidePlace<'a> {
     workspace: &'a pb::Workspace,
     project: &'a ProjectRow,
     plain: bool,
-}
-
-/// What a side command printed, as `process::command_output` reads it,
-/// with the process left to the caller, so that a stop of the owner can
-/// kill it while it runs: its lines, each with a line end, when it ends
-/// with the status 0 within `wait`.
-async fn side_output(output: &mut mpsc::Receiver<Output>, wait: Duration) -> Result<Vec<u8>, OutputError> {
-    let deadline = tokio::time::Instant::now() + wait;
-    let (mut printed, mut too_long) = (Vec::new(), false);
-    loop {
-        match tokio::time::timeout_at(deadline, output.recv()).await {
-            Err(_) => return Err(OutputError::Wait(wait)),
-            Ok(Some(Output::Line(line))) => {
-                printed.extend_from_slice(&line);
-                printed.push(b'\n');
-            }
-            Ok(Some(Output::TooLong)) => too_long = true,
-            // Nothing is written to it.
-            Ok(Some(Output::NotWritten)) => {}
-            Ok(Some(Output::Exit { code: Some(0), .. })) if !too_long => return Ok(printed),
-            Ok(Some(Output::Exit { .. })) if too_long => return Err(OutputError::TooLong),
-            Ok(Some(Output::Exit { code, signal })) => return Err(OutputError::Status { code, signal }),
-            Ok(None) => return Err(OutputError::Status { code: None, signal: None }),
-        }
-    }
 }
 
 impl Engine {
@@ -657,7 +631,7 @@ impl Engine {
                 }
             }
         };
-        let printed = side_output(&mut output, wait).await;
+        let printed = process::read_output(&mut output, wait).await;
         // Also after its end: what is left of its group is killed before
         // the lock is free, so a stop, an archive or a retry that comes next
         // finds nothing of it. A stop of the owner took it out already, and

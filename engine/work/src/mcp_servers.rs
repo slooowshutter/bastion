@@ -1789,11 +1789,7 @@ fn with_lines(secrets: Vec<Secret>) -> Vec<Secret> {
 async fn emit(log: &mut StderrLog, tail: &mut Vec<u8>, line: &mut Vec<u8>, read_end: &mut Vec<u8>, hidden: &[Secret]) -> bool {
     let clean = redact(tail, line, hidden);
     let text = String::from_utf8_lossy(&clean);
-    let mut end = text.len().min(AGENT_STDERR_LINE_MAX);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = text[..end].as_bytes().to_vec();
+    let mut out = pitwall_core::text::head(&text, AGENT_STDERR_LINE_MAX).as_bytes().to_vec();
     out.push(b'\n');
     *tail = std::mem::take(read_end);
     line.clear();

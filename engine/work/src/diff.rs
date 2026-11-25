@@ -554,11 +554,7 @@ fn cut_text(mut text: String) -> (String, bool) {
     match head.iter().rposition(|byte| *byte == b'\n') {
         Some(at) => text.truncate(at + 1),
         None => {
-            let mut at = DIFF_FILE_MAX_BYTES;
-            while at > 0 && !text.is_char_boundary(at) {
-                at -= 1;
-            }
-            text.truncate(at);
+            pitwall_core::text::shorten(&mut text, DIFF_FILE_MAX_BYTES);
         }
     }
     (text, true)
