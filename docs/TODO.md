@@ -7749,6 +7749,15 @@ Asked by the owner on 21 Nov, on a voice call, then narrowed the same evening in
 
 **The goal, in his words.** On the call: "I need to be able to walk in the street, talk to an agent, that can then classify all those things into the dashboard of the app." In the chat: "I just want to be able to talk to an agent that IDs brainstorm with it and then it to write all those stuff so I can access them later on because I'll do all my ideas." Mid effort, very high impact: "I would be ten times more productive if I can just start and talk to my agent." Why voice: he thinks the next way to work with agents is voice plus a visual UI, not reading and writing text.
 
+**Why it matters: creativity. Hyper important.** Added by the owner on 21 Nov, as the reason for the whole voice agent. In his words: "we keep saying AI cannot be creative as us, so then maybe they can help us extract our creativity by having voice." And: "The voice agent can help the user be more creative by talking to them and exploring ideas, going on walk, putting music on."
+
+- **A partner that pulls ideas out of you.** It talks, encourages, explores, and makes you think further about an idea in real time, with more knowledge than you have alone.
+- **Hit the wall early, not after 6 months.** It knows the known limits of a field, so it can tell you on day one that a path is impossible, before you spend months on it.
+- **Your ideas stay yours.** It pushes on ideas that AI does not know yet. It helps you be more creative; it does not replace your creativity.
+- **For everyone, not only the owner.** Any user of Bastion can go for a walk with music on and think out loud with it.
+
+This is the bar for every choice in 73 and 74: the agent asks back and pushes on the idea (73.1) because the goal is more and better ideas, not a transcript.
+
 **Why version 1 first.** With it, "at least the backbone of the app is usable", so the rest of the app can be built through the app.
 
 **No Chief in version 1.** Chief is not built: there is no Chief in `engine/` or `apple/`, only in the web design (`testing-ui/`). The owner, 21 Nov: "We don't need to make the chief maybe then. We need to make just the ideas and the dashboard." So version 1 talks to no other agent: it does not start work, send orders to a workspace or open PRs. Orders by voice ("make a PR for X") wait for Chief (74.3).
