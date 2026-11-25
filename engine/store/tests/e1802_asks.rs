@@ -201,3 +201,24 @@ fn e1802_the_day_of_an_idea_is_on_the_clock_of_the_host() {
     assert_eq!(store.idea_day(&id(1)).expect("read"), Some("05 11 2026".into()));
     assert_eq!(store.idea_day(&id(2)).expect("read"), None);
 }
+
+/// A stored JSON that does not parse makes `json_extract` fail: the read
+/// gives the post with no day, so the engine reads the JSON on its own.
+#[test]
+fn e1802_a_post_whose_json_does_not_parse_is_read_with_no_day() {
+    let (_dir, store, conn) = store();
+    conn.execute(
+        "INSERT INTO x_post (post_id, seq, json, author_username, author_name, text, saved_ms) VALUES ('31', 1, '{\"data\": ', 'sam', 'Sam', '', 5)",
+        [],
+    )
+    .expect("a post");
+    assert_eq!(
+        store.build_post("31").expect("read"),
+        Some(BuildPost {
+            json: "{\"data\": ".into(),
+            author_username: "sam".into(),
+            author_name: "Sam".into(),
+            day: String::new(),
+        })
+    );
+}

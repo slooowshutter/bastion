@@ -9,17 +9,25 @@
 //! title) and its first message (`send_prompt`). A step that fails ends the
 //! ask `failed` with its cause; what was made stays.
 //!
-//! An ask is `starting` only while its task runs in this process
-//! (`RUNNING`). Any other `starting` ask was left by an engine that stopped:
-//! `list_asks` and `start_build`, the only readers of an ask, mark it
-//! `failed` before they read (5.1).
+//! An ask is `starting` only while its task runs in this process (`LIVE`).
+//! Any other `starting` ask was left by an engine that stopped: `list_asks`
+//! and `start_build`, the only readers of an ask, mark it `failed` before
+//! they read (5.1). An end that the store refused twice waits in `LIVE`:
+//! those readers show it and write it, so it never reads as a restart. A
+//! panic in the work ends the ask with a problem of its own.
+//!
+//! The files go into the worktree through folders opened with no link
+//! followed, and only as new files: a `.context` of the repository that is a
+//! link, or holds one, cannot send them out of the worktree.
 //!
 //! The text of a post is read as X shows it, as `XPostContent` reads it
 //! (CONTRACTS-18.md 8.1): the long text when there is one, `&amp;` and its
 //! kin read, X's `t.co` links as the address they stand for, and the links
 //! to the post's own media and to the quoted post taken out.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Write;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -36,13 +44,23 @@ use pitwall_protocol::pb::{ErrorCode, WorkspaceState};
 use pitwall_store::SharedStore;
 use pitwall_store::asks::{BuildMedium, BuildPost};
 use pitwall_term::registry::Caller;
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 use serde_json::Value;
 use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::task::JoinHandle;
 
+use crate::chats::{check_argument, check_model};
 use crate::engine::{Engine, failed, now_ms};
 
 /// The problem of an ask that an engine left `starting` (5.1).
 const RESTARTED: &str = "Bastion restarted before the work started.";
+
+/// The problem of an ask whose work panicked: a fault of Bastion.
+const PANICKED: &str = "Bastion hit an error while it worked on this ask.";
+
+/// The problem of an ask whose worktree holds no folder at `.context`.
+const NOT_A_FOLDER: &str = "The workspace's .context is not a folder.";
 
 /// The characters of a post's text in its title (5.3).
 const TITLE_TEXT_CHARS: usize = 60;
@@ -54,20 +72,30 @@ const READY_WAIT: Duration = BUILD_READY_WAIT;
 #[cfg(test)]
 const READY_WAIT: Duration = Duration::from_millis(300);
 
-/// The asks whose task runs in this process.
-static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-fn running() -> MutexGuard<'static, BTreeSet<String>> {
-    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+/// The asks of this process that the store does not hold as they are.
+struct Live {
+    /// Those whose task runs.
+    running: BTreeSet<String>,
+    /// Those that ended, whose end the store refused, by their ID.
+    unsaved: BTreeMap<String, pb::Ask>,
 }
 
-/// Keeps an ask in `RUNNING` until the task that owns it ends, or is
+static LIVE: Mutex<Live> = Mutex::new(Live {
+    running: BTreeSet::new(),
+    unsaved: BTreeMap::new(),
+});
+
+fn live() -> MutexGuard<'static, Live> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps an ask in `LIVE.running` until the task that owns it ends, or is
 /// dropped before it ran.
 struct Held(String);
 
 impl Drop for Held {
     fn drop(&mut self) {
-        running().remove(&self.0);
+        live().running.remove(&self.0);
     }
 }
 
@@ -79,10 +107,10 @@ impl Engine {
             return Err(EngineError::invalid("ask_id must be a UUID in lower case"));
         }
         let names = self.device_names().await;
-        self.fail_left_asks()?;
+        let unsaved = self.settle_asks()?;
         // A retry: the stored ask, and nothing else.
         if let Some(stored) = self.store(|s| s.ask(&start.ask_id))? {
-            return Ok(named(stored, &names));
+            return Ok(named(known(stored, &unsaved), &names));
         }
         let source = match &start.source {
             Some(Asked::IdeaId(idea_id)) => {
@@ -93,6 +121,10 @@ impl Engine {
                 Source::Idea { idea, day: day_text(&day) }
             }
             Some(Asked::XPostId(post_id)) => {
+                // It names a folder of the worktree: X's IDs are digits.
+                if post_id.is_empty() || !post_id.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(EngineError::invalid("x_post_id must be the digits of a post of X"));
+                }
                 let stored = self
                     .store(|s| s.build_post(post_id))?
                     .ok_or_else(|| EngineError::not_found("This post is not on the host."))?;
@@ -108,8 +140,9 @@ impl Engine {
                 "a plain folder has one workspace, and it cannot get more",
             ));
         }
-        // As `create_chat` takes the agent: empty is `claude`. Checked now,
-        // so a workspace is not made for an agent that is not there.
+        // As `create_chat` takes the agent, the model and the effort (empty:
+        // `claude` and the defaults). Checked now, so no workspace is made
+        // for a chat that cannot start.
         let agent = match start.agent.as_str() {
             "" => "claude",
             named => named,
@@ -117,6 +150,8 @@ impl Engine {
         if self.store(|s| s.agent(agent))?.is_none() {
             return Err(EngineError::not_found(format!("no agent {agent}")));
         }
+        check_model(&start.model)?;
+        check_argument("the effort", &start.effort)?;
         if start.note.len() > BUILD_NOTE_MAX_BYTES {
             return Err(EngineError::invalid(format!("note must be at most {BUILD_NOTE_MAX_BYTES} bytes")));
         }
@@ -139,16 +174,16 @@ impl Engine {
         };
         // No await from the insert to the spawn: a stored ask always has its task.
         let held = {
-            let mut ids = running();
+            let mut held_ids = live();
             if !self.store(|s| s.insert_ask(&ask, &start.effort))? {
-                drop(ids);
+                drop(held_ids);
                 // Another `start_build` with this ID stored it first.
                 let stored = self
                     .store(|s| s.ask(&ask.ask_id))?
                     .ok_or_else(|| EngineError::internal("an ask", "it is not stored after its insert"))?;
                 return Ok(named(stored, &names));
             }
-            ids.insert(ask.ask_id.clone());
+            held_ids.running.insert(ask.ask_id.clone());
             Held(ask.ask_id.clone())
         };
         let chat = pb::CreateChat {
@@ -165,25 +200,35 @@ impl Engine {
     /// `list_asks` (5.4), newest first.
     pub(crate) async fn list_asks(&self) -> Result<pb::Asks, EngineError> {
         let names = self.device_names().await;
-        self.fail_left_asks()?;
+        let unsaved = self.settle_asks()?;
         let asks = self.store(|s| s.list_asks())?;
         Ok(pb::Asks {
-            asks: asks.into_iter().map(|ask| named(ask, &names)).collect(),
+            asks: asks.into_iter().map(|ask| named(known(ask, &unsaved), &names)).collect(),
         })
     }
 
-    /// Marks `failed` every ask `starting` whose task does not run in this
-    /// process: an engine that stopped left it (5.1). `RUNNING` is held
-    /// across the write, so an ask stored meanwhile is not marked.
-    fn fail_left_asks(&self) -> Result<(), EngineError> {
-        let ids = running();
-        let running: Vec<String> = ids.iter().cloned().collect();
-        let marked = self.store(|s| s.fail_starting_asks(&running, RESTARTED))?;
-        drop(ids);
+    /// Writes each end that the store refused before, then marks `failed`
+    /// every ask `starting` that this process does not hold: an engine that
+    /// stopped left it (5.1). `LIVE` is held across the writes, so an ask
+    /// stored meanwhile is not marked. Gives the ends that the store still
+    /// refuses.
+    fn settle_asks(&self) -> Result<Vec<pb::Ask>, EngineError> {
+        let mut held = live();
+        held.unsaved.retain(|_, end| match self.store(|s| s.update_ask(end)) {
+            Ok(()) => false,
+            Err(error) => {
+                tracing::error!(%error, ask_id = %end.ask_id, "the end of an ask could not be saved again");
+                true
+            }
+        });
+        let held_ids: Vec<String> = held.running.iter().chain(held.unsaved.keys()).cloned().collect();
+        let marked = self.store(|s| s.fail_starting_asks(&held_ids, RESTARTED))?;
+        let unsaved = held.unsaved.values().cloned().collect();
+        drop(held);
         if marked > 0 {
             tracing::warn!(marked, "asks that a stopped engine left starting are failed");
         }
-        Ok(())
+        Ok(unsaved)
     }
 
     /// The name of each device of the devices file, by its ID. A file that
@@ -205,22 +250,62 @@ impl Engine {
         devices.into_iter().map(|device| (device.device_id, device.name)).collect()
     }
 
-    /// The work after the answer (5.1 steps 1 to 5), then the state of the
-    /// ask. `held` keeps it in `RUNNING` until that state is written.
-    async fn run_build(self, mut ask: pb::Ask, chat: pb::CreateChat, source: Source, held: Held) {
-        match self.ask_steps(&mut ask, chat, source).await {
-            Ok(()) => {
-                ask.state = "started".to_string();
-                tracing::info!(ask_id = %ask.ask_id, workspace_id = %ask.workspace_id, chat_id = %ask.chat_id, "a Build it started its agent");
+    /// The work after the answer (5.1 steps 1 to 5), in a task of its own so
+    /// that a panic there still ends the ask, then its end.
+    async fn run_build(self, ask: pb::Ask, chat: pb::CreateChat, source: Source, held: Held) {
+        let (engine, mut working) = (self.clone(), ask.clone());
+        let steps = tokio::spawn(async move {
+            let outcome = engine.ask_steps(&mut working, chat, source).await;
+            (working, outcome)
+        });
+        self.end_build(ask, steps, held).await;
+    }
+
+    /// Writes how the ask `ask` ended, from `steps`, the task of its steps.
+    /// A panic there fails it with `PANICKED`, with what was saved of it.
+    /// `held` keeps it in `LIVE` until its end is written or kept.
+    async fn end_build(&self, ask: pb::Ask, steps: JoinHandle<(pb::Ask, Result<(), String>)>, held: Held) {
+        let end = match steps.await {
+            Ok((mut end, Ok(()))) => {
+                end.state = "started".to_string();
+                tracing::info!(ask_id = %end.ask_id, workspace_id = %end.workspace_id, chat_id = %end.chat_id, "a Build it started its agent");
+                end
             }
-            Err(problem) => {
-                ask.state = "failed".to_string();
-                ask.problem = problem;
-                tracing::warn!(ask_id = %ask.ask_id, workspace_id = %ask.workspace_id, problem = %ask.problem, "a Build it failed");
+            Ok((mut end, Err(problem))) => {
+                end.state = "failed".to_string();
+                end.problem = problem;
+                tracing::warn!(ask_id = %end.ask_id, workspace_id = %end.workspace_id, problem = %end.problem, "a Build it failed");
+                end
+            }
+            Err(error) => {
+                tracing::error!(%error, ask_id = %ask.ask_id, "the work of a Build it panicked");
+                // The workspace and the chat, once made, are on the stored ask.
+                let stored = self.store(|s| s.ask(&ask.ask_id)).unwrap_or_else(|error| {
+                    tracing::error!(%error, ask_id = %ask.ask_id, "an ask could not be read");
+                    None
+                });
+                pb::Ask {
+                    state: "failed".to_string(),
+                    problem: PANICKED.to_string(),
+                    ..stored.unwrap_or(ask)
+                }
+            }
+        };
+        self.save_end(end);
+        drop(held);
+    }
+
+    /// Writes how an ask ended, once more when the store refuses the first
+    /// write. When it refuses both, the end waits in `LIVE` for the next
+    /// reader of the asks (`settle_asks`).
+    fn save_end(&self, end: pb::Ask) {
+        for attempt in 1..=2 {
+            match self.store(|s| s.update_ask(&end)) {
+                Ok(()) => return,
+                Err(error) => tracing::error!(%error, ask_id = %end.ask_id, attempt, "the end of an ask could not be saved"),
             }
         }
-        self.save_ask(&ask);
-        drop(held);
+        live().unsaved.insert(end.ask_id.clone(), end);
     }
 
     /// Steps 1 to 4 of 5.1. The workspace and the chat are saved on the ask
@@ -241,13 +326,11 @@ impl Engine {
         self.save_ask(ask);
         self.wait_build_ready(&ask.workspace_id, events).await?;
 
-        let context = self.paths().workspace(&ask.workspace_id).join(".context");
+        let worktree = self.paths().workspace(&ask.workspace_id);
         let (store, media) = (self.inner.options.store.clone(), self.paths().state().join("x-media"));
-        tokio::task::spawn_blocking(move || source.write(&store, &media, &context))
+        tokio::task::spawn_blocking(move || source.write(&store, &media, &worktree))
             .await
-            .map_err(|error| error.to_string())
-            .and_then(|written| written)
-            .map_err(|cause| one_line(&format!("The files could not be written to .context: {cause}")))?;
+            .unwrap_or_else(|error| Err(files_problem(error)))?;
 
         let not_started = |error: EngineError| one_line(&format!("The agent could not start: {}", error.message));
         chat.workspace_id = ask.workspace_id.clone();
@@ -323,6 +406,11 @@ impl Engine {
     }
 }
 
+/// `ask` as this process knows it: its end, when the store refused it.
+fn known(ask: pb::Ask, unsaved: &[pb::Ask]) -> pb::Ask {
+    unsaved.iter().find(|end| end.ask_id == ask.ask_id).cloned().unwrap_or(ask)
+}
+
 /// `ask` with the name of its device.
 fn named(mut ask: pb::Ask, names: &HashMap<String, String>) -> pb::Ask {
     ask.device_name = names.get(&ask.device_id).cloned().unwrap_or_default();
@@ -370,38 +458,52 @@ impl Source {
         }
     }
 
-    /// The files of 5.1 step 3 into `context`, the `.context/` of the
-    /// worktree: the media of a post from `media`, the `state/x-media/` of
-    /// the host, and the photos of an idea from the store. A blocking call.
-    fn write(&self, store: &SharedStore, media: &Path, context: &Path) -> Result<(), String> {
-        let lock = || store.lock().map_err(|_| "the store lock is poisoned".to_string());
+    /// The files of 5.1 step 3 into the `.context/` of `worktree`: the
+    /// media of a post from `media`, the `state/x-media/` of the host, and
+    /// the photos of an idea from the store. Each folder is opened with no
+    /// link followed and each file is made new, never through a link and
+    /// never over a file that is there. A blocking call. `Err`: the problem.
+    fn write(&self, store: &SharedStore, media: &Path, worktree: &Path) -> Result<(), String> {
+        let worktree = rustix::fs::open(worktree, folder_flags(), Mode::empty())
+            .map_err(|error| files_problem(format!("the worktree: {}", std::io::Error::from(error))))?;
+        let context = match folder_in(&worktree, ".context") {
+            Ok(context) => context,
+            Err(Errno::LOOP | Errno::NOTDIR) => return Err(NOT_A_FOLDER.to_string()),
+            Err(error) => return Err(files_problem(format!(".context: {}", std::io::Error::from(error)))),
+        };
+        let folder = match self {
+            Source::Post(post) => post.folder(),
+            Source::Idea { idea, .. } => format!("idea-{}", idea.idea_id),
+        };
+        let dir = folder_in(&context, &folder).map_err(|error| files_problem(format!("{folder}: {}", std::io::Error::from(error))))?;
+        let put = |name: &str, data: &[u8]| {
+            new_file(&dir, name)
+                .and_then(|mut file| file.write_all(data))
+                .map_err(|error| files_problem(format!("{folder}/{name}: {error}")))
+        };
+        let lock = || store.lock().map_err(|_| files_problem("the store lock is poisoned"));
         match self {
             Source::Post(post) => {
-                let folder = post.folder();
-                let dir = context.join(&folder);
-                std::fs::create_dir_all(&dir).map_err(|error| format!("{folder}: {error}"))?;
-                write_file(&dir, &folder, "post.json", post.json.as_bytes())?;
-                let media_rows = lock()?.build_media(&post.post_id).map_err(|error| error.to_string())?;
-                for row in media_rows.iter().filter(|row| row.state == "stored") {
-                    // A plain file name, never a path out of either folder.
-                    if row.file.is_empty() || row.file.contains('/') || row.file.starts_with('.') {
-                        return Err(format!("the medium {} has no file name", row.media_key));
+                put("post.json", post.json.as_bytes())?;
+                let rows = lock()?.build_media(&post.post_id).map_err(files_problem)?;
+                for row in rows.iter().filter(|row| row.state == "stored") {
+                    if !plain_medium_name(&row.file) {
+                        return Err(files_problem(format!("the medium {} has no plain file name", row.media_key)));
                     }
-                    std::fs::copy(media.join(&row.file), dir.join(&row.file)).map_err(|error| format!("{folder}/{}: {error}", row.file))?;
+                    std::fs::File::open(media.join(&row.file))
+                        .and_then(|mut from| std::io::copy(&mut from, &mut new_file(&dir, &row.file)?))
+                        .map_err(|error| files_problem(format!("{folder}/{}: {error}", row.file)))?;
                 }
-                write_file(&dir, &folder, "post.md", post_markdown(post, &media_rows).as_bytes())
+                put("post.md", post_markdown(post, &rows).as_bytes())
             }
             Source::Idea { idea, day } => {
-                let folder = format!("idea-{}", idea.idea_id);
-                let dir = context.join(&folder);
-                std::fs::create_dir_all(&dir).map_err(|error| format!("{folder}: {error}"))?;
-                write_file(&dir, &folder, "idea.md", idea_markdown(idea, day).as_bytes())?;
+                put("idea.md", idea_markdown(idea, day).as_bytes())?;
                 for photo in &idea.photos {
                     let data = lock()?
                         .idea_photo_data(&photo.photo_id)
-                        .map_err(|error| error.to_string())?
-                        .ok_or_else(|| format!("the photo {} is not on the host", photo.photo_id))?;
-                    write_file(&dir, &folder, &format!("{}.jpg", photo.photo_id), &data.data)?;
+                        .map_err(files_problem)?
+                        .ok_or_else(|| files_problem(format!("the photo {} is not on the host", photo.photo_id)))?;
+                    put(&format!("{}.jpg", photo.photo_id), &data.data)?;
                 }
                 Ok(())
             }
@@ -409,9 +511,37 @@ impl Source {
     }
 }
 
-/// Writes `name` in `dir`; an error names it under `.context/<folder>`.
-fn write_file(dir: &Path, folder: &str, name: &str, data: &[u8]) -> Result<(), String> {
-    std::fs::write(dir.join(name), data).map_err(|error| format!("{folder}/{name}: {error}"))
+/// The problem of files that could not be written, on one line.
+fn files_problem(cause: impl std::fmt::Display) -> String {
+    one_line(&format!("The files could not be written to .context: {cause}"))
+}
+
+/// Opens a folder for `folder_in` and `new_file`: never through a link.
+fn folder_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
+/// The folder `name` of the open folder `parent`, made when it is not
+/// there, and opened only when it is a folder, not a link to one.
+fn folder_in(parent: impl AsFd, name: &str) -> rustix::io::Result<OwnedFd> {
+    match rustix::fs::mkdirat(&parent, name, Mode::from_raw_mode(0o755)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(error) => return Err(error),
+    }
+    rustix::fs::openat(&parent, name, folder_flags(), Mode::empty())
+}
+
+/// A new file `name` in the open folder `dir`: refused when anything has
+/// that name, a link included.
+fn new_file(dir: impl AsFd, name: &str) -> std::io::Result<std::fs::File> {
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(rustix::fs::openat(&dir, name, flags, Mode::from_raw_mode(0o644))?.into())
+}
+
+/// True for a name of `state/x-media/` that is a plain file name, and none
+/// of the files that a Build it writes beside the media.
+fn plain_medium_name(file: &str) -> bool {
+    !file.is_empty() && !file.starts_with('.') && !file.contains(['/', '\\', '\0']) && file != "post.json" && file != "post.md"
 }
 
 /// A post as the message and `post.md` say it (5.2).
@@ -1183,8 +1313,181 @@ mod tests {
         );
         let workspace = engine.workspace(&ended.workspace_id).expect("the workspace stays");
         assert_eq!(workspace.state, WorkspaceState::Creating as i32);
-        assert!(!running().contains(&ask.ask_id));
+        assert!(!live().running.contains(&ask.ask_id));
         let listed = engine.list_asks().await.expect("the asks").asks;
         assert_eq!(listed, [ended]);
+    }
+
+    #[test]
+    fn e1802_media_names_that_are_not_plain_are_refused() {
+        for plain in ["3_9.jpg", "13_8.mp4", "13_8-preview.jpg", "post.json.jpg"] {
+            assert!(plain_medium_name(plain), "{plain:?}");
+        }
+        for odd in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "a/b.jpg",
+            "../x.jpg",
+            "a\\b.jpg",
+            "a\0.jpg",
+            "post.json",
+            "post.md",
+        ] {
+            assert!(!plain_medium_name(odd), "{odd:?}");
+        }
+    }
+
+    /// Fix 1 of the review: the files go only into real folders of the
+    /// worktree, never through a link and never over a file that is there.
+    #[test]
+    fn e1802_files_go_only_into_real_folders_of_the_worktree() {
+        let dir = tempfile::Builder::new().prefix("pw1802f").tempdir_in("/tmp").expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        let store: SharedStore = Arc::new(Mutex::new(Store::open_in_memory(1_000).expect("store")));
+        let (outside, media) = (top.join("outside"), top.join("x-media"));
+        std::fs::create_dir_all(&outside).expect("outside");
+        let post = Source::Post(long_post());
+        let folder = "x-post-2124050001112223334";
+        let worktree = |name: &str| {
+            let worktree = top.join(name);
+            std::fs::create_dir_all(&worktree).expect("worktree");
+            worktree
+        };
+        let empty = |path: &Path| std::fs::read_dir(path).expect("a folder").next().is_none();
+
+        // `.context` a link to a folder out of the worktree, or a file.
+        let linked = worktree("linked");
+        std::os::unix::fs::symlink(&outside, linked.join(".context")).expect("link");
+        assert_eq!(post.write(&store, &media, &linked), Err(NOT_A_FOLDER.to_string()));
+        let filed = worktree("filed");
+        std::fs::write(filed.join(".context"), "a file").expect("file");
+        assert_eq!(post.write(&store, &media, &filed), Err(NOT_A_FOLDER.to_string()));
+
+        // The folder of the post a link.
+        let inner = worktree("inner");
+        std::fs::create_dir_all(inner.join(".context")).expect("context");
+        std::os::unix::fs::symlink(&outside, inner.join(".context").join(folder)).expect("link");
+        let problem = post.write(&store, &media, &inner).expect_err("a link");
+        assert!(
+            problem.starts_with(&format!("The files could not be written to .context: {folder}: ")),
+            "{problem}"
+        );
+        assert!(empty(&outside));
+
+        // A file of the post there already, as a link out: not followed, not written over.
+        let held = worktree("held");
+        std::fs::create_dir_all(held.join(".context").join(folder)).expect("folder");
+        std::fs::write(outside.join("kept.json"), "kept").expect("kept");
+        std::os::unix::fs::symlink(outside.join("kept.json"), held.join(".context").join(folder).join("post.json")).expect("link");
+        let problem = post.write(&store, &media, &held).expect_err("a file there");
+        assert!(
+            problem.starts_with(&format!("The files could not be written to .context: {folder}/post.json: ")),
+            "{problem}"
+        );
+        assert_eq!(std::fs::read_to_string(outside.join("kept.json")).expect("kept"), "kept");
+
+        // A worktree with no `.context` yet: it is made, and the files in it.
+        let fresh = worktree("fresh");
+        post.write(&store, &media, &fresh).expect("written");
+        let mut names: Vec<String> = std::fs::read_dir(fresh.join(".context").join(folder))
+            .expect("the folder")
+            .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["post.json", "post.md"]);
+        let idea = Source::Idea {
+            idea: idea(true),
+            day: String::new(),
+        };
+        let linked_idea = worktree("linked-idea");
+        std::os::unix::fs::symlink(&outside, linked_idea.join(".context")).expect("link");
+        assert_eq!(idea.write(&store, &media, &linked_idea), Err(NOT_A_FOLDER.to_string()));
+        assert_eq!(std::fs::read_dir(&outside).expect("outside").count(), 1);
+    }
+
+    /// The ask `ask_id`, stored `starting` with a workspace made, and held
+    /// as its task holds it.
+    fn stored_ask(engine: &Engine, ask_id: &str) -> (pb::Ask, Held) {
+        let ask = pb::Ask {
+            ask_id: ask_id.to_string(),
+            door: "idea".into(),
+            source_id: "i".into(),
+            source_title: "A walk app".into(),
+            project_id: "p".into(),
+            agent: "claude".into(),
+            state: "starting".into(),
+            ..Default::default()
+        };
+        engine.store(|s| s.insert_ask(&ask, "")).expect("the ask");
+        let made = pb::Ask {
+            workspace_id: "w-made".into(),
+            ..ask.clone()
+        };
+        engine.store(|s| s.update_ask(&made)).expect("the workspace");
+        live().running.insert(ask_id.to_string());
+        (ask, Held(ask_id.to_string()))
+    }
+
+    fn fault() -> (pb::Ask, Result<(), String>) {
+        panic!("e1802: a fault in the work of an ask")
+    }
+
+    /// Fix 6 of the review: a panic in the work fails the ask with its own
+    /// problem, with what was saved of it, and it never reads as a restart.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1802_a_panic_in_the_work_fails_the_ask_with_its_own_problem() {
+        let (_dir, engine) = test_engine().await;
+        let ask_id = new_id();
+        let (ask, held) = stored_ask(&engine, &ask_id);
+        engine.end_build(ask, tokio::spawn(async { fault() }), held).await;
+        let ended = engine.store(|s| s.ask(&ask_id)).expect("read").expect("the ask");
+        assert_eq!(
+            (ended.state.as_str(), ended.problem.as_str(), ended.workspace_id.as_str()),
+            ("failed", PANICKED, "w-made")
+        );
+        assert!(!live().running.contains(&ask_id));
+        assert_eq!(engine.list_asks().await.expect("the asks").asks, [ended]);
+    }
+
+    /// Fix 6 of the review: an end that the store refuses twice is kept, the
+    /// list shows it, it is not marked as a restart, and the next reader
+    /// writes it once the store takes it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1802_an_end_the_store_refuses_is_kept_shown_and_written_later() {
+        let (_dir, engine) = test_engine().await;
+        let ask_id = new_id();
+        let (ask, held) = stored_ask(&engine, &ask_id);
+        let conn = rusqlite::Connection::open(engine.paths().store()).expect("a second connection");
+        conn.busy_timeout(Duration::from_secs(5)).expect("the busy wait");
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER e1802_full BEFORE UPDATE ON ask WHEN OLD.ask_id = '{ask_id}'
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;"
+        ))
+        .expect("the trigger");
+        let started = pb::Ask {
+            state: "starting".into(),
+            workspace_id: "w-made".into(),
+            chat_id: "c-made".into(),
+            ..ask.clone()
+        };
+        engine.end_build(ask, tokio::spawn(async move { (started, Ok(())) }), held).await;
+        let stored = engine.store(|s| s.ask(&ask_id)).expect("read").expect("the ask");
+        assert_eq!(stored.state, "starting");
+        assert!(!live().running.contains(&ask_id));
+
+        let shown = engine.list_asks().await.expect("the asks").asks;
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            (shown[0].state.as_str(), shown[0].problem.as_str(), shown[0].chat_id.as_str()),
+            ("started", "", "c-made")
+        );
+        assert_eq!(engine.store(|s| s.ask(&ask_id)).expect("read").expect("the ask").state, "starting");
+
+        conn.execute_batch("DROP TRIGGER e1802_full;").expect("no trigger");
+        assert_eq!(engine.list_asks().await.expect("the asks").asks, shown);
+        assert_eq!(engine.store(|s| s.ask(&ask_id)).expect("read"), Some(shown[0].clone()));
+        assert!(!live().unsaved.contains_key(&ask_id));
     }
 }

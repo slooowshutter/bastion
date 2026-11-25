@@ -511,6 +511,17 @@ async fn e1802_each_refusal_stores_nothing() {
             ErrorCode::NotFound,
             "This post is not on the host.",
         ),
+        // A post ID names a folder of the worktree: digits only.
+        (
+            start(&new_id(), Source::XPostId(String::new()), &project.project_id, ""),
+            ErrorCode::InvalidArgument,
+            "x_post_id must be the digits of a post of X",
+        ),
+        (
+            start(&new_id(), Source::XPostId("12/../../x".into()), &project.project_id, ""),
+            ErrorCode::InvalidArgument,
+            "x_post_id must be the digits of a post of X",
+        ),
         (
             start(&new_id(), post(), "no-such-project", ""),
             ErrorCode::NotFound,
@@ -531,6 +542,29 @@ async fn e1802_each_refusal_stores_nothing() {
             }),
             ErrorCode::NotFound,
             "no agent nope",
+        ),
+        // The model and the effort as `create_chat` checks them, before any workspace.
+        (
+            Body::StartBuild(pb::StartBuild {
+                ask_id: new_id(),
+                source: Some(post()),
+                project_id: project.project_id.clone(),
+                model: "not a model".into(),
+                ..Default::default()
+            }),
+            ErrorCode::InvalidArgument,
+            "Not a model name: not a model.",
+        ),
+        (
+            Body::StartBuild(pb::StartBuild {
+                ask_id: new_id(),
+                source: Some(post()),
+                project_id: project.project_id.clone(),
+                effort: "--dangerously".into(),
+                ..Default::default()
+            }),
+            ErrorCode::InvalidArgument,
+            "the effort has at most 64 characters, with no space, and it does not start with -",
         ),
         (
             start(&new_id(), post(), &project.project_id, &long_note),
@@ -576,6 +610,48 @@ async fn e1802_a_workspace_that_fails_fails_the_ask_and_stays() {
     );
     let workspace = w.stored(|s| s.workspace(&ask.workspace_id)).expect("the workspace stays");
     assert_eq!(workspace.state, pb::WorkspaceState::Failed as i32);
+    assert!(w.stored(|s| s.chats_of(&ask.workspace_id)).is_empty());
+}
+
+/// Fix 1 of the review: a repository whose `.context` is a committed link
+/// to a folder out of the worktree. The workspace is made (git checks the
+/// link out), the ask fails with its own problem, nothing is written
+/// through the link, and what was made stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1802_a_context_that_is_a_link_in_the_repository_is_refused() {
+    let w = P4World::new().await;
+    let outside = w.top.join("outside");
+    std::fs::create_dir_all(&outside).expect("outside");
+    let main = w.top.join("home/Code/linked");
+    repo(&main);
+    std::os::unix::fs::symlink(&outside, main.join(".context")).expect("the link");
+    git(&main, &["add", ".context"]);
+    git(&main, &["commit", "-q", "-m", "a link"]);
+    with_origin(&main, &w.top.join("linked.git"));
+    let open = Body::OpenProject(pb::OpenProject {
+        folder_token: token(&w, &main).await,
+        organization_id: String::new(),
+    });
+    let project = match w.run(open).await {
+        Ok(Outcome::Project(project)) => project,
+        other => panic!("open_project: {other:?}"),
+    };
+    store_post(&w);
+    let ask_id = new_id();
+    ask_of(
+        w.run(start(&ask_id, Source::XPostId(POST_ID.into()), &project.project_id, ""))
+            .await,
+    );
+    let ask = ended(&w, &ask_id).await;
+    assert_eq!(
+        (ask.state.as_str(), ask.problem.as_str(), ask.chat_id.as_str()),
+        ("failed", "The workspace's .context is not a folder.", "")
+    );
+    let link = worktree(&w, &ask.workspace_id).join(".context");
+    assert!(std::fs::symlink_metadata(&link).expect("the link").file_type().is_symlink());
+    assert_eq!(std::fs::read_dir(&outside).expect("outside").count(), 0);
+    let workspace = w.stored(|s| s.workspace(&ask.workspace_id)).expect("the workspace stays");
+    assert_eq!(workspace.state, pb::WorkspaceState::Ready as i32);
     assert!(w.stored(|s| s.chats_of(&ask.workspace_id)).is_empty());
 }
 

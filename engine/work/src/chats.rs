@@ -855,7 +855,7 @@ fn user_frame(blocks: &[pb::PromptBlock], pictures: &HashMap<String, Picture>) -
 
 /// A model or an effort goes on the command line of the agent as one
 /// argument: it must not look like a flag.
-fn check_argument(what: &str, value: &str) -> Result<(), EngineError> {
+pub(crate) fn check_argument(what: &str, value: &str) -> Result<(), EngineError> {
     if value.starts_with('-') || value.chars().count() > 64 || value.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(EngineError::invalid(format!(
             "{what} has at most 64 characters, with no space, and it does not start with -"
@@ -866,7 +866,7 @@ fn check_argument(what: &str, value: &str) -> Result<(), EngineError> {
 
 /// The model of `create_chat` and `update_chat`: empty, or a model name
 /// (CONTRACTS-4.md 13.2 rule 3, 22.5 row 11.1).
-fn check_model(model: &str) -> Result<(), EngineError> {
+pub(crate) fn check_model(model: &str) -> Result<(), EngineError> {
     if is_model_name(model) {
         return Ok(());
     }

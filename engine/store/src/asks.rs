@@ -26,7 +26,8 @@ pub struct BuildPost {
     pub author_username: String,
     pub author_name: String,
     /// The day it was posted on the clock of the host, `dd mm yyyy`. Empty
-    /// when the JSON has no `data.created_at` that SQLite reads.
+    /// when the JSON does not parse or has no `data.created_at` that SQLite
+    /// reads.
     pub day: String,
 }
 
@@ -131,8 +132,12 @@ impl Store {
         Ok(self
             .conn
             .query_row(
+                // `json_extract` fails on a JSON that does not parse: such a
+                // post is read with no day, and the engine reads its JSON.
                 "SELECT json, author_username, author_name,
-                    COALESCE(strftime('%d %m %Y', json_extract(json, '$.data.created_at'), 'localtime'), '')
+                    CASE WHEN json_valid(json)
+                        THEN COALESCE(strftime('%d %m %Y', json_extract(json, '$.data.created_at'), 'localtime'), '')
+                        ELSE '' END
                  FROM x_post WHERE post_id = ?1",
                 [post_id],
                 |row| {
