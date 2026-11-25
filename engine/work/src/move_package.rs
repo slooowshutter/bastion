@@ -492,18 +492,7 @@ async fn worktree_pack(
     folder: &Path,
 ) -> Result<(), EngineError> {
     let (tools, env) = (engine.tools()?, engine.project_env(project)?);
-    // The ignored files, as the lost list reads them: a file of the copy
-    // list is one of them.
-    let status = [
-        "--no-optional-locks",
-        "status",
-        "--porcelain=v2",
-        "-z",
-        "--ignored=matching",
-        "--untracked-files=normal",
-        "--no-renames",
-    ];
-    let status = git_fed(tools, worktree, &env, &status, b"").await?;
+    let status = git_fed(tools, worktree, &env, &IGNORED_STATUS, b"").await?;
     let lost = engine.lost_of(workspace, project).await?.entries;
     let (settings, worktree, folder) = (project.settings.clone(), worktree.to_path_buf(), folder.to_path_buf());
     blocking(move || {
@@ -516,10 +505,29 @@ async fn worktree_pack(
     .await
 }
 
+/// The ignored files of a worktree, as the lost list reads them: a file of
+/// the copy list is one of them. `status` gives them to `worktree_entries`.
+pub(crate) const IGNORED_STATUS: [&str; 7] = [
+    "--no-optional-locks",
+    "status",
+    "--porcelain=v2",
+    "-z",
+    "--ignored=matching",
+    "--untracked-files=normal",
+    "--no-renames",
+];
+
 /// The entries of `worktree.pack` (7.4): each file of the copy list that
 /// git ignores (one that it does not is in the checkpoint), `.context/`,
 /// and the lost entries of the kinds `TOO_LARGE` and `CHANGED_BYTES`.
-fn worktree_entries(worktree: &Path, settings: &pb::ProjectSettings, status: &[u8], lost: &[Lost]) -> Result<Vec<PackEntry>, EngineError> {
+/// `move_out_prepare` measures the package with it too, so a name that
+/// cannot travel is refused before anything is stopped.
+pub(crate) fn worktree_entries(
+    worktree: &Path,
+    settings: &pb::ProjectSettings,
+    status: &[u8],
+    lost: &[Lost],
+) -> Result<Vec<PackEntry>, EngineError> {
     let mut entries = BTreeMap::new();
     for record in status.split(|byte| *byte == 0) {
         let Some(raw) = record.strip_prefix(b"! ") else { continue };
@@ -586,7 +594,7 @@ fn shared_entries(main: &Path, checked: &[String]) -> Result<Vec<PackEntry>, Eng
 
 /// True when a part of the path is a folder that a build makes again: never
 /// in a package (7.4).
-fn rebuilt(path: &str, settings: &pb::ProjectSettings) -> bool {
+pub(crate) fn rebuilt(path: &str, settings: &pb::ProjectSettings) -> bool {
     path.split('/')
         .any(|part| REBUILD_FOLDERS.contains(&part) || settings.rebuildable.iter().any(|name| name == part))
 }

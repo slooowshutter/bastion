@@ -8,13 +8,12 @@
 //! runs each command as a task of its own (CONTRACTS-8.md 3.1). The package
 //! of step 4 is `move_package::make_package` (card E806b).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use pitwall_core::EngineError;
-use pitwall_core::limits::{CHECKPOINT_FILE_MAX_BYTES, MOVE_DISK_SPARE_BYTES, MOVE_PACK_ENTRIES_MAX, REBUILD_FOLDERS};
+use pitwall_core::limits::{CHECKPOINT_FILE_MAX_BYTES, MOVE_DISK_SPARE_BYTES, MOVE_PACK_ENTRIES_MAX, MOVE_PACKAGE_MAX_BYTES};
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::{ErrorCode, LostWhy, WorkspaceState, WorkspaceStep};
@@ -23,12 +22,11 @@ use pitwall_term::session::State as SessionState;
 use prost::Message;
 
 use crate::checkpoint::git_fed;
-use crate::copy::matches;
 use crate::engine::{Engine, MOVE_OUT, failed, now_ms};
 use crate::lost::{self, Lost};
 use crate::move_chats_out::chats_out;
 use crate::move_out_end::FINISHED;
-use crate::move_package::{self, PackageRequest};
+use crate::move_package::{self, IGNORED_STATUS, PackageRequest, TOO_LARGE, rebuilt, worktree_entries};
 use crate::moves::tree_bytes;
 
 /// The texts of 7.3 that a client reads. The refusals of an archive keep
@@ -49,17 +47,6 @@ const LOOK_FAILED: &str = "git could not read the workspace. The log of the engi
 
 /// The unit of the `DISK` text.
 pub(crate) const GB: u64 = 1_000_000_000;
-
-/// The ignored files of a worktree as `worktree.pack` reads them (7.4).
-const IGNORED_STATUS: [&str; 7] = [
-    "--no-optional-locks",
-    "status",
-    "--porcelain=v2",
-    "-z",
-    "--ignored=matching",
-    "--untracked-files=normal",
-    "--no-renames",
-];
 
 /// Every untracked file of a worktree, one record each: git reads none of
 /// them.
@@ -107,6 +94,19 @@ fn disk_refusal(bytes: u64, free: u64) -> Result<(), EngineError> {
     ))
 }
 
+/// `LIMIT_EXCEEDED` `TOO_LARGE`, as the package would fail at step 4, when
+/// it would hold more than `MOVE_PACKAGE_MAX_BYTES`: `bytes` counts the
+/// files and the bundle, and a pack adds to them.
+fn limit_refusal(bytes: u64) -> Result<(), EngineError> {
+    if bytes <= MOVE_PACKAGE_MAX_BYTES {
+        return Ok(());
+    }
+    Err(failed(
+        ErrorCode::LimitExceeded,
+        format!("{TOO_LARGE}{} GB", MOVE_PACKAGE_MAX_BYTES >> 30),
+    ))
+}
+
 /// The free bytes of the volume of `path`, for this user.
 async fn free_bytes(path: &Path) -> Result<u64, EngineError> {
     let path = path.to_path_buf();
@@ -115,50 +115,6 @@ async fn free_bytes(path: &Path) -> Result<u64, EngineError> {
         .map_err(|error| EngineError::internal("the free space of the root", error))?
         .map(|stat| stat.f_bavail.saturating_mul(stat.f_frsize))
         .map_err(|error| EngineError::internal("the free space of the root", error))
-}
-
-/// True when a part of the path is a folder that a build makes again:
-/// never in a package (7.4).
-fn rebuilt(path: &str, settings: &pb::ProjectSettings) -> bool {
-    path.split('/')
-        .any(|part| REBUILD_FOLDERS.contains(&part) || settings.rebuildable.iter().any(|name| name == part))
-}
-
-/// Where the files of `worktree.pack` are (7.4): each file of the copy list
-/// that git ignores (`status`, as `IGNORED_STATUS` prints it), `.context/`,
-/// and the lost entries of the kinds `TOO_LARGE` and `CHANGED_BYTES`. A
-/// path below another one is left out: the pack holds it once.
-fn worktree_files(worktree: &Path, settings: &pb::ProjectSettings, status: &[u8], lost: &[Lost]) -> Vec<PathBuf> {
-    let mut found: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for record in status.split(|byte| *byte == 0) {
-        let Some(raw) = record.strip_prefix(b"! ") else { continue };
-        let Ok(path) = std::str::from_utf8(raw) else { continue };
-        if path.ends_with('/') || rebuilt(path, settings) || !settings.copy_list.iter().any(|pattern| matches(pattern, path)) {
-            continue;
-        }
-        let from = worktree.join(path);
-        if std::fs::symlink_metadata(&from).is_ok_and(|meta| meta.is_file()) {
-            found.insert(path.to_string(), from);
-        }
-    }
-    found.insert(".context".to_string(), worktree.join(".context"));
-    for entry in lost
-        .iter()
-        .filter(|entry| matches!(entry.why, LostWhy::TooLarge | LostWhy::ChangedBytes))
-    {
-        found.insert(entry.path.trim_end_matches('/').to_string(), worktree.join(entry.relative()));
-    }
-    let mut kept: BTreeSet<String> = BTreeSet::new();
-    let mut out = Vec::new();
-    // A path sorts after each of its parents.
-    for (path, from) in found {
-        if path.match_indices('/').any(|(at, _)| kept.contains(&path[..at])) {
-            continue;
-        }
-        kept.insert(path);
-        out.push(from);
-    }
-    out
 }
 
 /// One shared folder of the project (7.2): its files and their bytes, with
@@ -261,7 +217,10 @@ impl Engine {
     /// the refusals of an archive (`archivable`); a chat with a queued prompt
     /// (`QUEUED`); less free space on the volume of the root than the
     /// `bytes` of a preview made now plus `MOVE_DISK_SPARE_BYTES`
-    /// (`FAILED_PRECONDITION` `DISK` …); an entry of `include_shared` that is
+    /// (`FAILED_PRECONDITION` `DISK` …); `bytes` above
+    /// `MOVE_PACKAGE_MAX_BYTES` (`LIMIT_EXCEEDED`, the text of step 4); a
+    /// name in the package that cannot travel (`FAILED_PRECONDITION`, as
+    /// step 4 refuses it); an entry of `include_shared` that is
     /// not a shared folder of the project (`INVALID_ARGUMENT` `NOT_SHARED`);
     /// `target_host_id` not a valid ID, or the host ID of this engine
     /// (`INVALID_ARGUMENT` `BAD_TARGET`). Right before step 1 the workspace
@@ -303,10 +262,13 @@ impl Engine {
         // their size alone can refuse, before the lost list of the preview
         // reads the worktree (its `git ls-files --eol` reads every
         // untracked file whole).
-        disk_refusal(self.too_large_bytes(&workspace, &project).await.map_err(hidden)?, free)?;
+        let too_large = self.too_large_bytes(&workspace, &project).await.map_err(hidden)?;
+        disk_refusal(too_large, free)?;
+        limit_refusal(too_large)?;
         let thin = !self.pb_project(&project).await.origin_url.is_empty();
         let bytes = self.measure(&workspace, &project, thin).await.map_err(hidden)?.bytes;
         disk_refusal(bytes, free)?;
+        limit_refusal(bytes)?;
         if ask
             .include_shared
             .iter()
@@ -573,8 +535,9 @@ impl Engine {
         let (settings, lost) = (project.settings.clone(), list.entries);
         tokio::task::spawn_blocking(move || {
             let out = chats_out(&paths, &home, &folder, &chats)?;
-            let files: u64 = worktree_files(&folder, &settings, &status, &lost)
+            let files: u64 = worktree_entries(&folder, &settings, &status, &lost)?
                 .iter()
+                .map(|entry| &entry.from)
                 .chain(out.entries.iter().map(|entry| &entry.from))
                 .map(|path| tree_bytes(path))
                 .sum();
@@ -953,5 +916,33 @@ mod tests {
         );
         assert_eq!(shared_folder(&main, "missing").files, 0);
         assert_eq!(shared_folder(&main, "data/deep").bytes, 3);
+    }
+
+    /// Fix wave "work", item 2: the limit of step 4 refuses at the prepare,
+    /// above `MOVE_PACKAGE_MAX_BYTES` only.
+    #[test]
+    fn fix_work_the_limit_of_the_package_refuses_above_it_only() {
+        assert!(limit_refusal(MOVE_PACKAGE_MAX_BYTES).is_ok());
+        let error = limit_refusal(MOVE_PACKAGE_MAX_BYTES + 1).expect_err("above");
+        assert_eq!(error.code, ErrorCode::LimitExceeded);
+        assert_eq!(error.message, format!("{TOO_LARGE}{} GB", MOVE_PACKAGE_MAX_BYTES >> 30));
+    }
+
+    /// Fix wave "work", item 2: the measure of a prepare takes the entries
+    /// of `worktree.pack` as the package does, so a lost entry whose name is
+    /// not UTF-8 refuses before anything is stopped. The APFS of a Mac holds
+    /// no such name: the entry is made up, as git would print it on Linux.
+    #[test]
+    fn fix_work_a_lost_name_that_is_not_utf8_cannot_travel_at_the_measure() {
+        let dir = tempfile::tempdir().expect("temp");
+        let lost = [Lost {
+            raw: b"big-\xff.bin".to_vec(),
+            path: "big-\u{fffd}.bin".to_string(),
+            bytes: CHECKPOINT_FILE_MAX_BYTES + 1,
+            why: LostWhy::TooLarge,
+        }];
+        let error = worktree_entries(dir.path(), &pb::ProjectSettings::default(), b"", &lost).expect_err("refused");
+        assert_eq!(error.code, ErrorCode::FailedPrecondition);
+        assert!(error.message.contains("cannot travel"), "{}", error.message);
     }
 }
