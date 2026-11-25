@@ -114,6 +114,8 @@ extension Fixture {
         window.showQuietWaitsSample(arguments: CommandLine.arguments)
         // Card A1704: `--empty-project`.
         window.showA1704Samples(CommandLine.arguments)
+        // Card A1703. `--add-project <state>`: "Add a project" over the window, for its pictures.
+        window.showAddProjectSampleFromArguments()
         return window
     }
 
