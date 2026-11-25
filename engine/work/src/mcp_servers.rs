@@ -605,15 +605,16 @@ impl Engine {
     /// its secrets and its folder. `NOT_FOUND`.
     pub(crate) async fn remove_mcp_server(&self, server_id: &str) -> Result<(), EngineError> {
         let row = self.server_row(server_id)?;
+        let memory = self.tool_memory().await?;
+        // From the stop of the runner to the removal of the secrets: a
+        // `set_mcp_secret` comes whole before (its secret is removed, the
+        // runner it started is stopped) or after (no row), never leaving a
+        // secret that a new server with the same ID would get, nor a
+        // process of a deleted server.
+        let trust = self.inner.servers.trust.lock().await;
         if let Some(task) = self.inner.servers.halt(server_id, State::Off) {
             end_runner(task, &row.name, runner_deadline()).await;
         }
-        let memory = self.tool_memory().await?;
-        // From the delete of the row to the removal of its secrets: a
-        // `set_mcp_secret` comes whole before (its secret is removed) or
-        // after (no row), never leaving a secret that a new server with the
-        // same ID would get.
-        let trust = self.inner.servers.trust.lock().await;
         self.store(|s| {
             s.remove_mcp_server(server_id)?;
             memory.remove_server(server_id);
@@ -692,10 +693,11 @@ impl Engine {
         } else {
             secrets.put(&row.server_id, slot, &Secret::new(set.value)).await?;
         }
-        drop(trust);
+        // Under `trust` too: a remove waits for it, then stops this runner.
         if row.enabled {
             self.launch(&row, self.tool_memory().await?);
         }
+        drop(trust);
         self.publish_server(&row.server_id, true).await?;
         Ok(())
     }
@@ -2355,6 +2357,76 @@ mod tests {
         remove.await.expect("the task").expect("removed");
         let slots = engine.secrets().await.expect("secrets").slots(&server.server_id);
         assert!(slots.is_empty(), "{slots:?}");
+        engine.stop_agents().await;
+    }
+
+    /// The check of wave 2, nit 5: `set_mcp_secret` starts the server
+    /// under `trust`, and `remove_mcp_server` stops the runner under it,
+    /// so a remove that waited for a secret leaves no process of the
+    /// deleted server.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_a_server_started_by_a_secret_is_stopped_by_a_remove() {
+        let dir = tempfile::Builder::new().prefix("pwae4").tempdir_in("/tmp").expect("temp dir");
+        let engine = engine(dir.path()).await;
+        let pids = dir.path().join("pids");
+        let program = dir.path().join("server.sh");
+        std::fs::write(&program, format!("#!/bin/sh\necho $$ >> '{}'\nexec sleep 30\n", pids.display())).expect("script");
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+        let server = pb::McpServer {
+            command: vec![program.to_string_lossy().into_owned()],
+            enabled: true,
+            ..off_server("live", &["A"])
+        };
+        engine
+            .upsert_mcp_server(pb::UpsertMcpServer {
+                server: Some(server.clone()),
+            })
+            .await
+            .expect("made");
+        let trust = engine.inner.servers.trust.lock().await;
+        let set = tokio::spawn({
+            let engine = engine.clone();
+            let server_id = server.server_id.clone();
+            async move {
+                engine
+                    .set_mcp_secret(pb::SetMcpSecret {
+                        server_id,
+                        slot: "env:A".into(),
+                        value: "value".into(),
+                        seen_target: String::new(),
+                    })
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let remove = tokio::spawn({
+            let engine = engine.clone();
+            let server_id = server.server_id.clone();
+            async move { engine.remove_mcp_server(&server_id).await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(trust);
+        let _ = set.await.expect("the task");
+        remove.await.expect("the task").expect("removed");
+        assert!(!engine.inner.servers.entries().by_id.contains_key(&server.server_id));
+        // Every process the server ran ends.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let alive: Vec<i32> = std::fs::read_to_string(&pids)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|pid| pid.trim().parse().ok())
+                .filter(|pid| rustix::process::test_kill_process(rustix::process::Pid::from_raw(*pid).expect("a pid")).is_ok())
+                .collect();
+            if alive.is_empty() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a process of the deleted server runs: {alive:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         engine.stop_agents().await;
     }
 
