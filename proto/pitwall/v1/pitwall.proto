@@ -2164,6 +2164,11 @@ message OpenAgentLogin {
 
 message ListModels {
   string chat_id = 1;
+  // Only read when `chat_id` is empty: the models of this agent entry for
+  // a chat not started yet (the new-chat picker, the default of Settings).
+  // The host holds every list, Claude's too, so a new model needs no app
+  // update (25 Nov 2026).
+  string agent_id = 2;
 }
 
 message ModelChoice {

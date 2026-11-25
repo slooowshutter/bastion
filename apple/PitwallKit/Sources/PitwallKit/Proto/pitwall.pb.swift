@@ -9196,6 +9196,12 @@ public nonisolated struct PWListModels: Sendable {
 
   public var chatID: String = String()
 
+  /// Only read when `chat_id` is empty: the models of this agent entry for
+  /// a chat not started yet (the new-chat picker, the default of Settings).
+  /// The host holds every list, Claude's too, so a new model needs no app
+  /// update (25 Nov 2026).
+  public var agentID: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -24762,7 +24768,7 @@ nonisolated extension PWOpenAgentLogin: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension PWListModels: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ListModels"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}agent_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -24771,6 +24777,7 @@ nonisolated extension PWListModels: SwiftProtobuf.Message, SwiftProtobuf._Messag
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.chatID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.agentID) }()
       default: break
       }
     }
@@ -24780,11 +24787,15 @@ nonisolated extension PWListModels: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if !self.chatID.isEmpty {
       try visitor.visitSingularStringField(value: self.chatID, fieldNumber: 1)
     }
+    if !self.agentID.isEmpty {
+      try visitor.visitSingularStringField(value: self.agentID, fieldNumber: 2)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWListModels, rhs: PWListModels) -> Bool {
     if lhs.chatID != rhs.chatID {return false}
+    if lhs.agentID != rhs.agentID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

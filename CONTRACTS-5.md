@@ -39,7 +39,7 @@ Every command is a command of the upper engine (CONTRACTS-2.md section 5). The c
 | `read_project_config { workspace_id, kind }` | `project_config` | no | yes | `NOT_FOUND`, `INVALID_ARGUMENT` (no kind) |
 | `allow_project_config { workspace_id, kind, digest }` | `done` | no | no | `NOT_FOUND`, `INVALID_ARGUMENT` (a digest that is not 64 hex characters), `FAILED_PRECONDITION` (the files have another digest now: the app reads them again); the device `cli`, "Use the app.": its token is readable by any process of the user, and an entry names the program that the engine starts, as an allowed config runs programs outside the sandbox (CONTRACTS-4.md section 2; lead decision at the merge of part 4, 15 Nov) |
 | `remove_nested_repo { workspace_id, path }` | `done` | no | yes | `NOT_FOUND` (the workspace; no such folder), `INVALID_ARGUMENT` (a path that leaves the workspace, or that is not a repository that 5.7 rule 8 reported), `FAILED_PRECONDITION` (a turn of a chat of that workspace runs) |
-| `list_models { chat_id }` | `models` | no | yes | `NOT_FOUND`, `FAILED_PRECONDITION` (a chat of kind `claude`; the agent gave no list: the message says why) |
+| `list_models { chat_id, agent_id }` | `models` | no | yes | `NOT_FOUND`, `FAILED_PRECONDITION` (the agent gave no list, or an ACP entry with no chat: the message says why). Changed 25 Nov 2026: a Claude chat gets the host's Claude list, and an empty `chat_id` lists the models of the entry `agent_id` |
 | `create_chat` | as before | | | gets `agent` (3.3) |
 | `update_chat` | as before | | | gets `new_session` (5.5) |
 | `answer_approval` | as before | | | gets `choice_id`, and the decision `DENY_AND_STOP` (section 9) |
@@ -112,7 +112,7 @@ The engine keeps a status for `AGENT_STATUS_FRESH` for each agent and account, s
 | Capability | The control | `claude` | `codex` | `acp`: from the start | `acp`: after a handshake |
 |---|---|---|---|---|---|
 | `images` | A picture goes to the agent as a picture, not only as its path | yes | yes | no | `agentCapabilities.promptCapabilities.image` is true |
-| `model_list` | The picker asks `list_models` | no (the app has its own list, part 3) | yes | yes | the session has a config option of the category `model` |
+| `model_list` | The picker asks `list_models` | yes (the host's list; until 25 Nov 2026 the app had its own) | yes | yes | the session has a config option of the category `model` |
 | `effort` | The effort picker | yes | yes | no | the session has a config option of the category `thought_level` now. It can come and go with the model |
 | `deny_message` | A deny can carry a text for the model | yes | no | no | no |
 | `account` | The account chip can change the account (CONTRACTS-6.md 9) | yes | yes, unless the entry has a model provider | no | no |
