@@ -13,7 +13,7 @@
 //! section 5), and reads the title and summary of a conversation (3.6).
 
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -306,15 +306,8 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
         .map_err(|error| EngineError::internal(&format!("cannot make {}", state.display()), error))?;
     let text = json!({"api_key": api_key, "agent_id": agent_id}).to_string();
     let new = new_path(&state);
-    let written = write_new(&new, text.as_bytes()).and_then(|()| std::fs::rename(&new, &file));
-    if let Err(error) = written {
-        if let Err(removed) = std::fs::remove_file(&new)
-            && removed.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(path = %new.display(), error = %removed, "cannot remove a new file of the voice key");
-        }
-        return Err(EngineError::internal(&format!("cannot write {}", file.display()), error));
-    }
+    crate::helpers::write_via(&new, &file, 0o600, |opened| opened.write_all(text.as_bytes()))
+        .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))?;
     // The rename is on disk only once the folder is synced.
     std::fs::File::open(&state)
         .and_then(|folder| rustix::fs::fsync(&folder).map_err(std::io::Error::from))
@@ -433,14 +426,6 @@ fn query_value(text: &str) -> String {
         }
     }
     out
-}
-
-/// Writes `bytes` to the new file `path`, made with mode 0600 before a byte
-/// is in it, and syncs it.
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
 }
 
 /// A new file of this process in `state`, with a name of its own for each

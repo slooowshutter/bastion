@@ -24,7 +24,7 @@
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -35,6 +35,8 @@ use pitwall_protocol::pb;
 use pitwall_term::registry::Caller;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+
+use crate::helpers::write_new;
 
 /// The file of the key in `<root>/state/` (12.4): the PEM text that Apple
 /// gives, mode 0600.
@@ -294,9 +296,9 @@ fn write_pair(state: &Path, key: &[u8], ids: &[u8], fault: &dyn Fn(Step) -> std:
     let key_new = new_path(state, KEY_FILE);
     let ids_new = new_path(state, IDS_FILE);
     let written = fault(Step::WriteKey)
-        .and_then(|()| write_new(&key_new, key))
+        .and_then(|()| write_new(&key_new, 0o600, |file| file.write_all(key)))
         .and_then(|()| fault(Step::WriteIds))
-        .and_then(|()| write_new(&ids_new, ids));
+        .and_then(|()| write_new(&ids_new, 0o600, |file| file.write_all(ids)));
     if let Err(error) = written {
         // The old pair is untouched.
         remove_logged(&key_new);
@@ -453,14 +455,6 @@ fn remove_logged(path: &Path) {
         }
         _ => {}
     }
-}
-
-/// Writes `bytes` to the new file `path`, created with mode 0600 before a
-/// byte is written, and syncs it. The error never holds a byte of `bytes`.
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
 }
 
 /// Syncs the folder `state`, so that its renames and removals are on the

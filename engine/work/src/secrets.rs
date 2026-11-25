@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -265,24 +265,7 @@ fn write_file(folder: &Path, bytes: &[u8]) -> std::io::Result<std::io::Result<()
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let written = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(FILE_MODE)
-            .open(&new)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&new, folder.join(FILE_NAME))
-    })();
-    if let Err(error) = written {
-        if let Err(cleanup) = std::fs::remove_file(&new)
-            && cleanup.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(error = %cleanup, "the secrets file .new could not be removed after a failed write");
-        }
-        return Err(error);
-    }
+    crate::helpers::write_via(&new, &folder.join(FILE_NAME), FILE_MODE, |file| file.write_all(bytes))?;
     Ok(std::fs::File::open(folder).and_then(|dir| dir.sync_all()))
 }
 

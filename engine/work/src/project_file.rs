@@ -2,7 +2,6 @@
 //! path (CONTRACTS-2.md sections 4 and 3.1). Only the disk.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::PROJECT_FILE_MAX_BYTES;
@@ -260,19 +259,10 @@ fn indent_pretty(value: &serde_json::Value) -> String {
 }
 
 /// A new file beside the target, then a rename. No temp file stays behind.
+/// Mode 0666 less the umask, as a file that an editor makes.
 fn write_atomically(main: &Path, text: &str) -> Result<(), EngineError> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = main.join(format!(".{PROJECT_FILE}.tmp.{}.{unique}", std::process::id()));
-    if let Err(error) = std::fs::write(&temp, text) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(EngineError::internal("the project file cannot be written", error));
-    }
-    if let Err(error) = std::fs::rename(&temp, main.join(PROJECT_FILE)) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(EngineError::internal("the project file cannot be written", error));
-    }
-    Ok(())
+    crate::helpers::write_atomic(&main.join(PROJECT_FILE), 0o666, text.as_bytes())
+        .map_err(|error| EngineError::internal("the project file cannot be written", error))
 }
 
 /// One line: every line end becomes a space, and the ends are trimmed.

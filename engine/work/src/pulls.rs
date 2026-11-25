@@ -24,7 +24,6 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use pitwall_core::EngineError;
@@ -718,23 +717,9 @@ pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draf
     }
 
     let body_file = place.tmp.join(format!("{BODY_PREFIX}{}", new_id()));
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&body_file)
-    {
-        Ok(mut file) => {
-            if let Err(error) = file.write_all(body.as_bytes()) {
-                tracing::warn!(%error, "the body of a pull request could not be written");
-                let _ = std::fs::remove_file(&body_file);
-                return Err(failed(GH_FAILED));
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, "the body of a pull request could not be made");
-            return Err(failed(GH_FAILED));
-        }
+    if let Err(error) = crate::helpers::write_new(&body_file, 0o600, |file| file.write_all(body.as_bytes())) {
+        tracing::warn!(%error, "the body of a pull request could not be written");
+        return Err(failed(GH_FAILED));
     }
 
     let body_path = body_file.to_string_lossy().into_owned();

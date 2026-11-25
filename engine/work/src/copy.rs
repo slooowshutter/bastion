@@ -3,13 +3,13 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::{COPY_FILE_MAX_BYTES, COPY_FILES_MAX};
 use pitwall_protocol::pb::ErrorCode;
 use tracing::warn;
 
+use crate::helpers::{temp_beside, write_via};
 use crate::moves::stays_inside;
 
 /// Folder names that a command can build again (ARCHITECTURE.md 22.6). The
@@ -240,30 +240,13 @@ fn copy_one(worktree: &Path, item: &Found) -> Result<(), EngineError> {
     if !stays_inside(worktree, Path::new(&item.relative)) {
         return Err(EngineError::internal(&item.relative, "a folder on the way is a link"));
     }
-    let temp = temp_path(&target);
-    let result = (|| -> std::io::Result<()> {
-        std::fs::copy(&item.source, &temp)?;
-        std::fs::set_permissions(&temp, item.permissions.clone())?;
-        std::fs::rename(&temp, &target)?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        let _ = std::fs::remove_file(&temp);
-        return Err(EngineError::internal(&item.relative, error));
-    }
-    Ok(())
-}
-
-/// A name beside the target that cannot clash: the process and a counter.
-fn temp_path(target: &Path) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let name = target.file_name().and_then(|name| name.to_str()).unwrap_or("copy");
-    let temp = format!(".{name}.pitwall-{}-{count}.tmp", std::process::id());
-    match target.parent() {
-        Some(parent) => parent.join(temp),
-        None => PathBuf::from(temp),
-    }
+    let copied = std::fs::File::open(&item.source).and_then(|mut source| {
+        write_via(&temp_beside(&target), &target, 0o600, |file| {
+            std::io::copy(&mut source, file)?;
+            file.set_permissions(item.permissions.clone())
+        })
+    });
+    copied.map_err(|error| EngineError::internal(&item.relative, error))
 }
 
 /// A relative path for an error message; the top of the main folder is `.`.

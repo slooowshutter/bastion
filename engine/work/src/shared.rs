@@ -4,13 +4,9 @@
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pitwall_core::EngineError;
 use pitwall_protocol::pb;
-
-/// A number that no other call in this process shares, for the temp file.
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// The error of a state that does not allow the work (the code of section 6.1).
 fn precondition(message: impl Into<String>) -> EngineError {
@@ -65,15 +61,9 @@ pub fn add_exclude_line(exclude_file: &Path, line: &str) -> Result<bool, EngineE
         .ok_or_else(|| EngineError::internal("write the exclude file", "the path has no folder"))?;
     std::fs::create_dir_all(parent).map_err(|error| EngineError::internal("make the folder of the exclude file", error))?;
 
-    let name = exclude_file.file_name().and_then(|name| name.to_str()).unwrap_or("exclude");
-    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(".{name}.pitwall-{sequence}.tmp"));
-
-    std::fs::write(&temp, content).map_err(|error| EngineError::internal("write the exclude file", error))?;
-    if let Err(error) = std::fs::rename(&temp, exclude_file) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(EngineError::internal("replace the exclude file", error));
-    }
+    // Mode 0666 less the umask, as git makes it.
+    crate::helpers::write_atomic(exclude_file, 0o666, content.as_bytes())
+        .map_err(|error| EngineError::internal("write the exclude file", error))?;
     Ok(true)
 }
 

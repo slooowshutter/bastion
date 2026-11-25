@@ -8,9 +8,9 @@
 //! writes the functions and keeps the types as they are.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, Permissions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -732,15 +732,8 @@ fn pack(kind: PackKind, entries: &[PackEntry], to: &Path) -> Result<(), EngineEr
 /// chats), synced to the disk.
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
     remove_old(path)?;
-    let disk = |error| EngineError::internal(&format!("write {}", path.display()), error);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(disk)?;
-    file.write_all(bytes).map_err(disk)?;
-    file.sync_all().map_err(disk)
+    crate::helpers::write_new(path, 0o600, |file| file.write_all(bytes))
+        .map_err(|error| EngineError::internal(&format!("write {}", path.display()), error))
 }
 
 /// Disk work on a blocking thread.

@@ -1561,12 +1561,8 @@ fn remove_leftovers(folder: &Path) {
 /// `target`, both in `folder`. On any failure the temporary file is
 /// removed.
 fn write_atomic(folder: &Path, target: &Path, mode: u32, data: &[u8]) -> Result<(), EngineError> {
-    let temp = write_temp(folder, mode, data)?;
-    if let Err(error) = std::fs::rename(&temp, target) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(write_failed(error));
-    }
-    Ok(())
+    let temp = folder.join(format!("{WRITE_PREFIX}{}", new_id()));
+    crate::helpers::write_via(&temp, target, 0o600, fill(mode, data)).map_err(write_failed)
 }
 
 /// As `write_atomic` for a new file (3.4 rule 2): the temporary file
@@ -1574,9 +1570,12 @@ fn write_atomic(folder: &Path, target: &Path, mode: u32, data: &[u8]) -> Result<
 /// file that another writer made after the look of `create_place` is never
 /// replaced: `ALREADY_EXISTS` (review finding 10).
 fn create_atomic(folder: &Path, target: &Path, data: &[u8]) -> Result<(), EngineError> {
-    let temp = write_temp(folder, NEW_FILE_MODE, data)?;
+    let temp = folder.join(format!("{WRITE_PREFIX}{}", new_id()));
+    crate::helpers::write_new(&temp, 0o600, fill(NEW_FILE_MODE, data)).map_err(write_failed)?;
     if let Err(error) = publish_new(&temp, target) {
-        let _ = std::fs::remove_file(&temp);
+        if let Err(removed) = std::fs::remove_file(&temp) {
+            warn!(error = %removed, "the temporary file of a write could not be removed");
+        }
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             return Err(EngineError::new(ErrorCode::AlreadyExists, "something is already at the path"));
         }
@@ -1607,21 +1606,13 @@ fn publish_new(temp: &Path, target: &Path) -> std::io::Result<()> {
     }
 }
 
-/// A new temporary file in `folder` with `data`, synced to the disk. On a
-/// failure it is removed.
-fn write_temp(folder: &Path, mode: u32, data: &[u8]) -> Result<PathBuf, EngineError> {
-    let temp = folder.join(format!("{WRITE_PREFIX}{}", new_id()));
-    let mut file = create_exclusive(&temp, mode)?;
-    let written = (|| -> std::io::Result<()> {
-        file.write_all(data)?;
-        file.sync_all()
-    })();
-    drop(file);
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&temp);
-        return Err(write_failed(error));
+/// What a temporary file of a write holds: exactly `mode` (no umask), then
+/// `data`.
+fn fill(mode: u32, data: &[u8]) -> impl FnOnce(&mut std::fs::File) -> std::io::Result<()> + '_ {
+    move |file| {
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        file.write_all(data)
     }
-    Ok(temp)
 }
 
 /// The answer of a write that was made: the revision of `write.data`.
