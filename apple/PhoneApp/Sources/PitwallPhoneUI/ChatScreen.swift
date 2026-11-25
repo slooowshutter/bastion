@@ -133,6 +133,10 @@ extension ChatScreen {
         "The \(model ? "model" : "effort") was not changed: \(reason)."
     }
 
+    /// The line in the composer when Stop was tapped while the host is not
+    /// connected (`ChatValues.connected`): nothing was sent.
+    static let stopFailedLine = "The turn was not stopped: \(PhoneCreateError.notConnected.message)."
+
     /// The chat of a host (9.1, 9.3): the same views as the sample, from
     /// `values`, with `actions`. `CatchingUpBar` (card A708) shows above the
     /// composer while `values.catchingUp`; Send and the buttons of an
@@ -188,10 +192,10 @@ extension ChatScreen {
         return true
     }
 
-    /// The stop button: calls `actions.stop()` once when `values.running`,
-    /// else nothing.
+    /// The stop button: calls `actions.stop()` once when `values.running`
+    /// and `values.connected`, else nothing.
     static func stop(values: ChatValues, actions: ChatActions) {
-        if values.running { actions.stop() }
+        if values.running && values.connected { actions.stop() }
     }
 
     /// A tap on a tab: that chat, unless it is on screen already.
@@ -217,6 +221,7 @@ struct ChatComposer {
     private var failed: Set<String> = []
     private var sending: Set<String> = []
     private var stopAsked: Set<String> = []
+    private var stopFailed: Set<String> = []
 
     /// An empty composer, or one that holds `text` for `chat` (and shows the
     /// line of a failed send): the pictures.
@@ -229,6 +234,8 @@ struct ChatComposer {
     func showsError(chat: String) -> Bool { failed.contains(chat) }
     func isSending(chat: String) -> Bool { sending.contains(chat) }
     func stopWasAsked(chat: String) -> Bool { stopAsked.contains(chat) }
+    /// Stop was tapped while the host was not connected: `stopFailedLine` shows.
+    func showsStopError(chat: String) -> Bool { stopFailed.contains(chat) }
 
     /// The field of `chat` was edited: the line of its failed send goes.
     mutating func edit(_ text: String, chat: String) {
@@ -264,9 +271,15 @@ struct ChatComposer {
     }
 
     /// A tap on Stop: one interrupt, and no other until the state of the
-    /// chat changes (`stateChanged`).
+    /// chat changes (`stateChanged`). With the host not connected nothing is
+    /// sent, the line of `showsStopError` shows, and Stop stays on.
     mutating func stop(chat: String, values: ChatValues, actions: ChatActions) {
         guard values.running, !stopAsked.contains(chat) else { return }
+        guard values.connected else {
+            stopFailed.insert(chat)
+            return
+        }
+        stopFailed.remove(chat)
         stopAsked.insert(chat)
         ChatScreen.stop(values: values, actions: actions)
     }
@@ -274,6 +287,13 @@ struct ChatComposer {
     /// The state of `chat` changed: Stop may ask again.
     mutating func stateChanged(chat: String) {
         stopAsked.remove(chat)
+        stopFailed.remove(chat)
+    }
+
+    /// The host of `chat` is connected again: the line of a stop that could
+    /// not leave goes.
+    mutating func connected(chat: String) {
+        stopFailed.remove(chat)
     }
 }
 
@@ -1013,6 +1033,16 @@ private struct Composer: View {
                     .padding(.top, A.detailTop)
                     .accessibilityIdentifier("composer.error")
             }
+            if composer.showsStopError(chat: chat) {
+                Text(ChatScreen.stopFailedLine)
+                    .phoneFont(A.detailSize)
+                    .foregroundStyle(C.del)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Z.textSide)
+                    .padding(.top, A.detailTop)
+                    .accessibilityIdentifier("composer.stopError")
+            }
             if let pickFailure {
                 Text(pickFailure)
                     .phoneFont(A.detailSize)
@@ -1031,6 +1061,7 @@ private struct Composer: View {
         .padding(.bottom, Z.bottom)
         // Stop may ask again when the state of the chat changes.
         .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
+        .onChange(of: live?.values.connected) { if live?.values.connected == true { composer.connected(chat: chat) } }
         .onChange(of: focusRequests) { focused = true }
         // The host's efforts are those of the model the chat has now: asked again when it changes.
         .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }

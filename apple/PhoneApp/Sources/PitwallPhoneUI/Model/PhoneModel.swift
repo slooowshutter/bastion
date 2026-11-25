@@ -1267,9 +1267,16 @@ extension PhoneModel {
     }
 
     /// The stop button: `interrupt_chat { chat_id }` of the chat on screen.
-    /// An error is logged with its cause.
+    /// An error is logged with its cause. While the host of the chat is not
+    /// connected nothing is sent (the screen says so): `Connection.run` would
+    /// keep the command and send it at the reconnect, maybe much later, and
+    /// it would stop whatever turn runs then.
     public func interruptChat() {
         guard let chatID = chat?.chatID, let recordID = chatRecordID, let connection = links[recordID]?.connection else { return }
+        guard hosts.first(where: { $0.id == recordID })?.state == .ready else {
+            modelLog.notice("interrupt_chat not sent: the host of the chat is not connected")
+            return
+        }
         Task {
             do {
                 try await connection.interruptChat(chatID)
