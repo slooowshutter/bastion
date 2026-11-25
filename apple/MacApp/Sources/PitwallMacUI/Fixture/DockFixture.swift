@@ -121,7 +121,8 @@ extension Fixture {
     @MainActor
     static func statusBarItems(show: @escaping @MainActor (DrawerKind) -> Void) -> [StatusBarItem] {
         [
-            StatusBarItem(.host, text: "Home Mac", tooltip: "Runs on Home Mac, over Tailscale, 18 ms", tone: .ok),
+            StatusBarItem(
+                .host, text: "Home Mac", tooltip: "Runs on Home Mac, over Tailscale, 18 ms", tone: .ok, menu: machinesMenu),
             StatusBarItem(
                 .branch, text: "bern/standings-tie-break", tooltip: "On bern/standings-tie-break, 2 commits not pushed yet",
                 click: { _ in show(.changes) }),
@@ -135,6 +136,23 @@ extension Fixture {
             StatusBarItem(.usage, text: "21%", tooltip: "Claude account b: 21% of the 5-hour window, 38% of the week. Resets at 4:10 AM"),
             StatusBarItem(.notifications, text: "3", tooltip: "3 notifications", tone: .accent),
         ]
+    }
+
+    /// Card A3101. The menu of the machine item: Home Mac at work, this Mac,
+    /// and a Work Mac that does not answer.
+    @MainActor
+    static var machinesMenu: StatusBarMenu? {
+        var state = AppStatusState()
+        state.machines = [
+            AppStatusState.Machine(id: "home", name: "Home Mac", address: "home-mac", workspaces: 6, working: 2, needsYou: 1),
+            AppStatusState.Machine(id: "local", name: "This Mac", isLocal: true, workspaces: 2),
+            AppStatusState.Machine(id: "work", name: "Work Mac", state: .offline("no answer for 30 s")),
+        ]
+        state.hostID = "home"
+        var actions = AppStatusActions.none
+        actions.connectAgain = { _ in }
+        actions.openMachines = {}
+        return AppStatusWords.host(state, actions)?.menu
     }
 
     /// The controller of the sample chats, joined as design 15's window joined it,

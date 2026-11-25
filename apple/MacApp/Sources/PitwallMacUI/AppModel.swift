@@ -1695,6 +1695,12 @@ public final class AppModel {
         }
     }
 
+    /// Card A3101. The record of a host of the app, by its record ID: the
+    /// address that the status bar's list of machines shows.
+    func hostRecord(_ id: String) -> HostRecord? {
+        hosts[id]?.record
+    }
+
     func tabInputs() -> [HostTabsInput] {
         order.compactMap { id in
             guard let host = hosts[id] else { return nil }

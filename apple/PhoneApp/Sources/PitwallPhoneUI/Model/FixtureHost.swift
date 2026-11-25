@@ -65,7 +65,29 @@ enum FixtureHost {
     static func keys() throws -> MemoryDeviceKeys {
         let keys = MemoryDeviceKeys()
         _ = try keys.makeKey(account: recordID)
+        _ = try keys.makeKey(account: awayRecord.id)
         return keys
+    }
+
+    /// Card A3101, `--away-mac`: a second record, "Work Mac", on a tailnet
+    /// address that never answers (`FixtureAwayDialer`), so the app shows
+    /// "Can't reach Work Mac" and the machines sheet has a Mac of each kind.
+    static var awayRecord: HostRecord {
+        var record = HostRecord(
+            id: "fixture-away", name: PhoneMachine.work.name, shortName: PhoneMachine.work.shortName, colorHex: "#f59e0b",
+            endpoint: awayEndpoint.map { .webSocket(url: $0) } ?? .local(socketPath: ""), deviceID: deviceID)
+        record.firstHostID = hostID
+        record.hostKey = hostKeyHex
+        return record
+    }
+
+    static let awayEndpoint = URL(string: "ws://100.101.102.103:\(Limits.portStable)\(Limits.socketPath)")
+
+    /// The dialer of an endpoint in fixture mode: the away Mac never
+    /// answers, every other endpoint is the fixture host.
+    static func dialer(_ url: URL, newer: Bool = false) -> any TransportDialer {
+        if url == awayEndpoint { return FixtureAwayDialer() }
+        return FixtureDialer(world: FixtureWorld(newer: newer))
     }
 
     /// Where the app keeps the folder of fixture mode: a temporary folder,
@@ -76,13 +98,13 @@ enum FixtureHost {
     /// removed first, then the folder is made with a `hosts.json` that holds
     /// `record` alone, and no `pairing.json`. The folder of a `PhoneModel` of
     /// fixture mode. The app passes `parent`; tests a temp folder.
-    static func folder(in parent: URL) throws -> PhoneFolder {
+    static func folder(in parent: URL, away: Bool = false) throws -> PhoneFolder {
         let url = parent.appendingPathComponent(recordID)
         let files = FileManager.default
         if files.fileExists(atPath: url.path) { try files.removeItem(at: url) }
         try files.createDirectory(at: url, withIntermediateDirectories: true)
         let folder = PhoneFolder(url: url)
-        try folder.records.save([record])
+        try folder.records.save(away ? [record, awayRecord] : [record])
         return folder
     }
 }
@@ -160,6 +182,15 @@ struct FixtureDialer: TransportDialer {
     func dial() async throws -> any Transport {
         if let failure = world.failure { throw failure }
         return try FixtureTransport(world: world)
+    }
+}
+
+/// Card A3101. The dialer of `FixtureHost.awayRecord`: a Mac that is asleep.
+struct FixtureAwayDialer: TransportDialer {
+    var endpoint: URL? { FixtureHost.awayEndpoint }
+
+    func dial() async throws -> any Transport {
+        throw FixtureError(description: "Work Mac does not answer: the fixture keeps it asleep")
     }
 }
 

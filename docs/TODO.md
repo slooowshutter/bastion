@@ -217,6 +217,12 @@ The owner asked to see "everything that is connected on the network, the account
 
 Nothing else on the network is scanned.
 
+**Where the list opens (note hp-1, 25 Nov).** A tap on the host pill at the top right of the iPhone's Workspaces ("● 14-inch") opens the list as a sheet; on the Mac, the click on the Machine item of the status bar, which lists the Macs today. What the apps showed before for a host that does not answer is in `notes/2026-11-25-owner-notes-host-pill.md`.
+
+- **Built on the iPhone (card A3101, 25 Nov):** the pill has a chevron, "+1" for each other paired Mac, a dot that pulses while the Mac connects and turns grey when it can't be reached. Its sheet "Machines" lists each paired Mac (its color, "Connected", "Connecting…" or "Not connected", its address, and "6 workspaces · 2 working · 1 needs you"), with the card "Can't reach…" and "Try again" under a Mac that does not answer, then "This iPhone, screen only". Only what the phone knows: no engine change. `--fixture --away-mac` adds a second Mac that never answers, for the Simulator.
+- **Built on the Mac (card A3101, note hp-3):** the menu of the Machine item of the status bar is titled "Machines" and says the same per Mac: "Connected · charlot", then its work; a Mac that is not connected says "Click to connect again" and connects again on a click. `--fixture --machines-menu` opens it for a picture.
+- **Not started:** the other phones and Macs paired with a host, and who is connected now. The engine has no command that lists its devices to an app (only `pitwall token list` on the host): a new command, then the same sheet and the Mac's list show them.
+
 ### 3.2 "Make this Mac a server"
 
 - One button. The engine of that Mac starts to listen to the owner's other devices. The phone and the other Macs can then start and continue work on it.
@@ -322,6 +328,7 @@ Asked by the owner on 12 Nov, note 48 in `notes/2026-11-12-owner-notes.md`, in t
 | A list of every computer that is connected, the iPhone too | 3.1, "Every device, the phone too" |
 | See what is connected on the network and on the account | 3.1, the three groups: account, Tailscale, Wi-Fi |
 | See which device can run work, because an iPhone cannot | 3.1, the column "Can run work" |
+| A tap on the pill top right ("● 14") opens the list of devices (25 Nov) | 3.1, "Where the list opens" |
 
 ### 3.6 Open a device to see what it can do, and what it cannot
 
@@ -8919,7 +8926,7 @@ Sources:
 | A picture or a file | Paste a screenshot, or drag a file | Copied into the worktree under `.context/needs-you/<item>/`, and its path sent |
 | Change the answer | Pick another option, mark one test step "Does not work", skip a question | The answer, with "(proposal)" when not changed (56.1) |
 | Run it | "Start" the workspace's server (41, never a second copy), then the page opens in the visual or in Compare (56.3) | Nothing. It is for looking |
-| Talk it over | A side chat with Chief about this item only, to brainstorm before answering | Nothing by itself. "Keep this" on a line of Chief moves it into the draft as the owner's note |
+| Talk it over | A side chat with Chief about this item only, to brainstorm before answering | Nothing by itself. "Keep this" on a line of Chief moves it into the draft as the owner's note. The same card as the side chat of 105 |
 
 **Rules.**
 
@@ -10535,7 +10542,99 @@ Sources: [Claude Code sub-agents](https://code.claude.com/docs/en/sub-agents), [
 
 Idea only. Not started. Not in PLAN.md. What exists: the tool switches, the hub, the engine's card and the sub-agents editor of part 4, the model picker of part 5. Not merged: the default model (PR #120), Auto by default and "What each agent loads" (PR #129). No profile, no page and no check.
 
-## 104. Still to do for this list
+## 105. Ask about a part of an answer: highlight it, and a small side chat answers next to it, with nothing sent in the chat (25 Nov)
+
+Asked by the owner on 25 Nov, in a chat, typed, in the owner's words (`notes/2026-11-25-owner-notes-side-chat.md`, sc-1):
+
+> would be nice to hightlight text in answer and get tiny chat about this to side questions for details specifics without having to send in the chat
+
+**What the owner wants.** In an answer of an agent, the owner selects a few words, a line or a block of code. A small chat opens next to it. He asks about that part ("what does this flag do?", "why not the other way?"), reads the answer, asks one more, and closes it. The agent of the chat sees nothing of it and keeps working. The chat has no new message.
+
+**Why it matters.**
+
+- **Today a detail costs a turn.** A question about one word goes into the chat, the agent stops what it does to answer, and the next turn starts from the detail, not from the work.
+- **It grows the context for nothing.** Each side question stays in the chat until the end and is paid again on every turn after it (84).
+- **The owner reads on the go.** He meets a word he does not know in the middle of a long answer. He wants the answer there, not at the bottom of the chat.
+
+### 105.1 What the best do, and what we take
+
+Checked on 25 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code `/btw` (since 2.1.72, March 2026) | "Ask a quick side question without interrupting the main conversation." It forks the conversation with the parent's prompt cache, gives the model no tools ("Side questions cannot use tools"), one turn, and keeps nothing in the history. It runs while the agent works | The engine: a fork of the chat's session, no tools, the same model, nothing written back |
+| ChatGPT, "Ask ChatGPT" on a selection | Selecting text in a reply shows "Ask ChatGPT". The selection becomes a chip above the composer, and the answer is a normal message of the chat. Users on the OpenAI forum ask for the opposite: a side panel that does not enter the chat and does not move them away from the passage | The selection bubble. Not the rest: the owner asked for the opposite |
+| Tangent, and ChatGPT Side Threads (Chrome extensions, for ChatGPT and Claude) | Highlight text, "Open Thread", and a side panel opens with a temporary thread. When you go back, the original text flashes to show where you were | The flash of the passage when the side chat closes |
+| Comments in Google Docs and Notion | A comment stays tied to the highlighted words, with a mark in the text, and opens again on a click | The tinted mark: the side chat stays tied to its words and opens again |
+
+### 105.2 How it goes
+
+1. **Select.** The owner selects text in an answer of the agent: words, lines, a part of a code block. A small bubble shows above the selection: **Ask**. The usual Copy stays.
+2. **Ask.** A click on Ask, or a key, opens a card next to the selection, about 360 points wide: at the top the quoted words, faint, then a text box with the focus. He types, or holds the mic of the voice agent (73) to dictate.
+3. **Read.** The answer streams into the card, in the look of the chat, a little smaller. He asks again in the same card: it is a tiny chat, not one question.
+4. **Close.** Esc or a click outside closes the card. The passage flashes once, so he knows where he is. It keeps a light tint and a small dot in the margin with the count of side messages. A click on the tint opens the card again, as he left it.
+5. **Use it, if he wants.** Two buttons at the bottom of the card:
+   - **Send to chat.** The quote and a two-line summary of the side chat go into the composer of the main chat, not sent. He changes it and sends it himself.
+   - **Keep.** One line of the side chat goes into the chat notepad (59.1), under "From the owner".
+
+Nothing else reaches the main chat. Several side chats can be open on one answer and on many answers.
+
+| Where | Select | The card |
+|---|---|---|
+| Mac | Drag in the text of the answer. The bubble shows on mouse up | A popover next to the selection. The chat does not scroll while it is open |
+| iPhone | Long press, then the system's edit menu gets **Ask** next to Copy | A half sheet over the chat, the quote at the top. Pull down to close |
+| Web (77) | The same as the Mac | The same as the Mac |
+
+### 105.3 What the side chat knows, and what it can do
+
+| | Version 1 | Why |
+|---|---|---|
+| What it knows | The whole chat up to the answer, the quoted words, and its own earlier messages | A detail only makes sense with the chat around it. `/btw` does the same |
+| Tools | None. It cannot read a file, run a command or search | Fast, safe while the agent works on the same files, and nothing to approve. To look something up, he asks the agent in the chat |
+| Model | The model and the start flags of the chat | The fork then reads the chat from the prompt cache: cheap and fast (105.5). A small model would have to be sent the whole chat again, with no cache |
+| While the agent works | Allowed | That is the point: the agent is not stopped. It is close to Leaving Blanks of 62: the owner acts during the agent's turn |
+
+### 105.4 How it would be built
+
+**The engine.** One command, `side_ask { chat_id, message_id, quote, question, side_id? }`. The answer comes back as events on the side chat, never on the chat. With no `side_id` it starts a side chat and gives back its id. The engine keeps side chats in its database, tied to the chat, the message and the place of the words in it, so the Mac and the iPhone see the same ones. They are never written into the agent's own files.
+
+**One adapter for each agent** (the rule of ARCHITECTURE.md 19: the app never knows which agent answered).
+
+| | Claude Code | Codex | OpenCode |
+|---|---|---|---|
+| The first question | `claude -p --resume <chat session> --fork-session --tools "" --output-format stream-json`, with the model and system prompt of the chat | `codex exec resume --ephemeral` is not safe: it wrote into the chat's own session (105.5). A copy of the session file under a new id, resumed, then deleted. Or the fork of `codex fork` through its app server. To check | Its server forks a session. To check |
+| The next questions | `--resume <side session>`, with no fork: the side has its own session, the chat's is not touched | The same copy | The same fork |
+| When the side chat is deleted | Its session file is deleted | Its copy is deleted | Its fork is deleted |
+| The wrapper of the question | "This is a side question about the words the owner highlighted in your answer: <quote>. Answer it directly and briefly. You have no tools. This exchange is not part of the main chat." | The same | The same |
+
+**The app.** On the Mac, the agent's text is already an `NSTextView` in each `TextRow` of the chat list (`ChatListView.swift`, card A19); it gets the bubble and the card. On the iPhone, the chat text gets `.textSelection(.enabled)` and an edit menu item. One card component for both side chats, this one and "Talk it over" of 82.4, which is the same shape with Chief.
+
+### 105.5 Tried on 25 Nov, on this Mac
+
+- **Claude Code 2.1.330, Haiku.** A 3-line chat about Rust lifetimes, then `--resume <id> --fork-session --no-session-persistence --tools ""` with the quote "The borrow checker uses these annotations to reject dangling pointers" and "what is a dangling pointer, one example?". The answer used the chat (it ended with "Rust's borrow checker rejects this"). The chat's session file had 38 lines before and 38 after, and no new session file was left. 5.2 s in all, 2.0 s of it for the model. 254,432 tokens read from the cache and 7,974 written: almost all of it is the start context of Claude Code on this Mac (its skills and MCP servers), read from the cache, not sent again.
+- **Codex 0.153.4, `gpt-5.6-luna`.** A 2-line chat, then `codex exec resume --ephemeral <id>` with a side question. The answer was right, in 4.7 s. But the chat's session file went from 14 lines to 26: the side question is now in the chat. So Codex needs a copy or a real fork (105.4).
+- **OpenCode:** not tried.
+- **Not tried yet:** a side question while the agent of the chat is in the middle of a tool call. The fork may hold a call with no result. To test before the build; the fallback is to fork at the last finished message.
+
+### 105.6 Left out, and why
+
+- **The side chat changes nothing in the main chat by itself.** No automatic summary sent back. "Send to chat" puts it in the composer, and he decides.
+- **No tools in version 1.** A side chat that reads files is a second agent in the workspace. Later, if he asks: read-only tools (read, search, web), behind a switch in the card.
+- **Not on the owner's own messages, tool outputs or the terminal** in version 1. Only the answers of the agent, where the question came from.
+- **No branch into a new full chat.** A side chat that grows is a sign for a new chat; "Send as a new chat" can come later.
+
+### 105.7 Open questions, each with a proposal
+
+1. **The key.** Proposal: ⌘L with a selection (Cursor uses ⌘L for "add the selection to the chat"; it is free in Bastion, where ⌘J is Next Unread), and Return in the card to send.
+2. **How long side chats stay.** Proposal: as long as the chat, deleted with it; a "Delete side chat" in the card.
+3. **What it costs on a long chat.** The fork reads the whole chat from the cache each time. Proposal: show the price of the side chat in the card, in the same words as 84.
+4. **Codex and OpenCode.** Proposal: build Claude first, and show **Ask** only for agents whose fork is checked.
+
+### 105.8 Status
+
+Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19.
+
+## 106. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -10569,4 +10668,5 @@ Idea only. Not started. Not in PLAN.md. What exists: the tool switches, the hub,
 - Idea added 23 Nov, idea only and not started: 74.7, a local voice stack on the Mac: Hugging Face's speech-to-speech pipeline with a Qwen model on MLX, as a free and private alternative to ElevenLabs, with what came out in November and the speed of each model on an M1 Max with 64 GB. Not in PLAN.md. A subsection of 74, so no new number. 74.7 points at 73.2, 74.1, 74.3, 74.5, 74.6 and note 42. One sentence in 74.1 points at 74.7.
 - Idea added 23 Nov, from the owner's voice message of 21 Nov, idea only and not started, hyper important: 100, explainers of a project's stack and architecture in pictures and animations, at four levels of understanding, in a file that the owner comments on, made by an Explainer role that returns data. Not in PLAN.md. It builds on 72 and adds what 72 lacks: animation, levels, comments, and explainers for the whole life of the project. 99 is held by PR #122, the levels of agents, written the same day from the same message. 100 points at 16, 28, 32, 38, 42, 44, 51, 56, 59, 60, 66, 70, 72, 73, 93 and 94. One sentence in 72.4 and one in 72.5 point at 100, and question 7 of 72.10 points at 100.6. "Still to do for this list" stays at 102, where PR #132 moved it.
 - Idea added 21 Nov, written again on develop on 23 Nov, idea only and not started: 71, feedback from the users of an app built with the SDK, sorted by an agent and ranked on the dashboard by effort and impact. Not in PLAN.md. It was PR #92, which targets main; this copy targets develop, where 71 was kept free for it. 71 points at 17.6, 39, 39.2, 40, 43, 65 and 66. One sentence in 39 and one in 66 point at 71. "Still to do for this list" stays at 102.
+- Idea added 25 Nov, idea only and not started: 105, ask about a part of an answer: the owner highlights words in an answer, and a small side chat answers next to them, from a fork of the chat with no tools, with nothing sent in the chat. Not in PLAN.md. 103 is PR #130 and 104 was this list, so it took 105. 105 points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19. One sentence in 82.4 points at 105. "Still to do for this list" moved from 104 to 106.
 - Idea added 22 Nov, agreed and built 22 to 23 Nov (part 12, PR #129): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6.

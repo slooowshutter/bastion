@@ -7,39 +7,53 @@ import UIKit
 import AppKit
 #endif
 
-/// The look of the phone app as numbers: design 15, "Focus", on a phone
-/// (card A701, `design/reference/SHEET.md`). A view takes every color, size
-/// and font from here and writes no number of its own.
+/// The look of the phone app as numbers. The sizes come from design 15,
+/// "Focus", on a phone (card A701, `design/reference/SHEET.md`); the colors
+/// and the soft panels are those of the Graphite theme of the Mac app
+/// (`Themes.swift`, id "graphite", at its default depth), since the owner
+/// asked for the phone to look like it (24 Nov 2026). A view takes every
+/// color, size and font from here and writes no number of its own.
 enum PhoneTheme {
-    // MARK: Colors (SHEET.md "Colors")
+    // MARK: Colors (the Graphite theme)
 
     enum Color {
-        static let bg = hex(0x000000)
-        static let surface = hex(0x0b0b0c)
-        static let raised = hex(0x131314)
-        static let hover = hex(0x19191b)
-        /// White at 8 percent.
-        static let line = SwiftUI.Color.white.opacity(0.08)
-        /// White at 14 percent.
-        static let lineStrong = SwiftUI.Color.white.opacity(0.14)
-        static let text = hex(0xf4f4f5)
-        static let body = hex(0xd0d0d4)
-        static let soft = hex(0xa0a0a6)
-        static let mute = hex(0x6c6c73)
-        static let faint = hex(0x3f3f45)
+        /// Graphite's `window`: the screen, behind everything.
+        static let bg = hex(0x161615)
+        /// Graphite's `work` at depth 70: cards, the composer, sheets.
+        static let surface = hex(0x232322)
+        /// Graphite's `raised`: pills, the tab in front, the owner's bubble.
+        static let raised = hex(0x30302e)
+        /// Under the finger, and the key that is on.
+        static let hover = hex(0x3a3a37)
+        /// Graphite's `text` at 9 percent, as the Mac draws its lines.
+        static let line = hex(0xedecea).opacity(0.09)
+        /// The same at 14 percent.
+        static let lineStrong = hex(0xedecea).opacity(0.14)
+        static let text = hex(0xedecea)
+        static let body = hex(0xd5d3ce)
+        static let soft = hex(0xa9a8a4)
+        static let mute = hex(0x7f7e79)
+        static let faint = hex(0x53524e)
+        /// Graphite's sand: the one warm mark of the theme (the Mac's status
+        /// bar). On the phone: the square of a head, the tab in front of the
+        /// tab bar and the Talk button.
+        static let accent = hex(0xd9c7a5)
         static let add = hex(0x74d39a)
         static let del = hex(0xf0766b)
         static let amber = hex(0xf0b545)
         static let orange = hex(0xf5894d)
         static let blue = hex(0x6ea8ff)
         /// The placeholder of the composer.
-        static let placeholder = hex(0x55555b)
-        /// Inline code in the text of the agent: white at 9 percent.
-        static let codeWash = SwiftUI.Color.white.opacity(0.09)
-        /// The line under a file link: white at 35 percent.
-        static let linkLine = SwiftUI.Color.white.opacity(0.35)
-        /// The border of the approval card: `orange` at 50 percent.
-        static let approvalBorder = orange.opacity(0.5)
+        static let placeholder = hex(0x6b6a66)
+        /// Inline code in the text of the agent: `text` at 9 percent.
+        static let codeWash = hex(0xedecea).opacity(0.09)
+        /// The line under a file link: `text` at 35 percent.
+        static let linkLine = hex(0xedecea).opacity(0.35)
+        /// The border of the approval card: `orange` at 45 percent.
+        static let approvalBorder = orange.opacity(0.45)
+        /// The fill of the approval card: `orange` at 7 percent over
+        /// `surface`, the warm card of the Mac.
+        static let approvalFill = hex(0x322a25)
     }
 
     /// The color of a machine (SHEET.md, "Machines").
@@ -73,6 +87,10 @@ enum PhoneTheme {
         static let pressed: Double = 0.6
         /// The side of the field that takes the keyboard and that nobody sees.
         static let unseen: CGFloat = 1
+        /// Graphite's soft panel (`ShapeSpec` `soft`): the corner of a card
+        /// of rows, and the space inside it at each side.
+        static let cardRadius: CGFloat = 14
+        static let cardInside: CGFloat = 14
     }
 
     enum Head {
@@ -103,7 +121,7 @@ enum PhoneTheme {
         static let pillSize: CGFloat = 13
         static let groupTop: CGFloat = 28
         static let groupTopFirst: CGFloat = 12
-        static let groupBottom: CGFloat = 6
+        static let groupBottom: CGFloat = 8
         static let groupSize: CGFloat = 12.5
         static let rowMinHeight: CGFloat = 62
         static let rowVertical: CGFloat = 11
@@ -133,7 +151,8 @@ enum PhoneTheme {
         /// Over and under a tab, so that the row is as high as `tabsHeight`
         /// and grows with the tab.
         static let tabsVertical: CGFloat = (tabsHeight - tabHeight) / 2
-        static let tabRadius: CGFloat = 16
+        /// Graphite's soft tab: a rounded box, not a pill.
+        static let tabRadius: CGFloat = 9
         static let tabSide: CGFloat = 14
         static let tabSize: CGFloat = 13.5
         static let tabDotGap: CGFloat = 8
@@ -165,11 +184,19 @@ enum PhoneTheme {
         static let toolStatusGap: CGFloat = 4
         static let endSize: CGFloat = 12.5
         static let endGap: CGFloat = 10
-        static let ownerHeadSize: CGFloat = 12.5
+        /// The time under the owner's bubble.
+        static let ownerHeadSize: CGFloat = 12
         static let ownerHeadGap: CGFloat = 8
         static let ownerHeadToText: CGFloat = 6
-        static let ownerSize: CGFloat = 18
-        static let ownerLine: CGFloat = 26
+        /// The owner's message: a bubble in `raised` at the right, as in the
+        /// chat of the Mac.
+        static let ownerSize: CGFloat = 16
+        static let ownerLine: CGFloat = 23
+        static let bubbleRadius: CGFloat = 18
+        static let bubbleSide: CGFloat = 14
+        static let bubbleVertical: CGFloat = 10
+        /// The bubble never comes closer than this to the left edge.
+        static let bubbleLead: CGFloat = 48
         static let fade: CGFloat = 24
         /// The list fades into `bg` this far under the tab row.
         static let fadeTop: CGFloat = 16
@@ -211,6 +238,19 @@ enum PhoneTheme {
         static let icon: CGFloat = 16
         static let iconWidth: CGFloat = 22
         static let chevron: CGFloat = 13
+    }
+
+    /// Card A3101: the rows of the machines sheet.
+    enum Machines {
+        static let glyph: CGFloat = 40
+        static let glyphRadius: CGFloat = 10
+        static let glyphIcon: CGFloat = 17
+        static let glyphGap: CGFloat = 12
+        /// The color of the machine under its glyph, and on its edge.
+        static let glyphWash: Double = 0.14
+        static let glyphEdge: Double = 0.28
+        /// The chevron of the host pill, that says it opens.
+        static let pillChevron: CGFloat = 9
     }
 
     enum Approval {
@@ -289,11 +329,11 @@ enum PhoneTheme {
         static let keySide: CGFloat = 6
         static let keySize: CGFloat = 13
         static let keyboardIcon: CGFloat = 15
-        /// The 16 ANSI colors, tuned to sit with design 15: no pure primary.
+        /// The 16 ANSI colors, tuned to sit with Graphite: no pure primary.
         /// Green is the green of the prompt.
         static let ansi: [UInt32] = [
-            0x26262a, 0xf0766b, 0x4ade80, 0xf0b545, 0x6ea8ff, 0xc39bf0, 0x62c8c8, 0xd0d0d4,
-            0x6c6c73, 0xf79a91, 0x86efac, 0xf6cd7b, 0x9cc3ff, 0xd8bcf6, 0x8fe0e0, 0xf4f4f5,
+            0x30302e, 0xf0766b, 0x4ade80, 0xf0b545, 0x6ea8ff, 0xc39bf0, 0x62c8c8, 0xd5d3ce,
+            0x7f7e79, 0xf79a91, 0x86efac, 0xf6cd7b, 0x9cc3ff, 0xd8bcf6, 0x8fe0e0, 0xedecea,
         ]
         static let promptGreen: UInt32 = 0x4ade80
     }

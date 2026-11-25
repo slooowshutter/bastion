@@ -55,8 +55,9 @@ targets:
         # testflight.sh gives each upload the time of its build as its number.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Graphite's window color, so the launch opens into the app's own background.
         UILaunchScreen:
-          UIColorName: ""
+          UIColorName: LaunchBackground
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
