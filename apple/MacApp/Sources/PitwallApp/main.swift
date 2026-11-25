@@ -408,6 +408,8 @@ MainActor.assumeIsolated {
             if arguments.contains("--moved-rows") { dock.showMovedRowsSample(choice(after: "--moved-rows")) }
             if arguments.contains("--move-sheet") { dock.showMoveSample(choice(after: "--move-sheet")) }
             if arguments.contains("--add-machine") { dock.showAddMachineSample(choice(after: "--add-machine")) }
+            // Card A3101. The machine item's menu, open: every machine and its state.
+            if arguments.contains("--machines-menu") { dock.showMachinesMenu() }
             // Card A940. The onboarding's tab, alone in the window.
             if arguments.contains("--get-started") { dock.showGetStartedSample(choice(after: "--get-started")) }
             // Card A955. The Dashboard's tab, in every fixture window; with `--dashboard`, in front and alone.

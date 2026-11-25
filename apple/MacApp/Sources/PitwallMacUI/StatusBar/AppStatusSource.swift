@@ -26,6 +26,12 @@ struct AppStatusState: Equatable {
         /// The Local engine: this Mac.
         var isLocal = false
         var state = State.ready
+        /// Card A3101. The tailnet name of the machine ("charlot"); empty for this Mac.
+        var address = ""
+        /// Its listed workspaces, and how many of them work or wait for the owner.
+        var workspaces = 0
+        var working = 0
+        var needsYou = 0
     }
 
     struct Checks: Equatable {
@@ -121,6 +127,8 @@ struct AppStatusActions {
     var goToLine: @MainActor () -> Void
     /// "Open Machines settings". `nil` while that page is not built.
     var openMachines: (@MainActor () -> Void)?
+    /// Card A3101. "Connect again" of a machine that is not connected.
+    var connectAgain: (@MainActor (_ hostID: String) -> Void)?
 
     /// Actions that do nothing, for a bar that only shows.
     static let none = AppStatusActions(
@@ -146,6 +154,32 @@ enum AppStatusWords {
         }
     }
 
+    /// Card A3101. The quiet lines of a machine in the menu: its state, its
+    /// address and its work while connected; why it is not, and what a
+    /// click does, while it is not.
+    static func menuDetail(of machine: AppStatusState.Machine, canConnectAgain: Bool) -> String {
+        switch machine.state {
+        case .ready:
+            // Two quiet lines when there is work to tell: the menu is narrow.
+            let state = machine.address.isEmpty ? detail(of: machine) : "\(detail(of: machine)) · \(machine.address)"
+            return workLine(of: machine).map { "\(state)\n\($0)" } ?? state
+        case .offline:
+            return canConnectAgain ? "\(detail(of: machine))\nClick to connect again" : detail(of: machine)
+        case .connecting, .waitingForKeychain:
+            return detail(of: machine)
+        }
+    }
+
+    /// "6 workspaces · 2 working · 1 needs you", as the iPhone says it; nil
+    /// with no workspace.
+    static func workLine(of machine: AppStatusState.Machine) -> String? {
+        guard machine.workspaces > 0 else { return nil }
+        var parts = [machine.workspaces == 1 ? "1 workspace" : "\(machine.workspaces) workspaces"]
+        if machine.working > 0 { parts.append("\(machine.working) working") }
+        if machine.needsYou > 0 { parts.append("\(machine.needsYou) \(machine.needsYou == 1 ? "needs" : "need") you") }
+        return parts.joined(separator: " · ")
+    }
+
     /// How the machine is, for its tooltip and its row in the menu.
     static func detail(of machine: AppStatusState.Machine) -> String {
         switch machine.state {
@@ -164,9 +198,14 @@ enum AppStatusWords {
         default: tooltip = "Runs on \(machine.name). \(detail(of: machine))"
         }
         let menu = StatusBarMenu(
-            title: "Macs",
+            title: "Machines",
             rows: state.machines.map { other in
-                StatusBarMenu.Row(id: other.id, text: other.name, detail: detail(of: other), tone: tone(of: other), selected: other.id == machine.id)
+                // Card A3101: a machine that is not connected connects again on a click.
+                var reconnect: (@MainActor () -> Void)?
+                if case .offline = other.state, let connectAgain = actions.connectAgain { reconnect = { connectAgain(other.id) } }
+                return StatusBarMenu.Row(
+                    id: other.id, text: other.name, detail: menuDetail(of: other, canConnectAgain: reconnect != nil), tone: tone(of: other),
+                    selected: other.id == machine.id, run: reconnect)
             },
             footer: actions.openMachines.map { StatusBarMenu.Footer(text: "Open Machines settings", run: $0) })
         return StatusBarItem(.host, text: machine.name, tooltip: tooltip, tone: tone(of: machine), menu: menu)
@@ -416,6 +455,8 @@ final class AppStatusReader {
         for record in waits where !state.machines.contains(where: { $0.id == record.id }) {
             state.machines.append(AppStatusState.Machine(id: record.id, name: record.name, isLocal: record.isLocal, state: .waitingForKeychain))
         }
+        let dots = app.chat.railDots()
+        Self.addWork(to: &state.machines, hosts: app.work.hosts(), dots: dots, address: { app.hostRecord($0)?.endpoint })
         let selection = app.work.selected
         state.hostID = selection?.hostID ?? app.work.currentHostID ?? state.machines.first?.id
         if let selection {
@@ -445,7 +486,6 @@ final class AppStatusReader {
                 }
                 .map { AppStatusState.Terminal(id: $0.id, title: $0.name.isEmpty ? $0.title : $0.name) } ?? []
         }
-        let dots = app.chat.railDots()
         state.waiting = dots.filter { $0.dot == .needsYou }.map { dot in
             AppStatusState.Waiting(
                 chatID: dot.id, workspaceID: dot.workspaceID, chat: dot.chatTitle.isEmpty ? "New chat" : dot.chatTitle,
@@ -536,6 +576,23 @@ final class AppStatusReader {
         return view.subviews.lazy.compactMap(textView(in:)).first
     }
 
+    /// Card A3101. Each machine's address, and its listed workspaces with
+    /// those that work and those that wait for the owner (a workspace counts
+    /// once, however many of its chats do).
+    static func addWork(
+        to machines: inout [AppStatusState.Machine], hosts: [WorkHost], dots: [ChatDotInfo], address: (String) -> HostRecord.Endpoint?
+    ) {
+        for index in machines.indices {
+            if case .webSocket(let url)? = address(machines[index].id) { machines[index].address = url.host(percentEncoded: false) ?? "" }
+            guard let host = hosts.first(where: { $0.chip.id == machines[index].id }) else { continue }
+            let ids = Set(WorkController.active(host.work).workspaces.map(\.workspaceID))
+            let mine = dots.filter { ids.contains($0.workspaceID) }
+            machines[index].workspaces = ids.count
+            machines[index].working = Set(mine.filter { $0.dot == .working }.map(\.workspaceID)).count
+            machines[index].needsYou = Set(mine.filter { $0.dot == .needsYou }.map(\.workspaceID)).count
+        }
+    }
+
     func actions(style: StyleModel) -> AppStatusActions {
         let showDrawer: @MainActor (DrawerKind) -> Void = { [weak self] kind in
             self?.dock?.reviewHost.show(kind)
@@ -565,7 +622,8 @@ final class AppStatusReader {
         return AppStatusActions(
             showDrawer: showDrawer, openPort: openPort, showChat: showChat, showTerminal: showTerminal, openModelMenu: { [weak self] in self?.openModelMenu() },
             openUsage: openUsage, nextUnread: { [weak self] in self?.app?.showNextUnread() },
-            goToLine: { [weak self] in self?.dock?.controller.openPalette(":") }, openMachines: openMachines)
+            goToLine: { [weak self] in self?.dock?.controller.openPalette(":") }, openMachines: openMachines,
+            connectAgain: { [weak self] in self?.app?.connectAgain($0) })
     }
 
     /// The composer's model menu of the chat in front, as a click on its
