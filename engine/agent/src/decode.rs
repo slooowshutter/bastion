@@ -106,8 +106,8 @@ pub struct AgentSpec {
     /// choices (`choice_id`).
     pub approval_choices: bool,
     /// False for a line of the agent that the journal does not keep, from
-    /// its parse (`None`: not JSON).
-    journaled: fn(Option<&Value>) -> bool,
+    /// its parse, or from its bytes when `parse` gave `None`.
+    journaled: fn(Option<&Value>, &[u8]) -> bool,
     new: fn() -> Box<dyn KindDecoder>,
     from_state: fn(&str) -> Result<Box<dyn KindDecoder>, DecodeError>,
 }
@@ -256,7 +256,7 @@ pub static AGENTS: [AgentSpec; 3] = [
         approval_rule: "an approval of an ACP agent is answered with a choice, or ALLOW_ONCE, ALLOW_SESSION or DENY",
         approval_choices: true,
         // Every line of an ACP agent is journaled.
-        journaled: |_| true,
+        journaled: |_, _| true,
         new: || Box::new(acp::decode::Decoder::new()),
         from_state: |state| Ok(Box::new(acp::decode::Decoder::from_state(state)?)),
     },
@@ -303,19 +303,26 @@ pub fn parse(payload: &[u8]) -> Option<Value> {
 ///   the table of 4.2, or one that starts with `thread/realtime/`.
 /// - `acp`: none.
 pub fn journaled(kind: AgentKind, source: Source, payload: &[u8]) -> bool {
-    journaled_parsed(kind, source, parse(payload).as_ref())
+    journaled_parsed(kind, source, parse(payload).as_ref(), payload)
 }
 
-/// `journaled` of a payload that `parse` read.
-pub fn journaled_parsed(kind: AgentKind, source: Source, parsed: Option<&Value>) -> bool {
-    source != Source::Agent || (kind.spec().journaled)(parsed)
+/// `journaled` of `payload` with what `parse` gave for it.
+pub fn journaled_parsed(kind: AgentKind, source: Source, parsed: Option<&Value>, payload: &[u8]) -> bool {
+    source != Source::Agent || (kind.spec().journaled)(parsed, payload)
 }
 
-fn claude_journaled(parsed: Option<&Value>) -> bool {
-    parsed.is_none_or(|value| ClaudeHead::deserialize(value).map_or(true, |head| head.kind != "stream_event"))
+fn claude_journaled(parsed: Option<&Value>, payload: &[u8]) -> bool {
+    let head = match parsed {
+        Some(value) => ClaudeHead::deserialize(value),
+        // JSON that a `Value` does not take but this head does (a lone
+        // surrogate escape, a number past `f64`, deep nesting in a field
+        // it skips): read from the bytes, as part 3 read it.
+        None => serde_json::from_slice::<ClaudeHead>(payload),
+    };
+    head.map_or(true, |head| head.kind != "stream_event")
 }
 
-fn codex_journaled(parsed: Option<&Value>) -> bool {
+fn codex_journaled(parsed: Option<&Value>, _: &[u8]) -> bool {
     let Some(Value::Object(message)) = parsed else {
         return true;
     };
@@ -616,6 +623,16 @@ mod table_tests {
             }
         }
         assert!(lines.len() > 1000, "{} lines", lines.len());
+        // JSON that a `Value` refuses and the old head parse took.
+        let deep = format!("{{\"type\":\"stream_event\",\"x\":{}1{}}}", "[".repeat(200), "]".repeat(200));
+        for odd in [
+            r#"{"type":"stream_event","x":"\ud83d"}"#,
+            r#"{"type":"stream_event","n":1e400}"#,
+            deep.as_str(),
+        ] {
+            assert!(parse(odd.as_bytes()).is_none(), "{odd}");
+            lines.push(odd.as_bytes().to_vec());
+        }
         let old_claude = |line: &[u8]| serde_json::from_slice::<ClaudeHead>(line).map_or(true, |head| head.kind != "stream_event");
         for spec in &AGENTS {
             let (mut by_bytes, mut by_parse) = (AnyDecoder::new(spec.kind), AnyDecoder::new(spec.kind));
@@ -623,14 +640,14 @@ mod table_tests {
                 let parsed = parse(line);
                 if spec.kind == AgentKind::Claude {
                     assert_eq!(
-                        journaled_parsed(spec.kind, Source::Agent, parsed.as_ref()),
+                        journaled_parsed(spec.kind, Source::Agent, parsed.as_ref(), line),
                         old_claude(line),
                         "{}",
                         String::from_utf8_lossy(line)
                     );
                 }
                 assert_eq!(
-                    journaled_parsed(spec.kind, Source::Agent, parsed.as_ref()),
+                    journaled_parsed(spec.kind, Source::Agent, parsed.as_ref(), line),
                     journaled(spec.kind, Source::Agent, line)
                 );
                 let at = Some(RecordRef {

@@ -227,3 +227,50 @@ async fn fix_agents_engine_a_workspace_diff_past_the_memory_cap_works() {
     assert_eq!(past, expected);
     assert_eq!(std::fs::read_dir(&tmp).expect("tmp").count(), 0, "no output file stays");
 }
+
+/// The check of wave 2, should-fix 1: Claude's answer to `initialize` with
+/// a lone surrogate escape (Node writes one when it cuts a string inside
+/// an emoji) is JSON that a `Value` refuses. The head of that frame is read
+/// from its bytes, as before the single parse, so the process becomes
+/// ready and gets the prompt. With the single parse alone it never did.
+#[tokio::test(flavor = "multi_thread")]
+async fn fix_agents_engine_a_lone_surrogate_in_the_initialize_answer_still_starts_the_chat() {
+    let c = CodexWorld::new("text", &FLAGS).await;
+    let received = c.bin.join("claude-received.jsonl");
+    let program = c.bin.join("claude-surrogate");
+    write(
+        &program,
+        &format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    with open({received:?}, "a") as f:
+        f.write(line)
+    message = json.loads(line)
+    if message.get("type") == "control_request" and message.get("request", {{}}).get("subtype") == "initialize":
+        sys.stdout.write('{{"type":"control_response","response":{{"subtype":"success","request_id":"' + message["request_id"] + '","response":{{"commands":[{{"name":"x","description":"cut in an emoji \\ud83d"}}]}}}}}}\n')
+        sys.stdout.flush()
+"#
+        ),
+    );
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+    settings(&c, |settings| settings["claude_path"] = json!(program));
+    let chat = create(&c, "claude").await.expect("a Claude chat");
+    c.send(&chat.chat_id, "Say that you are ready").await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let lines = std::fs::read_to_string(&received).unwrap_or_default();
+        // The prompt of the chat (the limit probe sends `/usage` too).
+        if lines
+            .lines()
+            .any(|line| line.contains(r#""type":"user""#) && line.contains("Say that you are ready"))
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the prompt never reached the process: {lines}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}

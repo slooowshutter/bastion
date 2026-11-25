@@ -1335,9 +1335,13 @@ impl Engine {
         let ts = now_ms();
         let mut head = match (source, &parsed) {
             (Source::Agent, Some(frame)) => serde::Deserialize::deserialize(frame).unwrap_or_default(),
+            // JSON that a `Value` does not take but the head does (a lone
+            // surrogate escape that Node writes when it cuts a string in an
+            // emoji, a number past `f64`): read from the bytes, as before.
+            (Source::Agent, None) => serde_json::from_slice::<Head>(payload).unwrap_or_default(),
             _ => Head::default(),
         };
-        let at = if !decode::journaled_parsed(st.decoder.kind(), source, parsed.as_ref()) {
+        let at = if !decode::journaled_parsed(st.decoder.kind(), source, parsed.as_ref(), payload) {
             None
         } else {
             // The journal is blocking disk code.
