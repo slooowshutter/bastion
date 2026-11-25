@@ -64,7 +64,7 @@ pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 14] = [
+const MIGRATIONS: [&str; 15] = [
     include_str!("../../migrations/0001_part2.sql"),
     include_str!("../../migrations/0002_part3.sql"),
     include_str!("../../migrations/0003_part6.sql"),
@@ -304,7 +304,7 @@ mod tests {
         let path = dir.path().join("pitwall.db");
         let store = Store::open(&path, 1_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 14);
+        assert_eq!(SCHEMA_VERSION, 15);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -337,7 +337,7 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 14 })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 15 })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
@@ -408,7 +408,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 14);
+        assert_eq!(SCHEMA_VERSION, 15);
         // The old rows read with the defaults of the new columns.
         let organization = store.organization("o").expect("read").expect("the organization");
         assert_eq!(
@@ -497,7 +497,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 14);
+        assert_eq!(SCHEMA_VERSION, 15);
         assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
         assert_eq!(store.chats().expect("all").len(), 1);
         // The new table is there, empty, with the check of 12.2.
