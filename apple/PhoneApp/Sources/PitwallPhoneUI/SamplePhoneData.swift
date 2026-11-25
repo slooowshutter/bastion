@@ -1146,7 +1146,7 @@ enum PhoneXSample {
                 project.kind = .git
                 return project
             }
-        work.agents = [("claude", "Claude", PWAgentKind.claude), ("codex", "Codex", .codex), ("opencode", "OpenCode", .acp)].map { id, name, kind in
+        work.agents = [("claude", "Claude Code", PWAgentKind.claude), ("codex", "Codex", .codex), ("opencode", "OpenCode", .acp)].map { id, name, kind in
             var agent = PWAgent()
             agent.agentID = id
             agent.name = name

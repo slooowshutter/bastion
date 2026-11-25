@@ -345,7 +345,7 @@ actor A1803Fetched {
     work.projects.append(folder)
     let choices = BuildItChoices.of(work, host: "Home Mac", ready: true, lastProject: "p-gone", lastAgent: "codex")
     #expect(choices.projects.map(\.name) == ["blend", "fitfight", "glossary", "ide", "tie-break"], "git projects only, by name")
-    #expect(choices.agents.map(\.name) == ["Claude", "Codex", "OpenCode"], "the default first")
+    #expect(choices.agents.map(\.name) == ["Claude Code", "Codex", "OpenCode"], "the default first")
     #expect(choices.project == "p-blend", "a project the host lost is not picked")
     #expect(choices.agent == "codex")
     #expect(choices.host == "Home Mac" && choices.ready)
@@ -365,7 +365,7 @@ actor A1803Fetched {
     #expect(rows.map(\.age) == ["1m", "35m", "2h", "23h", "2d"], "newest first")
     let starting = rows[0]
     #expect(starting.fromPost && starting.title == "@samrivera: Claude Code hooks can stop a git push before it happens.")
-    #expect(starting.project == "ide" && starting.agent == "Claude" && starting.device == "iPhone")
+    #expect(starting.project == "ide" && starting.agent == "Claude Code" && starting.device == "iPhone")
     #expect(starting.state == .starting && starting.state.text == "Starting…" && !starting.opens)
     let review = rows[1]
     #expect(review.state == .started(workspace: "second-review") && review.state.text == "In second-review")
@@ -383,13 +383,13 @@ actor A1803Fetched {
     ask.agent = ""
     let row = AskRow.sections([ask], work: PhoneXSample.work, now: PhoneIdeasSample.now)[0].rows[0]
     #expect(row.state == .started(workspace: "") && row.state.text == "Started" && row.opens)
-    #expect(row.project == "A project no longer on your Mac" && row.agent == "Claude")
+    #expect(row.project == "A project no longer on your Mac" && row.agent == "Claude Code")
 
     var values = PhoneXSample.asksPage
     #expect(values.headSummary(.asks) == "5 asks · 1 starting")
     values.asks = []
     #expect(values.asksSummary == "No asks yet")
-    #expect(AsksScreen.spoken(review) == "From a post on X, @lenaortiz_dev: We stopped merging what one agent wrote alone., in ide, with Claude, 35m, In second-review, note: A second agent reviews each diff before the merge, as in this post. Start with its prompt.")
+    #expect(AsksScreen.spoken(review) == "From a post on X, @lenaortiz_dev: We stopped merging what one agent wrote alone., in ide, with Claude Code, 35m, In second-review, note: A second agent reviews each diff before the merge, as in this post. Start with its prompt.")
 }
 
 @MainActor @Test func a1803_theAsksPageLinkAndItsNotes() async {
