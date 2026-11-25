@@ -594,6 +594,8 @@ impl Engine {
             }
         }
         self.sweep_uploads().await;
+        // To-do 23 (CONTRACTS-6.md 9.4): the waits continue at their reset.
+        self.arm_waits_at_start().await;
         Ok(())
     }
 

@@ -91,3 +91,42 @@ private let boxWidth = Theme.Chat.composerMaxWidth
     try window.shot("a36b-setting-graphite.png", at: OrganizationSettingsID.accountChange)
     await rig.stop()
 }
+
+/// To-do 23: "Continue after a reset" is a switch of the Account page, on for an empty value, which sends "off".
+@MainActor @Test func t23_continueAfterAResetIsASwitchOfTheOrganization() async throws {
+    var organization = a949Work()
+    organization.continueAtReset = ""
+    let rig = A949Rig(organizations: [organization])
+    let host = try await rig.connect()
+    let window = try A949Window(source: rig.source)
+    defer { window.finish() }
+    #expect(AccountRow.continueAtReset.label == "Continue after a reset")
+    let button = try #require(find(try window.root, OrganizationSettingsID.continueAtReset) as? ProjectsSwitchButton)
+    #expect(button.isOn && button.isEnabled, "empty is on")
+    button.performClick(nil)
+    try await waitUntil("update_organization", seconds: 30) { await A949Rig.updates(host).count == 1 }
+    let update = try #require(await A949Rig.updates(host).first)
+    #expect(update.organization.continueAtReset == "off")
+    // The switch shows the host's value.
+    rig.apply(update)
+    _ = try window.shot("t23-continue-after-reset-graphite.png", at: OrganizationSettingsID.continueAtReset)
+    #expect(!button.isOn)
+    await rig.stop()
+}
+
+/// To-do 23: the line says when the chat goes on by itself; in a narrow pane it wraps and nothing is cut.
+@MainActor @Test func t23_theCardSaysWhenTheChatGoesOn() throws {
+    var model = LimitWaitModel()
+    model.text = "Account a is at its limit. It resets at 3:40 PM. It goes on by itself at 3:41 PM."
+    model.otherAccounts = ["b"]
+    for width in [boxWidth, 420] {
+        let view = LimitWaitView(model: model)
+        view.frame.size = NSSize(width: width, height: 10)
+        let window = host(view, size: NSSize(width: width, height: view.preferredHeight))
+        _ = window
+        #expect(text(view, LimitWaitID.text) == model.text)
+        #expect(strays(view).isEmpty && cutLabels(view).isEmpty, "\(width): \(cutLabels(view))")
+        let (page, size) = blackPage(view, size: NSSize(width: width, height: view.preferredHeight), inset: 12)
+        _ = try shoot(page, size: size, as: "t23-limit-\(Int(width)).png")
+    }
+}

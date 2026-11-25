@@ -725,6 +725,10 @@ message Organization {
   // Part 6: "automatic" (the default, also when empty) or "manual": the
   // change of account of a chat at a limit (CONTRACTS-6.md 9.2).
   string account_change = 8;
+  // To-do 23: "on" (the default, also when empty) or "off". On: a chat
+  // that waits at a limit continues by itself after the reset
+  // (CONTRACTS-6.md 9.4).
+  string continue_at_reset = 9;
 }
 
 // One login of one agent, for example the second Claude account. Part 2
@@ -1133,6 +1137,9 @@ message Chat {
   // Part 4: the chat whose `run_agent` call made this chat (CONTRACTS-4.md
   // section 13). Empty: a chat of the owner. Number 16 is part 5.
   string parent_chat_id = 17;
+  // To-do 23: in LIMIT_WAIT, when the engine continues the chat by itself
+  // (CONTRACTS-6.md 9.4). 0: it waits for the owner. Number 18 is part 14.
+  uint64 continues_at_ms = 19;
 }
 
 // The place of a record in the journal of its chat.

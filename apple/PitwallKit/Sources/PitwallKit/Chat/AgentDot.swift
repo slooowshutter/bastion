@@ -27,7 +27,9 @@ public enum AgentDot: String, Equatable, Sendable {
     /// The dot of one chat. A pure function of its arguments: no clock and
     /// no stored value. The first of these that fits:
     /// 1. `.needsYou`: `chat.pending_approvals` is above 0, or the state
-    ///    is `requiresAction` or `limitWait`.
+    ///    is `requiresAction`, or `limitWait` with no `continues_at_ms`
+    ///    (a chat that goes on by itself at the reset does not need him,
+    ///    to-do 23).
     /// 2. `.working`: the state is `starting`, `running` or `compacting`.
     /// 3. `.error`: `lastTurnFailed` is true.
     /// 4. `.unread`: `chat.last_seq` is above `seenSeq` and above 0.
@@ -39,7 +41,7 @@ public enum AgentDot: String, Equatable, Sendable {
     ///   - lastTurnFailed: the newest turn of the chat ended with the
     ///     status `failed`.
     public static func of(chat: PWChat, seenSeq: UInt64, lastTurnFailed: Bool) -> AgentDot {
-        if chat.pendingApprovals > 0 || chat.state == .requiresAction || chat.state == .limitWait {
+        if chat.pendingApprovals > 0 || chat.state == .requiresAction || (chat.state == .limitWait && chat.continuesAtMs == 0) {
             return .needsYou
         }
         switch chat.state {

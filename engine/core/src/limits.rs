@@ -451,6 +451,14 @@ pub const NOTIFY_MIN_GAP: Duration = Duration::from_secs(30);
 /// next account at a limit (15 minutes).
 pub const LIMIT_SAMPLE_FRESH: Duration = Duration::from_secs(900);
 
+/// To-do 23 (CONTRACTS-6.md 9.4): a chat that waits at a limit continues
+/// this long after the reset of its account, so that the reset is done.
+pub const LIMIT_RESET_GRACE: Duration = Duration::from_secs(60);
+
+/// To-do 23: the space between two chats that continue at one reset, so
+/// that 20 chats do not start in the same second.
+pub const LIMIT_RESET_SPACING: Duration = Duration::from_secs(30);
+
 /// Rows of one `usage_query`.
 pub const USAGE_ROWS_MAX: usize = 5_000;
 

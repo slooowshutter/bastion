@@ -23,6 +23,7 @@ use pitwall_protocol::pb::prompt_block::Block;
 use pitwall_protocol::pb::{ErrorCode, SessionState};
 use pitwall_store::{LimitSampleRow, SharedStore, Store, UsageRows};
 use pitwall_term::registry::{Registry, RegistryOptions, Upper};
+use pitwall_work::chats::AgentWaits;
 use pitwall_work::engine::{Engine, EngineOptions, restart_place};
 use serde_json::{Value, json};
 
@@ -35,7 +36,8 @@ const RESETS_AT: u64 = 1_900_000_000;
 /// `limit-<account>` makes that account answer a usage limit, `work-<account>`
 /// makes it print an item first, `hold` keeps a turn open, `linger` keeps
 /// the process alive after the end of its stdin (until the engine kills it),
-/// `nologin-<account>` makes that account answer an error that is no limit.
+/// `nologin-<account>` makes that account answer an error that is no limit,
+/// `resets-at` holds the `resetsAt` of its limits in place of `RESETS_AT`.
 const AGENT: &str = r#"#!/usr/bin/env python3
 import json, os, re, sys, time, uuid
 top = "TOP"
@@ -50,6 +52,8 @@ def log(name, entry):
         out.write(json.dumps(entry) + "\n")
 def there(name):
     return os.path.exists(os.path.join(top, name))
+def resets():
+    return int(open(os.path.join(top, "resets-at")).read()) if there("resets-at") else RESETS_AT
 argv = sys.argv[1:]
 if "-p" in argv:
     # The limit probe (CONTRACTS-3.md 17.1): no window.
@@ -97,9 +101,9 @@ for line in sys.stdin:
         if there("work-" + account):
             said("half of the work")
         if there("limit-" + account):
-            emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": RESETS_AT, "rateLimitType": "five_hour"}})
+            emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": resets(), "rateLimitType": "five_hour"}})
             said("Claude usage limit reached.", "<synthetic>")
-            emit({"type": "result", "subtype": "success", "is_error": True, "result": "Claude AI usage limit reached|RESETS_AT", "duration_ms": 5, "num_turns": 1, "modelUsage": usage})
+            emit({"type": "result", "subtype": "success", "is_error": True, "result": "Claude AI usage limit reached|%d" % resets(), "duration_ms": 5, "num_turns": 1, "modelUsage": usage})
         else:
             said("done on " + account)
             emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 5, "num_turns": 1, "modelUsage": usage})
@@ -462,6 +466,33 @@ impl World {
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
         self.config(account).join("projects").join(encoded)
+    }
+
+    /// The limits of the fake agent reset in `seconds`, and the engine
+    /// continues a chat `grace` after a reset, with no space between two
+    /// chats (CONTRACTS-6.md 9.4). Returns the reset, in ms.
+    fn reset_in(&self, seconds: u64, grace: Duration) -> u64 {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock")
+            .as_secs();
+        write(&self.top.join("resets-at"), &(now + seconds).to_string());
+        self.engine.set_agent_waits(AgentWaits {
+            reset_grace: grace,
+            reset_spacing: Duration::ZERO,
+            ..AgentWaits::default()
+        });
+        (now + seconds) * 1_000
+    }
+
+    /// `continue_at_reset` of the organization (9.4).
+    async fn continue_at_reset(&self, value: &str) {
+        let mut organization = self.stored(|s| s.first_organization());
+        organization.continue_at_reset = value.to_string();
+        let update = Body::UpdateOrganization(pb::UpdateOrganization {
+            organization: Some(organization),
+        });
+        assert!(self.run(update).await.is_ok());
     }
 
     /// A limit sample of now.
@@ -1451,5 +1482,144 @@ async fn e46_with_manual_a_chat_never_goes_back_by_itself() {
     w.turns(&chat, 2).await;
     assert_eq!(w.started_on(), ["b", "b"]);
     assert_eq!(w.notes_of(&chat, "account"), Vec::<Value>::new());
+    w.stop().await;
+}
+
+// ------------------------------------- 9.4: continue at the reset (to-do 23)
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t23_a_chat_that_waits_continues_by_itself_on_the_first_account_that_reset() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["b", "c"], "").await;
+    w.logged_in(&["b", "c"]);
+    let chat = w.chat(&workspace, "b").await;
+    let grace = Duration::from_millis(300);
+    let reset = w.reset_in(10, grace);
+    w.flag("limit-b");
+    w.flag("limit-c");
+    w.send(&chat, "Fix the login").await;
+    let listed = w
+        .listed_when(&chat, "the chat waits at the limit", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    assert_eq!(listed.account, "c");
+    assert_eq!(listed.resets_at_ms, reset);
+    assert_eq!(listed.continues_at_ms, reset + 300, "it continues by itself, after the grace");
+    // Both accounts reset at the same time: b, the first of the order, takes the chat.
+    w.unflag("limit-b");
+    w.unflag("limit-c");
+    let turns = w.turns(&chat, 3).await;
+    assert_eq!(limits(&turns), [true, true, false]);
+    assert!(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock")
+            .as_millis() as u64
+            >= reset + 300,
+        "never before the reset and its grace"
+    );
+    assert_eq!(w.prompts(), ["b: Fix the login", "c: Fix the login", "b: Fix the login"]);
+    assert_eq!(
+        w.notes_of(&chat, "account"),
+        [
+            json!({ "pitwall": "account", "from": "b", "to": "c", "by": "limit" }),
+            json!({ "pitwall": "account", "from": "c", "to": "b", "by": "back" }),
+        ]
+    );
+    let shown = notices(&w.events(&chat).await);
+    assert!(
+        shown.contains(&"The limit reset: this chat goes on by itself.".to_string()),
+        "{shown:?}"
+    );
+    let listed = w.listed_when(&chat, "idle", |chat| chat.state() == SessionState::Idle).await;
+    assert_eq!((listed.resets_at_ms, listed.continues_at_ms), (0, 0));
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t23_a_limit_that_comes_back_after_the_reset_waits_for_the_owner() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    w.reset_in(10, Duration::from_millis(100));
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    w.listed_when(&chat, "the chat waits", |chat| {
+        chat.state() == SessionState::LimitWait && chat.continues_at_ms > 0
+    })
+    .await;
+    // At the reset the engine continues once; the limit is still there.
+    assert_eq!(limits(&w.turns(&chat, 2).await), [true, true]);
+    let listed = w
+        .listed_when(&chat, "it waits for the owner", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    assert_eq!(listed.continues_at_ms, 0);
+    let shown = notices(&w.events(&chat).await);
+    assert!(
+        shown.contains(&"The chat did not go on after the reset, so it waits for you. Continue by hand.".to_string()),
+        "{shown:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(w.prompts().len(), 2, "no third try by itself");
+    // The owner continues by hand: the next wait may continue by itself again.
+    w.reset_in(10, Duration::from_millis(100));
+    w.retry(&chat).await;
+    w.listed_when(&chat, "it waits, armed again", |chat| {
+        chat.state() == SessionState::LimitWait && chat.continues_at_ms > 0
+    })
+    .await;
+    w.unflag("limit-a");
+    assert_eq!(limits(&w.turns(&chat, 4).await), [true, true, true, false]);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t23_with_the_setting_off_the_chat_waits_for_the_owner() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a"], "").await;
+    w.continue_at_reset("off").await;
+    assert_eq!(w.stored(|s| s.first_organization()).continue_at_reset, "off");
+    let chat = w.chat(&workspace, "a").await;
+    let reset = w.reset_in(10, Duration::from_millis(100));
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    let listed = w
+        .listed_when(&chat, "the chat waits", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    assert_eq!((listed.resets_at_ms, listed.continues_at_ms), (reset, 0));
+    w.unflag("limit-a");
+    // Past the reset and its grace.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_millis() as u64;
+    tokio::time::sleep(Duration::from_millis((reset + 1_500).saturating_sub(now))).await;
+    assert_eq!(w.prompts().len(), 1, "nothing starts by itself");
+    // A value that is neither on nor off is refused.
+    let mut organization = w.stored(|s| s.first_organization());
+    organization.continue_at_reset = "sometimes".to_string();
+    let update = Body::UpdateOrganization(pb::UpdateOrganization {
+        organization: Some(organization),
+    });
+    assert!(matches!(w.run(update).await, Err(error) if error.code() == ErrorCode::InvalidArgument));
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t23_a_wait_is_armed_again_after_a_restart_of_the_engine() {
+    let mut w = World::new().await;
+    let (workspace, _) = w.workspace(&["a"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    // A reset far ahead: the timer of the old engine never fires here.
+    let reset = w.reset_in(3_600, Duration::from_millis(100));
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    w.listed_when(&chat, "the chat waits", |chat| {
+        chat.state() == SessionState::LimitWait && chat.continues_at_ms > 0
+    })
+    .await;
+    w.restart().await;
+    let listed = w.listed(&chat);
+    assert_eq!(listed.state(), SessionState::LimitWait);
+    assert_eq!(listed.continues_at_ms, reset + 60_000, "the grace of the engine's own waits");
     w.stop().await;
 }

@@ -21,24 +21,32 @@ extension ChatAccounts {
     ///   time zone and this locale.
     /// - With `resetsAtMs` 0: "Account <account> is at its limit. The
     ///   time of its reset is not known."
-    public static func limitText(account: String, resetsAtMs: UInt64, now: Date, timeZone: TimeZone, locale: Locale) -> String {
+    /// - With `continuesAtMs` above 0 (to-do 23, `Chat.continues_at_ms`),
+    ///   one more sentence: "It goes on by itself at <time>.", in the same
+    ///   format.
+    public static func limitText(
+        account: String, resetsAtMs: UInt64, continuesAtMs: UInt64 = 0, now: Date, timeZone: TimeZone, locale: Locale
+    ) -> String {
+        let goesOn = continuesAtMs > 0 ? " It goes on by itself at \(at(continuesAtMs, now: now, timeZone: timeZone, locale: locale))." : ""
         guard resetsAtMs > 0 else {
-            return "Account \(account) is at its limit. The time of its reset is not known."
+            return "Account \(account) is at its limit. The time of its reset is not known.\(goesOn)"
         }
-        let reset = Date(timeIntervalSince1970: Double(resetsAtMs) / 1000)
+        return "Account \(account) is at its limit. It resets at \(at(resetsAtMs, now: now, timeZone: timeZone, locale: locale)).\(goesOn)"
+    }
+
+    /// "3:40 PM" on the day of `now`, else "Tue 3:40 PM".
+    private static func at(_ ms: UInt64, now: Date, timeZone: TimeZone, locale: Locale) -> String {
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        let time: String
-        if calendar.isDate(reset, inSameDayAs: now) {
-            time = ChatRows.time(resetsAtMs, timeZone: timeZone, locale: locale)
-        } else {
-            let formatter = DateFormatter()
-            formatter.dateFormat = "EEE h:mm a"
-            formatter.timeZone = timeZone
-            formatter.locale = locale
-            time = formatter.string(from: reset)
+        if calendar.isDate(date, inSameDayAs: now) {
+            return ChatRows.time(ms, timeZone: timeZone, locale: locale)
         }
-        return "Account \(account) is at its limit. It resets at \(time)."
+        let formatter = DateFormatter()
+        formatter.dateFormat = "EEE h:mm a"
+        formatter.timeZone = timeZone
+        formatter.locale = locale
+        return formatter.string(from: date)
     }
 
     /// The two values of `Organization.account_change` (CONTRACTS-6.md

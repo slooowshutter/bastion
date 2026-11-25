@@ -611,7 +611,10 @@ public final class ChatController {
         let resets = max(record.resetsAtMs, state.chat.resetsAtMs)
         if limitsHidden[chat.chatID] == resets { return nil }
         var model = LimitWaitModel()
-        model.text = ChatAccounts.limitText(account: limited, resetsAtMs: resets, now: now(), timeZone: timeZone, locale: locale)
+        // To-do 23: only the host's list follows `continues_at_ms` (the engine publishes the chat when it
+        // arms or drops the continue); the stream's copy is the one of its start.
+        model.text = ChatAccounts.limitText(
+            account: limited, resetsAtMs: resets, continuesAtMs: record.continuesAtMs, now: now(), timeZone: timeZone, locale: locale)
         // Every account but the limited one: also the one the chat is on
         // now, when it was moved and its turn did not start ("try again").
         let all = names.contains(record.account) ? names : [record.account] + names
