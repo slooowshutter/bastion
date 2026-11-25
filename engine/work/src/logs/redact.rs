@@ -67,8 +67,12 @@ pub(crate) fn hide(text: &str) -> String {
 /// so is an API key after `sk-` or `sk_`, and the user part of a URL that
 /// has no password (a GitLab or hex token).
 const GITHUB_MIN: usize = 20;
-/// The shortest token after `Bearer` that is masked.
+/// The shortest token after `Bearer` that is masked outside a header.
 const BEARER_MIN: usize = 8;
+/// The starts of an API key; its body follows their 3 bytes.
+const KEY_STARTS: [&[u8]; 3] = [b"sk-", b"sk_", b"rk_"];
+/// Prefixes of keys that are masked whatever the length of their body.
+const KNOWN_KEYS: [&[u8]; 6] = [b"sk-ant-", b"sk-proj-", b"sk_live_", b"sk_test_", b"rk_live_", b"rk_test_"];
 const GITHUB: [&[u8]; 5] = [b"ghp_", b"gho_", b"ghu_", b"ghs_", b"ghr_"];
 const AMZ_SIGNATURE: &[u8] = b"x-amz-signature=";
 
@@ -102,9 +106,9 @@ fn secret_at(input: &[u8], at: usize, no_jwt_before: &mut usize) -> Option<Range
     let run = |from: usize, ok: fn(&u8) -> bool| from + input.get(from..).map_or(0, |rest| rest.iter().take_while(|b| ok(b)).count());
     let long = |from: usize, ok: fn(&u8) -> bool, min: usize| Some(from..run(from, ok)).filter(|range| range.len() >= min);
     let base64 = |b: &u8| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_';
-    // The start of a word: not inside a name, a path or a host
-    // (`/repo/sk-learn`, `scikit.sk_x`).
-    let word_start = at == 0 || !(base64(&input[at - 1]) || b"/.".contains(&input[at - 1]));
+    // The start of a word: no letter, digit, `-` or `_` before it. A key
+    // after `/` or `.` is still a key.
+    let word_start = at == 0 || !base64(&input[at - 1]);
     match here[0] {
         b'g' if GITHUB.iter().any(|prefix| here.starts_with(prefix)) => long(at + 4, u8::is_ascii_alphanumeric, GITHUB_MIN),
         b'g' if here.starts_with(b"github_pat_") => long(at + 11, |b| b.is_ascii_alphanumeric() || *b == b'_', GITHUB_MIN),
@@ -130,14 +134,27 @@ fn secret_at(input: &[u8], at: usize, no_jwt_before: &mut usize) -> Option<Range
             }
             found
         }
-        b's' if word_start && (here.starts_with(b"sk-") || here.starts_with(b"sk_")) => long(at + 3, base64, GITHUB_MIN),
-        b'b' | b'B' if word_start && here.get(..6).is_some_and(|word| word.eq_ignore_ascii_case(b"bearer")) => {
+        b's' | b'r' if word_start && KEY_STARTS.iter().any(|start| here.starts_with(start)) => {
+            // A key, not a word (`/repo/sk-learn-x`): a known prefix, or a
+            // long body with a digit. Too much masked only hides a few
+            // characters; too little leaks a key.
+            let body = long(at + 3, base64, 1)?;
+            let known = KNOWN_KEYS.iter().any(|known| here.starts_with(known));
+            (known || (body.len() >= GITHUB_MIN && input[body.clone()].iter().any(u8::is_ascii_digit))).then_some(body)
+        }
+        b'b' | b'B' if here.get(..6).is_some_and(|word| word.eq_ignore_ascii_case(b"bearer")) => {
             // Spaces or tabs only: a line end ends the header.
             let token = run(at + 6, |b| *b == b' ' || *b == b'\t');
-            // RFC 6750: the characters of a bearer token; one has a digit
-            // and is long, a word of prose ("the bearer of news") is not.
-            long(token, |b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(b), BEARER_MIN)
-                .filter(|found| token > at + 6 && input[found.clone()].iter().any(u8::is_ascii_digit))
+            // In a header (`Authorization:`, `"Bearer …"`) any token; in
+            // other text one of `BEARER_MIN` or more, so "the bearer of
+            // news" stays.
+            let before = input[..at]
+                .iter()
+                .rposition(|b| *b != b' ' && *b != b'\t')
+                .map(|place| input[place]);
+            let min = if matches!(before, Some(b':' | b'"')) { 1 } else { BEARER_MIN };
+            // RFC 6750: the characters of a bearer token.
+            long(token, |b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(b), min).filter(|_| token > at + 6)
         }
         b':' if here.starts_with(b"://") => {
             // The user part runs to the last `@` before the host's end: a
@@ -151,7 +168,7 @@ fn secret_at(input: &[u8], at: usize, no_jwt_before: &mut usize) -> Option<Range
 }
 
 /// The marks that start a token of `secrets`, in lower case.
-const TOKEN_STARTS: [&[u8]; 13] = [
+const TOKEN_STARTS: [&[u8]; 14] = [
     b"ghp_",
     b"gho_",
     b"ghu_",
@@ -163,6 +180,7 @@ const TOKEN_STARTS: [&[u8]; 13] = [
     b"x-amz-signature=",
     b"sk-",
     b"sk_",
+    b"rk_",
     b"bearer",
     b"://",
 ];
@@ -408,6 +426,34 @@ mod tests {
     }
 
     /// The lead's finding 3: tokens that `mask` let through.
+    /// The security review of wave 2: the Bearer and key rules err toward
+    /// masking. A header masks any token, prose a long one only; a key
+    /// after `/` or `.` is masked by its body, a word there is not.
+    #[test]
+    fn fix_agents_engine_bearer_and_keys_err_toward_masking() {
+        for (input, masked) in [
+            // The header form, in any case and spacing.
+            ("Authorization: Bearer ab", "Authorization: Bearer **".to_string()),
+            ("authorization :bearer\tx", "authorization :bearer\t*".to_string()),
+            // The quoted form.
+            (r#"{"auth":"Bearer xyz"}"#, r#"{"auth":"Bearer ***"}"#.to_string()),
+            // The prose form: 8 or more, with no digit too.
+            ("the bearer abcdefgh came", "the bearer ******** came".to_string()),
+            // A key after `/` or `.`: a known prefix at any length, or a
+            // long body with a digit.
+            ("/keys/sk-proj-ab", "/keys/sk-*******".to_string()),
+            ("cfg.sk_live_x", "cfg.sk_******".to_string()),
+            ("/x/rk_test_1", "/x/rk_******".to_string()),
+            ("/x/sk-AbCdEf0123456789ghijkl", format!("/x/sk-{}", "*".repeat(22))),
+        ] {
+            assert_eq!(hide(input), masked, "{input}");
+        }
+        // Prose with a short word, and a short word after `/`.
+        for plain in ["the bearer of news", "/repo/sk-learn-x", "Bearer\nab"] {
+            assert_eq!(hide(plain), plain);
+        }
+    }
+
     #[test]
     fn fix_agents_engine_more_bare_tokens_are_masked() {
         for (input, masked) in [
@@ -446,11 +492,11 @@ mod tests {
             assert_eq!(hide(plain), plain);
         }
         // The check of wave 2: prose with `bearer`, a token on the next
-        // line, and `sk-` or `sk_` inside a path or after a dot.
+        // line, and a word with `sk-` or `sk_` after `/` or a dot.
         for plain in [
             "the bearer of news came at 10am",
             "Bearer\nabc123456789",
-            "a forbearer 1234567890ab",
+            "/repo/sk-learn-x",
             "/repo/sk-learn-experiments-and-their-results",
             "pkg.sk_learn_experiments_and_their_results",
         ] {
