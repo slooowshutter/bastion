@@ -256,6 +256,11 @@ public final class PhoneModel {
     /// The last model list of each agent on each host, by record: a chat
     /// names its model ("Opus 5.5" for `opus`) without a request.
     var modelLists = ModelLists()
+    /// The entries whose own list came on the connection of now, as
+    /// "<record>/<agent>": asked once each, until the record connects again.
+    @ObservationIgnored var modelListsAsked: Set<String> = []
+    /// The entries' own lists on their way, by the same key: a second ask waits for the first.
+    @ObservationIgnored var modelListsAsking: [String: Task<PWModelList, any Error>] = [:]
 
     func saveDefaultModel(_ choice: NewChatModel) {
         defaultNewChatModel = choice
@@ -899,6 +904,10 @@ extension PhoneModel {
             Task { await self.sendPresence(on: connection) }
         }
         if state == .ready {
+            // Its engine may list other models now: they are asked again.
+            modelLists.forget(host: recordID)
+            modelListsAsked = modelListsAsked.filter { !$0.hasPrefix("\(recordID)/") }
+            modelListsAsking = modelListsAsking.filter { !$0.key.hasPrefix("\(recordID)/") }
             connectionReady?(recordID)
             ideasReady?(recordID)
         }
@@ -1226,6 +1235,7 @@ extension PhoneModel {
         // watch gives this screen its own `true` and reset (card A710).
         if notifyWatched.contains(PhoneNotifyWatch(recordID: recordID, chatID: chatID)) { link.queue.send(.unwatchChat(chatID)) }
         link.queue.send(.watchChat(chatID))
+        askModelListEarly(ofChat: chatID, on: recordID)
     }
 
     /// The chat screen closed: `.unwatchChat` through the queue, `chat` and

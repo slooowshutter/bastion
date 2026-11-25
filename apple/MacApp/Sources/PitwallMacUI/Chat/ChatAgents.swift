@@ -30,6 +30,9 @@ struct AgentWiring {
     var agentLists = ModelLists()
     /// The entries whose own list is on its way, as "<host>/<agent>".
     var askingAgents: Set<String> = []
+    /// The entries whose own list a shown chat asked for on the connection
+    /// of now, as "<host>/<agent>": once each, until the host connects again.
+    var listsAsked: Set<String> = []
     /// The chats whose next choice in a picker is followed by `retry_chat`:
     /// "Choose a model" of a blocked chat.
     var retryAfterPick: Set<String> = []
@@ -108,6 +111,28 @@ extension ChatController {
             }
             if !chatHasOne { askAgentModels(agent, onHost: hostID) }
         }
+    }
+
+    /// A chat is on the screen: when its host has no list of its agent yet,
+    /// the entry's own list is asked, once for each connection, so the chat
+    /// names its model ("Opus 5.5" for `opus`) before any menu opens. A chat
+    /// whose own list came already names it; an ACP entry lists its models
+    /// only inside a chat, and a model provider's are in the registry.
+    func askAgentModelsEarly(for record: PWChat, of chat: ShownChat) {
+        let entry = agentEntry(record.agent, onHost: chat.hostID)
+        guard entry.kind == .claude || (entry.kind == .codex && !entry.hasModelProvider),
+            part5.agentLists.list(host: chat.hostID, agent: entry.agentID) == nil, connection(chat.hostID) != nil
+        else { return }
+        if case .loaded? = part5.modelLists[chat.chatID]?.state { return }
+        guard part5.listsAsked.insert("\(chat.hostID)/\(entry.agentID)").inserted else { return }
+        askAgentModels(entry, onHost: chat.hostID)
+    }
+
+    /// The host connected again: its lists are dropped, and a shown chat
+    /// asks again.
+    public func reconnected(_ hostID: String) {
+        part5.agentLists.forget(host: hostID)
+        part5.listsAsked = part5.listsAsked.filter { !$0.hasPrefix("\(hostID)/") }
     }
 
     /// `list_models { agent_id }`: the list of an entry before any chat of it.

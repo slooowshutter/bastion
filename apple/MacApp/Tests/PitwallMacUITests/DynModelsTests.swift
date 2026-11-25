@@ -43,7 +43,7 @@ private let claudeChat = ShownChat(hostID: Fixture.workHostID, workspaceID: Fixt
     bench.chat.part5.agentLists = ModelLists()
     bench.chat.askModels(claudeChat, model: "opus")
     try await a35Until("the list came") { bench.chat.part5.modelLists[claudeChat.chatID]?.state == .loaded(AgentSamples.claudeModels) }
-    #expect(await bench.asked().map(\.chatID) == [claudeChat.chatID])
+    #expect(await bench.asked().map(\.chatID).filter { !$0.isEmpty } == [claudeChat.chatID], "an entry's own list may come first (asked early)")
     #expect(bench.chat.part5.agentLists.name(of: "opus", agent: "claude", host: Fixture.workHostID) == "Opus 5.5", "kept for names")
 
     // An engine before 25 Nov 2026 refuses a Claude chat: "Default" alone, no error and no toast.
@@ -134,5 +134,31 @@ private let claudeChat = ShownChat(hostID: Fixture.workHostID, workspaceID: Fixt
     bench.chat.render()
     #expect(settings.modelCatalog == nil && settings.newChatModel == "opus")
     #expect(settings.modelChoices.last?.label == "Opus 5.5")
+    await bench.host.stop()
+}
+
+@MainActor @Test func dyn_aShownChatAsksItsAgentsListOncePerConnection() async throws {
+    let bench = try await DynBench(agents: false) { _ in .models(AgentSamples.claudeModels) }
+    bench.chat.part5.agentLists = ModelLists()
+    bench.chat.part5.listsAsked = []
+    bench.chat.part5.modelLists = [:]
+    let before = await bench.asked().count
+    // The Claude chat on the screen reads "opus" until a list names it: Claude Code's own list is asked, once.
+    bench.chat.renderPane()
+    try await a35Until("Claude Code's list came") { bench.chat.part5.agentLists.list(host: Fixture.workHostID, agent: "claude") != nil }
+    bench.chat.renderPane()
+    let asked = await bench.asked().dropFirst(before)
+    #expect(asked.map(\.agentID) == ["claude"] && asked.allSatisfy { $0.chatID.isEmpty })
+    let composer = try #require(bench.chat.slots[claudeChat.chatID]?.pane.composer.model)
+    #expect(composer.modelLabel == ModelChoices.label(modelID: composer.modelID, list: AgentSamples.claudeModels), "named by the list")
+
+    // The host connects again: its lists go, and the shown chat asks once more.
+    bench.chat.reconnected(Fixture.workHostID)
+    #expect(bench.chat.part5.agentLists.list(host: Fixture.workHostID, agent: "claude") == nil)
+    bench.chat.renderPane()
+    try await a35Until("asked again") { await bench.asked().dropFirst(before).count == 2 }
+    try await a35Until("the list came again") { bench.chat.part5.agentLists.list(host: Fixture.workHostID, agent: "claude") != nil }
+    bench.chat.renderPane()
+    #expect(await bench.asked().dropFirst(before).count == 2)
     await bench.host.stop()
 }

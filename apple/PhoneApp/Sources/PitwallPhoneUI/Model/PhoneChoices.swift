@@ -66,15 +66,40 @@ extension PhoneModel {
         return result
     }
 
-    /// `list_models { agent_id }`, kept as the agent's last list. Claude Code
-    /// on an older engine has none: "Default" alone.
-    private func agentList(_ agent: PWAgent, on recordID: String, connection: Connection) async throws -> PWModelList {
-        let list: PWModelList
-        do { list = try await connection.listModels(agentID: agent.agentID) }
-        catch {
-            guard let fallback = ModelChoices.list(after: error, kind: agent.kind) else { throw error }
-            list = fallback
+    /// A chat comes on screen: when its host has no list of its agent yet,
+    /// the entry's own list is asked, so the chat names its model ("Opus
+    /// 5.5" for `opus`) before any menu opens. An ACP entry lists its models
+    /// only inside a chat; a model provider's are in the registry.
+    func askModelListEarly(ofChat chatID: String, on recordID: String) {
+        guard let host = hosts.first(where: { $0.id == recordID }), let chat = host.work.chats.first(where: { $0.chatID == chatID }),
+            let entry = host.work.agents.first(where: { $0.agentID == AgentKinds.orClaude(chat.agent) }),
+            entry.kind == .claude || (entry.kind == .codex && !entry.hasModelProvider),
+            modelLists.list(host: recordID, agent: entry.agentID) == nil, let connection = connection(ofRecord: recordID)
+        else { return }
+        Task {
+            do { _ = try await agentList(entry, on: recordID, connection: connection) }
+            catch { pickLog.error("the list of \(entry.agentID, privacy: .public) failed: \(String(describing: error), privacy: .public)") }
         }
+    }
+
+    /// `list_models { agent_id }`, kept as the agent's last list: asked once
+    /// on each connection of the record. Claude Code on an older engine has
+    /// none: "Default" alone.
+    private func agentList(_ agent: PWAgent, on recordID: String, connection: Connection) async throws -> PWModelList {
+        let key = "\(recordID)/\(agent.agentID)"
+        if let known = modelLists.list(host: recordID, agent: agent.agentID), modelListsAsked.contains(key) { return known }
+        let asking = modelListsAsking[key] ?? Task {
+            do { return try await connection.listModels(agentID: agent.agentID) }
+            catch {
+                guard let fallback = ModelChoices.list(after: error, kind: agent.kind) else { throw error }
+                return fallback
+            }
+        }
+        modelListsAsking[key] = asking
+        defer { modelListsAsking[key] = nil }
+        // A refusal is asked again by the next menu: only a list counts as asked.
+        let list = try await asking.value
+        modelListsAsked.insert(key)
         modelLists.remember(list, host: recordID, agent: agent.agentID)
         return list
     }

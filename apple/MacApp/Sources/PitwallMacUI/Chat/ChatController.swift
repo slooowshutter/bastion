@@ -580,6 +580,7 @@ public final class ChatController {
             composer.agentName = AgentChoices.name(of: record.agent, in: agents(onHost: shown.hostID))
         }
         if !record.capabilities.isEmpty { composer.capabilities = record.capabilities }
+        askAgentModelsEarly(for: record, of: shown)
         composer.modelList = modelList(of: shown, record: record)
         composer.attachments = attachments[shown.chatID] ?? []
         composer.queue = ChatRows.queue(state)

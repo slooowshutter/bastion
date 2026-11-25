@@ -994,7 +994,10 @@ public final class AppModel {
                 host.updateRetry = nil
             }
             hosts[hostID] = host
-            if state == .ready { review.reconnected(hostID) }
+            if state == .ready {
+                review.reconnected(hostID)
+                chat.reconnected(hostID)
+            }
             if state != .ready {
                 presence.hostGone(hostID)
                 // The reason of the last failure, for the "+" menu.

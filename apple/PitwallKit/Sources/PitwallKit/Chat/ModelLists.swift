@@ -15,6 +15,12 @@ public struct ModelLists: Equatable, Sendable {
         lists[host, default: [:]][AgentKinds.orClaude(agent)] = list
     }
 
+    /// Drops every list of `host`: it connected again, and its engine may
+    /// list other models now.
+    public mutating func forget(host: String) {
+        lists[host] = nil
+    }
+
     /// The last list of `agent` on `host`; `nil` when none came yet.
     public func list(host: String, agent: String) -> PWModelList? {
         lists[host]?[AgentKinds.orClaude(agent)]

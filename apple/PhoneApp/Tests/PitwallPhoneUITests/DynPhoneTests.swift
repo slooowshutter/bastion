@@ -42,3 +42,23 @@ import Testing
     #expect(model.modelLists.name(of: "opus", agent: "claude", host: record) == "Opus 5.5")
     await model.stop()
 }
+
+@MainActor @Test func dyn_aChatOnScreenNamesItsModelBeforeAnyMenu() async throws {
+    let temp = try PhoneTempFolder().make()
+    defer { temp.remove() }
+    let folder = try FixtureHost.folder(in: temp.url)
+    let model = PhoneModel(
+        records: folder.records, pairing: folder.pairing, keys: try FixtureHost.keys(), life: FakeLife(), names: FakeName(), colorFor: { _ in "#4ade80" },
+        build: "test", makeDialer: { _ in FixtureDialer() }, hasTailnet: { true }, timing: phoneTestTiming)
+    let record = FixtureHost.recordID
+    model.start()
+    await phoneEventually("the fixture is ready") { model.hosts.first?.state == .ready && model.hosts.first?.catchingUp == false }
+    let chat = try #require(model.hosts.first?.work.chats.first { $0.agent == "claude" && $0.model == "opus" })
+    #expect(model.modelLists.list(host: record, agent: "claude") == nil)
+    // The chat comes on screen: Claude Code's own list is asked, and the chat reads "Opus 5.5", no menu opened.
+    model.watchChat(chat.chatID, on: record)
+    await phoneEventually("the list came") { model.modelLists.list(host: record, agent: "claude") != nil }
+    #expect(model.modelLists.name(of: chat.model, agent: chat.agent, host: record) == "Opus 5.5")
+    #expect(model.modelListsAsked == ["\(record)/claude"], "once for this connection")
+    await model.stop()
+}
