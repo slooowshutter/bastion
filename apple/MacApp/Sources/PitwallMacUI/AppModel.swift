@@ -252,8 +252,8 @@ public final class AppModel {
         archive.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
         archive.changed = { [weak self] in self?.render() }
         archive.notice = { [weak self] text in
-            self?.notice(text)
             self?.chat.showNotice(text)
+            self?.notice(text)
         }
         archive.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.chat.hasSheet == true || self?.review.hasSheet == true || self?.usage.hasSheet == true
@@ -287,15 +287,7 @@ public final class AppModel {
             self?.openedTabID = terminalID
             self?.render()
         }
-        chat.openTerminalThere = { [weak self] hostID, workspaceID in
-            Task { [weak self] in
-                do {
-                    try await self?.newTerminal(onHost: hostID, workspaceID: workspaceID)
-                } catch {
-                    self?.notice("No terminal was opened in the workspace: \(error)")
-                }
-            }
-        }
+        chat.openTerminalThere = { [weak self] hostID, workspaceID in self?.openTerminal(onHost: hostID, workspaceID: workspaceID) }
         chat.openFile = { [weak self] path in self?.review.openEditor(path) }
         chat.showFolder = { [weak self] path in self?.review.showFolder(path) }
         review.selection = { [weak self] in self?.work.selected }
@@ -304,8 +296,8 @@ public final class AppModel {
         review.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
         review.changed = { [weak self] in self?.render() }
         review.notice = { [weak self] text in
-            self?.notice(text)
             self?.chat.showNotice(text)
+            self?.notice(text)
         }
         review.ports = { [weak self] hostID in self?.hosts[hostID]?.ports ?? PortsState() }
         review.forwardTarget = { [weak self] hostID, workspaceID, port in self?.forwardTarget(hostID, workspaceID, port) }
@@ -1209,7 +1201,7 @@ public final class AppModel {
             return
         }
         if let selected = work.selected {
-            Task { try? await self.newTerminal(onHost: selected.hostID, workspaceID: selected.workspace.workspaceID) }
+            openTerminal(onHost: selected.hostID, workspaceID: selected.workspace.workspaceID)
             return
         }
         let inputs = tabInputs()
@@ -1219,12 +1211,10 @@ public final class AppModel {
                 NSSound.beep()
                 return
             }
-            Task { try? await self.newTerminal(onHost: only.chip.id) }
+            openTerminal(onHost: only.chip.id)
             return
         }
-        let menu = TerminalTabs.newTerminalMenu(hosts: inputs) { [weak self] hostID in
-            Task { try? await self?.newTerminal(onHost: hostID) }
-        }
+        let menu = TerminalTabs.newTerminalMenu(hosts: inputs) { [weak self] hostID in self?.openTerminal(onHost: hostID) }
         // The menu goes into the content of the window.
         guard let view = host.window?.contentView else { return }
         let place = view.window.map { view.convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
@@ -1270,8 +1260,22 @@ public final class AppModel {
     /// "+" knows it (the dock's group).
     private func plusNewTerminal(onHost hostID: String, room: CGSize? = nil) {
         let workspaceID = work.selected?.hostID == hostID ? work.selected?.workspace.workspaceID ?? "" : ""
-        let size = room.flatMap { SwiftTermSurface.grid(fitting: $0, webLook: true) }
-        Task { try? await self.newTerminal(onHost: hostID, workspaceID: workspaceID, size: size) }
+        openTerminal(onHost: hostID, workspaceID: workspaceID, size: room.flatMap { SwiftTermSurface.grid(fitting: $0, webLook: true) })
+    }
+
+    /// A new terminal that the owner asked for (⌘T, "+", a button of a
+    /// chat). When none opens, the owner is told why: a refusal of the host
+    /// by `newTerminal`, anything else here.
+    private func openTerminal(onHost hostID: String, workspaceID: String = "", size: TerminalSizeRule.Size? = nil) {
+        Task {
+            do {
+                try await newTerminal(onHost: hostID, workspaceID: workspaceID, size: size)
+            } catch AppError.host {
+                // `newTerminal` told the owner already.
+            } catch {
+                notice("\(hosts[hostID]?.record.name ?? "The machine") did not open a terminal: \(Self.text(of: error))")
+            }
+        }
     }
 
     /// The size that a new terminal will have when nothing says it: the
@@ -1326,6 +1330,7 @@ public final class AppModel {
             notice("\(host.record.name) did not open a terminal: \(error.message)")
             throw AppError.host(error.message)
         default:
+            notice("\(host.record.name) did not open a terminal: an answer with no terminal")
             throw AppError.host("an answer with no terminal")
         }
     }
@@ -1348,12 +1353,11 @@ public final class AppModel {
             default: break
             }
             let failure = await host.connection.lastFailure
-            self.chat.showNotice(
-                "\(host.record.name) does not answer\(failure.map { " (\($0))" } ?? ""). Check that Tailscale is connected on both Macs."
-            )
-            self.notice(
+            // One text above the composer and in the log: no toast of it as well.
+            let text =
                 "\(host.record.name) does not answer\(failure.map { " (\($0))" } ?? ""). Check that Tailscale is connected on both Macs, and that the engine runs there (pitwall doctor)."
-            )
+            self.chat.showNotice(text)
+            self.notice(text)
         }
     }
 
@@ -1996,9 +2000,18 @@ public final class AppModel {
         if newerHosts.received(event, from: hostID) { render() }
     }
 
+    /// Tells the owner: the log, and the toast of a problem at the foot
+    /// of the window, unless a chat shows that same text above its
+    /// composer already.
     private func notice(_ text: String) {
         lastNotice = text
         NSLog("Pitwall: %@", text)
+        // After this turn of the main loop: a notice may come in the middle
+        // of a change of the model, and the toast lays out the window.
+        Task { [weak self] in
+            guard let self, !self.chat.showsNotice(text) else { return }
+            self.dock.controller.palette.say(text, isProblem: true)
+        }
     }
 }
 
@@ -2112,7 +2125,12 @@ extension AppModel {
 
     /// A text for the owner. The error of a host is its message.
     static func text(of error: any Error) -> String {
-        (error as? CommandError)?.message ?? "\(error)"
+        switch error {
+        case let error as CommandError: error.message
+        case AppError.noSuchHost: "it is not one of the machines of this app"
+        case AppError.host(let message): message
+        default: "\(error)"
+        }
     }
 
     private func organizationID(ofWorkspace workspaceID: String, onHost hostID: String) -> String? {
@@ -3083,8 +3101,8 @@ extension AppModel {
     }
 
     private func moveNotice(_ text: String) {
-        notice(text)
         chat.showNotice(text)
+        notice(text)
     }
 
     private static func moveText(_ error: any Error) -> String {

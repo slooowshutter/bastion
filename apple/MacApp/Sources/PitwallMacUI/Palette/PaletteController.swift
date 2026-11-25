@@ -320,17 +320,19 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     // MARK: The confirmation
 
-    /// The web's `say`: a line at the foot of the window for a moment.
-    func say(_ text: String) {
+    /// The web's `say`: a line at the foot of the window for a moment. A
+    /// problem of the app stays longer, with the sign of an alert.
+    func say(_ text: String, isProblem: Bool = false) {
         guard let root = owner?.root else { return }
         toast?.removeFromSuperview()
-        let view = PaletteToastView(text: text, style: style)
+        let view = PaletteToastView(text: text, style: style, isProblem: isProblem)
         toast = view
         root.addSubview(view)
-        root.layoutSubtreeIfNeeded()
+        // Placed now: a root that needs no layout would leave it with no size.
+        view.place(in: root.bounds)
         view.appear()
         Task { @MainActor [weak self, weak view] in
-            try? await Task.sleep(for: .seconds(Theme.Bar.toastTime))
+            try? await Task.sleep(for: .seconds(isProblem ? Theme.Bar.problemTime : Theme.Bar.toastTime))
             guard let view else { return }
             view.disappear()
             if self?.toast === view { self?.toast = nil }

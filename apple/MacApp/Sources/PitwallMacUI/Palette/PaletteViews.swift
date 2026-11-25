@@ -682,14 +682,18 @@ final class PaletteListView: NSView {
 
 /// The web's `Toast`: a short line at the foot of the window after a
 /// setting changed, or when a value is refused. It lets the pointer through.
+/// A problem of the app (`isProblem`) has the sign of an alert in place of
+/// the check.
 @MainActor
 final class PaletteToastView: NSView, DockRootOverlay {
     static let id = "palette.toast"
     let text: String
+    let isProblem: Bool
     private let style: StyleModel
 
-    init(text: String, style: StyleModel) {
+    init(text: String, style: StyleModel, isProblem: Bool = false) {
         self.text = text
+        self.isProblem = isProblem
         self.style = style
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(Self.id)
@@ -728,6 +732,7 @@ final class PaletteToastView: NSView, DockRootOverlay {
     override func draw(_ dirtyRect: NSRect) {
         let tokens = style.tokens
         let pill = pillRect
+        guard !pill.isNull, !pill.isEmpty else { return }
         let ground = Theme.Bar.ground(tokens)
         Depth.outer(Theme.Bar.shadows, of: pill, radius: Theme.Bar.toastRadius, fill: ground)
         Theme.Bar.white(tokens, Theme.Bar.ringAlpha).setFill()
@@ -736,7 +741,8 @@ final class PaletteToastView: NSView, DockRootOverlay {
         NSBezierPath(roundedRect: pill, xRadius: Theme.Bar.toastRadius, yRadius: Theme.Bar.toastRadius).fill()
         var x = pill.minX + Theme.Bar.toastPaddingX
         let check = CGRect(x: x, y: pill.midY - Theme.Bar.toastCheck / 2, width: Theme.Bar.toastCheck, height: Theme.Bar.toastCheck)
-        PaletteGlyph.check.draw(in: check, size: Theme.Bar.toastCheck, color: Theme.Bar.green.color(), stroke: Theme.Bar.toastStroke)
+        let (glyph, color) = isProblem ? (PaletteGlyph.alert, Theme.Bar.red) : (PaletteGlyph.check, Theme.Bar.green)
+        glyph.draw(in: check, size: Theme.Bar.toastCheck, color: color.color(), stroke: Theme.Bar.toastStroke)
         x = check.maxX + Theme.Bar.toastGap
         PaletteText.draw(line, x: x, midY: pill.midY, width: pill.maxX - Theme.Bar.toastPaddingX - x)
     }

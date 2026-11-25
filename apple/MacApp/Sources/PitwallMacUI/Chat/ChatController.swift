@@ -1688,7 +1688,13 @@ public final class ChatController {
 
     func fail(_ what: String, _ message: String, in chat: ShownChat? = nil) {
         let text = "\(what): \(message)"
-        notice(text)
         showNotice(text, in: chat)
+        notice(text)
+    }
+
+    /// True when a chat pane shows `text` above its composer: the app then
+    /// shows no toast of it as well.
+    func showsNotice(_ text: String) -> Bool {
+        slots.values.contains { $0.pane.notice == text }
     }
 }

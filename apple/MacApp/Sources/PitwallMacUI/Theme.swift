@@ -1537,6 +1537,11 @@ public enum Theme {
         public static let toastStroke: CGFloat = 2
         public static let green = RGB(red: 0x7B, green: 0xC5, blue: 0x8F)
         public static let toastTime: TimeInterval = 2.4
+        /// Fix wave "mac", 25 Nov 2026. The toast of a problem: a
+        /// `circle-alert` in the web's red, on the screen long enough to
+        /// read a sentence.
+        public static let red = RGB(red: 0xE5, green: 0x85, blue: 0x7B)
+        public static let problemTime: TimeInterval = 6
         public static let toastIn: CFTimeInterval = 0.16
         public static let toastOut: CFTimeInterval = 0.12
 
