@@ -185,6 +185,23 @@ started() {
 
 token() { mine || fail root_owner; tool token new -- "$PW_NAME" || fail token; }
 
+# bin/$1 and bin/$1.prev trade places. A move that fails puts back the moves
+# before it: the program is never missing, and never half traded.
+trade() {
+    at=$PW_ROOT/bin/$1
+    had=0
+    [ -e "$at" ] && had=1
+    mv -f "$at.prev" "$at.back" || return 1
+    if [ "$had" = 1 ] && ! mv -f "$at" "$at.prev"; then
+        mv -f "$at.back" "$at.prev"
+        return 1
+    fi
+    mv -f "$at.back" "$at" && return 0
+    [ "$had" = 0 ] || mv -f "$at.prev" "$at"
+    mv -f "$at.back" "$at.prev"
+    return 1
+}
+
 # Back to the engine that the last update replaced (CONTRACTS-8.md 5.6). It and the
 # engine of now trade places, so a second back goes forward again. The services stay.
 back() {
@@ -192,12 +209,15 @@ back() {
     for program in pitwalld pitwall; do
         { [ -O "$PW_ROOT/bin/$program.prev" ] && [ -x "$PW_ROOT/bin/$program.prev" ]; } || fail no_previous
     done
+    # A previous engine that does not run here is none: refused before anything moves.
+    previous=$("$PW_ROOT/bin/pitwalld.prev" --build 2> /dev/null) && [ -n "$previous" ] || fail no_previous
     wait_turns
-    for program in pitwalld pitwall; do
-        { mv -f "$PW_ROOT/bin/$program.prev" "$PW_ROOT/bin/$program.back" \
-            && { [ ! -e "$PW_ROOT/bin/$program" ] || mv -f "$PW_ROOT/bin/$program" "$PW_ROOT/bin/$program.prev"; } \
-            && mv -f "$PW_ROOT/bin/$program.back" "$PW_ROOT/bin/$program"; } || fail program
-    done
+    # The two programs trade as a pair: when the second cannot, the first trades back.
+    trade pitwalld || fail program
+    if ! trade pitwall; then
+        trade pitwalld
+        fail program
+    fi
     say step programs
     if [ "$os" = macos ]; then restart_macos; else restart_linux; fi
     say step services

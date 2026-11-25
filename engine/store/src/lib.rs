@@ -257,6 +257,27 @@ impl Store {
         }
     }
 
+    /// Opens the database of an engine for a tool that may run beside that
+    /// engine (`pitwall chat rebuild-usage`), only when its version is
+    /// `SCHEMA_VERSION`: no migration runs, and no backup is written or put
+    /// back. Else `StoreError::Refused` that says both versions, and the
+    /// file is not changed: a tool of another build never changes the store
+    /// that an engine has open. An error when the file is missing.
+    pub fn open_same_version(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let found: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if found != SCHEMA_VERSION {
+            return Err(StoreError::Refused(format!(
+                "the store has version {found}, and this build knows version {SCHEMA_VERSION}: a tool of another build does not change it. Use the tool of the engine's build"
+            )));
+        }
+        Store::prepare(conn, 0)
+    }
+
     /// Opens a database that an engine owns, to read it: no migration runs,
     /// nothing is made, and no write is possible. For `pitwall doctor` and
     /// for tests that look at the store of a running engine. An error when

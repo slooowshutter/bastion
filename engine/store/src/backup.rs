@@ -1,7 +1,7 @@
 //! The backup that `Store::open` writes before it migrates an old database,
 //! and puts back when the check after the migration fails.
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -28,7 +28,7 @@ fn backup_path(path: &Path, found: u32) -> Option<PathBuf> {
 pub(crate) fn write(conn: &Connection, path: &Path, found: u32) -> Result<PathBuf> {
     let target = backup_path(path, found).ok_or_else(|| failed(path))?;
     let text = target.to_str().ok_or_else(|| failed(&target))?;
-    // `VACUUM INTO` refuses a file that exists.
+    // `VACUUM INTO` refuses a file that is not empty.
     match std::fs::remove_file(&target) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -37,20 +37,36 @@ pub(crate) fn write(conn: &Connection, path: &Path, found: u32) -> Result<PathBu
             return Err(failed(&target));
         }
     }
+    // Made empty with mode 0600 first, so no byte of the store is ever in a
+    // file that others may read: `VACUUM INTO` writes into an empty file.
+    if let Err(error) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&target) {
+        tracing::warn!(path = %target.display(), %error, "the backup could not be made");
+        return Err(failed(&target));
+    }
     let sql = format!("VACUUM INTO '{}'", text.replace('\'', "''"));
     if let Err(error) = conn.execute_batch(&sql) {
         tracing::warn!(path = %target.display(), %error, "the backup could not be written");
         // Nothing half-written stays.
-        let _ = std::fs::remove_file(&target);
+        remove_half(&target);
         return Err(failed(&target));
     }
     if let Err(error) = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)) {
         tracing::warn!(path = %target.display(), %error, "the mode of the backup could not be set");
-        let _ = std::fs::remove_file(&target);
+        remove_half(&target);
         return Err(failed(&target));
     }
     prune(path);
     Ok(target)
+}
+
+/// Removes a backup that was not written whole. A failure is logged: the
+/// open fails anyway, and the next one replaces the file.
+fn remove_half(target: &Path) {
+    if let Err(error) = std::fs::remove_file(target)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %target.display(), %error, "a backup that is not whole could not be removed");
+    }
 }
 
 /// Puts the backup `backup` in the place of the database `path`, whose

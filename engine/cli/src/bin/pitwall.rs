@@ -1017,7 +1017,10 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
             if !paths.store().exists() {
                 return Err(format!("no store at {}", paths.store().display()));
             }
-            let store = pitwall_store::Store::open(&paths.store(), 0).map_err(|error| error.to_string())?;
+            // An engine may have the store open: a tool of another build
+            // must not migrate it, nor put a backup in its place.
+            let store =
+                pitwall_store::Store::open_same_version(&paths.store()).map_err(|error| format!("{}: {error}", paths.store().display()))?;
             let chat_id = stored_chat(&store, chat)?;
             let events = pitwall_work::chats::rebuild_usage(&store, paths, &chat_id).map_err(|error| error.message)?;
             println!("the usage rows of {chat_id} were made again from {events} events");

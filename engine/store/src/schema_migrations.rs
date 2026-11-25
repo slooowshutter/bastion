@@ -133,8 +133,8 @@ pub(crate) fn only_adds(sql: &str) -> bool {
     clean(sql).split(';').all(|statement| !forbidden(&words(statement)))
 }
 
-/// The SQL without comments: a string becomes `''`, a quoted name `qq`, as
-/// `clean` of the Python check.
+/// The SQL without comments: a string becomes `''`, a quoted name (`"x"`,
+/// `` `x` `` or `[x]`) `qq`, as `clean` of the Python check.
 fn clean(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
@@ -169,6 +169,13 @@ fn clean(sql: &str) -> String {
             }
             i += 1;
             out.push_str(if c == '\'' { "''" } else { " qq " });
+        } else if c == '[' {
+            // A name in brackets, as SQLite takes from MS Access: no quote inside.
+            while i < chars.len() && chars[i] != ']' {
+                i += 1;
+            }
+            i += 1;
+            out.push_str(" qq ");
         } else {
             out.push(c);
             i += 1;
@@ -229,7 +236,7 @@ mod tests {
     use super::*;
 
     /// The texts of the selftest of `scripts/migrations-check.py`.
-    const BAD: [&str; 21] = [
+    const BAD: [&str; 26] = [
         "DROP TABLE chat;",
         "drop table chat;",
         "DROP\n  TABLE IF EXISTS chat;",
@@ -242,17 +249,22 @@ mod tests {
         "ALTER TABLE `chat` DROP COLUMN title;",
         "ALTER TABLE main.chat DROP COLUMN title;",
         "ALTER TABLE main.\"chat\" DROP COLUMN title;",
+        "ALTER TABLE [chat] DROP COLUMN title;",
+        "ALTER TABLE main.[chat] DROP COLUMN title;",
+        "ALTER TABLE [main].[chat] DROP COLUMN [title];",
         "ALTER TABLE chat RENAME TO conversation;",
         "alter table chat rename to conversation;",
         "ALTER TABLE chat\n  RENAME\n  TO conversation;",
         "ALTER TABLE \"chat\" RENAME TO \"conversation\";",
+        "ALTER TABLE [chat] RENAME TO [conversation];",
+        "ALTER TABLE `chat` RENAME COLUMN `title` TO `name`;",
         "ALTER TABLE chat RENAME COLUMN title TO name;",
         "alter table chat rename title to name;",
         "ALTER TABLE chat RENAME COLUMN \"title\" TO 'name';",
         "SELECT 1; /* ok */ DROP TABLE chat;",
         "CREATE TRIGGER t AFTER INSERT ON a BEGIN DROP TABLE b; END;",
     ];
-    const GOOD: [&str; 18] = [
+    const GOOD: [&str; 20] = [
         "",
         "CREATE TABLE chat (id TEXT) STRICT;",
         "ALTER TABLE chat ADD COLUMN title TEXT NOT NULL DEFAULT '';",
@@ -269,6 +281,8 @@ mod tests {
         "INSERT INTO a VALUES ('it''s; DROP TABLE chat; ok');",
         "CREATE TABLE a (\"DROP TABLE x\" TEXT);",
         "CREATE TABLE a (`ALTER TABLE x RENAME TO y` TEXT);",
+        "CREATE TABLE a ([DROP TABLE x] TEXT, [ALTER TABLE y DROP z] TEXT);",
+        "ALTER TABLE [a] ADD COLUMN [rename] TEXT;",
         "CREATE TABLE dropped_table (rename TEXT, drop_x TEXT);",
         "ALTER TABLE a ADD COLUMN rename_to TEXT; -- ALTER TABLE a RENAME TO b",
     ];

@@ -364,3 +364,46 @@ fn e1902_a_failed_check_after_the_migration_puts_the_backup_back() {
     let store = Store::open(&path, 9_001).expect("open");
     assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
 }
+
+/// Review fix: `pitwall chat rebuild-usage` may run beside an engine, so it
+/// opens the store only at the version of its own build. Older or newer
+/// (even a newer one that only adds), it is refused and left as it was: no
+/// migration, no record table, no backup. A missing file is not made.
+#[test]
+fn e1902_a_tool_beside_the_engine_opens_only_a_store_of_its_own_version() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let refused = |result: pitwall_store::Result<Store>| match result {
+        Err(error @ StoreError::Refused(_)) => error.to_string(),
+        Err(other) => panic!("another error: {other}"),
+        Ok(_) => panic!("the open must be refused"),
+    };
+
+    let missing = dir.path().join("missing.db");
+    assert!(Store::open_same_version(&missing).is_err());
+    assert!(!missing.exists(), "the open made the file");
+
+    let older = dir.path().join("older.db");
+    old_database(&older, 2);
+    let text = refused(Store::open_same_version(&older));
+    assert!(
+        text.contains(&format!("the store has version 2, and this build knows version {SCHEMA_VERSION}")),
+        "{text}"
+    );
+    assert_eq!(version_of(&older), 2);
+    assert!(!has_table(&older, "schema_migrations"), "the refusal made the table");
+    assert!(!dir.path().join("older.db.v2.bak").exists(), "the refusal wrote a backup");
+
+    let newer_path = dir.path().join("newer.db");
+    newer(&newer_path, &[("0099_later.sql", true)]);
+    let before = rows(&newer_path);
+    let text = refused(Store::open_same_version(&newer_path));
+    assert!(text.contains(&format!("the store has version {}", SCHEMA_VERSION + 1)), "{text}");
+    assert_eq!(version_of(&newer_path), SCHEMA_VERSION + 1);
+    assert_eq!(rows(&newer_path), before);
+
+    let same = dir.path().join("same.db");
+    drop(Store::open(&same, 1_000).expect("open"));
+    let store = Store::open_same_version(&same).expect("a store of this version");
+    assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
+    assert_eq!(rows(&same).len(), SCHEMA_VERSION as usize);
+}

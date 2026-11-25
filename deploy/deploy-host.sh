@@ -248,6 +248,12 @@ if [ "$back" = 1 ]; then
             exit 1
         fi
     done
+    # A previous engine that does not run here is none: refused before anything moves.
+    previous_build="$("$root/bin/pitwalld.prev" --build 2>/dev/null)" || previous_build=""
+    if [ -z "$previous_build" ]; then
+        printf 'deploy-host.sh: the previous engine does not run: %s --build failed\n' "$root/bin/pitwalld.prev" >&2
+        exit 1
+    fi
 fi
 
 # 1. Build the engine with the commit in its build string. A host takes only
@@ -328,11 +334,33 @@ fi
 # the previous engine and the engine of now trade places, so that a second
 # --back goes forward again.
 if [ "$back" = 1 ]; then
-    for program in pitwalld pitwall; do
-        on_target mv -f "$root/bin/$program.prev" "$root/bin/$program.back"
-        on_target mv -f "$root/bin/$program" "$root/bin/$program.prev"
-        on_target mv -f "$root/bin/$program.back" "$root/bin/$program"
-    done
+    # bin/$1 and bin/$1.prev trade places. A move that fails puts back the
+    # moves before it: the program is never missing, and never half traded.
+    trade() {
+        local at="$root/bin/$1"
+        on_target mv -f "$at.prev" "$at.back" || return 1
+        if ! on_target mv -f "$at" "$at.prev"; then
+            on_target mv -f "$at.back" "$at.prev" || true
+            return 1
+        fi
+        on_target mv -f "$at.back" "$at" && return 0
+        on_target mv -f "$at.prev" "$at" || true
+        on_target mv -f "$at.back" "$at.prev" || true
+        return 1
+    }
+    # The two programs trade as a pair: when the second cannot, the first trades back.
+    if ! trade pitwalld; then
+        printf 'deploy-host.sh: the programs could not be put back: nothing changed\n' >&2
+        exit 1
+    fi
+    if ! trade pitwall; then
+        if trade pitwalld; then
+            printf 'deploy-host.sh: the programs could not be put back: nothing changed\n' >&2
+        else
+            printf 'deploy-host.sh: the programs could not be put back, and pitwalld could not be traded back: look at %s\n' "$root/bin" >&2
+        fi
+        exit 1
+    fi
 else
     old_build=""
     if [ -x "$root/bin/pitwalld" ]; then old_build="$("$root/bin/pitwalld" --build 2>/dev/null || true)"; fi

@@ -410,6 +410,83 @@ fn e1902_back_on_linux_restarts_the_engine_unit() {
     }
 }
 
+/// A previous engine that does not run here: its `--build` prints nothing
+/// and fails, as a program of another machine would.
+const BROKEN: &str = "#!/bin/sh\nprintf '%s\\n' \"broken-pitwalld $*\" >> \"$E1902_CALLS\"\nexit 1\n";
+
+/// Puts first on the PATH (`fakes`) a `mv` that fails once, for the source
+/// `source`, and else is the real one.
+fn failing_mv(fakes: &Path, control: &Path, source: &Path) {
+    let real = ["/bin/mv", "/usr/bin/mv"]
+        .into_iter()
+        .find(|path| Path::new(path).exists())
+        .expect("mv");
+    std::fs::write(control.join("mv-fails"), source.to_str().expect("utf-8")).expect("the failing source");
+    let at = fakes.join("mv");
+    // The fake of the script is a link to the real program: never write through it.
+    if at.symlink_metadata().is_ok() {
+        std::fs::remove_file(&at).expect("the link");
+    }
+    executable(
+        &at,
+        &format!(
+            r#"#!/bin/sh
+if [ "$2" = "$(/bin/cat "$E1902_CONTROL/mv-fails" 2> /dev/null)" ]; then
+    /bin/rm -f "$E1902_CONTROL/mv-fails"
+    exit 1
+fi
+exec {real} "$@"
+"#
+        ),
+    );
+}
+
+/// Review fix: a previous engine whose `--build` fails is no previous
+/// engine. Refused before the wait for turns, and nothing moves.
+#[test]
+fn e1902_back_to_a_previous_engine_that_does_not_run_is_refused() {
+    for shell in shells() {
+        let world = installed(shell, false);
+        executable(&world.bin("pitwalld.prev"), BROKEN);
+        let (lines, status) = world.run(shell, "back", "", &[]);
+        assert_eq!(lines, ["fail no_previous"], "{shell}");
+        assert_eq!(status, Some(1), "{shell}");
+        for name in ["pitwalld", "pitwall"] {
+            assert_eq!(who(&world.bin(name)), "new", "{shell}: {name}");
+        }
+        assert_eq!(who(&world.bin("pitwalld.prev")), "broken", "{shell}");
+        assert_eq!(who(&world.bin("pitwall.prev")), "old", "{shell}");
+        assert!(
+            world.calls_of(&["launchctl", "systemctl", "new-pitwall"]).is_empty(),
+            "{shell}: {:?}",
+            world.calls()
+        );
+    }
+}
+
+/// Review fix: the two programs trade as a pair. When a move of `pitwall`
+/// fails, at any of its three steps, `pitwalld` trades back: the engine and
+/// its tool stay of one build, no `.back` stays, and nothing starts.
+#[test]
+fn e1902_back_that_cannot_move_the_tool_puts_the_engine_back() {
+    for shell in shells() {
+        for fails in ["pitwall.prev", "pitwall", "pitwall.back"] {
+            let world = installed(shell, false);
+            failing_mv(&world.fakes, &world.control, &world.bin(fails));
+            let (lines, status) = world.run(shell, "back", "", &[]);
+            assert_eq!(lines.last().map(String::as_str), Some("fail program"), "{shell} {fails}: {lines:?}");
+            assert_eq!(status, Some(1), "{shell} {fails}");
+            assert!(!world.control.join("mv-fails").exists(), "{shell} {fails}: the move never failed");
+            for name in ["pitwalld", "pitwall"] {
+                assert_eq!(who(&world.bin(name)), "new", "{shell} {fails}: {name}");
+                assert_eq!(who(&world.bin(&format!("{name}.prev"))), "old", "{shell} {fails}: {name}.prev");
+                assert!(!world.bin(&format!("{name}.back")).exists(), "{shell} {fails}: {name}.back");
+            }
+            assert!(world.calls_of(&["launchctl", "systemctl"]).is_empty(), "{shell} {fails}");
+        }
+    }
+}
+
 /// 5.6: `pitwall machine back` runs the script in the mode `back` as one
 /// step, passes `--now`, and turns the words of the mode into its texts.
 #[tokio::test]
@@ -705,5 +782,51 @@ fn e1902_one_previous_engine_in_the_scripts() {
         let text = read(&repo().join(script));
         assert!(text.contains("pitwalld.prev") && text.contains("pitwall.prev"), "{script}");
         assert!(text.contains("ENGINES_KEPT") || text.contains("CONTRACTS-8.md 5.6"), "{script}");
+    }
+}
+
+/// Review fix, for `deploy-host.sh --back --local`: a previous engine that
+/// does not run is refused, in a dry run too; and when a move of `pitwall`
+/// fails, `pitwalld` trades back, so the pair stays of one build.
+#[test]
+fn e1902_deploy_back_local_refuses_an_engine_that_does_not_run_and_trades_as_a_pair() {
+    let host = LocalHost::new();
+    host.programs("new", "");
+    host.programs("old", ".prev");
+    executable(&host.root.join("bin/pitwalld.prev"), BROKEN);
+    for args in [
+        ["--test", "--back", "--local"].as_slice(),
+        ["--dry-run", "--test", "--back", "--local"].as_slice(),
+    ] {
+        let (status, out, stderr) = host.deploy(args);
+        assert_eq!(status, Some(1), "{args:?}: {out}");
+        assert!(stderr.contains("the previous engine does not run"), "{stderr}");
+        assert!(steps(&out).is_empty(), "{out}");
+    }
+    assert!(host.launchctl().is_empty());
+    assert_eq!(who(&host.root.join("bin/pitwalld")), "new");
+
+    for fails in ["pitwall.prev", "pitwall", "pitwall.back"] {
+        let host = LocalHost::new();
+        host.programs("new", "");
+        host.programs("old", ".prev");
+        failing_mv(
+            &host._dir.path().join("fakes"),
+            &host.control,
+            &host.root.join(format!("bin/{fails}")),
+        );
+        let (status, out, stderr) = host.deploy(&["--test", "--back", "--local"]);
+        assert_eq!(status, Some(1), "{fails}: {out}\n{stderr}");
+        assert!(
+            stderr.contains("the programs could not be put back: nothing changed"),
+            "{fails}: {stderr}"
+        );
+        assert!(!host.control.join("mv-fails").exists(), "{fails}: the move never failed");
+        for name in ["pitwalld", "pitwall"] {
+            assert_eq!(who(&host.root.join(format!("bin/{name}"))), "new", "{fails}: {name}");
+            assert_eq!(who(&host.root.join(format!("bin/{name}.prev"))), "old", "{fails}: {name}.prev");
+            assert!(!host.root.join(format!("bin/{name}.back")).exists(), "{fails}: {name}.back");
+        }
+        assert!(host.launchctl().is_empty(), "{fails}");
     }
 }
