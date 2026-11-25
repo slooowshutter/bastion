@@ -19,12 +19,12 @@
 //! `TalkReset`, which `conn.rs` refuses on version 1, so none of them ever
 //! goes to a client of version 1. And the photos of ideas of part 15
 //! (CONTRACTS-15.md, "Protocol rules"): commands 128 and 129, results 85
-//! and 86.
-//! goes to a client of version 1.
-//! commands 99 to 105, results 66 to 70. And the starts of part 12
-//! (CONTRACTS-12.md): `list_chat_starts` (111, result 75), and the event
-//! `start_steps` (28): a connection of version 1 gets no transient one, and
-//! a stored one as a `raw` event, so its numbers have no gap.
+//! and 86. And the database browser of part 13
+//! (CONTRACTS-13.md section 9): commands 121 to 127, results 81 to 84.
+//! And part 12 (CONTRACTS-12.md 10.6): commands 111 to 120, results 75 to
+//! 80, and the event `start_steps` (28): a connection of version 1 gets no
+//! transient one, and a stored one as a `raw` event, so its numbers have no
+//! gap.
 //!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
 //! `prost` drops an unknown field (CONTRACTS.md 13, decision 3), and keeps an
@@ -132,6 +132,14 @@ pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineEr
                 // Part 15 (CONTRACTS-15.md, "Protocol rules").
                 | Body::PutIdeaPhoto(_)
                 | Body::ReadIdeaPhoto(_)
+                // Part 13 (CONTRACTS-13.md section 9).
+                | Body::ListDataConnections(_)
+                | Body::ReadDataSchema(_)
+                | Body::ReadDataStructure(_)
+                | Body::ReadDataRows(_)
+                | Body::RunDataQuery(_)
+                | Body::ReadDataCell(_)
+                | Body::StopDataRun(_)
                 // Part 12 (CONTRACTS-12.md, "Protocol rules" and 10.6).
                 | Body::ListChatStarts(_)
                 | Body::ListAgentInventory(_)

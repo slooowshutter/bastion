@@ -20,3 +20,15 @@ crate = "foldhash"
 [[licenses.exceptions]]
 allow = ["Unicode-3.0"]
 crate = "unicode-ident"
+
+# Part 13 (CONTRACTS-13.md decision 8): two crates that ship in the engine.
+# `tokio-postgres` needs them through `stringprep`, which prepares a SCRAM
+# password (SASLprep, RFC 4013). Unicode 3.0 is permissive and OSI approved:
+# its notice is kept in LICENSES.md. The owner said yes on 22 Nov 2026.
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+crate = "unicode-normalization"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+crate = "unicode-properties"
