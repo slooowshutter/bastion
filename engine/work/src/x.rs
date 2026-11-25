@@ -102,6 +102,8 @@ struct XState {
     background: tokio::sync::Mutex<()>,
     /// A sync ended since the pass began: one more pass.
     again: AtomicBool,
+    /// A sync that brought a post asks for the folders in the next pass.
+    folders: AtomicBool,
 }
 
 /// The state of this card for each engine. `Inner` has no field for it, and
@@ -275,17 +277,22 @@ impl Engine {
         }
     }
 
-    /// Starts the folders and the media (4.4, 4.5) after a sync, in the
-    /// background, one pass at a time on a host. A sync that ends during a
-    /// pass gets one more pass after it.
-    fn x_background(&self) {
+    /// Starts the folders (when `folders`) and the media (4.4, 4.5) after a
+    /// sync, in the background, one pass at a time on a host. A sync that
+    /// ends during a pass gets one more pass after it.
+    fn x_background(&self, folders: bool) {
         let (engine, state) = (self.clone(), self.x_state());
+        if folders {
+            state.folders.store(true, Ordering::SeqCst);
+        }
         state.again.store(true, Ordering::SeqCst);
         tokio::spawn(async move {
             loop {
                 let Ok(one) = state.background.try_lock() else { return };
                 while state.again.swap(false, Ordering::SeqCst) {
-                    if let Err(error) = engine.sync_x_folders().await {
+                    if state.folders.swap(false, Ordering::SeqCst)
+                        && let Err(error) = engine.sync_x_folders().await
+                    {
                         tracing::warn!(%error, "the bookmark folders of X were not read");
                     }
                     if let Err(error) = engine.download_x_media().await {

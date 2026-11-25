@@ -86,6 +86,8 @@ struct Fake {
     token_replies: VecDeque<Reply>,
     /// One entry for each read of the bookmarks: `Some` answers in its place.
     bookmark_replies: VecDeque<Option<Reply>>,
+    /// Answers of the reads of the folder list, before its usual answer.
+    folder_list_replies: VecDeque<Reply>,
     /// X knows only the old names (4.3).
     old_only: bool,
     /// The token that the API takes now.
@@ -111,6 +113,7 @@ impl Default for Fake {
             folders: Vec::new(),
             token_replies: VecDeque::new(),
             bookmark_replies: VecDeque::new(),
+            folder_list_replies: VecDeque::new(),
             old_only: false,
             access: String::new(),
             tokens_given: 0,
@@ -200,7 +203,7 @@ fn answer(fake: &Mutex<Fake>, request: &Request) -> Reply {
             hold.wait();
         }
     }
-    let fake = fake.lock().expect("lock");
+    let mut fake = fake.lock().expect("lock");
     if request.header("authorization") != Some(format!("Bearer {}", fake.access).as_str()) {
         return Reply::json_status(
             401,
@@ -246,6 +249,9 @@ fn answer(fake: &Mutex<Fake>, request: &Request) -> Reply {
                 .body(text.into_bytes())
         }
         FOLDERS => {
+            if let Some(reply) = fake.folder_list_replies.pop_front() {
+                return reply;
+            }
             let folders: Vec<Value> = fake.folders.iter().map(|(id, name, _)| json!({"id": id, "name": name})).collect();
             Reply::json(&json!({"data": folders, "meta": {"result_count": folders.len()}}))
         }
@@ -1210,8 +1216,10 @@ async fn e1801_folders_are_read_in_pages_then_one_at_a_time() {
     assert_eq!(later.posts[0].post_id, "later");
     assert_eq!(later.posts[0].folder_ids, ["7002"]);
 
-    // Reading is no longer listed: it goes, with its links.
+    // Reading is no longer listed: it goes, with its links, at the next sync
+    // that brings a post.
     t.fake().folders.truncate(1);
+    t.fake().bookmarks.insert(0, bookmark("newest"));
     t.sync().await;
     t.until("the folder removed", async || (folder_counts(&t).await.len() == 1).then_some(()))
         .await;
@@ -1287,7 +1295,7 @@ async fn e1801_photos_videos_and_gifs_are_downloaded() {
         "--fail",
         "--silent",
         "--show-error",
-        "--location",
+        "--globoff",
         "--proto",
         "=https",
         "--max-filesize",
@@ -1443,6 +1451,234 @@ async fn e1801_list_x_posts_pages_by_seq_under_its_byte_limit() {
     let all = ids_of(0..7);
     assert_eq!(pages, [all[0..3].to_vec(), all[3..6].to_vec(), all[6..7].to_vec()]);
     assert!(t.list(0, "no-such-folder").await.posts.is_empty());
+}
+
+// ------------------------------------------------------------ the review of E1801
+
+/// Point 1: the folders cost a read each, so only a sync that brought a
+/// post reads them (4.4), and the first sync.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1801_folders_are_read_only_after_a_sync_that_brought_a_post() {
+    let t = XWorld::new().await;
+    t.sign_in().await;
+    t.fake().folders = vec![("7001".into(), "Apps".into(), Vec::new())];
+    // The first sync, with no bookmark at all, reads them.
+    assert_eq!(t.sync().await.new_posts, 0);
+    t.until("the folders", async || (folder_counts(&t).await.len() == 1).then_some(()))
+        .await;
+    t.fake().bookmarks = vec![bookmark("500")];
+    t.fake().folders[0].2 = vec!["500".into()];
+    t.sync().await;
+    t.until("the link", async || (folder_counts(&t).await[0].2 == 1).then_some(()))
+        .await;
+
+    // Nothing new: one read in all, and no folder is read.
+    let before = t.x.requests().len();
+    let sync = t.sync().await;
+    assert_eq!((sync.new_posts, sync.reads), (0, 1));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let after = t.x.requests();
+    assert_eq!(
+        after.len(),
+        before + 1,
+        "{:?}",
+        after[before..].iter().map(|r| &r.target).collect::<Vec<_>>()
+    );
+    assert_eq!(after[before].path(), BOOKMARKS);
+
+    // A new post: the folders again.
+    t.fake().bookmarks.insert(0, bookmark("501"));
+    t.fake().folders[0].2.insert(0, "501".into());
+    t.sync().await;
+    t.until("the new link", async || (folder_counts(&t).await[0].2 == 2).then_some(()))
+        .await;
+}
+
+/// Point 2: a walk ends at a `next_token` it used already, and at a page
+/// with no data, whatever X sends.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1801_a_walk_ends_at_a_token_it_used_or_a_page_with_no_data() {
+    let t = XWorld::new().await;
+    t.sign_in().await;
+    let users = t.fake().users.clone();
+    let page = |ids: &[&str], next: &str| {
+        let data: Vec<Value> = ids.iter().map(|id| bookmark(id)).collect();
+        Reply::json(&json!({"data": data, "includes": {"users": users}, "meta": {"next_token": next}}))
+    };
+    let folder_page = |id: &str, name: &str| Reply::json(&json!({"data": [{"id": id, "name": name}], "meta": {"next_token": "same"}}));
+    {
+        let mut fake = t.fake();
+        fake.bookmark_replies
+            .extend([Some(page(&["500", "499"], "loop")), Some(page(&["498"], "loop"))]);
+        fake.folder_list_replies
+            .extend([folder_page("7001", "Apps"), folder_page("7002", "Reading")]);
+        fake.folders = vec![
+            ("7001".into(), "Apps".into(), vec!["500".into()]),
+            ("7002".into(), "Reading".into(), vec!["499".into()]),
+        ];
+    }
+    let sync = t.sync().await;
+    assert_eq!((sync.new_posts, sync.reads), (3, 3));
+    assert_eq!(t.requests(BOOKMARKS).len(), 2);
+    assert_eq!(t.ids().await, ["500", "499", "498"]);
+    let counts = t
+        .until("the folders", async || {
+            let counts = folder_counts(&t).await;
+            (counts.len() == 2 && counts.iter().all(|folder| folder.2 == 1)).then_some(counts)
+        })
+        .await;
+    assert_eq!(counts[0].0, "7001");
+    assert_eq!(t.requests(FOLDERS).len(), 2, "the folder list ends at the token it used");
+
+    // A page with no data ends the walk, though it names a next page.
+    t.fake().bookmarks = vec![bookmark("501")];
+    t.fake().bookmark_replies.push_back(Some(Reply::json(
+        &json!({"data": [], "meta": {"result_count": 0, "next_token": "more"}}),
+    )));
+    let sync = t.sync().await;
+    assert_eq!(
+        (sync.new_posts, sync.reads, sync.account.expect("account").problem.as_str()),
+        (0, 0, "")
+    );
+    assert_eq!(t.requests(BOOKMARKS).len(), 3);
+}
+
+/// Point 4: a 400 that names only `expansions` is no change of names.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1801_a_400_naming_only_expansions_keeps_the_new_names() {
+    let t = XWorld::new().await;
+    t.sign_in().await;
+    t.fake().bookmarks = vec![bookmark("500")];
+    t.fake().bookmark_replies.push_back(Some(Reply::json_status(
+        400,
+        &json!({"errors": [{"parameters": {"expansions": ["author_id"]},
+            "message": "The `expansions` query parameter value [author_id] is not one of [attachments.media_keys]"}],
+            "title": "Invalid Request", "detail": "One or more parameters to your request was invalid."}),
+    )));
+    let sync = t.sync().await;
+    assert_eq!((sync.new_posts, sync.reads), (0, 0));
+    assert_eq!(
+        sync.account.expect("account").problem,
+        "X said: One or more parameters to your request was invalid."
+    );
+    assert_eq!(t.requests(BOOKMARKS).len(), 1, "no read again by the old names");
+    assert_eq!(t.sync().await.new_posts, 1);
+    let reads = t.requests(BOOKMARKS);
+    assert!(query(&reads[1].target, "post.fields").is_some());
+}
+
+/// Point 5: X refuses the place where the first sync stopped: its older
+/// posts are read at the next sync, from the newest, after the new ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1801_a_refused_place_of_the_first_sync_reads_it_again_from_the_newest() {
+    let t = XWorld::new().await;
+    t.sign_in().await;
+    let all = ids_of(0..250);
+    t.fake().bookmarks = all.iter().map(|id| bookmark(id)).collect();
+    let wait = Reply::json_status(429, &json!({"title": "Too Many Requests"}));
+    t.fake().bookmark_replies.extend([None, Some(wait)]);
+    assert_eq!(t.sync().await.new_posts, 100);
+    t.fake().bookmark_replies.push_back(Some(Reply::json_status(
+        400,
+        &json!({"errors": [{"parameters": {"pagination_token": ["p100"]}, "message": "The `pagination_token` query parameter value [p100] is not valid"}],
+            "title": "Invalid Request", "detail": "One or more parameters to your request was invalid."}),
+    )));
+    let sync = t.sync().await;
+    assert_eq!((sync.new_posts, sync.reads), (0, 0));
+    assert_eq!(t.x_file()["first_restart_seq"].as_i64(), Some((1 << 32) - 100));
+
+    // Two new bookmarks meanwhile: read first, one at a time, then the first
+    // sync from the newest, passing the posts it has.
+    for id in ["new-2", "new-1"] {
+        t.fake().bookmarks.insert(0, bookmark(id));
+    }
+    let sync = t.sync().await;
+    assert_eq!((sync.new_posts, sync.reads), (152, 3 + 252));
+    assert_eq!(sync.account.expect("account").problem, "");
+    let pages: Vec<(Option<String>, Option<String>)> = t.requests(BOOKMARKS)[3..]
+        .iter()
+        .map(|read| (query(&read.target, "max_results"), query(&read.target, "pagination_token")))
+        .collect();
+    assert_eq!(
+        pages,
+        [
+            (Some("1".into()), None),
+            (Some("1".into()), Some("p1".into())),
+            (Some("1".into()), Some("p2".into())),
+            (Some("100".into()), None),
+            (Some("100".into()), Some("p100".into())),
+            (Some("100".into()), Some("p200".into()))
+        ]
+    );
+    let mut expected = vec!["new-1".to_string(), "new-2".to_string()];
+    expected.extend(all);
+    assert_eq!(t.ids().await, expected);
+    assert!(t.x_file()["first_restart_seq"].is_null());
+    assert_eq!(t.sync().await.reads, 1);
+}
+
+/// Point 6: a 401 for a token that a sign-in replaced meanwhile leaves the
+/// new sign-in as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1801_a_late_401_does_not_undo_a_new_sign_in() {
+    let t = XWorld::new().await;
+    t.sign_in().await;
+    t.fake().bookmarks = vec![bookmark("500")];
+    let hold = Arc::new(Hold::default());
+    let _open = OpenAtEnd(hold.clone());
+    t.fake().hold = Some(hold.clone());
+    t.fake().bookmark_replies.push_back(Some(Reply::json_status(
+        401,
+        &json!({"title": "Unauthorized", "detail": "Unauthorized"}),
+    )));
+    let (sync, account) = tokio::join!(t.sync(), async {
+        t.until("the read", async || hold.began.load(Ordering::SeqCst).then_some(())).await;
+        let account = t.sign_in().await;
+        hold.open();
+        account
+    });
+    assert!(account.signed_in);
+    let after = sync.account.expect("account");
+    assert_eq!((after.signed_in, after.problem.as_str()), (true, ""));
+    let file = t.x_file();
+    assert_eq!(
+        (file["access_token"].as_str(), file["refresh_token"].as_str()),
+        (Some("access-2"), Some("refresh-2"))
+    );
+    assert_eq!(t.sync().await.new_posts, 1);
+}
+
+/// Point 7: a video's picture is a `.jpg` of X, else it is left out; a key
+/// that could name another key's picture is not downloaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1801_a_picture_that_is_not_a_jpg_is_left_out() {
+    let t = XWorld::new().await;
+    t.sign_in().await;
+    {
+        let mut fake = t.fake();
+        fake.media = vec![
+            json!({"media_key": "7_1", "type": "video", "preview_image_url": "https://pbs.twimg.com/thumb/p.png",
+                "variants": [{"content_type": "video/mp4", "bit_rate": 1, "url": "https://video.twimg.com/v.mp4"}]}),
+            json!({"media_key": "3_2-preview", "type": "photo", "url": "https://pbs.twimg.com/media/two.jpg"}),
+        ];
+        fake.bookmarks = vec![json!({"id": "500", "author_id": "1", "text": "media",
+            "attachments": {"media_keys": ["7_1", "3_2-preview"]}})];
+    }
+    t.sync().await;
+    let list = t.media_done().await;
+    let states: Vec<(&str, &str)> = list.posts[0]
+        .media
+        .iter()
+        .map(|m| (m.media_key.as_str(), m.state.as_str()))
+        .collect();
+    assert_eq!(states, [("7_1", "stored"), ("3_2-preview", "failed")]);
+    let urls: Vec<String> = t.curl_runs().iter().map(|run| run.last().expect("a URL").clone()).collect();
+    assert_eq!(urls, ["https://video.twimg.com/v.mp4"]);
+    assert_eq!(t.media("7_1", 0, false).await.expect("the video").total_bytes, 2_000_000);
+    assert_eq!(
+        refused(t.media("7_1", 0, true).await),
+        (ErrorCode::NotFound, "This media is not on the host.".to_string())
+    );
 }
 
 // ------------------------------------------------------------ the guard

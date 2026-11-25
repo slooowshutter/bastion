@@ -39,6 +39,10 @@ pub(super) struct XFile {
     pub problem: String,
     /// A sync that stopped before its end: the next one goes on from there.
     pub resume: Option<Walk>,
+    /// The first sync stopped at a place X refused: it reads again from the
+    /// newest, passing the posts it has, and gives the older ones the `seq`
+    /// from this one down.
+    pub first_restart: Option<i64>,
 }
 
 /// A walk through the bookmarks, newest first (4.1).
@@ -80,6 +84,7 @@ impl XFile {
             last_sync_reads: count("last_sync_reads"),
             problem: text("problem"),
             resume,
+            first_restart: value["first_restart_seq"].as_i64(),
         }
     }
 
@@ -101,6 +106,7 @@ impl XFile {
             "resume_token": resume.and_then(|walk| walk.token.clone()).unwrap_or_default(),
             "resume_seq": resume.map_or(0, |walk| walk.seq),
             "resume_first": resume.is_some_and(|walk| walk.first),
+            "first_restart_seq": self.first_restart,
         })
     }
 }
@@ -240,6 +246,7 @@ impl Engine {
             last_sync_new: old.as_ref().map_or(0, |old| old.last_sync_new),
             last_sync_reads: old.as_ref().map_or(0, |old| old.last_sync_reads),
             problem: String::new(),
+            first_restart: old.as_ref().and_then(|old| old.first_restart),
             resume: old.and_then(|old| old.resume),
             user_id: user.user_id,
             username: user.username,
@@ -297,15 +304,24 @@ impl Engine {
             return Ok((file.user_id, file.access_token));
         }
         let client_id = self.x_client_id().await.ok().flatten();
-        let (Some(client_id), false) = (client_id, file.refresh_token.is_empty()) else {
-            return Err(signed_out());
+        let refreshed = match client_id {
+            Some(client_id) if !file.refresh_token.is_empty() => api::refresh(setup, &client_id, &file.refresh_token).await,
+            _ => Err(signed_out()),
         };
-        let tokens = match api::refresh(setup, &client_id, &file.refresh_token).await {
+        let tokens = match refreshed {
             Ok(tokens) => tokens,
             Err(Failure::Status {
                 status: 400 | 401, said, ..
             }) => {
-                tracing::warn!(said = %said, "X refused to refresh the token");
+                tracing::warn!(said = %said, "X refused to refresh the token, or it cannot be refreshed");
+                self.x_write(XFile {
+                    access_token: Secret::new(String::new()),
+                    refresh_token: Secret::new(String::new()),
+                    problem: SIGN_IN_AGAIN.to_string(),
+                    ..file
+                })
+                .await
+                .unwrap_or_else(|error| tracing::error!(%error, "the tokens of X could not be removed"));
                 return Err(signed_out());
             }
             Err(failure) => return Err(failure),
@@ -340,30 +356,40 @@ impl Engine {
             return Err(None);
         }
         let (user_id, access_token) = self.x_access(setup).await.map_err(Some)?;
+        let used = access_token.clone();
         match tokio::time::timeout_at(deadline, read(user_id, access_token)).await {
+            Ok(Err(failure @ Failure::Status { status: 401, .. })) => {
+                self.x_token_refused(&used).await;
+                Err(Some(failure))
+            }
             Ok(read) => read.map_err(Some),
             Err(_) => Err(None),
         }
     }
 
-    /// What a read that failed leaves (4.1 point 3): its problem, and after a
-    /// 401 the tokens removed (3.3).
+    /// X refused `used` with a 401 (3.3): the tokens are removed, unless a
+    /// sign-in replaced them since the read began.
+    async fn x_token_refused(&self, used: &Secret) {
+        let removed = self
+            .x_update(|file| {
+                if file.access_token == *used {
+                    file.access_token = Secret::new(String::new());
+                    file.refresh_token = Secret::new(String::new());
+                    file.problem = SIGN_IN_AGAIN.to_string();
+                }
+            })
+            .await;
+        if let Err(error) = removed {
+            tracing::error!(%error, "the tokens of X could not be removed after X refused them");
+        }
+    }
+
+    /// The problem of a read that failed (4.1 point 3). `x_read` removed the
+    /// tokens of a 401 already.
     pub(super) async fn x_stop(&self, failure: Failure) -> String {
         match failure {
             Failure::Unreachable => UNREACHABLE.to_string(),
-            Failure::Status { status: 401, .. } => {
-                let removed = self
-                    .x_update(|file| {
-                        file.access_token = Secret::new(String::new());
-                        file.refresh_token = Secret::new(String::new());
-                        file.problem = SIGN_IN_AGAIN.to_string();
-                    })
-                    .await;
-                if let Err(error) = removed {
-                    tracing::error!(%error, "the tokens of X could not be removed after X refused them");
-                }
-                SIGN_IN_AGAIN.to_string()
-            }
+            Failure::Status { status: 401, .. } => SIGN_IN_AGAIN.to_string(),
             Failure::Status { status: 429, reset, .. } => wait_text(reset).await,
             Failure::Status { said, .. } => format!("X said: {said}"),
         }

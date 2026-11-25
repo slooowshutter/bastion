@@ -1,39 +1,29 @@
 //! The bookmark folders (CONTRACTS-18.md 4.4), in the background after a
-//! sync. The links of one folder are written when its read ends: a read
-//! that stops early writes none, and the next pass reads that folder again,
-//! so a stop never leaves a link above a gap.
+//! sync that brought a post. The links of one folder are written when its
+//! read ends: a read that stops early writes none, and the next pass reads
+//! that folder again, so a stop never leaves a link above a gap.
+
+use std::collections::HashSet;
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::X_FIRST_PAGE;
-use serde_json::Value;
 use tokio::time::Instant;
 
 use super::api::{self, Failure};
 use crate::engine::Engine;
 
-/// The next page of an answer. `None`: it was the last.
-fn next_token(page: &Value) -> Option<String> {
-    page["meta"]["next_token"]
-        .as_str()
-        .filter(|token| !token.is_empty())
-        .map(str::to_string)
-}
-
 impl Engine {
     /// Reads the folders, then the posts of each (4.4), within the wait of a
-    /// sync. Not signed in, or the last sync stopped on a problem: nothing.
+    /// sync. Not signed in: nothing.
     pub(super) async fn sync_x_folders(&self) -> Result<(), EngineError> {
-        let Some(file) = self.x_file().await? else {
-            return Ok(());
-        };
-        if !file.signed_in() || !file.problem.is_empty() {
+        if !self.x_file().await?.is_some_and(|file| file.signed_in()) {
             return Ok(());
         }
         let setup = self.x_setup();
         let deadline = Instant::now() + setup.sync_wait;
         let setup = &setup;
         let mut folders = Vec::new();
-        let mut token: Option<String> = None;
+        let (mut token, mut used) = (None::<String>, HashSet::new());
         loop {
             let at = token.as_deref();
             let read = self
@@ -53,7 +43,7 @@ impl Engine {
                     folders.push((folder_id.to_string(), name.to_string()));
                 }
             }
-            token = next_token(&page);
+            token = api::next_place(&page, &mut used);
             if token.is_none() {
                 break;
             }
@@ -63,7 +53,7 @@ impl Engine {
             // The first read of a folder takes every page; a later one a post at a time.
             let first = !self.store(|s| s.x_folder_has_links(folder_id))?;
             let max_results = if first { X_FIRST_PAGE } else { 1 };
-            let (mut post_ids, mut token) = (Vec::new(), None::<String>);
+            let (mut post_ids, mut token, mut used) = (Vec::new(), None::<String>, HashSet::new());
             'read: loop {
                 let at = token.as_deref();
                 let read = self
@@ -84,7 +74,7 @@ impl Engine {
                     }
                     post_ids.push(post_id.to_string());
                 }
-                token = next_token(&page);
+                token = api::next_place(&page, &mut used);
                 if token.is_none() {
                     break;
                 }

@@ -2,6 +2,7 @@
 //! HTTPS client of the outside MCP servers. Tokens go only in a header or a
 //! form body; no log line and no error holds one.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pitwall_core::limits::{MCP_CONNECT_WAIT, OAUTH_BODY_MAX_BYTES, X_FIRST_PAGE, X_POST_JSON_MAX_BYTES};
@@ -26,6 +27,18 @@ const WAITS: HttpWaits = HttpWaits {
 /// at most what is kept of one post.
 const ANSWER_MAX_BYTES: usize = X_FIRST_PAGE as usize * X_POST_JSON_MAX_BYTES;
 
+/// Where the walk through the pages of X goes after `page`: its
+/// `next_token`. `None` ends the walk: no `next_token`, a page with no
+/// data, or a token this walk used already (`used`, which gets it), so a
+/// walk never loops on what X sends.
+pub(super) fn next_place(page: &Value, used: &mut HashSet<String>) -> Option<String> {
+    if page["data"].as_array().is_none_or(Vec::is_empty) {
+        return None;
+    }
+    let token = page["meta"]["next_token"].as_str().filter(|token| !token.is_empty())?;
+    used.insert(token.to_string()).then(|| token.to_string())
+}
+
 /// The fields of a bookmark read (4.3), by X's new names. `author_id` and
 /// `referenced_posts` are not in the `post.fields` of OpenAPI 2.175: they
 /// come with the expansions of the same names. Its expansions have
@@ -42,8 +55,8 @@ const USER_MEDIA_FIELDS: &str = "user.fields=name,username,profile_image_url,ver
 &media.fields=media_key,type,url,preview_image_url,width,height,duration_ms,alt_text,variants,public_metrics";
 
 /// The words of a 400 that names one of the new names: X does not know
-/// them, and the old ones are tried.
-const NEW_NAMES: [&str; 4] = ["post.fields", "note_post", "referenced_posts", "expansions"];
+/// them, and the old ones are tried. Not `expansions`: both names send it.
+const NEW_NAMES: [&str; 3] = ["post.fields", "note_post", "referenced_posts"];
 
 /// A call to X that did not give what was asked.
 #[derive(Debug)]
@@ -324,4 +337,39 @@ pub(super) async fn folder_posts(
         url.push_str(&format!("&pagination_token={}", query_value(token)));
     }
     get(setup, &url, access_token).await
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn e1801_a_walk_ends_at_a_used_token_or_a_page_with_no_data() {
+        let mut used = HashSet::from(["start".to_string()]);
+        let page = |data: Value, next: Value| json!({"data": data, "meta": {"next_token": next}});
+        assert_eq!(
+            next_place(&page(json!([{"id": "1"}]), json!("t1")), &mut used).as_deref(),
+            Some("t1")
+        );
+        assert_eq!(next_place(&page(json!([{"id": "2"}]), json!("t1")), &mut used), None, "t1 again");
+        assert_eq!(
+            next_place(&page(json!([{"id": "2"}]), json!("start")), &mut used),
+            None,
+            "the first place"
+        );
+        assert_eq!(next_place(&page(json!([]), json!("t2")), &mut used), None, "no data");
+        assert_eq!(
+            next_place(&json!({"meta": {"next_token": "t3"}}), &mut used),
+            None,
+            "no data at all"
+        );
+        assert_eq!(next_place(&page(json!([{"id": "3"}]), json!("")), &mut used), None);
+        assert_eq!(next_place(&json!({"data": [{"id": "4"}]}), &mut used), None, "the last page");
+        assert_eq!(
+            next_place(&page(json!([{"id": "5"}]), json!("t2")), &mut used).as_deref(),
+            Some("t2")
+        );
+    }
 }

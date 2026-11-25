@@ -72,20 +72,18 @@ fn media_dir(state: &Path) -> PathBuf {
 }
 
 /// One medium (4.5): the file at its `url`, and a video's picture at
-/// `preview_url` as `<media_key>-preview.jpg`.
+/// `preview_url` as `<media_key>-preview.jpg`. A picture that is not a
+/// `.jpg` on X's hosts is left out: the video is kept without it.
 async fn download(curl: &Path, dir: &Path, medium: &XMediaRow) -> Got {
-    // The key names the files: X's keys are digits and `_`.
-    let key_ok = !medium.media_key.is_empty()
-        && medium
-            .media_key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+    // The key names the files. X's keys are digits and `_`; with no `-` in a
+    // key, no file of a key is the picture of another (`<key>-preview.jpg`).
+    let key_ok = !medium.media_key.is_empty() && medium.media_key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
     let Some(ext) = media_ext(&medium.url).filter(|_| key_ok) else {
         return Got::NotAllowed;
     };
-    let preview = !medium.preview_url.is_empty();
-    if preview && media_ext(&medium.preview_url).is_none() {
-        return Got::NotAllowed;
+    let preview = media_ext(&medium.preview_url) == Some("jpg");
+    if !preview && !medium.preview_url.is_empty() {
+        tracing::warn!(media_key = %medium.media_key, "the picture of a video of X is not a .jpg of X: left out");
     }
     let file = format!("{}.{ext}", medium.media_key);
     let bytes = match fetch(curl, dir, &medium.url, &file).await {
@@ -114,10 +112,11 @@ async fn fetch(curl: &Path, dir: &Path, url: &str, name: &str) -> Result<u64, Go
     ));
     let host = url.split('/').nth(2).unwrap_or_default();
     let max_filesize = X_MEDIA_MAX_BYTES.to_string();
-    // `-q` first: no config file of the user is read.
+    // `-q` first: no config file of the user is read. X's media addresses do
+    // not redirect, and `[` or `{` in one is a character, not a pattern.
     let ran = Command::new(curl)
         .env_clear()
-        .args(["-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https"])
+        .args(["-q", "--fail", "--silent", "--show-error", "--globoff", "--proto", "=https"])
         .args(["--max-filesize", &max_filesize, "--max-time", DOWNLOAD_MAX_SECS, "-o"])
         .arg(&part)
         .arg(url)

@@ -6,7 +6,11 @@
 //! a later one reads one post at a time and stops at the first post it
 //! has. A walk that stops early (a 429, the time, X out of reach, a 401) is
 //! kept in `x.json` and the next sync goes on with it before it reads the
-//! newest, so a stop loses nothing.
+//! newest, so a stop loses nothing. When X refuses the place where the
+//! first sync stopped (a 400), the first sync reads again from the newest,
+//! after the newest posts, passing the posts it has.
+
+use std::collections::HashSet;
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::{X_FIRST_PAGE, X_POST_JSON_MAX_BYTES};
@@ -17,7 +21,7 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use super::account::{Walk, XFile};
-use super::api::{self, Failure};
+use super::api::{self, Failure, SIGN_IN_AGAIN};
 use super::{NOT_SIGNED_IN, Setup};
 use crate::engine::{Engine, failed, now_ms};
 
@@ -39,18 +43,22 @@ struct Run {
     problem: String,
     /// The walk that stopped early, when it has a place to go on from.
     resume: Option<Walk>,
+    /// The first sync to read again from the newest, with its next `seq`.
+    first_restart: Option<i64>,
     /// A walk stopped early: the sync ends there.
     stopped: bool,
 }
 
 impl Engine {
-    /// One sync (4.1): the walk that the last sync left, then the newest
-    /// posts. Never an error once it began, but for the store.
+    /// One sync (4.1): the walk that the last sync left, the newest posts,
+    /// then the first sync again when X refused its place. Never an error
+    /// once it began, but for the store.
     pub(super) async fn run_x_sync(&self) -> Result<pb::XSync, EngineError> {
         let Some(file) = self.x_file().await?.filter(XFile::signed_in) else {
             return Err(failed(ErrorCode::FailedPrecondition, NOT_SIGNED_IN));
         };
         let setup = self.x_setup();
+        let first_sync = self.store(|s| s.x_top_seq())?.is_none();
         let mut run = Run {
             deadline: Instant::now() + setup.sync_wait,
             setup,
@@ -58,10 +66,11 @@ impl Engine {
             reads: 0,
             problem: String::new(),
             resume: None,
+            first_restart: file.first_restart,
             stopped: false,
         };
         if let Some(walk) = file.resume {
-            self.x_walk(&mut run, walk).await?;
+            self.x_walk(&mut run, walk, false).await?;
         }
         if !run.stopped {
             let top = self.store(|s| s.x_top_seq())?;
@@ -70,24 +79,43 @@ impl Engine {
                 seq: top.unwrap_or(0) + WALK_SEQ_ROOM,
                 first: top.is_none(),
             };
-            self.x_walk(&mut run, walk).await?;
+            self.x_walk(&mut run, walk, false).await?;
+        }
+        if !run.stopped
+            && let Some(seq) = run.first_restart.take()
+        {
+            let walk = Walk {
+                token: None,
+                seq,
+                first: true,
+            };
+            self.x_walk(&mut run, walk, true).await?;
         }
         let Run {
             new_posts,
             reads,
             problem,
             resume,
+            first_restart,
             ..
         } = run;
+        // The folders cost a read each: only after a sync that brought a post (4.4).
+        let folders = (new_posts > 0 || first_sync) && problem.is_empty();
         self.x_update(|file| {
             file.last_sync_ms = now_ms() as i64;
             file.last_sync_new = new_posts;
             file.last_sync_reads = reads;
-            file.problem = problem;
+            // A sign-in during the sync keeps its tokens, and its account no problem.
+            file.problem = if problem == SIGN_IN_AGAIN && file.signed_in() {
+                String::new()
+            } else {
+                problem
+            };
             file.resume = resume;
+            file.first_restart = first_restart;
         })
         .await?;
-        self.x_background();
+        self.x_background(folders);
         Ok(pb::XSync {
             new_posts,
             reads,
@@ -96,9 +124,10 @@ impl Engine {
     }
 
     /// Reads on from `walk` until its end, a known post (but in the first
-    /// sync), or a stop.
-    async fn x_walk(&self, run: &mut Run, mut walk: Walk) -> Result<(), EngineError> {
+    /// sync), or a stop. `restart`: the first sync read again from the newest.
+    async fn x_walk(&self, run: &mut Run, mut walk: Walk, restart: bool) -> Result<(), EngineError> {
         let state = self.x_state();
+        let mut used: HashSet<String> = walk.token.iter().cloned().collect();
         loop {
             let max_results = if walk.first { X_FIRST_PAGE } else { 1 };
             let (setup, old_names, token) = (&run.setup, &state.old_names, walk.token.as_deref());
@@ -110,14 +139,18 @@ impl Engine {
             let page = match read {
                 Ok(page) => page,
                 Err(stop) => {
-                    // A 400 refuses the read itself (its place may be too old): the
-                    // next sync starts at the newest instead of trying it again.
-                    let again = !matches!(stop, Some(Failure::Status { status: 400, .. }));
+                    // A 400 refuses the read itself (its place may be too old): never tried again.
+                    let refused = matches!(stop, Some(Failure::Status { status: 400, .. }));
                     run.stopped = true;
                     if let Some(failure) = stop {
                         run.problem = self.x_stop(failure).await;
                     }
-                    run.resume = (again && walk.token.is_some()).then_some(walk);
+                    if walk.token.is_some() && !refused {
+                        run.resume = Some(walk);
+                    } else if walk.first && (restart || (refused && walk.token.is_some())) {
+                        // The older posts of the first sync are not lost: it reads again from the newest.
+                        run.first_restart = Some(walk.seq);
+                    }
                     return Ok(());
                 }
             };
@@ -139,8 +172,8 @@ impl Engine {
                     run.new_posts += 1;
                 }
             }
-            match page["meta"]["next_token"].as_str().filter(|token| !token.is_empty()) {
-                Some(token) => walk.token = Some(token.to_string()),
+            match api::next_place(&page, &mut used) {
+                Some(token) => walk.token = Some(token),
                 None => return Ok(()),
             }
         }
