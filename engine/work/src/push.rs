@@ -1041,7 +1041,7 @@ where
                 Ok((chat_id, at, false)) => dots.not_shown(&chat_id, at),
                 // Logged with its cause there; nobody waits for an answer.
                 Err(error) => {
-                    engine.push_panicked("a delivery of push", error);
+                    engine.task_panicked("a delivery of push", error);
                 }
             },
         }

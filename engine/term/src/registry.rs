@@ -558,7 +558,7 @@ impl Registry {
         let Some(body) = command.body else {
             return error_result(command_id, EngineError::invalid("the command has no body"));
         };
-        let stored = matches!(&body, Body::OpenTerminal(_) | Body::CloseTerminal(_));
+        let stored = body.rule().registry_stored;
         let result = match body {
             Body::OpenTerminal(open) => self.open_terminal(command_id.clone(), open).await,
             Body::ResizeTerminal(resize) => self.resize_terminal(command_id.clone(), resize).await,

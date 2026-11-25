@@ -356,7 +356,7 @@ async fn accept_local(listener: LocalListener, host: Host) -> LocalListener {
             }
             Err(error) => {
                 tracing::warn!(%error, "the local socket did not take a connection");
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                tokio::time::sleep(limits::ACCEPT_RETRY_WAIT).await;
             }
         }
     }

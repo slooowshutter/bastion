@@ -680,15 +680,18 @@ impl Engine {
     }
 
     /// A store call that can take long, on a blocking thread: the wait for
-    /// the store lock and the query hold no async thread of the engine.
+    /// the store lock and the query hold no async thread of the engine. A
+    /// panic of the call clears the poison of the store lock
+    /// (`task_panicked`), so later store calls still work.
     pub(crate) async fn store_blocking<T: Send + 'static>(
         &self,
         call: impl FnOnce(&Engine) -> Result<T, EngineError> + Send + 'static,
     ) -> Result<T, EngineError> {
         let engine = self.clone();
-        tokio::task::spawn_blocking(move || call(&engine))
-            .await
-            .map_err(|error| EngineError::internal("a long store call", error))?
+        match tokio::task::spawn_blocking(move || call(&engine)).await {
+            Ok(result) => result,
+            Err(error) => Err(self.task_panicked("a long store call", error)),
+        }
     }
 
     pub(crate) fn project(&self, project_id: &str) -> Result<ProjectRow, EngineError> {
@@ -1156,7 +1159,10 @@ impl Engine {
                 .store_blocking(move |engine| engine.store(|s| s.usage_query(&query)))
                 .await
                 .map(Outcome::UsageReport),
-            Body::LimitHistory(query) => self.store(|s| s.limit_history(&query)).map(Outcome::LimitSamples),
+            Body::LimitHistory(query) => self
+                .store_blocking(move |engine| engine.store(|s| s.limit_history(&query)))
+                .await
+                .map(Outcome::LimitSamples),
             // Card E45: `archive.rs`.
             Body::PreviewArchive(ask) => self.preview_archive(ask).await.map(Outcome::ArchivePreview),
             Body::ArchiveWorkspace(ask) => self.archive_workspace(ask).await.map(Outcome::Workspace),
@@ -1833,7 +1839,7 @@ impl Engine {
     /// What a panic does to the store lock: the lock is a std `Mutex`, so a
     /// panic while the card's code holds it poisons it, and every store call
     /// of the engine would then answer `INTERNAL` "its lock is poisoned"
-    /// until a restart. So `push_panicked` clears the poison. The store is
+    /// until a restart. So `task_panicked` clears the poison. The store is
     /// sound again: a rusqlite transaction rolls back when it is dropped
     /// while unwinding, and a single statement is atomic. Between the panic
     /// and the clear, another command can still get that `INTERNAL`. The
@@ -1843,14 +1849,15 @@ impl Engine {
         let (engine, caller) = (self.clone(), caller.clone());
         match tokio::task::spawn_blocking(move || engine.push_command_now(body, &caller)).await {
             Ok(result) => result,
-            Err(error) => Err(self.push_panicked("a command of push", error)),
+            Err(error) => Err(self.task_panicked("a command of push", error)),
         }
     }
 
-    /// The end of a task of push or of a move that panicked or was
-    /// cancelled: one log line with the cause, the store lock cleared of its
-    /// poison (see `push_command`), and the error to answer.
-    pub(crate) fn push_panicked(&self, what: &str, error: tokio::task::JoinError) -> EngineError {
+    /// The end of a task that panicked or was cancelled (a command of push
+    /// or of a move, a long store call): one log line with the cause, the
+    /// store lock cleared of its poison (see `push_command`), and the error
+    /// to answer.
+    pub(crate) fn task_panicked(&self, what: &str, error: tokio::task::JoinError) -> EngineError {
         let cause = match error.try_into_panic() {
             Ok(panic) => panic
                 .downcast_ref::<String>()
@@ -1912,7 +1919,7 @@ impl Engine {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::error!(%error, "the push rows of revoked devices could not be removed"),
             Err(error) => {
-                let error = self.push_panicked("the push rows of revoked devices", error);
+                let error = self.task_panicked("the push rows of revoked devices", error);
                 tracing::error!(%error, "the push rows of revoked devices could not be removed");
             }
         }
@@ -1950,7 +1957,7 @@ impl Engine {
         match task.await {
             Ok(answer) => answer,
             Err(error) => {
-                let error = self.push_panicked("the start rule of a move", error);
+                let error = self.task_panicked("the start rule of a move", error);
                 tracing::error!(%error, kind, step, "a move that did not finish stays as it is");
                 None
             }
@@ -1977,7 +1984,7 @@ impl Engine {
         let engine = self.clone();
         match tokio::spawn(async move { engine.move_command(body).await }).await {
             Ok(result) => result,
-            Err(error) => Err(self.push_panicked("a command of a move", error)),
+            Err(error) => Err(self.task_panicked("a command of a move", error)),
         }
     }
 
@@ -2873,9 +2880,25 @@ mod part7_tests {
         .await
         .expect_err("it panicked");
         assert!(store.is_poisoned());
-        let error = engine.push_panicked("a test", panicked);
+        let error = engine.task_panicked("a test", panicked);
         assert_eq!(error.code, ErrorCode::Internal);
         assert!(error.message.contains("a fault while the store lock is held"), "{}", error.message);
+        assert!(!store.is_poisoned());
+        engine.store(|s| s.chats()).expect("the store serves");
+    }
+
+    /// A long store call that panics while it holds the store lock leaves
+    /// the store serving the rest of the engine.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_a_panic_of_a_long_store_call_clears_the_store_lock() {
+        let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
+        let (engine, _paths, store) = s7d_engine(dir.path()).await;
+        let error = engine
+            .store_blocking(|engine| engine.store(|_| -> Result<(), StoreError> { panic!("a fault in a store call") }))
+            .await
+            .expect_err("it panicked");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(error.message.contains("a fault in a store call"), "{}", error.message);
         assert!(!store.is_poisoned());
         engine.store(|s| s.chats()).expect("the store serves");
     }

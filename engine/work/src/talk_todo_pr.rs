@@ -280,7 +280,7 @@ impl Engine {
         let mut feedback = voice_feedback(&pending.talk_id, pb::FeedbackKind::Error, title, details);
         feedback.workspace_id = pending.workspace_id.clone();
         feedback.project_id = pending.project_id.clone();
-        match self.stored(move |s| s.add_feedback(&feedback)).await {
+        match self.store_blocking(move |e| e.store(|s| s.add_feedback(&feedback))).await {
             Ok(true) => {}
             Ok(false) => tracing::warn!(
                 talk_id = pending.talk_id,

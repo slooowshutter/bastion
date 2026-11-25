@@ -27,9 +27,12 @@ pub struct CommandRule {
     /// schema of version 1, 2 for every other (CONTRACTS-7.md 2.4).
     pub protocol: u32,
     pub answerer: Answerer,
-    /// Its result is stored for `COMMAND_RESULT_TTL`, for a command sent
-    /// again with the same ID (CONTRACTS-2.md section 5).
+    /// The engine stores its result for `COMMAND_RESULT_TTL`, for a
+    /// command sent again with the same ID (CONTRACTS-2.md section 5).
     pub stored: bool,
+    /// The registry of the terminals stores its result for its own
+    /// `result_ttl` (CONTRACTS.md section 8.1).
+    pub registry_stored: bool,
     /// It runs beside the later commands of its connection, because it can
     /// take long.
     pub beside: bool,
@@ -49,6 +52,7 @@ const fn v2(name: &'static str) -> CommandRule {
         protocol: 2,
         answerer: Answerer::Engine,
         stored: false,
+        registry_stored: false,
         beside: false,
         needs_approver: false,
         app_only: false,
@@ -63,6 +67,13 @@ const fn v1(name: &'static str) -> CommandRule {
 impl CommandRule {
     const fn stored(self) -> CommandRule {
         CommandRule { stored: true, ..self }
+    }
+
+    const fn registry_stored(self) -> CommandRule {
+        CommandRule {
+            registry_stored: true,
+            ..self
+        }
     }
 
     const fn beside(self) -> CommandRule {
@@ -92,9 +103,9 @@ impl Body {
     pub fn rule(&self) -> CommandRule {
         use Answerer::{Connection, Registry};
         match self {
-            Body::OpenTerminal(_) => v1("open_terminal").stored(),
+            Body::OpenTerminal(_) => v1("open_terminal").stored().registry_stored(),
             Body::ResizeTerminal(_) => v1("resize_terminal").by(Registry),
-            Body::CloseTerminal(_) => v1("close_terminal").by(Registry),
+            Body::CloseTerminal(_) => v1("close_terminal").by(Registry).registry_stored(),
             Body::ListTerminals(_) => v1("list_terminals").by(Registry),
             // Part 2 (CONTRACTS-2.md section 5). A clone, git and `gh` take their time.
             Body::ListFolder(_) => v1("list_folder"),
@@ -307,5 +318,18 @@ mod tests {
             let protocol = if old.contains(name) { 1 } else { 2 };
             assert_eq!(row.protocol, protocol, "{name}");
         }
+    }
+
+    /// The registry stores the results of exactly the two commands of
+    /// CONTRACTS.md section 8.1.
+    #[test]
+    fn fix_agents_engine_the_registry_stores_open_and_close_only() {
+        let stored: Vec<&str> = command_arms("../../proto/pitwall/v1/pitwall.proto")
+            .iter()
+            .map(|(_, number)| body_of(*number).rule())
+            .filter(|row| row.registry_stored)
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(stored, ["open_terminal", "close_terminal"]);
     }
 }

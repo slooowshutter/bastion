@@ -78,7 +78,7 @@ impl Engine {
     /// the log).
     pub(crate) async fn todo_file(&self, asked: &str) -> Result<(ProjectRow, Arc<str>), String> {
         let projects = self
-            .stored(|s| s.projects())
+            .store_blocking(|e| e.store(|s| s.projects()))
             .await
             .map_err(|error| unreadable("the projects could not be read", error))?;
         let projects: Vec<ProjectRow> = projects
