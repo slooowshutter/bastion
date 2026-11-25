@@ -233,42 +233,75 @@ impl Screen {
     /// Takes raw output of the PTY.
     pub fn process(&mut self, raw: &[u8]) -> Processed {
         let mut out = Processed::default();
-        for &byte in raw {
-            self.collector.events.clear();
-            self.scanner.advance(&mut self.collector, &[byte]);
-            let events = std::mem::take(&mut self.collector.events);
-
-            // The screen must be saved before `vt100` switches to the other
-            // one. The capture is costly (the whole scrollback), so the last
-            // one is used again when the normal screen did not change since:
-            // a program that switches back and forth a thousand times in one
-            // write must not hold this terminal for seconds.
-            if !self.parser.screen().alternate_screen() {
-                if events.iter().any(enters_alternate_screen) {
-                    let kept = self.normal_kept.take().filter(|_| !self.normal_changed);
-                    self.saved_normal = Some(kept.unwrap_or_else(|| self.normal_capture()));
-                    self.normal_changed = false;
-                } else if !events.iter().all(switches_screen) {
-                    self.normal_changed = true;
-                }
-            }
-            self.track_saved_cursor(&events);
-            self.parser.process(&[byte]);
-            if !self.parser.screen().alternate_screen()
-                && let Some(saved) = self.saved_normal.take()
-            {
-                self.normal_kept = Some(saved);
-            }
-
-            self.place(byte, events, &mut out);
-            if !self.held.is_empty() && (self.held.len() > SEQUENCE_HOLD_BYTES || self.released > 0) {
-                // Too long to be a query, or its head is out already: let it flow.
-                self.released += self.held.len();
-                out.log.append(&mut self.held);
-                self.ran_inside.clear();
+        let mut rest = raw;
+        while let Some(&byte) = rest.first() {
+            // Plain text between two sequences goes in one piece: one byte
+            // at a time costs two parser calls for each printed character.
+            let resting = self.place == Place::Ground && self.held.is_empty() && self.utf8_left == 0 && self.released == 0;
+            let run = if resting { plain_run(rest) } else { 0 };
+            if run > 0 {
+                self.process_plain(&rest[..run], &mut out);
+                rest = &rest[run..];
+            } else {
+                self.process_byte(byte, &mut out);
+                rest = &rest[1..];
             }
         }
         out
+    }
+
+    /// A run of `plain_run` while no sequence is open: what one byte at a
+    /// time gives, in one call to each parser. Plain text cannot switch
+    /// the screen or save the cursor, and every byte of it goes to the log.
+    fn process_plain(&mut self, run: &[u8], out: &mut Processed) {
+        self.collector.events.clear();
+        self.scanner.advance(&mut self.collector, run);
+        debug_assert!(self.collector.events.iter().all(|event| matches!(event, Event::Plain)));
+        if !self.collector.events.is_empty() && !self.parser.screen().alternate_screen() {
+            self.normal_changed = true;
+        }
+        self.parser.process(run);
+        out.log.extend_from_slice(run);
+    }
+
+    /// One byte, with what the scanner reports for it.
+    fn process_byte(&mut self, byte: u8, out: &mut Processed) {
+        self.collector.events.clear();
+        self.scanner.advance(&mut self.collector, &[byte]);
+        // Lent out and given back below, so that its room serves the next byte.
+        let mut events = std::mem::take(&mut self.collector.events);
+
+        // The screen must be saved before `vt100` switches to the other
+        // one. The capture is costly (the whole scrollback), so the last
+        // one is used again when the normal screen did not change since:
+        // a program that switches back and forth a thousand times in one
+        // write must not hold this terminal for seconds.
+        if !self.parser.screen().alternate_screen() {
+            if events.iter().any(enters_alternate_screen) {
+                let kept = self.normal_kept.take().filter(|_| !self.normal_changed);
+                self.saved_normal = Some(kept.unwrap_or_else(|| self.normal_capture()));
+                self.normal_changed = false;
+            } else if !events.iter().all(switches_screen) {
+                self.normal_changed = true;
+            }
+        }
+        self.track_saved_cursor(&events);
+        self.parser.process(&[byte]);
+        if !self.parser.screen().alternate_screen()
+            && let Some(saved) = self.saved_normal.take()
+        {
+            self.normal_kept = Some(saved);
+        }
+
+        self.place(byte, &mut events, out);
+        events.clear();
+        self.collector.events = events;
+        if !self.held.is_empty() && (self.held.len() > SEQUENCE_HOLD_BYTES || self.released > 0) {
+            // Too long to be a query, or its head is out already: let it flow.
+            self.released += self.held.len();
+            out.log.append(&mut self.held);
+            self.ran_inside.clear();
+        }
     }
 
     /// Puts one byte in its place: it goes on with the held sequence, ends
@@ -277,7 +310,7 @@ impl Screen {
     /// machine, because the scanner is silent in three cases: a control byte
     /// that runs inside a sequence, a sequence that it ignores, and a
     /// character that an ESC cuts.
-    fn place(&mut self, byte: u8, events: Vec<Event>, out: &mut Processed) {
+    fn place(&mut self, byte: u8, events: &mut Vec<Event>, out: &mut Processed) {
         const ESC: u8 = 0x1b;
         let aborts = byte == 0x18 || byte == 0x1a;
         match self.place {
@@ -436,9 +469,9 @@ impl Screen {
 
     /// What the scanner reported for a byte of an escape or CSI sequence.
     /// `None`: nothing was dispatched.
-    fn verdict_of(&mut self, events: Vec<Event>) -> Option<Verdict> {
+    fn verdict_of(&mut self, events: &mut Vec<Event>) -> Option<Verdict> {
         let mut verdict = None;
-        for event in events {
+        for event in events.drain(..) {
             match event {
                 Event::Csi {
                     params,
@@ -471,9 +504,9 @@ impl Screen {
 
     /// What the scanner reported for a byte of a string sequence. `None`:
     /// the string goes on, or it is of a kind that the scanner does not read.
-    fn string_verdict(&mut self, kind: Kind, events: Vec<Event>) -> Option<Verdict> {
+    fn string_verdict(&mut self, kind: Kind, events: &mut Vec<Event>) -> Option<Verdict> {
         let mut verdict = None;
-        for event in events {
+        for event in events.drain(..) {
             match event {
                 Event::Osc { params, bell } => {
                     verdict = Some(match osc_query(&params, bell) {
@@ -790,6 +823,30 @@ fn nonzero(value: u16) -> NonZeroU16 {
     NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN)
 }
 
+/// How many bytes at the head of `raw` are plain text: control bytes and
+/// whole characters, up to the first ESC or ENQ. Between two sequences,
+/// `place` puts each of them in the log as it is, and the scanner reports
+/// only `Plain` for them. A cut or a broken character ends the run, so
+/// that `place` sees its bytes one at a time.
+fn plain_run(raw: &[u8]) -> usize {
+    let mut at = 0;
+    while let Some(&byte) = raw.get(at) {
+        let len = match byte {
+            0x05 | 0x1b => break,
+            0x00..=0x7f => 1,
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => break,
+        };
+        match raw.get(at + 1..at + len) {
+            Some(tail) if tail.iter().all(|byte| (0x80..=0xbf).contains(byte)) => at += len,
+            _ => break,
+        }
+    }
+    at
+}
+
 /// True for a sequence that only switches between the two screens.
 fn switches_screen(event: &Event) -> bool {
     matches!(event, Event::Csi { params, intermediates, action: 'h' | 'l' }
@@ -821,4 +878,126 @@ fn osc_query(params: &[Vec<u8>], bell: bool) -> Option<Vec<u8>> {
     reply.extend_from_slice(color.as_bytes());
     reply.extend_from_slice(if bell { b"\x07" } else { b"\x1b\\" });
     Some(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The way before plain runs: each byte alone, through the scanner and `place`.
+    fn one_at_a_time(screen: &mut Screen, raw: &[u8]) -> Processed {
+        let mut out = Processed::default();
+        for &byte in raw {
+            screen.process_byte(byte, &mut out);
+        }
+        out
+    }
+
+    /// Everything that a client can see of a screen: its snapshot, its
+    /// state and its title.
+    fn seen(screen: &Screen) -> (Snapshot, String, String) {
+        (screen.snapshot(), screen.fingerprint(), screen.title().to_string())
+    }
+
+    /// Text, colours, UTF-8, the saved cursor, the alternate screen in and
+    /// out, queries, broken characters, and an unfinished query at the end.
+    fn varied() -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"$ ls\r\nplain text\tafter a tab\x07\x08\x7f\x0e\x0f\r\n");
+        raw.extend_from_slice("caf\u{e9} \u{2500}\u{2502} \u{1f642} end\r\n".as_bytes());
+        raw.extend_from_slice(b"\x1b[31mred\x1b[0m \x1b[1;32mbold green\x1b[m\r\n");
+        raw.extend_from_slice(b"\x1b[5;3Hsaved\x1b7 moved\x1b8 back\r\n");
+        raw.extend_from_slice(b"\x1b]0;a title\x07");
+        raw.extend_from_slice(b"\x1b[?1049h\x1b[Halternate \xe2\x94\x80\x1b7\x1b[6n\x1b[?1049l");
+        raw.extend_from_slice(b"back\x05\x1b[c after the queries\r\n");
+        raw.extend_from_slice(b"broken \xff \x80 \xc3A \xe2\x94 \xf0\x9f\x99 \xe0\x80\x80 \xed\xa0\x80 \xc0\xaf\r\n");
+        raw.extend_from_slice(b"\x1bP+q544e\x1b\\\x1b]11;?\x1b\\\x1b[12\x18cancelled\r\n");
+        raw.extend_from_slice(b"\x1b[?1049h\x1b[2Jin alt\x1b[?1049l\x1b[?47hold alt\x1b[?47l");
+        for line in 0..40 {
+            raw.extend_from_slice(format!("line {line} \u{2500}\u{2500}\r\n").as_bytes());
+        }
+        raw.extend_from_slice(b"\x1b[6");
+        raw
+    }
+
+    #[test]
+    fn e05_plain_runs_give_what_one_byte_at_a_time_gives() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/recordings");
+        let mut inputs = vec![(varied(), 30, 8)];
+        for name in ["shell", "vim", "htop", "claude", "codex"] {
+            let raw = std::fs::read(dir.join(format!("{name}.bin"))).expect("recording");
+            let meta: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(dir.join(format!("{name}.json"))).expect("meta")).expect("JSON");
+            let size = |key: &str| meta[key].as_u64().expect("a size") as u16;
+            inputs.push((raw, size("cols"), size("rows")));
+        }
+        for (raw, cols, rows) in inputs {
+            let mut before = Screen::new(cols, rows);
+            let expected = one_at_a_time(&mut before, &raw);
+            let expected_seen = seen(&before);
+            let expected_held = before.release_held();
+
+            // In one piece, one byte for each call, and in pieces of 1 to 7
+            // bytes that cut characters and sequences.
+            for piece in [raw.len().max(1), 1, 0] {
+                let mut screen = Screen::new(cols, rows);
+                let mut out = Processed::default();
+                let (mut at, mut step) = (0, 1);
+                while at < raw.len() {
+                    let end = (at + if piece == 0 { step } else { piece }).min(raw.len());
+                    let processed = screen.process(&raw[at..end]);
+                    out.log.extend(processed.log);
+                    out.replies.extend(processed.replies);
+                    (at, step) = (end, step % 7 + 1);
+                }
+                assert_eq!(out, expected, "pieces of {piece}: the log and the answers");
+                assert_eq!(seen(&screen), expected_seen, "pieces of {piece}: the screen");
+                assert_eq!(screen.release_held(), expected_held, "pieces of {piece}: the held bytes");
+            }
+        }
+    }
+
+    #[test]
+    fn e05_plain_runs_agree_with_one_byte_at_a_time_in_random_output() {
+        const PIECES: [&[u8]; 18] = [
+            b"hello ",
+            "w\u{e9}b \u{2502}\u{1f642}".as_bytes(),
+            b"\r\n",
+            b"\t\x08\x07",
+            b"\x1b[1;31m",
+            b"\x1b[0m",
+            b"\x1b[2J",
+            b"\x1b[?1049h",
+            b"\x1b[?1049l",
+            b"\x1b]0;title\x07",
+            b"\x1b7",
+            b"\x1b8",
+            b"\x1b[6n",
+            b"\x05",
+            b"\xc3",
+            b"\xe2\x94",
+            b"\x80\xff",
+            b"\x1b[12",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut roll = |sides: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as usize) % sides
+        };
+        for round in 0..300 {
+            let (mut new, mut old) = (Screen::new(20, 5), Screen::new(20, 5));
+            for _ in 0..(5 + roll(20)) {
+                let mut raw = Vec::new();
+                for _ in 0..(1 + roll(6)) {
+                    raw.extend_from_slice(PIECES[roll(PIECES.len())]);
+                }
+                assert_eq!(new.process(&raw), one_at_a_time(&mut old, &raw), "round {round}");
+                // Sometimes the wait for the rest of a sequence runs out.
+                if roll(5) == 0 {
+                    assert_eq!(new.release_held(), old.release_held(), "round {round}");
+                }
+                assert_eq!(seen(&new), seen(&old), "round {round}");
+            }
+        }
+    }
 }
