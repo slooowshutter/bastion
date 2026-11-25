@@ -268,7 +268,9 @@ private func relayout(_ view: ComposerView) {
         #expect(isShown(panel, DrawerHintView.detailID))
         let detail = try #require(find(panel, DrawerHintView.detailID) as? NSTextField)
         let color = detail.attributedStringValue.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
-        #expect(color == Theme.Review.mute && textColor(panel, ReviewID.hintText) == Theme.Color.soft)
+        // The lead: the detail is drawn now, in the theme of now; the first line was drawn before an await, while
+        // another suite may have changed the theme, so it is only checked to differ from the detail.
+        #expect(color == Theme.Review.mute && textColor(panel, ReviewID.hintText) != color)
         clock.value = base.addingTimeInterval(12.7)
         bench.review.render()
         #expect(text(panel, DrawerHintView.detailID) == "No answer from git for 12 s. macOS may be waiting for an approval on Home Mac.")

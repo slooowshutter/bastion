@@ -487,8 +487,9 @@ private func a1702Titles(_ menu: NSMenu?) -> [String] {
 
 @MainActor @Test func a1702_updateComesFirstInTheMenuOfAMachineTooOldAndOpensAddAMachine() async throws {
     try await withA1702 { bench in
+        // The lead: Lab Mac's line must be the final one (this Mac is to update), not a first failure under load.
         try await waitUntil("Work Mac and Lab Mac need an update", seconds: 30) {
-            bench.row("rec-work")?.state.reason != nil && bench.row("rec-lab")?.state.reason != nil
+            bench.row("rec-work")?.state.reason != nil && bench.row("rec-lab")?.state == .needsUpdate("Update Bastion on this Mac.")
         }
 
         // Work Mac is older than this Mac: "Update…" first, then the chip's own items.
