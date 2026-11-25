@@ -1039,17 +1039,9 @@ where
             Some(joined) = deliveries.join_next(), if !deliveries.is_empty() => match joined {
                 Ok((_, _, true)) => {}
                 Ok((chat_id, at, false)) => dots.not_shown(&chat_id, at),
+                // Logged with its cause there; nobody waits for an answer.
                 Err(error) => {
-                    let cause = match error.try_into_panic() {
-                        Ok(panic) => panic
-                            .downcast_ref::<String>()
-                            .cloned()
-                            .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
-                            .unwrap_or_else(|| "a panic".to_string()),
-                        Err(error) => error.to_string(),
-                    };
-                    tracing::error!(cause, "a task of push ended early");
-                    engine.inner.options.store.clear_poison();
+                    engine.push_panicked("a delivery of push", error);
                 }
             },
         }

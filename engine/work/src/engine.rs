@@ -1267,52 +1267,14 @@ impl Engine {
             // card: `move_out.rs` (E806a), `move_out_end.rs` (E806c),
             // `move_in.rs` (E808a), `move_in_write.rs` (E808b),
             // `move_finish.rs` (E809a).
-            Body::PreviewMove(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.preview_move(ask).await })
-                    .await
-                    .map(Outcome::MovePreview)
-            }
-            Body::MoveOutPrepare(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_out_prepare(ask).await })
-                    .await
-                    .map(Outcome::MoveManifest)
-            }
-            Body::MoveRead(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_read(ask).await })
-                    .await
-                    .map(Outcome::MoveChunk)
-            }
-            Body::MoveOutFinish(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_out_finish(ask).await })
-                    .await
-                    .map(Outcome::Workspace)
-            }
-            Body::MoveCancel(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_cancel(ask).await }).await.map(done)
-            }
-            Body::MoveInBegin(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_in_begin(ask).await })
-                    .await
-                    .map(Outcome::MoveInStatus)
-            }
-            Body::MoveWrite(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_write(ask).await })
-                    .await
-                    .map(Outcome::MoveWritten)
-            }
-            Body::MoveInFinish(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_in_finish(ask).await })
-                    .await
-                    .map(Outcome::Workspace)
-            }
+            Body::PreviewMove(_)
+            | Body::MoveOutPrepare(_)
+            | Body::MoveRead(_)
+            | Body::MoveOutFinish(_)
+            | Body::MoveCancel(_)
+            | Body::MoveInBegin(_)
+            | Body::MoveWrite(_)
+            | Body::MoveInFinish(_) => self.move_task(body).await,
             // Search (CONTRACTS-9.md section 1).
             Body::SearchFiles(search) => self.search_files(search).await.map(Outcome::SearchResults),
             // Part 10 (CONTRACTS-10.md 2.2), card E1001: `ideas.rs` and `voice.rs`.
@@ -2195,10 +2157,10 @@ impl Engine {
         }
     }
 
-    /// The end of a blocking task of push that panicked or was cancelled:
-    /// one log line with the cause, the store lock cleared of its poison
-    /// (see `push_command`), and the error to answer.
-    fn push_panicked(&self, what: &str, error: tokio::task::JoinError) -> EngineError {
+    /// The end of a task of push or of a move that panicked or was
+    /// cancelled: one log line with the cause, the store lock cleared of its
+    /// poison (see `push_command`), and the error to answer.
+    pub(crate) fn push_panicked(&self, what: &str, error: tokio::task::JoinError) -> EngineError {
         let cause = match error.try_into_panic() {
             Ok(panic) => panic
                 .downcast_ref::<String>()
@@ -2207,7 +2169,7 @@ impl Engine {
                 .unwrap_or_else(|| "a panic".to_string()),
             Err(error) => error.to_string(),
         };
-        tracing::error!(what, cause, "a task of push ended early");
+        tracing::error!(what, cause, "a task ended early");
         self.inner.options.store.clear_poison();
         EngineError::internal("this command failed", cause)
     }
@@ -2298,7 +2260,7 @@ impl Engine {
         match task.await {
             Ok(answer) => answer,
             Err(error) => {
-                let error = self.move_panicked("the start rule of a move", error);
+                let error = self.push_panicked("the start rule of a move", error);
                 tracing::error!(%error, kind, step, "a move that did not finish stays as it is");
                 None
             }
@@ -2321,32 +2283,30 @@ impl Engine {
     /// the task (a body of a card that is not built yet, or a fault) answers
     /// this one command with `INTERNAL` and its cause, and the connection
     /// serves on.
-    async fn move_task<T: Send + 'static>(
-        &self,
-        work: impl std::future::Future<Output = Result<T, EngineError>> + Send + 'static,
-    ) -> Result<T, EngineError> {
-        match tokio::spawn(work).await {
+    async fn move_task(&self, body: Body) -> Result<Outcome, EngineError> {
+        let engine = self.clone();
+        match tokio::spawn(async move { engine.move_command(body).await }).await {
             Ok(result) => result,
-            Err(error) => Err(self.move_panicked("a command of a move", error)),
+            Err(error) => Err(self.push_panicked("a command of a move", error)),
         }
     }
 
-    /// The end of a task of a move that panicked or was cancelled: one log
-    /// line with the cause, the store lock cleared of its poison (as
-    /// `push_panicked`, whose reasons hold here too), and the error to
-    /// answer.
-    fn move_panicked(&self, what: &str, error: tokio::task::JoinError) -> EngineError {
-        let cause = match error.try_into_panic() {
-            Ok(panic) => panic
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
-                .unwrap_or_else(|| "a panic".to_string()),
-            Err(error) => error.to_string(),
-        };
-        tracing::error!(what, cause, "a task of a move ended early");
-        self.inner.options.store.clear_poison();
-        EngineError::internal("this command failed", cause)
+    /// The arms of `move_task`, in its task.
+    async fn move_command(&self, body: Body) -> Result<Outcome, EngineError> {
+        match body {
+            Body::PreviewMove(ask) => self.preview_move(ask).await.map(Outcome::MovePreview),
+            Body::MoveOutPrepare(ask) => self.move_out_prepare(ask).await.map(Outcome::MoveManifest),
+            Body::MoveRead(ask) => self.move_read(ask).await.map(Outcome::MoveChunk),
+            Body::MoveOutFinish(ask) => self.move_out_finish(ask).await.map(Outcome::Workspace),
+            Body::MoveCancel(ask) => self.move_cancel(ask).await.map(done),
+            Body::MoveInBegin(ask) => self.move_in_begin(ask).await.map(Outcome::MoveInStatus),
+            Body::MoveWrite(ask) => self.move_write(ask).await.map(Outcome::MoveWritten),
+            Body::MoveInFinish(ask) => self.move_in_finish(ask).await.map(Outcome::Workspace),
+            other => Err(EngineError::internal(
+                "a command",
+                format!("{} is not a command of a move", body_name(&other)),
+            )),
+        }
     }
 
     /// `move_cancel` (CONTRACTS-8.md 7.9) goes to the side of the move on
