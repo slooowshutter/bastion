@@ -24,6 +24,8 @@ public enum WorkID {
     public static func project(_ id: String) -> String { "work.project.\(id)" }
     public static func projectSettings(_ id: String) -> String { "work.projectSettings.\(id)" }
     public static func newWorkspace(_ projectID: String) -> String { "work.newWorkspace.\(projectID)" }
+    /// Card A1604. The row "New workspace" under the heading of a git project with no workspace.
+    public static func firstWorkspace(_ projectID: String) -> String { "work.firstWorkspace.\(projectID)" }
     public static func row(_ workspaceID: String) -> String { "work.row.\(workspaceID)" }
     public static func rowDetail(_ workspaceID: String) -> String { "work.rowDetail.\(workspaceID)" }
     public static func retry(_ workspaceID: String) -> String { "work.retry.\(workspaceID)" }
@@ -236,6 +238,13 @@ public final class WorkspaceListView: NSView {
                 addWeb(heading, key: key, height: Theme.List.headingHeight, gap: index == 0 ? 0 : Theme.List.projectGap)
                 guard open else { continue }
 
+                // Card A1604 (CONTRACTS-16.md 4.3 rule 2). A git project with no workspace says what comes next
+                // with a row that is always there, not only the heading's "+" under the pointer.
+                if project.rows.isEmpty, project.isGit {
+                    let first = PlusRow(title: "New workspace", id: WorkID.firstWorkspace(project.id), label: "New workspace in \(project.name)")
+                    first.onClick = { [weak self] in self?.send(.newWorkspace(projectID: project.id)) }
+                    addWeb(first, key: "f:" + project.id, height: Theme.List.rowHeight, gap: Theme.List.rowGap)
+                }
                 for row in project.rows {
                     let moving = moveStates[row.id]
                     let view = ListRow(
@@ -250,7 +259,7 @@ public final class WorkspaceListView: NSView {
             }
         }
 
-        let add = AddProjectRow()
+        let add = PlusRow(title: "Add a project", id: WorkID.addProject, label: "Add a project")
         add.onClick = { [weak self] in self?.send(.addProject) }
         addWeb(add, key: "add", height: Theme.List.rowHeight, gap: sections.isEmpty ? 0 : Theme.List.groupGap)
         rebuildArchived()
@@ -858,16 +867,20 @@ private final class ArchivedListRow: HoverButton {
 
 /// Card A914. "Add a project" as the last row of the list: a "+" in the
 /// slot of the marks and the words in `mute`; under the pointer on `tint`,
-/// in `text`.
+/// in `text`. Card A1604: the same row says "New workspace" under the
+/// heading of a git project that has no workspace.
 @MainActor
-private final class AddProjectRow: HoverButton {
+private final class PlusRow: HoverButton {
     private let plus = NSImageView()
-    private let label = shellLabel("Add a project", font: Theme.Font.ui(Theme.List.nameSize), color: Theme.List.mute)
+    private let label: NSTextField
 
-    override init() {
+    init(title: String, id: String, label accessibility: String) {
+        label = shellLabel(title, font: Theme.Font.ui(Theme.List.nameSize), color: Theme.List.mute)
         super.init()
-        identifier = NSUserInterfaceItemIdentifier(WorkID.addProject)
-        setAccessibilityLabel("Add a project")
+        identifier = NSUserInterfaceItemIdentifier(id)
+        // "New workspace in fitfight": the tooltip names the project when the words do not.
+        if accessibility != title { toolTip = accessibility }
+        setAccessibilityLabel(accessibility)
         layer?.cornerRadius = Theme.List.rowRadius
         plus.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
@@ -879,7 +892,7 @@ private final class AddProjectRow: HoverButton {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("AddProjectRow is made in code")
+        fatalError("PlusRow is made in code")
     }
 
     override func hoverChanged() {

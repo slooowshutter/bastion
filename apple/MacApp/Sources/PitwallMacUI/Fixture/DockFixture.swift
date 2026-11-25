@@ -112,6 +112,8 @@ extension Fixture {
         }
         // Card A1701: `--quiet-waits [state]`, from its own file (the program is not this card's).
         window.showQuietWaitsSample(arguments: CommandLine.arguments)
+        // Card A1704: `--empty-project`.
+        window.showA1704Samples(CommandLine.arguments)
         return window
     }
 

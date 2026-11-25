@@ -1745,11 +1745,21 @@ public final class AppModel {
             if let name = names[tab.id] { tab.title = name }
             return tab
         }
-        // The terminal "Setup" of a workspace shows by itself one time: the
-        // owner sees what the setup command prints.
-        if let setup = workspace?.workspace.setupTerminalID, !setup.isEmpty, tabs.contains(where: { $0.id == setup }), !setupsShown.contains(setup) {
-            setupsShown.insert(setup)
-            if chat.showsChat { openedTabID = setup }
+        // Card A1604 (CONTRACTS-16.md 4.3 rule 4). The terminal "Setup" of a new workspace shows by itself one time
+        // for each workspace, as soon as it appears: the engine opens it at the end of the step WORKTREE for every
+        // project (3.3), and the owner sees each step of the setup. A workspace is new when the app saw it being
+        // made: an old one does not bring its Setup tab forward again after a launch.
+        for state in hosts.values {
+            for made in state.work.workspaces where made.state == .creating { workspacesMade.insert(made.workspaceID) }
+        }
+        if let workspace, workspacesMade.contains(workspaceID), !setupsShown.contains(workspaceID),
+            let setup = shown.flatMap(\.state.terminals).first(where: {
+                $0.workspaceID == workspaceID && ($0.name == "Setup" || $0.id == workspace.workspace.setupTerminalID)
+            }),
+            tabs.contains(where: { $0.id == setup.id })
+        {
+            setupsShown.insert(workspaceID)
+            openedTabID = setup.id
         }
         // A terminal that was just opened is selected before the list of
         // its host holds it: the event of the list comes a moment later.
@@ -1827,8 +1837,10 @@ public final class AppModel {
         onChange?()
     }
 
-    /// The "Setup" terminals that showed by themselves already.
+    /// The workspaces whose "Setup" terminal showed by itself already (card A1604).
     private var setupsShown: Set<String> = []
+    /// Card A1604. The workspaces that the app saw being made (`CREATING`): their Setup tab may show by itself.
+    private var workspacesMade: Set<String> = []
     /// Card A42: the terminals of `open_agent_login` with their line.
     private var loginViews: [String: LoginTerminalView] = [:]
 
