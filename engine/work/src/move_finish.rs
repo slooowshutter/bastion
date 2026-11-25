@@ -803,7 +803,8 @@ impl Engine {
             };
             if old != object {
                 let kept = format!("refs/pitwall/kept/{}/{n}-{}", manifest.workspace_id, manifest.move_id);
-                repo.must(&["update-ref", &kept, old], "git update-ref", TOOL_TIMEOUT).await?;
+                repo.must(&["update-ref", "--no-deref", &kept, old], "git update-ref", TOOL_TIMEOUT)
+                    .await?;
                 tracing::warn!(%name, %kept, "a checkpoint ref here names another commit than the package's: it is kept");
             }
         }
@@ -828,8 +829,12 @@ impl Engine {
                     return Err(failed(ErrorCode::FailedPrecondition, ORIGIN_LACKS));
                 }
             }
-            repo.must(&["update-ref", &head_ref, &manifest.head_commit], "git update-ref", TOOL_TIMEOUT)
-                .await?;
+            repo.must(
+                &["update-ref", "--no-deref", &head_ref, &manifest.head_commit],
+                "git update-ref",
+                TOOL_TIMEOUT,
+            )
+            .await?;
         }
         let head = crate::git::commit_of(repo.tools, repo.main, &head_ref, repo.env)
             .await

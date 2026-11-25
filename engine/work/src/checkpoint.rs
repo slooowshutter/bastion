@@ -148,7 +148,7 @@ async fn tree_of(tools: &Tools, worktree: &Path, env: &Env, commit: &str) -> Res
 /// never the engine's, and it must not stop every later checkpoint or an
 /// archive (section 16 rule 5).
 async fn update_ref(tools: &Tools, worktree: &Path, env: &Env, name: &str, rest: &[&str]) -> Result<(), EngineError> {
-    let args: Vec<&str> = ["update-ref", name].into_iter().chain(rest.iter().copied()).collect();
+    let args: Vec<&str> = ["update-ref", "--no-deref", name].into_iter().chain(rest.iter().copied()).collect();
     let Err(first) = git(tools, worktree, env, &args).await else {
         return Ok(());
     };
@@ -182,7 +182,7 @@ async fn update_ref(tools: &Tools, worktree: &Path, env: &Env, name: &str, rest:
     }
     for planted in &planted {
         tracing::warn!(%planted, "a ref in the way of a checkpoint ref: deleted");
-        git(tools, worktree, env, &["update-ref", "-d", planted]).await?;
+        git(tools, worktree, env, &["update-ref", "--no-deref", "-d", planted]).await?;
     }
     git(tools, worktree, env, &args).await.map(|_| ())
 }
@@ -438,7 +438,8 @@ pub async fn checkout(tools: &Tools, worktree: &Path, env: &Env, n: u32, commit_
 /// Removes every checkpoint ref of a workspace (`refs/pitwall/cp/<id>/*`),
 /// for `delete_workspace` (CONTRACTS-6.md 7.6). `main` is the main folder
 /// of the project. No ref there is no error. The commits go at the next
-/// `git gc` of the owner. No other ref is touched.
+/// `git gc` of the owner. No other ref is touched: a checkpoint ref that an
+/// agent made symbolic is removed itself, never the branch it points at.
 pub async fn remove_refs(tools: &Tools, main: &Path, env: &Env, workspace_id: &str) -> Result<(), EngineError> {
     let prefix = format!("refs/pitwall/cp/{workspace_id}/");
     let mut input = Vec::new();
@@ -453,7 +454,9 @@ pub async fn remove_refs(tools: &Tools, main: &Path, env: &Env, workspace_id: &s
         return Ok(());
     }
     // One git for every ref: a workspace can have thousands.
-    git_fed(tools, main, env, &["update-ref", "--stdin"], &input).await.map(|_| ())
+    git_fed(tools, main, env, &["update-ref", "--no-deref", "--stdin"], &input)
+        .await
+        .map(|_| ())
 }
 
 /// `git for-each-ref --format=%(refname) <prefix>`, whole: `run` keeps only
@@ -1401,7 +1404,7 @@ pub async fn repair_refs(
                 continue;
             }
             // Not a name of the engine (`<n>/x` would stop checkpoint `n`).
-            let done = git(tools, folder, env, &["update-ref", "-d", name, value])
+            let done = git(tools, folder, env, &["update-ref", "--no-deref", "-d", name, value])
                 .await
                 .map(|_| format!("a ref that no checkpoint has, {name} at {value}: deleted"));
             repairs.push(done.unwrap_or_else(|error| format!("the ref {name} could not be deleted: {error}")));
@@ -1410,10 +1413,10 @@ pub async fn repair_refs(
         seen.insert(n);
         let done = match rows.iter().find(|(row_n, _)| *row_n == n) {
             Some((_, commit)) if commit == value => continue,
-            Some((_, commit)) => git(tools, folder, env, &["update-ref", name, commit])
+            Some((_, commit)) => git(tools, folder, env, &["update-ref", "--no-deref", name, commit])
                 .await
                 .map(|_| format!("the ref of checkpoint {n} was moved to {value}: set back to {commit}")),
-            None => git(tools, folder, env, &["update-ref", "-d", name, value])
+            None => git(tools, folder, env, &["update-ref", "--no-deref", "-d", name, value])
                 .await
                 .map(|_| format!("a ref of checkpoint {n} with no row, at {value}: deleted")),
         };
@@ -1437,9 +1440,14 @@ pub async fn repair_refs(
             }
         }
         let zero = "0".repeat(commit.len());
-        let done = git(tools, folder, env, &["update-ref", &ref_of(workspace_id, *n), commit, &zero])
-            .await
-            .map(|_| format!("the ref of checkpoint {n} was missing: made again at {commit}"));
+        let done = git(
+            tools,
+            folder,
+            env,
+            &["update-ref", "--no-deref", &ref_of(workspace_id, *n), commit, &zero],
+        )
+        .await
+        .map(|_| format!("the ref of checkpoint {n} was missing: made again at {commit}"));
         repairs.push(done.unwrap_or_else(|error| format!("the ref of checkpoint {n} could not be made again: {error}")));
     }
     Ok(repairs)
@@ -1625,5 +1633,87 @@ mod tests {
             }
             assert_eq!(git(&["ls-files", "-v"]), marks, "{kind:?}: the marks of the owner stay");
         }
+    }
+
+    /// A repo with one commit on `main` and the checkpoint ref `<ws>/2`
+    /// made symbolic to `refs/heads/main`, as any agent can make it.
+    fn repo_with_a_symbolic_checkpoint_ref(folder: &Path, workspace_id: &str) -> (impl Fn(&[&str]) -> String, String) {
+        let folder = folder.to_path_buf();
+        let git = move |args: &[&str]| {
+            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            String::from_utf8(git_bytes(&folder, &args)).expect("utf-8")
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "one",
+        ]);
+        let main = git(&["rev-parse", "refs/heads/main"]).trim().to_string();
+        git(&["symbolic-ref", &format!("refs/pitwall/cp/{workspace_id}/2"), "refs/heads/main"]);
+        (git, main)
+    }
+
+    fn git_tools() -> Tools {
+        Tools {
+            git: git_program(),
+            gh: PathBuf::from("/no/such/gh"),
+        }
+    }
+
+    /// The lead's finding 1: a symbolic checkpoint ref is removed itself;
+    /// the branch it points at stays. The old `update-ref --stdin` deleted
+    /// `main`.
+    #[tokio::test]
+    async fn fix_agents_engine_removing_the_refs_never_follows_a_symbolic_ref() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let workspace_id = "33333333-3333-4333-8333-333333333333";
+        let (git, main) = repo_with_a_symbolic_checkpoint_ref(dir.path(), workspace_id);
+        remove_refs(&git_tools(), dir.path(), &env(), workspace_id).await.expect("removed");
+        assert_eq!(
+            git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+            format!("refs/heads/main {main}\n")
+        );
+    }
+
+    /// The same for the repair of the refs: a symbolic ref that is not a
+    /// checkpoint of a row is deleted itself, and one of a row is set back
+    /// itself, never the branch it points at.
+    #[tokio::test]
+    async fn fix_agents_engine_the_repair_of_the_refs_never_follows_a_symbolic_ref() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let workspace_id = "33333333-3333-4333-8333-333333333333";
+        let (git, main) = repo_with_a_symbolic_checkpoint_ref(dir.path(), workspace_id);
+        repair_refs(&git_tools(), dir.path(), &env(), workspace_id, &[])
+            .await
+            .expect("repaired");
+        assert_eq!(
+            git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+            format!("refs/heads/main {main}\n")
+        );
+
+        let other = git(&[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit-tree",
+            "-m",
+            "two",
+            &format!("{main}^{{tree}}"),
+        ]);
+        let other = other.trim().to_string();
+        git(&["symbolic-ref", &format!("refs/pitwall/cp/{workspace_id}/2"), "refs/heads/main"]);
+        repair_refs(&git_tools(), dir.path(), &env(), workspace_id, &[(2, other.clone())])
+            .await
+            .expect("repaired");
+        assert_eq!(git(&["rev-parse", "refs/heads/main"]).trim(), main, "the branch stays");
+        assert_eq!(git(&["rev-parse", &format!("refs/pitwall/cp/{workspace_id}/2")]).trim(), other);
     }
 }

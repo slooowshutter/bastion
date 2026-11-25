@@ -343,7 +343,7 @@ impl Engine {
             let removed = match self.project_env(project) {
                 Ok(env) => run(
                     &tools.git,
-                    &["update-ref", "-d", &name],
+                    &["update-ref", "--no-deref", "-d", &name],
                     Path::new(&project.main_path),
                     &env,
                     TOOL_TIMEOUT,

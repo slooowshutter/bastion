@@ -429,21 +429,33 @@ async fn move_branch(tools: &Tools, main: &Path, env: &git::Env, branch: &str, h
             {
                 return Err(failed(ErrorCode::FailedPrecondition, CHECKED_OUT));
             }
-            run(&tools.git, &["update-ref", &name, head, &old], main, env, TOOL_TIMEOUT)
-                .await?
-                .ok("git update-ref")?;
+            run(
+                &tools.git,
+                &["update-ref", "--no-deref", &name, head, &old],
+                main,
+                env,
+                TOOL_TIMEOUT,
+            )
+            .await?
+            .ok("git update-ref")?;
         }
         // An empty old value: git makes the branch only when it is missing.
         None => {
-            run(&tools.git, &["update-ref", &name, head, ""], main, env, TOOL_TIMEOUT)
+            run(&tools.git, &["update-ref", "--no-deref", &name, head, ""], main, env, TOOL_TIMEOUT)
                 .await?
                 .ok("git update-ref")?;
         }
     }
     let moved_head = format!("refs/pitwall/move/{move_id}/head");
-    run(&tools.git, &["update-ref", "-d", &moved_head], main, env, TOOL_TIMEOUT)
-        .await?
-        .ok("git update-ref -d")?;
+    run(
+        &tools.git,
+        &["update-ref", "--no-deref", "-d", &moved_head],
+        main,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .await?
+    .ok("git update-ref -d")?;
     Ok(())
 }
 
