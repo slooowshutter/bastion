@@ -314,12 +314,7 @@ impl Store {
     pub fn usage_turns_of(&self, chat_id: &str) -> Result<Vec<UsageTurnRow>> {
         let sql = format!("SELECT {TURN_COLUMNS} FROM usage_turn WHERE chat_id = ?1 ORDER BY ts_ms, turn_id, model");
         let mut statement = self.conn().prepare(&sql)?;
-        let mut rows = statement.query(params![chat_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(usage_turn_of(row)?);
-        }
-        Ok(out)
+        statement.query_and_then(params![chat_id], usage_turn_of)?.collect()
     }
 
     /// The `tool_call` rows of a chat, in the order of `ts_ms`, then of
@@ -327,12 +322,7 @@ impl Store {
     pub fn tool_calls_of(&self, chat_id: &str) -> Result<Vec<ToolCallRow>> {
         let sql = format!("SELECT {TOOL_COLUMNS} FROM tool_call WHERE chat_id = ?1 ORDER BY ts_ms, item_id");
         let mut statement = self.conn().prepare(&sql)?;
-        let mut rows = statement.query(params![chat_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(tool_call_of(row)?);
-        }
-        Ok(out)
+        statement.query_and_then(params![chat_id], tool_call_of)?.collect()
     }
 
     /// The newest sample of each window of each account and agent, of any
@@ -345,12 +335,7 @@ impl Store {
              GROUP BY account, agent, \"window\" ORDER BY account, agent, \"window\""
         );
         let mut statement = self.conn().prepare(&sql)?;
-        let mut rows = statement.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(limit_sample_of(row)?);
-        }
-        Ok(out)
+        statement.query_and_then([], limit_sample_of)?.collect()
     }
 
     /// The `limit_sample` rows of a chat, in the order of `ts_ms`, then of
@@ -358,12 +343,7 @@ impl Store {
     pub fn limit_samples_of(&self, chat_id: &str) -> Result<Vec<LimitSampleRow>> {
         let sql = format!("SELECT {SAMPLE_COLUMNS} FROM limit_sample WHERE chat_id = ?1 ORDER BY ts_ms, \"window\", source");
         let mut statement = self.conn().prepare(&sql)?;
-        let mut rows = statement.query(params![chat_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(limit_sample_of(row)?);
-        }
-        Ok(out)
+        statement.query_and_then(params![chat_id], limit_sample_of)?.collect()
     }
 }
 

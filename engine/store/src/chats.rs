@@ -261,24 +261,14 @@ impl Store {
     pub fn chats(&self) -> Result<Vec<ChatRow>> {
         let sql = format!("SELECT {CHAT_COLUMNS} FROM chat ORDER BY created_ms, chat_id");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(chat_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then([], chat_of)?.collect()
     }
 
     /// The chats of one workspace, in the same order.
     pub fn chats_of(&self, workspace_id: &str) -> Result<Vec<ChatRow>> {
         let sql = format!("SELECT {CHAT_COLUMNS} FROM chat WHERE workspace_id = ?1 ORDER BY created_ms, chat_id");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(params![workspace_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(chat_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then(params![workspace_id], chat_of)?.collect()
     }
 
     pub fn chat(&self, chat_id: &str) -> Result<Option<ChatRow>> {
@@ -408,12 +398,8 @@ impl Store {
     pub fn chat_turns(&self, chat_id: &str, first: u32, last: u32) -> Result<Vec<ChatTurnRow>> {
         let sql = format!("SELECT {TURN_COLUMNS} FROM chat_turn WHERE chat_id = ?1 AND turn_no BETWEEN ?2 AND ?3 ORDER BY turn_no");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(params![chat_id, i64::from(first), i64::from(last)])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(turn_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then(params![chat_id, i64::from(first), i64::from(last)], turn_of)?
+            .collect()
     }
 
     /// The turn of a chat that holds the event `seq`: the one with the
@@ -500,12 +486,7 @@ impl Store {
              ORDER BY segment, \"offset\""
         );
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(params![chat_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(prompt_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then(params![chat_id], prompt_of)?.collect()
     }
 
     /// Removes the prompts of a chat, of every state, whose `prompt` note is
@@ -602,12 +583,7 @@ impl Store {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let sql = format!("SELECT {CHECKPOINT_COLUMNS} FROM checkpoint WHERE workspace_id = ?1 ORDER BY n DESC LIMIT ?2");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(params![workspace_id, limit])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(checkpoint_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then(params![workspace_id, limit], checkpoint_of)?.collect()
     }
 }
 
