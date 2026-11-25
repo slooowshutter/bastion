@@ -75,7 +75,9 @@ public enum CodeViewID {
 /// color of the whole text: `Theme.Code.fg`, and for each span the color of
 /// `color(of:)`. It does this before the change returns to its caller (no
 /// timer), inside one `beginEditing` and `endEditing` of the text storage,
-/// and it is not an undo step and sends no action.
+/// and it is not an undo step and sends no action. A change by the hand of
+/// the owner colors only the lines that it can reach, with the same result
+/// (fix wave, item 5).
 ///
 /// **Keys** go through `handleKey` first.
 ///
@@ -97,7 +99,9 @@ public enum CodeViewID {
 /// - Each change of the field (by its notification and by its action, as
 ///   in every field of part 6) searches again and makes the first match at
 ///   or after the cursor the current one (with none after it: the first of
-///   the text).
+///   the text). A change of the code by the owner searches again after
+///   `searchDelay` with no other change; reading the matches, and moving
+///   to a match, search at once.
 /// - Every match has `Theme.Code.findMatch` behind it (a temporary
 ///   attribute of the layout manager: it is no change of the text). The
 ///   current match is also the selection of the text view and is scrolled
@@ -146,13 +150,23 @@ public final class CodeView: NSView {
     /// Card A936b. The reading of the names off the main thread, and the count of changes of the text that
     /// tells a reading of an old text from the last one.
     private var definitionsReading: Task<Void, Never>?
-    private var textGeneration = 0
+    /// The editor also reads its dirtiness again only when this count moved (fix wave, item 5).
+    private(set) var textGeneration = 0
     /// Card A936c. How many times the names were read, on the main thread or
     /// off it: a test proves by it that a question reads nothing, which a
     /// clock cannot prove while the whole suite shares the main thread.
     private(set) var definitionsReadCount = 0
     private var matches: [NSRange] = []
     private var current: Int?
+    /// The search after a change of the code, while the owner types (fix wave, item 5). A test waits for it.
+    private(set) var pendingSearch: Task<Void, Never>?
+    /// The spans of the text as it was colored last, in the order of the text. `nil` before the first coloring.
+    private var spans: [ColoredSpan]?
+    /// The changes of the characters since the last coloring: the range of the new characters and the change in
+    /// length. A key makes one; with more, the next coloring takes the whole text.
+    private var uncolored: [(range: NSRange, delta: Int)] = []
+    /// The characters that the last coloring set, for tests.
+    private(set) var lastColoredRange = NSRange(location: 0, length: 0)
     private var isColoring = false
     private var isApplyingText = false
     private var flashWork: DispatchWorkItem?
@@ -283,6 +297,9 @@ public final class CodeView: NSView {
     public var lineCount: Int {
         lineStarts.count
     }
+
+    /// The length of the text in UTF-16 units, with no copy of the text.
+    var textLength: Int { textView.textStorage?.length ?? 0 }
 
     /// The offset (in UTF-16 units) of the start of each line, from line 1.
     private var lineStarts: [Int] {
@@ -416,6 +433,8 @@ public final class CodeView: NSView {
     public func closeFind() {
         guard !findBar.isHidden else { return }
         findBar.isHidden = true
+        pendingSearch?.cancel()
+        pendingSearch = nil
         updateBarInset()
         clearMatchBackgrounds()
         matches = []
@@ -425,10 +444,16 @@ public final class CodeView: NSView {
 
     /// The matches of the bar of "find", in the order of the text. Empty
     /// while the bar is hidden.
-    public var findMatches: [NSRange] { findBar.isHidden ? [] : matches }
+    public var findMatches: [NSRange] {
+        searchIfPending()
+        return findBar.isHidden ? [] : matches
+    }
 
     /// The place of the current match in `findMatches`. `nil`: none.
-    public var currentMatch: Int? { findBar.isHidden ? nil : current }
+    public var currentMatch: Int? {
+        searchIfPending()
+        return findBar.isHidden ? nil : current
+    }
 
     /// Shows the bar of "go to line", with the keyboard in its field.
     public func openGoToLine() {
@@ -594,25 +619,113 @@ public final class CodeView: NSView {
 
     // MARK: - The colors
 
-    /// Colors the whole text again. It changes attributes only, never the
-    /// characters, so it is no undo step and sends no action.
+    /// Colors the whole text again, and searches again. It changes
+    /// attributes only, never the characters, so it is no undo step and
+    /// sends no action.
     private func recolor() {
+        guard !isColoring else { return }
+        colorAll()
+        if !findBar.isHidden { search() }
+    }
+
+    private func colorAll() {
+        guard !isColoring, let storage = textView.textStorage else { return }
+        let found = SyntaxRules.spans(storage.string, language: storedLanguage)
+        paint(NSRange(location: 0, length: storage.length), found, all: found)
+    }
+
+    /// Colors again only the lines that one change of the characters can
+    /// reach. The scan of `SyntaxRules` starts afresh after a "\n" that no
+    /// span holds, so it is cut at such a line start before the change, and
+    /// at one after it where the old spans also had one: from there on they
+    /// stay, moved by the change in length. A span that runs on past the cut
+    /// moves the cut further; the whole text is the last resort.
+    private func colorLines(after edit: (range: NSRange, delta: Int)) {
+        guard let storage = textView.textStorage, let old = spans else { return colorAll() }
+        let text = storage.mutableString
+        let length = text.length
+        guard edit.range.location >= 0, NSMaxRange(edit.range) <= length else { return colorAll() }
+        var start = Self.lineStart(text, at: edit.range.location)
+        while start > 0, let span = Self.span(covering: start - 1, in: old) { start = Self.lineStart(text, at: span.start) }
+        var end = Self.lineEnd(text, from: NSMaxRange(edit.range))
+        let head = Array(old[..<Self.firstSpan(at: start, in: old)])
+        while true {
+            let range = NSRange(location: start, length: end - start)
+            let found = SyntaxRules.spans(text.substring(with: range), language: storedLanguage).map {
+                ColoredSpan(start: $0.start + start, length: $0.length, color: $0.color)
+            }
+            if end >= length {
+                paint(range, found, all: head + found)
+                return
+            }
+            // The "\n" before `end` is past the change: in the old text it stands `delta` earlier.
+            let newCut = found.last.map { $0.start + $0.length < end } ?? true
+            if newCut, Self.span(covering: end - 1 - edit.delta, in: old) == nil {
+                let tail = old[Self.firstSpan(at: end - edit.delta, in: old)...].map {
+                    ColoredSpan(start: $0.start + edit.delta, length: $0.length, color: $0.color)
+                }
+                paint(range, found, all: head + found + tail)
+                return
+            }
+            end = Self.lineEnd(text, from: end + (end - start))
+        }
+    }
+
+    /// Sets the look of `range` and the colors of `found` in it; `all` are the spans of the whole text then.
+    private func paint(_ range: NSRange, _ found: [ColoredSpan], all: [ColoredSpan]) {
         guard !isColoring, let storage = textView.textStorage else { return }
         isColoring = true
         let base = baseAttributes()
-        let full = NSRange(location: 0, length: storage.length)
         storage.beginEditing()
-        if full.length > 0 { storage.setAttributes(base, range: full) }
-        for span in SyntaxRules.spans(storage.string, language: storedLanguage) {
-            let range = NSRange(location: span.start, length: span.length)
-            guard range.location >= 0, range.location + range.length <= storage.length else { continue }
-            storage.addAttribute(.foregroundColor, value: CodeView.color(of: span.color), range: range)
+        if range.length > 0 { storage.setAttributes(base, range: range) }
+        for span in found {
+            let spanRange = NSRange(location: span.start, length: span.length)
+            guard spanRange.location >= 0, spanRange.location + spanRange.length <= storage.length else { continue }
+            storage.addAttribute(.foregroundColor, value: CodeView.color(of: span.color), range: spanRange)
         }
         storage.endEditing()
         textView.typingAttributes = base
         isColoring = false
+        spans = all
+        uncolored = []
+        lastColoredRange = range
         gutter.needsDisplay = true
-        if !findBar.isHidden { search() }
+    }
+
+    /// The start of the line that holds `offset`.
+    private static func lineStart(_ text: NSString, at offset: Int) -> Int {
+        var index = offset
+        while index > 0, text.character(at: index - 1) != 0x0A { index -= 1 }
+        return index
+    }
+
+    /// Just after the first "\n" at or after `offset`; the end of the text with none.
+    private static func lineEnd(_ text: NSString, from offset: Int) -> Int {
+        var index = offset
+        while index < text.length {
+            if text.character(at: index) == 0x0A { return index + 1 }
+            index += 1
+        }
+        return text.length
+    }
+
+    /// The index of the first of `spans` that starts at or after `offset`.
+    private static func firstSpan(at offset: Int, in spans: [ColoredSpan]) -> Int {
+        var low = 0
+        var high = spans.count
+        while low < high {
+            let middle = (low + high) / 2
+            if spans[middle].start < offset { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+
+    /// The span that holds the character at `offset`, if any.
+    private static func span(covering offset: Int, in spans: [ColoredSpan]) -> ColoredSpan? {
+        let index = firstSpan(at: offset + 1, in: spans)
+        guard index > 0 else { return nil }
+        let span = spans[index - 1]
+        return span.start + span.length > offset ? span : nil
     }
 
     private func baseAttributes() -> [NSAttributedString.Key: Any] {
@@ -638,7 +751,12 @@ public final class CodeView: NSView {
     fileprivate func textViewDidChange() {
         guard !isApplyingText else { return }
         forgetLines()
-        recolor()
+        if uncolored.count == 1, let edit = uncolored.first {
+            colorLines(after: edit)
+        } else {
+            colorAll()
+        }
+        if !findBar.isHidden { searchSoon() }
         updateActiveLine()
         needsLayout = true
         onAction?(.textChanged)
@@ -751,7 +869,28 @@ public final class CodeView: NSView {
         gutter.needsDisplay = true
     }
 
+    /// How long the code rests after a key before "find" searches it again:
+    /// the same pause in typing as for the names, so that each key in a
+    /// large file does not search it all.
+    static let searchDelay = CodeLook.declarationDelay
+
+    private func searchSoon() {
+        pendingSearch?.cancel()
+        pendingSearch = Task { [weak self] in
+            try? await Task.sleep(for: CodeView.searchDelay)
+            guard !Task.isCancelled else { return }
+            self?.search()
+        }
+    }
+
+    /// A search that waits for a pause runs now: the matches are read.
+    private func searchIfPending() {
+        if pendingSearch != nil { search() }
+    }
+
     private func search() {
+        pendingSearch?.cancel()
+        pendingSearch = nil
         guard !findBar.isHidden else {
             matches = []
             current = nil
@@ -814,6 +953,7 @@ public final class CodeView: NSView {
     }
 
     private func moveMatch(next: Bool) {
+        searchIfPending()
         guard !matches.isEmpty, let current else { return }
         let count = matches.count
         self.current = next ? (current + 1) % count : (current - 1 + count) % count
@@ -905,7 +1045,10 @@ extension CodeView: NSTextStorageDelegate {
         _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range editedRange: NSRange, changeInLength delta: Int
     ) {
         guard editedMask.contains(.editedCharacters) else { return }
-        MainActor.assumeIsolated { forgetLines() }
+        MainActor.assumeIsolated {
+            uncolored.append((editedRange, delta))
+            forgetLines()
+        }
     }
 }
 
