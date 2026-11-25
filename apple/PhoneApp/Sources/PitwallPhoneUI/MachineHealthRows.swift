@@ -29,7 +29,8 @@ struct MachineHealthPanel: View {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     panel(entry, phase: entry.track.phase(name: mac.machine.name, at: context.date), now: context.date)
                 }
-            } else if phase.isActive || (mac.link == .connected && (entry.health != nil || entry.error != nil)) {
+            } else if phase.isActive || (mac.link == .connected && entry.health != nil) {
+                // Nothing before the first answer: an engine before part 19 has no health.
                 panel(entry, phase: phase, now: store.clock())
             }
         }
@@ -53,11 +54,6 @@ struct MachineHealthPanel: View {
             } else if let health = entry.health {
                 healthLines(health)
                 restartButton(health, busy: entry.busy)
-            } else if let error = entry.error {
-                Text(verbatim: "The health of \(mac.machine.name) was not read: \(error)")
-                    .phoneFont(W.detailSize)
-                    .foregroundStyle(C.mute)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             if let error = entry.actionError {
                 Text(verbatim: error)

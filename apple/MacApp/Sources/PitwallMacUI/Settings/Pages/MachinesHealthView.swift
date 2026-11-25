@@ -70,7 +70,8 @@ struct MachineHealthPanel: View {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     panel(state, phase: state.track.phase(name: name, at: context.date), now: context.date)
                 }
-            } else if phase.isActive || state.health != nil || state.error != nil || state.reading {
+            } else if phase.isActive || state.health != nil {
+                // Nothing before the first answer: an engine before part 19 has no health, and its row stays as it was.
                 panel(state, phase: phase, now: feed.clock())
             }
         }
@@ -96,10 +97,6 @@ struct MachineHealthPanel: View {
                     MachinesHealthDivider(tokens: tokens)
                 }
                 MachineRestartRow(feed: feed, hostID: hostID, name: name, health: health, state: state, isReady: isReady, tokens: tokens)
-            } else if let error = state.error {
-                MachinesHealthNote(text: "The health of \(name) was not read: \(PairSheetModel.shown(error))", tokens: tokens)
-            } else {
-                MachinesHealthNote(text: "Reading the health of \(name)…", tokens: tokens)
             }
         }
         parts
@@ -116,18 +113,6 @@ private struct MachinesHealthDivider: View {
 
     var body: some View {
         Rectangle().fill(tokens.lineShade).frame(height: SettingsMetrics.line)
-    }
-}
-
-private struct MachinesHealthNote: View {
-    let text: String
-    let tokens: StyleTokens
-
-    var body: some View {
-        Text(text)
-            .foregroundStyle(MachinesMetrics.mute(tokens))
-            .fixedSize(horizontal: false, vertical: true)
-            .text(tokens, SettingsMetrics.descriptionFont)
     }
 }
 

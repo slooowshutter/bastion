@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PitwallKit
+import os
 
 // Card A1903 (CONTRACTS-8.md 19.6). The health of each paired Mac, as the
 // Machines sheet shows it: read with `read_machine_health` when the sheet
@@ -10,6 +11,8 @@ import PitwallKit
 // goes away and comes back, and the health then is the list of checks. The
 // root follows the records all the time (`follow`), so a restart is seen
 // with the sheet closed.
+
+private let healthLogger = Logger(subsystem: "dev.pitwall.phone", category: "machines.health")
 
 @MainActor
 @Observable
@@ -84,11 +87,11 @@ final class PhoneMachineHealth {
                 let result = try await run(recordID, .readMachineHealth(PWReadMachineHealth()))
                 switch result.result {
                 case .machineHealth(let health)?: took(health, recordID: recordID)
-                case .error(let error)?: change(recordID) { $0.error = error.message }
-                default: change(recordID) { $0.error = IdeasError.unexpected.description }
+                case .error(let error)?: failed(recordID, read: true, error.message)
+                default: failed(recordID, read: true, IdeasError.unexpected.description)
                 }
             } catch {
-                change(recordID) { $0.error = String(describing: error) }
+                failed(recordID, read: true, String(describing: error))
             }
             change(recordID) { $0.reading = false }
             lookAgainWhileWaiting(recordID)
@@ -125,14 +128,22 @@ final class PhoneMachineHealth {
                 switch result.result {
                 case .machineRestart(let restart)?: change(recordID) { $0.track.took(restart) }
                 case .machineHealth(let health)?: took(health, recordID: recordID)
-                case .error(let error)?: change(recordID) { $0.actionError = error.message }
-                default: change(recordID) { $0.actionError = IdeasError.unexpected.description }
+                case .error(let error)?: failed(recordID, read: false, error.message)
+                default: failed(recordID, read: false, IdeasError.unexpected.description)
                 }
             } catch {
-                change(recordID) { $0.actionError = String(describing: error) }
+                failed(recordID, read: false, String(describing: error))
             }
             change(recordID) { $0.busy = false }
             lookAgainWhileWaiting(recordID)
+        }
+    }
+
+    /// A read or an action that failed: kept for the sheet, and logged with its cause.
+    private func failed(_ recordID: String, read: Bool, _ text: String) {
+        healthLogger.error("\(read ? "the health of a Mac was not read" : "a Mac refused a restart action", privacy: .public): \(text, privacy: .public)")
+        change(recordID) {
+            if read { $0.error = text } else { $0.actionError = text }
         }
     }
 
