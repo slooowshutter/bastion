@@ -9,8 +9,7 @@ use pitwall_core::limits::{COPY_FILE_MAX_BYTES, COPY_FILES_MAX};
 use pitwall_protocol::pb::ErrorCode;
 use tracing::warn;
 
-use crate::helpers::{temp_beside, write_via};
-use crate::moves::stays_inside;
+use crate::helpers::{is_in_the_way, open_below, open_folder, temp_beside, write_via_at};
 
 /// Folder names that a command can build again (ARCHITECTURE.md 22.6). The
 /// copy list never searches inside them. The list is `REBUILD_FOLDERS`.
@@ -161,8 +160,12 @@ pub fn copy_files(main: &Path, worktree: &Path, options: &CopyOptions) -> Result
     }
 
     for item in to_copy {
-        copy_one(worktree, item)?;
-        report.copied.push(item.relative.clone());
+        if copy_one(worktree, item)? {
+            report.copied.push(item.relative.clone());
+        } else {
+            warn!(path = %item.relative, "copy list: a folder on the way in the worktree became a link or a file, left alone");
+            report.left_alone.push(item.relative.clone());
+        }
     }
 
     report.copied.sort();
@@ -228,25 +231,31 @@ fn collect(dir: &Path, base: &str, options: &CopyOptions, found: &mut Vec<Found>
 }
 
 /// Copies one file to a new file beside its target and renames it over the
-/// target, so that the target itself is never opened. The new file goes away
-/// when a step fails.
-fn copy_one(worktree: &Path, item: &Found) -> Result<(), EngineError> {
-    let target = worktree.join(&item.relative);
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| EngineError::internal(&item.relative, error))?;
+/// target, so that the target itself is never opened. The folders on the
+/// way are opened one by one with no link followed, and made when missing,
+/// so a link put there after the look of `copy_files` never takes the file
+/// or a new folder out of the worktree: false, the file is left alone. The
+/// new file goes away when a step fails.
+fn copy_one(worktree: &Path, item: &Found) -> Result<bool, EngineError> {
+    let failed = |error: std::io::Error| EngineError::internal(&item.relative, error);
+    let (parents, name) = item.relative.rsplit_once('/').unwrap_or(("", &item.relative));
+    let mut folder = open_folder(worktree).map_err(failed)?;
+    for part in parents.split('/').filter(|part| !part.is_empty()) {
+        folder = match open_below(&folder, part, Some(0o777)) {
+            Ok(below) => below,
+            Err(error) if is_in_the_way(&error) => return Ok(false),
+            Err(error) => return Err(failed(error)),
+        };
     }
-    // Again once the folders are there: a link put on the way meanwhile
-    // would take the file out of the worktree.
-    if !stays_inside(worktree, Path::new(&item.relative)) {
-        return Err(EngineError::internal(&item.relative, "a folder on the way is a link"));
-    }
-    let copied = std::fs::File::open(&item.source).and_then(|mut source| {
-        write_via(&temp_beside(&target), &target, 0o600, |file| {
-            std::io::copy(&mut source, file)?;
-            file.set_permissions(item.permissions.clone())
-        })
-    });
-    copied.map_err(|error| EngineError::internal(&item.relative, error))
+    let temp = temp_beside(Path::new(name));
+    let temp = temp.to_string_lossy();
+    let mut source = std::fs::File::open(&item.source).map_err(failed)?;
+    write_via_at(&folder, &temp, name, 0o600, |file| {
+        std::io::copy(&mut source, file)?;
+        file.set_permissions(item.permissions.clone())
+    })
+    .map_err(failed)?;
+    Ok(true)
 }
 
 /// A relative path for an error message; the top of the main folder is `.`.
@@ -368,5 +377,31 @@ mod tests {
             assert!(written.is_empty(), "{written:?}");
         }
         assert_eq!(std::fs::read_to_string(worktree.join("real/.env")).expect("copied"), "C=3\n");
+    }
+
+    /// The lead's finding 6: a folder on the way that became a link after
+    /// the look of `copy_files` leaves the file alone; no folder is made
+    /// through the link and nothing is written there. The old code made the
+    /// folders through the link and failed the whole copy as `INTERNAL`.
+    #[test]
+    fn fix_agents_engine_a_link_put_on_the_way_leaves_the_file_alone() {
+        let (dir, main, worktree) = two_folders();
+        write(&main.join("a/b/c.txt"), "C\n");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).expect("outside");
+        std::os::unix::fs::symlink(&outside, worktree.join("a")).expect("link");
+        let metadata = std::fs::metadata(main.join("a/b/c.txt")).expect("metadata");
+        let item = Found {
+            relative: "a/b/c.txt".into(),
+            source: main.join("a/b/c.txt"),
+            size: metadata.len(),
+            permissions: metadata.permissions(),
+        };
+        assert!(!copy_one(&worktree, &item).expect("no error"), "left alone");
+        assert_eq!(std::fs::read_dir(&outside).expect("read").count(), 0);
+        // A folder that is missing is made, and the file is copied.
+        std::fs::remove_file(worktree.join("a")).expect("unlink");
+        assert!(copy_one(&worktree, &item).expect("copied"));
+        assert_eq!(std::fs::read_to_string(worktree.join("a/b/c.txt")).expect("read"), "C\n");
     }
 }

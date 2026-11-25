@@ -6,6 +6,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -57,6 +58,72 @@ fn sync_folder_of(path: &Path) {
     if let Err(error) = File::open(folder).and_then(|opened| opened.sync_all()) {
         tracing::error!(folder = %folder.display(), %error, "the folder of a written file was not synced");
     }
+}
+
+/// The flags of a folder opened with no link followed.
+const FOLDER: rustix::fs::OFlags = rustix::fs::OFlags::RDONLY
+    .union(rustix::fs::OFlags::DIRECTORY)
+    .union(rustix::fs::OFlags::NOFOLLOW)
+    .union(rustix::fs::OFlags::CLOEXEC);
+
+/// Opens the folder `path` itself, not a link at its place.
+pub(crate) fn open_folder(path: &Path) -> io::Result<OwnedFd> {
+    Ok(rustix::fs::open(path, FOLDER, rustix::fs::Mode::empty())?)
+}
+
+/// Opens the folder `name` of the open folder `folder`, no link followed: a
+/// link there fails with `ELOOP`, a file with `ENOTDIR` (`is_in_the_way`).
+/// A missing one is made first with `make` (less the umask) when it is set.
+/// A walk of opened folders takes no path, so a link put on the way after a
+/// look never leads a write out.
+pub(crate) fn open_below(folder: impl AsFd, name: &str, make: Option<u32>) -> io::Result<OwnedFd> {
+    use rustix::fs::{Mode, RawMode, mkdirat, openat};
+    use rustix::io::Errno;
+    match (openat(&folder, name, FOLDER, Mode::empty()), make) {
+        (Err(Errno::NOENT), Some(mode)) => {
+            match mkdirat(&folder, name, Mode::from_raw_mode(mode as RawMode)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+            Ok(openat(&folder, name, FOLDER, Mode::empty())?)
+        }
+        (opened, _) => Ok(opened?),
+    }
+}
+
+/// True for the error of `open_below` at a link or a file on the way.
+pub(crate) fn is_in_the_way(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(code) if code == rustix::io::Errno::LOOP.raw_os_error() || code == rustix::io::Errno::NOTDIR.raw_os_error())
+}
+
+/// `write_via` inside the open folder `folder`: the new file `temp` (no
+/// link followed, never an existing one) is filled, synced and renamed to
+/// `name`, then the folder is synced, all with no path. On any failure
+/// `temp` is removed.
+pub(crate) fn write_via_at(
+    folder: &OwnedFd,
+    temp: &str,
+    name: &str,
+    mode: u32,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    use rustix::fs::{AtFlags, Mode, OFlags, RawMode, openat, renameat, unlinkat};
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut file = File::from(openat(folder, temp, flags, Mode::from_raw_mode(mode as RawMode))?);
+    let written = fill(&mut file)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| Ok(renameat(folder, temp, folder, name)?));
+    if written.is_err()
+        && let Err(error) = unlinkat(folder, temp, AtFlags::empty())
+        && error != rustix::io::Errno::NOENT
+    {
+        tracing::warn!(%error, "a file of a failed write could not be removed");
+    }
+    written?;
+    if let Err(error) = rustix::fs::fsync(folder) {
+        tracing::error!(%error, "the folder of a written file was not synced");
+    }
+    Ok(())
 }
 
 /// `write_via` with `data`, and a temporary name beside `target` that no
