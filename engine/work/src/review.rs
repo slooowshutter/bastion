@@ -8,6 +8,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use pitwall_core::EngineError;
+use pitwall_core::limits::GIT_CAUSE_MAX_BYTES;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::command_result::Result as Outcome;
@@ -16,13 +17,7 @@ use pitwall_store::ProjectRow;
 use crate::engine::{Engine, check_folder_access, failed, workspace_env, workspace_folder};
 use crate::{diff, files, git, pulls, search, shared};
 
-/// The cause of a git failure that the app is told, in bytes
-/// (CONTRACTS-16.md 2.2 rule 3).
-// Not in `limits.rs`: the contract gives it in its text, not in its table
-// of limits (section 1), and this card may not change that file.
-const GIT_CAUSE_MAX_BYTES: usize = 300;
-
-/// The cause of a git failure that the app is told (CONTRACTS-16.md 2.2
+/// The cause of a git failure that the app is told (CONTRACTS-17.md 2.2
 /// rule 3): the last line that is not empty of what git printed, with the
 /// worktree folder written as "the workspace" and the home folder as `~`,
 /// cut to `GIT_CAUSE_MAX_BYTES` at a character boundary. `None` when the
@@ -112,7 +107,7 @@ impl Engine {
 
     /// Before git runs in a workspace of a git project: a look at its
     /// worktree folder, then at the git folder of its project's main clone,
-    /// with `check_folder_access` (CONTRACTS-16.md 2.2 rule 1). A folder
+    /// with `check_folder_access` (CONTRACTS-17.md 2.2 rule 1). A folder
     /// that macOS holds back then ends the command within
     /// `FOLDER_ACCESS_WAIT`, with a text that says where to allow pitwalld,
     /// where git would wait `TOOL_TIMEOUT` for each command (bug 7). The
@@ -205,7 +200,7 @@ impl Engine {
 
     /// A failure of git in `diff_workspace`: `TOOL_FAILED` with
     /// `DIFF_FAILED`, then ": " and the cause that git gave, when it gave
-    /// one (CONTRACTS-16.md 2.2 rule 3). The whole error goes to the log.
+    /// one (CONTRACTS-17.md 2.2 rule 3). The whole error goes to the log.
     fn diff_failed_with_cause(&self, error: EngineError, ready: &Ready) -> EngineError {
         match error.code {
             ErrorCode::ToolFailed | ErrorCode::Internal => {
@@ -223,7 +218,7 @@ impl Engine {
     pub(crate) async fn diff_workspace(&self, ask: pb::DiffWorkspace) -> Result<pb::WorkspaceDiff, EngineError> {
         let ready = self.ready_git(&ask.workspace_id)?;
         // Before the wait for the line of the workspace, which a checkpoint
-        // that waits for macOS can hold (CONTRACTS-16.md 2.2 rule 2).
+        // that waits for macOS can hold (CONTRACTS-17.md 2.2 rule 2).
         self.look_before_git(&ready.folder, &ready.project).await?;
         let tree = self
             .worktree_tree(&ready.workspace, &ready.project)
@@ -333,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn e1601_the_cause_is_the_last_line_that_git_printed() {
+    fn e1701_the_cause_is_the_last_line_that_git_printed() {
         let (worktree, home) = (Path::new("/Users/ana/pw/w/7f3a"), Path::new("/Users/ana"));
         let cause = |message: &str| git_cause(&tool_failed(message), worktree, home);
         // `ToolRun::ok` with one line, and with several and blank ones.
@@ -355,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn e1601_the_cause_names_the_workspace_and_the_home_folder_and_no_path_of_the_host() {
+    fn e1701_the_cause_names_the_workspace_and_the_home_folder_and_no_path_of_the_host() {
         let (worktree, home) = (Path::new("/Users/ana/pw/w/7f3a"), Path::new("/Users/ana"));
         let message = "git add failed with status 128: fatal: Unable to create '/Users/ana/Documents/Code/demo/.git/worktrees/7f3a/index.lock': File exists. (in /Users/ana/pw/w/7f3a/src)";
         assert_eq!(
@@ -370,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn e1601_the_cause_is_cut_at_a_character_boundary() {
+    fn e1701_the_cause_is_cut_at_a_character_boundary() {
         let line = format!("fatal: {}", "\u{e9}".repeat(400));
         let message = format!("git diff failed with status 128: {line}");
         let cause = git_cause(&tool_failed(&message), Path::new("/w"), Path::new("/h")).expect("a cause");
@@ -383,7 +378,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn e1601_the_git_folder_of_the_main_clone_is_read_from_the_worktree() {
+    async fn e1701_the_git_folder_of_the_main_clone_is_read_from_the_worktree() {
         let dir = tempfile::tempdir().expect("temp dir");
         let worktree = dir.path().join("w");
         std::fs::create_dir_all(&worktree).expect("folder");

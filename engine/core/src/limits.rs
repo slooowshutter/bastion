@@ -1240,6 +1240,10 @@ pub const COMMAND_STEPS_EVERY: Duration = Duration::from_millis(250);
 /// `detail` of one `CommandStep`, in bytes (CONTRACTS-17.md 3.2).
 pub const COMMAND_STEP_DETAIL_MAX_BYTES: usize = 200;
 
+/// The cause of a git failure given to the app (the last line of git's
+/// stderr), in bytes, cut at a character boundary (CONTRACTS-17.md 2.2).
+pub const GIT_CAUSE_MAX_BYTES: usize = 300;
+
 /// A wait of the app with no answer yet says what it waits for at once, and
 /// adds how long and why after this time (CONTRACTS-17.md 2.3).
 pub const SLOW_HINT_AFTER: Duration = Duration::from_secs(5);

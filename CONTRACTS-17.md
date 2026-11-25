@@ -16,6 +16,7 @@ Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Source
 |---|---|---|
 | `COMMAND_STEPS_EVERY` | 250 ms | At most one `command_steps` of a command in this time; the latest state is always sent at the end of each period (3.2) |
 | `COMMAND_STEP_DETAIL_MAX_BYTES` | 200 | `detail` of one `CommandStep`, cut at a character boundary |
+| `GIT_CAUSE_MAX_BYTES` | 300 | The cause of a git failure given to the app (2.2 rule 3); Rust only |
 | `SLOW_HINT_AFTER` | 5 s | A wait of the app says at once what it waits for, and after this time also how long and the likely cause (2.3) |
 
 Existing limits used here: `FOLDER_ACCESS_WAIT` (5 s, the look at a folder), `TOOL_TIMEOUT` (120 s), `CLONE_TIMEOUT` (1800 s).
@@ -28,7 +29,7 @@ On 20 and 23 Nov every git call of the engine into `~/Documents` waited for a ma
 
 ### 2.2 The engine (E1701)
 
-1. **Look before git.** Before the checkpoint before a prompt (`deliver` in `engine/work/src/chats.rs`, through `engine/work/src/chats/checkpoints.rs`) and before `diff_workspace` (`engine/work/src/review.rs`), the engine looks at the worktree folder and at the git folder of its project's main clone with `check_folder_access` (`engine/work/src/engine.rs`, CONTRACTS-2.md 5.3b; its table joins looks, so a poll every `LIST_POLL_INTERVAL` starts no new thread while one waits).
+1. **Look before git.** Before the listing of the places below a workspace for a Claude start (`claude_below`, CONTRACTS-5.md 5.10), before the checkpoint before a prompt (`deliver` in `engine/work/src/chats.rs`, through `engine/work/src/chats/checkpoints.rs`) and before `diff_workspace` (`engine/work/src/review.rs`), the engine looks at the worktree folder and at the git folder of its project's main clone with `check_folder_access` (`engine/work/src/engine.rs`, CONTRACTS-2.md 5.3b; its table joins looks, so a poll every `LIST_POLL_INTERVAL` starts no new thread while one waits).
 2. **A look that fails** ends the command at once with the error of the look (its text says where to allow `pitwalld`, and holds no path of the host). For the diff: that error, not "git could not make the diff". For the checkpoint: no git call runs; the warning notice of the checkpoint says "The checkpoint before this prompt could not be made: " and the text of the look; the prompt is delivered as today after a failed checkpoint.
 3. **A git call that fails** gives its cause to the app. The diff's error and the checkpoint's notice end with ": " and the last non-empty line of git's stderr, with the worktree folder written as "the workspace" and the home folder as `~`, cut to 300 bytes at a character boundary. The engine's log keeps the whole stderr as today.
 4. Tests `e1701_`: a look that fails ends the diff and the checkpoint within `FOLDER_ACCESS_WAIT` plus 1 s (a test look that never answers, as the tests of 5.3b do) and starts no git process; the texts of rules 2 and 3; a path of the host never in a text; a diff and a checkpoint that work are unchanged.

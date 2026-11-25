@@ -16,7 +16,7 @@
 //! git command that fails is `TOOL_FAILED` with `DIFF_FAILED`, exactly, and
 //! what git printed goes to the log with `tracing::warn!`. The engine calls
 //! `workspace_diff`, which gives the error of git as it is: the engine
-//! tells the app its cause (CONTRACTS-16.md 2.2 rule 3, `review.rs`).
+//! tells the app its cause (CONTRACTS-17.md 2.2 rule 3, `review.rs`).
 
 use std::path::Path;
 

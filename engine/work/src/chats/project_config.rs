@@ -1883,6 +1883,10 @@ impl Engine {
             let workspace = self.workspace(workspace_id)?;
             let project = self.project(&workspace.project_id)?;
             let folder = workspace_folder(self.paths(), &project, &workspace);
+            // Part 17 (CONTRACTS-17.md 2.2 rule 1): a folder that macOS holds
+            // back fails the start in `FOLDER_ACCESS_WAIT`, with what to allow,
+            // instead of a listing that waits `TOOL_TIMEOUT`.
+            self.look_before_git(&folder, &project).await?;
             let (row, home, place) = (project.clone(), self.inner.options.home.clone(), folder.clone());
             let around = tokio::task::spawn_blocking(move || Around::of(&place, &row, &home))
                 .await

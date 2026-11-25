@@ -1,5 +1,5 @@
-//! Acceptance tests of card E1601: nothing waits in silence
-//! (CONTRACTS-16.md 2.2). Before git runs for a diff or for the checkpoint
+//! Acceptance tests of card E1701: nothing waits in silence
+//! (CONTRACTS-17.md 2.2). Before git runs for a diff or for the checkpoint
 //! of a prompt, the engine looks at the worktree folder and at the git
 //! folder of the main clone; a look that fails ends the command at once
 //! with its text and starts no git process. A git command that fails gives
@@ -162,7 +162,7 @@ fn no_path(text: &str, top: &Path) {
 // ---------------------------------------------------------------- the diff
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e1601_a_look_that_fails_ends_the_diff_at_once_with_its_text_and_runs_no_git() {
+async fn e1701_a_look_that_fails_ends_the_diff_at_once_with_its_text_and_runs_no_git() {
     let w = EngineWorld::new_with("exit 1", true).await;
     let git_bin = Git::install(&w.top);
     let project = w.project("alpha", "").await;
@@ -208,7 +208,7 @@ async fn e1601_a_look_that_fails_ends_the_diff_at_once_with_its_text_and_runs_no
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e1601_a_git_that_fails_gives_the_diff_its_cause_with_no_path_of_the_host() {
+async fn e1701_a_git_that_fails_gives_the_diff_its_cause_with_no_path_of_the_host() {
     let w = EngineWorld::new_with("exit 1", true).await;
     let git_bin = Git::install(&w.top);
     let project = w.project("alpha", "").await;
@@ -265,7 +265,7 @@ async fn chat_world() -> (CodexWorld, Git, String) {
     let c = CodexWorld::new_on(EngineWorld::new_with("exit 1", true).await, "text", &[]).await;
     let git_bin = Git::install(&c.w.top);
     // A mode of the stand-in with no wait and no error: each turn ends.
-    c.set("mode", "e1601");
+    c.set("mode", "e1701");
     let chat = c.chat().await;
     (c, git_bin, chat.chat_id)
 }
@@ -297,7 +297,7 @@ fn completed(events: &[pb::AgentEvent]) -> Vec<pb::TurnStatus> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e1601_a_look_that_fails_before_a_prompt_is_the_notice_runs_no_git_and_the_prompt_goes_on() {
+async fn e1701_a_look_that_fails_before_a_prompt_is_the_notice_runs_no_git_and_the_prompt_goes_on() {
     let (c, git_bin, chat_id) = chat_world().await;
 
     // A checkpoint that works is unchanged: both, and no notice.
@@ -360,7 +360,7 @@ async fn e1601_a_look_that_fails_before_a_prompt_is_the_notice_runs_no_git_and_t
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e1601_a_git_that_fails_in_a_checkpoint_gives_the_notice_its_cause() {
+async fn e1701_a_git_that_fails_in_a_checkpoint_gives_the_notice_its_cause() {
     let (c, git_bin, chat_id) = chat_world().await;
     let folder = c.folder();
     let home = c.w.top.join("home");

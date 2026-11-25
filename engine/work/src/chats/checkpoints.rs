@@ -168,7 +168,7 @@ impl Engine {
     ///
     /// Before git, and before the wait for the line of the workspace, a
     /// look at its folders (`look_before_git`): one that fails runs no git,
-    /// and the notice ends with its text (CONTRACTS-16.md 2.2 rule 2). A
+    /// and the notice ends with its text (CONTRACTS-17.md 2.2 rule 2). A
     /// git command that fails gives its cause to the notice (rule 3).
     pub(super) async fn checkpoint_note(&self, chat: &Chat, st: &mut State, kind: pb::CheckpointKind, turn_id: &str) {
         // The worktree of a git project, for the cause of a failure.
