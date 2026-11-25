@@ -108,9 +108,10 @@ impl Engine {
     /// The chats whose agent process runs, from the `host` stream: a chat
     /// with no process is `EXITED` there.
     fn chats_with_a_process(&self) -> HashSet<String> {
+        // A read, not a subscription: a subscription is a client of the
+        // host stream for a moment, which push and the presence count.
         self.registry()
-            .subscribe_host()
-            .snapshot
+            .host_snapshot()
             .chats
             .into_iter()
             .filter(|chat| chat.state() != pb::SessionState::Exited)
