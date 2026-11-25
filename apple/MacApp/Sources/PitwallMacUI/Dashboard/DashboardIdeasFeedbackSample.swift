@@ -1,4 +1,7 @@
+import CoreGraphics
+import CoreText
 import Foundation
+import ImageIO
 import PitwallKit
 
 // Card A1002. The fixture's ideas and feedback (`PitwallApp --fixture`): a
@@ -8,16 +11,23 @@ import PitwallKit
 // ideas are a founder's, said while walking or typed on the phone; the
 // feedback comes from the fixture's own chats (one of them is gone), at the
 // fixture's moment, 2:23 PM on 12 November 2026 in UTC.
+// Card A1503 (CONTRACTS-15.md 6): the host also answers `read_idea_photo`.
+// The newest idea, said this morning, was edited on the phone since: two
+// screenshots added, drawn here in code (a summary on the lock screen, the
+// digest as a page), and a link. One idea came from the share sheet.
 
 @MainActor
 final class DashboardSampleHost {
     /// Each host's ideas, whole, and its feedback.
     private(set) var ideas: [String: [PWIdea]]
     private(set) var feedback: [String: [PWFeedback]]
+    /// Card A1503. Each host's photos, with their bytes.
+    private(set) var photos: [String: [PWIdeaPhotoData]]
 
-    init(ideas: [String: [PWIdea]], feedback: [String: [PWFeedback]]) {
+    init(ideas: [String: [PWIdea]], feedback: [String: [PWFeedback]], photos: [String: [PWIdeaPhotoData]] = [:]) {
         self.ideas = ideas
         self.feedback = feedback
+        self.photos = photos
     }
 
     /// The answer of an engine to `command` on `hostID`.
@@ -45,14 +55,19 @@ final class DashboardSampleHost {
             }
             feedback[hostID]?[index].state = update.state
             return feedback[hostID].map { .success(.feedback($0[index])) } ?? .failure(DashboardCommandFailure("No feedback has this ID."))
+        case .readIdeaPhoto(let read):
+            guard let photo = photos[hostID]?.first(where: { $0.photoID == read.photoID }) else { return .failure(DashboardCommandFailure("No photo has this ID.")) }
+            return .success(.ideaPhotoData(photo))
         default:
             return .failure(DashboardCommandFailure("The fixture answers only the commands of ideas and feedback."))
         }
     }
 
-    /// The fixture's host in memory: its ideas and feedback on the host "home" of `fixture.json`.
+    /// The fixture's host in memory: its ideas, their photos and its feedback on the host "home" of `fixture.json`.
     static func fixture() -> DashboardSampleHost {
-        DashboardSampleHost(ideas: [Fixture.workHostID: DashboardSamples.ideas], feedback: [Fixture.workHostID: DashboardSamples.feedback])
+        DashboardSampleHost(
+            ideas: [Fixture.workHostID: DashboardSamples.ideas], feedback: [Fixture.workHostID: DashboardSamples.feedback],
+            photos: [Fixture.workHostID: DashboardSamples.photos])
     }
 }
 
@@ -64,7 +79,10 @@ enum DashboardSamples {
     private static let hour: Int64 = 3_600_000
     private static let day: Int64 = 86_400_000
 
-    private static func idea(_ id: String, at ms: Int64, _ source: String, title: String, body: String, summary: String, transcript: [String] = []) -> PWIdea {
+    private static func idea(
+        _ id: String, at ms: Int64, _ source: String, title: String, body: String, summary: String, transcript: [String] = [], editedMs: Int64 = 0,
+        url: String = "", photos: [PWIdeaPhotoData] = []
+    ) -> PWIdea {
         var idea = PWIdea()
         idea.ideaID = id
         idea.title = title
@@ -74,8 +92,26 @@ enum DashboardSamples {
         idea.source = source
         idea.createdMs = ms
         idea.deviceID = "device-iphone"
+        idea.editedMs = editedMs
+        idea.url = url
+        idea.photos = photos.map { data in
+            var photo = PWIdeaPhoto()
+            photo.photoID = data.photoID
+            photo.mediaType = data.mediaType
+            let size = DashboardSamplePhotos.size(of: data.data)
+            photo.width = UInt32(size.width)
+            photo.height = UInt32(size.height)
+            photo.bytes = UInt32(data.data.count)
+            return photo
+        }
         return idea
     }
+
+    /// Card A1503. The photos of the sample, with their bytes: the two screenshots of the morning digest.
+    static let photos: [PWIdeaPhotoData] = [
+        DashboardSamplePhotos.photo("b7e2c4a1-5d3f-4e8a-9c61-2f0a7d9e4b12", width: 390, height: 844, DashboardSamplePhotos.lockScreenSummary),
+        DashboardSamplePhotos.photo("d1f8a3c6-0b2e-4f7d-8a95-6c3e1b4d7f20", width: 800, height: 600, DashboardSamplePhotos.digestPage),
+    ].compactMap { $0 }
 
     static let ideas: [PWIdea] = [
         idea(
@@ -85,6 +121,7 @@ enum DashboardSamples {
                 - What finished, what failed, what waits for me, with one line each.
                 - A failed run says what it tried before it gave up.
                 - Approvals that waited all night come first.
+                - One card, as the iPhone's own summary does it: see the two screenshots.
                 """,
             summary: "A single digest at a set hour that sums up the night's work: finished, failed and waiting items, approvals first.",
             transcript: [
@@ -96,7 +133,13 @@ enum DashboardSamples {
                 "Agent: And the approvals that waited all night?",
                 "Owner: Those first. If an agent sat blocked for six hours I want to see that before anything else.",
                 "Agent: Saved.",
-            ]),
+            ],
+            // Card A1503. Edited on the phone after the walk: the two screenshots, and the page they come from.
+            editedMs: nowMs - 12 * minute, url: "https://developer.apple.com/design/human-interface-guidelines/notifications", photos: photos),
+        idea(
+            "c8d2e5f1-7a3b-4c96-8e14-5b9f0a2d6c3e", at: nowMs - 2 * hour - 47 * minute, "shared", title: "Usage-based billing for the price per Mac",
+            body: "Stripe can meter the Macs that run the engine each month. Read it before Friday's pricing call.",
+            summary: "", url: "https://docs.stripe.com/billing/subscriptions/usage-based"),
         idea(
             "0b9e7d3c-55f1-4b2a-8c64-2e7a9d1f3c20", at: nowMs - 6 * hour - 12 * minute, "typed", title: "Ask Strava for a partner key before their terms change",
             body: "Email the Strava partner team this week. The new terms start in January and the tie-break feature reads segment efforts.",
@@ -300,4 +343,175 @@ enum DashboardSamples {
             details: "The test run prints 4,000 lines and the output I get stops before the first failure. I reran with a filter to see it.",
             chat: "chat-ws-scaleway", workspace: "ws-scaleway", project: "p-pitlane"),
     ]
+}
+
+/// Card A1503. The sample's photos, drawn in code at their size in pixels and kept as JPEG, as the phone sends them:
+/// the iPhone's own summary on a lock screen, and the digest as the owner sees it, as a page.
+enum DashboardSamplePhotos {
+    /// A photo of `width` by `height` pixels painted by `paint` (the origin at the top left), as `read_idea_photo`
+    /// gives it; nil when the system cannot draw it.
+    static func photo(_ id: String, width: Int, height: Int, _ paint: (Painter) -> Void) -> PWIdeaPhotoData? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        paint(Painter(context: context, size: CGSize(width: width, height: height)))
+        let data = NSMutableData()
+        guard let image = context.makeImage(), let destination = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        var photo = PWIdeaPhotoData()
+        photo.photoID = id
+        photo.mediaType = "image/jpeg"
+        photo.data = data as Data
+        return photo
+    }
+
+    /// The size in pixels of a photo's bytes; zero when they are not an image.
+    static func size(of data: Data) -> CGSize {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return .zero }
+        return CGSize(width: width, height: height)
+    }
+
+    /// The colors of the two screenshots.
+    private static let white = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    private static let amber = CGColor(srgbRed: 1.0, green: 0.72, blue: 0.30, alpha: 1)
+    private static let red = CGColor(srgbRed: 1.0, green: 0.42, blue: 0.38, alpha: 1)
+    private static let green = CGColor(srgbRed: 0.36, green: 0.82, blue: 0.52, alpha: 1)
+    private static let blue = CGColor(srgbRed: 0.40, green: 0.62, blue: 1.0, alpha: 1)
+
+    private static func white(_ alpha: CGFloat) -> CGColor { CGColor(srgbRed: 1, green: 1, blue: 1, alpha: alpha) }
+    private static func ink(_ alpha: CGFloat) -> CGColor { CGColor(srgbRed: 0.11, green: 0.11, blue: 0.13, alpha: alpha) }
+
+    /// An iPhone's lock screen at 8:00 with the summary of the night as one card, at the phone's size in points.
+    static func lockScreenSummary(_ paint: Painter) {
+        let width = paint.size.width
+        paint.gradient(
+            [CGColor(srgbRed: 0.10, green: 0.13, blue: 0.25, alpha: 1), CGColor(srgbRed: 0.22, green: 0.17, blue: 0.36, alpha: 1),
+             CGColor(srgbRed: 0.06, green: 0.07, blue: 0.14, alpha: 1)])
+        // The status bar.
+        paint.text("8:00", x: 52, baseline: 36, size: 16, bold: true, color: white, align: .center)
+        for bar in 0..<4 {
+            let height = CGFloat(4 + bar * 2)
+            paint.fill(CGRect(x: 292 + CGFloat(bar) * 6, y: 34 - height, width: 4, height: height), radius: 1, color: white)
+        }
+        paint.stroke(CGRect(x: 324, y: 22, width: 26, height: 13), radius: 4, color: white(0.5))
+        paint.fill(CGRect(x: 326.5, y: 24.5, width: 17, height: 8), radius: 2, color: white)
+        paint.fill(CGRect(x: 351.5, y: 26, width: 2, height: 5), radius: 1, color: white(0.5))
+        // The date and the time.
+        paint.text("Friday 13 November", x: width / 2, baseline: 124, size: 19, bold: true, color: white(0.86), align: .center)
+        paint.text("8:00", x: width / 2, baseline: 214, size: 92, bold: true, color: white(0.94), align: .center)
+        // The card of the summary, a stack under it.
+        paint.fill(CGRect(x: 30, y: 650, width: width - 60, height: 22), radius: 18, color: white(0.07))
+        paint.fill(CGRect(x: 20, y: 640, width: width - 40, height: 22), radius: 20, color: white(0.11))
+        paint.fill(CGRect(x: 12, y: 286, width: width - 24, height: 364), radius: 24, color: CGColor(srgbRed: 0.30, green: 0.30, blue: 0.42, alpha: 0.92))
+        paint.fill(CGRect(x: 28, y: 304, width: 38, height: 38), radius: 9, color: blue)
+        paint.text("B", x: 47, baseline: 331, size: 21, bold: true, color: white, align: .center)
+        paint.text("Bastion", x: 78, baseline: 318, size: 13, bold: true, color: white(0.62))
+        paint.text("8:00", x: width - 30, baseline: 318, size: 13, bold: false, color: white(0.55), align: .right)
+        paint.text("Your night, in one read", x: 78, baseline: 340, size: 17, bold: true, color: white)
+        let rows: [(CGColor, String, String)] = [
+            (amber, "2 approvals waited all night", "Standings tie-break, since 1:12 AM"),
+            (red, "1 run failed", "pnpm install timed out after 120 s"),
+            (green, "6 runs finished", "Tie badge copy, glossary quiz and 4 more"),
+            (blue, "3 pull requests to review", "#412, #415 and #418"),
+        ]
+        for (index, row) in rows.enumerated() {
+            let top = 364 + CGFloat(index) * 68
+            if index > 0 { paint.fill(CGRect(x: 78, y: top, width: width - 108, height: 1), radius: 0, color: white(0.12)) }
+            paint.circle(center: CGPoint(x: 47, y: top + 27), radius: 6, color: row.0)
+            paint.text(row.1, x: 78, baseline: top + 30, size: 16, bold: true, color: white)
+            paint.text(row.2, x: 78, baseline: top + 51, size: 13.5, bold: false, color: white(0.66))
+        }
+        // The two buttons and the bar of the lock screen.
+        paint.circle(center: CGPoint(x: 70, y: 762), radius: 25, color: white(0.14))
+        paint.circle(center: CGPoint(x: width - 70, y: 762), radius: 25, color: white(0.14))
+        paint.fill(CGRect(x: width / 2 - 67, y: 826, width: 134, height: 5), radius: 2.5, color: white(0.86))
+    }
+
+    /// The digest as a page on the Mac: what waits, what failed, what finished, each counted. Its three columns sit in
+    /// the middle square, which the page's thumbnail shows.
+    static func digestPage(_ paint: Painter) {
+        let width = paint.size.width
+        paint.gradient([CGColor(srgbRed: 0.965, green: 0.957, blue: 0.94, alpha: 1), CGColor(srgbRed: 0.94, green: 0.93, blue: 0.91, alpha: 1)])
+        paint.text("FRIDAY 13 NOVEMBER · 8:00", x: width / 2, baseline: 70, size: 12, bold: true, color: ink(0.45), align: .center)
+        paint.text("While you slept", x: width / 2, baseline: 112, size: 32, bold: true, color: ink(1), align: .center)
+        paint.text("11 runs on 3 Macs. 2 things wait for you.", x: width / 2, baseline: 142, size: 15.5, bold: false, color: ink(0.6), align: .center)
+        let columns: [(CGColor, String, String, [(String, String)])] = [
+            (amber, "2", "Waiting for you", [("Approve git push", "Tie-break · 1:12 AM"), ("Answer a question", "Glossary quiz · 3:40 AM")]),
+            (red, "1", "Failed", [("Install timed out", "Admin · tried twice"), ("Cleared the cache", "then stopped, asked")]),
+            (green, "6", "Finished", [("Tie badge copy", "PR #412 opened"), ("Glossary quiz pace", "PR #415 opened")]),
+        ]
+        let gap: CGFloat = 14
+        let side = (width - paint.size.height) / 2 + 6
+        let column = (width - 2 * side - 2 * gap) / 3
+        for (index, item) in columns.enumerated() {
+            let left = side + CGFloat(index) * (column + gap)
+            let card = CGRect(x: left, y: 178, width: column, height: 334)
+            paint.fill(card.offsetBy(dx: 0, dy: 2), radius: 14, color: ink(0.05))
+            paint.fill(card, radius: 14, color: white)
+            paint.fill(CGRect(x: left, y: 178, width: column, height: 5), radius: 2.5, color: item.0)
+            paint.text(item.1, x: left + 16, baseline: 238, size: 40, bold: true, color: item.0)
+            paint.text(item.2, x: left + 16, baseline: 264, size: 14, bold: true, color: ink(0.78))
+            for (row, line) in item.3.enumerated() {
+                let top = 292 + CGFloat(row) * 62
+                paint.fill(CGRect(x: left + 16, y: top, width: column - 32, height: 1), radius: 0, color: ink(0.08))
+                paint.text(line.0, x: left + 16, baseline: top + 26, size: 13, bold: true, color: ink(0.9))
+                paint.text(line.1, x: left + 16, baseline: top + 45, size: 12, bold: false, color: ink(0.52))
+            }
+            if index == 2 { paint.text("and 4 more", x: left + 16, baseline: 440, size: 12.5, bold: false, color: ink(0.45)) }
+        }
+        paint.text("Approvals that waited come first.", x: width / 2, baseline: 556, size: 13, bold: false, color: ink(0.45), align: .center)
+    }
+
+    /// The few strokes the two screenshots need, on a context whose origin is at the top left.
+    struct Painter {
+        enum Align {
+            case left, center, right
+        }
+
+        let context: CGContext
+        let size: CGSize
+
+        func gradient(_ colors: [CGColor]) {
+            guard let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors as CFArray, locations: nil) else { return }
+            context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+        }
+
+        func fill(_ rect: CGRect, radius: CGFloat, color: CGColor) {
+            context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.setFillColor(color)
+            context.fillPath()
+        }
+
+        func stroke(_ rect: CGRect, radius: CGFloat, color: CGColor) {
+            context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.setStrokeColor(color)
+            context.setLineWidth(1)
+            context.strokePath()
+        }
+
+        func circle(center: CGPoint, radius: CGFloat, color: CGColor) {
+            context.setFillColor(color)
+            context.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius))
+        }
+
+        func text(_ string: String, x: CGFloat, baseline: CGFloat, size: CGFloat, bold: Bool, color: CGColor, align: Align = .left) {
+            guard let font = CTFontCreateUIFontForLanguage(bold ? .emphasizedSystem : .system, size, nil) else { return }
+            let attributes: [NSAttributedString.Key: Any] = [
+                NSAttributedString.Key(kCTFontAttributeName as String): font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
+            ]
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attributes))
+            let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            let left = align == .left ? x : align == .center ? x - width / 2 : x - width
+            context.textPosition = CGPoint(x: left, y: baseline)
+            CTLineDraw(line, context)
+        }
+    }
 }

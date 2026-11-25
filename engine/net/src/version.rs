@@ -13,7 +13,13 @@
 //! Search only adds to protocol 2 too (CONTRACTS-9.md section 3): a
 //! connection of version 1 gets no `search_files`, so no `search_results`.
 //! So do the ideas, the feedback and the voice of part 10 (CONTRACTS-10.md):
-//! commands 99 to 105, results 66 to 70.
+//! commands 99 to 105, results 66 to 70. And the talks of part 11
+//! (CONTRACTS-11.md, "Protocol rules"): commands 106 to 110, results 71 to
+//! 74, `talk_audio`, `talk_event` and the `talk:` stream with its
+//! `TalkReset`, which `conn.rs` refuses on version 1, so none of them ever
+//! goes to a client of version 1. And the photos of ideas of part 15
+//! (CONTRACTS-15.md, "Protocol rules"): commands 128 and 129, results 85
+//! and 86.
 //!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
 //! `prost` drops an unknown field (CONTRACTS.md 13, decision 3), and keeps an
@@ -112,6 +118,15 @@ pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineEr
                 | Body::SetVoiceKey(_)
                 | Body::StartVoice(_)
                 | Body::ReadIdea(_)
+                // Part 11 (CONTRACTS-11.md, "Protocol rules").
+                | Body::ListTalks(_)
+                | Body::ReadTalk(_)
+                | Body::ReadVoiceSettings(_)
+                | Body::SetVoiceSettings(_)
+                | Body::ListVoices(_)
+                // Part 15 (CONTRACTS-15.md, "Protocol rules").
+                | Body::PutIdeaPhoto(_)
+                | Body::ReadIdeaPhoto(_)
         )
     );
     if version < 2 && new_in_2 {
@@ -272,5 +287,43 @@ mod tests {
         assert!(check_command(2, &new).is_ok());
         let error = check_command(1, &new).expect_err("refused on version 1");
         assert_eq!(error.code, pb::ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn e1501_the_commands_of_part_15_need_protocol_2() {
+        for body in [
+            Body::PutIdeaPhoto(pb::PutIdeaPhoto::default()),
+            Body::ReadIdeaPhoto(pb::ReadIdeaPhoto::default()),
+        ] {
+            let command = pb::Command {
+                command_id: String::new(),
+                body: Some(body),
+            };
+            let error = check_command(1, &command).expect_err("refused on version 1");
+            assert_eq!(error.code, pb::ErrorCode::InvalidArgument);
+            assert!(check_command(2, &command).is_ok());
+        }
+    }
+
+    #[test]
+    fn e1101_the_commands_of_part_11_need_protocol_2() {
+        for body in [
+            Body::ListTalks(pb::ListTalks {}),
+            Body::ReadTalk(pb::ReadTalk::default()),
+            Body::ReadVoiceSettings(pb::ReadVoiceSettings {}),
+            Body::SetVoiceSettings(pb::SetVoiceSettings::default()),
+            Body::ListVoices(pb::ListVoices {}),
+        ] {
+            let command = pb::Command {
+                command_id: String::new(),
+                body: Some(body),
+            };
+            let error = check_command(1, &command).expect_err("refused on version 1");
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (pb::ErrorCode::InvalidArgument, "This command needs protocol 2.")
+            );
+            assert!(check_command(2, &command).is_ok());
+        }
     }
 }

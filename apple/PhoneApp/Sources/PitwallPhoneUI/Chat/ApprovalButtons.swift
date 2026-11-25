@@ -48,6 +48,9 @@ struct ApprovalButtons: View {
     /// The line in place of the buttons for a request that the phone cannot
     /// answer (9.1), word for word.
     static let answerOnMac = "Answer this on your Mac."
+    /// Card A725. In place of `answerOnMac` when the request holds an option
+    /// or a kind of choice that this build does not know (CONTRACTS-7.md 2.6).
+    static let needsNewerApp = "This request needs a newer Bastion. Answer it on the Mac, or update this phone."
     /// The line under the buttons when the last answer failed (the lead's
     /// words, card A716 round 2).
     static let answerFailedLine = "Your answer did not reach your Mac. Try again."
@@ -78,7 +81,8 @@ struct ApprovalButtons: View {
     /// value of `options` or a `kind` of a choice that the phone does not
     /// know (2.5), or more than `Limits.approvalChoicesMax` choices, shows no
     /// button and the line `answerOnMac` (also for the faults of
-    /// `buttons(for:)`). Every button is off while `catchingUp` (section 10)
+    /// `buttons(for:)`); card A725: `needsNewerApp` in its place when a value
+    /// is unknown (`ApprovalChoices.needsNewerApp`). Every button is off while `catchingUp` (section 10)
     /// and while `answering` is set (`PhoneModel.answersOnTheirWay`): the
     /// button of that answer shows that it is sent. `answerFailed`
     /// (`PhoneModel.failedAnswers`) shows `answerFailedLine` under the
@@ -243,7 +247,7 @@ struct ApprovalButtons: View {
                 if showsFailure { failure }
             }
         } else {
-            onMac
+            onMac(ApprovalChoices.needsNewerApp(live.request) ? Self.needsNewerApp : Self.answerOnMac)
         }
     }
 
@@ -314,13 +318,13 @@ struct ApprovalButtons: View {
     /// not read as one, with the mark of the card and the line in the main
     /// text color, so that the owner sees at once that this card has no
     /// button.
-    private var onMac: some View {
+    private func onMac(_ line: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: A.titleGap) {
             Image(systemName: "laptopcomputer")
                 .phoneFont(A.icon)
                 .foregroundStyle(C.orange)
                 .accessibilityHidden(true)
-            Text(Self.answerOnMac)
+            Text(line)
                 .phoneFont(A.buttonSize, .medium)
                 .foregroundStyle(C.text)
                 .multilineTextAlignment(.center)

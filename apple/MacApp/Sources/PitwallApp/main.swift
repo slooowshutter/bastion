@@ -42,6 +42,8 @@ import PitwallMacUI
 //                                              looking, organization, moving, done or failed
 //   PitwallApp --fixture --add-machine [state] the dock window with "Add a machine" over it (card A926): start, ready (the default,
 //                                              a probe that passed), failing (checks that need you), installing or installed
+//   PitwallApp --fixture --newer-host          the dock window with Home Mac newer than this app (card A725): the banner
+//                                              under the title bar, and the approval's note of an option this build cannot show
 //   PitwallApp --fixture --moved-rows [sheet]  the dock window with a workspace that moves and one that moved in its list (card
 //                                              A926); old-copy opens "Remove the old copy…" of the moved one, old-copy-changed
 //                                              its second question
@@ -50,7 +52,7 @@ import PitwallMacUI
 //                                              or done. Help → Get Started opens the tab in the app
 //   PitwallApp --fixture --dashboard [page]    the dock window with the Dashboard's tab filling it (card A955), on that page:
 //                                              overview (the default), needs-you, agents, machines, tools, habits, usage,
-//                                              memory, ideas or feedback (card A1002: the ideas and feedback of a host in
+//                                              memory, ideas, talks or feedback (cards A1002 and A1102: the ideas, talks and feedback of a host in
 //                                              memory), at the fixture's moment. Shell → Dashboard, "+" and the command bar open
 //                                              it in the app and in every fixture
 //   PitwallApp --fixture --tour [step]         the one-minute tour on the sample (card A962), from that step: 1 to 6, or
@@ -383,7 +385,7 @@ MainActor.assumeIsolated {
             kept = [controller]
         } else {
             // The window of Graphite Dock (v11), card A905; the only one since card A920.
-            let dock = try Fixture.dockWindow(style: style)
+            let dock = try Fixture.dockWindow(style: style, newerHost: arguments.contains("--newer-host"))
             if let text = value(after: "--palette") {
                 // Card A922. The sample's file is open, as after a click in Files, with the chat in front again: the
                 // bar has a file in front for `:` and `@`, and a recent file.

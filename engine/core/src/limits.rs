@@ -967,3 +967,133 @@ pub const FEEDBACK_LIST_MAX: usize = 500;
 /// The call to ElevenLabs of `start_voice`, connect and answer together
 /// (CONTRACTS-10.md section 4).
 pub const VOICE_START_TIMEOUT: Duration = Duration::from_secs(10);
+
+// The voice agent, version 2: CONTRACTS-11.md section 1. Each is also in
+// `Limits.swift`.
+
+/// The `pcm` of one `talk_audio`, in bytes (0.5 s of 16 kHz 16 bit mono).
+pub const TALK_AUDIO_MAX_BYTES: usize = 16_000;
+
+/// Pieces of the agent's audio that wait for the phone; a new one is
+/// dropped when the queue is full (CONTRACTS-11.md 3.4).
+pub const TALK_AUDIO_QUEUE: usize = 64;
+
+/// No `talk_audio` for this long: the phone is gone and the part ends.
+pub const TALK_NO_AUDIO_END: Duration = Duration::from_secs(30);
+
+/// The `text` of one line of a talk, in UTF-8 bytes, cut at a character
+/// boundary.
+pub const TALK_LINE_MAX_BYTES: usize = 16_384;
+
+/// Lines of one talk; later lines are not stored.
+pub const TALK_LINES_MAX: usize = 4_000;
+
+/// `first_line` of a talk in a list, in UTF-8 bytes.
+pub const TALK_FIRST_LINE_MAX_BYTES: usize = 200;
+
+/// Talks in one `talks` (`list_talks`).
+pub const TALK_LIST_MAX: usize = 500;
+
+/// Encoded `talks` of one `talks` (768 KiB, below `MAX_MESSAGE_FRAME`).
+pub const TALK_LIST_BYTES: usize = 786_432;
+
+/// The earlier lines that a resume gives the agent, in UTF-8 bytes: the
+/// newest whole lines that fit (CONTRACTS-11.md 3.7).
+pub const TALK_RESUME_CONTEXT_BYTES: usize = 65_536;
+
+/// After a part ends, when the host asks ElevenLabs for its title and
+/// summary, each counted from the end (CONTRACTS-11.md 3.6).
+pub const TALK_SUMMARY_WAITS: [Duration; 3] = [Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600)];
+
+/// `voice_name` of the voice settings, in UTF-8 bytes, after the trim.
+pub const VOICE_NAME_MAX_BYTES: usize = 100;
+
+/// Voices in one `voices` (one page of ElevenLabs).
+pub const VOICES_MAX: usize = 100;
+
+/// The voice when none is stored (Emma, as `deploy/voice-agent/agent.json`).
+pub const VOICE_DEFAULT_ID: &str = "56bWURjYFHyYyVf490Dp";
+
+/// The name of `VOICE_DEFAULT_ID`.
+pub const VOICE_DEFAULT_NAME: &str = "Emma";
+
+/// The music step when none is stored, as `MusicDuck.standard` of version 1.
+pub const VOICE_DEFAULT_MUSIC: &str = "more";
+
+/// Credits left below which a refusal of ElevenLabs (close 3000) is said to
+/// be credits that ran out (CONTRACTS-11.md 3.2): about one minute of talk,
+/// at the 399 credits of a talk of 25 s measured on 22 Nov 2026. It refused
+/// with 123 left: the Starter plan of 23 Nov carried those 123 over (its
+/// limit is 30,123), so zero left is not the line.
+pub const VOICE_CREDITS_LOW: i64 = 1_000;
+
+/// `web_search` of the voice agent (card EV1): the run of Claude Code that
+/// searches is killed after this long, and the agent hears an error. Below
+/// the 60 s that `deploy/voice-agent/agent.json` gives ElevenLabs to wait.
+pub const VOICE_WEB_SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// The turns that the run of `web_search` may take (`--max-turns`): a
+/// search or two, and the answer.
+pub const VOICE_WEB_SEARCH_TURNS: u32 = 4;
+
+/// The answer of `web_search`, in UTF-8 bytes: more is cut at a character.
+/// Two to four spoken sentences are far below it.
+pub const VOICE_WEB_SEARCH_ANSWER_MAX_BYTES: usize = 2_000;
+
+/// Each git command of the to-do tools of the voice agent (cards EV1,
+/// EV2): the fetch of the to-do file, with the wait for the project's turn,
+/// and each read.
+pub const VOICE_TODO_GIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the text of a project's to-do file is used again before it is
+/// fetched again.
+pub const VOICE_TODO_CACHE: Duration = Duration::from_secs(60);
+
+/// One answer of `list_todos` (card EV2), in UTF-8 bytes: the lines past it
+/// are left out, and a last line says how many and their numbers. About
+/// 200 titles, more than twice the owner's list of 23 Nov.
+pub const VOICE_TODO_LIST_MAX_BYTES: usize = 16_000;
+
+/// The text of one answer of `read_todo`, in UTF-8 bytes: a longer section
+/// is cut at a line, and the agent is told to ask for a part.
+pub const VOICE_TODO_READ_MAX_BYTES: usize = 6_000;
+
+/// `add_todo` and `change_todo` (card EV2): the workspaces, each with a chat
+/// that opens a pull request of the to-do file, that one talk may start in
+/// `VOICE_TODO_STARTS_WINDOW`.
+pub const VOICE_TODO_STARTS_PER_HOUR: usize = 5;
+
+/// The window that `VOICE_TODO_STARTS_PER_HOUR` counts in: an hour.
+pub const VOICE_TODO_STARTS_WINDOW: Duration = Duration::from_secs(3_600);
+
+/// The owner's yes that `add_todo` and `change_todo` need (card EV2): his
+/// newest line of the talk, after the agent's, of at most this many words.
+pub const VOICE_TODO_YES_MAX_WORDS: usize = 6;
+
+/// How long `add_todo` and `change_todo` wait for the name of the new
+/// workspace; past it they answer without the name.
+pub const VOICE_TODO_NAME_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the new workspace of `add_todo` and `change_todo` may take to be
+/// ready; past it, its chat is not started and the log says why.
+pub const VOICE_TODO_READY_WAIT: Duration = Duration::from_secs(600);
+
+// Ideas on the iPhone, version 2: CONTRACTS-15.md section 1. Each is also in
+// `Limits.swift`.
+
+/// `data` of one `put_idea_photo` (896 KiB): one photo is one command, below
+/// `MAX_MESSAGE_FRAME` with room for the rest of the frame.
+pub const IDEA_PHOTO_MAX_BYTES: usize = 917_504;
+
+/// The photos of one idea.
+pub const IDEA_PHOTOS_MAX: usize = 10;
+
+/// `width` and `height` of a photo, each, in pixels.
+pub const IDEA_PHOTO_MAX_EDGE: u32 = 4_096;
+
+/// A photo that no saved idea lists is removed after this (7 days), in
+/// milliseconds (CONTRACTS-15.md 2.2).
+pub const IDEA_PHOTO_UNPLACED_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
+/// `url` of an idea, in UTF-8 bytes.
+pub const IDEA_URL_MAX_BYTES: usize = 2_048;

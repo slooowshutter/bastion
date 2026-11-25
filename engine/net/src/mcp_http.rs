@@ -435,7 +435,7 @@ impl Default for SseReader {
 
 /// A connection to one HTTP or HTTPS server.
 #[allow(clippy::large_enum_variant)]
-enum Io {
+pub(crate) enum Io {
     Plain(TcpStream),
     Tls(tokio_rustls::client::TlsStream<TcpStream>),
 }
@@ -528,6 +528,17 @@ fn tls_error(error: &io::Error, at: &str) -> HttpError {
         at: at.to_string(),
         cause: error.to_string(),
     }
+}
+
+/// TCP, and TLS for `https`, to the host of `url`, within `connect`: what
+/// the socket of ElevenLabs runs on (`eleven.rs`, CONTRACTS-11.md 3.2 step
+/// 4), with the URL rule and the TLS of every request here.
+/// `allow_loopback_http` as in `request`.
+pub(crate) async fn open_stream(url: &str, allow_loopback_http: bool, connect: Duration) -> Result<Io, HttpError> {
+    let info = UrlInfo::parse(url, allow_loopback_http)?;
+    let tls = if info.https { Some(tls_config(&info.at)?) } else { None };
+    let waits = HttpWaits { connect, answer: connect };
+    open(&info, tls.as_ref(), waits).await
 }
 
 /// TCP and TLS within the connect wait (6.3 rule 8).

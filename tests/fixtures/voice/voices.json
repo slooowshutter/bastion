@@ -1,0 +1,39 @@
+{
+  "voices": [
+    {
+      "voice_id": "56bWURjYFHyYyVf490Dp",
+      "name": "Emma",
+      "category": "professional",
+      "description": " Warm and clear, for long talks. ",
+      "labels": {"accent": "british", "age": "middle_aged", "gender": "female"},
+      "preview_url": "https://storage.googleapis.com/test-previews/emma.mp3",
+      "settings": null,
+      "samples": null,
+      "fine_tuning": {"is_allowed_to_fine_tune": false, "state": {}},
+      "available_for_tiers": [],
+      "high_quality_base_model_ids": ["eleven_v4_turbo"],
+      "is_owner": false
+    },
+    {
+      "voice_id": "test-voice-two",
+      "name": "Ava",
+      "category": "premade",
+      "description": null,
+      "labels": {"accent": "american", "descriptive": "calm", "age": "young"},
+      "preview_url": "https://storage.googleapis.com/test-previews/ava.mp3"
+    },
+    {
+      "name": "A voice with no ID"
+    },
+    {
+      "voice_id": "test-voice-three",
+      "name": "Bo",
+      "description": "",
+      "labels": {},
+      "preview_url": null
+    }
+  ],
+  "has_more": false,
+  "total_count": 4,
+  "next_page_token": null
+}

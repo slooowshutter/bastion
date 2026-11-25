@@ -4,21 +4,21 @@ import Observation
 import PitwallKit
 import os
 
-// Card A1001 (CONTRACTS-10.md 5.3). One talk with the voice agent: Talk asks
-// the host for a signed address (`start_voice`), opens it, and speaks
-// ElevenLabs' Agents WebSocket protocol until Stop, the socket's close, a
-// call or an error. The talk keeps its transcript, "Owner: …" and
-// "Agent: …", and answers the agent's client tools.
+// Card A1101 (CONTRACTS-11.md 7.1, 7.2 and 7.4). One talk with the voice
+// agent, version 2: the phone is a mic, a speaker and a screen. Talk
+// subscribes `talk:<new id>` on the connection of the ideas host, Resume
+// `talk:<its id>`; the host runs the agent and its tools, stores every line,
+// and sends back the agent's audio, the lines, the interruptions, the ideas
+// it saved and the end. The phone never speaks to ElevenLabs.
 
 let voiceLog = Logger(subsystem: "dev.pitwall.phone", category: "voice")
 
 /// What the log of the voice code says of an error.
 enum VoiceLog {
     /// Only the domain and the code of `error`. Never its description: the
-    /// description of a `URLError` holds the address that failed, and for
-    /// the socket that is the signed `wss://` address of the talk, which is
-    /// a credential while it lives. No log of the voice code holds that
-    /// address or its query.
+    /// description of a `URLError` holds the address that failed (a preview
+    /// of a voice, or once the signed address of a talk), and what a host
+    /// answers may quote what was said. No log of the voice code holds them.
     static func cause(_ error: any Error) -> String {
         let error = error as NSError
         return "\(error.domain) \(error.code)"
@@ -29,27 +29,53 @@ enum VoiceLog {
 enum VoiceTalkPhase: Equatable, Sendable {
     /// No talk: the Talk button.
     case idle
-    /// Talk was tapped: the host, the mic and the socket are on their way.
+    /// Talk was tapped: the mic and the host's answer are on their way.
     case connecting
     /// The agent listens and speaks.
     case talking
 }
 
-/// How the last talk ended, when it was not Stop.
+/// How the last talk ended, when it was not Stop (7.2).
 enum VoiceTalkEnd: Equatable, Sendable {
-    /// The agent closed the talk (its time ran out, or a long silence).
-    case closed
-    /// A call, or another app that took the sound (5.5).
+    /// The agent ended it: `end_call`, its silence or its time limit.
+    case agent
+    /// The connection of the phone ended, or left `ready`, during the talk.
+    case lost
+    /// Another talk started or resumed on the host.
+    case replaced
+    /// The engine of the host stopped.
+    case hostRestarted
+    /// A call, or another app that took the sound.
     case interrupted
-    /// Anything else, in one line.
+    /// Anything else, in one line: the host's message, the mic.
     case failed(String)
 
-    /// The line under the Talk button.
-    var text: String {
+    /// The end that the host told, or nil for Stop.
+    init?(_ ended: PWTalkEnded) {
+        switch ended.reason {
+        case .agent: self = .agent
+        case .phoneLost: self = .lost
+        case .replaced: self = .replaced
+        case .engineStopped: self = .hostRestarted
+        case .elevenlabsLost:
+            self = .failed(ended.message.isEmpty ? "The connection to the voice agent was lost." : ended.message)
+        case .failed: self = .failed(ended.message.isEmpty ? "The talk failed." : ended.message)
+        case .stopped: return nil
+        // A reason this build does not know still ends the talk with a line.
+        case .unspecified, .UNRECOGNIZED: self = .failed("The talk ended.")
+        }
+    }
+
+    /// The line under the Talk button; `host` is the name of the ideas host.
+    func text(host: String) -> String {
+        let name = host.isEmpty ? "your Mac" : host
         switch self {
-        case .closed: "The voice agent ended the talk."
-        case .interrupted: "A call ended the talk. What was said is kept."
-        case .failed(let reason): reason
+        case .agent: return "The voice agent ended the talk."
+        case .lost: return "Lost \(name). Everything said until then is saved."
+        case .replaced: return "Another talk started."
+        case .hostRestarted: return "\(name) restarted. Everything said until then is saved."
+        case .interrupted: return "A call ended the talk. Everything said until then is saved."
+        case .failed(let reason): return reason
         }
     }
 
@@ -59,195 +85,182 @@ enum VoiceTalkEnd: Equatable, Sendable {
     }
 }
 
-/// What a talk drives: the socket. The app gives `VoiceSocket`; tests record.
-@MainActor
-protocol VoiceLine: AnyObject {
-    func send(_ message: VoiceClientMessage)
-    /// The same, from the audio thread: the pieces of the mic.
-    var sender: @Sendable (VoiceClientMessage) -> Void { get }
-    func close()
-}
-
 @MainActor
 @Observable
 final class VoiceTalk {
     private(set) var phase = VoiceTalkPhase.idle
-    /// The transcript of the talk on screen, or of the last one: one
-    /// "Owner: …" or "Agent: …" line for each turn.
-    private(set) var lines: [String] = []
+    /// The lines of the talk on screen, or of the last one, by `seq`: a
+    /// correction replaces its line.
+    private(set) var lines: [PhoneTalkLine] = []
     /// How the last talk ended, when it was not Stop.
     private(set) var end: VoiceTalkEnd?
+    /// The talk on screen, or the last one; nil before the first.
+    private(set) var talkID: String?
+    /// The title of a talk that was resumed: the panel shows it while it runs.
+    private(set) var title: String?
+    /// The talk was asked of the host: every end line but the one of the
+    /// microphone's permission gets Resume, which takes it up again or
+    /// tries it once more (7.2).
+    private(set) var resumable = false
 
     @ObservationIgnored let store: IdeasStore
-    @ObservationIgnored private let hosts: @MainActor () -> [PhoneHost]
-    @ObservationIgnored private let facts: @MainActor () -> [String: PhoneChatFacts]
+    /// The voice settings of the host: the music step of the sound (7.5).
+    @ObservationIgnored let settings: VoiceSettingsStore
     @ObservationIgnored private let permission: @MainActor () async -> Bool
-    @ObservationIgnored private let makeLine: @MainActor (URL, VoiceTalk, Int) -> any VoiceLine
-    @ObservationIgnored private let makeSound: @MainActor () -> any VoiceSound
+    @ObservationIgnored private let makeSound: (@MainActor () -> any VoiceSound)?
 
     @ObservationIgnored private var number = 0
-    @ObservationIgnored private var line: (any VoiceLine)?
+    @ObservationIgnored private var link: TalkLink?
     @ObservationIgnored private var sound: (any VoiceSound)?
-    /// The speech of the agent up to this event was cut off: older audio
-    /// that still comes is dropped.
-    @ObservationIgnored private var interruptedAt = 0
+    @ObservationIgnored private var whenIdle: [@MainActor () -> Void] = []
 
-    /// - `hosts`, `facts`: the phone's model, for `workspaces_status`.
+    /// - `settings`: the voice settings of the host; a new store on the
+    ///   host of `store` when not given.
     /// - `permission`: asks for the mic once; false when the owner refused.
-    /// - `makeLine`: the socket of a signed address, which hands each text
-    ///   frame and its end to the talk of that number.
-    /// - `makeSound`: the sound of one talk.
+    /// - `makeSound`: the sound of one talk; `VoiceAudio` at the music step
+    ///   of the settings when not given.
     init(
-        store: IdeasStore, hosts: @escaping @MainActor () -> [PhoneHost], facts: @escaping @MainActor () -> [String: PhoneChatFacts],
+        store: IdeasStore, settings: VoiceSettingsStore? = nil,
         permission: @escaping @MainActor () async -> Bool = VoiceTalk.microphonePermission,
-        makeLine: @escaping @MainActor (URL, VoiceTalk, Int) -> any VoiceLine = { VoiceSocket(url: $0, talk: $1, number: $2) },
-        makeSound: @escaping @MainActor () -> any VoiceSound = { VoiceAudio() }
+        makeSound: (@MainActor () -> any VoiceSound)? = nil
     ) {
         self.store = store
-        self.hosts = hosts
-        self.facts = facts
+        self.settings = settings ?? VoiceSettingsStore(host: store.host)
         self.permission = permission
-        self.makeLine = makeLine
         self.makeSound = makeSound
+        self.settings.talking = { [weak self] in self?.phase != .idle }
+        self.settings.musicChanged = { [weak self] music in self?.sound?.setMusic(music) }
     }
 
-    /// The transcript until now, one line for each turn.
-    var transcript: String { lines.joined(separator: "\n") }
+    /// A talk runs or starts: the app keeps its connections in the
+    /// background (7.4).
+    var isRunning: Bool { phase != .idle }
 
-    /// Talk: the mic, `start_voice`, then the socket. Nothing while a talk runs.
+    /// The talk until now, one "Owner: …" or "Agent: …" line for each.
+    var transcript: [String] { lines.map(\.spoken) }
+
+    /// Talk: a new talk. Nothing while one runs, or while the ideas host is
+    /// not ready (the button is dimmed, 7.3).
     func start() {
-        guard phase == .idle else { return }
-        number += 1
-        let current = number
-        lines = []
-        end = nil
-        interruptedAt = 0
-        phase = .connecting
-        Task { await self.open(current) }
+        begin(talkID: PitwallID.make(), title: nil)
     }
 
-    /// Stop: the socket closes, the sound stops; the transcript stays.
-    /// The owner picked another step for the music: the talk that runs
-    /// takes it at once; the next one reads it from the phone.
-    func setMusic(_ music: MusicDuck) {
-        sound?.setMusic(music)
+    /// Resume: a new part of a past talk (7.7). Its title shows on the panel
+    /// while it runs; its new lines take the next numbers of the talk.
+    func resume(talkID: String, title: String) {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        begin(talkID: talkID, title: title.isEmpty ? nil : title)
     }
 
+    /// Stop: the stream is unsubscribed and the sound stops; the lines stay.
     func stop() {
         finish(number, nil)
     }
 
-    private func open(_ current: Int) async {
+    /// `action` runs once when no talk runs: at once when none does.
+    func onIdle(_ action: @escaping @MainActor () -> Void) {
+        if phase == .idle { action() } else { whenIdle.append(action) }
+    }
+
+    private func begin(talkID: String, title: String?) {
+        guard phase == .idle, store.hostReady else { return }
+        number += 1
+        let current = number
+        self.talkID = talkID
+        self.title = title
+        lines = []
+        end = nil
+        resumable = false
+        phase = .connecting
+        Task { await self.run(current, talkID: talkID) }
+    }
+
+    /// The mic, then the stream of the talk until its end.
+    private func run(_ current: Int, talkID: String) async {
         guard await permission() else {
             finish(current, .failed("Bastion needs the microphone. Turn it on in Settings, Privacy, Microphone."))
             return
         }
-        let url: URL
-        do {
-            url = try await signedAddress()
-        } catch {
-            voiceLog.error("start_voice failed: \(VoiceLog.cause(error), privacy: .public)")
-            finish(current, .failed(IdeasStore.reason(error, host: store.hostName)))
+        guard current == number, phase == .connecting else { return }
+        let link = await store.host.talk(talkID)
+        guard current == number, phase == .connecting else {
+            link.stop()
             return
         }
-        guard current == number, phase == .connecting else { return }
-        let line = makeLine(url, self, current)
-        self.line = line
-        line.send(.initiation)
-    }
-
-    /// `start_voice` on the host of the ideas: its signed `wss://` address.
-    private func signedAddress() async throws -> URL {
-        guard store.host.isReady() else { throw IdeasError.notConnected(host: store.hostName) }
-        let result = try await store.host.run(.startVoice(PWStartVoice()))
-        switch result.result {
-        case .voiceSession(let session)?:
-            guard let url = URL(string: session.signedURL), url.scheme == "wss" else { throw IdeasError.unexpected }
-            return url
-        case .error(let error)?:
-            throw IdeasError.refused(error.message)
-        default:
-            throw IdeasError.unexpected
+        self.link = link
+        resumable = true
+        for await event in link.events {
+            received(event, talk: current)
         }
+        // The stream ended with no word of an end: its connection is gone.
+        finish(current, .lost)
     }
 
-    /// One text frame of the socket of talk `current`.
-    func received(_ text: String, talk current: Int) {
+    private func received(_ event: TalkStreamEvent, talk current: Int) {
         guard current == number, phase != .idle else { return }
-        do {
-            handle(try VoiceServerMessage.parse(text))
-        } catch {
-            // One bad frame does not end the talk.
-            voiceLog.error("a frame of the voice agent was dropped: \(VoiceLog.cause(error), privacy: .public)")
-        }
-    }
-
-    /// The socket of talk `current` ended: `nil` when it was closed by the
-    /// agent with a normal close, else the reason.
-    func closed(talk current: Int, reason: VoiceTalkEnd) {
-        finish(current, reason)
-    }
-
-    func handle(_ message: VoiceServerMessage) {
-        switch message {
-        case .metadata(_, let output, let input):
-            guard phase == .connecting, let line else { return }
-            let sound = makeSound()
-            self.sound = sound
-            let current = number
-            do {
-                let send = line.sender
-                try sound.start(
-                    input: input, output: output, chunk: { send(.audio($0)) },
-                    ended: { [weak self] reason in self?.finish(current, reason) })
-                phase = .talking
-            } catch {
-                voiceLog.error("the sound of the talk did not start: \(VoiceLog.cause(error), privacy: .public)")
-                finish(current, .failed("The microphone did not start: \(error)"))
-            }
-        case .audio(let eventID, let data):
-            guard eventID == 0 || eventID > interruptedAt else { return }
-            sound?.play(data)
-        case .userTranscript(let text):
-            add("Owner", text)
-        case .agentResponse(let text):
-            add("Agent", text)
-        case .agentResponseCorrection(let original, let corrected):
-            if let index = lines.lastIndex(of: "Agent: " + original.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                lines[index] = "Agent: " + corrected.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        case .interruption(let eventID):
-            interruptedAt = max(interruptedAt, eventID)
+        switch event {
+        case .reset:
+            startSound(current)
+        case .event(.audio(let pcm)):
+            sound?.play(pcm)
+        case .event(.line(let line)):
+            add(PhoneTalkLine(line))
+        case .event(.interruption):
             sound?.flush()
-        case .ping(let eventID):
-            line?.send(.pong(eventID: eventID))
-        case .clientToolCall(let call):
-            let answer = VoiceTools.answer(call, store: store, transcript: transcript, hosts: hosts(), facts: facts(), now: Date())
-            if call.expectsResponse {
-                line?.send(.toolResult(callID: call.callID, result: answer.text, isError: answer.isError))
-            }
-        case .ignored:
-            break
+        case .event(.ideaSaved(let idea)):
+            store.keep(talkIdea: idea)
+        case .event(.ended(let ended)):
+            finish(current, VoiceTalkEnd(ended))
+        case .failed(_, let message):
+            finish(current, .failed(message))
+        case .lost:
+            finish(current, .lost)
         }
     }
 
-    private func add(_ who: String, _ text: String) {
-        let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !said.isEmpty else { return }
-        lines.append("\(who): \(said)")
+    /// The reset came: the part runs, and the sound starts (16 kHz both ways).
+    private func startSound(_ current: Int) {
+        guard phase == .connecting, let link else { return }
+        let sound = makeSound?() ?? VoiceAudio(plan: .talk(settings.music))
+        self.sound = sound
+        do {
+            try sound.start(
+                input: .standard, output: .standard, chunk: link.send,
+                ended: { [weak self] reason in self?.finish(current, reason) })
+            phase = .talking
+        } catch {
+            voiceLog.error("the sound of the talk did not start: \(VoiceLog.cause(error), privacy: .public)")
+            // A system error describes itself for developers: the owner gets a line of his own.
+            finish(current, .failed((error as? VoiceAudioError)?.description ?? "The microphone did not start."))
+        }
     }
 
-    /// Ends talk `current` once: the socket and the sound stop, the
-    /// transcript stays. `reason` nil is Stop.
+    /// A new line, or a correction of one (the same `seq`).
+    private func add(_ line: PhoneTalkLine) {
+        guard !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if let index = lines.firstIndex(where: { $0.seq == line.seq }) {
+            lines[index] = line
+        } else {
+            lines.insert(line, at: lines.firstIndex { $0.seq > line.seq } ?? lines.endIndex)
+        }
+    }
+
+    /// Ends talk `current` once: the stream and the sound stop, the lines
+    /// stay. `reason` nil is Stop. The lists then show what the talk saved.
     private func finish(_ current: Int, _ reason: VoiceTalkEnd?) {
         guard current == number, phase != .idle else { return }
         phase = .idle
         end = reason
-        let (line, sound) = (self.line, self.sound)
-        self.line = nil
+        let (link, sound) = (self.link, self.sound)
+        self.link = nil
         self.sound = nil
-        line?.close()
+        link?.stop()
         sound?.stop()
+        let store = store
+        Task { await store.refreshAll() }
+        let waiting = whenIdle
+        whenIdle = []
+        for action in waiting { action() }
     }
 
     /// The permission of the mic: asked once, then the answer of Settings.
@@ -257,69 +270,5 @@ final class VoiceTalk {
         #else
         false
         #endif
-    }
-}
-
-/// The socket of one talk, on `URLSessionWebSocketTask`.
-@MainActor
-final class VoiceSocket: VoiceLine {
-    private let task: URLSessionWebSocketTask
-    private weak var talk: VoiceTalk?
-    private let number: Int
-    private var closing = false
-    let sender: @Sendable (VoiceClientMessage) -> Void
-
-    init(url: URL, talk: VoiceTalk, number: Int) {
-        let task = URLSession.shared.webSocketTask(with: url)
-        self.task = task
-        self.talk = talk
-        self.number = number
-        sender = { message in
-            task.send(.string(message.json)) { error in
-                if let error { voiceLog.error("a message to the voice agent was not sent: \(VoiceLog.cause(error), privacy: .public)") }
-            }
-        }
-        task.resume()
-        Task { await self.read() }
-    }
-
-    func send(_ message: VoiceClientMessage) {
-        sender(message)
-    }
-
-    func close() {
-        closing = true
-        task.cancel(with: .normalClosure, reason: nil)
-    }
-
-    private func read() async {
-        while true {
-            do {
-                switch try await task.receive() {
-                case .string(let text): talk?.received(text, talk: number)
-                case .data(let data): talk?.received(String(decoding: data, as: UTF8.self), talk: number)
-                @unknown default: break
-                }
-            } catch {
-                guard !closing else { return }
-                let reason = Self.reason(code: task.closeCode, text: task.closeReason, error: error)
-                voiceLog.notice("the socket of the voice agent ended: \(VoiceLog.cause(error), privacy: .public)")
-                talk?.closed(talk: number, reason: reason)
-                return
-            }
-        }
-    }
-
-    /// The end of the socket in one line: a normal close of the agent, its
-    /// own reason, or a lost connection.
-    static func reason(code: URLSessionWebSocketTask.CloseCode, text: Data?, error: any Error) -> VoiceTalkEnd {
-        switch code {
-        case .normalClosure, .goingAway: return .closed
-        case .invalid:
-            return .failed("The connection to the voice agent was lost.")
-        default:
-            let said = text.map { String(decoding: $0, as: UTF8.self) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return .failed("The voice agent closed the talk" + (said.isEmpty ? " (code \(code.rawValue))." : ": \(said)"))
-        }
     }
 }

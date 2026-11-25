@@ -325,6 +325,45 @@ public enum Limits {
     /// The call to ElevenLabs of `start_voice`, in seconds (`VOICE_START_TIMEOUT`).
     public static let voiceStartTimeout: TimeInterval = 10
 
+    // The voice agent, version 2: CONTRACTS-11.md section 1. Each is also in
+    // `limits.rs`.
+
+    /// The `pcm` of one `talk_audio`, in bytes (`TALK_AUDIO_MAX_BYTES`).
+    public static let talkAudioMaxBytes = 16_000
+    /// Pieces of the agent's audio that wait for the phone (`TALK_AUDIO_QUEUE`).
+    public static let talkAudioQueue = 64
+    /// No `talk_audio` for this long ends the part, in seconds (`TALK_NO_AUDIO_END`).
+    public static let talkNoAudioEnd: TimeInterval = 30
+    /// The `text` of one line of a talk, in UTF-8 bytes (`TALK_LINE_MAX_BYTES`).
+    public static let talkLineMaxBytes = 16_384
+    /// Lines of one talk (`TALK_LINES_MAX`).
+    public static let talkLinesMax = 4_000
+    /// `first_line` of a talk in a list, in UTF-8 bytes (`TALK_FIRST_LINE_MAX_BYTES`).
+    public static let talkFirstLineMaxBytes = 200
+    /// Talks in one `talks` (`TALK_LIST_MAX`).
+    public static let talkListMax = 500
+    /// Encoded `talks` of one `talks`, in bytes (`TALK_LIST_BYTES`).
+    public static let talkListBytes = 786_432
+    /// The earlier lines that a resume gives the agent, in UTF-8 bytes
+    /// (`TALK_RESUME_CONTEXT_BYTES`).
+    public static let talkResumeContextBytes = 65_536
+    /// After a part ends, when the host asks for its title and summary, in
+    /// seconds from the end (`TALK_SUMMARY_WAITS`).
+    public static let talkSummaryWaits: [TimeInterval] = [30, 120, 600]
+    /// `voice_name` of the voice settings, in UTF-8 bytes (`VOICE_NAME_MAX_BYTES`).
+    public static let voiceNameMaxBytes = 100
+    /// Voices in one `voices` (`VOICES_MAX`).
+    public static let voicesMax = 100
+    /// The voice when none is stored (`VOICE_DEFAULT_ID`).
+    public static let voiceDefaultID = "56bWURjYFHyYyVf490Dp"
+    /// The name of `voiceDefaultID` (`VOICE_DEFAULT_NAME`).
+    public static let voiceDefaultName = "Emma"
+    /// The music step when none is stored (`VOICE_DEFAULT_MUSIC`).
+    public static let voiceDefaultMusic = "more"
+    /// Credits left below which a refusal of ElevenLabs is said to be credits
+    /// that ran out (`VOICE_CREDITS_LOW`).
+    public static let voiceCreditsLow = 1_000
+
     /// `origin_url` of a `MoveManifest`, in bytes (`MOVE_ORIGIN_MAX_BYTES`).
     public static let moveOriginMaxBytes = 2_048
     /// A project, organization, account or GitHub login name, in characters
@@ -335,4 +374,27 @@ public enum Limits {
     /// What is kept of the output of a tool, in bytes: the line limit of the
     /// machine tool (`TOOL_OUTPUT_MAX_BYTES`).
     public static let toolOutputMaxBytes = 65_536
+
+    // Ideas on the iPhone, version 2: CONTRACTS-15.md section 1. The first
+    // five are also in `limits.rs`; the last three are of the phone only.
+    /// `data` of one `put_idea_photo`, in bytes (896 KiB, `IDEA_PHOTO_MAX_BYTES`).
+    public static let ideaPhotoMaxBytes = 917_504
+    /// The photos of one idea (`IDEA_PHOTOS_MAX`).
+    public static let ideaPhotosMax = 10
+    /// `width` and `height` of a photo, each, in pixels (`IDEA_PHOTO_MAX_EDGE`).
+    public static let ideaPhotoMaxEdge = 4_096
+    /// A photo that no saved idea lists is removed by the host after this,
+    /// in seconds (7 days, `IDEA_PHOTO_UNPLACED`).
+    public static let ideaPhotoUnplaced: TimeInterval = 7 * 24 * 60 * 60
+    /// `url` of an idea, in UTF-8 bytes (`IDEA_URL_MAX_BYTES`).
+    public static let ideaURLMaxBytes = 2_048
+    /// The phone scales the long edge of a photo down to this, in pixels
+    /// (`IDEA_PHOTO_EDGE`).
+    public static let ideaPhotoEdge = 2_560
+    /// The share extension waits this long for the host, from Save to the
+    /// answer of `save_idea`, in seconds (`SHARE_SEND_TIMEOUT`).
+    public static let shareSendTimeout: TimeInterval = 20
+    /// The screenshot card of the app hides by itself after this, unless
+    /// touched, in seconds (`SCREENSHOT_CARD_SHOWN`).
+    public static let screenshotCardShown: TimeInterval = 8
 }

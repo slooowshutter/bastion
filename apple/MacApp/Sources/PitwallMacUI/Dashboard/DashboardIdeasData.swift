@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import PitwallKit
 
 // Card A1002. What the Dashboard's Ideas page knows (CONTRACTS-10.md 7.1): the
@@ -8,6 +9,13 @@ import PitwallKit
 // by its host and its ID; the idea in front is the one picked, kept by its
 // key through a refresh. A read of the idea in front belongs to the selection
 // it was made for: its answer is dropped once another idea is picked or read.
+// Card A1102: an idea said in a talk (`talk_id`) opens its talk on the Talks
+// page, and an idea of a talk there opens here, in front.
+// Card A1503 (CONTRACTS-15.md 6): an idea can change (`edited_ms`), so a whole
+// idea older than the list's is read again. The photos of the idea in front
+// are read with `read_idea_photo`, each once while the page lives, whatever
+// the selection is when its answer comes; one that fails stays failed until
+// Refresh, so a host that cannot give it is not asked again and again.
 
 /// One idea of the list.
 struct DashboardIdeaRow: Equatable, Identifiable {
@@ -16,6 +24,15 @@ struct DashboardIdeaRow: Equatable, Identifiable {
     let idea: PWIdea
 
     var isVoice: Bool { idea.source == "voice" }
+
+    /// Card A1503. Sent from the share sheet of the phone (CONTRACTS-15.md 5.2).
+    var isShared: Bool { idea.source == "shared" }
+
+    /// Card A1503. Its link: nil when it has none, or one that is not a web link.
+    var link: DashboardIdeaLink? { DashboardIdeaLink(idea.url) }
+
+    /// Card A1102. The talk it was said in, on its own host; nil for an idea typed, or of version 1.
+    var talk: DashboardRowKey? { idea.talkID.isEmpty ? nil : DashboardRowKey(hostID: id.hostID, id: idea.talkID) }
 
     /// The title on one line, never a control or a line break.
     var title: String {
@@ -41,6 +58,70 @@ struct DashboardIdeaRow: Equatable, Identifiable {
         }
         return line
     }
+}
+
+/// Card A1503. The link of an idea as the page shows it: its site, then its path, each on one line.
+struct DashboardIdeaLink: Equatable {
+    let url: URL
+    /// The host without "www.": "x.com".
+    let site: String
+    /// The path and the query: "/status/1859?lang=en"; empty for the site itself.
+    let path: String
+
+    /// Nil for an empty link, and for anything but an `http` or `https` link with a host: the page opens only those.
+    init?(_ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+            let host = parts.host, !host.isEmpty, let url = parts.url
+        else { return nil }
+        self.url = url
+        let lower = host.lowercased()
+        site = PairSheetModel.shown(lower.hasPrefix("www.") ? String(lower.dropFirst(4)) : lower)
+        var path = parts.percentEncodedPath == "/" ? "" : parts.percentEncodedPath
+        if let query = parts.percentEncodedQuery, !query.isEmpty { path += "?" + query }
+        self.path = PairSheetModel.shown(path.removingPercentEncoding ?? path)
+    }
+}
+
+/// Card A1503. One photo of an idea, as the page holds it while it lives.
+enum DashboardIdeaPhotoState: Equatable {
+    /// Its `read_idea_photo` is on its way.
+    case reading
+    case shown(DashboardIdeaPhotoImage)
+    /// Why it could not be read or drawn.
+    case failed(String)
+}
+
+/// Card A1503. A photo that came: a small image for its thumbnail, made once, and its bytes for the sheet.
+final class DashboardIdeaPhotoImage: Equatable {
+    let thumbnail: CGImage
+    let data: Data
+
+    /// The long edge of a thumbnail, in pixels: a square of 120 points at 2x, from a photo as tall as a screenshot.
+    static let thumbnailEdge = 640
+
+    /// Nil when `data` is not an image.
+    init?(_ data: Data) {
+        guard let thumbnail = Self.image(data, edge: Self.thumbnailEdge) else { return nil }
+        self.thumbnail = thumbnail
+        self.data = data
+    }
+
+    /// The photo whole, at most `edge` pixels long, turned as it was taken.
+    var large: CGImage? { Self.image(data, edge: Limits.ideaPhotoMaxEdge) }
+
+    /// `data` decoded with its long edge at most `edge`: ImageIO reads a JPEG at a fraction of its size, so a
+    /// thumbnail never holds the whole photo in memory.
+    private static func image(_ data: Data, edge: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: edge, kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    static func == (lhs: DashboardIdeaPhotoImage, rhs: DashboardIdeaPhotoImage) -> Bool { lhs === rhs }
 }
 
 /// One turn of a talk: "Owner: …" is the owner's, "Agent: …" the voice agent's.
@@ -109,14 +190,19 @@ final class DashboardIdeas: ObservableObject {
     @Published private(set) var lists = DashboardHostLists<PWIdea>()
     /// The idea the owner picked; nil: the newest.
     @Published private(set) var picked: DashboardRowKey?
-    /// The whole ideas read so far, by key. An idea never changes once saved.
+    /// The whole ideas read so far, by key. An idea changes only by an edit on the phone (CONTRACTS-15.md 2.2): a
+    /// list that holds a later `edited_ms` makes it read again.
     @Published private(set) var wholes: [DashboardRowKey: DashboardIdeaWhole] = [:]
+    /// Card A1503. The photos read so far, by their idea's host and their ID: each read once while the page lives.
+    @Published private(set) var photos: [DashboardRowKey: DashboardIdeaPhotoState] = [:]
     /// The idea whose `read_idea` is on its way.
     @Published private(set) var reading: DashboardRowKey?
     /// Why the idea in front could not be read.
     @Published private(set) var readError: (key: DashboardRowKey, text: String)?
     /// The number of the last read of an idea: the answer of another is dropped.
     private(set) var readNumber = 0
+    /// Card A1102. The idea a link opened: the list shows its row once it holds it.
+    @Published var reveal: DashboardRowKey?
 
     private weak var dashboard: DashboardModel?
     private static let kept = NSMapTable<DashboardModel, DashboardIdeas>.weakToStrongObjects()
@@ -156,8 +242,15 @@ final class DashboardIdeas: ObservableObject {
         if lists.isLoading && !again { return }
         let hosts = commands.hosts().map(\.chip)
         let (number, ask) = lists.start(hosts: hosts, ready: Set(hosts.map(\.id).filter { commands.isReady($0) }))
-        // A read of the idea in front that failed is tried again with the list.
+        // A read of the idea in front that failed is tried again with the list, and so are its photos that failed.
         if let error = readError, error.key == front?.id { read(error.key, again: true) }
+        if let front {
+            let failed = photoKeys(of: front).filter { if case .failed = photos[$0] { true } else { false } }
+            if !failed.isEmpty {
+                for key in failed { photos[key] = nil }
+                readPhotos(of: front.id, in: shown(front))
+            }
+        }
         for hostID in ask {
             commands.send(hostID, .listIdeas(PWListIdeas())) { [weak self] answer in
                 guard let self else { return }
@@ -178,6 +271,22 @@ final class DashboardIdeas: ObservableObject {
         reading = nil
     }
 
+    /// Card A1102. A link opens the idea `key` (an idea of a talk): it comes in front, also before the list holds it,
+    /// and the list shows its row.
+    func show(_ key: DashboardRowKey) {
+        pick(key)
+        picked = key
+        reveal = key
+    }
+
+    /// Card A1102. The talk that `row` was said in opens on the Talks page (CONTRACTS-11.md 8.2). An idea typed, or
+    /// of version 1, has none: nothing happens.
+    func openTalk(of row: DashboardIdeaRow) {
+        guard let dashboard, let talk = row.talk else { return }
+        DashboardTalks.of(dashboard).show(talk)
+        dashboard.page = .talks
+    }
+
     /// Reads the whole idea `key` (its transcript) unless it is read already, or on its way. Its answer counts only
     /// while no other read or pick came after it.
     func read(_ key: DashboardRowKey, again: Bool = false) {
@@ -195,6 +304,8 @@ final class DashboardIdeas: ObservableObject {
             switch answer {
             case .success(.idea(let idea)) where idea.ideaID == key.id:
                 self.wholes[key] = DashboardIdeaWhole(idea)
+                // Card A1503. Its photos as it holds them now: an idea opened before the list held it has its own.
+                self.readPhotos(of: key, in: idea)
             case .success:
                 self.readError = (key, DashboardCommandFailure.unexpected.text)
             case .failure(let failure):
@@ -203,9 +314,60 @@ final class DashboardIdeas: ObservableObject {
         }
     }
 
-    /// The idea in front is shown: its whole idea is read if it is not yet.
+    /// The idea in front is shown: its whole idea is read if it is not yet, or again when the list holds a later
+    /// edit of it; and its photos that were never asked for are read.
     func frontShown(_ key: DashboardRowKey) {
-        if wholes[key] == nil, reading != key, readError?.key != key { read(key) }
+        let row = rows.first { $0.id == key }
+        let stale = row.map { wholes[key] != nil && current($0) == nil } ?? false
+        if wholes[key] == nil || stale, reading != key, readError?.key != key { read(key, again: stale) }
+        if let row { readPhotos(of: key, in: shown(row)) }
+    }
+
+    // MARK: Card A1503: the idea as it is now, and its photos
+
+    /// The whole idea of `row` once read, unless the list holds a later edit of it.
+    func current(_ row: DashboardIdeaRow) -> DashboardIdeaWhole? {
+        guard let whole = wholes[row.id], whole.idea.editedMs >= row.idea.editedMs else { return nil }
+        return whole
+    }
+
+    /// The idea of `row` as the page shows it: the whole idea while it is current, else the list's.
+    func shown(_ row: DashboardIdeaRow) -> PWIdea {
+        current(row)?.idea ?? row.idea
+    }
+
+    /// The keys of the photos of `row`, in their order: each on the idea's own host.
+    func photoKeys(of row: DashboardIdeaRow) -> [DashboardRowKey] {
+        shown(row).photos.map { DashboardRowKey(hostID: row.id.hostID, id: $0.photoID) }
+    }
+
+    /// Reads each photo of `idea` (on the host of `key`) that was never asked for. Its answer is kept whatever the
+    /// selection is by then: the photo is never read again while the page lives, unless it failed and Refresh comes.
+    private func readPhotos(of key: DashboardRowKey, in idea: PWIdea) {
+        guard let commands else { return }
+        for photo in idea.photos {
+            let photoKey = DashboardRowKey(hostID: key.hostID, id: photo.photoID)
+            guard photos[photoKey] == nil else { continue }
+            photos[photoKey] = .reading
+            var request = PWReadIdeaPhoto()
+            request.photoID = photo.photoID
+            commands.send(key.hostID, .readIdeaPhoto(request)) { [weak self] answer in
+                self?.photos[photoKey] = Self.photo(answer, id: photo.photoID)
+            }
+        }
+    }
+
+    /// The state of a photo from the answer of its host.
+    private static func photo(_ answer: DashboardCommands.Answer, id: String) -> DashboardIdeaPhotoState {
+        switch answer {
+        case .success(.ideaPhotoData(let photo)) where photo.photoID == id:
+            guard let image = DashboardIdeaPhotoImage(photo.data) else { return .failed("the photo is not an image") }
+            return .shown(image)
+        case .success:
+            return .failed(DashboardCommandFailure.unexpected.text)
+        case .failure(let failure):
+            return .failed(failure.text)
+        }
     }
 
     // MARK: Words
@@ -213,13 +375,18 @@ final class DashboardIdeas: ObservableObject {
     /// The list in its sections, at `now` in `timeZone`: Today, Yesterday, Previous 7 days, Previous 30 days, then
     /// each month ("October", "October 2025"), newest first.
     static func sections(_ rows: [DashboardIdeaRow], now: Date, timeZone: TimeZone) -> [DashboardIdeaSection] {
+        grouped(rows, at: \.idea.createdMs, now: now, timeZone: timeZone).map { DashboardIdeaSection(title: $0.title, rows: $0.rows) }
+    }
+
+    /// Card A1102. Rows in the sections of their moment `at`, in their order: the Ideas and Talks pages group alike.
+    static func grouped<Row>(_ rows: [Row], at ms: (Row) -> Int64, now: Date, timeZone: TimeZone) -> [(title: String, rows: [Row])] {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let today = calendar.startOfDay(for: now)
         var titles: [String] = []
-        var byTitle: [String: [DashboardIdeaRow]] = [:]
+        var byTitle: [String: [Row]] = [:]
         for row in rows {
-            let date = Date(timeIntervalSince1970: Double(row.idea.createdMs) / 1000)
+            let date = Date(timeIntervalSince1970: Double(ms(row)) / 1000)
             let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: today).day ?? 0
             let title: String
             switch days {
@@ -235,6 +402,6 @@ final class DashboardIdeas: ObservableObject {
             if byTitle[title] == nil { titles.append(title) }
             byTitle[title, default: []].append(row)
         }
-        return titles.map { DashboardIdeaSection(title: $0, rows: byTitle[$0] ?? []) }
+        return titles.map { ($0, byTitle[$0] ?? []) }
     }
 }
