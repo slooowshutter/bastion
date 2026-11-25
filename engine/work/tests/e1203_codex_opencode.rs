@@ -149,6 +149,25 @@ async fn e1203_codex_auto_starts_beside_a_name_that_ask_cannot_turn_off() {
     c.w.engine.stop_agents().await;
 }
 
+/// `AUTO` with a server turned off in Bastion (CONTRACTS-12.md 9.4) whose
+/// name a flag cannot hold (5.8 rule 4): the start is refused with the
+/// notice of that rule, as in `ASK`, and no chat process starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1203_codex_auto_refuses_a_server_off_in_bastion_that_a_flag_cannot_hold() {
+    let c = CodexWorld::new("text", &[]).await;
+    c.set("side-fixture", "config-read");
+    off_in_store(&c, "codex", "a.b");
+    let chat = c.chat().await;
+    c.send(&chat.chat_id, "one").await;
+    let notice = c.notice(&chat.chat_id, "has a name that Bastion cannot turn off").await;
+    assert_eq!(
+        notice.text,
+        "The MCP server a.b of Codex has a name that Bastion cannot turn off. Rename it in the config of Codex."
+    );
+    assert_eq!(notice.action, "retry");
+    assert!(c.chat_starts().is_empty(), "no chat process");
+}
+
 /// In `AUTO` too, a server of the owner named `pitwall` refuses the start:
 /// it would merge with the hub entry (5.8 rule 2).
 #[tokio::test(flavor = "multi_thread")]
