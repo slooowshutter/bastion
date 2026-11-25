@@ -6,7 +6,8 @@
 # free model of OpenCode. The lead runs it by hand: it is never in the gate.
 #
 #   tests/chat/swap-real.sh
-#   CODEX_MODEL=gpt-5.4-mini OPENCODE_MODEL=opencode/deepseek-v4.1-flash-free tests/chat/swap-real.sh
+#   CODEX_MODEL=gpt-5.5 OPENCODE_MODEL=opencode/deepseek-v4.1-flash-free tests/chat/swap-real.sh
+#   SKIP_CODEX=1 tests/chat/swap-real.sh     Claude Code, OpenCode, Claude Code only
 #
 # Each agent is asked what earlier agents were told, so an answer holds the
 # words only when the handoff (an agent new to the chat) or its own session
@@ -19,7 +20,7 @@ top="/tmp/pw-swap-real"
 root="$top/root"
 engine=""
 claude_model="${CLAUDE_MODEL:-haiku}"
-codex_model="${CODEX_MODEL:-gpt-5.4-mini}"
+codex_model="${CODEX_MODEL-}"
 opencode_model="${OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}"
 cleanup() {
     [ -z "$engine" ] || kill -TERM "$engine" 2>/dev/null || true
@@ -94,12 +95,28 @@ turn() { # number, agent, prompt, words that the answer must hold...
 switch() { # agent, model
     echo "--- the chat goes on with $1 ($2)"
     tool chat agent "$chat" "$1" --model "$2" > /dev/null
-    [ "$(db "select agent from chat where chat_id = '$chat'")" = "$1" ] || fail "the agent of the chat is not $1"
+    # An idle process is stopped first; the change runs when it has ended (2.1 rule 6).
+    changed() { [ "$(db "select agent || '|' || next_agent from chat where chat_id = '$chat'")" = "$1|" ]; }
+    wait_for "the change to $1" 30 changed "$1"
 }
 
 turn 1 claude "Remember the word kiwi. Reply with the single word OK." OK
 claude_session="$(db "select native_session_id from chat where chat_id = '$chat'")"
 [ -n "$claude_session" ] || fail "no native session of Claude Code after turn 1"
+
+if [ -n "${SKIP_CODEX:-}" ]; then
+    # Codex not usable on this Mac (its account has no model): the same checks
+    # with Claude Code, OpenCode, Claude Code.
+    switch opencode "$opencode_model"
+    turn 2 opencode "Which word was I asked to remember earlier in this chat? Reply with that single word. Then remember the word maple." kiwi
+    switch claude "$claude_model"
+    turn 3 claude "What is the newest word that I asked to be remembered in this chat? Reply with that single word only." maple
+    [ "$(db "select native_session_id from chat where chat_id = '$chat'")" = "$claude_session" ] || fail "Claude Code did not come back to its own session"
+    db "select turn_no, agent, agent_kind from chat_turn where chat_id = '$chat' order by turn_no"
+    ls -l "$root"/w/*/.context/handoff/ 2>/dev/null || true
+    echo "SWAP REAL PASSED (no Codex): Claude Code, OpenCode, Claude Code in one chat; each answer held the words; Claude Code came back to its own session"
+    exit 0
+fi
 
 switch codex "$codex_model"
 turn 2 codex "Which word was I asked to remember earlier in this chat? Reply with that single word. Then remember the word maple." kiwi
