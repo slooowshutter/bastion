@@ -15,6 +15,8 @@ pitwall-protocol.workspace = true
 prost.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
+# The SHA-256 of each migration file in `schema_migrations` (card E1902).
+sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

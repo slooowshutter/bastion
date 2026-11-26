@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -25,6 +25,7 @@ use pitwall_store::push::token_in_log;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
+use crate::helpers::lock;
 use crate::push_key::{self, ApnsKey, KeyFileError};
 use crate::push_rows::{Push, PushAnswer, PushError, PushSender};
 
@@ -219,7 +220,7 @@ impl ApnsSender {
     fn load_key_with(&self, read: impl FnOnce(&Path) -> Result<Option<ApnsKey>, KeyFileError>) {
         // The reads and the stores of two calls never interleave: the last
         // read is the one that stays.
-        let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
+        let _loading = lock(&self.loading);
         let key = match read(&self.key_dir) {
             Ok(Some(key)) => Some(Arc::new(key)),
             Ok(None) => {
@@ -241,7 +242,7 @@ impl ApnsSender {
     fn state(&self) -> MutexGuard<'_, KeyState> {
         // Nothing here panics while it holds the lock but `ring`; the fields
         // stay whole either way.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     /// The token of Apple for a push: the one made last, or a new one when

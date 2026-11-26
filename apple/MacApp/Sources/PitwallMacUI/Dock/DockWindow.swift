@@ -31,6 +31,9 @@ final class DockRootView: NSView {
     /// Card A725. The banner of a host newer than this app, under the title
     /// bar, while the window shows such a host.
     private(set) var newerHost: DockNewerHostView?
+    /// Card A1901. The line of many chats that retry, under the title bar
+    /// (and under the banner of a newer host).
+    private(set) var retryBanner: DockRetryBannerView?
     private var headerRightWidth: CGFloat = 0
     /// Called after each layout, when the window may have changed its size.
     var onLayout: (() -> Void)?
@@ -144,6 +147,28 @@ final class DockRootView: NSView {
         banner.onClose = onClose
     }
 
+    /// Card A1901. Shows the line of many chats that retry with `text`
+    /// (`RetryLine.banner(retrying:)`); `nil` removes it, and the dock goes
+    /// up again. `onOpenStatus`: its link to Anthropic's status page.
+    func setRetryBanner(_ text: String?, onOpenStatus: @escaping @MainActor () -> Void) {
+        guard let text else {
+            guard let banner = retryBanner else { return }
+            banner.removeFromSuperview()
+            retryBanner = nil
+            needsLayout = true
+            return
+        }
+        let banner = retryBanner ?? DockRetryBannerView(style: style)
+        if retryBanner == nil {
+            retryBanner = banner
+            // Under the dock's sheets and the command bar, which go on top of every view.
+            addSubview(banner, positioned: .above, relativeTo: dock)
+            needsLayout = true
+        }
+        banner.text = text
+        banner.onOpenStatus = onOpenStatus
+    }
+
     /// Card A922. True while a sheet covers the window (a sheet is put over
     /// the whole content): the command bar does not open over it.
     var hasSheet: Bool {
@@ -160,7 +185,9 @@ final class DockRootView: NSView {
         let bar = statusBar == nil ? 0 : StatusBarLook.height
         let banner = newerHost == nil ? 0 : DockNewerHostView.height
         newerHost?.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: banner)
-        let top = DockMetrics.titleBar + banner
+        let retry = retryBanner == nil ? 0 : DockRetryBannerView.height
+        retryBanner?.frame = CGRect(x: 0, y: DockMetrics.titleBar + banner, width: bounds.width, height: retry)
+        let top = DockMetrics.titleBar + banner + retry
         dock.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top - bar))
         statusBar?.frame = CGRect(x: 0, y: dock.frame.maxY, width: bounds.width, height: bar)
         // Card A922. The command bar and its confirmation place themselves over everything.

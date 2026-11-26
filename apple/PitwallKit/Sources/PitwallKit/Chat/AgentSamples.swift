@@ -322,6 +322,31 @@ public enum AgentSamples {
         return list
     }()
 
+    /// The answer of `list_models` for a Claude Code chat or entry: the
+    /// list of the engine (CONTRACTS-5.md section 11, 25 Nov 2026), its own
+    /// setting first, and the efforts of `claude --effort`.
+    public static let claudeModels: PWModelList = {
+        var list = PWModelList()
+        list.models = [
+            model("", "Default", note: "The model of your Claude settings", isDefault: true),
+            model("fable", "Fable 5.2", note: "For the hardest work"),
+            model("opus", "Opus 5.5", note: "Deep work"),
+            model("sonnet", "Sonnet 5.5", note: "Everyday work"),
+            model("haiku", "Haiku 5.5", note: "Fast and light"),
+        ]
+        list.efforts = ["low", "medium", "high", "xhigh", "max"]
+        return list
+    }()
+
+    /// The answer of `list_models` for a chat or an entry of `agent` in the
+    /// registry `agents`: `claudeModels` for Claude Code, `models` for any
+    /// other kind.
+    public static func models(ofAgent agent: String, in agents: [PWAgent] = AgentSamples.agents) -> PWModelList {
+        let id = AgentKinds.orClaude(agent)
+        let kind = agents.first { $0.agentID == id }?.kind
+        return kind == .claude || (kind == nil && id == AgentKinds.claude.builtInID) ? claudeModels : models
+    }
+
     // MARK: - Private
 
     /// 12 Nov 2026, 2:30 PM in UTC.
@@ -404,10 +429,11 @@ public enum AgentSamples {
         return notice
     }
 
-    private static func model(_ id: String, _ name: String, isDefault: Bool = false) -> PWModelChoice {
+    private static func model(_ id: String, _ name: String, note: String = "", isDefault: Bool = false) -> PWModelChoice {
         var model = PWModelChoice()
         model.id = id
         model.name = name
+        model.note = note
         model.isDefault = isDefault
         return model
     }

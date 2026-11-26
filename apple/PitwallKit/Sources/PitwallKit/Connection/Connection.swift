@@ -253,6 +253,10 @@ public enum ConnectionError: Error, Equatable {
     case handshakeTimeout
     /// The first frame of the host was not `welcome` or `reject`.
     case badHandshake
+    /// `Limits.commandsWaitingMax` commands wait for their result already:
+    /// one more would make the host close the connection. Nothing of the
+    /// command was sent or kept.
+    case tooManyCommands
 }
 
 /// One connection to one host. It connects again by itself.
@@ -544,7 +548,11 @@ public actor Connection {
     /// Sends a command and waits for its result. It keeps the command ID
     /// over a reconnect, so the host runs it one time. A command whose frame
     /// would pass `Limits.maxMessageFrame` throws `FrameError.tooLarge` at
-    /// once, and nothing of it is sent or kept. `id` is the command's
+    /// once, and nothing of it is sent or kept. With
+    /// `Limits.commandsWaitingMax` commands waiting already it throws
+    /// `ConnectionError.tooManyCommands` at once, the same way. A caller that
+    /// is cancelled gets `CancellationError`, and its command is dropped: it
+    /// is not sent again after a reconnect. `id` is the command's
     /// `command_id`: a caller that follows the command's live steps (part 17,
     /// `HostState.commandSteps`) makes it first.
     public func run(_ command: PWCommand.OneOf_Body, id: String = PitwallID.make()) async throws -> PWCommandResult {
@@ -554,12 +562,27 @@ public actor Connection {
         // Made before the command waits: a frame that cannot leave gets no
         // result, so a waiter for it would wait until `stop`.
         let frame = try FrameCodec.encode(message)
+        // The engine closes a connection that has one more waiting, and the
+        // burst of `becomeReady` would then close every new connection too.
+        guard commands.count < Limits.commandsWaitingMax else { throw ConnectionError.tooManyCommands }
         commandsMade += 1
         let number = commandsMade
-        return try await withCheckedThrowingContinuation { waiter in
-            commands[id] = PendingCommand(number: number, frame: frame, waiter: waiter)
-            if state == .ready { sendCommand(id) }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { waiter in
+                // Cancelled before it could wait: nothing is kept.
+                guard !Task.isCancelled else { return waiter.resume(throwing: CancellationError()) }
+                commands[id] = PendingCommand(number: number, frame: frame, waiter: waiter)
+                if state == .ready { sendCommand(id) }
+            }
+        } onCancel: {
+            Task { await self.dropCommand(id) }
         }
+    }
+
+    /// The caller of a command was cancelled: it waits no more, and the
+    /// command is not sent again. A result that comes later is dropped.
+    private func dropCommand(_ id: String) {
+        commands.removeValue(forKey: id)?.waiter.resume(throwing: CancellationError())
     }
 
     /// Follows the output of a terminal, and resumes it after each reconnect.
@@ -908,6 +931,8 @@ public actor Connection {
         for terminalID in watches.keys.sorted() { subscribe(terminalID) }
         for chatID in chats.keys.sorted() { subscribeChat(chatID) }
         for workspaceID in gits.keys.sorted() { subscribeGit(workspaceID) }
+        // At most `Limits.commandsWaitingMax`: `run` keeps no more, so the
+        // host never gets more than its queue holds.
         for (id, _) in commands.sorted(by: { $0.value.number < $1.value.number }) { sendCommand(id) }
         syncDevice()
     }

@@ -305,24 +305,24 @@ public final class MoveSheet: NSView, DialogSizing {
     private let route = MoveRoute()
     private let loadingMark = DialogMark(.run, name: "")
     private let loadingField = DialogText.label("Looking at the files…", size: Theme.Dialog.textSize, color: Theme.Color.soft)
-    private let travelField = DialogText.wrapping(size: Theme.Dialog.labelSize, color: Theme.Color.text, line: Theme.Dialog.labelLine)
+    private let travelField = DialogText.wrapping(size: SettingsMetrics.labelFont, color: Theme.Color.text, line: SettingsMetrics.labelLeading)
     private let sharedHeading = DialogText.label(
-        "Shared folders. Check the ones that go too:", size: Theme.Dialog.headingSize, weight: .medium, color: Theme.Color.text)
-    private let keptSharedField = DialogText.wrapping(size: Theme.Dialog.detailSize, color: Theme.Color.soft, line: Theme.Dialog.detailLine)
+        "Shared folders. Check the ones that go too:", size: SettingsMetrics.headingFont, weight: .medium, color: Theme.Color.text)
+    private let keptSharedField = DialogText.wrapping(size: SettingsMetrics.descriptionFont, color: Theme.Color.soft, line: Theme.Dialog.detailLine)
     private let staysButton = MoveDisclosure()
     private let staysScroll = NSScrollView()
     private let staysDocument = FlippedView()
     private let stopsNote = MoveNote(color: Theme.Color.amber)
     private let queuedNote = MoveNote(color: Theme.Color.amber)
     private let newSessionNote = MoveNote(color: Theme.Color.soft)
-    private let organizationLabel = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let organizationLabel = DialogText.label("", size: SettingsMetrics.labelFont, color: Theme.Color.text)
     private let organizationMenu = MovePickMenu()
-    private let projectLabel = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let projectLabel = DialogText.label("", size: SettingsMetrics.labelFont, color: Theme.Color.text)
     private let projectMenu = MovePickMenu()
     private let progressField = DialogText.label("", size: Theme.Dialog.textSize, color: Theme.Color.soft)
     private let bar = DialogBar()
     private let doneMark = DialogMark(.ok, name: "Moved")
-    private let doneField = DialogText.wrapping(size: Theme.Dialog.labelSize, color: Theme.Color.text, line: Theme.Dialog.labelLine)
+    private let doneField = DialogText.wrapping(size: SettingsMetrics.labelFont, color: Theme.Color.text, line: SettingsMetrics.labelLeading)
     private let problemField = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.del, line: Theme.Dialog.textLine)
     private let moveButton = DialogButton()
     private let cancelButton = DialogButton()
@@ -596,13 +596,13 @@ public final class MoveSheet: NSView, DialogSizing {
 
     public override func layout() {
         super.layout()
-        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Theme.Dialog.header)
-        let inset = Theme.Dialog.inset
+        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: SettingsMetrics.header)
+        let inset = SettingsMetrics.pageInset
         let content = max(0, bounds.width - 2 * inset)
-        let buttonsY = bounds.height - Theme.Dialog.footBottom - Theme.Dialog.buttonHeight
+        let buttonsY = bounds.height - SettingsMetrics.pageInset - SettingsMetrics.buttonHeight
         let pinned = layoutPinned(x: inset, width: content, bottom: buttonsY - Theme.Dialog.footTop)
         let pageBottom = buttonsY - Theme.Dialog.footTop - pinned
-        page.frame = NSRect(x: 0, y: Theme.Dialog.header, width: bounds.width, height: max(0, pageBottom - Theme.Dialog.header))
+        page.frame = NSRect(x: 0, y: SettingsMetrics.header, width: bounds.width, height: max(0, pageBottom - SettingsMetrics.header))
         let height = layoutPage(width: bounds.width)
         document.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(height, page.frame.height))
         let line = height > page.frame.height + 0.5 ? pageBottom : nil
@@ -614,8 +614,8 @@ public final class MoveSheet: NSView, DialogSizing {
         var right = bounds.width - inset
         for button in [moveButton, cancelButton, hideButton] where !button.isHidden {
             let width = DialogButton.width(of: button.title, style: button.style)
-            button.frame = NSRect(x: right - width, y: buttonsY, width: width, height: Theme.Dialog.buttonHeight)
-            right = button.frame.minX - Theme.Dialog.buttonGap
+            button.frame = NSRect(x: right - width, y: buttonsY, width: width, height: SettingsMetrics.buttonHeight)
+            right = button.frame.minX - SettingsMetrics.buttonSpacing
         }
     }
 
@@ -628,7 +628,7 @@ public final class MoveSheet: NSView, DialogSizing {
             let height = min(3 * problemField.line, problemField.height(forWidth: width))
             y -= height
             problemField.frame = NSRect(x: x, y: y, width: width, height: height)
-            y -= Theme.Dialog.rowPadding
+            y -= SettingsMetrics.rowPadding
         } else {
             problemField.frame = .zero
         }
@@ -638,7 +638,7 @@ public final class MoveSheet: NSView, DialogSizing {
             y -= MoveMetric.barGap + Theme.Dialog.textLine
             let text = fittedSize(progressField)
             progressField.frame = NSRect(x: x, y: y + ((Theme.Dialog.textLine - text.height) / 2).rounded(), width: width, height: text.height)
-            y -= Theme.Dialog.rowPadding
+            y -= SettingsMetrics.rowPadding
         } else {
             bar.frame = .zero
             progressField.frame = .zero
@@ -648,11 +648,11 @@ public final class MoveSheet: NSView, DialogSizing {
 
     /// Lays the page out for the dialog's `width`; answers its height.
     private func layoutPage(width: CGFloat) -> CGFloat {
-        let inset = Theme.Dialog.inset
+        let inset = SettingsMetrics.pageInset
         let content = max(0, width - 2 * inset)
-        var y = Theme.Dialog.top
+        var y = SettingsMetrics.pageTop
         route.frame = NSRect(x: inset, y: y, width: content, height: route.height)
-        y += route.height + Theme.Dialog.rowPadding
+        y += route.height + SettingsMetrics.rowPadding
 
         func paragraph(_ field: DialogParagraph) {
             guard !field.isHidden else {
@@ -661,7 +661,7 @@ public final class MoveSheet: NSView, DialogSizing {
             }
             let height = field.height(forWidth: content)
             field.frame = NSRect(x: inset, y: y, width: content, height: height)
-            y += height + Theme.Dialog.rowPadding
+            y += height + SettingsMetrics.rowPadding
         }
         if !loadingField.isHidden {
             let slot = Theme.Dialog.markSlot
@@ -670,7 +670,7 @@ public final class MoveSheet: NSView, DialogSizing {
             loadingField.frame = NSRect(
                 x: inset + slot + Theme.Dialog.markGap, y: y + ((Theme.Dialog.textLine - text.height) / 2).rounded(),
                 width: max(0, content - slot - Theme.Dialog.markGap), height: text.height)
-            y += Theme.Dialog.textLine + Theme.Dialog.rowPadding
+            y += Theme.Dialog.textLine + SettingsMetrics.rowPadding
         } else {
             loadingMark.frame = .zero
             loadingField.frame = .zero
@@ -679,9 +679,9 @@ public final class MoveSheet: NSView, DialogSizing {
             let slot = Theme.Dialog.markSlot
             let text = max(0, content - slot - Theme.Dialog.markGap)
             let height = doneField.height(forWidth: text)
-            doneMark.frame = NSRect(x: inset, y: y + ((Theme.Dialog.labelLine - slot) / 2).rounded(), width: slot, height: slot)
+            doneMark.frame = NSRect(x: inset, y: y + ((SettingsMetrics.labelLeading - slot) / 2).rounded(), width: slot, height: slot)
             doneField.frame = NSRect(x: inset + slot + Theme.Dialog.markGap, y: y, width: text, height: height)
-            y += height + Theme.Dialog.rowPadding
+            y += height + SettingsMetrics.rowPadding
         } else {
             doneMark.frame = .zero
             doneField.frame = .zero
@@ -689,14 +689,14 @@ public final class MoveSheet: NSView, DialogSizing {
         paragraph(travelField)
 
         if !sharedHeading.isHidden {
-            y += Theme.Dialog.headingTop - Theme.Dialog.rowPadding
+            y += SettingsMetrics.headingTop - SettingsMetrics.rowPadding
             sharedHeading.frame = NSRect(x: inset, y: y, width: content, height: Theme.Dialog.headingLine)
-            y += Theme.Dialog.headingLine + Theme.Dialog.headingBottom
+            y += Theme.Dialog.headingLine + SettingsMetrics.headingBottom
             for view in sharedViews {
                 view.frame = NSRect(x: inset, y: y, width: content, height: MoveSharedRowView.height)
                 y += MoveSharedRowView.height
             }
-            y += Theme.Dialog.headingBottom
+            y += SettingsMetrics.headingBottom
         } else {
             sharedHeading.frame = .zero
         }
@@ -704,7 +704,7 @@ public final class MoveSheet: NSView, DialogSizing {
 
         if !staysButton.isHidden {
             staysButton.frame = NSRect(x: inset, y: y, width: content, height: MoveDisclosure.height)
-            y += MoveDisclosure.height + (staysScroll.isHidden ? Theme.Dialog.rowPadding : Theme.Dialog.headingBottom)
+            y += MoveDisclosure.height + (staysScroll.isHidden ? SettingsMetrics.rowPadding : SettingsMetrics.headingBottom)
         } else {
             staysButton.frame = .zero
         }
@@ -717,7 +717,7 @@ public final class MoveSheet: NSView, DialogSizing {
             for (index, view) in staysRows.enumerated() {
                 view.frame = NSRect(x: 0, y: CGFloat(index) * row, width: content, height: row)
             }
-            y += shown + Theme.Dialog.rowPadding
+            y += shown + SettingsMetrics.rowPadding
         } else {
             staysScroll.frame = .zero
         }
@@ -729,18 +729,18 @@ public final class MoveSheet: NSView, DialogSizing {
             }
             let height = note.height(forWidth: content)
             note.frame = NSRect(x: inset, y: y, width: content, height: height)
-            y += height + Theme.Dialog.rowPadding
+            y += height + SettingsMetrics.rowPadding
         }
 
         for (label, menu) in [(organizationLabel, organizationMenu), (projectLabel, projectMenu)] where !menu.isHidden {
             // A row (`SettingRow`): the label at the left, the picker at the right.
-            let rowHeight = Theme.Dialog.menuHeight
+            let rowHeight = SettingsMetrics.menuHeight
             let menuWidth = min(Theme.Dialog.menuWidth, content / 2)
             let text = fittedSize(label)
             label.frame = NSRect(
-                x: inset, y: y + ((rowHeight - text.height) / 2).rounded(), width: max(0, content - menuWidth - Theme.Dialog.rowGap), height: text.height)
+                x: inset, y: y + ((rowHeight - text.height) / 2).rounded(), width: max(0, content - menuWidth - SettingsMetrics.rowSpacing), height: text.height)
             menu.frame = NSRect(x: inset + content - menuWidth, y: y, width: menuWidth, height: rowHeight)
-            y += rowHeight + Theme.Dialog.rowPadding
+            y += rowHeight + SettingsMetrics.rowPadding
         }
         return y
     }
@@ -748,9 +748,9 @@ public final class MoveSheet: NSView, DialogSizing {
     var dialogHeight: CGFloat {
         // The page's height at the dialog's width; the pinned lines and the foot as `layout` places them.
         let content = layoutPage(width: MoveSheet.size.width)
-        let pinned = layoutPinned(x: 0, width: MoveSheet.size.width - 2 * Theme.Dialog.inset, bottom: 0)
+        let pinned = layoutPinned(x: 0, width: MoveSheet.size.width - 2 * SettingsMetrics.pageInset, bottom: 0)
         needsLayout = true
-        return min(MoveSheet.size.height, Theme.Dialog.header + content + pinned + DialogGround.foot)
+        return min(MoveSheet.size.height, SettingsMetrics.header + content + pinned + DialogGround.foot)
     }
 }
 
@@ -768,8 +768,8 @@ private enum MoveMetric {
 private final class MoveRoute: FlippedView {
     private let fromTile = DialogTile(.server)
     private let toTile = DialogTile(.server)
-    private let fromField = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
-    private let toField = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let fromField = DialogText.label("", size: SettingsMetrics.labelFont, color: Theme.Color.text)
+    private let toField = DialogText.label("", size: SettingsMetrics.labelFont, color: Theme.Color.text)
     private let arrow = NSImageView()
 
     let height = Theme.Dialog.tile
@@ -798,7 +798,7 @@ private final class MoveRoute: FlippedView {
         super.layout()
         let side = Theme.Dialog.tile
         let gap = Theme.Dialog.markGap
-        let arrowRoom = Theme.Dialog.mark + 2 * Theme.Dialog.rowGap
+        let arrowRoom = Theme.Dialog.mark + 2 * SettingsMetrics.rowSpacing
         // Each machine has half of what the arrow leaves.
         let half = max(0, (bounds.width - arrowRoom) / 2)
         func place(_ tile: DialogTile, _ field: NSTextField, x: CGFloat) {
@@ -807,9 +807,9 @@ private final class MoveRoute: FlippedView {
             field.frame = NSRect(x: x + side + gap, y: ((side - text.height) / 2).rounded(), width: min(text.width, max(0, half - side - gap)), height: text.height)
         }
         place(fromTile, fromField, x: 0)
-        let arrowX = min(fromField.frame.maxX, half) + Theme.Dialog.rowGap
+        let arrowX = min(fromField.frame.maxX, half) + SettingsMetrics.rowSpacing
         arrow.frame = NSRect(x: arrowX, y: ((side - Theme.Dialog.mark) / 2).rounded(), width: Theme.Dialog.mark, height: Theme.Dialog.mark)
-        place(toTile, toField, x: arrow.frame.maxX + Theme.Dialog.rowGap)
+        place(toTile, toField, x: arrow.frame.maxX + SettingsMetrics.rowSpacing)
     }
 }
 
@@ -859,14 +859,14 @@ private final class MoveNote: FlippedView {
 /// face and its size under it at the left, the web's switch at the right.
 @MainActor
 private final class MoveSharedRowView: FlippedView {
-    static let height: CGFloat = Theme.Dialog.labelLine + Theme.Dialog.detailGap + Theme.Dialog.detailLine + 2 * MoveSharedRowView.paddingY
+    static let height: CGFloat = SettingsMetrics.labelLeading + SettingsMetrics.descriptionGap + Theme.Dialog.detailLine + 2 * MoveSharedRowView.paddingY
     /// Ours: the folders' rows are `py-2`, closer than a setting's.
     private static let paddingY: CGFloat = 8
 
     let path: String
     let toggle = DialogSwitch(frame: .zero)
     private let pathField = DialogText.label("", size: Theme.Dialog.codeSize, color: Theme.Color.text, mono: true)
-    private let detailField = DialogText.label("", size: Theme.Dialog.detailSize, color: Theme.Color.soft)
+    private let detailField = DialogText.label("", size: SettingsMetrics.descriptionFont, color: Theme.Color.soft)
     var onToggle: ((String) -> Void)?
     private var checkedNow = false
 
@@ -915,16 +915,16 @@ private final class MoveSharedRowView: FlippedView {
 
     override func layout() {
         super.layout()
-        let width = Theme.Dialog.switchWidth
+        let width = SettingsMetrics.switchWidth
         toggle.frame = NSRect(
-            x: bounds.width - width, y: ((bounds.height - Theme.Dialog.switchHeight) / 2).rounded(), width: width, height: Theme.Dialog.switchHeight)
-        let column = max(0, toggle.frame.minX - Theme.Dialog.rowGap)
+            x: bounds.width - width, y: ((bounds.height - SettingsMetrics.switchHeight) / 2).rounded(), width: width, height: SettingsMetrics.switchHeight)
+        let column = max(0, toggle.frame.minX - SettingsMetrics.rowSpacing)
         let top = Self.paddingY
         let path = fittedSize(pathField)
-        pathField.frame = NSRect(x: 0, y: top + ((Theme.Dialog.labelLine - path.height) / 2).rounded(), width: min(path.width, column), height: path.height)
+        pathField.frame = NSRect(x: 0, y: top + ((SettingsMetrics.labelLeading - path.height) / 2).rounded(), width: min(path.width, column), height: path.height)
         let detail = fittedSize(detailField)
         detailField.frame = NSRect(
-            x: 0, y: top + Theme.Dialog.labelLine + Theme.Dialog.detailGap + ((Theme.Dialog.detailLine - detail.height) / 2).rounded(), width: column,
+            x: 0, y: top + SettingsMetrics.labelLeading + SettingsMetrics.descriptionGap + ((Theme.Dialog.detailLine - detail.height) / 2).rounded(), width: column,
             height: detail.height)
     }
 }
@@ -935,8 +935,8 @@ private final class MoveSharedRowView: FlippedView {
 private final class MoveDisclosure: HoverControl {
     static let height: CGFloat = 28
 
-    private let titleField = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
-    private let countField = DialogText.label("", size: Theme.Dialog.detailSize, color: Theme.Color.soft)
+    private let titleField = DialogText.label("", size: SettingsMetrics.labelFont, color: Theme.Color.text)
+    private let countField = DialogText.label("", size: SettingsMetrics.descriptionFont, color: Theme.Color.soft)
     private var open = false
 
     override init() {
@@ -957,7 +957,7 @@ private final class MoveDisclosure: HoverControl {
 
     override func layout() {
         super.layout()
-        let glyph = Theme.Dialog.menuGlyph
+        let glyph = SettingsMetrics.menuGlyph
         let left = glyph + 6
         let text = fittedSize(titleField)
         let count = fittedSize(countField)
@@ -967,7 +967,7 @@ private final class MoveDisclosure: HoverControl {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let glyph = Theme.Dialog.menuGlyph
+        let glyph = SettingsMetrics.menuGlyph
         let box = NSRect(x: 0, y: (bounds.height - glyph) / 2, width: glyph, height: glyph)
         (open ? DialogGlyph.chevronDown : DialogGlyph.chevronRight).draw(in: box, size: glyph, color: isHovered ? Theme.Color.text : Theme.Color.soft)
     }
@@ -990,7 +990,7 @@ private final class MoveStayRow: FlippedView {
         let parts = entry.range(of: " · ", options: .backwards).map { (String(entry[..<$0.lowerBound]), String(entry[$0.upperBound...])) }
         nameField = DialogText.label(parts?.0 ?? entry, size: Theme.Dialog.codeSize, color: Theme.Color.text, mono: true)
         nameField.lineBreakMode = .byTruncatingMiddle
-        sizeField = DialogText.label(parts?.1 ?? "", size: Theme.Dialog.detailSize, color: Theme.Color.soft)
+        sizeField = DialogText.label(parts?.1 ?? "", size: SettingsMetrics.descriptionFont, color: Theme.Color.soft)
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityLabel(entry)

@@ -655,7 +655,7 @@ impl Engine {
     /// `assistant` frame with an `error` or a `result` with `is_error`
     /// fails it (section 7); a `result` of a turn that the owner
     /// interrupted stops it.
-    pub(super) fn start_frame(&self, chat: &Arc<Chat>, st: &mut State, generation: u64, line: &[u8]) {
+    pub(super) fn start_frame(&self, chat: &Arc<Chat>, st: &mut State, generation: u64, frame: Option<&Value>) {
         let Some(step) = st
             .start
             .as_ref()
@@ -668,14 +668,14 @@ impl Engine {
         // (section 5).
         let _in_step = step.enter();
         let now = Instant::now();
-        let frame: Value = serde_json::from_slice(line).unwrap_or(Value::Null);
+        let frame = frame.unwrap_or(&Value::Null);
         let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-        let kind = text(&frame, "type");
+        let kind = text(frame, "type");
         let init_id = st.run.as_ref().map(|run| run.init_id.clone()).unwrap_or_default();
         let interrupted = st.turn.as_ref().is_some_and(|turn| turn.interrupted);
         let Some(start) = st.start.as_mut() else { return };
         let mut changed = start.step_ended(SPAWN, now);
-        let end = match (kind.as_str(), text(&frame, "subtype").as_str()) {
+        let end = match (kind.as_str(), text(frame, "subtype").as_str()) {
             ("control_response", _) => {
                 let response = frame.get("response").unwrap_or(&Value::Null);
                 if text(response, "subtype") == "success" && !init_id.is_empty() && text(response, "request_id") == init_id {
@@ -690,18 +690,18 @@ impl Engine {
                     .map(|list| list.iter().map(|server| (text(server, "name"), text(server, "status"))).collect())
                     .unwrap_or_default();
                 start.set_init(servers);
-                start.set_version(&text(&frame, "claude_code_version"));
+                start.set_version(&text(frame, "claude_code_version"));
                 start.step_ended(MCP, now);
                 changed = true;
                 None
             }
             ("system", "api_retry") => {
-                start.add_retry(&frame);
+                start.add_retry(frame);
                 changed = true;
                 None
             }
             ("stream_event", _) if start.init_seen() => Some(Outcome::Ok),
-            ("assistant", _) if start.init_seen() => Some(match text(&frame, "error").is_empty() {
+            ("assistant", _) if start.init_seen() => Some(match text(frame, "error").is_empty() {
                 true => Outcome::Ok,
                 false => Outcome::Failed,
             }),

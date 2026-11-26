@@ -7,7 +7,8 @@ import Testing
 // Acceptance tests of card A40: the agents sheet and the form of an entry.
 // The rules are in the doc comments of `Chat/AgentsSheet.swift`.
 // CONTRACTS-5.md 18.4. Card A948: the list is the Settings window's Agents
-// page (tasks/A948-tests.md); the form's view stays.
+// page (tasks/A948-tests.md). The form's view and its tests are gone (fix
+// wave of 25 Nov 2026): the page's form is tested in A948AgentsPageTests.
 
 private let rows = [
     AgentRow(id: "claude", name: "Claude Code", kindText: "Claude Code", commandText: "claude", statusText: "Version 2.1.322", statusIsProblem: false, buttons: [], isBuiltIn: true, chatCount: 3),
@@ -58,73 +59,4 @@ private var reference: AgentsSheetModel {
     var refused = reference
     refused.rowErrors["codex-local"] = "an entry that a chat names"
     #expect(try #require(AgentEntryShown.entries(refused).first { $0.id == "codex-local" }).error == "an entry that a chat names")
-}
-
-@MainActor @Test func a40_theFormOfANewEntry() throws {
-    var model = AgentEditModel()
-    model.draft.name = "Amp"
-    model.draft.command = "amp --acp"
-    let sheet = AgentEditSheet(model: model)
-    let seen = Seen<AgentEditAction>()
-    sheet.onAction = { seen.actions.append($0) }
-    let window = host(sheet, size: AgentEditSheet.size)
-    _ = window
-    #expect(text(sheet, AgentEditID.heading) == "Add an agent")
-    let kind = try #require(find(sheet, AgentEditID.kind) as? NSPopUpButton)
-    #expect(choiceItems(kind.menu).map(\.id) == ["acp", "codex"] && choiceItems(kind.menu).map(\.item.title) == ["ACP", "Codex"])
-    #expect(text(sheet, AgentEditID.commandNote) == "The program and its first arguments, split by spaces. The host finds the program in its PATH.")
-    #expect(text(sheet, AgentEditID.variablesNote) == "One variable on each line: NAME=value. Never put a key or a password here. A variable is stored as it is.")
-    #expect(find(sheet, AgentEditID.provider) == nil && find(sheet, AgentEditID.providerNote) == nil, "a plain ACP agent has no provider")
-    #expect(isOn(sheet, AgentEditID.save) && isOn(sheet, AgentEditID.cancel) && !isShown(sheet, AgentEditID.problem))
-    #expect(find(sheet, AgentEditID.variables) is NSTextView)
-
-    // Typing sends the whole draft; the view keeps what was typed.
-    #expect(type(sheet, AgentEditID.name, "Amp Code"))
-    var typed = model.draft
-    typed.name = "Amp Code"
-    #expect(seen.actions.last == .changed(typed))
-    #expect(pickItem(kind.menu, "codex"))
-    var asCodex = typed
-    asCodex.kind = .codex
-    #expect(seen.actions.last == .changed(asCodex), "the draft is what the fields show now")
-
-    // Codex: the provider, its note; no "Log in…" before the entry exists.
-    model.draft.kind = .codex
-    model.draft.command = "codex"
-    model.draft.provider = "local"
-    sheet.model = model
-    sheet.layoutSubtreeIfNeeded()
-    #expect(text(sheet, AgentEditID.providerNote) == "The address and the key of a provider live in the agent's own setup. Bastion stores neither.")
-    #expect((find(sheet, AgentEditID.provider) as? NSTextField)?.stringValue == "local" && find(sheet, AgentEditID.logIn) == nil)
-    #expect(text(sheet, AgentEditID.problem) == "Name at least one model of the provider." && !isOn(sheet, AgentEditID.save))
-    #expect(cutLabels(sheet).isEmpty && strays(sheet).isEmpty, "\(cutLabels(sheet)) \(strays(sheet))")
-    try shoot(sheet, size: AgentEditSheet.size, as: "a40-new.png")
-
-    model.draft.models = "qwen3-coder-next"
-    sheet.model = model
-    #expect(press(sheet, AgentEditID.save) && seen.actions.last == .save(model.draft))
-    model.isSaving = true
-    sheet.model = model
-    #expect(shownText(find(sheet, AgentEditID.save)).contains("Saving…") && !isOn(sheet, AgentEditID.save))
-    #expect(press(sheet, AgentEditID.cancel) && seen.actions.last == .cancel)
-}
-
-@MainActor @Test func a40_theFormOfAnEntryThatExists() throws {
-    var model = AgentEditModel()
-    model.draft = AgentDraft(agent: AgentSamples.agents[3])
-    let sheet = AgentEditSheet(model: model)
-    let seen = Seen<AgentEditAction>()
-    sheet.onAction = { seen.actions.append($0) }
-    let window = host(sheet, size: AgentEditSheet.size)
-    _ = window
-    #expect(text(sheet, AgentEditID.heading) == "Edit Codex local")
-    #expect(!(find(sheet, AgentEditID.kind) is NSPopUpButton) && text(sheet, AgentEditID.kind) == "Codex", "the kind never changes")
-    #expect((find(sheet, AgentEditID.models) as? NSTextField)?.stringValue == "qwen3-coder-next, gpt-oss-120b")
-    #expect(isOn(sheet, AgentEditID.logIn) && press(sheet, AgentEditID.logIn) && seen.actions == [.logIn])
-    model.error = "an env name that the engine sets"
-    sheet.model = model
-    sheet.layoutSubtreeIfNeeded()
-    #expect(text(sheet, AgentEditID.problem) == "an env name that the engine sets")
-    #expect(cutLabels(sheet).isEmpty && strays(sheet).isEmpty, "\(cutLabels(sheet)) \(strays(sheet))")
-    try shoot(sheet, size: AgentEditSheet.size, as: "a40-edit.png")
 }

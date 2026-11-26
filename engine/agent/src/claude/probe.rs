@@ -10,6 +10,8 @@ use pitwall_core::limits::AGENT_KILL_WAIT;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
+use crate::claude::driver::{STREAM_FLAGS, clean_env, kill_rest_of_group, signal_group};
+
 /// What one probe is started with.
 #[derive(Debug, Clone)]
 pub struct ProbeSpec {
@@ -38,20 +40,12 @@ pub enum ProbeError {
 
 /// The arguments after the program (section 17.1).
 pub fn arguments() -> Vec<String> {
-    [
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--strict-mcp-config",
-        "--setting-sources",
-        "",
-    ]
-    .iter()
-    .map(|arg| arg.to_string())
-    .collect()
+    ["-p"]
+        .iter()
+        .chain(&STREAM_FLAGS)
+        .chain(&["--strict-mcp-config", "--setting-sources", ""])
+        .map(|arg| arg.to_string())
+        .collect()
 }
 
 /// The one line on stdin.
@@ -72,19 +66,10 @@ pub async fn run(spec: &ProbeSpec, wait: Duration) -> Result<String, ProbeError>
         .stderr(Stdio::null())
         .process_group(0)
         .kill_on_drop(true);
-    // As for a chat (section 6.2): the settings of an agent that started the engine stay out.
-    for (name, _) in std::env::vars_os() {
-        let text = name.to_string_lossy();
-        if text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_") {
-            command.env_remove(&name);
-        }
-    }
-    match &spec.config_dir {
-        Some(dir) => command.env("CLAUDE_CONFIG_DIR", dir),
-        None => command.env_remove("CLAUDE_CONFIG_DIR"),
-    };
+    // As for a chat (section 6.2).
+    clean_env(&mut command, spec.config_dir.as_deref(), &[]);
     let mut child = command.spawn().map_err(ProbeError::Spawn)?;
-    let group = child.id().and_then(|pid| rustix::process::Pid::from_raw(pid as i32));
+    let group = child.id();
     let talk = async {
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(USAGE_LINE.as_bytes()).await.map_err(ProbeError::Io)?;
@@ -117,15 +102,9 @@ pub async fn run(spec: &ProbeSpec, wait: Duration) -> Result<String, ProbeError>
     // group goes: `SIGTERM`, then `SIGKILL` for a member that is still there
     // after `AGENT_KILL_WAIT`, as for a chat (section 6.2).
     if let Some(group) = group {
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::TERM);
+        signal_group(group, rustix::process::Signal::TERM);
         let _ = tokio::time::timeout(AGENT_KILL_WAIT, child.wait()).await;
-        let deadline = tokio::time::Instant::now() + AGENT_KILL_WAIT;
-        while rustix::process::test_kill_process_group(group).is_ok() && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        if rustix::process::test_kill_process_group(group).is_ok() {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-        }
+        kill_rest_of_group(group).await;
         let _ = child.wait().await;
     }
     answer
@@ -143,6 +122,22 @@ mod tests {
             config_dir: None,
         };
         (dir, spec)
+    }
+
+    #[test]
+    fn agent_the_probe_arguments_are_those_of_17_1() {
+        let wanted = [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+        ];
+        assert_eq!(arguments(), wanted);
     }
 
     #[tokio::test]

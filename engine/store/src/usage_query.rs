@@ -717,11 +717,7 @@ impl Store {
              ORDER BY ts_ms, chat_id, turn_id, model"
         );
         let mut statement = self.conn().prepare(&sql)?;
-        let mut rows = statement.query(params![from, to])?;
-        let mut data: Vec<QTurn> = Vec::new();
-        while let Some(row) = rows.next()? {
-            data.push(q_turn_of(row)?);
-        }
+        let data: Vec<QTurn> = statement.query_and_then(params![from, to], q_turn_of)?.collect::<Result<_>>()?;
 
         let mut groups: BTreeMap<Vec<String>, TurnGroup> = BTreeMap::new();
         for row in &data {
@@ -765,11 +761,7 @@ impl Store {
                    c.workspace_id FROM tool_call t LEFT JOIN chat c ON c.chat_id = t.chat_id \
                    WHERE t.ts_ms >= ?1 AND t.ts_ms < ?2 ORDER BY t.ts_ms, t.chat_id, t.item_id";
         let mut statement = self.conn().prepare(sql)?;
-        let mut rows = statement.query(params![from, to])?;
-        let mut data: Vec<QTool> = Vec::new();
-        while let Some(row) = rows.next()? {
-            data.push(q_tool_of(row)?);
-        }
+        let data: Vec<QTool> = statement.query_and_then(params![from, to], q_tool_of)?.collect::<Result<_>>()?;
 
         let mut groups: BTreeMap<Vec<String>, ToolGroup> = BTreeMap::new();
         for row in &data {
@@ -978,11 +970,9 @@ impl Store {
              AND (?3 = '' OR account = ?3)"
         );
         let mut statement = self.conn().prepare(&sql)?;
-        let mut rows = statement.query(params![from, to, query.account])?;
-        let mut data: Vec<QSamp> = Vec::new();
-        while let Some(row) = rows.next()? {
-            data.push(q_sample_of(row)?);
-        }
+        let mut data: Vec<QSamp> = statement
+            .query_and_then(params![from, to, query.account], q_sample_of)?
+            .collect::<Result<_>>()?;
 
         if query.bucket_ms > 0 {
             bucket(&mut data, query.bucket_ms);

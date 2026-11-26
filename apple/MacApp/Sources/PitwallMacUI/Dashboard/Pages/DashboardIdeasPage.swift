@@ -17,6 +17,13 @@ import SwiftUI
 // title, as a row of thumbnails that a click opens large in a sheet, then its
 // link, which a click opens in the browser; an edited idea says when, in the
 // line over its title.
+// Card A1802 (CONTRACTS-18.md 6.2 and 6.3): the posts bookmarked on X are in
+// the same list, newest first, each with its badge (the author's photo with
+// X's mark; a bulb for an idea), under a filter (All, Ideas, X, a folder of
+// X) and a search. A post in front is drawn as X draws it (`X/`). The page
+// syncs X when it comes forward, when the app does, and on Refresh, and
+// says in one line what the sync brought. Build it, on a post or an idea,
+// starts an agent on it in a new workspace.
 
 extension DashboardPage {
     static let ideas = DashboardPage(id: .ideas, title: "Ideas") { model in AnyView(DashboardIdeasPage(model: model)) }
@@ -49,6 +56,22 @@ enum DashboardIdeasWords {
     static let emptyText =
         "Talk to your voice agent on your iPhone, type an idea in its Ideas tab, or share a link or a photo to Bastion from any app. Every idea it saves shows here."
     static let reading = "Reading your ideas…"
+    /// Card A1802. The list of one kind, empty; a search that finds nothing.
+    static let emptyAllTitle = "No ideas or posts yet"
+    static let emptyAllText =
+        "Talk to your voice agent, type or share an idea on your iPhone, or bookmark a post on X. Every idea and bookmark shows here."
+    static let emptyPostsTitle = "No posts from X yet"
+    static let emptyPostsText = "Bookmark a post on X: it shows here at the next sync, with its photos and videos."
+    static let emptyFolderText = "No post of this folder is on your Macs yet."
+    static func noMatch(_ words: String) -> String { "Nothing matches “\(words)”" }
+    static let noMatchText = "The search looks in the title and text of each idea, and in the text, name and @username of each post."
+    static let searchPrompt = "Search ideas and posts"
+    static let allFolders = "All folders"
+
+    /// Card A1802. A post's text in a row: its lines, with no empty one between them.
+    static func plain(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
 
     static func source(_ row: DashboardIdeaRow) -> (glyph: String, word: String) {
         row.isVoice ? ("waveform", "Voice") : row.isShared ? ("square.and.arrow.up", "Shared") : ("keyboard", "Typed")
@@ -104,7 +127,8 @@ struct DashboardIdeasPage: View {
     var body: some View {
         Group {
             if DashboardCommands.of(model) != nil {
-                DashboardIdeasBody(model: model, ideas: DashboardIdeas.of(model))
+                DashboardIdeasBody(
+                    model: model, ideas: DashboardIdeas.of(model), x: DashboardX.of(model), media: DashboardXMedia.of(model), asks: DashboardAsks.of(model))
             } else {
                 // No app yet, and not the fixture: nothing made up (card A974).
                 DashboardNotConnected(look: model.look)
@@ -117,25 +141,34 @@ struct DashboardIdeasPage: View {
 private struct DashboardIdeasBody: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var ideas: DashboardIdeas
+    @ObservedObject var x: DashboardX
+    @ObservedObject var media: DashboardXMedia
+    @ObservedObject var asks: DashboardAsks
     /// Card A1503. The page's size: a photo opens as large as the window lets it.
     @State private var room = CGSize(width: 1280, height: 800)
 
     var body: some View {
         let look = model.look
-        let rows = ideas.rows
-        let front = ideas.front
-        DashboardTwoPanes(look: look, isEmpty: rows.isEmpty) {
-            IdeasTop(model: model, ideas: ideas, count: rows.count)
+        let items = ideas.items
+        let front = ideas.frontItem
+        DashboardTwoPanes(look: look, isEmpty: items.isEmpty) {
+            IdeasTop(model: model, ideas: ideas, x: x) { refresh(again: true) }
         } list: {
-            IdeasList(model: model, ideas: ideas, rows: rows, front: front?.id)
+            IdeasList(model: model, ideas: ideas, x: x, media: media, items: items, front: front?.id)
         } front: {
-            if let front {
-                IdeaFront(model: model, ideas: ideas, row: front, room: room)
-                    .id(front.id)
+            switch front {
+            case .idea(let row)?:
+                IdeaFront(model: model, ideas: ideas, asks: asks, row: row, room: room)
+                    .id(front?.id)
                     .accessibilityIdentifier(DashboardIdeasID.front)
+            case .post(let row)?:
+                DashboardXFront(model: model, x: x, media: media, asks: asks, row: row, room: room)
+                    .id(front?.id)
+            case nil:
+                EmptyView()
             }
         } empty: {
-            IdeasEmpty(model: model, ideas: ideas)
+            IdeasEmpty(model: model, ideas: ideas, x: x)
         }
         .background(
             GeometryReader { proxy in
@@ -143,10 +176,53 @@ private struct DashboardIdeasBody: View {
                     .onAppear { room = proxy.size }
                     .onChange(of: proxy.size) { _, size in room = size }
             })
-        // Read each time the page comes forward: shown, its tab in front again, the app there at last.
-        .onAppear { ideas.refresh() }
-        .onChange(of: model.forward) { _, _ in ideas.refresh() }
-        .onChange(of: model.appGeneration) { _, _ in ideas.refresh() }
+        // Read each time the page comes forward: shown, its tab in front again, the app there at last, the app in
+        // front again (card A1802: X is synced then).
+        .background(DashboardAppForward { refresh() })
+        .onAppear { refresh() }
+        .onChange(of: model.forward) { _, _ in refresh() }
+        .onChange(of: model.appGeneration) { _, _ in refresh() }
+    }
+
+    /// Refresh (`again`) also asks again for the pictures that could not be read.
+    private func refresh(again: Bool = false) {
+        ideas.refresh(again: again)
+        x.refresh(again: again)
+        if again { media.forgetFailed() }
+    }
+}
+
+/// Card A1802. Calls `forward` each time the app comes to the front while this view is in a window that shows.
+private struct DashboardAppForward: NSViewRepresentable {
+    let forward: @MainActor () -> Void
+
+    final class Watch: NSView {
+        var forward: @MainActor () -> Void = {}
+        private var token: NSObjectProtocol?
+
+        /// Watched while the view is in a window: a view taken out of its window stops watching.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let token { NotificationCenter.default.removeObserver(token) }
+            token = nil
+            guard window != nil else { return }
+            token = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.window?.isVisible == true else { return }
+                    self.forward()
+                }
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Watch {
+        let view = Watch()
+        view.forward = forward
+        return view
+    }
+
+    func updateNSView(_ view: Watch, context: Context) {
+        view.forward = forward
     }
 }
 
@@ -155,28 +231,136 @@ private struct DashboardIdeasBody: View {
 private struct IdeasTop: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var ideas: DashboardIdeas
-    let count: Int
+    @ObservedObject var x: DashboardX
+    let refresh: () -> Void
 
     var body: some View {
         let look = model.look
-        HStack(spacing: 12) {
+        let refreshButton = DashboardRefreshButton(
+            look: look, isLoading: ideas.lists.isLoading || x.isLoading, id: DashboardIdeasID.refresh, action: refresh)
+        VStack(alignment: .leading, spacing: 10) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
-                    headline(look)
-                    Text(DashboardIdeasWords.from).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft).lineLimit(1)
+                    kinds(look)
+                    folders(look)
+                    Spacer(minLength: 12)
+                    DashboardIdeasSearch(ideas: ideas, look: look).frame(width: 230)
+                    refreshButton
                 }
-                headline(look)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        kinds(look)
+                        folders(look)
+                        Spacer(minLength: 12)
+                        refreshButton
+                    }
+                    DashboardIdeasSearch(ideas: ideas, look: look)
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Spacer(minLength: 0)
+                        refreshButton
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            kinds(look)
+                            folders(look)
+                        }
+                    }
+                    DashboardIdeasSearch(ideas: ideas, look: look)
+                }
             }
-            Spacer(minLength: 12)
-            DashboardRefreshButton(look: look, isLoading: ideas.lists.isLoading, id: DashboardIdeasID.refresh) { ideas.refresh(again: true) }
+            if let line = x.line {
+                DashboardXSyncLineView(line: line, look: look) { x.openVault() }.padding(.leading, 4)
+            }
         }
         .frame(minHeight: 32)
     }
 
-    private func headline(_ look: DashboardLook) -> some View {
-        let words = !ideas.lists.asked || (count == 0 && ideas.lists.isLoading) ? DashboardIdeasWords.reading
-            : count == 0 ? DashboardIdeasWords.emptyTitle : DashboardIdeasWords.count(count)
-        return Text(words).font(look.ui(DashboardMetrics.titleFont - 1, .medium)).foregroundStyle(look.strong).fixedSize()
+    private func kinds(_ look: DashboardLook) -> some View {
+        DashboardSegments(
+            look: look, values: DashboardIdeasKind.allCases, selection: ideas.kind, label: \.label, count: { ideas.count($0) },
+            id: DashboardXID.kind
+        ) { ideas.show(kind: $0) }
+        .accessibilityLabel("Show")
+    }
+
+    /// The folders of X, when a host has some, and the list shows posts.
+    @ViewBuilder
+    private func folders(_ look: DashboardLook) -> some View {
+        let folders = x.folders
+        if !folders.isEmpty && ideas.kind != .ideas {
+            let chosen = folders.first { $0.id == x.folderID }
+            Menu {
+                Button {
+                    ideas.show(folder: "")
+                } label: {
+                    if chosen == nil { Label(DashboardIdeasWords.allFolders, systemImage: "checkmark") } else { Text(DashboardIdeasWords.allFolders) }
+                }
+                Divider()
+                ForEach(folders) { folder in
+                    Button {
+                        ideas.show(folder: folder.id)
+                    } label: {
+                        let words = "\(folder.name)  \(folder.count)"
+                        if folder.id == chosen?.id { Label(words, systemImage: "checkmark") } else { Text(words) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "folder").font(.system(size: 11, weight: .medium)).foregroundStyle(look.soft)
+                    Text(chosen?.name ?? DashboardIdeasWords.allFolders).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.strong).lineLimit(1)
+                    if let chosen { Text("\(chosen.count)").font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted) }
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(look.muted)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: DashboardMetrics.filterHeight + 4)
+                .background(RoundedRectangle(cornerRadius: DashboardMetrics.filterRadius, style: .continuous).fill(chosen == nil ? look.wash : look.card))
+                .overlay(RoundedRectangle(cornerRadius: DashboardMetrics.filterRadius, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Show the posts of one folder of X")
+            .accessibilityIdentifier(DashboardXID.folders)
+        }
+    }
+}
+
+/// Card A1802. The search of the page: ideas by their title and text, posts by their text, name and @username.
+private struct DashboardIdeasSearch: View {
+    @ObservedObject var ideas: DashboardIdeas
+    let look: DashboardLook
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass").font(.system(size: 11.5, weight: .medium)).foregroundStyle(look.muted)
+            TextField(DashboardIdeasWords.searchPrompt, text: Binding(get: { ideas.query }, set: { ideas.search($0) }))
+                .textFieldStyle(.plain)
+                .font(look.ui(DashboardMetrics.bodyFont))
+                .foregroundStyle(look.strong)
+                .focused($focused)
+                .onExitCommand { ideas.search("") }
+                .accessibilityIdentifier(DashboardXID.search)
+            if !ideas.query.isEmpty {
+                Button {
+                    ideas.search("")
+                } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(look.muted)
+                }
+                .buttonStyle(.plain)
+                .help("Clear the search")
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: DashboardMetrics.filterHeight + 4)
+        .background(RoundedRectangle(cornerRadius: DashboardMetrics.filterRadius, style: .continuous).fill(focused ? look.card : look.wash))
+        .overlay(
+            RoundedRectangle(cornerRadius: DashboardMetrics.filterRadius, style: .continuous)
+                .strokeBorder(focused ? look.hairlineStrong : look.hairline, lineWidth: 0.5))
     }
 }
 
@@ -185,45 +369,90 @@ private struct IdeasTop: View {
 private struct IdeasList: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var ideas: DashboardIdeas
-    let rows: [DashboardIdeaRow]
-    let front: DashboardRowKey?
+    @ObservedObject var x: DashboardX
+    let media: DashboardXMedia
+    let items: [DashboardIdeasItem]
+    let front: DashboardIdeasItem.ID?
 
     var body: some View {
         let look = model.look
-        let notes = ideas.lists.notes("ideas")
-        let sections = DashboardIdeas.sections(rows, now: model.now, timeZone: model.timeZone)
+        let notes = ideas.lists.notes("ideas") + x.notes
+        let sections = DashboardIdeas.sections(items, now: model.now, timeZone: model.timeZone)
         ScrollViewReader { proxy in
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 if !notes.isEmpty {
                     DashboardHostNotes(notes: notes, look: look).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
                 }
-                ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                ForEach(Array(sections.enumerated()), id: \.element.title) { index, section in
                     DashboardListHead(title: section.title, count: nil, look: look).padding(.top, index == 0 ? 2 : 8)
-                    ForEach(section.rows) { row in
-                        IdeaRowView(model: model, ideas: ideas, row: row, isOn: row.id == front).id(row.id)
+                    ForEach(section.items) { item in
+                        switch item {
+                        case .idea(let row):
+                            IdeaRowView(model: model, ideas: ideas, row: row, isOn: item.id == front).id(row.id)
+                        case .post(let row):
+                            DashboardXPostRow(model: model, ideas: ideas, media: media, row: row, folders: x.folderNames(of: row), isOn: item.id == front)
+                                .id(item.id)
+                        }
                     }
+                }
+                // Card A1802. Older posts are read when the end of the list comes in sight.
+                if x.hasMore && ideas.showsPosts {
+                    IdeasOlderPosts(x: x, look: look).id(x.cutMs)
                 }
             }
             .padding(.horizontal, 6)
             .padding(.top, 6)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            // Card A1102. An idea opened from its talk: its row in sight, once the list holds it.
+            // Card A1102. An idea opened from its talk: its row in sight, once the list holds it. Card A1802: a post too.
             .onAppear { reveal(proxy) }
             .onChange(of: ideas.reveal) { _, _ in reveal(proxy) }
-            .onChange(of: rows.map(\.id)) { _, _ in reveal(proxy) }
+            .onChange(of: ideas.revealPost) { _, _ in reveal(proxy) }
+            .onChange(of: items.map(\.id)) { _, _ in reveal(proxy) }
         }
         .accessibilityIdentifier(DashboardIdeasID.list)
     }
 
     private func reveal(_ proxy: ScrollViewProxy) {
-        guard let key = ideas.reveal, rows.contains(where: { $0.id == key }) else { return }
-        proxy.scrollTo(key, anchor: .center)
-        ideas.reveal = nil
+        if let key = ideas.reveal, items.contains(where: { $0.id == .idea(key) }) {
+            proxy.scrollTo(key, anchor: .center)
+            ideas.reveal = nil
+        }
+        if let key = ideas.revealPost, items.contains(where: { $0.id == .post(key) }) {
+            proxy.scrollTo(DashboardIdeasItem.ID.post(key), anchor: .center)
+            ideas.revealPost = nil
+        }
     }
 }
 
-/// One idea: its title and its date; under them the first line of its summary or body, and how it came.
+/// Card A1802. The end of the list while a host has older posts: they are read as it comes in sight; a read that
+/// failed says why, with Try again.
+private struct IdeasOlderPosts: View {
+    @ObservedObject var x: DashboardX
+    let look: DashboardLook
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let error = x.olderError {
+                Image(systemName: "exclamationmark.circle").font(.system(size: 11, weight: .medium)).foregroundStyle(look.red)
+                Text("Older posts could not be read. \(error)").font(look.ui(12)).foregroundStyle(look.red).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                DashboardGhostButton(title: "Try again", look: look, id: "ideas.olderAgain") { x.readOlder() }
+            } else {
+                ProgressView().controlSize(.mini)
+                Text(DashboardXWords.olderPosts).font(look.ui(12)).foregroundStyle(look.soft)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 12)
+        .onAppear { x.readOlder() }
+        .accessibilityIdentifier(DashboardXID.older)
+    }
+}
+
+/// One idea: its badge (card A1802), its title and its date; under them the first line of its summary or body, and how
+/// it came.
 private struct IdeaRowView: View {
     @ObservedObject var model: DashboardModel
     let ideas: DashboardIdeas
@@ -237,37 +466,40 @@ private struct IdeaRowView: View {
         Button {
             ideas.pick(row.id)
         } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(row.title)
-                        .font(look.ui(13, .medium)).foregroundStyle(look.strong)
-                        .lineLimit(2).lineSpacing(1.5)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Text(DashboardDates.short(row.idea.createdMs, in: model))
-                        .font(look.ui(12)).monospacedDigit().foregroundStyle(look.soft).fixedSize()
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(row.firstLine.isEmpty ? " " : row.firstLine)
-                        .font(look.ui(12.5)).foregroundStyle(look.soft).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 8)
-                    HStack(spacing: 10) {
-                        // Card A1503. The photos it holds, counted.
-                        if !row.idea.photos.isEmpty {
-                            HStack(spacing: 3) {
-                                Image(systemName: "photo").font(.system(size: 10, weight: .medium))
-                                Text("\(row.idea.photos.count)").font(look.ui(11.5)).monospacedDigit()
-                            }
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(DashboardIdeasWords.photos(row.idea.photos.count))
-                        }
-                        HStack(spacing: 4) {
-                            Image(systemName: source.glyph).font(.system(size: 9.5, weight: .semibold))
-                            Text(source.word).font(look.ui(11.5))
-                        }
+            HStack(alignment: .top, spacing: 10) {
+                DashboardIdeaBadge(look: look)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(row.title)
+                            .font(look.ui(13, .medium)).foregroundStyle(look.strong)
+                            .lineLimit(2).lineSpacing(1.5)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Text(DashboardDates.short(row.idea.createdMs, in: model))
+                            .font(look.ui(12)).monospacedDigit().foregroundStyle(look.soft).fixedSize()
                     }
-                    .foregroundStyle(look.muted)
-                    .fixedSize()
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(row.firstLine.isEmpty ? " " : row.firstLine)
+                            .font(look.ui(12.5)).foregroundStyle(look.soft).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 8)
+                        HStack(spacing: 10) {
+                            // Card A1503. The photos it holds, counted.
+                            if !row.idea.photos.isEmpty {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "photo").font(.system(size: 10, weight: .medium))
+                                    Text("\(row.idea.photos.count)").font(look.ui(11.5)).monospacedDigit()
+                                }
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(DashboardIdeasWords.photos(row.idea.photos.count))
+                            }
+                            HStack(spacing: 4) {
+                                Image(systemName: source.glyph).font(.system(size: 9.5, weight: .semibold))
+                                Text(source.word).font(look.ui(11.5))
+                            }
+                        }
+                        .foregroundStyle(look.muted)
+                        .fixedSize()
+                    }
                 }
             }
             .padding(.horizontal, 10)
@@ -288,11 +520,15 @@ private struct IdeaRowView: View {
 private struct IdeaFront: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var ideas: DashboardIdeas
+    /// Card A1802. Build it, and what it became.
+    @ObservedObject var asks: DashboardAsks
     let row: DashboardIdeaRow
     /// Card A1503. The page's size, for the sheet of a photo.
     let room: CGSize
     /// Card A1503. The photo open in its sheet.
     @State private var opened: DashboardIdeaPhotoPick?
+    /// Card A1802. The sheet of Build it.
+    @State private var building: DashboardBuildDraft?
 
     var body: some View {
         let look = model.look
@@ -307,7 +543,8 @@ private struct IdeaFront: View {
         let link = DashboardIdeaLink(idea.url)
         DashboardFrontColumn {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
+                // Card A1802. How and when it came, and Build it at the right.
+                DashboardItemBar(look: look) {
                     Image(systemName: source.glyph).font(.system(size: 11, weight: .semibold))
                     Text("\(DashboardIdeasWords.came(row)), \(DashboardDates.long(row.idea.createdMs, in: model))")
                         .lineLimit(1).truncationMode(.tail)
@@ -319,9 +556,12 @@ private struct IdeaFront: View {
                             .help("Edited \(DashboardDates.long(idea.editedMs, in: model))")
                             .accessibilityIdentifier(DashboardIdeasID.edited)
                     }
+                } actions: {
+                    DashboardBuildItButton(look: look) { building = asks.draft(for: .idea(row)) }
                 }
-                .font(look.ui(12.5))
-                .foregroundStyle(look.soft)
+                if let state = asks.builds[.idea(row.id)] {
+                    DashboardBuildLine(state: state, look: look) { asks.openAsks() }.padding(.top, 12)
+                }
                 Text(DashboardIdeaRow(id: row.id, idea: idea).title)
                     .font(look.ui(18, .medium)).foregroundStyle(look.strong)
                     .lineSpacing(3)
@@ -363,6 +603,9 @@ private struct IdeaFront: View {
         .onChange(of: row.id) { _, key in ideas.frontShown(key) }
         // Card A1503. A refresh brought a later edit: the idea is read again, and its new photos.
         .onChange(of: row.idea.editedMs) { _, _ in ideas.frontShown(row.id) }
+        .sheet(item: $building) { draft in
+            DashboardBuildSheet(look: look, draft: draft, hostName: asks.hostName(draft.source.hostID)) { asks.start($0) }
+        }
         .sheet(item: $opened) { pick in
             DashboardIdeaPhotoSheet(
                 ideas: ideas, look: look, title: DashboardIdeaRow(id: row.id, idea: idea).title, photos: idea.photos, keys: photos, room: room,
@@ -572,15 +815,26 @@ private struct IdeaTranscript: View {
 private struct IdeasEmpty: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var ideas: DashboardIdeas
+    @ObservedObject var x: DashboardX
 
     var body: some View {
         let look = model.look
-        let loading = !ideas.lists.asked || ideas.lists.isLoading
-        let notes = ideas.lists.notes("ideas")
-        DashboardPaneEmpty(
-            look: look, glyph: "lightbulb", title: loading ? DashboardIdeasWords.reading : DashboardIdeasWords.emptyTitle,
-            text: loading ? "Each connected Mac is asked for the ideas it keeps." : DashboardIdeasWords.emptyText, isLoading: loading
-        ) {
+        let loading = !ideas.lists.asked || ideas.lists.isLoading || !x.listing.isEmpty
+        let notes = ideas.lists.notes("ideas") + x.notes
+        let words = DashboardIdeas.folded(ideas.query)
+        let (glyph, title, text): (String, String, String) =
+            if loading {
+                ("lightbulb", DashboardIdeasWords.reading, "Each connected Mac is asked for the ideas and the posts it keeps.")
+            } else if !words.isEmpty {
+                ("magnifyingglass", DashboardIdeasWords.noMatch(ideas.query.trimmingCharacters(in: .whitespacesAndNewlines)), DashboardIdeasWords.noMatchText)
+            } else {
+                switch ideas.kind {
+                case .ideas: ("lightbulb", DashboardIdeasWords.emptyTitle, DashboardIdeasWords.emptyText)
+                case .x: ("bookmark", DashboardIdeasWords.emptyPostsTitle, x.folderID.isEmpty ? DashboardIdeasWords.emptyPostsText : DashboardIdeasWords.emptyFolderText)
+                case .all: ("lightbulb", DashboardIdeasWords.emptyAllTitle, DashboardIdeasWords.emptyAllText)
+                }
+            }
+        DashboardPaneEmpty(look: look, glyph: glyph, title: title, text: text, isLoading: loading) {
             if !notes.isEmpty && !loading {
                 DashboardHostNotes(notes: notes, look: look).frame(maxWidth: DashboardMetrics.emptyText).padding(.top, 18)
             }

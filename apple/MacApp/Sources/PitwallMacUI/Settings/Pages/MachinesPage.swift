@@ -11,7 +11,9 @@ import SwiftUI
 // workspaces" ("Run new workspaces on", "Keep … awake while agents work")
 // are left out: the app has neither behavior. Card A1702: a machine that
 // needs an update says so, with its reason line under its name, and its
-// "…" has "Update…" first (CONTRACTS-17.md 2.4).
+// "…" has "Update…" first (CONTRACTS-17.md 2.4). Card A1903: under each
+// row, the health of its machine, its Keep awake and its restart
+// (`MachinesHealthView.swift`).
 
 extension SettingsPage {
     static let machines = machinesPage(thisMac: nil)
@@ -106,8 +108,8 @@ private struct MachinesContent: View {
 
     var body: some View {
         let tokens = model.tokens
-        if let feed {
-            MachinesList(model: model, feed: feed, thisMac: thisMac, found: found)
+        if let feed, let app = model.app {
+            MachinesList(model: model, feed: feed, health: MachinesHealthFeed.of(app), thisMac: thisMac, found: found)
         } else {
             // A picture of the window, with no app: nothing to show or to do.
             if found == nil { MachinesEmpty(tokens: tokens) }
@@ -119,6 +121,8 @@ private struct MachinesContent: View {
 private struct MachinesList: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject var feed: MachinesFeed
+    /// Card A1903: the health of each machine, under its row.
+    @ObservedObject var health: MachinesHealthFeed
     let thisMac: MachinesThisMac
     let found: Set<String>?
 
@@ -132,12 +136,22 @@ private struct MachinesList: View {
             ForEach(lines) { line in
                 MachineRowView(tokens: tokens, line: line) { anchor in feed.openMenu(forHost: line.id, under: anchor) }
                     .settingsRow(MachinesPageRows.host(line.id), model: model)
+                if found == nil, let facts = feed.facts.first(where: { $0.id == line.id }) {
+                    MachineHealthPanel(
+                        feed: health, hostID: line.id, name: line.name, isLocal: facts.isLocal, isReady: facts.connection == .ready, tokens: tokens)
+                }
             }
             MachinesButtons(model: model, feed: feed, found: found)
         }
         // The hosts are read again while the rows show (card A951b).
-        .onAppear { feed.watch(true) }
-        .onDisappear { feed.watch(false) }
+        .onAppear {
+            feed.watch(true)
+            health.watch(true)
+        }
+        .onDisappear {
+            feed.watch(false)
+            health.watch(false)
+        }
     }
 }
 
@@ -154,7 +168,7 @@ private struct MachinesEmpty: View {
 }
 
 /// One machine: its glyph, its name and model, what the app knows of it, its state, and its "…".
-private struct MachineRowView: View {
+struct MachineRowView: View {
     let tokens: StyleTokens
     let line: MachineEntry
     let openMenu: (NSView?) -> Void

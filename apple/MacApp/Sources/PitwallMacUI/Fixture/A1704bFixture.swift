@@ -63,7 +63,7 @@ enum A1704bSample {
         UnansweredNotice(
             hostID: workMac.id,
             text: "Work Mac does not answer (Could not connect to the server. (NSURLErrorDomain -1004), from kCFErrorDomainCFNetwork -1004). "
-                + "Check that Tailscale is connected on both Macs.",
+                + "Check that Tailscale is connected on both Macs, and that the engine runs there (pitwall doctor).",
             connecting: connecting)
     }
 

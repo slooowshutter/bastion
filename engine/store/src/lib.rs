@@ -7,7 +7,8 @@
 //! (E401), `subagents.rs` (E402), `push.rs` (E707b), `ideas.rs` and
 //! `feedback.rs` (E1001), `talks.rs` and `voice_settings.rs` (E1101), the
 //! photos of `ideas.rs` (E1501). `chats.rs` is the lead's
-//! (CONTRACTS-3.md section 9).
+//! (CONTRACTS-3.md section 9), and so is `schema_migrations.rs`, the record
+//! of the migrations (E1902, CONTRACTS-2.md 2.1).
 //!
 //! A `Store` is one connection. It is not async: every call is a short
 //! blocking call, and its caller decides on which thread it runs. That is the
@@ -23,6 +24,8 @@ use rusqlite::Connection;
 pub mod agents;
 // Part 12 (CONTRACTS-12.md 9.6): the table `agent_approval_mode`, card E1203.
 pub mod approval_modes;
+// Part 18 (CONTRACTS-18.md section 9): the table `ask`, card E1802.
+pub mod asks;
 mod backup;
 // Part 12 (CONTRACTS-12.md 4.1): the table `chat_start`, card E1201.
 pub mod chat_start;
@@ -37,6 +40,8 @@ pub mod moves;
 pub mod orgs;
 pub mod projects;
 pub mod push;
+// To-do 13 (CONTRACTS-2.md 2.1): the record of the migrations, card E1902.
+mod schema_migrations;
 // Part 12 (CONTRACTS-12.md 9.4): the table `agent_server_choice`, card E1202.
 pub mod server_choices;
 pub mod subagents;
@@ -50,6 +55,8 @@ pub mod usage;
 pub mod usage_query;
 pub mod voice_settings;
 pub mod workspaces;
+// Part 18 (CONTRACTS-18.md section 9): the posts of X, card E1801.
+pub mod x_posts;
 
 pub use chat_start::ChatStartRow;
 pub use chats::{ChatPromptRow, ChatRow, ChatTurnRow, CheckpointRow};
@@ -66,7 +73,7 @@ pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 15] = [
+const MIGRATIONS: [&str; 16] = [
     include_str!("../../migrations/0001_part2.sql"),
     include_str!("../../migrations/0002_part3.sql"),
     include_str!("../../migrations/0003_part6.sql"),
@@ -92,8 +99,36 @@ const MIGRATIONS: [&str; 15] = [
     include_str!("../../migrations/0011_part12_servers.sql"),
     include_str!("../../migrations/0012_part12_modes.sql"),
     include_str!("../../migrations/0013_part12_logs.sql"),
-    // Part 17 (CONTRACTS-17.md 7.5): the answers to the test items.
+    // Part 18 (CONTRACTS-18.md section 9): posts bookmarked on X, their
+    // media and folders, and the asks of Build it. 0015 to 0019 are held in
+    // other workspaces.
+    include_str!("../../migrations/0025_part18.sql"),
+    // Part 17 (CONTRACTS-17.md 7.5): the answers to the test items. It
+    // merged after part 18, so it runs after it.
     include_str!("../../migrations/0021_part17.sql"),
+];
+
+/// The file of each place of `MIGRATIONS`, in the same order: the row of
+/// `schema_migrations` names it. A migration added to `MIGRATIONS` adds its
+/// name here (the length is checked when it compiles, the text by the test
+/// `e1902_each_file_name_is_the_file_of_its_place`).
+const MIGRATION_FILES: [&str; MIGRATIONS.len()] = [
+    "0001_part2.sql",
+    "0002_part3.sql",
+    "0003_part6.sql",
+    "0004_part5.sql",
+    "0005_part4.sql",
+    "0007_part7.sql",
+    "0006_part8.sql",
+    "0008_part10.sql",
+    "0009_part11.sql",
+    "0014_part15.sql",
+    "0010_part12.sql",
+    "0011_part12_servers.sql",
+    "0012_part12_modes.sql",
+    "0013_part12_logs.sql",
+    "0025_part18.sql",
+    "0021_part17.sql",
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md
@@ -127,15 +162,30 @@ pub enum StoreError {
     /// No port block, or another limit of CONTRACTS-2.md section 10.
     #[error("{0}")]
     Full(String),
-    /// A newer build wrote this database.
-    #[error("the store has version {found}, and this build knows version {known}. A newer build wrote it")]
-    Newer { found: u32, known: u32 },
+    /// A newer build wrote this database, and this build may not use it as
+    /// it is (CONTRACTS-2.md 2.1). `why` names the first newer version that
+    /// does not only add or has no record; `backups` is the sentence that
+    /// names the backups beside the file.
+    #[error(
+        "the store has version {found}, and this build knows version {known}. A newer build wrote it, and {why}: this build does not open it. {backups}"
+    )]
+    Newer {
+        found: u32,
+        known: u32,
+        why: String,
+        backups: String,
+    },
     /// A value in the database that the schema does not allow.
     #[error("the store holds a value that it should not: {0}")]
     Corrupt(String),
     /// The backup before a migration could not be written. The text is its path.
     #[error("the backup before the migration could not be written: {0}")]
     Backup(String),
+    /// `PRAGMA integrity_check` or `PRAGMA foreign_key_check` failed after a
+    /// migration. The text says what failed, and whether the backup from
+    /// before the migration was put back (CONTRACTS-2.md 2.1).
+    #[error("the check after the migration failed: {0}")]
+    Check(String),
     #[error("the store: {0}")]
     Sql(#[from] rusqlite::Error),
 }
@@ -148,7 +198,9 @@ impl From<StoreError> for EngineError {
             StoreError::Refused(_) => ErrorCode::FailedPrecondition,
             StoreError::Invalid(_) => ErrorCode::InvalidArgument,
             StoreError::Full(_) => ErrorCode::LimitExceeded,
-            StoreError::Newer { .. } | StoreError::Corrupt(_) | StoreError::Backup(_) | StoreError::Sql(_) => ErrorCode::Internal,
+            StoreError::Newer { .. } | StoreError::Corrupt(_) | StoreError::Backup(_) | StoreError::Check(_) | StoreError::Sql(_) => {
+                ErrorCode::Internal
+            }
         };
         EngineError::new(code, error.to_string())
     }
@@ -177,6 +229,11 @@ impl Store {
     /// stops the open with an error and leaves the database as it was. A new
     /// or an up-to-date database makes no backup, and neither do
     /// `open_in_memory` and `open_read_only`.
+    ///
+    /// The record of the migrations and a database of a newer build: see
+    /// `prepare` (CONTRACTS-2.md 2.1). When the check after the migrations
+    /// fails, the backup is put back in the place of the file (its `-wal`
+    /// and `-shm` files go) and the open stops with `StoreError::Check`.
     pub fn open(path: &Path, now_ms: u64) -> Result<Store> {
         let fresh = !path.exists();
         let conn = Connection::open(path)?;
@@ -186,13 +243,54 @@ impl Store {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
                 .map_err(|error| StoreError::Corrupt(format!("the mode of {} could not be set: {error}", path.display())))?;
         }
+        let mut written = None;
         if !fresh {
             let found: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
             if found > 0 && (found as usize) < MIGRATIONS.len() {
-                backup::write(&conn, path, found)?;
+                written = Some((found, backup::write(&conn, path, found)?));
             }
         }
-        Store::prepare(conn, now_ms)
+        // `prepare` owns the connection: when it fails, the file is closed.
+        match Store::prepare(conn, now_ms) {
+            Err(StoreError::Check(what)) => {
+                let outcome = match &written {
+                    None => "There was no backup to put back.".to_string(),
+                    Some((found, file)) => {
+                        let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                        match backup::restore(file, path) {
+                            Ok(()) => format!("The backup {name} was put back: the store has version {found} again."),
+                            Err(error) => {
+                                tracing::error!(backup = %file.display(), %error, "the backup could not be put back");
+                                format!("The backup {name} could not be put back ({error}): it is still beside the store.")
+                            }
+                        }
+                    }
+                };
+                Err(StoreError::Check(format!("{what}. {outcome}")))
+            }
+            other => other,
+        }
+    }
+
+    /// Opens the database of an engine for a tool that may run beside that
+    /// engine (`pitwall chat rebuild-usage`), only when its version is
+    /// `SCHEMA_VERSION`: no migration runs, and no backup is written or put
+    /// back. Else `StoreError::Refused` that says both versions, and the
+    /// file is not changed: a tool of another build never changes the store
+    /// that an engine has open. An error when the file is missing.
+    pub fn open_same_version(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let found: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if found != SCHEMA_VERSION {
+            return Err(StoreError::Refused(format!(
+                "the store has version {found}, and this build knows version {SCHEMA_VERSION}: a tool of another build does not change it. Use the tool of the engine's build"
+            )));
+        }
+        Store::prepare(conn, 0)
     }
 
     /// Opens a database that an engine owns, to read it: no migration runs,
@@ -213,6 +311,15 @@ impl Store {
         Store::prepare(Connection::open_in_memory()?, now_ms)
     }
 
+    /// The pragmas, then the migrations (CONTRACTS-2.md 2.1). A database of
+    /// a newer build is used as it is when every newer migration is recorded
+    /// as one that only adds: nothing runs and nothing of it changes, and one
+    /// line is logged. Else `StoreError::Newer`, and nothing changes either.
+    /// Any other database gets the table `schema_migrations` and a row for
+    /// each version that ran before it existed, then each missing migration
+    /// runs in one transaction with its row and its `user_version`. After a
+    /// migration, `PRAGMA integrity_check` and `PRAGMA foreign_key_check`
+    /// must pass, else `StoreError::Check` with what failed.
     fn prepare(mut conn: Connection, now_ms: u64) -> Result<Store> {
         // `journal_mode` answers with a row, so it is a query.
         conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
@@ -220,25 +327,39 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
 
         let found: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        let known = MIGRATIONS.len() as u32;
+        let known = SCHEMA_VERSION;
         if found > known {
-            return Err(StoreError::Newer { found, known });
+            schema_migrations::check_newer(&conn, found, known)?;
+            tracing::warn!(
+                found,
+                known,
+                "the store has version {found}, from a newer build. Its changes after version {known} only add: this build uses it as it is and runs no migration"
+            );
+            return Ok(Store { conn });
         }
-        for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
-            // One transaction for the file and its number: a crash in the
-            // middle leaves the old version, never half a file.
+        schema_migrations::prepare(&mut conn, found)?;
+        for (index, (sql, file)) in MIGRATIONS.iter().zip(MIGRATION_FILES).enumerate().skip(found as usize) {
+            let version = index as u32 + 1;
+            // One transaction for the file, its row and its number: a crash
+            // in the middle leaves the old version, never half a file.
             let tx = conn.transaction()?;
             tx.execute_batch(sql)?;
             // Rule 3 of section 21: every chat of part 3 is a chat of
             // `claude`, so it gets the capabilities of `claude` (3.6).
-            if index + 1 == CAPABILITIES_MIGRATION {
+            if version as usize == CAPABILITIES_MIGRATION {
                 tx.execute(
                     "UPDATE chat SET capabilities = ?1",
                     [chats::list_text(&chats::CLAUDE_CAPABILITIES.map(String::from))],
                 )?;
             }
-            tx.pragma_update(None, "user_version", index as u32 + 1)?;
+            schema_migrations::record(&tx, version, file, sql, pitwall_core::BUILD, now_ms)?;
+            tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
+        }
+        if found < known
+            && let Some(what) = schema_migrations::check(&conn)
+        {
+            return Err(StoreError::Check(format!("{what} (version {found} to {known})")));
         }
         conn.execute(
             "INSERT INTO organization (organization_id, name, created_ms)
@@ -251,6 +372,18 @@ impl Store {
     /// The number of the last migration that ran.
     pub fn version(&self) -> Result<u32> {
         Ok(self.conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+    }
+
+    /// For `pitwall doctor`: `Ok` when this build can use the database as
+    /// it is, that is when its version is not above `SCHEMA_VERSION`, or
+    /// every newer migration is recorded as one that only adds. Else the
+    /// `StoreError::Newer` with which `open` refuses it. Reads only.
+    pub fn check_newer(&self) -> Result<()> {
+        let found = self.version()?;
+        if found <= SCHEMA_VERSION {
+            return Ok(());
+        }
+        schema_migrations::check_newer(&self.conn, found, SCHEMA_VERSION)
     }
 
     /// The ID of the oldest organization. A store always has one. (The
@@ -289,8 +422,6 @@ impl Store {
     }
 
     /// For the table files of this crate.
-    // Not used until the first table card is merged.
-    #[allow(dead_code)]
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }
@@ -306,7 +437,7 @@ mod tests {
         let path = dir.path().join("pitwall.db");
         let store = Store::open(&path, 1_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 15);
+        assert_eq!(SCHEMA_VERSION, 16);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -339,7 +470,7 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 15 })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 16, .. })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
@@ -410,7 +541,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 15);
+        assert_eq!(SCHEMA_VERSION, 16);
         // The old rows read with the defaults of the new columns.
         let organization = store.organization("o").expect("read").expect("the organization");
         assert_eq!(
@@ -499,7 +630,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 15);
+        assert_eq!(SCHEMA_VERSION, 16);
         assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
         assert_eq!(store.chats().expect("all").len(), 1);
         // The new table is there, empty, with the check of 12.2.

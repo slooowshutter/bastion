@@ -459,9 +459,9 @@ struct NeedsYouScreen: View {
         if heads[0] {
             WorkspaceGroupHead(title: "Stops an agent", count: values.asks.count, first: true)
             ForEach(Array(values.asks.enumerated()), id: \.element.id) { place, ask in
-                Button { actions.openChat(ask) } label: { AskRow(ask: ask, manyMachines: values.manyMachines) }
+                Button { actions.openChat(ask) } label: { NeedsYouAskRow(ask: ask, manyMachines: values.manyMachines) }
                     .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap))
-                    .accessibilityLabel(AskRow.spoken(ask, manyMachines: values.manyMachines))
+                    .accessibilityLabel(NeedsYouAskRow.spoken(ask, manyMachines: values.manyMachines))
                     .accessibilityHint("Opens the chat")
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
             }
@@ -605,7 +605,7 @@ private struct DotRow<Lines: View>: View {
         .truncationMode(.tail)
 }
 
-private struct AskRow: View {
+private struct NeedsYouAskRow: View {
     var ask: NeedsYouAsk
     var manyMachines: Bool
 

@@ -216,7 +216,7 @@ public enum AddMachineID {
 /// lays out with no window.
 ///
 /// **The layout**: the header with the title and its close button; the
-/// page, `Theme.Dialog.inset` at its sides: what the sheet is for, the row
+/// page, `SettingsMetrics.pageInset` at its sides: what the sheet is for, the row
 /// "SSH name" with its field and "Check" at the right (a name that the tool
 /// refuses says so under the label), the machine that the probe found as a
 /// row of the web's machines (its tile, its host name and system, its
@@ -246,16 +246,16 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
     private let page = NSScrollView()
     private let document = FlippedView()
     private let introField = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.soft, line: Theme.Dialog.textLine)
-    private let nameLabel = DialogText.label("SSH name", size: Theme.Dialog.labelSize, color: Theme.Color.text)
-    private let foundField = DialogText.wrapping(size: Theme.Dialog.detailSize, color: Theme.Color.del, line: Theme.Dialog.detailLine)
+    private let nameLabel = DialogText.label("SSH name", size: SettingsMetrics.labelFont, color: Theme.Color.text)
+    private let foundField = DialogText.wrapping(size: SettingsMetrics.descriptionFont, color: Theme.Color.del, line: Theme.Dialog.detailLine)
     private let fieldBox = DialogField(mono: true, placeholder: "build-box")
     private var nameField: NSTextField { fieldBox.field }
     private let checkButton = DialogButton()
     private let machine = AddMachineFound()
-    private let listHeading = DialogText.label("", size: Theme.Dialog.headingSize, weight: .medium, color: Theme.Color.text)
-    private let summaryField = DialogText.label("", size: Theme.Dialog.asideSize, color: Theme.Color.amber)
+    private let listHeading = DialogText.label("", size: SettingsMetrics.headingFont, weight: .medium, color: Theme.Color.text)
+    private let summaryField = DialogText.label("", size: SettingsMetrics.noteFont, color: Theme.Color.amber)
     private let problemField = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.del, line: Theme.Dialog.textLine)
-    private let hintField = DialogText.wrapping(size: Theme.Dialog.labelSize, color: Theme.Color.text, line: Theme.Dialog.labelLine)
+    private let hintField = DialogText.wrapping(size: SettingsMetrics.labelFont, color: Theme.Color.text, line: SettingsMetrics.labelLeading)
     private let terminalButton = DialogButton()
     private let installButton = DialogButton()
     private let closeButton = DialogButton()
@@ -373,15 +373,15 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
     /// app's own words: it is set in the code face, as the web sets code.
     /// The rest, with the name of the machine, is shown as it is.
     private static func hint(_ text: String) -> NSAttributedString {
-        let font = DialogText.font(Theme.Dialog.labelSize)
-        let plain = DialogText.attributed(text, font: font, color: Theme.Color.text, line: Theme.Dialog.labelLine)
+        let font = DialogText.font(SettingsMetrics.labelFont)
+        let plain = DialogText.attributed(text, font: font, color: Theme.Color.text, line: SettingsMetrics.labelLeading)
         let tail = ": run `claude` and follow its login."
         guard text.hasSuffix(tail) else { return plain }
         let line = NSMutableAttributedString(attributedString: plain)
         let range = NSRange(location: (text as NSString).length - (tail as NSString).length, length: (tail as NSString).length)
-        line.replaceCharacters(in: range, with: DialogText.attributed(": run ", font: font, color: Theme.Color.text, line: Theme.Dialog.labelLine))
-        line.append(DialogText.attributed("claude", font: Theme.Font.mono(Theme.Dialog.codeSize), color: Theme.Color.text, line: Theme.Dialog.labelLine))
-        line.append(DialogText.attributed(" and follow its login.", font: font, color: Theme.Color.text, line: Theme.Dialog.labelLine))
+        line.replaceCharacters(in: range, with: DialogText.attributed(": run ", font: font, color: Theme.Color.text, line: SettingsMetrics.labelLeading))
+        line.append(DialogText.attributed("claude", font: Theme.Font.mono(Theme.Dialog.codeSize), color: Theme.Color.text, line: SettingsMetrics.labelLeading))
+        line.append(DialogText.attributed(" and follow its login.", font: font, color: Theme.Color.text, line: SettingsMetrics.labelLeading))
         return line
     }
 
@@ -430,9 +430,9 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
 
     public override func layout() {
         super.layout()
-        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Theme.Dialog.header)
-        let buttonsY = bounds.height - Theme.Dialog.footBottom - Theme.Dialog.buttonHeight
-        let pageTop = Theme.Dialog.header
+        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: SettingsMetrics.header)
+        let buttonsY = bounds.height - SettingsMetrics.pageInset - SettingsMetrics.buttonHeight
+        let pageTop = SettingsMetrics.header
         let pageBottom = buttonsY - Theme.Dialog.footTop
         page.frame = NSRect(x: 0, y: pageTop, width: bounds.width, height: max(0, pageBottom - pageTop))
         contentHeight = layoutPage(width: bounds.width)
@@ -445,8 +445,8 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
         }
 
         // The main button at the right edge, "Close" to its left; alone, "Close" is the main one.
-        let inset = Theme.Dialog.inset
-        let height = Theme.Dialog.buttonHeight
+        let inset = SettingsMetrics.pageInset
+        let height = SettingsMetrics.buttonHeight
         let installWidth = max(DialogButton.width(of: "Install", style: .main), DialogButton.width(of: "Installing…", style: .main))
         let closeWidth = DialogButton.width(of: "Close", style: closeButton.style)
         if installButton.isHidden {
@@ -454,39 +454,39 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
             installButton.frame = .zero
         } else {
             installButton.frame = NSRect(x: bounds.width - inset - installWidth, y: buttonsY, width: installWidth, height: height)
-            closeButton.frame = NSRect(x: installButton.frame.minX - Theme.Dialog.buttonGap - closeWidth, y: buttonsY, width: closeWidth, height: height)
+            closeButton.frame = NSRect(x: installButton.frame.minX - SettingsMetrics.buttonSpacing - closeWidth, y: buttonsY, width: closeWidth, height: height)
         }
     }
 
     /// Lays the page out for the dialog's `width`; answers its height.
     private func layoutPage(width: CGFloat) -> CGFloat {
-        let inset = Theme.Dialog.inset
+        let inset = SettingsMetrics.pageInset
         let content = max(0, width - 2 * inset)
-        var y = Theme.Dialog.top
+        var y = SettingsMetrics.pageTop
 
         let introHeight = introField.height(forWidth: content)
         introField.frame = NSRect(x: inset, y: y, width: content, height: introHeight)
-        y += introHeight + Theme.Dialog.headingBottom
+        y += introHeight + SettingsMetrics.headingBottom
 
         // The row "SSH name" (`SettingRow`): the label at the left, the
         // field and "Check" at the right, a refused name under the label.
         let checkWidth = max(DialogButton.width(of: "Check"), DialogButton.width(of: "Checking…"))
-        let controls = Theme.Dialog.fieldWidth + Theme.Dialog.buttonGap + checkWidth
-        let column = max(0, content - controls - Theme.Dialog.rowGap)
-        var rowHeight = max(Theme.Dialog.fieldHeight, Theme.Dialog.labelLine)
+        let controls = Theme.Dialog.fieldWidth + SettingsMetrics.buttonSpacing + checkWidth
+        let column = max(0, content - controls - SettingsMetrics.rowSpacing)
+        var rowHeight = max(Theme.Dialog.fieldHeight, SettingsMetrics.labelLeading)
         let problemHeight = foundField.isHidden ? 0 : foundField.height(forWidth: column)
-        if problemHeight > 0 { rowHeight = max(rowHeight, Theme.Dialog.labelLine + Theme.Dialog.detailGap + problemHeight) }
-        y += Theme.Dialog.rowPadding
-        let labelTop = problemHeight > 0 ? y + ((rowHeight - Theme.Dialog.labelLine - Theme.Dialog.detailGap - problemHeight) / 2).rounded() : y + ((rowHeight - Theme.Dialog.labelLine) / 2).rounded()
+        if problemHeight > 0 { rowHeight = max(rowHeight, SettingsMetrics.labelLeading + SettingsMetrics.descriptionGap + problemHeight) }
+        y += SettingsMetrics.rowPadding
+        let labelTop = problemHeight > 0 ? y + ((rowHeight - SettingsMetrics.labelLeading - SettingsMetrics.descriptionGap - problemHeight) / 2).rounded() : y + ((rowHeight - SettingsMetrics.labelLeading) / 2).rounded()
         let label = fittedSize(nameLabel)
-        nameLabel.frame = NSRect(x: inset, y: labelTop + ((Theme.Dialog.labelLine - label.height) / 2).rounded(), width: column, height: label.height)
-        foundField.frame = problemHeight > 0 ? NSRect(x: inset, y: labelTop + Theme.Dialog.labelLine + Theme.Dialog.detailGap, width: column, height: problemHeight) : .zero
+        nameLabel.frame = NSRect(x: inset, y: labelTop + ((SettingsMetrics.labelLeading - label.height) / 2).rounded(), width: column, height: label.height)
+        foundField.frame = problemHeight > 0 ? NSRect(x: inset, y: labelTop + SettingsMetrics.labelLeading + SettingsMetrics.descriptionGap, width: column, height: problemHeight) : .zero
         let controlsX = inset + content - controls
         let middle = y + rowHeight / 2
         fieldBox.frame = NSRect(x: controlsX, y: (middle - Theme.Dialog.fieldHeight / 2).rounded(), width: Theme.Dialog.fieldWidth, height: Theme.Dialog.fieldHeight)
         checkButton.frame = NSRect(
-            x: inset + content - checkWidth, y: (middle - Theme.Dialog.buttonHeight / 2).rounded(), width: checkWidth, height: Theme.Dialog.buttonHeight)
-        y += rowHeight + Theme.Dialog.rowPadding
+            x: inset + content - checkWidth, y: (middle - SettingsMetrics.buttonHeight / 2).rounded(), width: checkWidth, height: SettingsMetrics.buttonHeight)
+        y += rowHeight + SettingsMetrics.rowPadding
 
         if !machine.isHidden {
             let height = machine.height
@@ -497,7 +497,7 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
         }
 
         if !listHeading.isHidden {
-            y += Theme.Dialog.headingTop - Theme.Dialog.rowPadding
+            y += SettingsMetrics.headingTop - SettingsMetrics.rowPadding
             let heading = fittedSize(listHeading)
             listHeading.frame = NSRect(x: inset, y: y, width: heading.width, height: Theme.Dialog.headingLine)
             if !summaryField.isHidden {
@@ -509,7 +509,7 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
             } else {
                 summaryField.frame = .zero
             }
-            y += Theme.Dialog.headingLine + Theme.Dialog.headingBottom
+            y += Theme.Dialog.headingLine + SettingsMetrics.headingBottom
             for row in rowViews {
                 let height = row.height(forWidth: content)
                 row.frame = NSRect(x: inset, y: y, width: content, height: height)
@@ -522,7 +522,7 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
         }
 
         if !problemField.isHidden {
-            y += Theme.Dialog.rowPadding
+            y += SettingsMetrics.rowPadding
             let height = problemField.height(forWidth: content)
             problemField.frame = NSRect(x: inset, y: y, width: content, height: height)
             y += height
@@ -531,21 +531,21 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
         }
         if !hintField.isHidden {
             // A row: the hint at the left, "Open terminal" at the right.
-            y += Theme.Dialog.headingTop - Theme.Dialog.rowPadding
+            y += SettingsMetrics.headingTop - SettingsMetrics.rowPadding
             let buttonWidth = DialogButton.width(of: terminalButton.title)
-            let text = max(0, content - buttonWidth - Theme.Dialog.rowGap)
-            let height = DialogText.height(hintField.attributedStringValue, width: text, line: Theme.Dialog.labelLine)
-            let rowHeight = max(height, Theme.Dialog.buttonHeight)
+            let text = max(0, content - buttonWidth - SettingsMetrics.rowSpacing)
+            let height = DialogText.height(hintField.attributedStringValue, width: text, line: SettingsMetrics.labelLeading)
+            let rowHeight = max(height, SettingsMetrics.buttonHeight)
             hintField.frame = NSRect(x: inset, y: y + ((rowHeight - height) / 2).rounded(), width: text, height: height)
             terminalButton.frame = NSRect(
-                x: inset + content - buttonWidth, y: y + ((rowHeight - Theme.Dialog.buttonHeight) / 2).rounded(), width: buttonWidth,
-                height: Theme.Dialog.buttonHeight)
+                x: inset + content - buttonWidth, y: y + ((rowHeight - SettingsMetrics.buttonHeight) / 2).rounded(), width: buttonWidth,
+                height: SettingsMetrics.buttonHeight)
             y += rowHeight
         } else {
             hintField.frame = .zero
             terminalButton.frame = .zero
         }
-        return y + Theme.Dialog.rowPadding
+        return y + SettingsMetrics.rowPadding
     }
 
     /// The height that the sheet needs for what it shows now, at most
@@ -553,7 +553,7 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
     public func fittingHeight() -> CGFloat {
         let content = layoutPage(width: AddMachineSheet.size.width)
         needsLayout = true
-        return min(AddMachineSheet.size.height, Theme.Dialog.header + content + DialogGround.foot)
+        return min(AddMachineSheet.size.height, SettingsMetrics.header + content + DialogGround.foot)
     }
 
     var dialogHeight: CGFloat { fittingHeight() }
@@ -579,9 +579,9 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
 @MainActor
 private final class AddMachineFound: FlippedView {
     private let tile = DialogTile(.server)
-    private let nameField = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
-    private let systemField = DialogText.label("", size: Theme.Dialog.detailSize, color: Theme.Color.soft)
-    private let detailField = DialogText.label("", size: Theme.Dialog.detailSize, color: Theme.Color.soft)
+    private let nameField = DialogText.label("", size: SettingsMetrics.labelFont, color: Theme.Color.text)
+    private let systemField = DialogText.label("", size: SettingsMetrics.descriptionFont, color: Theme.Color.soft)
+    private let detailField = DialogText.label("", size: SettingsMetrics.descriptionFont, color: Theme.Color.soft)
 
     init() {
         super.init(frame: .zero)
@@ -595,7 +595,7 @@ private final class AddMachineFound: FlippedView {
     }
 
     /// `py-3` around the tile.
-    var height: CGFloat { Theme.Dialog.tile + 2 * Theme.Dialog.rowPadding }
+    var height: CGFloat { Theme.Dialog.tile + 2 * SettingsMetrics.rowPadding }
 
     /// What the probe found (`MachineEnd`): the host name, the system and
     /// the address, and the name of the record of the same address.
@@ -618,16 +618,16 @@ private final class AddMachineFound: FlippedView {
         let side = Theme.Dialog.tile
         tile.frame = NSRect(x: 0, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
         let left = side + Theme.Dialog.tileGap
-        let lines = Theme.Dialog.labelLine + (detailField.stringValue.isEmpty ? 0 : Theme.Dialog.detailLine)
+        let lines = SettingsMetrics.labelLeading + (detailField.stringValue.isEmpty ? 0 : Theme.Dialog.detailLine)
         var y = ((bounds.height - lines) / 2).rounded()
         let name = fittedSize(nameField)
         let system = fittedSize(systemField)
         let nameWidth = min(name.width, max(0, bounds.width - left - system.width - Theme.Dialog.modelGap))
-        nameField.frame = NSRect(x: left, y: y + ((Theme.Dialog.labelLine - name.height) / 2).rounded(), width: nameWidth, height: name.height)
+        nameField.frame = NSRect(x: left, y: y + ((SettingsMetrics.labelLeading - name.height) / 2).rounded(), width: nameWidth, height: name.height)
         systemField.frame = NSRect(
             x: nameField.frame.maxX + Theme.Dialog.modelGap, y: nameField.frame.maxY - system.height - 1, width: min(system.width, max(0, bounds.width - nameField.frame.maxX - Theme.Dialog.modelGap)),
             height: system.height)
-        y += Theme.Dialog.labelLine
+        y += SettingsMetrics.labelLeading
         let detail = fittedSize(detailField)
         detailField.frame = NSRect(x: left, y: y + ((Theme.Dialog.detailLine - detail.height) / 2).rounded(), width: max(0, bounds.width - left), height: detail.height)
     }

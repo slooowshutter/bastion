@@ -30,7 +30,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::checkpoint::WorktreeTree;
 use crate::git::Env;
-use crate::tools::{ToolRun, Tools, run, run_to_file};
+use crate::tools::{ToolRun, Tools, run, run_to_file, run_via_file};
 
 /// The message of `TOOL_FAILED` when a git command of a diff failed.
 pub const DIFF_FAILED: &str = "git could not make the diff";
@@ -359,7 +359,8 @@ fn digits_u32(text: &[u8]) -> Option<u32> {
 /// `tree` is the worktree tree of now (the caller made it).
 ///
 /// 1. `base_of(place)`: its error is returned.
-/// 2. In `place.worktree`, with `run_to_file` (the output can be long) and
+/// 2. In `place.worktree`, with `run_via_file` (the output can be long, with
+///    no limit) and
 ///    `TOOL_TIMEOUT`:
 ///    `git -c core.quotePath=false diff --raw --numstat -z -M --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <merge base> <tree.tree_id>`.
 /// 3. `parse_raw_numstat` of the output gives the files. They are sorted by
@@ -388,7 +389,6 @@ pub async fn diff_workspace(place: Place<'_>, tree: &WorktreeTree) -> Result<pb:
 /// writes it. For the engine, which tells the app the cause.
 pub(crate) async fn workspace_diff(place: Place<'_>, tree: &WorktreeTree) -> Result<pb::WorkspaceDiff, EngineError> {
     let base = base(place).await?;
-    let out = place.tmp.join(format!("pitwall-diff-{}", new_id()));
     let args = [
         "-c",
         "core.quotePath=false",
@@ -404,15 +404,11 @@ pub(crate) async fn workspace_diff(place: Place<'_>, tree: &WorktreeTree) -> Res
         &base.merge_base,
         &tree.tree_id,
     ];
-    let result = run_to_file(&place.tools.git, &args, place.worktree, place.env, TOOL_TIMEOUT, &out).await;
-    let read = tokio::fs::read(&out).await;
-    let _ = tokio::fs::remove_file(&out).await;
-
-    let outcome = result?;
+    let out = place.tmp.join(format!("pitwall-diff-{}", new_id()));
+    let (outcome, bytes) = run_via_file(&place.tools.git, &args, place.worktree, place.env, TOOL_TIMEOUT, &out).await?;
     if !outcome.success() {
         return Err(git_failed("git diff", &outcome));
     }
-    let bytes = read.map_err(|error| EngineError::internal("the output of git diff", error))?;
 
     let mut entries = parse_raw_numstat(&bytes);
     entries.sort_by(|left, right| left.path.as_bytes().cmp(right.path.as_bytes()));
@@ -505,9 +501,15 @@ pub async fn diff_file(place: Place<'_>, tree_id: &str, path: &str, old_path: &s
         args.push(old_path);
     }
     args.push(path);
+    // To a file, of which only the head is read: the diff of one file can
+    // be far longer than anything kept in memory.
     let result = run_to_file(&place.tools.git, &args, place.worktree, place.env, TOOL_TIMEOUT, &out).await;
     let read = read_head(&out).await;
-    let _ = tokio::fs::remove_file(&out).await;
+    if let Err(error) = tokio::fs::remove_file(&out).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "the output file of a diff could not be removed");
+    }
 
     let outcome = match result {
         Ok(outcome) => outcome,
@@ -576,11 +578,7 @@ fn cut_text(mut text: String) -> (String, bool) {
     match head.iter().rposition(|byte| *byte == b'\n') {
         Some(at) => text.truncate(at + 1),
         None => {
-            let mut at = DIFF_FILE_MAX_BYTES;
-            while at > 0 && !text.is_char_boundary(at) {
-                at -= 1;
-            }
-            text.truncate(at);
+            pitwall_core::text::shorten(&mut text, DIFF_FILE_MAX_BYTES);
         }
     }
     (text, true)

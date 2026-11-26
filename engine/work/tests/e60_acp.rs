@@ -344,6 +344,7 @@ impl Acp {
     async fn list_models(&self, chat_id: &str) -> Result<pb::ModelList, pb::Error> {
         let list = Body::ListModels(pb::ListModels {
             chat_id: chat_id.to_string(),
+            agent_id: String::new(),
         });
         match self.c.run(list).await {
             Ok(Outcome::Models(models)) => Ok(models),
@@ -757,10 +758,26 @@ async fn e60_list_models_starts_a_process_and_answers_after_step_two() {
     let models = a.list_models(&chat.chat_id).await.expect("the models");
     assert_eq!(models.efforts, ["low", "high", "max"]);
 
-    // A Claude chat has no list.
+    // A Claude chat gets the host's list (since 25 Nov 2026).
     let claude = a.chat_of("", "").await;
-    let error = a.list_models(&claude.chat_id).await.expect_err("no list");
-    assert_eq!(error.code, pb::ErrorCode::FailedPrecondition as i32);
+    let models = a.list_models(&claude.chat_id).await.expect("the host's list");
+    let rows: Vec<(&str, &str, &str, bool)> = models
+        .models
+        .iter()
+        .map(|model| (model.id.as_str(), model.name.as_str(), model.note.as_str(), model.is_default))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("", "Default", "The model of your Claude settings", true),
+            ("fable", "Fable 5.2", "For the hardest work", false),
+            ("opus", "Opus 5.5", "Deep work", false),
+            ("sonnet", "Sonnet 5.5", "Everyday work", false),
+            ("haiku", "Haiku 5.5", "Fast and light", false),
+        ]
+    );
+    assert_eq!(models.efforts, ["low", "medium", "high", "xhigh", "max"]);
+    assert!(!models.cut);
 }
 
 // ------------------------------------------------------------ the waits of section 20

@@ -1,12 +1,13 @@
 //! Card E60 (the lead). `list_models` (CONTRACTS-5.md section 11): the
-//! models and efforts that a chat can choose, for each kind.
+//! models and efforts that a chat, or a new chat of an entry, can choose,
+//! for each kind.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pitwall_agent::acp::wire;
 use pitwall_agent::codex::side as codex_side;
-use pitwall_agent::decode::AgentKind;
+use pitwall_agent::decode::{AgentKind, capability};
 use pitwall_core::EngineError;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -18,29 +19,35 @@ use crate::engine::{Engine, failed};
 const LOOK: Duration = Duration::from_millis(50);
 
 impl Engine {
-    /// `list_models { chat_id }` (section 2, 11). `NOT_FOUND` for a chat
-    /// that is not there; `FAILED_PRECONDITION` for a chat of the kind
-    /// `claude`, and when the agent gave no list (the message says why).
-    /// Codex: a side process (11.1), or the models of the model provider.
-    /// ACP: the newest `configOptions` of the chat, with a process started
-    /// for it when there is none (11.2). It runs beside the other commands;
-    /// its result is not stored.
+    /// `list_models` (section 2, 11). With a `chat_id`: the models of that
+    /// chat, `NOT_FOUND` for a chat that is not there. With an empty
+    /// `chat_id`: the models of the entry `agent_id` for a chat not started
+    /// yet; `INVALID_ARGUMENT` when both are empty, `NOT_FOUND` for an
+    /// unknown entry. A kind with the host's own list (Claude) gets it, with
+    /// the efforts when the chat has `effort`. Codex: a side process
+    /// (11.1), or the models of the model provider. ACP: the newest
+    /// `configOptions` of the chat, with a process started for it when
+    /// there is none (11.2); an ACP entry with no chat has no list
+    /// (`FAILED_PRECONDITION`). When the agent gave no list:
+    /// `FAILED_PRECONDITION`, the message says why. It runs beside the
+    /// other commands; its result is not stored.
     pub(crate) async fn list_models(&self, list: pb::ListModels) -> Result<pb::ModelList, EngineError> {
+        if list.chat_id.is_empty() {
+            return self.entry_models(&list.agent_id).await;
+        }
         let chat = self.chat(&list.chat_id)?;
-        let (kind, agent_id, account, model) = {
+        let (kind, agent_id, account, model, effort) = {
             let st = chat.state.lock().await;
             (
                 st.decoder.kind(),
                 st.row.agent.clone(),
                 st.row.account.clone(),
                 st.row.model.clone(),
+                st.capabilities.iter().any(|name| name == capability::EFFORT),
             )
         };
-        if kind == AgentKind::Claude {
-            return Err(failed(
-                ErrorCode::FailedPrecondition,
-                "A Claude chat has no model list of the agent: the app has its own.",
-            ));
+        if let Some(list) = kind.spec().host_models(effort) {
+            return Ok(list);
         }
         let agent = self
             .store(|s| s.agent(&agent_id))?
@@ -48,6 +55,31 @@ impl Engine {
         match kind {
             AgentKind::Acp => self.acp_models(&chat, &agent).await,
             _ => self.codex_list(&agent, &account, &model).await,
+        }
+    }
+
+    /// `list_models { agent_id }`: the list that a new chat of the entry
+    /// gets, Codex's with the default account and no model.
+    async fn entry_models(&self, agent_id: &str) -> Result<pb::ModelList, EngineError> {
+        if agent_id.is_empty() {
+            return Err(EngineError::invalid("list_models names no chat and no agent entry"));
+        }
+        let agent = self
+            .store(|s| s.agent(agent_id))?
+            .ok_or_else(|| EngineError::not_found(format!("no agent entry {agent_id}")))?;
+        let kind = super::kind_of_entry(&agent).ok_or_else(|| EngineError::not_found(format!("no agent entry {agent_id}")))?;
+        let effort = super::first_capabilities(&agent, kind)
+            .iter()
+            .any(|name| name == capability::EFFORT);
+        if let Some(list) = kind.spec().host_models(effort) {
+            return Ok(list);
+        }
+        match kind {
+            AgentKind::Acp => Err(failed(
+                ErrorCode::FailedPrecondition,
+                "An ACP agent lists its models only inside a chat.",
+            )),
+            _ => self.codex_list(&agent, "a", "").await,
         }
     }
 

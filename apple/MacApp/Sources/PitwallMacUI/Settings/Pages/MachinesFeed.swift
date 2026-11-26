@@ -200,10 +200,7 @@ final class MachinesFeed: ObservableObject {
         facts = []
         noteUpdates()
         facts = shown(app.machineFacts)
-        // After the app's other followers (the status bar's), as they chain theirs.
-        let previous = app.onChange
-        app.onChange = { [weak self] in
-            previous?()
+        app.followChanges { [weak self] in
             guard let self else { return }
             // Card A1702: at every change, as a refusal and the tries after it come while no page shows.
             self.noteUpdates()

@@ -31,6 +31,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::chats::hub_calls::CallGuard;
 use crate::engine::{Engine, now_ms};
+use crate::helpers::lock;
 use crate::tool_memory::{ChatFacts, ToolMemory};
 
 /// At most `DEVICE_PENDING_MAX` requests of a device wait, and each gives at
@@ -103,7 +104,7 @@ impl DeviceTools {
     fn requests(&self) -> std::sync::MutexGuard<'_, HashMap<String, Waiting>> {
         // A poisoned lock only means that a thread panicked while it held
         // it; the map is still whole.
-        self.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock(&self.requests)
     }
 
     /// The requests of a device that wait, oldest first.

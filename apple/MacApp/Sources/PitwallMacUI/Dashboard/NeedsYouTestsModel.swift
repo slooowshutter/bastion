@@ -80,15 +80,7 @@ extension NeedsYouWorkSource {
             },
             openWorkspace: { [weak app] hostID, workspaceID in app?.work.show(workspaceID: workspaceID, onHost: hostID) },
             update: { [weak app] _ in app?.openAddMachine() },
-            follow: { [weak app] changed in
-                guard let app else { return }
-                // After the app's other followers (the Dashboard's, the status bar's), as they chain theirs.
-                let previous = app.onChange
-                app.onChange = {
-                    previous?()
-                    changed()
-                }
-            })
+            follow: { [weak app] changed in app?.followChanges(changed) })
     }
 
     /// A command on a connection: nil once the host answered `done`; else its error, or the connection's.

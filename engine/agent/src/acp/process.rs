@@ -224,12 +224,22 @@ pub enum OutputError {
 /// and the answer does not wait for that. Nothing of the output is logged:
 /// `debug config` holds the owner's providers.
 pub async fn command_output(mut process: AgentProcess, mut output: mpsc::Receiver<Output>, wait: Duration) -> Result<Vec<u8>, OutputError> {
+    let ended = read_output(&mut output, wait).await;
+    // Also after its end: what is left of its group goes with it.
+    tokio::spawn(async move { process.stop().await });
+    ended
+}
+
+/// The output of a command as `command_output` reads it, with the process
+/// left to the caller (a stop of the owner can kill it while it runs): its
+/// lines, each with a line end, when it ends with the status 0 within
+/// `wait`.
+pub async fn read_output(output: &mut mpsc::Receiver<Output>, wait: Duration) -> Result<Vec<u8>, OutputError> {
     let deadline = tokio::time::Instant::now() + wait;
-    let mut printed = Vec::new();
-    let mut too_long = false;
-    let ended = loop {
+    let (mut printed, mut too_long) = (Vec::new(), false);
+    loop {
         match tokio::time::timeout_at(deadline, output.recv()).await {
-            Err(_) => break Err(OutputError::Wait(wait)),
+            Err(_) => return Err(OutputError::Wait(wait)),
             Ok(Some(Output::Line(line))) => {
                 printed.extend_from_slice(&line);
                 printed.push(b'\n');
@@ -237,15 +247,12 @@ pub async fn command_output(mut process: AgentProcess, mut output: mpsc::Receive
             Ok(Some(Output::TooLong)) => too_long = true,
             // Nothing is written to it.
             Ok(Some(Output::NotWritten)) => {}
-            Ok(Some(Output::Exit { code: Some(0), .. })) if !too_long => break Ok(printed),
-            Ok(Some(Output::Exit { .. })) if too_long => break Err(OutputError::TooLong),
-            Ok(Some(Output::Exit { code, signal })) => break Err(OutputError::Status { code, signal }),
-            Ok(None) => break Err(OutputError::Status { code: None, signal: None }),
+            Ok(Some(Output::Exit { code: Some(0), .. })) if !too_long => return Ok(printed),
+            Ok(Some(Output::Exit { .. })) if too_long => return Err(OutputError::TooLong),
+            Ok(Some(Output::Exit { code, signal })) => return Err(OutputError::Status { code, signal }),
+            Ok(None) => return Err(OutputError::Status { code: None, signal: None }),
         }
-    };
-    // Also after its end: what is left of its group goes with it.
-    tokio::spawn(async move { process.stop().await });
-    ended
+    }
 }
 
 // ------------------------------------------------------------ the conversation
@@ -511,11 +518,16 @@ impl Conversation {
 
     /// One line of the agent (after its record).
     pub fn on_line(&mut self, line: &[u8], now: Instant) -> Vec<Step> {
-        let Ok(message) = serde_json::from_slice::<Value>(line) else {
-            return Vec::new();
-        };
-        match rpc::shape(&message) {
-            Shape::Request { id, method } => self.agent_request(id, method, &message),
+        match crate::decode::parse(line) {
+            Some(message) => self.on_message(&message, now),
+            None => Vec::new(),
+        }
+    }
+
+    /// `on_line` of a line that `decode::parse` read.
+    pub fn on_message(&mut self, message: &Value, now: Instant) -> Vec<Step> {
+        match rpc::shape(message) {
+            Shape::Request { id, method } => self.agent_request(id, method, message),
             Shape::Result { id } => self.answered(id, Ok(message.get("result").unwrap_or(&Value::Null)), now),
             Shape::Error { id, message: text, .. } => self.answered(id, Err(text), now),
             Shape::Notification { .. } | Shape::Other => Vec::new(),

@@ -5,9 +5,9 @@
 #   deploy/deploy-host.sh <ssh host>     first: it builds the engine of this commit
 #   deploy/build-app.sh                  then: the app, with those programs
 #
-# The app sends the build string of its own engine to a host, and a host
-# takes only a client of its own build (CONTRACTS.md section 6). The bundle
-# is apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app.
+# A host takes a client of another build (CONTRACTS-7.md 2.1), but an older
+# host lacks the newest commands: deploy the host first. The bundle is
+# apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -21,6 +21,8 @@ if [ "$have" != "$want" ]; then
     exit 1
 fi
 cd "$repo/apple/MacApp"
+# A fresh checkout has no .build yet, and the log below goes into it.
+mkdir -p .build
 xcodegen generate --quiet
 # `clean build`: on 12 Nov an old object file of the app outlived a change
 # of a type of PitwallKit, and the tests crashed. A release is built whole.
@@ -28,6 +30,14 @@ xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Release -de
     -skipPackagePluginValidation -skipMacroValidation clean build > "$repo/apple/MacApp/.build/xcode-release.log" 2>&1 \
     || { tail -20 "$repo/apple/MacApp/.build/xcode-release.log" >&2; exit 1; }
 app="$repo/apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app"
+# The certificate of deploy/signing-keychain.sh, when this Mac has it. An
+# ad-hoc app is a new program to the Keychain at each build, so each update
+# asked again for the host tokens (26 Nov). Its helpers are signed already.
+keychain="$HOME/Library/Keychains/pitwall-signing.keychain-db"
+if [ -f "$keychain" ]; then
+    security unlock-keychain -p "" "$keychain"
+    codesign --force --sign "Pitwall Engine Signing" --identifier dev.pitwall.mac --timestamp=none "$app"
+fi
 inside="$("$app/Contents/Helpers/pitwalld" --build)"
 [ "$inside" = "$want" ] || { echo "build-app.sh: the engine inside the bundle is build $inside, not $want" >&2; exit 1; }
 echo "$app"

@@ -186,6 +186,10 @@ extension Fixture {
         chat.timeZone = TimeZone(identifier: "UTC") ?? .gmt
         chat.locale = Locale(identifier: "en_US_POSIX")
         chat.setAgentStatuses(AgentSamples.statuses, ofHost: workHostID)
+        // The host's own lists, as `list_models { agent_id }` gives them: Claude Code's names its models.
+        for agent in AgentSamples.agents where agent.kind != .acp && !agent.hasModelProvider {
+            chat.setModelList(AgentSamples.models(ofAgent: agent.agentID), ofAgent: agent.agentID, onHost: workHostID)
+        }
         return chat
     }
 

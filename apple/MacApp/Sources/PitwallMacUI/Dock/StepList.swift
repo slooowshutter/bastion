@@ -118,7 +118,7 @@ final class StepRow: FlippedView {
         case .stacked:
             let waits = content.mark == .pending
             nameField = DialogText.label(content.name, size: Theme.Dialog.textSize, color: waits ? Theme.Color.soft : Theme.Color.text)
-            textField = DialogText.wrapping(size: Theme.Dialog.detailSize, color: StepRow.color(content.tone), line: Theme.Dialog.detailLine)
+            textField = DialogText.wrapping(size: SettingsMetrics.descriptionFont, color: StepRow.color(content.tone), line: Theme.Dialog.detailLine)
         }
         textField.set(content.text)
         if content.command.isEmpty {
@@ -131,8 +131,8 @@ final class StepRow: FlippedView {
             self.box = box
         }
         if content.layout == .stacked, content.time != nil {
-            let field = DialogText.label("", size: Theme.Dialog.detailSize, color: content.mark == .run ? Theme.Color.soft : Theme.Color.mute)
-            field.font = StepRow.digits(Theme.Dialog.detailSize)
+            let field = DialogText.label("", size: SettingsMetrics.descriptionFont, color: content.mark == .run ? Theme.Color.soft : Theme.Color.mute)
+            field.font = StepRow.digits(SettingsMetrics.descriptionFont)
             field.alignment = .right
             field.lineBreakMode = .byClipping
             timeField = field
@@ -216,7 +216,7 @@ final class StepRow: FlippedView {
             if let box { inner += StepMetric.boxGap + box.height(forWidth: max(0, width - textX)) }
             return inner + 2 * StepMetric.paddingY
         case .stacked:
-            let under = textField.stringValue.isEmpty ? 0 : Theme.Dialog.detailGap + textHeight(width)
+            let under = textField.stringValue.isEmpty ? 0 : SettingsMetrics.descriptionGap + textHeight(width)
             return Theme.Dialog.textLine + under + 2 * StepMetric.paddingY
         }
     }
@@ -249,7 +249,7 @@ final class StepRow: FlippedView {
             if textField.stringValue.isEmpty {
                 textField.frame = .zero
             } else {
-                textField.frame = NSRect(x: textX, y: top + line + Theme.Dialog.detailGap, width: column, height: textHeight(bounds.width))
+                textField.frame = NSRect(x: textX, y: top + line + SettingsMetrics.descriptionGap, width: column, height: textHeight(bounds.width))
             }
         }
     }

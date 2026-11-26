@@ -139,12 +139,7 @@ impl Store {
     pub fn mcp_servers(&self) -> Result<Vec<McpServerRow>> {
         let sql = format!("SELECT {SERVER_COLUMNS} FROM mcp_server ORDER BY name");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(server_row(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then([], server_row)?.collect()
     }
 
     /// One server. `None` when no row has that ID.
@@ -302,12 +297,7 @@ impl Store {
             "SELECT server_id, position, tool, hub_name, description, input_schema, read_only, listed_ms \
              FROM mcp_tool ORDER BY server_id, position",
         )?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(tool_row(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then([], tool_row)?.collect()
     }
 
     /// Replaces the tools of one server in one transaction: the old rows go, the new ones
@@ -366,12 +356,7 @@ impl Store {
             "SELECT organization_id, workspace_id, key, state, changed_ms FROM tool_state \
              ORDER BY organization_id, workspace_id, key",
         )?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(state_row(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then([], state_row)?.collect()
     }
 
     /// Insert or replace one row of the tool profile.

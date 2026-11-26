@@ -487,7 +487,7 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
     private let header = DialogHeader(closeID: AddProjectID.dismiss)
     private let modes = AddModeTabs()
     private let machinePicker = AddMachinePicker()
-    private let organizationLabel = DialogText.label("Organization", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let organizationLabel = DialogText.label("Organization", size: SettingsMetrics.labelFont, color: Theme.Color.text)
     private let organizationMenu = AddPickMenu()
 
     // Open a folder.
@@ -495,16 +495,16 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
     private let upButton = DialogButton()
 
     // Clone from GitHub.
-    private let loginLabel = DialogText.label("GitHub login", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let loginLabel = DialogText.label("GitHub login", size: SettingsMetrics.labelFont, color: Theme.Color.text)
     private let loginMenu = AddPickMenu()
     private let filterBox = DialogField(placeholder: "Filter repositories")
     private let ownerBox = DialogField(placeholder: "Owner: your own")
 
     // New project.
-    private let nameLabel = DialogText.label("Name", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let nameLabel = DialogText.label("Name", size: SettingsMetrics.labelFont, color: Theme.Color.text)
     private let nameBox = DialogField(placeholder: "my-app")
-    private let repositoryLabel = DialogText.label("GitHub repository", size: Theme.Dialog.labelSize, color: Theme.Color.text)
-    private let privateLabel = DialogText.label("Private repository", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let repositoryLabel = DialogText.label("GitHub repository", size: SettingsMetrics.labelFont, color: Theme.Color.text)
+    private let privateLabel = DialogText.label("Private repository", size: SettingsMetrics.labelFont, color: Theme.Color.text)
     private let privateSwitch = DialogSwitch()
 
     // The list of folders or repositories: one scroll view in a box.
@@ -517,20 +517,20 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
     private let noteField = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.soft, line: Theme.Dialog.textLine)
 
     // No login works: in the list's place.
-    private let noLoginTitle = DialogText.label("", size: Theme.Dialog.labelSize, weight: .medium, color: Theme.Color.text)
+    private let noLoginTitle = DialogText.label("", size: SettingsMetrics.labelFont, weight: .medium, color: Theme.Color.text)
     private let noLoginText = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.soft, line: Theme.Dialog.textLine)
     private let logInButton = DialogButton()
 
     // The steps of a clone, and what was added.
-    private let stepsTitle = DialogText.label("", size: Theme.Dialog.labelSize, weight: .medium, color: Theme.Color.text)
-    private let stepsAside = DialogText.label("", size: Theme.Dialog.asideSize, color: Theme.Color.soft)
+    private let stepsTitle = DialogText.label("", size: SettingsMetrics.labelFont, weight: .medium, color: Theme.Color.text)
+    private let stepsAside = DialogText.label("", size: SettingsMetrics.noteFont, color: Theme.Color.soft)
     private let stepList = StepListView()
     private let stepsNote = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.soft, line: Theme.Dialog.textLine)
     private let addedMark = DialogMark(.ok, name: "Added")
-    private let addedField = DialogText.wrapping(size: Theme.Dialog.labelSize, color: Theme.Color.text, line: Theme.Dialog.labelLine)
+    private let addedField = DialogText.wrapping(size: SettingsMetrics.labelFont, color: Theme.Color.text, line: SettingsMetrics.labelLeading)
 
     // The foot.
-    private let errorField = DialogText.wrapping(size: Theme.Dialog.detailSize, color: Theme.Color.del, line: Theme.Dialog.detailLine)
+    private let errorField = DialogText.wrapping(size: SettingsMetrics.descriptionFont, color: Theme.Color.del, line: Theme.Dialog.detailLine)
     private let cancelButton = DialogButton()
     private let doneButton = DialogButton()
     private let confirmButton = DialogButton()
@@ -913,10 +913,10 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
         let inset = Theme.Dialog.inset
         let content = max(0, width - 2 * inset)
         let right = inset + content
-        header.frame = NSRect(x: 0, y: 0, width: width, height: Theme.Dialog.header)
+        header.frame = NSRect(x: 0, y: 0, width: width, height: SettingsMetrics.header)
 
         // The foot: the main button at the right edge, the other at its left.
-        let buttonsY = bounds.height - Theme.Dialog.footBottom - Theme.Dialog.buttonHeight
+        let buttonsY = bounds.height - SettingsMetrics.pageInset - SettingsMetrics.buttonHeight
         var x = right
         for button in [confirmButton, tryAgainButton, createButton, cancelButton, doneButton] {
             guard !button.isHidden else {
@@ -924,45 +924,45 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
                 continue
             }
             let buttonWidth = DialogButton.width(of: button.title, style: button.style)
-            button.frame = NSRect(x: x - buttonWidth, y: buttonsY, width: buttonWidth, height: Theme.Dialog.buttonHeight)
-            x = button.frame.minX - Theme.Dialog.buttonGap
+            button.frame = NSRect(x: x - buttonWidth, y: buttonsY, width: buttonWidth, height: SettingsMetrics.buttonHeight)
+            x = button.frame.minX - SettingsMetrics.buttonSpacing
         }
         var bottom = buttonsY - Theme.Dialog.footTop
         if !errorField.isHidden {
             let height = min(errorField.height(forWidth: content), AddProjectMetric.errorLines * Theme.Dialog.detailLine)
             errorField.frame = NSRect(x: inset, y: bottom - height, width: content, height: height)
-            bottom = errorField.frame.minY - Theme.Dialog.rowPadding
+            bottom = errorField.frame.minY - SettingsMetrics.rowPadding
         } else {
             errorField.frame = .zero
         }
 
         // The ways at the left, the machine at the right.
-        var y = Theme.Dialog.header + Theme.Dialog.top
+        var y = SettingsMetrics.header + SettingsMetrics.pageTop
         let rowHeight = AddProjectMetric.segmentHeight
         modes.frame = NSRect(x: inset, y: y, width: modes.width, height: rowHeight)
-        let pickerWidth = min(machinePicker.width, max(0, content - modes.width - Theme.Dialog.rowGap))
+        let pickerWidth = min(machinePicker.width, max(0, content - modes.width - SettingsMetrics.rowSpacing))
         machinePicker.frame = NSRect(x: right - pickerWidth, y: y, width: pickerWidth, height: rowHeight)
-        y += rowHeight + Theme.Dialog.rowPadding
+        y += rowHeight + SettingsMetrics.rowPadding
 
-        y = row(organizationLabel, organizationMenu, at: y, height: Theme.Dialog.menuHeight)
+        y = row(organizationLabel, organizationMenu, at: y, height: SettingsMetrics.menuHeight)
 
         let page = self.page
         switch page {
         case .folders:
             let upWidth = DialogButton.width(of: "Up")
-            upButton.frame = NSRect(x: right - upWidth, y: y, width: upWidth, height: Theme.Dialog.buttonHeight)
+            upButton.frame = NSRect(x: right - upWidth, y: y, width: upWidth, height: SettingsMetrics.buttonHeight)
             let path = fittedSize(pathField)
             pathField.frame = NSRect(
-                x: inset, y: y + ((Theme.Dialog.buttonHeight - path.height) / 2).rounded(), width: max(0, content - upWidth - Theme.Dialog.rowGap),
+                x: inset, y: y + ((SettingsMetrics.buttonHeight - path.height) / 2).rounded(), width: max(0, content - upWidth - SettingsMetrics.rowSpacing),
                 height: path.height)
-            y += Theme.Dialog.buttonHeight + Theme.Dialog.rowPadding
+            y += SettingsMetrics.buttonHeight + SettingsMetrics.rowPadding
             layOutList(NSRect(x: inset, y: y, width: content, height: max(0, bottom - y)))
         case .repositories:
-            y = row(loginLabel, loginMenu, at: y, height: Theme.Dialog.menuHeight)
+            y = row(loginLabel, loginMenu, at: y, height: SettingsMetrics.menuHeight)
             let owner = AddProjectMetric.ownerWidth
-            filterBox.frame = NSRect(x: inset, y: y, width: max(0, content - owner - Theme.Dialog.buttonGap), height: Theme.Dialog.fieldHeight)
+            filterBox.frame = NSRect(x: inset, y: y, width: max(0, content - owner - SettingsMetrics.buttonSpacing), height: Theme.Dialog.fieldHeight)
             ownerBox.frame = NSRect(x: right - owner, y: y, width: owner, height: Theme.Dialog.fieldHeight)
-            y += Theme.Dialog.fieldHeight + Theme.Dialog.rowPadding
+            y += Theme.Dialog.fieldHeight + SettingsMetrics.rowPadding
             layOutList(NSRect(x: inset, y: y, width: content, height: max(0, bottom - y)))
         case .noLogin:
             layOutNoLogin(NSRect(x: inset, y: y, width: content, height: max(0, bottom - y)))
@@ -970,9 +970,9 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
             _ = layOutSteps(x: inset, width: content)
         case .newProject:
             y = row(nameLabel, nameBox, at: y, height: Theme.Dialog.fieldHeight)
-            y = row(repositoryLabel, loginMenu, at: y, height: Theme.Dialog.menuHeight)
+            y = row(repositoryLabel, loginMenu, at: y, height: SettingsMetrics.menuHeight)
             let switchSize = privateSwitch.intrinsicContentSize
-            _ = row(privateLabel, privateSwitch, at: y, height: Theme.Dialog.menuHeight, controlWidth: switchSize.width)
+            _ = row(privateLabel, privateSwitch, at: y, height: SettingsMetrics.menuHeight, controlWidth: switchSize.width)
         case .created:
             _ = layOutCreated(x: inset, width: content)
         }
@@ -986,9 +986,9 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
         let content = max(0, bounds.width - 2 * inset)
         let width = min(controlWidth ?? AddProjectMetric.control, content / 2)
         let size = fittedSize(label)
-        label.frame = NSRect(x: inset, y: y + ((height - size.height) / 2).rounded(), width: max(0, content - width - Theme.Dialog.rowGap), height: size.height)
+        label.frame = NSRect(x: inset, y: y + ((height - size.height) / 2).rounded(), width: max(0, content - width - SettingsMetrics.rowSpacing), height: size.height)
         control.frame = NSRect(x: inset + content - width, y: y, width: width, height: height)
-        return y + height + Theme.Dialog.rowPadding
+        return y + height + SettingsMetrics.rowPadding
     }
 
     private func layOutList(_ frame: NSRect) {
@@ -1020,24 +1020,24 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
         let width = min(max(0, frame.width - 2 * pad), SettingsMetrics.descriptionWidth)
         let x = ((frame.width - width) / 2).rounded()
         let text = noLoginText.height(forWidth: width)
-        let block = Theme.Dialog.labelLine + Theme.Dialog.detailGap + text + Theme.Dialog.headingBottom + Theme.Dialog.rowPadding + Theme.Dialog.buttonHeight
+        let block = SettingsMetrics.labelLeading + SettingsMetrics.descriptionGap + text + SettingsMetrics.headingBottom + SettingsMetrics.rowPadding + SettingsMetrics.buttonHeight
         var y = max(pad, ((frame.height - block) / 2).rounded())
         let title = fittedSize(noLoginTitle)
-        noLoginTitle.frame = NSRect(x: x, y: y + ((Theme.Dialog.labelLine - title.height) / 2).rounded(), width: width, height: title.height)
-        y += Theme.Dialog.labelLine + Theme.Dialog.detailGap
+        noLoginTitle.frame = NSRect(x: x, y: y + ((SettingsMetrics.labelLeading - title.height) / 2).rounded(), width: width, height: title.height)
+        y += SettingsMetrics.labelLeading + SettingsMetrics.descriptionGap
         noLoginText.frame = NSRect(x: x, y: y, width: width, height: text)
-        y += text + Theme.Dialog.headingBottom + Theme.Dialog.rowPadding
+        y += text + SettingsMetrics.headingBottom + SettingsMetrics.rowPadding
         let buttonWidth = max(DialogButton.width(of: "Log in", style: .main), DialogButton.width(of: "Opening…", style: .main))
-        logInButton.frame = NSRect(x: ((frame.width - buttonWidth) / 2).rounded(), y: y, width: buttonWidth, height: Theme.Dialog.buttonHeight)
+        logInButton.frame = NSRect(x: ((frame.width - buttonWidth) / 2).rounded(), y: y, width: buttonWidth, height: SettingsMetrics.buttonHeight)
     }
 
     /// Where the page under the organization begins.
     private static var pageTop: CGFloat {
-        Theme.Dialog.header + Theme.Dialog.top + AddProjectMetric.segmentHeight + Theme.Dialog.rowPadding + Theme.Dialog.menuHeight + Theme.Dialog.rowPadding
+        SettingsMetrics.header + SettingsMetrics.pageTop + AddProjectMetric.segmentHeight + SettingsMetrics.rowPadding + SettingsMetrics.menuHeight + SettingsMetrics.rowPadding
     }
 
     /// Where a page that answers (the steps, what was added) begins: a heading's room under the organization.
-    private static var resultTop: CGFloat { pageTop + Theme.Dialog.headingTop - Theme.Dialog.rowPadding }
+    private static var resultTop: CGFloat { pageTop + SettingsMetrics.headingTop - SettingsMetrics.rowPadding }
 
     /// What was added, for a new project: the mark and the line. Answers its bottom.
     private func layOutCreated(x: CGFloat, width: CGFloat) -> CGFloat {
@@ -1045,7 +1045,7 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
         let slot = Theme.Dialog.markSlot
         let textX = x + slot + Theme.Dialog.markGap
         let textWidth = max(0, x + width - textX)
-        addedMark.frame = NSRect(x: x, y: top + ((Theme.Dialog.labelLine - slot) / 2).rounded(), width: slot, height: slot)
+        addedMark.frame = NSRect(x: x, y: top + ((SettingsMetrics.labelLeading - slot) / 2).rounded(), width: slot, height: slot)
         addedField.frame = NSRect(x: textX, y: top, width: textWidth, height: addedField.height(forWidth: textWidth))
         return addedField.frame.maxY
     }
@@ -1058,16 +1058,16 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
         stepsAside.frame = NSRect(x: x + width - asideWidth, y: y + ((Theme.Dialog.headingLine - aside.height) / 2).rounded(), width: asideWidth, height: aside.height)
         let title = fittedSize(stepsTitle)
         stepsTitle.frame = NSRect(
-            x: x, y: y + ((Theme.Dialog.headingLine - title.height) / 2).rounded(), width: max(0, width - asideWidth - Theme.Dialog.rowGap),
+            x: x, y: y + ((Theme.Dialog.headingLine - title.height) / 2).rounded(), width: max(0, width - asideWidth - SettingsMetrics.rowSpacing),
             height: title.height)
-        y += Theme.Dialog.headingLine + Theme.Dialog.headingBottom
+        y += Theme.Dialog.headingLine + SettingsMetrics.headingBottom
         let height = stepList.height(forWidth: width)
         stepList.frame = NSRect(x: x, y: y, width: width, height: height)
         guard !stepsNote.isHidden else {
             stepsNote.frame = .zero
             return y + height
         }
-        y += height + Theme.Dialog.rowPadding
+        y += height + SettingsMetrics.rowPadding
         stepsNote.frame = NSRect(x: x, y: y, width: width, height: stepsNote.height(forWidth: width))
         return stepsNote.frame.maxY
     }
@@ -1087,7 +1087,7 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
         needsLayout = true
         var height = bottom + Theme.Dialog.footTop + DialogGround.foot
         if !errorField.isHidden {
-            height += min(errorField.height(forWidth: content), AddProjectMetric.errorLines * Theme.Dialog.detailLine) + Theme.Dialog.rowPadding
+            height += min(errorField.height(forWidth: content), AddProjectMetric.errorLines * Theme.Dialog.detailLine) + SettingsMetrics.rowPadding
         }
         return min(full, ceil(height))
     }
@@ -1161,7 +1161,7 @@ private final class AddModeTabs: FlippedView {
             tab.isEnabled = enabled
             tab.needsDisplay = true
         }
-        alphaValue = enabled ? 1 : Theme.Dialog.offAlpha
+        alphaValue = enabled ? 1 : SettingsMetrics.offAlpha
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1212,7 +1212,7 @@ private final class AddModeTab: HoverControl {
         if selected {
             NSGraphicsContext.saveGraphicsState()
             let shadow = NSShadow()
-            shadow.shadowColor = Theme.Dialog.dark.color(SettingsMetrics.segmentShadowAlpha)
+            shadow.shadowColor = SettingsMetrics.black.color(SettingsMetrics.segmentShadowAlpha)
             shadow.shadowOffset = NSSize(width: 0, height: -SettingsMetrics.shadowY)
             shadow.shadowBlurRadius = SettingsMetrics.knobShadowBlur
             shadow.set()
@@ -1247,7 +1247,7 @@ private final class AddMachinePicker: NSPopUpButton {
         isBordered = false
         focusRingType = .none
         autoenablesItems = false
-        font = DialogText.font(Theme.Dialog.labelSize)
+        font = DialogText.font(SettingsMetrics.labelFont)
     }
 
     @available(*, unavailable)
@@ -1262,12 +1262,12 @@ private final class AddMachinePicker: NSPopUpButton {
         return name.isEmpty ? "No machine" : "On \(name)"
     }
 
-    private var textFont: NSFont { DialogText.font(Theme.Dialog.labelSize, .medium) }
+    private var textFont: NSFont { DialogText.font(SettingsMetrics.labelFont, .medium) }
 
     /// As wide as its words, its dot and its chevron.
     var width: CGFloat {
-        let pad = Theme.Dialog.buttonPadding
-        return pad + Theme.Dialog.dot + Theme.Dialog.modelGap + shellTextSize(label, font: textFont).width + Theme.Dialog.modelGap + Theme.Dialog.menuGlyph + pad
+        let pad = SettingsMetrics.buttonPadding
+        return pad + Theme.Dialog.dot + Theme.Dialog.modelGap + shellTextSize(label, font: textFont).width + Theme.Dialog.modelGap + SettingsMetrics.menuGlyph + pad
     }
 
     func show(machines: [HostChip], selected: String, enabled: Bool) {
@@ -1284,7 +1284,7 @@ private final class AddMachinePicker: NSPopUpButton {
         if let index = machines.firstIndex(where: { $0.id == selected }) { selectItem(at: index) }
         // One machine: the field only says which. Several: a menu, faint while the sheet waits.
         isEnabled = enabled && machines.count > 1
-        alphaValue = enabled || machines.count < 2 ? 1 : Theme.Dialog.offAlpha
+        alphaValue = enabled || machines.count < 2 ? 1 : SettingsMetrics.offAlpha
         setAccessibilityValue(label)
         toolTip = machines.count > 1 ? "The machine that gets the project" : "The only machine that is connected"
         needsDisplay = true
@@ -1305,19 +1305,19 @@ private final class AddMachinePicker: NSPopUpButton {
     override func mouseExited(with event: NSEvent) { isHovered = false }
 
     override func draw(_ dirtyRect: NSRect) {
-        let radius = Theme.Dialog.buttonRadius
+        let radius = SettingsMetrics.buttonRadius
         if machines.count > 1 {
             Theme.Dialog.white(isHovered ? Theme.Dialog.buttonHoverAlpha : Theme.Dialog.buttonAlpha).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
         }
-        let pad = Theme.Dialog.buttonPadding
+        let pad = SettingsMetrics.buttonPadding
         let dot = Theme.Dialog.dot
         let chip = machines.first { $0.id == selectedItem?.representedObject as? String }
         (chip.flatMap { NSColor(hexString: $0.colorHex) } ?? Theme.Color.soft).setFill()
         NSBezierPath(ovalIn: NSRect(x: pad, y: ((bounds.height - dot) / 2).rounded(), width: dot, height: dot)).fill()
         let text = NSAttributedString(string: label, attributes: [.font: textFont, .foregroundColor: Theme.Color.text])
         let size = text.size()
-        let glyph = Theme.Dialog.menuGlyph
+        let glyph = SettingsMetrics.menuGlyph
         let textX = pad + dot + Theme.Dialog.modelGap
         let room = max(0, bounds.width - textX - Theme.Dialog.modelGap - glyph - pad)
         text.draw(

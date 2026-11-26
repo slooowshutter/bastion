@@ -13,11 +13,11 @@
 //!
 //! **No link is followed.** The size of `.part` and of the complete file is
 //! read with `symlink_metadata`. A thing at one of the two places that is
-//! not a regular file (a link, a folder) is a write that failed.
+//! not a regular file (a link, a folder) is a write that failed. So is a
+//! `.context`, an `attachments` or a folder of an upload that is a link, and
+//! `.part` is opened with `O_NOFOLLOW`.
 
-use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -25,6 +25,8 @@ use pitwall_core::EngineError;
 use pitwall_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES};
 use pitwall_protocol::ids::is_valid_id;
 use pitwall_protocol::pb;
+
+use crate::helpers::{open_below, open_folder};
 
 /// The file of an upload that did not end, in the folder of the upload.
 const PART_NAME: &str = ".part";
@@ -173,25 +175,31 @@ fn write_failed(cause: io::Error) -> EngineError {
     EngineError::new(pb::ErrorCode::ToolFailed, WRITE_FAILED)
 }
 
-/// Makes `path` mode 0700, and does nothing when it is already there.
-fn make_dir_700(path: &Path) -> io::Result<()> {
-    match DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 /// The write of step 7 and the end of step 8, on a blocking thread:
 /// `fsync` and rename are blocking calls. Returns the size of `.part` after
 /// the write.
+///
+/// Every folder is opened from the one above it with no link followed
+/// (`helpers::open_below`), and `.part` and its rename take no path: a link
+/// that an agent puts on the way, also after the look of `upload`, never
+/// takes the owner's upload out of the workspace.
 fn write_part(attachments: &Path, folder: &Path, part_path: &Path, complete: &Path, data: &[u8], last: bool) -> io::Result<u64> {
+    use rustix::fs::{Mode, OFlags, openat, renameat};
+    fn name(path: &Path) -> io::Result<&std::ffi::OsStr> {
+        path.file_name().ok_or_else(|| io::Error::other("a path of an upload has no name"))
+    }
+    let context = attachments
+        .parent()
+        .ok_or_else(|| io::Error::other("the attachments have no folder above"))?;
+    let workspace = context.parent().ok_or_else(|| io::Error::other(".context has no folder above"))?;
     // `.context` exists (the caller checked); the two folders below it are
-    // ours. `DirBuilder` is not recursive, so a missing `.context` fails.
-    make_dir_700(attachments)?;
-    make_dir_700(folder)?;
-
-    let mut file = OpenOptions::new().create(true).append(true).mode(0o600).open(part_path)?;
+    // ours, made with mode 0700.
+    let context = open_below(open_folder(workspace)?, &name(context)?.to_string_lossy(), None)?;
+    let attachments = open_below(context, &name(attachments)?.to_string_lossy(), Some(0o700))?;
+    let folder = open_below(attachments, &name(folder)?.to_string_lossy(), Some(0o700))?;
+    let (part_name, complete_name) = (name(part_path)?, name(complete)?);
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut file = std::fs::File::from(openat(&folder, part_name, flags, Mode::from_raw_mode(0o600))?);
     if !data.is_empty() {
         file.write_all(data)?;
     }
@@ -200,7 +208,7 @@ fn write_part(attachments: &Path, folder: &Path, part_path: &Path, complete: &Pa
     if last {
         file.sync_all()?;
         drop(file);
-        std::fs::rename(part_path, complete)?;
+        renameat(&folder, part_name, &folder, complete_name)?;
     }
     Ok(size)
 }
@@ -331,7 +339,8 @@ pub async fn upload(workspace: &Path, part: &pb::UploadAttachment) -> Result<pb:
 /// the caller decides on which thread it runs.
 ///
 /// For each folder directly under `<workspace>/.context/attachments/` (an
-/// entry that is not a folder, and a link, are skipped): when it holds a
+/// entry that is not a folder, and a link, are skipped; a `.context` or an
+/// `attachments` that is a link is not entered): when it holds a
 /// regular file `.part` whose modification time is more than `max_age`
 /// before `now`, that file is removed. A `.part` with a modification time
 /// after `now`, or exactly `max_age` before it, stays. When the folder is
@@ -346,6 +355,18 @@ pub async fn upload(workspace: &Path, part: &pb::UploadAttachment) -> Result<pb:
 /// Every other error of the file system is returned at once.
 pub fn sweep_parts(workspace: &Path, now: SystemTime, max_age: Duration) -> std::io::Result<usize> {
     let attachments = workspace.join(ATTACHMENTS);
+    for folder in [workspace.join(".context"), attachments.clone()] {
+        match std::fs::symlink_metadata(&folder) {
+            Ok(metadata) if metadata.is_dir() => {}
+            // A link leads out of the workspace: nothing there is removed.
+            Ok(_) => {
+                tracing::warn!(folder = %folder.display(), "a folder of the attachments is a link or a file: no sweep");
+                return Ok(0);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        }
+    }
     let entries = match std::fs::read_dir(&attachments) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -492,5 +513,91 @@ mod tests {
         assert_eq!(sweep_parts(&ws, now, Duration::from_secs(86_400)).expect("sweep"), 0);
         assert!(part_file.exists(), "a part of one hour stays");
         assert!(complete_file.exists(), "a complete file stays at any age");
+    }
+
+    /// Fix wave "work", item 3: an agent that links `.context`,
+    /// `.context/attachments` or the folder of an upload elsewhere gets no
+    /// byte of the owner's upload written there.
+    #[tokio::test]
+    async fn fix_work_a_linked_folder_of_the_attachments_is_refused() {
+        for linked in [".context", ATTACHMENTS, &format!("{ATTACHMENTS}/{ID}")] {
+            let (dir, ws) = workspace();
+            let outside = dir.path().join("outside");
+            std::fs::create_dir_all(&outside).expect("outside");
+            let link = ws.join(linked);
+            if link.exists() {
+                std::fs::remove_dir(&link).expect("make room");
+            }
+            std::fs::create_dir_all(link.parent().expect("parent")).expect("folders");
+            std::os::unix::fs::symlink(&outside, &link).expect("link");
+            let error = upload(&ws, &part(3, 0, b"abc", true)).await.expect_err(linked);
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (pb::ErrorCode::ToolFailed, WRITE_FAILED),
+                "{linked}"
+            );
+            let written: Vec<_> = std::fs::read_dir(&outside).expect("outside").collect();
+            assert!(written.is_empty(), "{linked}: {written:?}");
+        }
+    }
+
+    /// Fix wave "work", item 3: `.part` is opened with no link followed, so a
+    /// link put there after the look of `upload` writes nothing through it.
+    #[test]
+    fn fix_work_a_part_that_is_a_link_is_never_appended_to() {
+        let (dir, ws) = workspace();
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, "the owner's\n").expect("outside");
+        let (attachments, folder) = (ws.join(ATTACHMENTS), ws.join(ATTACHMENTS).join(ID));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let part_path = folder.join(PART_NAME);
+        std::os::unix::fs::symlink(&outside, &part_path).expect("link");
+        write_part(&attachments, &folder, &part_path, &folder.join("shot.png"), b"abc", false).expect_err("a link");
+        assert_eq!(std::fs::read_to_string(&outside).expect("read"), "the owner's\n");
+    }
+
+    /// Fix wave "work", item 3: the sweep never reaches through a linked
+    /// attachments folder.
+    #[test]
+    fn fix_work_the_sweep_does_not_follow_a_linked_attachments_folder() {
+        let (dir, ws) = workspace();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(outside.join(ID)).expect("outside");
+        let part_file = outside.join(ID).join(PART_NAME);
+        std::fs::File::create(&part_file)
+            .expect("file")
+            .set_modified(SystemTime::now() - Duration::from_secs(10 * 86_400))
+            .expect("set the time");
+        std::os::unix::fs::symlink(&outside, ws.join(ATTACHMENTS)).expect("link");
+        assert_eq!(sweep_parts(&ws, SystemTime::now(), Duration::from_secs(86_400)).expect("sweep"), 0);
+        assert!(part_file.exists());
+    }
+
+    /// The lead's finding 6: each folder of an upload is opened from the
+    /// one above it with no link followed, so a link at the place of the
+    /// folder of the upload, or of `attachments`, writes nothing outside
+    /// and makes no folder there.
+    #[test]
+    fn fix_agents_engine_no_folder_of_an_upload_is_reached_through_a_link() {
+        for linked in [ATTACHMENTS.to_string(), format!("{ATTACHMENTS}/{ID}")] {
+            let (dir, ws) = workspace();
+            let outside = dir.path().join("outside");
+            std::fs::create_dir(&outside).expect("outside");
+            let link = ws.join(&linked);
+            std::fs::create_dir_all(link.parent().expect("parent")).expect("folders");
+            std::os::unix::fs::symlink(&outside, &link).expect("link");
+            let (attachments, folder) = (ws.join(ATTACHMENTS), ws.join(ATTACHMENTS).join(ID));
+            let error = write_part(
+                &attachments,
+                &folder,
+                &folder.join(PART_NAME),
+                &folder.join("shot.png"),
+                b"abc",
+                true,
+            )
+            .expect_err("a link on the way");
+            assert!(crate::helpers::is_in_the_way(&error), "{linked}: {error}");
+            assert_eq!(std::fs::read_dir(&outside).expect("read").count(), 0, "{linked}");
+        }
     }
 }

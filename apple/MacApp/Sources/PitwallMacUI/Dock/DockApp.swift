@@ -523,6 +523,15 @@ public final class DockAppHost: AppHost {
     /// Card A725. The words of the banner on the window now, or `nil`.
     var newerHostText: String? { root.newerHost?.text }
 
+    /// Card A1901. The line of many chats that retry, under the title bar;
+    /// `nil` removes it.
+    func setRetryBanner(_ text: String?, onOpenStatus: @escaping @MainActor () -> Void) {
+        root.setRetryBanner(text, onOpenStatus: onOpenStatus)
+    }
+
+    /// Card A1901. The words of that line on the window now, or `nil`.
+    var retryBannerText: String? { root.retryBanner?.text }
+
     // MARK: AppHost
 
     public var model: ShellModel {

@@ -136,12 +136,7 @@ final class ApprovalsFeed: ObservableObject, SettingsStore {
     private init(app: AppModel) {
         self.app = app
         hosts = app.alwaysAllow
-        // After the app's other followers, as they chain theirs.
-        let previous = app.onChange
-        app.onChange = { [weak self] in
-            previous?()
-            self?.refresh()
-        }
+        app.followChanges { [weak self] in self?.refresh() }
     }
 
     /// Reads the lists again, while a page shows them.

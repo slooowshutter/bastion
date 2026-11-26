@@ -210,7 +210,7 @@ private func a1704bNotice(_ hostID: String, _ name: String, connecting: Bool = f
     UnansweredNotice(
         hostID: hostID,
         text: "\(name) does not answer (Could not connect to the server. (NSURLErrorDomain -1004), from kCFErrorDomainCFNetwork -1004). "
-            + "Check that Tailscale is connected on both Macs.",
+            + "Check that Tailscale is connected on both Macs, and that the engine runs there (pitwall doctor).",
         connecting: connecting)
 }
 
@@ -371,7 +371,7 @@ struct A1704bConnectAgainTests {
             #expect(bench.app.chat.shown == nil && bench.app.chat.lastError == nil, "a first run: no chat in front to show it")
             let list = try #require(bench.list)
             let words = try #require(text(list, WorkID.unansweredText(A1704bBench.work)))
-            #expect(words.hasPrefix("Work Mac does not answer (") && words.hasSuffix("). Check that Tailscale is connected on both Macs."), "\(words)")
+            #expect(words.hasPrefix("Work Mac does not answer (") && words.hasSuffix("). Check that Tailscale is connected on both Macs, and that the engine runs there (pitwall doctor)."), "\(words)")
             #expect(bench.app.lastNotice?.hasPrefix("Work Mac does not answer") == true)
             #expect(bench.state() == .disconnected)
             #expect(await bench.machine.dials == 1, "the next try waits 600 seconds")

@@ -117,7 +117,9 @@ struct WorkspacesScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
         .sheet(isPresented: $choosing) {
-            NewWorkspaceSheet(projects: projects, hostAway: !hostRows.isEmpty, make: { [actions] in try await actions.makeWorkspace($0) })
+            NewWorkspaceSheet(
+                projects: projects, hostsAway: hostRows.map(\.name), hosts: machines.map(\.machine.name),
+                make: { [actions] in try await actions.makeWorkspace($0) })
         }
         .background {
             // A second sheet on its own view: one view with two sheets shows only one.

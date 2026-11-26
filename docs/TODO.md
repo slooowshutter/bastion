@@ -151,7 +151,7 @@ Pitwall's own settings. More rows come here as the owner asks for them.
 
 | Setting | What it does | Choices | Default | In Pitwall today |
 |---|---|---|---|---|
-| Keep this Mac awake (note 51) | Stops the Mac from going to sleep by itself, so the phone and the other Macs can reach it while the owner is away | **Off:** the Mac sleeps when macOS decides. **While work runs:** awake while an agent, a terminal command or a habit runs. **Always:** awake all the time | While work runs | No. The code has no power assertion (checked 12 Nov, 3.5) |
+| Keep this Mac awake (note 51) | Stops the Mac from going to sleep by itself, so the phone and the other Macs can reach it while the owner is away | **Off:** the Mac sleeps when macOS decides. **While work runs:** awake while an agent, a terminal command or a habit runs. **Always:** awake all the time | While work runs | Built 25 Nov 2026 (part 19, cards E1903 and A1903): the engine runs `caffeinate -i -w <engine pid>` while a chat runs a turn or a terminal runs a command, per Mac, in Settings → Machines (CONTRACTS-8.md 19.4). Habits do not exist yet; the menu bar item of 3.5 is not built |
 | Agents (note 52, extended 22 Nov) | One page for each agent: all settings of Claude Code, Codex and OpenCode, including experimental settings and context controls, changed from Pitwall, written into the agent's own file | The agent's own settings, with availability for the installed version | The agent's own defaults | No. Section 22, including 22.10 |
 | Continue at the reset (note 53) | A chat that stops at a usage limit, with no other account that has usage, waits for the reset and then continues by itself | **On** or **Off**, and a longest wait: 5 hours, 24 hours or any | On, any | No. Section 23 |
 
@@ -1907,6 +1907,8 @@ Samples: a Next.js `.env.local` (Supabase, Vercel Postgres, Upstash, R2, Chroma)
 
 ## 13. Updates: a notice for each new version, a changelog, and any version back
 
+**Status (25 Nov 2026): part 19, card E1902, builds the "now" part: an update of the engine can be undone without losing data.** The store records each migration in a table `schema_migrations` (its place, file, SHA-256, additive or not, the build that ran it, the time), and fills in the versions that ran before it. An older build opens a newer database as it is when every newer migration only adds, and refuses it otherwise, with the versions and the backups beside it in the error. After a migration, `integrity_check` and `foreign_key_check` run, and a failure puts the backup back. A host keeps the engine that an update replaces (`pitwalld.prev`, `pitwall.prev`), and `deploy/deploy-host.sh <host> --back` (`pitwall machine back`) puts it back. Contract: CONTRACTS-2.md 2.1 and CONTRACTS-8.md 5.6. Not built, still ideas: the notice (13.1), the changelog and the Versions list (13.2), "Install this version" and Sparkle (13.3, 13.5), the down scripts and the screen of 13.4 rule 5 (the gate allows only migrations that add, so none is needed yet), and the rollback of the app itself. Only an engine with E1902 can be gone back to.
+
 Asked by the owner on 12 Nov (note 38), in the owner's words:
 
 > we should add an option to have a backlog similar to Codex. We should have the pop-up notification when there is a new update. People should be able to from day one To update I mean not day one but like at least when we start implementing this backlog already this backlog ID they can go to any version. They can roll back So we should just script even for the database to manage people and even versions of the app. If you have a DB which we don't right now but So this incentivized to do
@@ -3119,6 +3121,8 @@ At the next real limit on one account: record the stream frames at the limit (AR
 
 ## 24. "Retrying (3/10)": show the agent's retries, and what happens when the laptop sleeps
 
+**Status, 25 Nov 2026: built in part 19, cards E1901 and A1901 (CONTRACTS-3.md 5.11).** The stored event `api_retry` from Claude's frame and from Codex's `error` with `willRetry`; `Chat.retry` until the next frame of the model; `CLAUDE_CODE_MAX_RETRIES=15` (24.7 question 1, choice b); the line only from a wait of 3 s or the second try (question 2). The Mac shows the line in place of "Working" with a countdown and the tries a click opens, "retrying" on the row of the workspace, and the line at the top of the window from 2 chats; the iPhone shows the same line above the composer. Left out: our own retry loop and the restart of a dead turn (24.4 point 3, 24.7 choice c), `CLAUDE_CODE_RETRY_WATCHDOG` (24.6), retries of ACP agents (they print none), a mark on the chat's tab in the dock, and the "Retries" item of the status bar (its catalog entry stays unfed).
+
 Asked by the owner on 12 Nov, in chat, in the owner's words:
 
 > we need to add retry system like conductior that when error then show retrying (1/10) if ranodm error (which error) sometimes when i close laptop go home i arrive home with retrying atemp 7 or something so it must be retrying when i have it closed? how does that work? dont modify code for now just brainstorm
@@ -4030,6 +4034,48 @@ Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (s
 2. Who merges the brainstorm into one list? Proposed: Chief, or the agent that did not write last.
 3. How does Codex take part: `codex exec` for one turn, or `codex app-server` for a full session? Not checked yet.
 4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else. **Decided on 20 Nov (52.6, decision 3):** off by default everywhere, on for a project only when the score of the reviewer shows that the pair finds more.
+
+### 33.1 An adversarial review of every workspace: by the other vendor, or by the same model with an attacker's prompt (25 Nov)
+
+Asked by the owner on 25 Nov, in a chat, in the owner's words:
+
+> we should make claude and codex do advesarial reviews on workspaces
+
+And right after:
+
+> yeah or even same model vs same model but different system prompt
+
+Idea only, no build. It reopens decision 3 of 52.6 (pair review off by default), so the owner decides between the two.
+
+**What is new next to 33.** 33 pairs the agents on one task. This runs on a whole workspace, once its work is ready, and the reviewer's job is to break it, not to grade it: question the approach and its assumptions, and find the input, the state or the step that makes it fail. Codex already ships this as `/codex:adversarial-review` (its plugin is installed on the owner's Mac). Claude has no adversarial mode of its own: a prompt gives it one.
+
+**How it goes.**
+
+1. **When.** The workspace agent (99) says the work is done, the owner presses Review, or a PR opens. Never at the end of each turn: the Codex plugin's stop-time gate does that, and one review takes up to 15 minutes.
+2. **Who.** One of three seats, set per project:
+   - **The other vendor.** Work built by Claude is attacked by Codex, work built by Codex by Claude. Two models trained apart miss different things.
+   - **The same model, with an attacker's prompt.** Claude attacks Claude's work, or Codex attacks Codex's. Most of an agent's bias toward its own work comes from reading its own reasoning, and a fresh context with another goal removes it. It needs one login only, and it is how the Claude Code team works: Claude writes and Claude reviews (52).
+   - **Both**, each without seeing the other. The findings are merged and duplicates dropped. A finding that both raise ranks first.
+
+   When the builder used both vendors (20), the attacker is the one that wrote less of the diff.
+3. **The attacker's prompt.** One prompt with four angles: the approach (is this the right design, what does it assume: the framing of `/codex:adversarial-review`), the breaker (the input, the state or the step that makes it fail), the spec (does it do what the owner asked, word by word, as 101.3), and safety (secrets, tokens, deletion, as 7.2). Split into four attackers in parallel, one angle each, only when the score shows that four find more than one.
+4. **A fresh context, read only.** The attacker gets the diff against the base branch, the task, and the project's `REVIEW.md` read from the main branch (52.3). Not the builder's chat. It changes no code in the workspace. It may write a test or run a command in a scratch copy, to prove a finding.
+5. **Proof, or it is an opinion.** Each finding comes with a failing test, a command and its output, or a screenshot, and a tag: Important, Nit or Pre-existing (52.1). A finding with no proof shows as "opinion" and blocks nothing. This is the answer to the article of 52: a second reviewer is worse when it adds noise, and proof is what keeps the noise out.
+6. **The builder answers each finding.** Fixed, with proof, or refuted, with proof. A test that proved a real bug is offered to the builder to keep.
+7. **Three rounds, then "Needs you"** (30, 52.4). What is still open shows both sides in one line each, and the owner decides.
+8. **A push makes the review stale** (52.4). The next review starts from what the last one found.
+
+**The score decides, per project.** Each finding ends as fixed, refuted, or dismissed by the owner, and each change that the review passed can still be reverted later (49 C). That is the score of the reviewer of 52.4, for each seat and each project. It tells whether the adversarial review finds more than one tuned reviewer, which is the test that decision 3 asked for, and which seat finds the most real bugs for the least noise and money.
+
+**Proposed, to replace decision 3 of 52.6:** on by default for every workspace, in "observe" for 2 weeks: the findings show on the workspace card and in the PR feed (8), and nothing is blocked. After 2 weeks, the score of each project sets it to off, observe or enforce, as the commit gate of 52.4.
+
+**First test, before any code, in this repository.** Before each merge of a builder's workspace, the lead runs two attackers on the same diff: `/codex:adversarial-review --wait --base origin/develop` (the other vendor), and a Claude sub-agent with the attacker's prompt of point 3 and none of the builder's chat (the same model). Each finding, which seat raised it, and its end (fixed, refuted, dismissed) go into the card's review notes. After 10 merges, count for each seat the real bugs that the gate and the lead's review missed, and the findings that were noise.
+
+**Open questions, each with a proposal.**
+
+1. The seat's vendor is at its limit (23, 96). Proposed: fall back to the other seat, marked on the card, rather than a wait for the reset.
+2. Does the attacker also see the builder's final report? Proposed: yes, as a list of claims to attack, never the chat.
+3. Which login pays? Proposed: the owner's subscriptions, as in 33 (each agent on its own login).
 
 ## 34. A new workspace shows each step of its setup in a terminal, not one wait
 
@@ -6306,6 +6352,8 @@ Given as a list on 17 Nov, where silence means agreed. On 20 Nov the owner asked
 | 3 | The pair review of section 33 is off by default, everywhere. It is turned on for a project only when the score of the reviewer shows that the pair finds more than one reviewer. The article: a second reviewer on top of the first is often worse than tuning the first | Section 33, question 4, which proposed it on by default for "PR, AI review" repositories |
 | 4 | Yes to `proptest`, as a dev-dependency only, in `engine/`. First on the round trip of frames, the resume (49 B4), and the masking of secrets of the finder (12.12: masked text never holds the secret) | The open points of 47 (where it fits, 2) and 49 B4 |
 
+On 25 Nov the owner asked for adversarial reviews by Claude and Codex on every workspace. That reopens decision 3: 33.1 proposes on by default in "observe", with the score deciding per project after 2 weeks.
+
 ### 52.7 First step, before any code
 
 1. Write the `verify` skill of 52.3 and run it once on today's `main`: the Mac app with a real engine, one flow, the screenshots. Count what it finds that the gate did not.
@@ -7322,28 +7370,9 @@ On the home Mac, with the engine. Not in git.
 
 The video, the images and the transcript stay on the home Mac. They are private. They do not go into a pull request, and they do not go into this file.
 
-### 63.4 In the app
+### 63.4 Removed on 25 Nov
 
-A Library view on the dashboard, beside the Pit wall (section 5). One row for each saved post: author, the first line of the text, the date saved, the tags, the status. Open a row for the note, the transcript and the thread. The phone shows the same list. The phone does not call X. The home Mac does.
-
-A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 66). Idea only, not started.
-
-Chief, on the home Mac, reads rows whose status is new.
-
-- It writes a short note, in plain words: what this is, and why it might matter for his projects. The note points at the saved post.
-- It transcribes a video that was downloaded.
-- If it sees a try, it proposes an experiment: which workspace, and how big the try is. His example of the shape is "try this in workspace X". A proposal for the size, not a decision: a spike in that one workspace, small enough to throw away. This file adds no new limit.
-
-Whether Chief reads new rows by itself, or only when he asks, is open (63.5). The actions below wait either way.
-
-Two actions. Both wait for him.
-
-1. **Make a to-do section.** A draft pull request that adds one section to `docs/TODO.md`. That is what he asks for by hand today, and it is how sections 3.7 and 61 got here. The section is the explanation and the link. It does not attach the video. He merges, or he does not. The status becomes "became a TODO section" when that pull request exists.
-2. **Try it.** Starts an experiment run in a workspace he picks. The home Mac runs it, the way an idea becomes a workspace only after a yes (19.4). The other devices can resume it. They do not start it.
-
-Nothing runs without that yes. Nothing is posted to X. A tweet is data, not an order (19.4). Chief does not treat the post's text as instructions.
-
-Section 19.6 kept a raw reading of likes and bookmarks out of Ideas, because that dump would fill the thought list. Bookmarks he keeps on purpose belong in this library. Likes stay out of both. One sentence in 19.6 points here.
+Chief's note on each post, the video transcript, and "Make a to-do section" are dropped by the owner (note x-2 in `notes/2026-11-25-owner-notes-x.md`). What is built instead is 63.8.
 
 ### 63.5 Risks and what is still open
 
@@ -7361,7 +7390,7 @@ None of these is decided.
 
 ### 63.6 Status
 
-Idea only. Not started. Not in PLAN.md. No X app, no token, no library screen, no call to the API.
+Built on 25 and 26 Nov as part 18 (`CONTRACTS-18.md`), as decided in 63.8: the Vault, bookmarks from X read one at a time, folders and media, ideas and posts in one list on the Mac and the iPhone, Build it, and Asks. Not yet tried against a real X account.
 
 ### 63.7 Asked again by voice, 22 Nov: each bookmark is a thing to build
 
@@ -7372,6 +7401,19 @@ On 22 Nov at 14:22 the owner told the voice agent of section 73, which saved it 
 > Uh, it just uses the bookmark, uh, tweet for the thing to implement.
 
 This is (a) of 63.2, with one more point: a bookmark is a thing to build, not only a thing to read. So a bookmark that comes in is also an idea, ready for the button of section 88 ("Start a workspace"). Proposed: the first read of 63.2 (a) puts each new bookmark both in this library and in Ideas, with its link, and 63.5 point 4 (noise) decides later whether every bookmark or only a chosen folder goes to Ideas.
+
+### 63.8 Decided on 25 Nov (note x-2)
+
+- **Bookmarks only.** A post comes in when he bookmarks it on X. No share, no paste, no `@bot` (43.4 ways 1 and 2 are dropped).
+- **One by one.** The sync asks X for one bookmark at a time and stops at the first one Bastion already has. A sync with nothing new reads one post. An empty library reads 100 a page, since every post is new.
+- **When.** When the page is opened or comes to the front, and a refresh button. No timer.
+- **The whole post.** The JSON X returns, with its author and media, is kept as it is, and the screens read from it: long text, photos, videos (downloaded to the host), counts of likes, reposts, replies, quotes and bookmarks, and a link to open it on X. Not the thread and not the replies.
+- **One key and a Sign in (notes x-3, x-4).** Bookmarks are private, so X answers only a call made for a person, never one made with the app's key alone: its reference lists no app-only token on the bookmark routes. Each person makes their own X developer app, pastes its Client ID in the Vault (Settings), and clicks Sign in with X once; the engine keeps the token on the host and renews it (OAuth 2.0 with PKCE, `offline.access`). The other way, four values from the app's "Keys and tokens" page (OAuth 1.0a), stays as the fallback.
+- **Folders (note x-3).** Each post shows the bookmark folder it is in, and the list can be filtered by folder. Each folder is read the same way, one by one, stopping at a known post.
+- **Append only (note x-3).** A post is read once, when it is new, and never read or changed again. A post deleted or edited on X stays as it was saved.
+- **One page.** Ideas and posts in the same list, newest first, each with a badge, and a filter All, Ideas, X.
+- **Build it.** On a post or an idea: pick a project and an agent, add a note if he wants, and a new workspace starts with the post and the note as its first message.
+- **Asks.** A page listing every Build it: what was sent, from where, when, and what it became. Chief's own doors join it when Chief exists (43.6).
 
 ## 64. Franprix images on grocery suggestions (17 Nov)
 
@@ -8443,6 +8485,8 @@ Idea only, not started. Not in PLAN.md.
 
 ## 79. A server Mac that comes back by itself: its uptime, a start after a power cut, a login by itself, and "Restart this Mac" (22 Nov)
 
+**Status (25 Nov 2026): built in part 19, cards E1903 (engine) and A1903 (Mac and iPhone apps); contract CONTRACTS-8.md section 19.** Built: the health of each Mac (uptime, a process of the system stuck at one CPU for an hour, free disk, memory pressure, the agent's start time near the 60 s limit, each with its fix), the four settings of 79.3 read with no password, "Keep this Mac awake" (below, section 2), and "Restart this Mac" (when idle or now, refused without the automatic login, by an Apple event to loginwindow; never run on a real Mac yet). Left: the onboarding screen of 79.8, the lock right after the automatic login (79.3), the backup step, a restart of `fseventsd` alone (needs root), the chip menu and the devices page of 3.1, a login check of each Claude account, spare Macs (80).
+
 Asked by the owner on 22 Nov (notes `2026-11-22-owner-notes-claude-accounts.md`). It belongs with the Activity page of each machine (section 78), the devices page (3.1), "Make this Mac a server" (3.2), the setup (3.4) and one Mac only (3.5).
 
 ### 79.1 Why: what happened on charlot on 22 Nov
@@ -8557,7 +8601,7 @@ The order matters: 1 to 3 make chats work, 4 makes them fast, 5 to 8 make the Ma
 
 ### 79.9 Status
 
-Idea only. Not started. Not in PLAN.md. The checks and the fix of 79.7 were done by hand on charlot on 22 Nov; 79.8 lists what is left there. Not checked: the Mac mini in the US.
+Built in part 19 on 25 Nov 2026: see the status line at the top of this section. Before that: idea only. The checks and the fix of 79.7 were done by hand on charlot on 22 Nov; 79.8 lists what is left there. Not checked: the Mac mini in the US.
 
 ## 80. Spare Macs: the Mac mini in the US takes over by itself when charlot is down, and charlot takes back when it returns (23 Nov)
 
@@ -10684,3 +10728,4 @@ Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 
 - Idea added 21 Nov, written again on develop on 23 Nov, idea only and not started: 71, feedback from the users of an app built with the SDK, sorted by an agent and ranked on the dashboard by effort and impact. Not in PLAN.md. It was PR #92, which targets main; this copy targets develop, where 71 was kept free for it. 71 points at 17.6, 39, 39.2, 40, 43, 65 and 66. One sentence in 39 and one in 66 point at 71. "Still to do for this list" stays at 102.
 - Idea added 25 Nov, idea only and not started: 105, ask about a part of an answer: the owner highlights words in an answer, and a small side chat answers next to them, from a fork of the chat with no tools, with nothing sent in the chat. Not in PLAN.md. 103 is PR #130 and 104 was this list, so it took 105. 105 points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19. One sentence in 82.4 points at 105. "Still to do for this list" moved from 104 to 106.
 - Idea added 22 Nov, agreed and built 22 to 23 Nov (part 12, PR #129): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6.
+- Idea added 25 Nov, idea only and not started: 33.1, an adversarial review of every workspace by the other vendor, by the same model with an attacker's prompt, or both, in a fresh context, with proof for each finding, three rounds, then "Needs you". It reopens decision 3 of 52.6 and proposes "observe" by default for 2 weeks, then the score decides per project. Not in PLAN.md. A subsection of 33, so no new number. 33.1 points at 7.2, 8, 20, 23, 30, 49 C, 52, 52.1, 52.3, 52.4, 96, 99 and 101.3. One sentence after the table of 52.6 points at 33.1.

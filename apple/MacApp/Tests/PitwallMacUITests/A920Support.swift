@@ -134,6 +134,8 @@ final class FixtureDock {
         let window = FixtureDock(model: model, state: work, chats: chats, defaults: defaults)
         window.chat.setAgentStatuses(AgentSamples.statuses, ofHost: Fixture.workHostID)
         if agents { window.chat.setModelList(AgentSamples.models, ofChat: AgentSamples.codexChat.chatID, model: AgentSamples.codexChat.model) }
+        // The host's Claude list, as `list_models { agent_id }` gives it: the app has none of its own (25 Nov 2026).
+        window.chat.setModelList(AgentSamples.claudeModels, ofAgent: "claude", onHost: Fixture.workHostID)
         window.work.railClick(Fixture.chatWorkspaceID)
         window.show(drawer)
         if let panel { window.open(panel) }

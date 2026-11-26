@@ -152,9 +152,14 @@ public struct StartRow: Equatable, Sendable {
     /// cause is known.
     public var cause: StartCause?
     /// While the start runs: the time of the whole start, from `started_ms`
-    /// (the head of the open steps, "Starting Claude · 46 s"). `nil` once
+    /// (the head of the open steps, "Starting Claude Code · 46 s"). `nil` once
     /// it is `done`.
     public var clock: StartClock?
+    /// The head of the open steps while the start runs: the text of the
+    /// working row of a start with no steps, "Starting <agent>" with the
+    /// name of the host's registry (`ChatRows.make` sets it). Empty: the
+    /// head shows `title`.
+    public var head = ""
 
     public init(
         startID: String, done: Bool, failed: Bool, current: String?, title: String, titleAccent: String, steps: [StartStepLine], cause: StartCause?,

@@ -3,13 +3,13 @@ import PitwallKit
 import SwiftUI
 
 // Card A948. The three forms of the Agents page, each a state that the page
-// draws and a test drives, with the rules of the sheets they replace:
-// - an agent's (`AgentEditSheet`, card A40): the whole draft goes out at each
+// draws and a test drives, with the rules of the cards they come from:
+// - an agent's (card A40, `AgentDraft`): the whole draft goes out at each
 //   change, a new model never undoes what was typed;
-// - an MCP server's (`McpServersSheet`, card A403): the form keeps its own
+// - an MCP server's (card A403, `McpServerForm`): the form keeps its own
 //   copy while it is open, a typed secret leaves only in `.setSecret` at
 //   "Save" and is then emptied, "Remove" asks first;
-// - a sub-agent's (`SubAgentsEditor`, card A405): a prompt that arrives is
+// - a sub-agent's (card A405, `SubAgentForm`): a prompt that arrives is
 //   taken, the rest that was typed stays, an unread prompt is never saved.
 
 // MARK: - An agent
@@ -47,9 +47,17 @@ final class AgentFormState: ObservableObject {
 
     var title: String { model.isNew ? "Add an agent" : "Edit \(openedName)" }
 
+    /// The kinds a new entry can have (CONTRACTS-5.md 18.4).
+    static let newKinds: [PWAgentKind] = [.acp, .codex]
+
     /// A new entry chooses its kind; the kind of an entry that exists never changes.
     var kindChoices: [ThemeChoice]? {
-        model.isNew ? [ThemeChoice(value: "acp", label: "ACP"), ThemeChoice(value: "codex", label: "Codex")] : nil
+        guard model.isNew else { return nil }
+        return Self.newKinds.map { kind in
+            var agent = PWAgent()
+            agent.kind = kind
+            return ThemeChoice(value: AgentKinds.id(kind), label: AgentRegistry.kindText(agent))
+        }
     }
 
     var kindText: String {
@@ -103,8 +111,8 @@ struct AgentFormView: View {
             }
             AgentsFormRow(label: "Kind", tokens: tokens) {
                 if let choices = state.kindChoices {
-                    SegmentedControl(choices: choices, value: state.draft.kind == .codex ? "codex" : "acp", label: "Kind", tokens: tokens) { value in
-                        state.change { $0.kind = value == "codex" ? .codex : .acp }
+                    SegmentedControl(choices: choices, value: AgentKinds.id(state.draft.kind), label: "Kind", tokens: tokens) { value in
+                        state.change { $0.kind = AgentKinds.of(id: value)?.kind ?? .acp }
                     }
                 } else {
                     Text(state.kindText).foregroundStyle(Color(tokens.soft)).text(tokens, AgentsMetrics.fieldFont)
@@ -280,7 +288,7 @@ final class McpServersState: ObservableObject {
         // Only the slots of the form now (card A948b).
         for slot in Self.slots(of: form).map(\.slot).sorted() {
             guard let value = form.typedSecrets[slot], !value.isEmpty else { continue }
-            send(.setSecret(serverID: form.serverID, slot: slot, value: value))
+            send(.setSecret(serverID: form.serverID, slot: slot, value: value, seenTarget: form.target(of: slot)))
         }
         self.form?.typedSecrets = [:]
         replacing = []
@@ -514,7 +522,7 @@ struct SubAgentFormView: View {
                 }
                 AgentsFormRow(label: "Model", note: "Empty: the model of the chat.", tokens: tokens) {
                     AgentsTextField(
-                        text: state.binding(\.model), label: "Model", placeholder: form.family == "opencode" ? "provider/model" : "haiku, sonnet or opus",
+                        text: state.binding(\.model), label: "Model", placeholder: form.family == "opencode" ? "provider/model" : "A model, as claude --model takes it",
                         mono: true, tokens: tokens)
                 }
                 AgentsFormRow(label: "Tools", note: "One name on each line. Empty: all tools.", tokens: tokens) {
