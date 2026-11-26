@@ -33,3 +33,27 @@ Answer: the builders stopped at account a's 5-hour limit and were resumed. Part 
 > what's teh state of everything?
 
 Answer: PR #141 open, mergeable, its one failing check is GitGuardian on the words "no password:" in a doc comment of `engine/work/src/machine.rs` (a false positive). To-do 2 waits for usage. Open PRs of other workspaces: #140 (part 17), #138 (A28c, E44c), #110 (part 14).
+
+## tf-6, 26 Nov 2026
+
+> Please review the changes in this workspace .context/attachments/ApjHRC/Review request.md
+
+Answer: three reviewers read part 19, one for each of the three features, and every finding was checked against the code. Nine comments on the diff: a failed restart could not be closed; a connection lost while a restart waited was taken for the restart; nothing read the restart again once macOS was asked; the retry mark and the banner could lag behind the chat; the check after a migration held for one start only; the copy of `deploy/machine.sh` in CONTRACTS-8.md 4.3 was old; `Chat.retry` stayed after an exit note that could not be written; "Waiting for 0 turns that run to end."; "Gone for" stopped counting once the Mac had not come back.
+
+## tf-7, 26 Nov 2026
+
+> i dont get what youre saying are all those problems to fix?
+
+Answer: yes, 8 of the 9, each a small change. The 5th, the check after a migration, can wait: it needs two rare failures in a row.
+
+## tf-8, 26 Nov 2026
+
+> can you do them then pls
+
+Answer: the 8 fixes are made, with 4 new tests (`A1903RestartTrackTests.swift`). The engine's retry tests, clippy, and the Swift suites of PitwallKit, the Mac app and the iPhone app pass. The full gate did not run.
+
+## tf-9, 26 Nov 2026
+
+> Commit and push all changes
+
+Answer: the fixes are one commit, "Part 19: fixes of the review of 26 Nov", pushed with these notes to `maseru-v1/top-15-features-prioritize` (PR #141).
