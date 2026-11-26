@@ -82,6 +82,15 @@ enum DashboardXLine: Equatable {
     case problem(String, newPosts: Int, signIn: Bool)
     /// No connected host is signed in to X.
     case signIn
+
+    /// Signing in mends it: the line offers the Vault, and the X tab, empty, offers the sign-in itself.
+    var wantsSignIn: Bool {
+        switch self {
+        case .signIn: true
+        case .problem(_, _, let signIn): signIn
+        default: false
+        }
+    }
 }
 
 @MainActor

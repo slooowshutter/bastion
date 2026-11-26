@@ -626,7 +626,7 @@ struct DashboardXSyncLineView: View {
                 .font(look.ui(12.5))
                 .foregroundStyle(isProblem ? look.amber : line == .signIn ? look.body : look.soft)
                 .fixedSize(horizontal: false, vertical: true)
-            if wantsVault {
+            if line.wantsSignIn {
                 Button(action: openVault) {
                     HStack(spacing: 4) {
                         Text(DashboardXWords.openVault)
@@ -648,13 +648,5 @@ struct DashboardXSyncLineView: View {
     private var isProblem: Bool {
         if case .problem = line { return true }
         return false
-    }
-
-    private var wantsVault: Bool {
-        switch line {
-        case .signIn: true
-        case .problem(_, _, let signIn): signIn
-        default: false
-        }
     }
 }
