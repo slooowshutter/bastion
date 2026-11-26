@@ -10,7 +10,7 @@
 //! review of each branch, and `GitWatch::latest` and `GitWatch::changes`
 //! give the states to the progress of a workspace (card E1712).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
@@ -77,6 +77,9 @@ pub(crate) struct GitWatch {
     /// By workspace ID: why its git state could not be read, as last
     /// logged. The log says it once for each change, not at every look.
     failing: Mutex<HashMap<String, String>>,
+    /// The workspaces whose loop a look of the engine is starting: the next
+    /// look starts no second one beside a start whose git does not answer.
+    starting: Mutex<HashSet<String>>,
 }
 
 impl Default for GitWatch {
@@ -87,6 +90,7 @@ impl Default for GitWatch {
             pulls: Mutex::default(),
             wakes: Mutex::default(),
             failing: Mutex::default(),
+            starting: Mutex::default(),
             // A receiver that falls this far behind gets `Lagged`, and reads
             // every workspace again, as a subscriber of a `session:` stream
             // whose queue is full gets a reset.
@@ -255,7 +259,20 @@ impl Engine {
             .cloned()
             .unwrap_or_default();
         let unpushed = git::unpushed(self.tools()?, &folder, &workspace.branch, &project.settings.base_branch, &env).await?;
-        let uncommitted = git::uncommitted(self.tools()?, &folder, &env).await?;
+        // A `git status` that fails (a worktree whose main clone moved, a
+        // folder that git refuses) counts no file, as the two above count
+        // nothing then: the state still comes, and what git printed goes to
+        // the log only, once for each change (CONTRACTS-6.md, "Error texts").
+        let uncommitted = match git::uncommitted(self.tools()?, &folder, &env).await {
+            Ok(count) => {
+                self.inner.git.looked(workspace_id);
+                count
+            }
+            Err(error) => {
+                self.inner.git.failed_look(workspace_id, &error);
+                0
+            }
+        };
         let (pull_request, pr_error) = self.inner.git.pulls_of(&project.project_id, &workspace.branch)?;
         Ok(pb::GitState {
             pull_request,
@@ -478,10 +495,8 @@ impl Engine {
                 Err(error) => Err(error),
             };
             match state {
-                Ok(state) => {
-                    self.inner.git.looked(&workspace_id);
-                    self.send_state(&workspace_id, &sender, state);
-                }
+                // `git_state` keeps or clears the cause of a failed look.
+                Ok(state) => self.send_state(&workspace_id, &sender, state),
                 // Archived, moved, discarded, or no worktree: the stream ends.
                 Err(error) if error.code == ErrorCode::NotFound || error.code == ErrorCode::FailedPrecondition => break,
                 Err(error) => self.inner.git.failed_look(&workspace_id, &error),
@@ -519,7 +534,10 @@ impl Engine {
 
     /// One look of `watch_every_workspace`: a loop for each READY workspace
     /// that has none. A workspace of a plain folder, or one whose worktree
-    /// is gone, has no `git:` state, and no loop.
+    /// is gone, has no `git:` state, and no loop. The loops start one after
+    /// the other, so their looks never all come at once. A start whose git
+    /// does not answer (bug 7) holds the rest of this look only: the next
+    /// look starts them beside it.
     async fn watch_ready(&self) {
         let workspaces = match self.store(|s| s.workspaces()) {
             Ok(workspaces) => workspaces,
@@ -547,10 +565,30 @@ impl Engine {
                     return;
                 }
             }
-            match self.watch_git(&id).await {
-                Ok(_) => {}
-                Err(error) if error.code == ErrorCode::NotFound || error.code == ErrorCode::FailedPrecondition => {}
-                Err(error) => self.inner.git.failed_look(&id, &error),
+            // A start of an earlier look still waits for its git.
+            match self.inner.git.starting.lock().map(|mut starting| starting.insert(id.clone())) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => {
+                    tracing::warn!("the git watch: its lock is poisoned");
+                    return;
+                }
+            }
+            // In a task of its own: a start that panics still leaves `starting`.
+            let engine = self.clone();
+            let started = tokio::spawn({
+                let id = id.clone();
+                async move { engine.watch_git(&id).await }
+            })
+            .await;
+            if let Ok(mut starting) = self.inner.git.starting.lock() {
+                starting.remove(&id);
+            }
+            match started {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) if error.code == ErrorCode::NotFound || error.code == ErrorCode::FailedPrecondition => {}
+                Ok(Err(error)) => self.inner.git.failed_look(&id, &error),
+                Err(error) => tracing::warn!(%error, workspace = %id, "the start of the git loop of a workspace panicked"),
             }
         }
     }
@@ -575,7 +613,9 @@ async fn every_workspace(engine: Weak<Inner>) {
             if engine.registry().is_shutting_down() {
                 return;
             }
-            engine.watch_ready().await;
+            // A look that waits for a git that does not answer never delays
+            // the next one.
+            tokio::spawn(async move { engine.watch_ready().await });
         }
         tokio::time::sleep(GIT_STATE_INTERVAL).await;
     }
@@ -729,6 +769,48 @@ mod tests {
             // And no look starts it again.
             w.engine.watch_ready().await;
             assert_eq!((loops(&w.engine), w.engine.inner.git.latest(&id)), (0, None));
+            w.registry.shutdown().await;
+        }
+
+        /// Review finding: a worktree whose `git status` fails (its `.git`
+        /// names a folder that is gone, as after a move of the main clone)
+        /// still gets its loop and a state with no file counted; a client
+        /// gets that state, never what git printed; the log has the cause.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn e1711_unit_a_worktree_that_git_cannot_read_still_gets_its_state() {
+            let w = EngineWorld::new("exit 1").await;
+            let project = w.project("alpha", "").await;
+            let id = w.workspace(&project.project_id).await.workspace_id;
+            write(&w.folder(&id).join(".git"), "gitdir: /nonexistent/pitwall/worktree\n");
+            w.engine.watch_ready().await;
+            let state = w.engine.inner.git.latest(&id).expect("a state with no client");
+            assert_eq!((state.uncommitted, state.ahead, state.unpushed), (0, 0, 0));
+            assert!(
+                w.engine.inner.git.failing.lock().expect("lock").contains_key(&id),
+                "the cause goes to the log"
+            );
+            let client = Upper::watch_git(&w.engine, id.clone()).await.expect("a state, not git's words");
+            assert_eq!(client.borrow().uncommitted, 0);
+            w.registry.shutdown().await;
+        }
+
+        /// Review finding: a look starts no loop beside a start that is
+        /// still on its way (its git does not answer), and starts the others.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn e1711_unit_a_look_starts_the_others_beside_a_start_on_its_way() {
+            let w = EngineWorld::new("exit 1").await;
+            let project = w.project("alpha", "").await;
+            let slow = w.workspace(&project.project_id).await.workspace_id;
+            let other = w.workspace(&project.project_id).await.workspace_id;
+            w.engine.inner.git.starting.lock().expect("lock").insert(slow.clone());
+            w.engine.watch_ready().await;
+            assert!(w.engine.inner.git.latest(&slow).is_none(), "no second start of it");
+            assert!(w.engine.inner.git.latest(&other).is_some(), "the others start");
+            // Its start ended: the next look starts it, and keeps no place.
+            w.engine.inner.git.starting.lock().expect("lock").remove(&slow);
+            w.engine.watch_ready().await;
+            assert!(w.engine.inner.git.latest(&slow).is_some());
+            assert!(w.engine.inner.git.starting.lock().expect("lock").is_empty());
             w.registry.shutdown().await;
         }
 

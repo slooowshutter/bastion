@@ -22,13 +22,14 @@ enum QueueReason {
     /// The first of these that holds: the workspace is not ready
     /// (`workspaceStep`), a turn runs (`isRunning`, or the session is
     /// starting, running, waits for an approval, compacts or waits at a
-    /// limit), the session is idle; else `unknown`.
+    /// limit), the session is idle or has no process yet (`exited`: a new
+    /// chat, until the machine starts its process); else `unknown`.
     static func wait(workspaceStep: String?, isRunning: Bool, session: PWSessionState?) -> Wait {
         if let workspaceStep { return .workspace(step: workspaceStep) }
         if isRunning { return .turn }
         switch session {
         case .starting?, .running?, .requiresAction?, .compacting?, .limitWait?: return .turn
-        case .idle?, .unspecified?: return .machine
+        case .idle?, .exited?, .unspecified?: return .machine
         default: return .unknown
         }
     }

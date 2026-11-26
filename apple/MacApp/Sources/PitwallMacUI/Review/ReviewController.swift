@@ -1530,6 +1530,14 @@ public final class ReviewController {
         }
     }
 
+    /// Card A1712: a forward that "Needs you" opened for the page of a test
+    /// item, kept with the header's own: it closes when its port stops
+    /// listening (`closeStaleForwards`), and the header shows its Stop.
+    func keepForward(_ localPort: UInt16, port: UInt16, of key: Key) {
+        forwards[key, default: [:]][port] = Forward(localPort: localPort)
+        changed()
+    }
+
     /// A click on a port link: the forward first (CONTRACTS-6.md 11.2),
     /// then the browser at `localhost`. A port of this Mac needs no forward.
     public func openPort(_ port: UInt16, of key: Key? = nil) async {

@@ -329,3 +329,58 @@ async fn e1702_a_step_that_fails_writes_its_cause_and_a_retry_goes_on_in_the_sam
     );
     w.registry.shutdown().await;
 }
+
+/// Review finding: the Setup shell of a try that had no port block (the
+/// engine's settings gave none) never runs the setup command of a retry
+/// that took one: the command runs in a new Setup terminal, with the port,
+/// under the lines of the retry.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1702_a_retry_runs_the_setup_command_with_the_port_that_it_took() {
+    let w = EngineWorld::new("exit 1").await;
+    let project = w
+        .project("alpha", r#"{"setupCommand": "echo \"port=$PITWALL_PORT\" > setup.out"}"#)
+        .await;
+    approve(&w, &project).await;
+    let settings = w.top.join("root/state/settings.json");
+    write(&settings, r#"{ "port_block_start": "45000" }"#);
+    let failed = settled(
+        &w,
+        Body::CreateWorkspace(pb::CreateWorkspace {
+            project_id: project.project_id.clone(),
+            start: None,
+        }),
+    )
+    .await;
+    assert_eq!(
+        (failed.state, failed.step, failed.port_base),
+        (WorkspaceState::Failed as i32, WorkspaceStep::Ports as i32, 0),
+        "{failed:?}"
+    );
+    let (stale, _) = setup_terminal(&w, &failed.workspace_id);
+
+    std::fs::remove_file(&settings).expect("remove");
+    let retried = settled(
+        &w,
+        Body::RetryWorkspace(pb::RetryWorkspace {
+            workspace_id: failed.workspace_id.clone(),
+        }),
+    )
+    .await;
+    assert_eq!(retried.state, WorkspaceState::Ready as i32, "{retried:?}");
+    assert_ne!(retried.port_base, 0);
+    assert_eq!(
+        wait_for_file(&w.folder(&retried.workspace_id).join("setup.out")).await,
+        format!("port={}\n", retried.port_base),
+        "the command has the port of the workspace"
+    );
+    let (terminal_id, session) = setup_terminal(&w, &retried.workspace_id);
+    assert_ne!(terminal_id, stale, "the shell with no port is gone");
+    assert_eq!(retried.setup_terminal_id, terminal_id);
+    let rows = rows_when(&session, "the lines of the retry and the command", |rows| {
+        rows.iter().any(|row| row.contains("setup.out"))
+    })
+    .await;
+    assert!(rows.contains(&ports_row(retried.port_base)), "{rows:#?}");
+    assert!(rows.iter().any(|row| row == "▶ Setup"), "{rows:#?}");
+    w.registry.shutdown().await;
+}

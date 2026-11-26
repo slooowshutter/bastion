@@ -74,6 +74,12 @@ struct SetupLog {
     group: Option<&'static str>,
     headed: bool,
     terminal: Option<(String, TerminalSession)>,
+    /// The `PITWALL_PORT` of the shell of `terminal`: the port block of the
+    /// workspace when that shell was opened or found.
+    port: u32,
+    /// The lines written into `terminal` by these steps, for a terminal that
+    /// takes its place.
+    shown: String,
     /// The terminal was looked for or opened once.
     tried: bool,
 }
@@ -86,6 +92,8 @@ impl SetupLog {
             group: None,
             headed: false,
             terminal: None,
+            port: 0,
+            shown: String::new(),
             tried: false,
         }
     }
@@ -167,8 +175,11 @@ impl SetupLog {
         }
         // The reset first: the shell may have left its colors on.
         let lines = format!("{RESET}{}", std::mem::take(&mut self.lines));
-        if let Err(error) = session.note(lines.as_bytes()).await {
-            tracing::warn!(%error, %terminal_id, "the lines of a new workspace could not be written into its Setup terminal");
+        match session.note(lines.as_bytes()).await {
+            Ok(()) => self.shown.push_str(&lines),
+            Err(error) => {
+                tracing::warn!(%error, %terminal_id, "the lines of a new workspace could not be written into its Setup terminal")
+            }
         }
     }
 }
@@ -584,7 +595,10 @@ impl Engine {
         }
         log.tried = true;
         match self.setup_terminal(project, workspace).await {
-            Ok(terminal) => log.terminal = Some(terminal),
+            Ok(terminal) => {
+                log.terminal = Some(terminal);
+                log.port = workspace.port_base;
+            }
             Err(error) => tracing::warn!(
                 %error,
                 workspace_id = %workspace.workspace_id,
@@ -594,10 +608,7 @@ impl Engine {
     }
 
     /// The "Setup" terminal of a workspace whose process runs, the newest
-    /// one, else a new one in its worktree. A new one takes the port block
-    /// first, so that its shell has `PITWALL_PORT` for the setup command;
-    /// the step PORTS then gets that same block. When the settings of the
-    /// engine give no block, the step PORTS fails on it as before.
+    /// one, else a new one in its worktree (`open_setup_terminal`).
     async fn setup_terminal(&self, project: &ProjectRow, workspace: &mut pb::Workspace) -> Result<(String, TerminalSession), EngineError> {
         let mut named: Vec<pb::TerminalInfo> = self
             .registry()
@@ -614,6 +625,19 @@ impl Engine {
                 return Ok((terminal.terminal_id, session));
             }
         }
+        self.open_setup_terminal(project, workspace).await
+    }
+
+    /// A new "Setup" terminal in the worktree of a workspace. It takes the
+    /// port block first, so that its shell has `PITWALL_PORT` for the setup
+    /// command; the step PORTS then gets that same block. When the settings
+    /// of the engine give no block, the shell has 0 and the step PORTS fails
+    /// on it as before.
+    async fn open_setup_terminal(
+        &self,
+        project: &ProjectRow,
+        workspace: &mut pb::Workspace,
+    ) -> Result<(String, TerminalSession), EngineError> {
         if workspace.port_base == 0 {
             let id = workspace.workspace_id.clone();
             match crate::ports::port_block_start(self.paths()).and_then(|start| self.store(|s| s.take_port_block_from(&id, start))) {
@@ -663,11 +687,21 @@ impl Engine {
         if !approved {
             log.detail("This setup command is new on this machine. Read it, then press Return to run it.");
         }
-        let (terminal_id, session) = match &log.terminal {
-            Some(terminal) => terminal.clone(),
+        let (terminal_id, session) = match log.terminal.clone() {
+            Some(terminal) if log.port == workspace.port_base => terminal,
+            // Its shell started before the workspace had its port block (it
+            // could not be taken then), so its `PITWALL_PORT` is 0: the
+            // command runs in a new Setup terminal, under the same lines.
+            Some((stale, _)) => {
+                let opened = self.open_setup_terminal(project, workspace).await?;
+                self.registry().close(&stale).await;
+                log.lines.insert_str(0, &std::mem::take(&mut log.shown));
+                opened
+            }
             None => self.setup_terminal(project, workspace).await?,
         };
         log.terminal = Some((terminal_id.clone(), session.clone()));
+        log.port = workspace.port_base;
         workspace.setup_terminal_id = terminal_id;
         self.store(|s| s.update_workspace(workspace))?;
         // The lines before the command, so that the shell echoes it under them.

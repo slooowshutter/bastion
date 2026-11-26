@@ -51,8 +51,14 @@ extension NeedsYouWorkSource {
         NeedsYouWorkSource(
             hosts: { [weak app] in app?.work.hosts() ?? [] },
             machines: { [weak app] in
-                (app?.machineFacts ?? []).map { facts in
-                    NeedsYouMachine(id: facts.id, name: facts.name, needsUpdate: facts.connection == .rejected(.updateRequired), reason: facts.reason)
+                // Card A1702's facts: a host that needs an update stays so while card A977 tries it again, with its
+                // reason line. One newer than this Mac is none: this Mac is the one to update.
+                guard let app else { return [] }
+                return MachinesFeed.of(app).current.map { facts in
+                    NeedsYouMachine(
+                        id: facts.id, name: facts.name,
+                        needsUpdate: facts.connection == .rejected(.updateRequired) && facts.reason != MachineEntry.olderMacLine,
+                        reason: facts.reason)
                 }
             },
             ports: { [weak app] hostID, workspaceID in app?.review.ports(hostID).byWorkspace[workspaceID] ?? [] },
@@ -113,6 +119,7 @@ extension NeedsYouWorkSource {
         }
         do {
             let info = try await review.forwarder.open(target)
+            review.keepForward(info.localPort, port: port, of: ReviewController.Key(hostID: hostID, workspaceID: workspaceID))
             guard let url = NeedsYouWorkSource.address(port: info.localPort, path: path) else { return "\(path) is not an address" }
             review.openURL(url)
             return nil
@@ -214,8 +221,6 @@ final class NeedsYouWork: ObservableObject {
     /// answer `done` before its new progress comes, CONTRACTS-17.md 6.2 `PROGRESS_EVERY`).
     private var answered: [String: (workspace: String, updatedMs: UInt64)] = [:]
     private var tag = 0
-    /// The pages that show it: the changes of the app are read only while one does.
-    private var watchers = 0
     /// The fixture's picture of the stages: the list starts at its foot.
     var startsAtStages = false
 
@@ -223,10 +228,9 @@ final class NeedsYouWork: ObservableObject {
         self.model = model
         self.source = source
         read()
-        source.follow { [weak self] in
-            guard let self, self.watchers > 0 else { return }
-            self.refresh()
-        }
+        // At every change, also while no page shows it: the Dashboard's header counts its items on every page
+        // (CONTRACTS-17.md 10.4).
+        source.follow { [weak self] in self?.refresh() }
     }
 
     /// The tests the list shows: the host's open ones, and an answer on its way kept in its place for the owner, also
@@ -266,7 +270,6 @@ final class NeedsYouWork: ObservableObject {
 
     /// A page shows it, or stops showing it. Shown, it reads the app again.
     func watch(_ on: Bool) {
-        watchers = max(0, watchers + (on ? 1 : -1))
         if on { refresh() }
     }
 
@@ -394,7 +397,8 @@ final class NeedsYouWork: ObservableObject {
                 let workspace = NeedsYouStageRow.key(test.hostID, test.workspaceID)
                 answered[key] = (workspace, state.progress[workspace]?.updatedMs ?? 0)
             }
-            done.insert(NeedsYouDone(id: key, title: sent.entry.title, how: sent.how, at: sent.at), at: 0)
+            // One line for each answer: an item answered twice today ("Does not work", then "Works") has two.
+            done.insert(NeedsYouDone(id: "\(key)#\(sent.tag)", title: sent.entry.title, how: sent.how, at: sent.at), at: 0)
             if model.needsYou.picked == key { model.needsYou.picked = next }
         }
         read()

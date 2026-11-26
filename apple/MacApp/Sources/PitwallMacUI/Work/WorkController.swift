@@ -644,12 +644,14 @@ public final class WorkController: ObservableObject {
     }
 
     /// Changes the model of the sheet "Add a project", when sheet `number`
-    /// is still the one that is open.
-    private func changeAdd(sheet number: Int? = nil, _ change: (inout AddProjectModel) -> Void) {
-        guard number == nil || number == sheetNumber, case .addProject(var model) = sheet else { return }
+    /// is still the one that is open. False: it is not, and nothing changed.
+    @discardableResult
+    private func changeAdd(sheet number: Int? = nil, _ change: (inout AddProjectModel) -> Void) -> Bool {
+        guard number == nil || number == sheetNumber, case .addProject(var model) = sheet else { return false }
         change(&model)
         sheet = .addProject(model)
         changed()
+        return true
     }
 
     /// Card A1703. The machines of the field at the top of "Add a project": the connected ones, in the order of the
@@ -850,10 +852,12 @@ public final class WorkController: ObservableObject {
             case .success:
                 if number == self.sheetNumber { self.closeSheet() }
             case .failure(let failure):
-                self.changeAdd(sheet: number) {
+                let shown = self.changeAdd(sheet: number) {
                     $0.added?.creatingWorkspace = false
                     $0.error = failure.message
                 }
+                // The sheet was closed while it ran: the cause still shows.
+                if !shown { self.notice(failure.message) }
             }
         }
     }
@@ -890,10 +894,12 @@ public final class WorkController: ObservableObject {
             case .failure(let error):
                 failure = "\(self.name(of: hostID)) did not open a login: \(error.message)"
             }
-            self.changeAdd(sheet: number) {
+            let shown = self.changeAdd(sheet: number) {
                 $0.loggingIn = false
                 $0.error = failure
             }
+            // The sheet was closed while it ran: the cause still shows.
+            if !shown { self.notice(failure) }
         }
     }
 
