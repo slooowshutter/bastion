@@ -480,7 +480,7 @@ public enum Limits {
 
     /// "When idle": the most a restart waits for the turns that run, in seconds (`MACHINE_TURN_WAIT`).
     public static let machineTurnWait: TimeInterval = 600
-    /// Between two looks at a restart that waits for turns, in seconds (`MACHINE_TURN_STEP`).
+    /// Between two looks at a restart under way (it waits for turns, or macOS was asked), in seconds (`MACHINE_TURN_STEP`).
     public static let machineTurnStep: TimeInterval = 5
     /// The app says a Mac that restarts did not come back after this, in seconds (`RESTART_BACK_WAIT`).
     public static let restartBackWait: TimeInterval = 600

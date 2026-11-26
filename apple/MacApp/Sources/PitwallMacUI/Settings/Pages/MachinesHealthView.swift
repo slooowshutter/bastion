@@ -63,16 +63,19 @@ struct MachineHealthPanel: View {
 
     var body: some View {
         let state = feed.state(hostID)
-        // The phase changes with time only while the Mac is away: one look a second then, none otherwise.
+        // The phase changes with time only while the Mac is gone: one look a second then, none otherwise.
         let phase = state.track.phase(name: name, at: feed.clock())
         Group {
-            if case .away = phase {
+            switch phase {
+            case .away, .notBack:
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     panel(state, phase: state.track.phase(name: name, at: context.date), now: context.date)
                 }
-            } else if phase.isActive || state.health != nil {
-                // Nothing before the first answer: an engine before part 19 has no health, and its row stays as it was.
-                panel(state, phase: phase, now: feed.clock())
+            default:
+                if phase.isActive || state.health != nil {
+                    // Nothing before the first answer: an engine before part 19 has no health, and its row stays as it was.
+                    panel(state, phase: phase, now: feed.clock())
+                }
             }
         }
         .padding(.leading, MachinesHealthMetrics.lead)

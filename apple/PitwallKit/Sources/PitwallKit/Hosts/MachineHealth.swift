@@ -138,7 +138,7 @@ public enum MachineRestartPhase: Equatable, Sendable {
     case none
     /// Waits for the turns that run.
     case waiting(turns: Int)
-    /// macOS was asked; the engine still answers.
+    /// macOS was asked, or is asked now ("Restart now"); the engine still answers.
     case asked
     /// The engine went away at `since`.
     case away(since: Date)
@@ -168,7 +168,12 @@ public enum MachineRestartPhase: Equatable, Sendable {
         switch self {
         case .none, .back: return ""
         case .waiting(let turns):
-            return turns == 1 ? "Waiting for the turn that runs to end." : "Waiting for \(turns) turns that run to end."
+            switch turns {
+            // The engine answers the ask before it counted the turns.
+            case 0: return "Waiting for the turns that run to end."
+            case 1: return "Waiting for the turn that runs to end."
+            default: return "Waiting for \(turns) turns that run to end."
+            }
         case .asked: return "macOS is quitting the apps."
         case .away(let since):
             return "Gone for \(MachineHealthWords.elapsed(now.timeIntervalSince(since))). The checks run when it answers again."
@@ -188,6 +193,8 @@ public struct MachineRestartTrack: Equatable, Sendable {
     public private(set) var leftAt: Date?
     public private(set) var backAt: Date?
     public private(set) var backHealth: PWMachineHealth?
+    /// The ask whose report the owner closed: the engine keeps a failed restart until the next ask.
+    private var closedAskedMs: UInt64 = 0
 
     public init() {}
 
@@ -197,6 +204,7 @@ public struct MachineRestartTrack: Equatable, Sendable {
     /// An answer of the engine: of `restart_machine`, of `cancel_restart`, or the `restart` of a health.
     public mutating func took(_ answer: PWMachineRestart) {
         if leftAt != nil, answer.state != .waiting { return }
+        if closedAskedMs > 0, answer.askedMs == closedAskedMs, answer.state != .waiting, answer.state != .sent { return }
         if answer.state == .waiting {
             // A new ask after one that came back starts again.
             leftAt = nil
@@ -213,6 +221,11 @@ public struct MachineRestartTrack: Equatable, Sendable {
 
     /// A health read at `now`: after the engine went away, the health of its return; else its restart's state.
     public mutating func took(health: PWMachineHealth, at now: Date) {
+        // The same engine still holds the ask (a restarted one holds none): the Mac did not restart, only the
+        // connection went away, as when the phone sleeps while turns end. The ask is followed again.
+        if leftAt != nil, backHealth == nil, restart.askedMs > 0, health.restart.askedMs == restart.askedMs {
+            leftAt = nil
+        }
         // It restarted while nobody looked (the app was busy elsewhere): it went away about when macOS was asked.
         if leftAt == nil, isUnderway, restart.askedMs > 0, health.bootMs > restart.askedMs {
             let asked = restart.sentMs > 0 ? restart.sentMs : restart.askedMs
@@ -230,7 +243,9 @@ public struct MachineRestartTrack: Equatable, Sendable {
 
     /// The owner closed the report, or a cancelled or failed restart.
     public mutating func dismiss() {
+        let closed = restart.askedMs
         self = MachineRestartTrack()
+        closedAskedMs = closed
     }
 
     public func phase(name: String, at now: Date) -> MachineRestartPhase {
@@ -247,7 +262,8 @@ public struct MachineRestartTrack: Equatable, Sendable {
             return now.timeIntervalSince(leftAt) >= Limits.restartBackWait ? .notBack(since: leftAt) : .away(since: leftAt)
         }
         switch restart.state {
-        case .waiting: return .waiting(turns: Int(restart.turns))
+        // "Now" waits for no turn: macOS is asked at once.
+        case .waiting: return restart.now ? .asked : .waiting(turns: Int(restart.turns))
         case .sent: return .asked
         case .failed: return .failed(restart.text)
         default: return .none

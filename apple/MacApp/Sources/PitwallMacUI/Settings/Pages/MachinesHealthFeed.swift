@@ -124,7 +124,7 @@ final class MachinesHealthFeed: ObservableObject {
                 self.change(hostID) { $0.error = failure.text }
             }
             self.change(hostID) { $0.reading = false }
-            self.lookAgainWhileWaiting(hostID)
+            self.lookAgainWhileUnderway(hostID)
         }
     }
 
@@ -185,7 +185,7 @@ final class MachinesHealthFeed: ObservableObject {
                 self.change(hostID) { $0.actionError = failure.text }
             }
             self.change(hostID) { $0.busy = false }
-            self.lookAgainWhileWaiting(hostID)
+            self.lookAgainWhileUnderway(hostID)
         }
     }
 
@@ -198,16 +198,17 @@ final class MachinesHealthFeed: ObservableObject {
         }
     }
 
-    /// A restart that waits for turns is looked at again each `MACHINE_TURN_STEP`, while the page shows.
-    private func lookAgainWhileWaiting(_ hostID: String) {
-        guard isWatched, state(hostID).track.restart.state == .waiting, state(hostID).track.leftAt == nil else { return }
+    /// A restart under way is looked at again each `MACHINE_TURN_STEP`, while the page shows: one that waits for
+    /// turns, and one asked of macOS, which an app can stop (the engine then says it failed).
+    private func lookAgainWhileUnderway(_ hostID: String) {
+        guard isWatched, state(hostID).track.isUnderway, state(hostID).track.leftAt == nil else { return }
         Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: .seconds(Limits.machineTurnStep))
             } catch {
                 return  // Cancelled: the page went away.
             }
-            guard let self, self.isWatched, self.state(hostID).track.restart.state == .waiting else { return }
+            guard let self, self.isWatched, self.state(hostID).track.isUnderway, self.state(hostID).track.leftAt == nil else { return }
             self.read(hostID)
         }
     }

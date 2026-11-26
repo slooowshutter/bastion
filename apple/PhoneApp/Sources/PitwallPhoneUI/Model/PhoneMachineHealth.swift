@@ -94,7 +94,7 @@ final class PhoneMachineHealth {
                 failed(recordID, read: true, String(describing: error))
             }
             change(recordID) { $0.reading = false }
-            lookAgainWhileWaiting(recordID)
+            lookAgainWhileUnderway(recordID)
         }
     }
 
@@ -135,7 +135,7 @@ final class PhoneMachineHealth {
                 failed(recordID, read: false, String(describing: error))
             }
             change(recordID) { $0.busy = false }
-            lookAgainWhileWaiting(recordID)
+            lookAgainWhileUnderway(recordID)
         }
     }
 
@@ -156,16 +156,17 @@ final class PhoneMachineHealth {
         }
     }
 
-    /// A restart that waits for turns is looked at again each `MACHINE_TURN_STEP`.
-    private func lookAgainWhileWaiting(_ recordID: String) {
-        guard entry(recordID).track.restart.state == .waiting, entry(recordID).track.leftAt == nil else { return }
+    /// A restart under way is looked at again each `MACHINE_TURN_STEP`: one that waits for turns, and one asked of
+    /// macOS, which an app can stop (the engine then says it failed).
+    private func lookAgainWhileUnderway(_ recordID: String) {
+        guard entry(recordID).track.isUnderway, entry(recordID).track.leftAt == nil else { return }
         Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: .seconds(Limits.machineTurnStep))
             } catch {
                 return  // Cancelled.
             }
-            guard let self, self.entry(recordID).track.restart.state == .waiting else { return }
+            guard let self, self.entry(recordID).track.isUnderway, self.entry(recordID).track.leftAt == nil else { return }
             self.read(recordID)
         }
     }

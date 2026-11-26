@@ -327,6 +327,23 @@ started() {
 
 token() { mine || fail root_owner; tool token new -- "$PW_NAME" || fail token; }
 
+# bin/$1 and bin/$1.prev trade places. A move that fails puts back the moves
+# before it: the program is never missing, and never half traded.
+trade() {
+    at=$PW_ROOT/bin/$1
+    had=0
+    [ -e "$at" ] && had=1
+    mv -f "$at.prev" "$at.back" || return 1
+    if [ "$had" = 1 ] && ! mv -f "$at" "$at.prev"; then
+        mv -f "$at.back" "$at.prev"
+        return 1
+    fi
+    mv -f "$at.back" "$at" && return 0
+    [ "$had" = 0 ] || mv -f "$at.prev" "$at"
+    mv -f "$at.back" "$at.prev"
+    return 1
+}
+
 # Back to the engine that the last update replaced (CONTRACTS-8.md 5.6). It and the
 # engine of now trade places, so a second back goes forward again. The services stay.
 back() {
@@ -334,12 +351,15 @@ back() {
     for program in pitwalld pitwall; do
         { [ -O "$PW_ROOT/bin/$program.prev" ] && [ -x "$PW_ROOT/bin/$program.prev" ]; } || fail no_previous
     done
+    # A previous engine that does not run here is none: refused before anything moves.
+    previous=$("$PW_ROOT/bin/pitwalld.prev" --build 2> /dev/null) && [ -n "$previous" ] || fail no_previous
     wait_turns
-    for program in pitwalld pitwall; do
-        { mv -f "$PW_ROOT/bin/$program.prev" "$PW_ROOT/bin/$program.back" \
-            && { [ ! -e "$PW_ROOT/bin/$program" ] || mv -f "$PW_ROOT/bin/$program" "$PW_ROOT/bin/$program.prev"; } \
-            && mv -f "$PW_ROOT/bin/$program.back" "$PW_ROOT/bin/$program"; } || fail program
-    done
+    # The two programs trade as a pair: when the second cannot, the first trades back.
+    trade pitwalld || fail program
+    if ! trade pitwall; then
+        trade pitwalld
+        fail program
+    fi
     say step programs
     if [ "$os" = macos ]; then restart_macos; else restart_linux; fi
     say step services
@@ -483,9 +503,9 @@ An update can be undone without losing data. The store takes care of the data (C
 
 - **The kept engine.** An update keeps the engine that it replaces as `<root>/bin/pitwalld.prev` and `<root>/bin/pitwall.prev`: one engine, `ENGINES_KEPT`. It is kept by rename, after the wait for turns, just before the new programs take the fixed paths. Only an engine of another build is kept: the same build again keeps the one before it. A first install keeps nothing. This holds for `pitwall machine install` (the script, mode `install`) and for `deploy-host.sh --local`.
 - **`pitwall machine back <ssh name> [--now] [test options]`.** One step, `back`, with no probe: the script in the mode `back`, within `MACHINE_STEP_TIMEOUT`, with `PW_NOW` for `--now` and an empty `PW_BUILD`. With no probe the OS is not known, so `PW_PATH` is the PATH of the macOS template, which holds every folder of the Linux one. Status 0 when it passed, 1 when it failed, 2 for a refused argument.
-- **The mode `back`.** Both `.prev` programs must be there, of this user, and executable, else `fail no_previous` and nothing changes. Then the wait for turns of the mode `install`. Then the previous engine and the engine of now trade places, so that a second `back` goes forward again. Then the engine starts again: on a Mac `bootout`, the wait for launchd, the Keeper when it does not run, `bootstrap`; on Linux the Keeper unit when it is not active, then `restart` of the engine unit. The service files and `state/service.json` stay as the install wrote them. A Keeper that runs is left alone. Last, the engine must answer `doctor` with a Keeper, as after an install.
+- **The mode `back`.** Both `.prev` programs must be there, of this user, and executable, and `pitwalld.prev --build` must answer (a previous engine that does not run on this machine is none), else `fail no_previous` and nothing changes. Then the wait for turns of the mode `install`. Then the previous engine and the engine of now trade places, so that a second `back` goes forward again. They trade as a pair: when `pitwall` cannot trade, `pitwalld` trades back, and a program is never missing from its fixed path. Then the engine starts again: on a Mac `bootout`, the wait for launchd, the Keeper when it does not run, `bootstrap`; on Linux the Keeper unit when it is not active, then `restart` of the engine unit. The service files and `state/service.json` stay as the install wrote them. A Keeper that runs is left alone. Last, the engine must answer `doctor` with a Keeper, as after an install.
 - **Its texts.** `no_previous`: "There is no previous engine on <name> to go back to." `turns`: "A chat of <name> still runs a turn. Go back again with --now to stop it." `engine`: "The previous engine on <name> did not answer. Go back again to return to the engine it replaced." `keeper`: "The previous engine on <name> has no Keeper." Any other word has its text of 5.1.
-- **`deploy-host.sh --back`.** `deploy-host.sh [--dry-run] [--test] [--restart-keeper] [--now] --back (--local | <ssh host>)`. It builds nothing. An SSH host: the tool of the last build runs `pitwall machine back` (5.4). `--local`: both `.prev` programs must be there, else "there is no previous engine to go back to: <path> is missing" and status 1, in a dry run too; then step 4b (the wait for turns), the trade of places, and steps 6 to 9 of a deploy. `--back` with `--remove` or `--token` is refused, status 2.
+- **`deploy-host.sh --back`.** `deploy-host.sh [--dry-run] [--test] [--restart-keeper] [--now] --back (--local | <ssh host>)`. It builds nothing. An SSH host: the tool of the last build runs `pitwall machine back` (5.4). `--local`: both `.prev` programs must be there, else "there is no previous engine to go back to: <path> is missing" and status 1, and `pitwalld.prev --build` must answer, else "the previous engine does not run: <path> --build failed" and status 1, in a dry run too; then step 4b (the wait for turns), the trade of places, and steps 6 to 9 of a deploy. `--back` with `--remove` or `--token` is refused, status 2.
 - **What an older engine does with a newer store**: CONTRACTS-2.md 2.1. An engine of a build before card E1902 refuses any newer store, so the first build that can be gone back to is one with E1902.
 - **Tested** with `e1902_` tests only (`engine/cli/tests/e1902_back.rs`): the script run by `sh` and `dash` with fakes in a temp root, the tool against the fake machine, `deploy-host.sh --back` as dry runs for an SSH host and as a real `--local --test` run under a temp `HOME` with a fake `launchctl`. Never against a real host.
 
@@ -1148,6 +1168,6 @@ Rust in `engine/core/src/limits.rs`; the client's in `Limits.swift`.
 | `HOT_IN_DAYS_FROM` | 2 days | A hot run this long is said in days |
 | `HOT_IN_HOURS_FROM` | 2 hours | A hot run this long is said in hours; below it, "over an hour" |
 
-Reused: `MACHINE_TURN_WAIT` and `MACHINE_TURN_STEP` (client too: the app says the wait, and looks again at a restart that waits), `AGENT_INIT_WAIT`, `DISK_LOW_BYTES`, `MACHINE_DISK_MIN_BYTES`.
+Reused: `MACHINE_TURN_WAIT` and `MACHINE_TURN_STEP` (client too: the app says the wait, and looks again at a restart that waits or was asked of macOS), `AGENT_INIT_WAIT`, `DISK_LOW_BYTES`, `MACHINE_DISK_MIN_BYTES`.
 
 **Not built in part 19:** the full onboarding screen of docs/TODO.md 79.8, the backup step, a restart of `fseventsd` alone (it needs root), spare Macs (section 80), and a login check of each Claude account (the engine has no read of a Claude login that needs no model request; the accounts' newest starts stand for it).

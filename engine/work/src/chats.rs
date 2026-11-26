@@ -2529,6 +2529,7 @@ impl Engine {
             st.session = pb::SessionState::Exited;
             st.pending.clear();
             st.open.clear();
+            st.retry = None;
         }
         self.end_turn(chat, &mut st, false).await;
         match kind {

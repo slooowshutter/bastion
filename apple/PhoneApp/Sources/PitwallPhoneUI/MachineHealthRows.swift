@@ -25,13 +25,17 @@ struct MachineHealthPanel: View {
         let entry = store.entry(mac.recordID)
         let phase = entry.track.phase(name: mac.machine.name, at: store.clock())
         Group {
-            if case .away = phase {
+            switch phase {
+            // "Gone for …" counts each second while the Mac is gone.
+            case .away, .notBack:
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     panel(entry, phase: entry.track.phase(name: mac.machine.name, at: context.date), now: context.date)
                 }
-            } else if phase.isActive || (mac.link == .connected && entry.health != nil) {
-                // Nothing before the first answer: an engine before part 19 has no health.
-                panel(entry, phase: phase, now: store.clock())
+            default:
+                if phase.isActive || (mac.link == .connected && entry.health != nil) {
+                    // Nothing before the first answer: an engine before part 19 has no health.
+                    panel(entry, phase: phase, now: store.clock())
+                }
             }
         }
         .confirmationDialog(
