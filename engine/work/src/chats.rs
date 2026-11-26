@@ -52,7 +52,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
-use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
+use pitwall_agent::decode::{self, AgentKind, AnyDecoder, capability, decoder_version};
 use pitwall_agent::hub;
 use pitwall_agent::journal::{Journal, JournalError};
 use pitwall_agent::tools::{Family, is_model_name};
@@ -71,7 +71,6 @@ use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::agent_event::Body as EventBody;
 use pitwall_protocol::pb::host_event::Event;
 use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_store::chats::CLAUDE_CAPABILITIES;
 use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, ProjectRow, Store};
 use pitwall_term::procinfo;
 use pitwall_term::pty::ProcessIdentity;
@@ -174,14 +173,10 @@ impl Failed {
 /// paragraph): the program not found is `install`, every other cause
 /// `retry`. `missing` is true when the program of the start is not there.
 fn claude_failed(error: EngineError, missing: bool) -> Failed {
-    let action = match missing {
-        true => "install",
-        false => "retry",
-    };
-    Failed::new(
-        format!("The agent did not start: {}. The prompt waits in the queue.", error.message),
-        action,
-    )
+    Failed {
+        action: if missing { "install" } else { "retry" },
+        ..Failed::retry(error)
+    }
 }
 
 /// The agent of every chat of part 3, and of every new chat until
@@ -412,6 +407,19 @@ pub(crate) struct State {
     start: Option<steps::Start>,
 }
 
+/// The process of a start of Codex or ACP, made beside the lock: its
+/// entry, its command line, its folder, its whole environment, the digest
+/// of what the tools gave it (CONTRACTS-4.md 10.6) and the approval mode
+/// that it was made for (CONTRACTS-12.md 9.6).
+pub(crate) struct Program {
+    agent: pb::Agent,
+    argv: Vec<String>,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+    digest: u64,
+    mode: pb::ApprovalMode,
+}
+
 /// What a start of a process made beside the lock, before its program runs
 /// (`Engine::begin_start`).
 enum Prepared {
@@ -576,6 +584,9 @@ struct Recorded {
     /// `commands_changed` frame: the agent's commands changed while it runs
     /// (CONTRACTS-5.md 5.10, cards E66b and E66c).
     listed: bool,
+    /// The record as `decode::parse` read it, once for the journal rule,
+    /// the decoder and the code of each kind. `None`: not JSON.
+    frame: Option<Value>,
 }
 
 /// What the manager reads of a frame of the agent itself.
@@ -660,12 +671,8 @@ pub fn start_instruction(project: &ProjectRow, workspace: &pb::Workspace) -> Str
 
 /// A `system` frame `hook_started` adds its `hook_id`, `hook_response`
 /// takes it away. Any other line changes nothing.
-fn note_hook(hooks: &mut HashSet<String>, line: &[u8]) {
-    // Cheap first: most lines are not hook frames.
-    if !line.windows(5).any(|part| part == b"hook_") {
-        return;
-    }
-    let Ok(frame) = serde_json::from_slice::<Value>(line) else { return };
+fn note_hook(hooks: &mut HashSet<String>, frame: Option<&Value>) {
+    let Some(frame) = frame else { return };
     let Some(id) = frame["hook_id"].as_str() else { return };
     match frame["subtype"].as_str() {
         Some("hook_started") => {
@@ -693,29 +700,49 @@ fn config_dir(home: &std::path::Path, account: &str) -> Option<PathBuf> {
     (account != "a").then(|| home.join(format!(".claude-{account}")))
 }
 
-/// The first `claude` that can run in a `PATH`.
-fn find_in_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(path)
-        .map(|folder| folder.join("claude"))
-        .find(|program| std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0))
+/// `state/settings.json` of the engine, parsed. A file that is not there,
+/// that cannot be read or that is no JSON is `None`, the last two with the
+/// cause in the log. Blocking.
+pub(crate) fn engine_settings(paths: &pitwall_core::Paths) -> Option<Value> {
+    let file = paths.settings_file();
+    match std::fs::read(&file) {
+        Ok(raw) => serde_json::from_slice::<Value>(&raw)
+            .inspect_err(|error| tracing::warn!(file = %file.display(), %error, "the settings file is not JSON"))
+            .ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(file = %file.display(), %error, "the settings file cannot be read");
+            None
+        }
+    }
 }
 
-/// The program of the agent: `claude_path` of `state/settings.json`, else
-/// the first `claude` in the `PATH` of this process (section 6.2).
+/// The program of the agent `claude` (section 6.2), by the rule of every
+/// agent (`codex::program_of`): `agent_paths.claude` or `claude_path` of
+/// `state/settings.json`, else the first `claude` in the `PATH` of this
+/// process.
 pub fn claude_program(paths: &pitwall_core::Paths) -> Result<String, EngineError> {
-    let named = std::fs::read(paths.settings_file())
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .and_then(|settings| settings["claude_path"].as_str().map(str::to_string));
-    if let Some(named) = named {
-        return Ok(named);
-    }
-    std::env::var_os("PATH")
-        .and_then(|path| find_in_path(&path))
+    let claude = pb::Agent {
+        agent_id: AGENT.to_string(),
+        command: vec![AGENT.to_string()],
+        ..Default::default()
+    };
+    entry_program(paths, &claude)
+}
+
+/// The program of the entry `agent` by the rule of every agent
+/// (`codex::program_of`): the one that `check_agent` finds, also for an
+/// entry of the kind Claude that the owner added.
+fn entry_program(paths: &pitwall_core::Paths, agent: &pb::Agent) -> Result<String, EngineError> {
+    codex::program_of(paths, agent)
         .map(|program| program.to_string_lossy().into_owned())
         .ok_or_else(|| {
-            EngineError::not_found("claude is not installed: it is not in the PATH, and state/settings.json names no claude_path")
+            let command0 = agent.command.first().map_or("", String::as_str);
+            let claude_path = if agent.agent_id == AGENT { " or claude_path" } else { "" };
+            EngineError::not_found(format!(
+                "{command0} is not installed: it is not in the PATH, and state/settings.json names no agent_paths.{}{claude_path}",
+                agent.agent_id
+            ))
         })
 }
 
@@ -744,12 +771,8 @@ fn preview_of(prompt_id: &str, blocks: &[pb::PromptBlock]) -> pb::QueuedPrompt {
         .map(|block| match &block.block {
             Some(Block::Text(text)) if text.len() > PROMPT_PREVIEW_MAX_BYTES => {
                 cut = true;
-                let mut end = PROMPT_PREVIEW_MAX_BYTES;
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
                 pb::PromptBlock {
-                    block: Some(Block::Text(text[..end].to_string())),
+                    block: Some(Block::Text(pitwall_core::text::head(text, PROMPT_PREVIEW_MAX_BYTES).to_string())),
                 }
             }
             _ => block.clone(),
@@ -875,11 +898,7 @@ fn check_model(model: &str) -> Result<(), EngineError> {
 
 /// "Not a model name: <model>.", the model cut at 64 bytes (13.2 rule 3).
 fn not_a_model(model: &str) -> String {
-    let mut end = model.len().min(64);
-    while !model.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("Not a model name: {}.", &model[..end])
+    format!("Not a model name: {}.", pitwall_core::text::head(model, 64))
 }
 
 fn check_title(title: &str) -> Result<(), EngineError> {
@@ -893,19 +912,8 @@ fn check_title(title: &str) -> Result<(), EngineError> {
 
 /// Base64 with padding, for a picture in a prompt (section 6.3).
 fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let group = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
-        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            if index <= chunk.len() {
-                out.push(ALPHABET[(group >> shift) as usize & 63] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 /// How long an idle watcher sleeps before it looks again. `None`: the
@@ -935,12 +943,7 @@ fn epoch_of(cuts: u32) -> u32 {
 /// The kind of an agent entry (CONTRACTS-5.md 3.1). `None` for
 /// `UNSPECIFIED`, which the registry never holds.
 fn kind_of_entry(agent: &pb::Agent) -> Option<AgentKind> {
-    match agent.kind() {
-        pb::AgentKind::Claude => Some(AgentKind::Claude),
-        pb::AgentKind::Codex => Some(AgentKind::Codex),
-        pb::AgentKind::Acp => Some(AgentKind::Acp),
-        pb::AgentKind::Unspecified => None,
-    }
+    AgentKind::from_pb(agent.kind())
 }
 
 /// The family of an agent entry (CONTRACTS-4.md section 1): the kind
@@ -949,7 +952,7 @@ fn kind_of_entry(agent: &pb::Agent) -> Option<AgentKind> {
 /// the start of every process read the family of a chat from the entry of
 /// its agent through it (`Engine::tool_facts`).
 pub(crate) fn family_of(agent: &pb::Agent) -> Option<Family> {
-    Family::of(kind_of_entry(agent)?.name(), &agent.flavor)
+    kind_of_entry(agent)?.family(&agent.flavor)
 }
 
 /// The kind of the agent of a chat, from the registry (`Store::agent`,
@@ -979,17 +982,17 @@ fn provider_model(agent: &pb::Agent, model: &str) -> Option<String> {
 }
 
 /// The capabilities of a new chat of an entry: the column "from the start"
-/// of CONTRACTS-5.md 3.6. A Codex entry with a model provider has no
-/// account and no limits; after a handshake `take_capabilities` keeps the
-/// answer of the agent.
+/// of CONTRACTS-5.md 3.6, in the row of its kind. An entry with a model
+/// provider has no account and no limits; after a handshake
+/// `take_capabilities` keeps the answer of the agent.
 fn first_capabilities(agent: &pb::Agent, kind: AgentKind) -> Vec<String> {
-    let names: Vec<&str> = match kind {
-        AgentKind::Claude => CLAUDE_CAPABILITIES.to_vec(),
-        AgentKind::Codex if agent.model_provider.is_some() => vec!["images", "model_list", "effort"],
-        AgentKind::Codex => vec!["images", "model_list", "effort", "account", "limits"],
-        AgentKind::Acp => vec!["model_list"],
-    };
-    names.into_iter().map(String::from).collect()
+    let provider = agent.model_provider.is_some();
+    kind.spec()
+        .capabilities
+        .iter()
+        .filter(|name| !(provider && [capability::ACCOUNT, capability::LIMITS].contains(name)))
+        .map(|name| name.to_string())
+        .collect()
 }
 
 impl State {
@@ -1067,10 +1070,7 @@ impl State {
                 channel.total += delta.text.len() as u64;
                 channel.text.push_str(&delta.text);
                 if channel.text.len() > OPEN_ITEM_TEXT_MAX_BYTES {
-                    let mut start = channel.text.len() - OPEN_ITEM_TEXT_MAX_BYTES;
-                    while !channel.text.is_char_boundary(start) {
-                        start += 1;
-                    }
+                    let start = channel.text.ceil_char_boundary(channel.text.len() - OPEN_ITEM_TEXT_MAX_BYTES);
                     channel.text.drain(..start);
                 }
                 if delta.estimated_tokens.is_some() {
@@ -1270,10 +1270,7 @@ impl Engine {
             return;
         }
         self.registry().publish(|snapshot| {
-            match snapshot.chats.iter_mut().find(|old| old.chat_id == now.chat_id) {
-                Some(old) => *old = now.clone(),
-                None => snapshot.chats.push(now.clone()),
-            }
+            crate::engine::upsert(&mut snapshot.chats, &now, |old| old.chat_id == now.chat_id);
             Some(Event::ChatUpserted(now.clone()))
         });
         st.published = Some(now);
@@ -1322,12 +1319,29 @@ impl Engine {
     /// numbers, the subscribers (section 6.4, step 4). What is not
     /// journaled is decided by the kind of the chat (CONTRACTS-5.md 4.2).
     fn record(&self, chat: &Chat, st: &mut State, source: Source, payload: &[u8]) -> Result<Recorded, EngineError> {
+        self.record_parsed(chat, st, source, payload, decode::parse(payload))
+    }
+
+    /// `record` of a payload that `decode::parse` read: each record is
+    /// parsed once.
+    fn record_parsed(
+        &self,
+        chat: &Chat,
+        st: &mut State,
+        source: Source,
+        payload: &[u8],
+        parsed: Option<Value>,
+    ) -> Result<Recorded, EngineError> {
         let ts = now_ms();
-        let mut head = match source {
-            Source::Agent => serde_json::from_slice::<Head>(payload).unwrap_or_default(),
+        let mut head = match (source, &parsed) {
+            (Source::Agent, Some(frame)) => serde::Deserialize::deserialize(frame).unwrap_or_default(),
+            // JSON that a `Value` does not take but the head does (a lone
+            // surrogate escape that Node writes when it cuts a string in an
+            // emoji, a number past `f64`): read from the bytes, as before.
+            (Source::Agent, None) => serde_json::from_slice::<Head>(payload).unwrap_or_default(),
             _ => Head::default(),
         };
-        let at = if !journaled(st.decoder.kind(), source, payload) {
+        let at = if !decode::journaled_parsed(st.decoder.kind(), source, parsed.as_ref(), payload) {
             None
         } else {
             // The journal is blocking disk code.
@@ -1335,7 +1349,7 @@ impl Engine {
             st.row.active_ms = ts;
             Some(at)
         };
-        let events = st.decoder.push(source, ts, payload, at);
+        let events = st.decoder.push_parsed(source, ts, parsed.as_ref(), at);
         let was_in_turn = st.turn.is_some();
         let (mut turn_completed, mut limit, mut failed) = (false, false, false);
         let mut builtins = None;
@@ -1360,8 +1374,8 @@ impl Engine {
                     st.agent_version = started.agent_version.clone();
                     builtins = Some(start::builtins_of(&started.tools));
                     // CONTRACTS-5.md 3.6: after each handshake the answer of
-                    // the agent. Claude keeps its list of part 3.
-                    if st.decoder.kind() != AgentKind::Claude {
+                    // the agent, for a kind that takes it.
+                    if st.decoder.kind().spec().handshake_capabilities {
                         self.take_capabilities(&chat.chat_id, st, &started.capabilities);
                     }
                 }
@@ -1369,9 +1383,9 @@ impl Engine {
                     approval = true;
                     // The answer of Codex and of ACP needs the JSON `id` of
                     // the request of the agent (CONTRACTS-5.md 4.4 rule 4).
-                    let request = match (st.decoder.kind(), source) {
-                        (AgentKind::Claude, _) | (_, Source::Engine | Source::Sent) => Value::Null,
-                        _ => serde_json::from_slice(payload).unwrap_or(Value::Null),
+                    let request = match source {
+                        Source::Agent if st.decoder.kind().spec().json_rpc => parsed.clone().unwrap_or(Value::Null),
+                        _ => Value::Null,
                     };
                     st.pending.push(Pending {
                         request_id: requested.request_id.clone(),
@@ -1435,6 +1449,7 @@ impl Engine {
             builtins,
             approval,
             listed,
+            frame: parsed,
         })
     }
 
@@ -1448,7 +1463,7 @@ impl Engine {
         let provider = st.model_provider && st.decoder.kind() == AgentKind::Codex;
         let now: Vec<String> = given
             .iter()
-            .filter(|name| !(provider && matches!(name.as_str(), "account" | "limits")))
+            .filter(|name| !(provider && [capability::ACCOUNT, capability::LIMITS].contains(&name.as_str())))
             .cloned()
             .collect();
         if now == st.capabilities {
@@ -1760,7 +1775,7 @@ impl Engine {
     async fn start_claude(&self, chat: &Arc<Chat>, st: &mut State, prep: ClaudePrep, token: u64) -> Result<(), Failed> {
         let ClaudePrep { agent, below } = prep;
         let tools = self.tool_start(&st.row).await.map_err(Failed::retry)?;
-        let program = claude_program(self.paths()).map_err(|error| claude_failed(error, true))?;
+        let program = entry_program(self.paths(), &agent).map_err(|error| claude_failed(error, true))?;
         let mut spec = self.agent_spec(st, &tools, program).map_err(Failed::retry)?;
         let checked = match &st.start {
             Some(start) => tracing::info_span!(parent: start.step_span(), "claude_checked"),
@@ -2046,6 +2061,55 @@ impl Engine {
         self.begin_stop(chat, st, "stopped");
     }
 
+    /// The program of a prepared start of Codex or ACP, under the lock and
+    /// after `start_holds` (CONTRACTS-5.md 5.2 step 1, 7.1): its slot, the
+    /// process with exactly the command line, folder and environment of the
+    /// prepare (a start that fails frees the slot and is "<name> did not
+    /// start." with `retry`), `process_started` (a note that cannot be
+    /// written stops it) with `model`, and the digest of what the tools gave
+    /// it. The answer is its number, and whether it is the first process of
+    /// the chat.
+    async fn run_program(&self, chat: &Arc<Chat>, st: &mut State, program: &Program, model: String) -> Result<(u64, bool), Failed> {
+        self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
+        let (process, output) = match AgentProcess::start_command(&program.argv, &program.cwd, &program.env, &chat.chat_id) {
+            Ok(started) => started,
+            Err(error) => {
+                self.free_slot(&chat.chat_id);
+                // The message names the program by its path: the log only.
+                tracing::error!(%error, chat = %chat.chat_id, agent = %program.agent.agent_id, "an agent process did not start");
+                return Err(Failed::new(
+                    format!("{} did not start. The log of the engine has the cause.", program.agent.name),
+                    "retry",
+                ));
+            }
+        };
+        let resume = !st.row.native_session_id.is_empty();
+        let first = !st.had_process;
+        let generation = match self.process_started(chat, st, process, output, model, resume) {
+            Ok(generation) => generation,
+            Err(error) => {
+                // No conversation and no timer would ever end it: it is
+                // stopped, and its slot is free (E59 checker, finding 9).
+                self.begin_stop(chat, st, "stopped");
+                return Err(Failed::retry(error));
+            }
+        };
+        self.keep_digest(chat, st, program.digest, program.mode).await;
+        Ok((generation, first))
+    }
+
+    /// A Codex or ACP process takes a prompt (after step 4 of
+    /// CONTRACTS-5.md 5.2, after the handshake of 7.2, after a change of
+    /// the model, 11.3): the head of the queue is delivered, once.
+    async fn process_ready(&self, chat: &Arc<Chat>, st: &mut State) {
+        match st.run.as_mut() {
+            Some(run) if !run.ready && st.process.is_some() => run.ready = true,
+            _ => return,
+        }
+        self.set_slot(&chat.chat_id, Some(Instant::now()));
+        self.start_head(chat, st, false).await;
+    }
+
     /// A process of the chat started, of any kind (CONTRACTS-3.md 6.2): it
     /// is a root of the process trees of CONTRACTS-6.md 11.1, it gets its
     /// number, its run (not ready), its reader task and its idle watcher,
@@ -2119,8 +2183,9 @@ impl Engine {
         let mut st = chat.state.lock().await;
         // The steps of a start, before the frame: the note of a start that
         // ends comes before the first output (CONTRACTS-12.md 2.3).
-        self.start_frame(chat, &mut st, generation, line);
-        let recorded = match self.record(chat, &mut st, Source::Agent, line) {
+        let parsed = decode::parse(line);
+        self.start_frame(chat, &mut st, generation, parsed.as_ref());
+        let recorded = match self.record_parsed(chat, &mut st, Source::Agent, line, parsed) {
             Ok(recorded) => recorded,
             Err(error) => {
                 tracing::error!(%error, chat = %chat.chat_id, "a frame of the agent could not be recorded");
@@ -2146,9 +2211,9 @@ impl Engine {
         };
         let kind = st.decoder.kind();
         match kind {
-            AgentKind::Claude => self.claude_frame(chat, &mut st, &recorded, line).await,
-            AgentKind::Codex => self.codex_frame(chat, &mut st, &recorded, line).await,
-            AgentKind::Acp => self.acp_frame(chat, &mut st, &recorded, line).await,
+            AgentKind::Claude => self.claude_frame(chat, &mut st, &recorded).await,
+            AgentKind::Codex => self.codex_frame(chat, &mut st, &recorded).await,
+            AgentKind::Acp => self.acp_frame(chat, &mut st, &recorded).await,
         }
         if recorded.turn_completed {
             // The first turn after a change of account at a limit.
@@ -2214,7 +2279,7 @@ impl Engine {
     /// The Claude conversation of one frame (CONTRACTS-3.md 6.2): the
     /// built-in tools of `init`, the hooks of the owner before the answer
     /// to `initialize`, and that answer.
-    async fn claude_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded, line: &[u8]) {
+    async fn claude_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded) {
         if let Some(builtins) = recorded.builtins.clone() {
             self.keep_builtins(&st.row, builtins).await;
         }
@@ -2227,7 +2292,7 @@ impl Engine {
         }
         if let Some(run) = st.run.as_mut().filter(|run| !run.ready) {
             run.last_line = Instant::now();
-            note_hook(&mut run.hooks, line);
+            note_hook(&mut run.hooks, recorded.frame.as_ref());
         }
         let answered = match (&recorded.response, &st.run) {
             (Some((request_id, subtype)), Some(run)) if !run.ready && *request_id == run.init_id => Some(subtype == "success"),
@@ -3143,7 +3208,7 @@ impl Engine {
     /// keeps its account (`INVALID_ARGUMENT` for another one).
     fn check_new_account(&self, chat: &Chat, st: &State, account: &str) -> Result<(), EngineError> {
         let kind = st.decoder.kind();
-        if kind == AgentKind::Acp {
+        if kind.spec().config_folder.is_empty() {
             return match account {
                 "a" => Ok(()),
                 named => Err(EngineError::not_found(format!("an ACP agent has no account {named}"))),
@@ -3171,12 +3236,7 @@ impl Engine {
                 kind.name()
             )));
         }
-        let home = &self.inner.options.home;
-        let folder = match kind {
-            AgentKind::Claude => Some(accounts::config_folder(home, account)),
-            _ => accounts::account_folder(home, kind.name(), account),
-        };
-        if !folder.is_some_and(|folder| folder.is_dir()) {
+        if !accounts::account_folder(&self.inner.options.home, kind.name(), account).is_some_and(|folder| folder.is_dir()) {
             return Err(failed(
                 ErrorCode::FailedPrecondition,
                 format!("account {account} is not logged in on this host"),
@@ -3467,28 +3527,14 @@ impl Engine {
         let decision = pb::ApprovalOption::try_from(answer.decision).unwrap_or(pb::ApprovalOption::Unspecified);
         let mut st = chat.state.lock().await;
         let kind = st.decoder.kind();
-        let offered = match kind {
-            AgentKind::Claude => matches!(decision, pb::ApprovalOption::AllowOnce | pb::ApprovalOption::Deny),
-            AgentKind::Codex => matches!(
-                decision,
-                pb::ApprovalOption::AllowOnce | pb::ApprovalOption::Deny | pb::ApprovalOption::DenyAndStop
-            ),
-            AgentKind::Acp => matches!(
-                decision,
-                pb::ApprovalOption::AllowOnce | pb::ApprovalOption::AllowSession | pb::ApprovalOption::Deny
-            ),
-        };
-        if kind != AgentKind::Acp && !answer.choice_id.is_empty() {
+        let spec = kind.spec();
+        if !spec.approval_choices && !answer.choice_id.is_empty() {
             return Err(EngineError::invalid(
                 "an approval of this agent has no choices: answer with the decision",
             ));
         }
-        if answer.choice_id.is_empty() && !offered {
-            return Err(EngineError::invalid(match kind {
-                AgentKind::Claude => "an approval is answered with ALLOW_ONCE or DENY",
-                AgentKind::Codex => "an approval of Codex is answered with ALLOW_ONCE, DENY or DENY_AND_STOP",
-                AgentKind::Acp => "an approval of an ACP agent is answered with a choice, or ALLOW_ONCE, ALLOW_SESSION or DENY",
-            }));
+        if answer.choice_id.is_empty() && !spec.approval_options.contains(&decision) {
+            return Err(EngineError::invalid(spec.approval_rule));
         }
         if kind == AgentKind::Claude {
             let live = |st: &State| st.run.as_ref().filter(|_| st.process.is_some()).map(|run| run.generation);
@@ -3511,7 +3557,7 @@ impl Engine {
             return Ok(());
         };
         let (input, request) = (st.pending[index].input.clone(), st.pending[index].request.clone());
-        let message = match st.capabilities.iter().any(|name| name == "deny_message") {
+        let message = match st.capabilities.iter().any(|name| name == capability::DENY_MESSAGE) {
             true => answer.message.as_str(),
             false => "",
         };
@@ -3567,11 +3613,30 @@ impl Engine {
         // Before the lock: a start that holds it, or that runs beside it,
         // starts nothing after this.
         let stop = chat.stops.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut st = chat.state.lock().await;
-        let side = self.owner_stop(&chat, &mut st, stop);
-        self.publish_chat(&mut st);
-        tokio::join!(self.stop_process(&chat, st, "stopped"), self.end_side(&chat, side));
+        self.stop_as_owner(&chat, stop, false).await;
         Ok(())
+    }
+
+    /// The stop of the owner number `stop` (`stop_chat`, step 1 of an
+    /// archive): `owner_stop` under the lock, for an archive the interrupt
+    /// line of a turn that runs, then the process with the reason
+    /// `stopped` and the side command of a start beside the lock, both
+    /// waited for.
+    async fn stop_as_owner(&self, chat: &Arc<Chat>, stop: u64, archive: bool) {
+        let mut st = chat.state.lock().await;
+        let side = self.owner_stop(chat, &mut st, stop);
+        let open = st.turn.as_ref().is_some_and(|turn| !turn.interrupted);
+        if archive && open && st.process.is_some() {
+            // The stop below ends the turn in any case.
+            if let Err(error) = self.interrupt_line(chat, &mut st).await {
+                tracing::warn!(%error, chat = %chat.chat_id, "the interrupt line of an archive could not be written");
+            }
+            if let Some(turn) = st.turn.as_mut() {
+                turn.interrupted = true;
+            }
+        }
+        self.publish_chat(&mut st);
+        tokio::join!(self.stop_process(chat, st, "stopped"), self.end_side(chat, side));
     }
 
     /// A stop of the owner (`stop_chat`, step 1 of an archive), under the
@@ -3669,22 +3734,7 @@ impl Engine {
             .map(|chat| {
                 let engine = self.clone();
                 let stop = chat.stops.fetch_add(1, Ordering::SeqCst) + 1;
-                tokio::spawn(async move {
-                    let mut st = chat.state.lock().await;
-                    let side = engine.owner_stop(&chat, &mut st, stop);
-                    let open = st.turn.as_ref().is_some_and(|turn| !turn.interrupted);
-                    if open && st.process.is_some() {
-                        // The stop below ends the turn in any case.
-                        if let Err(error) = engine.interrupt_line(&chat, &mut st).await {
-                            tracing::warn!(%error, chat = %chat.chat_id, "the interrupt line of an archive could not be written");
-                        }
-                        if let Some(turn) = st.turn.as_mut() {
-                            turn.interrupted = true;
-                        }
-                    }
-                    engine.publish_chat(&mut st);
-                    tokio::join!(engine.stop_process(&chat, st, "stopped"), engine.end_side(&chat, side));
-                })
+                tokio::spawn(async move { engine.stop_as_owner(&chat, stop, true).await })
             })
             .collect();
         for stop in stops {
@@ -3747,14 +3797,11 @@ impl Engine {
         }
     }
 
-    /// The limit rule of CONTRACTS-6.md 9.2 holds for the chat: its kind is
-    /// `claude`, or `codex` with no model provider (CONTRACTS-5.md 12.4).
+    /// The limit rule of CONTRACTS-6.md 9.2 holds for the chat: its kind
+    /// has limits (`claude`, `codex`) and it has no model provider
+    /// (CONTRACTS-5.md 12.4).
     fn limit_rule(&self, st: &State) -> bool {
-        match st.decoder.kind() {
-            AgentKind::Claude => true,
-            AgentKind::Codex => !st.model_provider,
-            AgentKind::Acp => false,
-        }
+        st.decoder.kind().spec().limits && !st.model_provider
     }
 
     /// A turn ended at a usage limit (CONTRACTS-6.md 9.2), for the kind of
@@ -3922,23 +3969,29 @@ impl Engine {
                 tokio::task::block_in_place(|| accounts::copy_transcript(&from, &to, &folder, session))
                     .map_err(|error| EngineError::internal("the copy of a transcript", error))
             });
-        // A text with no path of the host (CONTRACTS-3.md 5.6).
-        let warning = match copied {
-            Ok(accounts::Copied::Done | accounts::Copied::Same) => None,
-            Ok(accounts::Copied::Missing) => Some(format!(
-                "Account {from} has no transcript of this session. The agent may not find the conversation."
-            )),
+        let missing = format!("Account {from} has no transcript of this session. The agent may not find the conversation.");
+        let failed = format!(
+            "The transcript of this session could not be copied to account {to}. \
+             The agent may not find the conversation. The log of the engine has the cause."
+        );
+        self.copy_notice(chat, st, copied, missing, failed);
+    }
+
+    /// The notice of a copy of the session of a chat to its new account
+    /// (step 2 of CONTRACTS-6.md 9.1) that did not happen: `missing` when
+    /// the old account has no such file, `failed` for an error, whose cause
+    /// goes to the log. The texts name no path of the host (CONTRACTS-3.md
+    /// 5.6).
+    fn copy_notice(&self, chat: &Chat, st: &mut State, copied: Result<accounts::Copied, EngineError>, missing: String, failed: String) {
+        let text = match copied {
+            Ok(accounts::Copied::Done | accounts::Copied::Same) => return,
+            Ok(accounts::Copied::Missing) => missing,
             Err(error) => {
-                tracing::error!(%error, chat = %chat.chat_id, "the transcript of a chat could not be copied to its new account");
-                Some(format!(
-                    "The transcript of this session could not be copied to account {to}. \
-                     The agent may not find the conversation. The log of the engine has the cause."
-                ))
+                tracing::error!(%error, chat = %chat.chat_id, "the session of a chat could not be copied to its new account");
+                failed
             }
         };
-        if let Some(text) = warning {
-            self.notice(chat, st, pb::NoticeLevel::Warning, &text);
-        }
+        self.notice(chat, st, pb::NoticeLevel::Warning, &text);
     }
 
     /// Steps 1 and 2 of CONTRACTS-5.md 13.2 for Codex: the session file of
@@ -3980,19 +4033,9 @@ impl Engine {
                 "an account name that is no folder",
             )),
         };
-        let warning = match copied {
-            Ok(accounts::Copied::Done | accounts::Copied::Same) => None,
-            Ok(accounts::Copied::Missing) => Some(format!(
-                "Account {from} has no session file of this chat. {name} may not find the conversation."
-            )),
-            Err(error) => {
-                tracing::error!(%error, chat = %chat.chat_id, "the session file of a Codex chat could not be copied to its new account");
-                Some(not_copied(&name))
-            }
-        };
-        if let Some(text) = warning {
-            self.notice(chat, st, pb::NoticeLevel::Warning, &text);
-        }
+        let copied = copied.map_err(|error| EngineError::internal("the copy of a session file of Codex", error));
+        let missing = format!("Account {from} has no session file of this chat. {name} may not find the conversation.");
+        self.copy_notice(chat, st, copied, missing, not_copied(&name));
     }
 }
 
@@ -4266,6 +4309,21 @@ mod tests {
         ] {
             assert!(!is_attachment_path(bad), "{bad}");
         }
+    }
+
+    /// Brief "chats", item 6: the program of `claude` takes the rule of
+    /// every agent (`codex::program_of`), so the agent check and the start
+    /// of a chat find the same one.
+    #[test]
+    fn fix_chats_claude_program_takes_the_rule_of_every_agent() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = pitwall_core::Paths::new(dir.path());
+        std::fs::create_dir_all(paths.state()).expect("state");
+        std::fs::write(paths.settings_file(), json!({ "claude_path": "/x/claude" }).to_string()).expect("settings");
+        assert_eq!(claude_program(&paths).expect("named"), "/x/claude");
+        let both = json!({ "claude_path": "/x/claude", "agent_paths": { "claude": "/y/claude" } });
+        std::fs::write(paths.settings_file(), both.to_string()).expect("settings");
+        assert_eq!(claude_program(&paths).expect("named"), "/y/claude");
     }
 
     #[test]

@@ -675,6 +675,8 @@ private struct PhoneTalkLive: View {
                 full = try await ideas.readTalk(talkID)
                 failure = nil
             } catch {
+                // The screen went or asks again: the command was dropped, no failure to show.
+                if Task.isCancelled { return }
                 ideasLog.error("read_talk failed: \(String(describing: error), privacy: .public)")
                 failure = IdeasStore.reason(error, host: ideas.hostName)
             }
@@ -730,6 +732,8 @@ private struct PhoneIdeaLive: View {
                 full = try await ideas.read(ideaID)
                 failure = nil
             } catch {
+                // The screen went or asks again: the command was dropped, no failure to show.
+                if Task.isCancelled { return }
                 ideasLog.error("read_idea failed: \(String(describing: error), privacy: .public)")
                 failure = IdeasStore.reason(error, host: ideas.hostName)
             }
@@ -774,7 +778,7 @@ private struct PhoneChatLive: View {
                     },
                     startsChat: startsChat)
             } else if opened {
-                PhoneNothingToShow(text: PhoneRoot.nothingToShow, back: back)
+                PhoneNothingToShow(text: PhoneRoot.nothingToShow(host: PhoneRoot.hostName(of: model, recordID: recordID)), back: back)
             } else {
                 PhoneTheme.Color.bg.ignoresSafeArea()
             }
@@ -812,7 +816,7 @@ private struct PhoneTerminalLive: View {
             if let values = PhoneRoot.terminalValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 TerminalScreen(values: values, actions: PhoneRoot.terminalActions(of: model, recordID: recordID, back: back, hostRow: hostRow))
             } else if opened {
-                PhoneNothingToShow(text: PhoneRoot.nothingToShow, back: back)
+                PhoneNothingToShow(text: PhoneRoot.nothingToShow(host: PhoneRoot.hostName(of: model, recordID: recordID)), back: back)
             } else {
                 PhoneTheme.Color.bg.ignoresSafeArea()
             }
@@ -1135,9 +1139,10 @@ extension PhoneRoot {
         let record = chat.state.chat.chatID == chat.chatID ? chat.state.chat : (listed ?? chat.state.chat)
         guard record.workspaceID.isEmpty || record.workspaceID == workspaceID else { return nil }
         let facts = model.chatFacts
-        let machine = machine(of: host.record)
-        let rows = ChatRows.make(chat.state, timeZone: .current, locale: .current)
-        let blocks = chatBlocks(rows, state: chat.state, chatID: chat.chatID, machine: machine, answers: model.answersOnTheirWay, failed: model.failedAnswers)
+        let blocks = chatBlocks(
+            of: ChatBlocksInput(
+                chatID: chat.chatID, state: chat.state, machine: machine(of: host.record), answers: model.answersOnTheirWay,
+                failed: model.failedAnswers, timeZone: .current, locale: .current, agents: host.work.agents))
         // The model and the effort come from the host's list first, as on the Mac (`record(of:)`): it takes
         // every `chat_upserted` in order, while the stream's copy misses one that lands before its first snapshot.
         let source = listed ?? record
@@ -1149,10 +1154,12 @@ extension PhoneRoot {
                     id: tab.chatID, title: tab.title.isEmpty ? "New chat" : tab.title, state: PhoneAgentState(dot(of: tab, facts: facts)),
                     selected: tab.chatID == chat.chatID)
             },
-            blocks: blocks, model: AgentModels.name(source.model), effort: AgentModels.effortName(source.effort),
+            blocks: blocks, model: model.modelLists.name(of: source.model, agent: source.agent, host: recordID),
+            effort: ModelChoices.effortName(source.effort),
             catchingUp: model.chatCatchingUp, chatID: chat.chatID, running: state == .starting || state == .running || state == .compacting,
             hasOlder: chat.state.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
-            effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil)
+            effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil,
+            connected: host.state == .ready)
     }
 
     /// The values of the terminal screen of the workspace `workspaceID` from
@@ -1446,7 +1453,17 @@ extension PhoneAgentState {
 extension PhoneRoot {
     /// What the screens say when a workspace has no chat or no terminal to
     /// show: with a way back.
-    static let nothingToShow = "Nothing to show here yet. Open this workspace on your Mac to start a chat or a terminal."
+    static let nothingToShow = nothingToShow(host: "")
+
+    /// What a workspace of the host `host` with no chat and no terminal shows.
+    static func nothingToShow(host: String) -> String {
+        "Nothing to show here yet. Open this workspace on \(ChatScreen.hostName(host)) to start a chat or a terminal."
+    }
+
+    /// The name of the record `recordID`, for the lines that name its host.
+    static func hostName(of model: PhoneModel, recordID: String) -> String {
+        model.hosts.first { $0.id == recordID }?.record.name ?? ""
+    }
 
     /// The build of this app, sent in `hello` (information, 2.1).
     static var appBuild: String {
@@ -1681,26 +1698,70 @@ extension PhoneRoot {
         #endif
     }
 
-    /// The blocks of a chat from its rows (9.1): the text of an agent through
-    /// `ChatText.blocks` (never read as Markdown here), the tools as lines,
-    /// each approval with its request and the answer on its way. Reasoning
-    /// and the "Working" row draw nothing on the phone: the stop button says it.
+    /// What the blocks of the chat on screen are made of.
+    struct ChatBlocksInput: Equatable {
+        var chatID: String
+        var state: ChatState
+        var machine: PhoneMachine
+        var answers: [PhoneApprovalKey: PhoneApprovalAnswer]
+        var failed: Set<PhoneApprovalKey>
+        var timeZone: TimeZone
+        var locale: Locale
+        /// The registry of the host: "Starting Claude Code", "Starting Codex".
+        var agents: [PWAgent] = []
+    }
+
+    /// The last blocks made, with what they were made of. One chat is on
+    /// screen at a time.
+    private static var lastChatBlocks: (input: ChatBlocksInput, blocks: [PhoneChatEntry])?
+
+    /// The blocks of `input` (`ChatRows.make`, then `chatBlocks`), made again
+    /// only when the input changed. The screen redraws at each event of any
+    /// machine; the chat is rebuilt only for an event of its own, or a change
+    /// of its answers.
+    static func chatBlocks(of input: ChatBlocksInput) -> [PhoneChatEntry] {
+        if let last = lastChatBlocks, last.input == input { return last.blocks }
+        let rows = ChatRows.make(input.state, nestedRuns: [], timeZone: input.timeZone, locale: input.locale, agents: input.agents)
+        let blocks = chatBlocks(rows, state: input.state, chatID: input.chatID, machine: input.machine, answers: input.answers, failed: input.failed)
+        lastChatBlocks = (input, blocks)
+        return blocks
+    }
+
+    /// The blocks of a chat from its rows (9.1): the parsed text of an agent
+    /// (`TextRow.block`, through `ChatText`, never read as Markdown here), the
+    /// tools as lines, each approval with its request and the answer on its
+    /// way. Reasoning and the "Working" row draw nothing on the phone: the
+    /// stop button says it. A message of the owner shows its text blocks as
+    /// they are, one under the other.
     static func chatBlocks(
         _ rows: [ChatRow], state: ChatState, chatID: String, machine: PhoneMachine,
         answers: [PhoneApprovalKey: PhoneApprovalAnswer], failed: Set<PhoneApprovalKey>
     ) -> [PhoneChatEntry] {
+        let owners = ownerTexts(of: rows, in: state)
         var blocks: [PhoneChatEntry] = []
+        // One item gives the rows `<item>#<k>`, one after the other: its
+        // blocks are drawn together, so that its list items make one list.
+        var textItem = ""
+        var markdown: [ChatTextBlock] = []
+        func flushText() {
+            guard !markdown.isEmpty else { return }
+            for (index, block) in ChatText.blocks(item: textItem, markdown: markdown).enumerated() {
+                blocks.append(PhoneChatEntry(id: "\(textItem)#\(index)", block: block))
+            }
+            markdown = []
+        }
         for row in rows {
+            if case .text(let text) = row {
+                let itemID = String(text.id[..<(text.id.lastIndex(of: "#") ?? text.id.endIndex)])
+                if itemID != textItem { flushText() }
+                textItem = itemID
+                markdown.append(text.block)
+                continue
+            }
+            flushText()
             switch row {
             case .user(let user):
-                blocks.append(PhoneChatEntry(id: user.id, block: .owner(time: user.time, text: ownerText(of: user.id, in: state))))
-            case .text(let text):
-                // One item gives several rows `<item>#<k>`: its text is read once, at k = 0.
-                guard text.id.hasSuffix("#0") else { continue }
-                let itemID = String(text.id.dropLast(2))
-                for (index, block) in ChatText.blocks(itemText(of: itemID, in: state)).enumerated() {
-                    blocks.append(PhoneChatEntry(id: "\(itemID)#\(index)", block: block))
-                }
+                blocks.append(PhoneChatEntry(id: user.id, block: .owner(time: user.time, text: owners[user.id] ?? "")))
             case .tools(let tools):
                 let status = tools.running ? "running" : (tools.failed > 0 ? "failed" : "done")
                 blocks.append(PhoneChatEntry(id: tools.id, block: .tool(title: tools.title, status: status)))
@@ -1721,30 +1782,29 @@ extension PhoneRoot {
                 blocks.append(PhoneChatEntry(id: notice.id, block: .agentText([.plain(notice.text)])))
             case .restored(let restored):
                 blocks.append(PhoneChatEntry(id: restored.id, block: .agentText([.plain(restored.text)])))
-            case .reasoning, .working:
+            case .text, .reasoning, .working:
                 break
             }
         }
+        flushText()
         return blocks
     }
 
-    private static func item(_ itemID: String, in state: ChatState) -> PWItem? {
-        for entry in state.entries where entry.id == itemID {
-            if case .item(let item) = entry.body { return item }
+    /// The text blocks of each message of the owner among `rows`, one under
+    /// the other, by its ID, from the first entry of the item: the chat is
+    /// read once for all of them.
+    private static func ownerTexts(of rows: [ChatRow], in state: ChatState) -> [String: String] {
+        let wanted = Set(rows.compactMap { if case .user(let user) = $0 { user.id } else { nil } })
+        var texts: [String: String] = [:]
+        guard !wanted.isEmpty else { return texts }
+        for entry in state.entries where wanted.contains(entry.id) && texts[entry.id] == nil {
+            guard case .item(let item) = entry.body else { continue }
+            texts[entry.id] = item.blocks.compactMap { block -> String? in
+                if case .text(let text)? = block.block { return text }
+                return nil
+            }.joined(separator: "\n")
         }
-        return nil
-    }
-
-    private static func itemText(of itemID: String, in state: ChatState) -> String {
-        item(itemID, in: state)?.text ?? ""
-    }
-
-    /// The text blocks of a message of the owner, one under the other.
-    private static func ownerText(of itemID: String, in state: ChatState) -> String {
-        (item(itemID, in: state)?.blocks ?? []).compactMap { block -> String? in
-            if case .text(let text)? = block.block { return text }
-            return nil
-        }.joined(separator: "\n")
+        return texts
     }
 }
 

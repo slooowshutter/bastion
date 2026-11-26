@@ -20,6 +20,8 @@ private func queueHeight(_ rows: Int) -> CGFloat {
 
 private var reference: ComposerModel {
     var model = ComposerModel()
+    // The host's Claude list (the fixture's, as the engine gives it): the app has none of its own since 25 Nov 2026.
+    model.modelList = .loaded(AgentSamples.claudeModels)
     model.modelID = "opus"
     model.effort = "xhigh"
     model.hostName = "Home Mac"
@@ -263,10 +265,11 @@ private func pick(_ menu: NSMenu?, _ id: String) -> Bool {
     #expect(choices(menu(bench.composer, ComposerID.model)).filter { $0.item.state == .on }.map(\.id) == ["sonnet"])
     #expect(choices(menu(bench.composer, ComposerID.effort)).filter { $0.item.state == .on }.map(\.id) == ["high"])
 
-    // A model that is no choice of the menu is shown by its name, and no item is checked.
+    // A model that is no choice of the list is shown by its name, and no model of the list is checked: it is
+    // one more choice, "Not in the list of the agent" (card A39, now for every agent).
     bench.set { $0.modelID = "claude-opus-4-10" }
     #expect(shownText(find(bench.composer, ComposerID.model)).contains("Opus 4.10"))
-    #expect(choices(menu(bench.composer, ComposerID.model)).allSatisfy { $0.item.state == .off })
+    #expect(choices(menu(bench.composer, ComposerID.model)).filter { $0.item.state == .on }.map(\.id) == ["claude-opus-4-10"])
 }
 
 @MainActor @Test func a21_theButtonStopsATurnWhileTheBoxIsEmpty() {

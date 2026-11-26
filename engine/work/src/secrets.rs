@@ -15,12 +15,14 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::pb::ErrorCode;
+
+use crate::helpers::lock;
 
 pub use pitwall_core::Secret;
 
@@ -147,7 +149,7 @@ impl SecretStore {
             return Err(SecretError::Corrupt);
         }
         let (write, memory, folder) = (self.write.clone(), self.memory.clone(), self.folder.clone());
-        let synced = blocking(move || {
+        let written = blocking(move || {
             let _one_write = lock(&write);
             // The store opens at the start of the engine (21.4): a file that was
             // made unreadable since then is kept as it is too.
@@ -159,18 +161,12 @@ impl SecretStore {
             }
             let mut secrets = lock(&memory).clone();
             edit(&mut secrets);
-            let synced = write_file(&folder, &encode(&secrets)?)?;
+            write_file(&folder, &encode(&secrets)?)?;
             *lock(&memory) = secrets;
-            Ok(Some(synced))
+            Ok(Some(()))
         })
         .await?;
-        let Some(synced) = synced else {
-            return Err(SecretError::Corrupt);
-        };
-        if let Err(error) = &synced {
-            tracing::error!(%error, "the secrets folder was not synced after a write");
-        }
-        Ok(synced?)
+        written.ok_or(SecretError::Corrupt)
     }
 }
 
@@ -192,12 +188,6 @@ impl From<SecretError> for EngineError {
         };
         EngineError::new(code, error.to_string())
     }
-}
-
-/// A panic while a lock was held cannot leave its value half changed: the map
-/// is only replaced whole, and `()` holds nothing.
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn key(server_id: &str, slot: &str) -> String {
@@ -256,34 +246,16 @@ fn make_folder(folder: &Path) -> std::io::Result<()> {
 }
 
 /// Writes `secrets.json.new` (0600 from its creation), syncs it and renames
-/// it over `secrets.json`. The outer `Err`: the old file is whole. The inner
-/// one: the new file is in place, and the folder was not synced.
-fn write_file(folder: &Path, bytes: &[u8]) -> std::io::Result<std::io::Result<()>> {
+/// it over `secrets.json`, the folder synced after it (`write_via`). `Err`:
+/// the old file is whole.
+fn write_file(folder: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let new = folder.join(NEW_NAME);
     // A `.new` left by a crash may have another mode: never write into it.
     match std::fs::remove_file(&new) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let written = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(FILE_MODE)
-            .open(&new)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&new, folder.join(FILE_NAME))
-    })();
-    if let Err(error) = written {
-        if let Err(cleanup) = std::fs::remove_file(&new)
-            && cleanup.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(error = %cleanup, "the secrets file .new could not be removed after a failed write");
-        }
-        return Err(error);
-    }
-    Ok(std::fs::File::open(folder).and_then(|dir| dir.sync_all()))
+    crate::helpers::write_via(&new, &folder.join(FILE_NAME), FILE_MODE, |file| file.write_all(bytes))
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> Result<T, SecretError> {

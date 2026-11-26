@@ -82,14 +82,12 @@ public final class AccountChangeSheet: NSView {
     private let textLabel = NSTextField(wrappingLabelWithString: "")
     private let costsHeading = NSTextField(labelWithString: "What it costs:")
     private let problemLabel = NSTextField(labelWithString: "")
-    private let confirmButton: NSButton
-    private let cancelButton: NSButton
+    private let confirmButton = SheetFootButton()
+    private let cancelButton = SheetFootButton()
     private let costLabels = ChatAccounts.costs.indices.map { _ in NSTextField(wrappingLabelWithString: "") }
 
     public init(model: AccountChangeModel) {
         storedModel = model
-        confirmButton = Self.makeButton()
-        cancelButton = Self.makeButton()
         super.init(frame: NSRect(origin: .zero, size: Self.size))
         wantsLayer = true
         layer?.backgroundColor = Theme.Color.surface.cgColor
@@ -121,10 +119,8 @@ public final class AccountChangeSheet: NSView {
         problemLabel.maximumNumberOfLines = 1
         problemLabel.lineBreakMode = .byTruncatingTail
 
-        confirmButton.target = self
-        confirmButton.action = #selector(confirmPressed)
-        cancelButton.target = self
-        cancelButton.action = #selector(cancelPressed)
+        confirmButton.onPress = { [weak self] in self?.confirmPressed() }
+        cancelButton.onPress = { [weak self] in self?.cancelPressed() }
 
         addSubview(headingLabel)
         addSubview(textLabel)
@@ -156,8 +152,8 @@ public final class AccountChangeSheet: NSView {
         problemLabel.isHidden = storedModel.error.isEmpty
 
         let title = storedModel.isChanging ? "Changing…" : "Continue on account \(storedModel.to)"
-        Self.style(confirmButton, title: title, main: true, enabled: !storedModel.isChanging)
-        Self.style(cancelButton, title: "Cancel", main: false, enabled: true)
+        confirmButton.show(title: title, style: .main, enabled: !storedModel.isChanging)
+        cancelButton.show(title: "Cancel", style: .normal, enabled: true)
         needsLayout = true
     }
 
@@ -170,32 +166,9 @@ public final class AccountChangeSheet: NSView {
             attributes: [.font: label.font ?? Theme.Font.ui(Theme.Sheet.textSize), .foregroundColor: color, .paragraphStyle: style])
     }
 
-    @discardableResult
-    private static func style(_ button: NSButton, title: String, main: Bool, enabled: Bool) -> CGFloat {
-        let titleColor: NSColor
-        let background: NSColor
-        if main {
-            titleColor = enabled ? Theme.Color.bg : Theme.Color.mute
-            background = enabled ? Theme.Color.text : Theme.Color.raised
-        } else {
-            titleColor = enabled ? Theme.Color.text : Theme.Color.mute
-            background = Theme.Color.raised
-        }
-        button.isEnabled = enabled
-        button.attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [.font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium), .foregroundColor: titleColor])
-        button.layer?.backgroundColor = background.cgColor
-        return ceil(button.attributedTitle.size().width) + 2 * Theme.Sheet.buttonPaddingX
-    }
-
-    private static func makeButton() -> NSButton {
-        let button = NSButton(title: "", target: nil, action: nil)
-        button.isBordered = false
-        button.wantsLayer = true
-        button.focusRingType = .none
-        button.layer?.cornerRadius = Theme.Sheet.buttonRadius
-        return button
+    /// The width of a button for its word, as the sheet lays it out.
+    private static func width(of button: NSButton) -> CGFloat {
+        ceil(button.attributedTitle.size().width) + 2 * Theme.Sheet.buttonPaddingX
     }
 
     // MARK: - Layout
@@ -223,13 +196,9 @@ public final class AccountChangeSheet: NSView {
 
         let buttonHeight = Theme.Sheet.buttonHeight
         let buttonY = bounds.height - pad - buttonHeight
-        let confirmWidth = Self.style(
-            confirmButton,
-            title: storedModel.isChanging ? "Changing…" : "Continue on account \(storedModel.to)",
-            main: true,
-            enabled: !storedModel.isChanging)
+        let confirmWidth = Self.width(of: confirmButton)
         confirmButton.frame = NSRect(x: bounds.width - pad - confirmWidth, y: buttonY, width: confirmWidth, height: buttonHeight)
-        let cancelWidth = Self.style(cancelButton, title: "Cancel", main: false, enabled: true)
+        let cancelWidth = Self.width(of: cancelButton)
         cancelButton.frame = NSRect(
             x: confirmButton.frame.minX - Theme.Sheet.buttonGap - cancelWidth, y: buttonY, width: cancelWidth, height: buttonHeight)
     }
@@ -422,27 +391,10 @@ public final class LimitWaitView: NSView {
     }
 
     private func makeButton(id: String, title: String, main: Bool, enabled: Bool) -> NSButton {
-        let button = NSButton(frame: .zero)
-        button.isBordered = false
-        button.setButtonType(.momentaryChange)
-        button.wantsLayer = true
-        button.focusRingType = .none
+        let button = SheetFootButton()
         button.identifier = NSUserInterfaceItemIdentifier(id)
-        button.isEnabled = enabled
-        let background: NSColor
-        let color: NSColor
-        if main, enabled {
-            background = Theme.Color.text
-            color = Theme.Color.bg
-        } else {
-            background = Theme.Color.raised
-            color = enabled ? Theme.Color.text : Theme.Color.mute
-        }
-        button.layer?.cornerRadius = Theme.Sheet.buttonRadius
-        button.layer?.backgroundColor = background.cgColor
-        let font = Theme.Font.ui(Theme.Sheet.buttonSize, .medium)
-        button.title = title
-        button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
+        button.show(title: title, style: main ? .main : .normal, enabled: enabled)
+        // Its press names its account by its identifier.
         button.target = self
         button.action = #selector(buttonPressed(_:))
         return button

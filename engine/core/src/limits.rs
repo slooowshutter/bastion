@@ -1230,3 +1230,28 @@ pub const LOG_VIEW_MAX_BYTES: u64 = 16_777_216;
 /// How often the inventory session asks `mcp_status` while a server is
 /// `pending` (CONTRACTS-12.md 9.1).
 pub const INVENTORY_STATUS_EVERY: Duration = Duration::from_secs(1);
+
+// ------------------------------------------ fix wave "net" (25 Nov 2026)
+
+/// The pause of a listener after a connection that it could not take, for
+/// example when the engine has no file handle left: it goes on accepting
+/// after it, and does not spin.
+pub const ACCEPT_RETRY_WAIT: Duration = Duration::from_millis(100);
+
+// Fix wave, brief "chats".
+
+/// A line of a secret with line breaks (a PEM key) shorter than this is not
+/// hidden on its own in `stderr.log`: it would hide ordinary text.
+pub const MCP_SECRET_LINE_MIN_BYTES: usize = 8;
+
+// ---- Fix wave "work" (25 Nov 2026).
+
+/// The most that `tools::run_to_vec` reads of the output of one tool that
+/// is read whole (a list of refs or of tracked paths): about a million ref
+/// names. Past it the run fails: a list is never cut.
+pub const TOOL_WHOLE_OUTPUT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// A log of the engine is judged with this many bytes of the file on each
+/// side of the chunk that `read_log_file` sends: a token cut by the edge of
+/// the chunk is still masked whole.
+pub const LOG_MASK_CONTEXT_BYTES: usize = 16 * 1024;

@@ -9196,6 +9196,12 @@ public nonisolated struct PWListModels: Sendable {
 
   public var chatID: String = String()
 
+  /// Only read when `chat_id` is empty: the models of this agent entry for
+  /// a chat not started yet (the new-chat picker, the default of Settings).
+  /// The host holds every list, Claude's too, so a new model needs no app
+  /// update (25 Nov 2026).
+  public var agentID: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -9212,6 +9218,9 @@ public nonisolated struct PWModelChoice: Sendable {
   public var name: String = String()
 
   public var isDefault: Bool = false
+
+  /// One short line under the name in the picker ("Deep work"). Empty: none.
+  public var note: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -9476,6 +9485,13 @@ public nonisolated struct PWSetMcpSecret: Sendable {
 
   /// At most SECRET_MAX_BYTES. Empty: the secret is removed.
   public var value: String = String()
+
+  /// Where the secret goes, as the client showed it: the server's `url` for
+  /// "header" and "oauth", its `command[0]` for an "env:" slot. When set and
+  /// the server no longer matches (another device changed it meanwhile), the
+  /// host refuses with FAILED_PRECONDITION, so a secret meant for one site
+  /// never reaches another. Empty (an older client): not checked.
+  public var seenTarget: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -24762,7 +24778,7 @@ nonisolated extension PWOpenAgentLogin: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension PWListModels: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ListModels"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}agent_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -24771,6 +24787,7 @@ nonisolated extension PWListModels: SwiftProtobuf.Message, SwiftProtobuf._Messag
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.chatID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.agentID) }()
       default: break
       }
     }
@@ -24780,11 +24797,15 @@ nonisolated extension PWListModels: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if !self.chatID.isEmpty {
       try visitor.visitSingularStringField(value: self.chatID, fieldNumber: 1)
     }
+    if !self.agentID.isEmpty {
+      try visitor.visitSingularStringField(value: self.agentID, fieldNumber: 2)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWListModels, rhs: PWListModels) -> Bool {
     if lhs.chatID != rhs.chatID {return false}
+    if lhs.agentID != rhs.agentID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -24792,7 +24813,7 @@ nonisolated extension PWListModels: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension PWModelChoice: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ModelChoice"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{3}is_default\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{3}is_default\0\u{1}note\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -24803,6 +24824,7 @@ nonisolated extension PWModelChoice: SwiftProtobuf.Message, SwiftProtobuf._Messa
       case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
       case 3: try { try decoder.decodeSingularBoolField(value: &self.isDefault) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.note) }()
       default: break
       }
     }
@@ -24818,6 +24840,9 @@ nonisolated extension PWModelChoice: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if self.isDefault != false {
       try visitor.visitSingularBoolField(value: self.isDefault, fieldNumber: 3)
     }
+    if !self.note.isEmpty {
+      try visitor.visitSingularStringField(value: self.note, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -24825,6 +24850,7 @@ nonisolated extension PWModelChoice: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if lhs.id != rhs.id {return false}
     if lhs.name != rhs.name {return false}
     if lhs.isDefault != rhs.isDefault {return false}
+    if lhs.note != rhs.note {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -25306,7 +25332,7 @@ nonisolated extension PWRemoveMcpServer: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension PWSetMcpSecret: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SetMcpSecret"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_id\0\u{1}slot\0\u{1}value\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_id\0\u{1}slot\0\u{1}value\0\u{3}seen_target\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -25317,6 +25343,7 @@ nonisolated extension PWSetMcpSecret: SwiftProtobuf.Message, SwiftProtobuf._Mess
       case 1: try { try decoder.decodeSingularStringField(value: &self.serverID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.slot) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.value) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.seenTarget) }()
       default: break
       }
     }
@@ -25332,6 +25359,9 @@ nonisolated extension PWSetMcpSecret: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if !self.value.isEmpty {
       try visitor.visitSingularStringField(value: self.value, fieldNumber: 3)
     }
+    if !self.seenTarget.isEmpty {
+      try visitor.visitSingularStringField(value: self.seenTarget, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -25339,6 +25369,7 @@ nonisolated extension PWSetMcpSecret: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if lhs.serverID != rhs.serverID {return false}
     if lhs.slot != rhs.slot {return false}
     if lhs.value != rhs.value {return false}
+    if lhs.seenTarget != rhs.seenTarget {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -105,6 +105,12 @@ pub enum PackError {
     },
 }
 
+/// `FAILED_PRECONDITION` `DAMAGED` for a package of another host that a
+/// check refused, the cause in the log only (as `PackError::Damaged`).
+pub(crate) fn damaged_package(why: impl std::fmt::Display) -> EngineError {
+    PackError::Damaged(why.to_string()).into()
+}
+
 impl From<PackError> for EngineError {
     /// `Damaged`: `FAILED_PRECONDITION` `the package is damaged`, the cause in
     /// the log only. `SameName`, `CannotTravel`: `FAILED_PRECONDITION` with
@@ -153,7 +159,7 @@ pub fn write_pack(kind: PackKind, entries: &[PackEntry], to: &Path) -> Result<Pa
     let writer = Writer {
         kind,
         to,
-        out: BufWriter::new(file),
+        out: Some(BufWriter::new(file)),
         count: PackCount::default(),
         folders: HashSet::new(),
         done: HashSet::new(),
@@ -167,6 +173,26 @@ pub fn write_pack(kind: PackKind, entries: &[PackEntry], to: &Path) -> Result<Pa
         }
     }
     result
+}
+
+/// What `write_pack` of `entries` would give, by the same writer with no
+/// pack made: its `PackCount` (`bytes`: the size of the pack file), or the
+/// error it would stop at (a path that cannot travel, a limit, a link of a
+/// `Shared` pack that breaks the link rule; a FIFO, a socket or a device
+/// is left out as it is there). Each file is opened as the writer opens
+/// it, and not read. For the measure of a prepare (7.3), so it refuses
+/// before anything is stopped exactly what step 4 would.
+pub fn pack_bytes(kind: PackKind, entries: &[PackEntry]) -> Result<PackCount, PackError> {
+    let writer = Writer {
+        kind,
+        to: Path::new("a measure"),
+        out: None,
+        count: PackCount::default(),
+        folders: HashSet::new(),
+        done: HashSet::new(),
+        links: Vec::new(),
+    };
+    writer.pack(entries)
 }
 
 /// Reads the pack `pack` into `into`, a folder that must not exist (its
@@ -236,7 +262,8 @@ const PARENT_MODE: u32 = 0o700;
 struct Writer<'a> {
     kind: PackKind,
     to: &'a Path,
-    out: BufWriter<File>,
+    /// `None`: a measure (`pack_bytes`), with nothing written.
+    out: Option<BufWriter<File>>,
     count: PackCount,
     /// The folder entries written: a parent that two entries share is
     /// written once.
@@ -270,11 +297,10 @@ impl Writer<'_> {
         self.check_links()?;
         self.put(&[KIND_END])?;
         let to = self.to;
-        let file = self
-            .out
-            .into_inner()
-            .map_err(|error| io("write the pack", to)(error.into_error()))?;
-        file.sync_all().map_err(io("sync the pack", to))?;
+        if let Some(out) = self.out {
+            let file = out.into_inner().map_err(|error| io("write the pack", to)(error.into_error()))?;
+            file.sync_all().map_err(io("sync the pack", to))?;
+        }
         Ok(self.count)
     }
 
@@ -334,7 +360,13 @@ impl Writer<'_> {
             .map_err(io("open", from))?;
         self.header(KIND_FILE, path, mode, size)?;
         let to = self.to;
-        copy_exact(&mut BufReader::new(file), size, &mut self.out).map_err(|error| match error {
+        let Some(out) = self.out.as_mut() else {
+            // A measure: the file opened as the writer opens it, its data
+            // counted, not read.
+            self.count.bytes += size;
+            return Ok(());
+        };
+        copy_exact(&mut BufReader::new(file), size, out).map_err(|error| match error {
             CopyError::Short => io("read", from)(std::io::Error::new(
                 ErrorKind::UnexpectedEof,
                 "the file got shorter while it was packed",
@@ -418,7 +450,9 @@ impl Writer<'_> {
     }
 
     fn put(&mut self, bytes: &[u8]) -> Result<(), PackError> {
-        self.out.write_all(bytes).map_err(io("write the pack", self.to))?;
+        if let Some(out) = self.out.as_mut() {
+            out.write_all(bytes).map_err(io("write the pack", self.to))?;
+        }
         self.count.bytes += bytes.len() as u64;
         Ok(())
     }
@@ -725,6 +759,51 @@ fn made<'a>(what: &'static str, path: &'a str, place: &'a Path) -> impl FnOnce(s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The check of wave 2, nit 6: the measure of a prepare is the pack of
+    /// step 4, by the same writer. A FIFO is left out (its name is never
+    /// judged), a link is measured, the size is the pack file's, and a path
+    /// above the limit or a link that cannot travel stops both the same way.
+    /// The old measure judged the FIFO's name and missed the path limit.
+    #[test]
+    fn fix_agents_engine_the_measure_of_a_pack_is_the_pack() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(data.join("deep")).expect("folders");
+        std::fs::write(data.join("a.txt"), "12345").expect("write");
+        std::fs::write(data.join("deep/b.txt"), "123").expect("write");
+        std::os::unix::fs::symlink("a.txt", data.join("link")).expect("a link");
+        let fifo = data.join("pipe\u{1}x");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo runs");
+        assert!(made.success());
+        let entries = [PackEntry {
+            path: "data".into(),
+            from: data.clone(),
+        }];
+        let measured = pack_bytes(PackKind::Shared, &entries).expect("measured");
+        let to = dir.path().join("shared.pack");
+        let written = write_pack(PackKind::Shared, &entries, &to).expect("written");
+        assert_eq!(measured, written);
+        assert_eq!(measured.bytes, std::fs::metadata(&to).expect("the pack").len());
+        // A path above `MOVE_PACK_PATH_MAX_BYTES` (a Mac's disk takes no
+        // such path, so the entry's own path is long), and a link that
+        // leaves: both stop the measure as they stop the pack.
+        let long = [PackEntry {
+            path: "x".repeat(MOVE_PACK_PATH_MAX_BYTES + 1),
+            from: data.join("a.txt"),
+        }];
+        assert!(matches!(pack_bytes(PackKind::Shared, &long), Err(PackError::TooLarge(_))));
+        assert!(matches!(
+            write_pack(PackKind::Shared, &long, &dir.path().join("long.pack")),
+            Err(PackError::TooLarge(_))
+        ));
+        std::os::unix::fs::symlink("/etc", data.join("away")).expect("a link");
+        assert!(matches!(pack_bytes(PackKind::Shared, &entries), Err(PackError::CannotTravel(_))));
+        assert!(matches!(
+            write_pack(PackKind::Shared, &entries, &dir.path().join("away.pack")),
+            Err(PackError::CannotTravel(_))
+        ));
+    }
 
     /// One entry as 7.5 writes it, with a size that the test chooses.
     fn raw(kind: u8, path: &[u8], mode: u32, size: u64, data: &[u8]) -> Vec<u8> {

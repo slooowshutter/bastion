@@ -70,7 +70,8 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
     #expect(state.secretBinding(slot).wrappedValue.isEmpty)
     state.secretBinding(slot).wrappedValue = "tok-123456"
     state.save()
-    #expect(box.actions.contains(.setSecret(serverID: try server(named: "files").serverID, slot: slot, value: "tok-123456")))
+    // With where the form showed it going, the server's program (CONTRACTS-4.md section 5, `seen_target`).
+    #expect(box.actions.contains(.setSecret(serverID: try server(named: "files").serverID, slot: slot, value: "tok-123456", seenTarget: "npx")))
     // After the save no field, no label and no model holds the value.
     #expect(state.secretBinding(slot).wrappedValue.isEmpty)
     #expect(state.form?.typedSecrets.isEmpty ?? true)

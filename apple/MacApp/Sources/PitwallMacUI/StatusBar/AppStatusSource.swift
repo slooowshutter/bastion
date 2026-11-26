@@ -405,16 +405,12 @@ final class AppStatusSource: NSObject, StatusBarSource {
     }
 
     /// The source of the app in the dock window of `dock`: it reads `app`
-    /// after each render of the app (its `onChange`) and each move of the
+    /// after each render of the app (`followChanges`) and each move of the
     /// cursor of a text in that window.
     static func make(app: AppModel, dock: DockAppHost, style: StyleModel, settings: StatusBarSettings = .shared) -> AppStatusSource {
         let reader = AppStatusReader(app: app, dock: dock)
         let source = AppStatusSource(settings: settings, actions: reader.actions(style: style)) { reader.read() }
-        let previous = app.onChange
-        app.onChange = { [weak source] in
-            previous?()
-            source?.refresh()
-        }
+        app.followChanges { [weak source] in source?.refresh() }
         NotificationCenter.default.addObserver(source, selector: #selector(selectionMoved(_:)), name: NSTextView.didChangeSelectionNotification, object: nil)
         return source
     }

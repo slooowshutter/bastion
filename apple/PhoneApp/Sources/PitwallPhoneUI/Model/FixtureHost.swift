@@ -817,8 +817,8 @@ enum FixtureContent {
         chat.title = title
         chat.model = FixtureHost.chatModelID
         chat.effort = FixtureHost.chatEffortID
-        // What a host gives a Claude chat (CONTRACTS-5.md 3.6): its effort menu shows.
-        chat.capabilities = ["images", "effort", "deny_message", "account", "limits"]
+        // What a host gives a Claude chat (CONTRACTS-5.md 3.6): its model and effort menus show.
+        chat.capabilities = ["images", "model_list", "effort", "deny_message", "account", "limits"]
         chat.state = .idle
         chat.activeMs = activeMs
         chat.createdMs = activeMs
@@ -1274,8 +1274,21 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.chat = chat
             return [.message(reply)] + told(change)
-        case .listModels:
-            reply.commandResult.models = AgentSamples.models
+        case .listModels(let list):
+            // As the engine: a chat's list is its agent's; an entry's own, Claude Code's or Codex's, before any chat.
+            let agents = await world.hostState().snapshot.agents
+            var agentID = list.agentID
+            if !list.chatID.isEmpty {
+                guard let chat = await world.record(chat: list.chatID) else { return failed(command, .notFound, "The fixture host holds no such chat.") }
+                agentID = chat.agent
+            } else if agentID.isEmpty {
+                return failed(command, .invalidArgument, "Name a chat or an agent.")
+            } else if let entry = agents.first(where: { $0.agentID == agentID }), entry.kind == .acp {
+                return failed(command, .failedPrecondition, "An ACP agent lists its models only inside a chat.")
+            } else if !agents.contains(where: { $0.agentID == agentID }) {
+                return failed(command, .notFound, "The fixture host has no such agent.")
+            }
+            reply.commandResult.models = AgentSamples.models(ofAgent: agentID, in: agents)
             return [.message(reply)]
         case .createWorkspace(let create):
             guard let change = await world.createWorkspace(in: create.projectID, now: Date()), let workspace = change.workspace else {

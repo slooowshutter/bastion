@@ -25,7 +25,7 @@ use prost::Message;
 
 use crate::add_clone::part_ok;
 use crate::chats::accounts::{account_folder, codex_folder, config_folder, kind_accounts};
-use crate::engine::{Engine, MOVE_IN, check_name, failed, now_ms};
+use crate::engine::{Engine, check_name, failed, now_ms};
 use crate::move_out::GB;
 use crate::move_package::{MANIFEST_VERSION, PACKAGE_FILES};
 use crate::project_file::check_branch_name;
@@ -564,8 +564,7 @@ impl Engine {
 
     /// Step 1: the state of a move of the side `in` that this host knows.
     async fn known_move(&self, row: &MoveRow, manifest: &pb::MoveManifest) -> Result<pb::MoveInStatus, EngineError> {
-        let stored =
-            pb::MoveManifest::decode(row.manifest.as_slice()).map_err(|error| EngineError::internal("the manifest of a move", error))?;
+        let stored = crate::move_package::manifest_of(row)?;
         if &stored != manifest {
             return Err(EngineError::invalid(OTHER_MANIFEST));
         }
@@ -576,7 +575,7 @@ impl Engine {
         match row.state {
             MoveRowState::Finished => status.set_state(MoveState::Finished),
             MoveRowState::Cancelled => status.set_state(MoveState::Cancelled),
-            MoveRowState::Open => match self.finish_intent(&row.workspace_id)? {
+            MoveRowState::Open => match self.move_in_step(&row.workspace_id)? {
                 Some(step) => {
                     status.set_state(MoveState::Finishing);
                     status.step = step;
@@ -592,16 +591,6 @@ impl Engine {
             },
         }
         Ok(status)
-    }
-
-    /// The step of the open intent `move_in` of a workspace: `move_in_finish`
-    /// began. `None` when it has none.
-    fn finish_intent(&self, workspace_id: &str) -> Result<Option<u32>, EngineError> {
-        Ok(self
-            .store(|s| s.open_intents())?
-            .into_iter()
-            .find(|intent| intent.kind == MOVE_IN && intent.subject_id == workspace_id)
-            .map(|intent| intent.step))
     }
 
     /// `received` of each file of a stored manifest: its length on the disk
@@ -856,23 +845,16 @@ impl Engine {
             return Ok(None);
         };
         let env = self.project_env(project)?;
-        let listed = run(
-            &tools.git,
-            &["worktree", "list", "--porcelain"],
-            Path::new(&project.main_path),
-            &env,
-            TOOL_TIMEOUT,
-        )
-        .await
-        .and_then(|done| done.ok("git worktree list"))
-        .map_err(|error| {
-            tracing::error!(%error, project = %project.project_id, "the worktrees of a project could not be listed for a move");
-            failed(ErrorCode::ToolFailed, WORKTREES_FAILED)
-        })?;
+        let listed = crate::git::worktree_list(tools, Path::new(&project.main_path), &env)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, project = %project.project_id, "the worktrees of a project could not be listed for a move");
+                failed(ErrorCode::ToolFailed, WORKTREES_FAILED)
+            })?;
         let own = self.paths().workspace(&manifest.workspace_id);
         let mut own = vec![own.clone(), tokio::fs::canonicalize(&own).await.unwrap_or(own)];
         own.dedup();
-        Ok(checked_out_elsewhere(&listed.stdout, branch, &own).then(|| {
+        Ok(checked_out_elsewhere(&listed, branch, &own).then(|| {
             lack(
                 MoveLackKind::Branch,
                 format!("The branch {branch} is checked out in another folder of {host}."),
@@ -892,7 +874,7 @@ impl Engine {
         if stale.move_id == manifest.move_id {
             return Ok(false);
         }
-        if self.finish_intent(&manifest.workspace_id)?.is_some_and(|step| step >= ROW_STEP) {
+        if self.move_in_step(&manifest.workspace_id)?.is_some_and(|step| step >= ROW_STEP) {
             return Ok(true);
         }
         tracing::warn!(stale = %stale.move_id, new = %manifest.move_id, workspace = %manifest.workspace_id, "an open move of this workspace is cancelled first: a new move replaces it");

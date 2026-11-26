@@ -44,7 +44,8 @@ use tokio_postgres::{CancelToken, Client, SimpleQueryMessage, SimpleQueryRow};
 
 use super::address::{PgHost, PgUrl};
 use super::postgres_tls::{self, Tls};
-use super::{Run, Stop, lock};
+use super::{Run, Stop, ident, key_columns, lock, result_column};
+use crate::helpers::field_len;
 
 /// The text of 3.4 for an address with a certificate parameter.
 const CERTIFICATE: &str = "This address needs a certificate file (sslcert, sslkey or sslrootcert), which Bastion cannot use yet.";
@@ -338,7 +339,7 @@ impl Sessions {
         let kept = self.kept(target);
         let (namespace, object) = kept_object(&kept, &read.namespace, &read.name)?;
         let sql = rows_sql(&namespace, &object, read)?;
-        let columns = result_columns(object.columns.iter());
+        let columns: Vec<_> = object.columns.iter().map(result_column).collect();
         let limits = Limits {
             cell: DATA_CELL_MAX_BYTES,
             rows: DATA_PAGE_ROWS,
@@ -405,7 +406,12 @@ impl Sessions {
         let kept = self.kept(target);
         let (namespace, object) = kept_object(&kept, &read.namespace, &read.name)?;
         let sql = cell_sql(&namespace, &object, read)?;
-        let columns = result_columns(object.columns.iter().filter(|column| column.name == read.column));
+        let columns: Vec<_> = object
+            .columns
+            .iter()
+            .filter(|column| column.name == read.column)
+            .map(result_column)
+            .collect();
         let limits = Limits {
             cell: DATA_CELL_FULL_MAX_BYTES,
             rows: 1,
@@ -814,11 +820,6 @@ fn checked<T: Message>(what: &str, answer: T) -> Result<T, EngineError> {
     Ok(answer)
 }
 
-/// The bytes of a message field that holds `length` bytes.
-fn field_len(length: usize) -> usize {
-    1 + prost::length_delimiter_len(length) + length
-}
-
 /// The bytes that the rows of an answer with `columns` may take.
 fn room_for_rows(columns: &[pb::DataResultColumn]) -> usize {
     let columns: usize = columns.iter().map(|column| field_len(column.encoded_len())).sum();
@@ -828,15 +829,6 @@ fn room_for_rows(columns: &[pb::DataResultColumn]) -> usize {
 /// The bytes of console columns that hold names only.
 fn result_columns_len(names: &[String]) -> usize {
     names.iter().map(|name| field_len(field_len(name.len()))).sum()
-}
-
-fn result_columns<'a>(columns: impl Iterator<Item = &'a pb::DataColumn>) -> Vec<pb::DataResultColumn> {
-    columns
-        .map(|column| pb::DataResultColumn {
-            name: column.name.clone(),
-            r#type: column.r#type.clone(),
-        })
-        .collect()
 }
 
 /// A row of Postgres's text values, each cut at `max` bytes (3.11).
@@ -878,11 +870,6 @@ fn cell(value: Option<&str>, max: usize) -> pb::DataCell {
     }
 }
 
-/// A name in SQL (3.7 rule 4): in `"…"`, every `"` doubled.
-fn ident(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
 /// A Postgres literal (3.7 rule 5): `E'…'`, every `\` and every `'`
 /// doubled. An `E` string reads `\` as an escape whatever
 /// `standard_conforming_strings` says; the `SET LOCAL` of `prefix` cannot
@@ -905,13 +892,6 @@ fn kept_object(kept: &Kept, namespace: &str, name: &str) -> Result<(String, pb::
             Some((kept.name.clone(), object.clone()))
         })
         .ok_or_else(|| no_table(namespace, name))
-}
-
-/// The primary key's columns in key order.
-fn key_columns(object: &pb::DataObject) -> Vec<&pb::DataColumn> {
-    let mut keys: Vec<&pb::DataColumn> = object.columns.iter().filter(|column| column.key_position > 0).collect();
-    keys.sort_by_key(|column| column.key_position);
-    keys
 }
 
 fn column_of<'a>(object: &'a pb::DataObject, name: &str, what: &str) -> Result<&'a pb::DataColumn, EngineError> {

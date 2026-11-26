@@ -166,11 +166,7 @@ fn child(part: Part, name: &str, status: &str, duration_ms: Option<u64>, detail:
 
 /// At most `START_CHILD_TEXT_MAX_BYTES`, cut at a character border.
 pub fn cut(text: &str) -> String {
-    let mut end = text.len().min(START_CHILD_TEXT_MAX_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_string()
+    pitwall_core::text::head(text, START_CHILD_TEXT_MAX_BYTES).to_string()
 }
 
 /// The whole lines of a file that grows, from the bytes read so far: a line

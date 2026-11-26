@@ -1153,3 +1153,39 @@ private func a948cUpserts(_ host: A948Host) async -> Int {
         #expect(chat.part5.sentCommands["rec-home"] == ["codex-local": "codex --not-yet"])
     }
 }
+
+// From the check of "chats" (CONTRACTS-4.md section 5, `seen_target`): a secret names where the page showed it
+// going, the server's program for an "env:" slot and its URL for a header; a server that changed on another device
+// is refused, and the page shows the host's words, never the secret.
+@MainActor @Test func dyn_aSecretNamesWhereThePageShowedItGoing() async throws {
+    try await withA948 { bench in
+        try await bench.openAtHome()
+        let state = bench.feed.servers
+        let files = try #require(state.rows.first { $0.name == "files" })
+        state.edit(files.serverID)
+        try await waitUntil("the form of files", seconds: 30) { state.form?.serverID == files.serverID }
+        state.replace("env:FILES_TOKEN")
+        state.typeSecret("env:FILES_TOKEN", a948Secret)
+        state.save()
+        try await waitUntil("set_mcp_secret", seconds: 30) { await bench.count { if case .setMcpSecret = $0 { true } else { false } } == 1 }
+        let secret = try #require(await bench.sent { if case .setMcpSecret(let set) = $0 { set } else { nil } }.first)
+        #expect(secret.seenTarget == "npx", "the program the form showed")
+        try await waitUntil("the form closes", seconds: 30) { state.form == nil }
+
+        // Another device changed the server meanwhile: the host refuses, and says so on the page.
+        let refusal = "This server changed on another device. Check where it points, then enter the secret again."
+        bench.script.change {
+            $0.first = { command in
+                if case .setMcpSecret? = command.body { return a948Error(refusal) }
+                return nil
+            }
+        }
+        state.edit(files.serverID)
+        try await waitUntil("the form of files again", seconds: 30) { state.form?.serverID == files.serverID }
+        state.replace("env:FILES_TOKEN")
+        state.typeSecret("env:FILES_TOKEN", a948Secret)
+        state.save()
+        try await waitUntil("the refusal shows", seconds: 30) { state.model.error.contains(refusal) }
+        #expect(!state.model.error.contains(a948Secret) && !String(describing: bench.feed.facts).contains(a948Secret))
+    }
+}
