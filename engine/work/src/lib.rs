@@ -15,6 +15,8 @@ mod agents;
 pub mod apns;
 mod archive;
 pub mod attachments;
+// Part 18, card E1802 (CONTRACTS-18.md section 5): Build it and Asks.
+mod builds;
 pub mod chats;
 pub mod checkpoint;
 pub mod codex_profile;
@@ -85,7 +87,11 @@ mod talk_tools;
 pub mod tool_memory;
 mod tool_profile;
 pub mod tools;
+// Part 18, card E1803 (CONTRACTS-18.md section 2): the Vault.
+mod vault;
 pub mod voice;
+// Part 18, card E1801 (CONTRACTS-18.md sections 3 and 4): X.
+mod x;
 
 pub use pitwall_store::SharedStore;
 

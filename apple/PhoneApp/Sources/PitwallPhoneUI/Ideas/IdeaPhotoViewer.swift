@@ -65,21 +65,26 @@ struct IdeaPhotoViewer: View {
             bar
                 .opacity(drop > 0 ? max(0, 1 - drop / V.closeDrop) : 1)
             GeometryReader { space in
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 0) {
-                        ForEach(Array(values.photos.enumerated()), id: \.element.id) { place, tile in
-                            ZoomablePhoto(tile: tile, page: space.size, zoomed: $zoomed, drop: $drop, close: close)
-                                .frame(width: space.size.width, height: space.size.height)
-                                .id(place)
-                                .task(id: tile.id) { await load(tile.id) }
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 0) {
+                            ForEach(Array(values.photos.enumerated()), id: \.element.id) { place, tile in
+                                ZoomablePhoto(tile: tile, page: space.size, zoomed: $zoomed, drop: $drop, close: close)
+                                    .frame(width: space.size.width, height: space.size.height)
+                                    .id(place)
+                                    .task(id: tile.id) { await load(tile.id) }
+                            }
                         }
+                        .scrollTargetLayout()
                     }
-                    .scrollTargetLayout()
+                    .scrollTargetBehavior(.paging)
+                    .scrollPosition(id: $current)
+                    .scrollIndicators(.hidden)
+                    .scrollDisabled(zoomed || values.photos.count < 2)
+                    // The first value of `scrollPosition` does not move a lazy stack:
+                    // the viewer opened on photo 2 said "2 of 4" over photo 1.
+                    .onAppear { proxy.scrollTo(index) }
                 }
-                .scrollTargetBehavior(.paging)
-                .scrollPosition(id: $current)
-                .scrollIndicators(.hidden)
-                .scrollDisabled(zoomed || values.photos.count < 2)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

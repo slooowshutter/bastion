@@ -60,6 +60,15 @@ enum FixtureHost {
     /// The device ID of the one record.
     static let deviceID = "00000000-0000-4000-8000-000000000001"
 
+    /// Card A1803: what X's address of a sample author's photo, or of a
+    /// photo of a quoted post, gives, as the fixture has no network to X.
+    @Sendable static func xPicture(_ url: URL) async throws -> Data {
+        let image = PhoneXSample.image(of: XPictureID.avatar(url))
+            ?? PhoneXSample.image(of: XPictureID.media(url.deletingPathExtension().lastPathComponent))
+        guard let data = IdeaSampleImages.jpeg(image) else { throw XMediaError.status(404) }
+        return data
+    }
+
     /// `MemoryDeviceKeys` with a key under `recordID`. The fixture host takes
     /// any `key_proof`.
     static func keys() throws -> MemoryDeviceKeys {
@@ -248,6 +257,12 @@ actor FixtureWorld {
     /// and its voice settings (none stored at first, as a new host).
     private var talks: [PWTalk] = []
     private var voiceSettings: PWVoiceSettings = FixtureContent.defaultVoiceSettings
+    /// Card A1803: the posts of X are dated from this moment, as the ideas;
+    /// the account, the syncs so far, and the asks, newest first.
+    private let xNow: Date
+    private var xAccount: PWXAccount
+    private var syncs = 0
+    private var asks: [PWAsk]
     private var chatsMade = 0
     private var workspacesMade = 0
     private let terminalSample: Result<Data, any Error>
@@ -259,6 +274,9 @@ actor FixtureWorld {
     /// this build does not know (CONTRACTS-7.md 2.6).
     init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false) {
         self.terminalSample = terminalSample
+        xNow = now
+        xAccount = PhoneXSample.account(now: now)
+        asks = FixtureContent.asks(now: now)
         do {
             let content = try FixtureContent.make(now: now)
             base = content.snapshot
@@ -544,6 +562,79 @@ actor FixtureWorld {
         return idea
     }
 
+    // MARK: Card A1803: posts of X, Build it and Asks
+
+    /// `list_x_posts`: the sample posts below `beforeSeq` (0: all), of
+    /// `folderID` when it is set, with the folders and the account.
+    func xPosts(beforeSeq: Int64, folderID: String) -> PWXPosts {
+        var page = PhoneXSample.page(now: xNow)
+        page.posts = page.posts.filter { (beforeSeq == 0 || $0.seq < beforeSeq) && (folderID.isEmpty || $0.folderIds.contains(folderID)) }
+        page.account = xAccount
+        return page
+    }
+
+    func readXAccount() -> PWXAccount { xAccount }
+
+    /// `sync_x`: the first one reads the three newest posts, the next ones
+    /// find nothing new.
+    func syncX(now: Date) -> PWXSync {
+        syncs += 1
+        var sync = PWXSync()
+        sync.newPosts = syncs == 1 ? 3 : 0
+        sync.reads = sync.newPosts + 1
+        xAccount.lastSyncMs = PhoneIdea.milliseconds(now)
+        xAccount.lastSyncNew = sync.newPosts
+        xAccount.lastSyncReads = sync.reads
+        sync.account = xAccount
+        return sync
+    }
+
+    func listAsks() -> [PWAsk] { asks }
+
+    /// `start_build` (CONTRACTS-18.md 5.1): the stored ask for a known ID;
+    /// else a new one, `starting`, from a sample post or an idea of the host.
+    func startBuild(_ start: PWStartBuild, now: Date) -> Result<PWAsk, FixtureRefusal> {
+        if let stored = asks.first(where: { $0.askID == start.askID }) { return .success(stored) }
+        var ask = PWAsk()
+        if !start.xPostID.isEmpty {
+            guard let post = PhoneXSample.posts.first(where: { $0.id == start.xPostID })?.content else {
+                return .failure(FixtureRefusal(code: .notFound, message: "This post is not on the host."))
+            }
+            ask.door = "x_post"
+            ask.sourceID = post.id
+            ask.sourceTitle = "@\(post.username): " + FixtureContent.cut(post.shown.split(whereSeparator: \.isNewline).first.map(String.init) ?? "", 60)
+        } else {
+            guard let idea = ideas[start.ideaID] else { return .failure(FixtureRefusal(code: .notFound, message: "This idea is not on the host.")) }
+            ask.door = "idea"
+            ask.sourceID = idea.ideaID
+            ask.sourceTitle = idea.title
+        }
+        guard base.projects.contains(where: { $0.projectID == start.projectID && $0.kind == .git }) else {
+            return .failure(FixtureRefusal(code: .notFound, message: "no project with that ID"))
+        }
+        guard start.note.utf8.count <= Limits.buildNoteMaxBytes else {
+            return .failure(FixtureRefusal(code: .invalidArgument, message: "The note is too long."))
+        }
+        ask.askID = start.askID
+        ask.projectID = start.projectID
+        ask.agent = start.agent
+        ask.model = start.model
+        ask.note = start.note
+        ask.deviceID = FixtureHost.deviceID
+        ask.deviceName = "iPhone"
+        ask.createdMs = PhoneIdea.milliseconds(now)
+        ask.state = "starting"
+        asks.insert(ask, at: 0)
+        return .success(ask)
+    }
+
+    /// The workspace of an ask is made: it started there.
+    func asked(_ askID: String, startedIn workspaceID: String) {
+        guard let index = asks.firstIndex(where: { $0.askID == askID }) else { return }
+        asks[index].state = "started"
+        asks[index].workspaceID = workspaceID
+    }
+
     /// `list_talks`: each with its last part only, and no lines or ideas.
     func listTalks() -> [PWTalk] {
         talks.map { talk in
@@ -661,6 +752,25 @@ enum FixtureContent {
     }
     /// Card A1101: the voice settings of a host that has none stored
     /// (CONTRACTS-11.md 1).
+    /// Card A1803: the sample asks, on the projects and workspaces of the fixture.
+    static func asks(now: Date) -> [PWAsk] {
+        let spaces = ["w-review": "ws-ide", "w-leagues": "ws-tie", "w-pair": "ws-voice"]
+        return PhoneXSample.asks(now: now).map { sample in
+            var ask = sample
+            ask.projectID = sample.projectID == "p-fitfight" ? "proj-fitfight" : "proj-fixture"
+            ask.workspaceID = spaces[sample.workspaceID] ?? ""
+            ask.chatID = ask.workspaceID.isEmpty ? "" : chatID(ofWorkspace: ask.workspaceID)
+            return ask
+        }
+    }
+
+    /// The first `limit` characters of `text`, cut at a word (CONTRACTS-18.md 5.3).
+    static func cut(_ text: String, _ limit: Int) -> String {
+        guard text.count > limit else { return text }
+        let head = text.prefix(limit)
+        return String(head[..<(head.lastIndex(of: " ") ?? head.endIndex)])
+    }
+
     static var defaultVoiceSettings: PWVoiceSettings {
         var settings = PWVoiceSettings()
         settings.music = Limits.voiceDefaultMusic
@@ -1297,6 +1407,47 @@ actor FixtureTransport: Transport {
             reply.commandResult.workspace = workspace
             setUpLater(workspace.workspaceID)
             return [.message(reply)] + told(change)
+        // Card A1803 (CONTRACTS-18.md 4, 5).
+        case .listXPosts(let list):
+            reply.commandResult.xPosts = await world.xPosts(beforeSeq: list.beforeSeq, folderID: list.folderID)
+            return [.message(reply)]
+        case .readXAccount:
+            reply.commandResult.xAccount = await world.readXAccount()
+            return [.message(reply)]
+        case .syncX:
+            reply.commandResult.xSync = await world.syncX(now: Date())
+            return [.message(reply)]
+        case .readXMedia(let read):
+            // The fixture keeps the pictures of the sample posts; no video file.
+            let video = !read.preview && (read.mediaKey.hasPrefix("13_") || read.mediaKey.hasPrefix("16_"))
+            guard !video, let data = PhoneXSample.jpeg(of: read.mediaKey, preview: read.preview) else {
+                return failed(command, .notFound, "This media is not on the host.")
+            }
+            guard read.offset <= UInt64(data.count) else { return failed(command, .invalidArgument, "The offset is past the end of this media.") }
+            let start = Int(read.offset)
+            reply.commandResult.xMediaChunk.mediaKey = read.mediaKey
+            reply.commandResult.xMediaChunk.offset = read.offset
+            reply.commandResult.xMediaChunk.totalBytes = UInt64(data.count)
+            reply.commandResult.xMediaChunk.mediaType = "image/jpeg"
+            reply.commandResult.xMediaChunk.data = data.subdata(in: start..<min(data.count, start + Limits.xMediaChunk))
+            return [.message(reply)]
+        case .listAsks:
+            reply.commandResult.asks.asks = await world.listAsks()
+            return [.message(reply)]
+        case .startBuild(let start):
+            switch await world.startBuild(start, now: Date()) {
+            case .success(let ask):
+                reply.commandResult.ask = ask
+                // The rest runs after the answer, as on a host: the workspace, then the ask started there.
+                guard ask.state == "starting", let change = await world.createWorkspace(in: ask.projectID, now: Date()),
+                    let workspace = change.workspace
+                else { return [.message(reply)] }
+                await world.asked(ask.askID, startedIn: workspace.workspaceID)
+                setUpLater(workspace.workspaceID)
+                return [.message(reply)] + told(change)
+            case .failure(let refusal):
+                return failed(command, refusal.code, refusal.message)
+            }
         case .readEvents(let read):
             guard let events = await world.events(chat: read.chatID) else { return failed(command, .notFound, "The fixture host holds no such chat.") }
             let page = events.filter { $0.seq < read.beforeSeq }

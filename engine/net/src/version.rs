@@ -24,7 +24,9 @@
 //! And part 12 (CONTRACTS-12.md 10.6): commands 111 to 120, results 75 to
 //! 80, and the event `start_steps` (28): a connection of version 1 gets no
 //! transient one, and a stored one as a `raw` event, so its numbers have no
-//! gap.
+//! gap. And part 18, the Vault, bookmarks from X, Build it and Asks
+//! (CONTRACTS-18.md, "Protocol rules"): commands 140 to 151, results 95 to
+//! 102.
 //!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
 //! `prost` drops an unknown field (CONTRACTS.md 13, decision 3), and keeps an
@@ -339,6 +341,32 @@ mod tests {
         assert!(check_command(2, &new).is_ok());
         let error = check_command(1, &new).expect_err("refused on version 1");
         assert_eq!(error.code, pb::ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn e1801_the_commands_of_part_18_need_protocol_2() {
+        for body in [
+            Body::ListVault(pb::ListVault {}),
+            Body::SetVaultKey(pb::SetVaultKey::default()),
+            Body::RemoveVaultKey(pb::RemoveVaultKey::default()),
+            Body::BeginXLogin(pb::BeginXLogin::default()),
+            Body::FinishXLogin(pb::FinishXLogin::default()),
+            Body::SignOutX(pb::SignOutX {}),
+            Body::ReadXAccount(pb::ReadXAccount {}),
+            Body::SyncX(pb::SyncX {}),
+            Body::ListXPosts(pb::ListXPosts::default()),
+            Body::ReadXMedia(pb::ReadXMedia::default()),
+            Body::StartBuild(pb::StartBuild::default()),
+            Body::ListAsks(pb::ListAsks {}),
+        ] {
+            let command = pb::Command {
+                command_id: String::new(),
+                body: Some(body),
+            };
+            let error = check_command(1, &command).expect_err("refused on version 1");
+            assert_eq!(error.code, pb::ErrorCode::InvalidArgument);
+            assert!(check_command(2, &command).is_ok());
+        }
     }
 
     #[test]

@@ -258,6 +258,22 @@ impl Body {
             Body::LogFileAction(_) => v2("log_file_action").app_only(),
             Body::SetLogSettings(_) => v2("set_log_settings").app_only(),
             Body::ReadLogFile(_) => v2("read_log_file").app_only(),
+            // Part 18 (CONTRACTS-18.md, "Protocol rules" and "The approver
+            // rule"): the keys of the Vault and the sign-in to X are the Mac
+            // app's; the rest is the owner's, by the rule of part 10. A sync
+            // can read X for up to `X_SYNC_WAIT`, and a sign-in waits for X.
+            Body::ListVault(_) => v2("list_vault").app_only(),
+            Body::SetVaultKey(_) => v2("set_vault_key").approver(),
+            Body::RemoveVaultKey(_) => v2("remove_vault_key").approver(),
+            Body::BeginXLogin(_) => v2("begin_x_login").approver(),
+            Body::FinishXLogin(_) => v2("finish_x_login").beside().approver(),
+            Body::SignOutX(_) => v2("sign_out_x").approver(),
+            Body::ReadXAccount(_) => v2("read_x_account").app_only(),
+            Body::SyncX(_) => v2("sync_x").beside().app_only(),
+            Body::ListXPosts(_) => v2("list_x_posts").app_only(),
+            Body::ReadXMedia(_) => v2("read_x_media").app_only(),
+            Body::StartBuild(_) => v2("start_build").app_only(),
+            Body::ListAsks(_) => v2("list_asks").app_only(),
         }
     }
 }

@@ -22,6 +22,67 @@ impl std::fmt::Debug for pb::SetMcpSecret {
     }
 }
 
+/// Prints the value of `SetVaultKey` as its length only: it is a secret
+/// (CONTRACTS-18.md 2.1).
+impl std::fmt::Debug for pb::SetVaultKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SetVaultKey {{ key_id: {:?}, name: {:?}, value: {} bytes }}",
+            self.key_id,
+            self.name,
+            self.value.len()
+        )
+    }
+}
+
+/// Prints the key of `SetVoiceKey` as its length only: it is a secret
+/// (CONTRACTS-10.md section 4).
+impl std::fmt::Debug for pb::SetVoiceKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SetVoiceKey {{ api_key: {} bytes, agent_id: {:?} }}",
+            self.api_key.len(),
+            self.agent_id
+        )
+    }
+}
+
+/// Prints the code of `FinishXLogin` as its length only: with the verifier
+/// that the engine holds, it is worth a token (CONTRACTS-18.md 3.2).
+impl std::fmt::Debug for pb::FinishXLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FinishXLogin {{ code: {} bytes, state: {:?} }}", self.code.len(), self.state)
+    }
+}
+
+#[cfg(test)]
+mod e1803_secrets_in_debug {
+    use super::pb;
+
+    #[test]
+    fn e1803_the_debug_print_of_each_secret_command_shows_only_its_length() {
+        let vault = pb::SetVaultKey {
+            key_id: String::new(),
+            name: "N".into(),
+            value: "secret-vault".into(),
+        };
+        let voice = pb::SetVoiceKey {
+            api_key: "secret-voice".into(),
+            agent_id: "agent".into(),
+        };
+        let login = pb::FinishXLogin {
+            code: "secret-code".into(),
+            state: "s".into(),
+        };
+        for printed in [format!("{vault:?}"), format!("{voice:?}"), format!("{login:?}")] {
+            assert!(!printed.contains("secret-"), "{printed}");
+            assert!(printed.contains("bytes"), "{printed}");
+        }
+    }
+}
+
 pub mod commands;
 pub mod frame;
 pub mod ids;

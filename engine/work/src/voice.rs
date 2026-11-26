@@ -11,6 +11,10 @@
 //! Card E1101 (CONTRACTS-11.md): the same key, in the same header, gives a
 //! talk its signed address (3.2 step 4), lists the voices (`list_voices`,
 //! section 5), and reads the title and summary of a conversation (3.6).
+//!
+//! Card E1803 (CONTRACTS-18.md 2.1): the ElevenLabs row of the Vault is a
+//! view on the same file (`vault_view`, `set_key_from_vault`), written by the
+//! same writer (`write_state_file`), which also writes `vault.json`.
 
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
@@ -22,7 +26,7 @@ use pitwall_core::limits::{
     IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, MCP_MESSAGE_MAX_BYTES, OAUTH_BODY_MAX_BYTES, VOICE_CREDITS_LOW, VOICE_START_TIMEOUT,
     VOICES_MAX,
 };
-use pitwall_core::{EngineError, Paths};
+use pitwall_core::{EngineError, Paths, Secret};
 use pitwall_net::devices::CLI_DEVICE_ID;
 use pitwall_net::mcp_http::{self, HttpWaits};
 use pitwall_protocol::pb;
@@ -60,8 +64,14 @@ use crate::push_key::LOCAL_ONLY;
 /// key.
 pub const KEY_IS_SET: &str = "A voice key is set. Change it from the app, or delete state/voice.json on the host.";
 
-/// One `set_voice_key` at a time in this process, so the look of the `cli`
-/// rule and the write that follows are one step.
+/// The `FAILED_PRECONDITION` of the Vault's ElevenLabs row with no voice
+/// file to keep the agent of (CONTRACTS-18.md 2.2): the Vault holds the key
+/// only, and the agent is set once with the key by the tool.
+pub const NO_AGENT: &str = "Voice has no agent on this host yet. Run: pitwall voice key --agent <agent_id>";
+
+/// One write of the voice file at a time in this process (`set_voice_key`
+/// and the Vault), so the look at the file and the write that follows are
+/// one step.
 static WRITING: Mutex<()> = Mutex::new(());
 
 impl Engine {
@@ -286,11 +296,7 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
     }
     let api_key = set.api_key.trim();
     if api_key.is_empty() {
-        return match std::fs::remove_file(&file) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(EngineError::internal(&format!("cannot remove {}", file.display()), error)),
-        };
+        return remove_voice_file(&file);
     }
     let agent_id = set.agent_id.trim();
     if !is_token(api_key) {
@@ -299,15 +305,95 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
     if !is_token(agent_id) {
         return Err(EngineError::invalid("agent_id must be printable ASCII with no space"));
     }
+    write_voice_file(paths, api_key, agent_id)
+}
+
+/// The ElevenLabs row of the Vault (CONTRACTS-18.md 2.1): the key of the
+/// voice file and when the file was written, in ms. `None` with no file, or
+/// a file with no key that `start_voice` would use. A file that cannot be
+/// looked at is `INTERNAL` with its cause, never a byte of it.
+pub(crate) fn vault_view(paths: &Paths) -> Result<Option<(Secret, i64)>, EngineError> {
+    let file = paths.voice_file();
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(EngineError::internal(&format!("cannot read {}", file.display()), error)),
+    };
+    let Some(api_key) = voice_fields(&bytes).0 else {
+        return Ok(None);
+    };
+    Ok(written_ms(&file)?.map(|set_ms| (Secret::new(api_key), set_ms)))
+}
+
+/// When `file` was last written, in ms since 1970. `None` when it is gone:
+/// removed since it was read, voice is off.
+fn written_ms(file: &Path) -> Result<Option<i64>, EngineError> {
+    match std::fs::metadata(file).and_then(|metadata| metadata.modified()) {
+        Ok(written) => Ok(Some(
+            written
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as i64),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(EngineError::internal(&format!("cannot read {}", file.display()), error)),
+    }
+}
+
+/// The Vault sets (`Some`, a key the Vault checked) or clears (`None`) the
+/// ElevenLabs key (CONTRACTS-18.md 2.2), with the writer and the lock of
+/// `set_voice_key` and the same effect: a talk reads the file at its start,
+/// and no file is voice off. The guard of the Vault (an approver, not `cli`)
+/// replaces `LOCAL_ONLY` and `KEY_IS_SET` here. A key keeps the agent of the
+/// file; with no file, or one with no agent, it is `FAILED_PRECONDITION`
+/// `NO_AGENT`, and nothing changes.
+pub(crate) fn set_key_from_vault(paths: &Paths, api_key: Option<&str>) -> Result<(), EngineError> {
+    let file = paths.voice_file();
+    // A panic of another call holds no state to fear: each call looks at the disk again.
+    let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(api_key) = api_key else {
+        return remove_voice_file(&file);
+    };
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(EngineError::internal(&format!("cannot read {}", file.display()), error)),
+    };
+    let Some(agent_id) = voice_fields(&bytes).1 else {
+        return Err(EngineError::new(ErrorCode::FailedPrecondition, NO_AGENT));
+    };
+    write_voice_file(paths, api_key, &agent_id)
+}
+
+/// Removes the voice file: voice is off. A missing file is fine.
+fn remove_voice_file(file: &Path) -> Result<(), EngineError> {
+    match std::fs::remove_file(file) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(EngineError::internal(&format!("cannot remove {}", file.display()), error)),
+    }
+}
+
+/// Writes the voice file of a checked key and agent.
+fn write_voice_file(paths: &Paths, api_key: &str, agent_id: &str) -> Result<(), EngineError> {
+    let text = json!({"api_key": api_key, "agent_id": agent_id}).to_string();
+    write_state_file(paths, &paths.voice_file(), text.as_bytes())
+}
+
+/// Writes `bytes` as `file`, a file of the state folder of `paths` (the
+/// voice file, and `vault.json` of CONTRACTS-18.md 2.1): the folder is made
+/// with mode 0700 when missing (one that exists keeps its mode), the bytes go
+/// to a new file of mode 0600 in it, synced, and renamed over `file`, then
+/// the folder is synced. A step that fails is `INTERNAL` with its cause, and
+/// the new file is removed.
+pub(crate) fn write_state_file(paths: &Paths, file: &Path, bytes: &[u8]) -> Result<(), EngineError> {
     let state = paths.state();
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&state)
         .map_err(|error| EngineError::internal(&format!("cannot make {}", state.display()), error))?;
-    let text = json!({"api_key": api_key, "agent_id": agent_id}).to_string();
-    let new = new_path(&state);
-    crate::helpers::write_via(&new, &file, 0o600, |opened| opened.write_all(text.as_bytes()))
+    let new = new_path(file);
+    crate::helpers::write_via(&new, file, 0o600, |opened| opened.write_all(bytes))
         .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
 }
 
@@ -391,8 +477,19 @@ async fn read_voice_file(file: &Path) -> Result<(String, String), EngineError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(EngineError::not_found(VOICE_OFF)),
         Err(error) => return Err(EngineError::internal(&format!("cannot read {}", file.display()), error)),
     };
-    let bad = || EngineError::internal(&file.display().to_string(), "it does not hold an api_key and an agent_id");
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    match voice_fields(&bytes) {
+        (Some(api_key), Some(agent_id)) => Ok((api_key, agent_id)),
+        _ => Err(EngineError::internal(
+            &file.display().to_string(),
+            "it does not hold an api_key and an agent_id",
+        )),
+    }
+}
+
+/// The `api_key` and the `agent_id` of the bytes of a voice file, each when
+/// it is there and `is_token`. Bytes that are not JSON hold neither.
+fn voice_fields(bytes: &[u8]) -> (Option<String>, Option<String>) {
+    let value: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
     let text = |name: &str| {
         value
             .get(name)
@@ -400,10 +497,7 @@ async fn read_voice_file(file: &Path) -> Result<(String, String), EngineError> {
             .filter(|text| is_token(text))
             .map(str::to_string)
     };
-    match (text("api_key"), text("agent_id")) {
-        (Some(api_key), Some(agent_id)) => Ok((api_key, agent_id)),
-        _ => Err(bad()),
-    }
+    (text("api_key"), text("agent_id"))
 }
 
 /// Non-empty printable ASCII with no space (section 4).
@@ -425,12 +519,14 @@ fn query_value(text: &str) -> String {
     out
 }
 
-/// A new file of this process in `state`, with a name of its own for each
-/// call: `voice.json.<pid>-<n>.new`.
-fn new_path(state: &Path) -> PathBuf {
+/// A new file of this process beside `file`, with a name of its own for each
+/// call: `voice.json.<pid>-<n>.new` for `voice.json`.
+fn new_path(file: &Path) -> PathBuf {
     static CALLS: AtomicU64 = AtomicU64::new(0);
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
-    state.join(format!("voice.json.{}-{call}.new", std::process::id()))
+    let mut name = file.as_os_str().to_owned();
+    name.push(format!(".{}-{call}.new", std::process::id()));
+    PathBuf::from(name)
 }
 
 #[cfg(test)]
@@ -646,6 +742,23 @@ mod tests {
             assert_eq!(error.code, ErrorCode::ToolFailed);
             assert_eq!(error.message, format!("ElevenLabs refused the voice key (HTTP {status})."));
         }
+    }
+
+    #[test]
+    fn e1803_a_voice_file_removed_after_its_read_is_no_key() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        set_voice_key(&paths, &local(), &set(KEY, "agent_test")).expect("set");
+        let file = paths.voice_file();
+        let written = std::fs::metadata(&file).expect("the file").modified().expect("mtime");
+        let written = written.duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_millis() as i64;
+        assert_eq!(written_ms(&file).expect("its time"), Some(written));
+        let (key, set_ms) = vault_view(&paths).expect("the view").expect("a key");
+        assert_eq!((key.expose(), set_ms), (KEY, written));
+        // Removed between the read and the look at its time: no key, not an error.
+        std::fs::remove_file(&file).expect("remove");
+        assert_eq!(written_ms(&file).expect("no error"), None);
+        assert_eq!(vault_view(&paths).expect("no error"), None);
     }
 
     #[test]

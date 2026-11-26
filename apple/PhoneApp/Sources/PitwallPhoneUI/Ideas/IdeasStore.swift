@@ -9,6 +9,8 @@ import PitwallKit
 // (CONTRACTS-15.md 4.2, 4.3, 4.7): the photos of an idea go first, then the
 // idea; an edit waits in the file as a whole idea, and only the answer of
 // the version that waits takes it out; what the share extension left comes in.
+// Card A1803 (CONTRACTS-18.md 7): the posts bookmarked on X and the asks of
+// that host, synced with the lists each time the tab comes forward.
 
 /// The host that keeps the ideas, as the store needs it. The app gives
 /// `IdeasHost.firstRecord(of:)`; tests give their own.
@@ -28,6 +30,9 @@ struct IdeasHost: Sendable {
     /// Card A1101 (CONTRACTS-11.md 7.1): one part of a talk on the connection
     /// of the host (`Connection.talk`). With no connection: lost at once.
     var talk: @MainActor @Sendable (_ talkID: String) async -> TalkLink = { _ in .lost }
+    /// Card A1803: the projects, agents and workspaces of the host, for
+    /// Build it and Asks; empty with no record.
+    var work: @MainActor @Sendable () -> WorkState = { WorkState() }
 }
 
 extension TalkLink {
@@ -59,7 +64,8 @@ extension IdeasHost {
             talk: { talkID in
                 guard let recordID = model.hosts.first?.id, let connection = model.connection(ofRecord: recordID) else { return .lost }
                 return await connection.talk(talkID)
-            })
+            },
+            work: { model.hosts.first?.work ?? WorkState() })
     }
 }
 
@@ -119,6 +125,8 @@ final class IdeasStore {
     @ObservationIgnored let photos: IdeaPhotoFiles
     /// What the share extension left (4.7); nil where there is no App Group.
     @ObservationIgnored private let inbox: SharedInbox?
+    /// Card A1803: the posts of X and the asks of the same host.
+    @ObservationIgnored let x: XStore
     /// The photos that this run sent with `put_idea_photo`.
     @ObservationIgnored private var sentPhotos: Set<String> = []
     /// The photos that an edit took out of an idea: their files go once the
@@ -137,10 +145,12 @@ final class IdeasStore {
     /// Reads the pending file. A file that cannot be read is logged with its
     /// cause and set aside by `PendingIdeasFile.load`; the store starts empty.
     /// `photos` is `idea-photos/` next to the file unless a test gives
-    /// another; `inbox` is the shared inbox of the app (4.7).
-    init(file: PendingIdeasFile, host: IdeasHost, photos: IdeaPhotoFiles? = nil, inbox: SharedInbox? = nil) {
+    /// another; `inbox` is the shared inbox of the app (4.7). `x`, the posts
+    /// of X on the same host, unless a test gives its own (card A1803).
+    init(file: PendingIdeasFile, host: IdeasHost, photos: IdeaPhotoFiles? = nil, inbox: SharedInbox? = nil, x: XStore? = nil) {
         self.file = file
         self.host = host
+        self.x = x ?? XStore(host: host)
         self.photos = photos ?? IdeaPhotoFiles(url: file.url.deletingLastPathComponent().appendingPathComponent("idea-photos", isDirectory: true))
         self.inbox = inbox
         do {
@@ -202,17 +212,21 @@ final class IdeasStore {
     }
 
     /// The connection of the host became ready: the file goes out, and the
-    /// lists are asked again.
+    /// lists are asked again (card A1803: X's too, even of a host that was older).
     func connected() {
+        x.connected()
         send()
         Task { await refreshAll() }
     }
 
-    /// Both lists of the tab (CONTRACTS-11.md 7.7): when it comes forward,
-    /// and after each talk.
+    /// Every list of the tab (CONTRACTS-11.md 7.7): when it comes forward,
+    /// and after each talk. Card A1803: the posts of X with a sync, and the
+    /// asks, at the same time as the ideas (CONTRACTS-18.md 7).
     func refreshAll() async {
+        async let posts: Void = x.refresh()
         await refresh()
         await refreshTalks()
+        await posts
     }
 
     /// An idea that the agent saved in a talk (`idea_saved`): at the top of
@@ -405,13 +419,14 @@ final class IdeasStore {
         return true
     }
 
-    /// A host of part 11 answers a command it does not know with
-    /// `INVALID_ARGUMENT`: "the command has no body" on protocol 2, the
-    /// protocol error on 1.
+    /// An older host answers a command it does not know with
+    /// `INVALID_ARGUMENT` and one of these, word for word: "the command has
+    /// no body" on protocol 2 (`term/src/registry.rs`), "This command needs
+    /// protocol 2." on protocol 1 (`net/src/conn.rs`). No other answer is.
+    nonisolated static let olderHostAnswers: Set<String> = ["the command has no body", "This command needs protocol 2."]
+
     nonisolated static func isOlderHost(_ error: PWError) -> Bool {
-        guard error.code == .invalidArgument else { return false }
-        let text = error.message.lowercased()
-        return text.contains("no body") || text.contains("unknown") || text.contains("protocol 2")
+        error.code == .invalidArgument && olderHostAnswers.contains(error.message)
     }
 
     /// The host answered `stored` for the version `sent`. A host that kept
