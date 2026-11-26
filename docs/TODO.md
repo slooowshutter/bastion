@@ -7332,7 +7332,7 @@ None of these is decided.
 
 ### 63.6 Status
 
-Idea only. Not started. Not in PLAN.md. No X app, no token, no library screen, no call to the API.
+Built on 25 and 26 Nov as part 18 (`CONTRACTS-18.md`), as decided in 63.8: the Vault, bookmarks from X read one at a time, folders and media, ideas and posts in one list on the Mac and the iPhone, Build it, and Asks. Not yet tried against a real X account.
 
 ### 63.7 Asked again by voice, 22 Nov: each bookmark is a thing to build
 
