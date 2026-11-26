@@ -3522,194 +3522,6 @@ message IdeaPhotoData {
   bytes data = 3;
 }
 
-// ==================================================================== part 18
-// The Vault, bookmarks from X, Build it and Asks (CONTRACTS-18.md). Every
-// message here exists in protocol 2 only.
-
-// The keys of the Vault (CONTRACTS-18.md section 2). Answers `vault`.
-message ListVault {}
-
-// Approver only. `key_id` "x_client_id" or "elevenlabs" sets that row and
-// ignores `name`; empty adds a key of the owner's named `name`; the UUID of a
-// stored key replaces its value (and its name when one is sent).
-message SetVaultKey {
-  string key_id = 1;
-  string name = 2;
-  string value = 3;
-}
-
-// Approver only. Clears a built-in row, or removes a key of the owner's.
-message RemoveVaultKey {
-  string key_id = 1;
-}
-
-// One row of the Vault. Its value never leaves the host.
-message VaultKey {
-  string key_id = 1;
-  string name = 2;
-  // What it is for: "Bookmarks from X", "Talk, the voice agent", "Added by you".
-  string use = 3;
-  // "sk_••••7c1e", empty when not set (CONTRACTS-18.md 2.2).
-  string masked = 4;
-  // 0 when not set.
-  int64 set_ms = 5;
-  bool builtin = 6;
-}
-
-message Vault {
-  repeated VaultKey keys = 1;
-}
-
-// Approver only. Begins a sign-in to X (CONTRACTS-18.md 3.2). Answers
-// `x_login`.
-message BeginXLogin {
-  // X_LOGIN_PORT, the loopback port of the Mac app.
-  uint32 redirect_port = 1;
-}
-
-message XLogin {
-  string authorize_url = 1;
-  // http://127.0.0.1:47615/x/callback
-  string redirect_uri = 2;
-}
-
-// Approver only. The code and state of X's redirect. Answers `x_account`.
-message FinishXLogin {
-  string code = 1;
-  string state = 2;
-}
-
-// Approver only. Forgets the token; the posts stay. Answers `x_account`.
-message SignOutX {}
-
-// Answers `x_account`.
-message ReadXAccount {}
-
-message XAccount {
-  bool client_id_set = 1;
-  bool signed_in = 2;
-  string user_id = 3;
-  string username = 4;
-  string name = 5;
-  string profile_image_url = 6;
-  bool verified = 7;
-  int64 last_sync_ms = 8;
-  uint32 last_sync_new = 9;
-  uint32 last_sync_reads = 10;
-  // Empty when fine: "Sign in to X again.", "X asks to wait until 14:05.",
-  // "X could not be reached."
-  string problem = 11;
-  uint32 post_count = 12;
-}
-
-// Reads the new bookmarks, one at a time (CONTRACTS-18.md 4.1). Answers
-// `x_sync`.
-message SyncX {}
-
-message XSync {
-  uint32 new_posts = 1;
-  // The posts X returned, the probe that stopped the sync included.
-  uint32 reads = 2;
-  XAccount account = 3;
-}
-
-// Answers `x_posts` (CONTRACTS-18.md 4.6).
-message ListXPosts {
-  // 0: from the newest.
-  int64 before_seq = 1;
-  // Empty: every post.
-  string folder_id = 2;
-}
-
-message XFolder {
-  string folder_id = 1;
-  string name = 2;
-  uint32 count = 3;
-}
-
-message XMedia {
-  string media_key = 1;
-  // "waiting", "stored", "too_large", "failed"
-  string state = 2;
-  uint64 bytes = 3;
-}
-
-message XPost {
-  string post_id = 1;
-  // {"data": …, "includes": …} as X sent it (CONTRACTS-18.md 4.2).
-  string json = 2;
-  int64 saved_ms = 3;
-  int64 seq = 4;
-  repeated string folder_ids = 5;
-  repeated XMedia media = 6;
-}
-
-message XPosts {
-  repeated XPost posts = 1;
-  repeated XFolder folders = 2;
-  bool more = 3;
-  XAccount account = 4;
-}
-
-// Answers `x_media_chunk` (CONTRACTS-18.md 4.5).
-message ReadXMedia {
-  string media_key = 1;
-  uint64 offset = 2;
-  // The preview picture of a video.
-  bool preview = 3;
-}
-
-message XMediaChunk {
-  string media_key = 1;
-  uint64 offset = 2;
-  uint64 total_bytes = 3;
-  string media_type = 4;
-  bytes data = 5;
-}
-
-// Build it (CONTRACTS-18.md 5.1). Answers `ask` at once.
-message StartBuild {
-  // A UUID in lower case, chosen by the device. A retry gets the stored ask.
-  string ask_id = 1;
-  oneof source {
-    string idea_id = 2;
-    string x_post_id = 3;
-  }
-  string project_id = 4;
-  // As `CreateChat`: empty takes its defaults.
-  string agent = 5;
-  string model = 6;
-  string effort = 7;
-  string note = 8;
-}
-
-message Ask {
-  string ask_id = 1;
-  // "x_post" or "idea"
-  string door = 2;
-  string source_id = 3;
-  string source_title = 4;
-  string project_id = 5;
-  string agent = 6;
-  string model = 7;
-  string note = 8;
-  string device_id = 9;
-  string device_name = 10;
-  int64 created_ms = 11;
-  // "starting", "started", "failed"
-  string state = 12;
-  string problem = 13;
-  string workspace_id = 14;
-  string chat_id = 15;
-}
-
-// Answers `asks`, newest first (CONTRACTS-18.md 5.4).
-message ListAsks {}
-
-message Asks {
-  repeated Ask asks = 1;
-}
-
 // ==================================================================== part 13
 // The database browser: the Postgres databases and SQLite files that the
 // engine finds in a workspace, read only (CONTRACTS-13.md). Every message
@@ -4381,4 +4193,192 @@ message LogChunk {
   bytes data = 3;
   // The size of the file now.
   uint64 size = 4;
+}
+
+// ==================================================================== part 18
+// The Vault, bookmarks from X, Build it and Asks (CONTRACTS-18.md). Every
+// message here exists in protocol 2 only.
+
+// The keys of the Vault (CONTRACTS-18.md section 2). Answers `vault`.
+message ListVault {}
+
+// Approver only. `key_id` "x_client_id" or "elevenlabs" sets that row and
+// ignores `name`; empty adds a key of the owner's named `name`; the UUID of a
+// stored key replaces its value (and its name when one is sent).
+message SetVaultKey {
+  string key_id = 1;
+  string name = 2;
+  string value = 3;
+}
+
+// Approver only. Clears a built-in row, or removes a key of the owner's.
+message RemoveVaultKey {
+  string key_id = 1;
+}
+
+// One row of the Vault. Its value never leaves the host.
+message VaultKey {
+  string key_id = 1;
+  string name = 2;
+  // What it is for: "Bookmarks from X", "Talk, the voice agent", "Added by you".
+  string use = 3;
+  // "sk_••••7c1e", empty when not set (CONTRACTS-18.md 2.2).
+  string masked = 4;
+  // 0 when not set.
+  int64 set_ms = 5;
+  bool builtin = 6;
+}
+
+message Vault {
+  repeated VaultKey keys = 1;
+}
+
+// Approver only. Begins a sign-in to X (CONTRACTS-18.md 3.2). Answers
+// `x_login`.
+message BeginXLogin {
+  // X_LOGIN_PORT, the loopback port of the Mac app.
+  uint32 redirect_port = 1;
+}
+
+message XLogin {
+  string authorize_url = 1;
+  // http://127.0.0.1:47615/x/callback
+  string redirect_uri = 2;
+}
+
+// Approver only. The code and state of X's redirect. Answers `x_account`.
+message FinishXLogin {
+  string code = 1;
+  string state = 2;
+}
+
+// Approver only. Forgets the token; the posts stay. Answers `x_account`.
+message SignOutX {}
+
+// Answers `x_account`.
+message ReadXAccount {}
+
+message XAccount {
+  bool client_id_set = 1;
+  bool signed_in = 2;
+  string user_id = 3;
+  string username = 4;
+  string name = 5;
+  string profile_image_url = 6;
+  bool verified = 7;
+  int64 last_sync_ms = 8;
+  uint32 last_sync_new = 9;
+  uint32 last_sync_reads = 10;
+  // Empty when fine: "Sign in to X again.", "X asks to wait until 14:05.",
+  // "X could not be reached."
+  string problem = 11;
+  uint32 post_count = 12;
+}
+
+// Reads the new bookmarks, one at a time (CONTRACTS-18.md 4.1). Answers
+// `x_sync`.
+message SyncX {}
+
+message XSync {
+  uint32 new_posts = 1;
+  // The posts X returned, the probe that stopped the sync included.
+  uint32 reads = 2;
+  XAccount account = 3;
+}
+
+// Answers `x_posts` (CONTRACTS-18.md 4.6).
+message ListXPosts {
+  // 0: from the newest.
+  int64 before_seq = 1;
+  // Empty: every post.
+  string folder_id = 2;
+}
+
+message XFolder {
+  string folder_id = 1;
+  string name = 2;
+  uint32 count = 3;
+}
+
+message XMedia {
+  string media_key = 1;
+  // "waiting", "stored", "too_large", "failed"
+  string state = 2;
+  uint64 bytes = 3;
+}
+
+message XPost {
+  string post_id = 1;
+  // {"data": …, "includes": …} as X sent it (CONTRACTS-18.md 4.2).
+  string json = 2;
+  int64 saved_ms = 3;
+  int64 seq = 4;
+  repeated string folder_ids = 5;
+  repeated XMedia media = 6;
+}
+
+message XPosts {
+  repeated XPost posts = 1;
+  repeated XFolder folders = 2;
+  bool more = 3;
+  XAccount account = 4;
+}
+
+// Answers `x_media_chunk` (CONTRACTS-18.md 4.5).
+message ReadXMedia {
+  string media_key = 1;
+  uint64 offset = 2;
+  // The preview picture of a video.
+  bool preview = 3;
+}
+
+message XMediaChunk {
+  string media_key = 1;
+  uint64 offset = 2;
+  uint64 total_bytes = 3;
+  string media_type = 4;
+  bytes data = 5;
+}
+
+// Build it (CONTRACTS-18.md 5.1). Answers `ask` at once.
+message StartBuild {
+  // A UUID in lower case, chosen by the device. A retry gets the stored ask.
+  string ask_id = 1;
+  oneof source {
+    string idea_id = 2;
+    string x_post_id = 3;
+  }
+  string project_id = 4;
+  // As `CreateChat`: empty takes its defaults.
+  string agent = 5;
+  string model = 6;
+  string effort = 7;
+  string note = 8;
+}
+
+message Ask {
+  string ask_id = 1;
+  // "x_post" or "idea"
+  string door = 2;
+  string source_id = 3;
+  string source_title = 4;
+  string project_id = 5;
+  string agent = 6;
+  string model = 7;
+  string note = 8;
+  string device_id = 9;
+  string device_name = 10;
+  int64 created_ms = 11;
+  // "starting", "started", "failed"
+  string state = 12;
+  string problem = 13;
+  string workspace_id = 14;
+  string chat_id = 15;
+}
+
+// Answers `asks`, newest first (CONTRACTS-18.md 5.4).
+message ListAsks {}
+
+message Asks {
+  repeated Ask asks = 1;
 }
