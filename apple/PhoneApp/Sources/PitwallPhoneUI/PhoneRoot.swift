@@ -1624,7 +1624,13 @@ extension PhoneRoot {
             let notifier = LocalNotifier(model: model, bundleIdentifier: Bundle.main.bundleIdentifier, makeCenter: systemNotificationCenter)
             notifier.push = pushHandler(model: model, notifier: notifier)
             // Card A1803: the fixture host stands in for X's pictures too.
-            let (ideas, talk) = ideasParts(model: model, folder: folder, xFetch: start == .fixture ? FixtureHost.xPicture : XStore.download)
+            // FixtureHost exists only in Debug and the Simulator, as above.
+            #if DEBUG || targetEnvironment(simulator)
+            let xFetch = start == .fixture ? FixtureHost.xPicture : XStore.download
+            #else
+            let xFetch = XStore.download
+            #endif
+            let (ideas, talk) = ideasParts(model: model, folder: folder, xFetch: xFetch)
             return .ready(
                 model: model, life: life, flow: PairingFlow(phoneName: model.phoneName, actions: pairingActions(of: model, onPaired: { notifier.paired() })),
                 notifier: notifier, ideas: ideas, talk: talk)
