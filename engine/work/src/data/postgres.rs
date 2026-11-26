@@ -58,6 +58,64 @@ const STOPPED: &str = "canceling statement due to user request";
 const QUERY_CANCELED: &str = "57014";
 /// The statements of `prefix`, before the command's own.
 const PREFIX_STATEMENTS: usize = 3;
+/// The answer to a console text with a statement that is not a read (3.8).
+const NOT_A_READ: &str =
+    "The console only reads, in a read-only transaction. It runs SELECT, WITH, VALUES, TABLE, EXPLAIN, SHOW, SET and RESET.";
+/// Postgres's SQLSTATE for a write in a read-only transaction.
+const READ_ONLY: &str = "25006";
+/// The first keywords of every statement of Postgres (`gram.y`) that the
+/// console refuses (3.8): all but `SELECT`, `WITH`, `VALUES`, `TABLE`,
+/// `EXPLAIN`, `SHOW`, and `SET` and `RESET` of a setting that is not a
+/// transaction's. A statement with another first word is a syntax error,
+/// and Postgres then runs none of the text: it is sent, so the console
+/// shows where the error is.
+const NOT_READS: [&str; 45] = [
+    "ABORT",
+    "ALTER",
+    "ANALYSE",
+    "ANALYZE",
+    "BEGIN",
+    "CALL",
+    "CHECKPOINT",
+    "CLOSE",
+    "CLUSTER",
+    "COMMENT",
+    "COMMIT",
+    "COPY",
+    "CREATE",
+    "DEALLOCATE",
+    "DECLARE",
+    "DELETE",
+    "DISCARD",
+    "DO",
+    "DROP",
+    "END",
+    "EXECUTE",
+    "FETCH",
+    "GRANT",
+    "IMPORT",
+    "INSERT",
+    "LISTEN",
+    "LOAD",
+    "LOCK",
+    "MERGE",
+    "MOVE",
+    "NOTIFY",
+    "PREPARE",
+    "REASSIGN",
+    "REFRESH",
+    "REINDEX",
+    "RELEASE",
+    "REVOKE",
+    "ROLLBACK",
+    "SAVEPOINT",
+    "SECURITY",
+    "START",
+    "TRUNCATE",
+    "UNLISTEN",
+    "UPDATE",
+    "VACUUM",
+];
 /// What an answer holds besides its columns and rows: `more`,
 /// `elapsed_ms`, `tag`, `notice`.
 const ANSWER_ROOM: usize = 256;
@@ -295,8 +353,10 @@ impl Sessions {
         checked("read_data_rows", page(columns, batch))
     }
 
-    /// `run_data_query` (3.8) for `run`, on the console session: `query.sql`
-    /// as it is inside the transaction of 3.3, the rows read as they come
+    /// `run_data_query` (3.8) for `run`, on the console session. A text with
+    /// a statement that is not a read (`refusal`) answers `DataResult.error`
+    /// `25006` and sends nothing, not even a connect. Else `query.sql` as it
+    /// is inside the transaction of 3.3, the rows read as they come
     /// (`simple_query_raw`), at most `DATA_QUERY_ROWS_MAX` and
     /// `DATA_RESULT_BYTES` (then `more`, a cancel request, and the session
     /// closed); the first statement that gives rows, else the last one,
@@ -309,6 +369,12 @@ impl Sessions {
         run: &Run,
         query: &pb::RunDataQuery,
     ) -> Result<pb::DataResult, EngineError> {
+        if let Some(error) = refusal(&query.sql) {
+            return Ok(pb::DataResult {
+                error: Some(error),
+                ..Default::default()
+            });
+        }
         let kept = self.kept(target);
         let limits = Limits {
             cell: DATA_CELL_MAX_BYTES,
@@ -1286,93 +1352,192 @@ fn console_answer(sql: &str, batch: Batch) -> pb::DataResult {
     answer
 }
 
+/// The refusal of a console text with a statement that is not a read
+/// (3.8), before anything is sent: `None` when every statement is one.
+/// The text is split both ways that the server may read a `'…'` string,
+/// with `standard_conforming_strings` on and off: Postgres reads the whole
+/// text with the session's own setting before the `SET LOCAL` of `prefix`
+/// runs, and a database can have it off.
+fn refusal(sql: &str) -> Option<pb::DataQueryError> {
+    let refused = [false, true]
+        .into_iter()
+        .flat_map(|escapes| statements(sql, escapes))
+        .find(|statement| match statement.keyword.as_str() {
+            "SET" | "RESET" => statement.transaction,
+            keyword => NOT_READS.contains(&keyword),
+        })?;
+    let what = match refused.keyword.as_str() {
+        keyword @ ("SET" | "RESET") => format!("{keyword} of a transaction setting"),
+        keyword => keyword.to_string(),
+    };
+    Some(pb::DataQueryError {
+        message: NOT_A_READ.to_string(),
+        detail: format!("{what} is refused, so nothing was sent to the database."),
+        code: READ_ONLY.to_string(),
+        ..Default::default()
+    })
+}
+
+/// One statement of a console text, as Postgres splits it.
+#[derive(Default)]
+struct Statement {
+    /// Its first word, in capitals; empty when no word came. Leading `(`
+    /// are skipped (`(SELECT 1)`).
+    keyword: String,
+    /// A word or a quoted name holds `TRANSACTION`, or a `U&"…"` name,
+    /// whose escapes could spell it, came.
+    transaction: bool,
+}
+
+impl Statement {
+    fn word(&mut self, word: &str) {
+        let word = word.to_uppercase();
+        self.transaction |= word.contains("TRANSACTION");
+        if self.keyword.is_empty() {
+            self.keyword = word;
+        }
+    }
+}
+
+/// How the text of a `'` quote is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quote {
+    /// `'…'` with `standard_conforming_strings` on, and `U&'…'`: `''` is a
+    /// quote, `\` is a character.
+    Standard,
+    /// `E'…'`, and `'…'` with `standard_conforming_strings` off: `''` is a
+    /// quote, and `\` takes the next character.
+    Escapes,
+    /// `B'…'` and `X'…'`: the first `'` ends it.
+    Bits,
+}
+
 /// The first keyword of each statement of a console text, in capitals, as
-/// Postgres splits it: at a `;` outside a quote, a quoted name, a dollar
-/// quote and a comment. A piece of spaces and comments only is no
-/// statement. Leading `(` are skipped (`(SELECT 1)`).
+/// Postgres splits it with `standard_conforming_strings` on.
 fn keywords(sql: &str) -> Vec<String> {
+    statements(sql, false).into_iter().map(|statement| statement.keyword).collect()
+}
+
+/// The statements of a console text as the lexer of Postgres (`scan.l`)
+/// splits it: at a `;` outside a quote, a quoted name, a dollar quote and a
+/// comment. A piece of spaces and comments only is no statement. With
+/// `escapes`, a `'…'` string reads `\` as `E'…'` does.
+fn statements(sql: &str, escapes: bool) -> Vec<Statement> {
+    let plain = if escapes { Quote::Escapes } else { Quote::Standard };
     let chars: Vec<char> = sql.chars().collect();
     let at = |index: usize| chars.get(index).copied();
-    let mut words = Vec::new();
-    // The current statement's first keyword, once one of its tokens came.
-    let mut word: Option<String> = None;
+    let mut statements = Vec::new();
+    let mut current: Option<Statement> = None;
     let mut index = 0;
     while let Some(c) = at(index) {
         let next = at(index + 1);
+        if c == ';' {
+            statements.extend(current.take());
+            index += 1;
+            continue;
+        }
+        if c == '-' && next == Some('-') {
+            index = line_end(&chars, index);
+            continue;
+        }
+        if c == '/' && next == Some('*') {
+            index = comment_end(&chars, index);
+            continue;
+        }
+        if is_space(c) {
+            index += 1;
+            continue;
+        }
+        let statement = current.get_or_insert_with(Statement::default);
         match c {
-            ';' => {
-                if let Some(word) = word.take() {
-                    words.push(word);
-                }
-                index += 1;
-            }
-            '-' if next == Some('-') => {
-                while at(index).is_some_and(|c| c != '\n') {
-                    index += 1;
-                }
-            }
-            '/' if next == Some('*') => {
-                let mut depth = 0;
-                while let Some(c) = at(index) {
-                    match (c, at(index + 1)) {
-                        ('/', Some('*')) => (depth, index) = (depth + 1, index + 2),
-                        ('*', Some('/')) => (depth, index) = (depth - 1, index + 2),
-                        _ => index += 1,
-                    }
-                    if depth == 0 {
-                        break;
-                    }
-                }
-            }
-            '(' => {
-                word.get_or_insert_with(String::new);
-                index += 1;
-            }
-            c if c.is_whitespace() => index += 1,
-            c if c.is_alphabetic() || c == '_' => {
+            c if is_name_start(c) => {
                 let start = index;
-                while at(index).is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+                while at(index).is_some_and(is_name_part) {
                     index += 1;
                 }
-                let text: String = chars[start..index].iter().collect();
-                // An escape string, `E'…'`, where `\` escapes a quote.
-                let escapes = text.eq_ignore_ascii_case("e") && at(index) == Some('\'');
-                match &mut word {
-                    Some(word) if !word.is_empty() => {}
-                    Some(word) => *word = text.to_uppercase(),
-                    None => word = Some(text.to_uppercase()),
+                let word: String = chars[start..index].iter().collect();
+                // A quote with a prefix opens only right after a word of
+                // one letter: `E'…'`, `B'…'`, `X'…'`, `U&'…'`, `U&"…"`.
+                match (word.to_ascii_uppercase().as_str(), at(index), at(index + 1)) {
+                    ("E", Some('\''), _) => index = quote_end(&chars, index, Quote::Escapes),
+                    ("B" | "X", Some('\''), _) => index = quote_end(&chars, index, Quote::Bits),
+                    ("U", Some('&'), Some('\'')) => index = quote_end(&chars, index + 1, Quote::Standard),
+                    ("U", Some('&'), Some('"')) => {
+                        statement.transaction = true;
+                        index = name_end(&chars, index + 1);
+                    }
+                    _ => statement.word(&word),
                 }
-                if escapes {
-                    index = skip_quoted(&chars, index, '\'', true);
-                }
             }
-            '\'' | '"' => {
-                word.get_or_insert_with(String::new);
-                index = skip_quoted(&chars, index, c, false);
+            '\'' => index = quote_end(&chars, index, plain),
+            '"' => {
+                let end = name_end(&chars, index);
+                statement.transaction |= chars[index..end].iter().collect::<String>().to_uppercase().contains("TRANSACTION");
+                index = end;
             }
-            '$' => {
-                word.get_or_insert_with(String::new);
-                index = skip_dollar(&chars, index);
-            }
-            _ => {
-                word.get_or_insert_with(String::new);
-                index += 1;
-            }
+            '$' => index = dollar_end(&chars, index),
+            _ => index += 1,
         }
     }
-    words.extend(word);
-    words
+    statements.extend(current);
+    statements
 }
 
-/// The index after the quote that opens at `start`: a doubled quote stays
-/// inside, and with `escapes` a `\` takes the next character.
-fn skip_quoted(chars: &[char], start: usize, quote: char, escapes: bool) -> usize {
+/// Postgres's `space`.
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C')
+}
+
+/// Postgres's `ident_start`: every character past ASCII is a letter of a
+/// name, also a space such as U+00A0.
+fn is_name_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_' || !c.is_ascii()
+}
+
+/// Postgres's `ident_cont`.
+fn is_name_part(c: char) -> bool {
+    is_name_start(c) || c.is_ascii_digit() || c == '$'
+}
+
+/// The index of the newline (`\n` or `\r`) that ends the `--` comment at
+/// `start`, or the end.
+fn line_end(chars: &[char], start: usize) -> usize {
+    chars[start..]
+        .iter()
+        .position(|c| matches!(c, '\n' | '\r'))
+        .map_or(chars.len(), |at| start + at)
+}
+
+/// The index after the `/* … */` comment at `start`, which nests.
+fn comment_end(chars: &[char], start: usize) -> usize {
+    let (mut depth, mut index) = (0, start);
+    while let Some(&c) = chars.get(index) {
+        match (c, chars.get(index + 1)) {
+            ('/', Some('*')) => (depth, index) = (depth + 1, index + 2),
+            ('*', Some('/')) => (depth, index) = (depth - 1, index + 2),
+            _ => index += 1,
+        }
+        if depth == 0 {
+            return index;
+        }
+    }
+    chars.len()
+}
+
+/// The index after the quote of `kind` whose `'` is at `start`. As in
+/// Postgres, a quote followed by spaces and `--` comments with a newline,
+/// then a `'`, goes on as the same kind (`'a'` newline `'b'` is `'ab'`).
+fn quote_end(chars: &[char], start: usize, kind: Quote) -> usize {
     let mut index = start + 1;
     while let Some(&c) = chars.get(index) {
-        if (escapes && c == '\\') || (c == quote && chars.get(index + 1) == Some(&quote)) {
+        let doubled = c == '\'' && kind != Quote::Bits && chars.get(index + 1) == Some(&'\'');
+        if doubled || (c == '\\' && kind == Quote::Escapes) {
             index += 2;
-        } else if c == quote {
-            return index + 1;
+        } else if c == '\'' {
+            match continued(chars, index + 1) {
+                Some(quote) => index = quote + 1,
+                None => return index + 1,
+            }
         } else {
             index += 1;
         }
@@ -1380,15 +1545,48 @@ fn skip_quoted(chars: &[char], start: usize, quote: char, escapes: bool) -> usiz
     chars.len()
 }
 
-/// The index after a dollar quote `$tag$…$tag$` that opens at `start`, or
-/// after the `$` when none opens there (`$1`).
-fn skip_dollar(chars: &[char], start: usize) -> usize {
-    let mut end = start + 1;
-    while chars.get(end).is_some_and(|c| c.is_alphanumeric() || *c == '_') {
-        end += 1;
+/// Where a quote that ended before `start` goes on (Postgres's
+/// `quotecontinue`): the index of the next `'` after spaces and `--`
+/// comments that hold a newline.
+fn continued(chars: &[char], start: usize) -> Option<usize> {
+    let (mut index, mut newline) = (start, false);
+    loop {
+        match *chars.get(index)? {
+            '\'' if newline => return Some(index),
+            '-' if chars.get(index + 1) == Some(&'-') => index = line_end(chars, index),
+            c if is_space(c) => {
+                newline |= matches!(c, '\n' | '\r');
+                index += 1;
+            }
+            _ => return None,
+        }
     }
-    let opens = chars.get(end) == Some(&'$') && !chars.get(start + 1).is_some_and(char::is_ascii_digit);
-    if !opens {
+}
+
+/// The index after the quoted name whose `"` is at `start`: a doubled `"`
+/// stays inside.
+fn name_end(chars: &[char], start: usize) -> usize {
+    let mut index = start + 1;
+    while let Some(&c) = chars.get(index) {
+        match (c, chars.get(index + 1)) {
+            ('"', Some('"')) => index += 2,
+            ('"', _) => return index + 1,
+            _ => index += 1,
+        }
+    }
+    chars.len()
+}
+
+/// The index after a dollar quote `$tag$…$tag$` that opens at `start`, or
+/// after the `$` when none opens there (`$1`). A tag is a name with no `$`.
+fn dollar_end(chars: &[char], start: usize) -> usize {
+    let mut end = start + 1;
+    if chars.get(end).is_some_and(|&c| is_name_start(c)) {
+        while chars.get(end).is_some_and(|&c| c != '$' && is_name_part(c)) {
+            end += 1;
+        }
+    }
+    if chars.get(end) != Some(&'$') {
         return start + 1;
     }
     let tag = &chars[start..=end];
@@ -1455,6 +1653,135 @@ mod tests {
         assert_eq!(words("-- only a comment"), Vec::<String>::new());
         assert_eq!(words(";;"), Vec::<String>::new());
         assert_eq!(words("sélect 1"), ["SÉLECT"]);
+    }
+
+    /// The keywords of a text read as Postgres reads it with
+    /// `standard_conforming_strings` on, and off.
+    fn both(sql: &str) -> [Vec<String>; 2] {
+        [false, true].map(|escapes| statements(sql, escapes).into_iter().map(|statement| statement.keyword).collect())
+    }
+
+    #[test]
+    fn e1302_unit_the_keywords_of_tricky_texts() {
+        let words = |sql: &str| keywords(sql);
+        // Case, and comments before the keyword.
+        assert_eq!(words("commit; End; rollBack"), ["COMMIT", "END", "ROLLBACK"]);
+        assert_eq!(words("/* x */ COMMIT"), ["COMMIT"]);
+        assert_eq!(words("-- x\nCOMMIT"), ["COMMIT"]);
+        assert_eq!(words("/* /* */ */ COMMIT"), ["COMMIT"]);
+        assert_eq!(words("/*/ still in it */ COMMIT"), ["COMMIT"]);
+        // A `--` comment also ends at `\r`.
+        assert_eq!(words("SELECT 1; -- x\rCOMMIT; DELETE FROM t"), ["SELECT", "COMMIT", "DELETE"]);
+        // A `;` inside a quote, a quoted name, or a dollar quote.
+        assert_eq!(words("SELECT 'a; COMMIT'; END"), ["SELECT", "END"]);
+        assert_eq!(words("SELECT E'it\\'s; COMMIT'; END"), ["SELECT", "END"]);
+        assert_eq!(words("SELECT e'\\\\'; COMMIT"), ["SELECT", "COMMIT"]);
+        assert_eq!(words("SELECT \"quoted;name\", \"a\"\";b\"; END"), ["SELECT", "END"]);
+        assert_eq!(words("SELECT $$; COMMIT; $$; END"), ["SELECT", "END"]);
+        assert_eq!(words("SELECT $tag$; $$; COMMIT; $ta$ $tag$; END"), ["SELECT", "END"]);
+        assert_eq!(words("SELECT $1; COMMIT"), ["SELECT", "COMMIT"]);
+        assert_eq!(words("SELECT U&'d\\0061t; COMMIT', U&\"a;b\"; END"), ["SELECT", "END"]);
+        // `''` in a bit or hex string ends it, and a new string starts.
+        assert_eq!(words("SELECT B'01''; COMMIT', X'1F'; END"), ["SELECT", "END"]);
+        // Leading parentheses, and empty statements.
+        assert_eq!(words("((SELECT 1)); (COMMIT)"), ["SELECT", "COMMIT"]);
+        assert_eq!(words(";;"), Vec::<String>::new());
+        assert_eq!(words(" ; /* */ ;\n-- x\n; COMMIT ;;"), ["COMMIT"]);
+        // Past ASCII every character is a letter of a name, as in
+        // Postgres: a `$$` after one is not a dollar quote, and U+00A0 is
+        // no space.
+        assert_eq!(words("SELECT 1 AS ☃$$; COMMIT; SELECT $$"), ["SELECT", "COMMIT", "SELECT"]);
+        assert_eq!(words("SELECT $☃$; COMMIT; $☃$; END"), ["SELECT", "END"]);
+        assert_eq!(words("\u{a0}COMMIT"), ["\u{a0}COMMIT"]);
+        // A quote, a newline and a quote go on as one quote of the first
+        // kind, also over a `--` comment: here an `E'…'`.
+        assert_eq!(words("SELECT E'x'\n'\\''; COMMIT"), ["SELECT", "COMMIT"]);
+        assert_eq!(words("SELECT E'x' -- c\n  '\\''; COMMIT"), ["SELECT", "COMMIT"]);
+        assert_eq!(words("SELECT 'x'\n'\\''; COMMIT"), ["SELECT"]);
+        assert_eq!(words("SELECT E'x' /* c */\n'\\''; COMMIT"), ["SELECT"]);
+        // With `standard_conforming_strings` off a `'…'` string reads `\`
+        // as an escape; a bit string never does.
+        assert_eq!(
+            both("SELECT '\\''; COMMIT; DELETE FROM t; SELECT ''"),
+            [vec!["SELECT"], vec!["SELECT", "COMMIT", "DELETE", "SELECT"]]
+        );
+        assert_eq!(both("SELECT '\\'; COMMIT"), [vec!["SELECT", "COMMIT"], vec!["SELECT"]]);
+        assert_eq!(both("SELECT B'\\'; COMMIT"), [vec!["SELECT", "COMMIT"], vec!["SELECT", "COMMIT"]]);
+        assert_eq!(both("SELECT N'\\'; COMMIT"), [vec!["SELECT", "COMMIT"], vec!["SELECT"]]);
+    }
+
+    #[test]
+    fn e1302_unit_the_console_refuses_what_is_not_a_read() {
+        for sql in [
+            "COMMIT; CREATE TABLE x (a int)",
+            "END; INSERT INTO t VALUES (1)",
+            "ROLLBACK; DELETE FROM t",
+            "commit",
+            "End",
+            "abort",
+            "/* x */ COMMIT",
+            "-- x\nCOMMIT",
+            "/* /* */ */ COMMIT",
+            "SELECT 1; ROLLBACK",
+            "(COMMIT)",
+            "BEGIN",
+            "START TRANSACTION READ WRITE",
+            "SAVEPOINT a",
+            "RELEASE a",
+            "PREPARE TRANSACTION 'x'",
+            "PREPARE p AS SELECT 1",
+            "DISCARD ALL",
+            "COPY t TO STDOUT",
+            "INSERT INTO t VALUES (1)",
+            "DO $$ BEGIN END $$",
+            "CALL p()",
+            "SET TRANSACTION READ WRITE",
+            "set local transaction_read_only = off",
+            "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE",
+            "SET \"transaction_read_only\" TO DEFAULT",
+            "SET U&\"\\0074ransaction_read_only\" = off",
+            "RESET transaction_read_only",
+            // Hidden from one reading of `'…'`, not from the other.
+            "SELECT '\\''; COMMIT; DELETE FROM t; SELECT ''",
+            "SELECT '\\'; COMMIT; SELECT 1",
+            "SELECT E'x'\n'\\''; COMMIT",
+        ] {
+            let error = refusal(sql).unwrap_or_else(|| panic!("not refused: {sql}"));
+            assert_eq!((error.code.as_str(), error.message.as_str()), (READ_ONLY, NOT_A_READ), "{sql}");
+        }
+        for sql in [
+            "SELECT 1",
+            "with x as (select 1) table x",
+            "VALUES (1)",
+            "TABLE t",
+            "EXPLAIN ANALYZE SELECT 1",
+            "SHOW server_version",
+            "SET LOCAL work_mem = '8MB'",
+            "SET search_path = 'transaction'",
+            "RESET work_mem",
+            "SELECT 'COMMIT; DELETE FROM t'",
+            "SELECT E'\\'; COMMIT'",
+            "SELECT \"x;COMMIT\"",
+            "SELECT $$; COMMIT; $$",
+            "SELECT 1 AS transaction",
+            "SELECT 1;; SELECT 2",
+            "SELECT 1 -- ; COMMIT",
+            "(SELECT 1) UNION (SELECT 2)",
+            // No statement starts so: a syntax error, which runs nothing.
+            "SELEC 1",
+            "-- only a comment",
+        ] {
+            assert_eq!(refusal(sql).map(|error| error.detail), None, "{sql}");
+        }
+        let detail = |sql: &str| refusal(sql).map(|error| error.detail);
+        assert_eq!(
+            detail("select 1; commit"),
+            Some("COMMIT is refused, so nothing was sent to the database.".into())
+        );
+        assert_eq!(
+            detail("SET TRANSACTION READ WRITE"),
+            Some("SET of a transaction setting is refused, so nothing was sent to the database.".into())
+        );
     }
 
     #[test]
@@ -1755,6 +2082,38 @@ mod tests {
                 _ => None,
             })
             .expect("a count")
+    }
+
+    /// The keywords that start a statement on the server of the test are
+    /// exactly `NOT_READS` and the reads of 3.8: a Postgres that adds a
+    /// statement fails here, before its keyword can pass the console.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1302_unit_the_refused_keywords_are_every_statement_of_the_server_but_reads() {
+        let server = tokio::task::spawn_blocking(Server::start).await.expect("the server starts");
+        let admin = server.admin().await;
+        let keywords = admin
+            .simple_query("SELECT upper(word) FROM pg_get_keywords() ORDER BY 1")
+            .await
+            .expect("the keywords");
+        let mut starts = Vec::new();
+        for message in &keywords {
+            let SimpleQueryMessage::Row(row) = message else { continue };
+            let word = row.get(0).expect("a keyword");
+            // Alone, a word that starts no statement is a syntax error at
+            // its first character; any other answer is a statement's.
+            let first_is_wrong = admin.simple_query(word).await.err().is_some_and(|error| {
+                error
+                    .as_db_error()
+                    .is_some_and(|db| db.code().code() == "42601" && db.position() == Some(&ErrorPosition::Original(1)))
+            });
+            if !first_is_wrong {
+                starts.push(word.to_string());
+            }
+        }
+        let reads = ["EXPLAIN", "RESET", "SELECT", "SET", "SHOW", "TABLE", "VALUES", "WITH"];
+        let mut known: Vec<String> = NOT_READS.iter().chain(&reads).map(|word| word.to_string()).collect();
+        known.sort();
+        assert_eq!(starts, known);
     }
 
     #[tokio::test(flavor = "multi_thread")]
