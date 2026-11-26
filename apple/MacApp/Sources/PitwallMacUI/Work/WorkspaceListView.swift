@@ -24,6 +24,8 @@ public enum WorkID {
     public static func project(_ id: String) -> String { "work.project.\(id)" }
     public static func projectSettings(_ id: String) -> String { "work.projectSettings.\(id)" }
     public static func newWorkspace(_ projectID: String) -> String { "work.newWorkspace.\(projectID)" }
+    /// Card A1704. The row "New workspace" under the heading of a git project with no workspace.
+    public static func firstWorkspace(_ projectID: String) -> String { "work.firstWorkspace.\(projectID)" }
     public static func row(_ workspaceID: String) -> String { "work.row.\(workspaceID)" }
     public static func rowDetail(_ workspaceID: String) -> String { "work.rowDetail.\(workspaceID)" }
     public static func retry(_ workspaceID: String) -> String { "work.retry.\(workspaceID)" }
@@ -37,6 +39,12 @@ public enum WorkID {
     public static func rowRetrying(_ workspaceID: String) -> String { "work.rowRetrying.\(workspaceID)" }
     public static let footer = "work.footer"
     public static let footerName = "work.footerName"
+    /// Card A1704b. The line of a machine that does not answer at the top of
+    /// the list, its text, its button "Connect again" and its "x".
+    public static func unanswered(_ hostID: String) -> String { "work.unanswered.\(hostID)" }
+    public static func unansweredText(_ hostID: String) -> String { "work.unansweredText.\(hostID)" }
+    public static func connectAgain(_ hostID: String) -> String { "work.connectAgain.\(hostID)" }
+    public static func unansweredClose(_ hostID: String) -> String { "work.unansweredClose.\(hostID)" }
 }
 
 /// The color of a workspace's status, as the header of a failed or setting
@@ -127,6 +135,33 @@ public final class WorkspaceListView: NSView {
     /// its workspace. `nil`: none.
     var rowMenu: ((String) -> NSMenu?)?
 
+    /// Card A1704b (CONTRACTS-17.md 4.3 rule 3). The notices of the machines
+    /// that do not answer that no chat was in front to show (a first run):
+    /// at the top of the list, above what scrolls, the line that shows above
+    /// a chat's composer, with its button "Connect again" and its "x". The
+    /// app takes one away when its machine answers.
+    var unanswered: [UnansweredNotice] = [] {
+        didSet { if unanswered != oldValue { showUnanswered() } }
+    }
+    /// "Connect again" of a line: its machine.
+    var onConnectAgain: (@MainActor (String) -> Void)?
+    /// The "x" of a line: its machine.
+    var onCloseUnanswered: (@MainActor (String) -> Void)?
+    private var unansweredLines: [UnansweredLine] = []
+
+    /// Card A1711 (CONTRACTS-17.md 9.1). The progress of each workspace of
+    /// the list that shows a stage (`WorkspaceStages.shown`): its row has the
+    /// chip of its stage after its name, and its tooltip says what is next.
+    /// A workspace that is not here has no chip.
+    var progress: [String: PWWorkspaceProgress] = [:] {
+        didSet { if progress != oldValue { rebuild() } }
+    }
+    /// Card A1711. The clock of the amber of an Idle row. A test gives its own.
+    var now: @MainActor () -> Date = { Date() }
+    /// The moment the next Idle row turns amber, when the list is drawn again.
+    private(set) var lateAt: Date?
+    private var lateTimer: Timer?
+
     /// Card A914. The groups folded by their heading, in the web's look:
     /// "o:" or "p:" and the ID of the organization or the project.
     private var folded: Set<String> = []
@@ -165,14 +200,22 @@ public final class WorkspaceListView: NSView {
     /// are made again.
     func applyColors() {
         layer?.backgroundColor = Theme.Color.bg.cgColor
+        for line in unansweredLines { line.applyColors() }
         rebuild()
     }
 
     override public func layout() {
         super.layout()
-        scrollView.frame = bounds
+        // Card A1704b: the lines of the machines that do not answer stay at the top while the list scrolls.
+        var below: CGFloat = 0
+        for line in unansweredLines {
+            let lineWidth = max(0, bounds.width - 2 * Theme.List.inset)
+            line.frame = NSRect(x: Theme.List.inset, y: below + Theme.List.top, width: lineWidth, height: line.height(for: lineWidth))
+            below = line.frame.maxY
+        }
+        scrollView.frame = NSRect(x: 0, y: below, width: bounds.width, height: max(0, bounds.height - below))
         let width = bounds.width
-        content.frame = NSRect(x: 0, y: 0, width: width, height: max(contentHeight(), bounds.height))
+        content.frame = NSRect(x: 0, y: 0, width: width, height: max(contentHeight(), scrollView.frame.height))
 
         var y = Theme.List.top
         for block in blocks {
@@ -192,7 +235,29 @@ public final class WorkspaceListView: NSView {
         }
         blocks = []
         rebuildWeb()
+        scheduleLate()
         needsLayout = true
+    }
+
+    /// Card A1711. The rows again, at the clock's moment: an Idle row whose
+    /// time came turns amber. The timer of `scheduleLate` calls it.
+    func refreshStages() {
+        rebuild()
+    }
+
+    /// Card A1711. An Idle row turns amber `IDLE_AMBER_AFTER` after its
+    /// idle time began, with no event from the host: the list is drawn again
+    /// then.
+    private func scheduleLate() {
+        lateTimer?.invalidate()
+        lateTimer = nil
+        lateAt = WorkspaceStages.nextLate(progress.values, now: now())
+        guard let lateAt else { return }
+        let timer = Timer(fire: lateAt, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshStages() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        lateTimer = timer
     }
 
     private func contentHeight() -> CGFloat {
@@ -205,6 +270,24 @@ public final class WorkspaceListView: NSView {
 
     private func send(_ action: WorkspaceListAction) {
         onAction?(action)
+    }
+
+    /// Card A1704b. A line for each machine of `unanswered`, in its order:
+    /// the same machines keep their lines, which take their new state.
+    private func showUnanswered() {
+        if unansweredLines.map(\.notice.hostID) == unanswered.map(\.hostID) {
+            for (line, notice) in zip(unansweredLines, unanswered) { line.notice = notice }
+        } else {
+            for line in unansweredLines { line.removeFromSuperview() }
+            unansweredLines = unanswered.map { notice in
+                let line = UnansweredLine(notice: notice)
+                line.onConnectAgain = { [weak self] hostID in self?.onConnectAgain?(hostID) }
+                line.onClose = { [weak self] hostID in self?.onCloseUnanswered?(hostID) }
+                addSubview(line)
+                return line
+            }
+        }
+        needsLayout = true
     }
 
     // MARK: - The web's look (card A914)
@@ -245,11 +328,20 @@ public final class WorkspaceListView: NSView {
                 addWeb(heading, key: key, height: Theme.List.headingHeight, gap: index == 0 ? 0 : Theme.List.projectGap)
                 guard open else { continue }
 
+                // Card A1704 (CONTRACTS-17.md 4.3 rule 2). A git project with no workspace says what comes next
+                // with a row that is always there, not only the heading's "+" under the pointer.
+                if project.rows.isEmpty, project.isGit {
+                    let first = PlusRow(title: "New workspace", id: WorkID.firstWorkspace(project.id), label: "New workspace in \(project.name)")
+                    first.onClick = { [weak self] in self?.send(.newWorkspace(projectID: project.id)) }
+                    addWeb(first, key: "f:" + project.id, height: Theme.List.rowHeight, gap: Theme.List.rowGap)
+                }
+                let moment = now()
                 for row in project.rows {
                     let moving = moveStates[row.id]
                     let view = ListRow(
                         row: row, selected: row.id == selectedWorkspaceID, mark: Self.mark(of: row, dot: agentDots[row.id], moving: moving == .moving),
-                        machine: machine, readOnly: moving != nil, retrying: retrying.contains(row.id))
+                        machine: machine, readOnly: moving != nil, progress: progress[row.id], now: moment,
+                        retrying: retrying.contains(row.id))
                     view.onClick = { [weak self] in self?.send(.select(workspaceID: row.id)) }
                     view.contextMenu = { [weak self] in self?.rowMenu?(row.id) }
                     view.onRetry = { [weak self] in self?.send(.retry(workspaceID: row.id)) }
@@ -259,7 +351,7 @@ public final class WorkspaceListView: NSView {
             }
         }
 
-        let add = AddProjectRow()
+        let add = PlusRow(title: "Add a project", id: WorkID.addProject, label: "Add a project")
         add.onClick = { [weak self] in self?.send(.addProject) }
         addWeb(add, key: "add", height: Theme.List.rowHeight, gap: sections.isEmpty ? 0 : Theme.List.groupGap)
         rebuildArchived()
@@ -519,7 +611,8 @@ private final class ListHeading: HoverButton {
 /// has its step on a second line. A failed one shows "Try again" and
 /// "Discard" at the end of its first line under the pointer, in place of
 /// the chip (the bar under the list shows them for the selected workspace
-/// at all times).
+/// at all times). Card A1711: the chip of its stage right after its name,
+/// and its `next` line under the name in its tooltip.
 @MainActor
 private final class ListRow: HoverButton {
     static func height(for row: WorkspaceRow) -> CGFloat {
@@ -545,11 +638,20 @@ private final class ListRow: HoverButton {
     private let retryChip: NSView?
     private let retryField: NSTextField?
     private var actions: [QuietButton] = []
+    /// Card A1711. The chip of the workspace's stage, right after its name.
+    private let stageChip: StageChipView?
 
     /// `readOnly`: card A926, a workspace that moves or moved (part 8,
-    /// 7.12): its name is in `faint`, selected or not.
-    init(row: WorkspaceRow, selected: Bool, mark: AgentDot, machine: HostChip?, readOnly: Bool = false, retrying: Bool = false) {
+    /// 7.12): its name is in `faint`, selected or not. `progress`: card
+    /// A1711, the workspace's progress at `now`, for the chip of its stage
+    /// and the `next` line in its tooltip.
+    init(
+        row: WorkspaceRow, selected: Bool, mark: AgentDot, machine: HostChip?, readOnly: Bool = false, progress: PWWorkspaceProgress? = nil,
+        now: Date = Date(), retrying: Bool = false
+    ) {
         self.selected = selected
+        let stage = StageChip.of(progress, now: now)
+        stageChip = stage.map { StageChipView(chip: $0, id: StageID.chip(row.id)) }
         // The web's `speaks`: an agent that waits, failed or wrote unseen.
         let speaks = mark == .needsYou || mark == .error || mark == .unread
         nameField = FadingLabel.make(
@@ -591,12 +693,18 @@ private final class ListRow: HoverButton {
         }
         super.init()
         identifier = NSUserInterfaceItemIdentifier(WorkID.row(row.id))
-        toolTip = machine.map { "\(row.name), on \($0.name)" } ?? row.name
-        let state = [mark == .idle ? nil : mark.label.lowercased(), retrying ? "retrying" : nil].compactMap { $0 }
-        setAccessibilityLabel(([row.name] + state).joined(separator: ", "))
+        // Card A1711: the tooltip says what is next under the name.
+        let named = machine.map { "\(row.name), on \($0.name)" } ?? row.name
+        let next = stage == nil ? "" : progress?.next ?? ""
+        toolTip = next.isEmpty ? named : "\(named)\n\(next)"
+        let spoken = [row.name, stage?.spoken ?? "", mark == .idle ? "" : mark.label.lowercased(), retrying ? "retrying" : ""]
+            .filter { !$0.isEmpty }
+        setAccessibilityLabel(spoken.joined(separator: ", "))
+        if !next.isEmpty { setAccessibilityHelp(next) }
         layer?.cornerRadius = Theme.List.rowRadius
         if let markView { addSubview(markView) }
         addSubview(nameField)
+        if let stageChip { addSubview(stageChip) }
         if let detailField { addSubview(detailField) }
         if let chip { addSubview(chip) }
         if let retryChip { addSubview(retryChip) }
@@ -669,7 +777,16 @@ private final class ListRow: HoverButton {
                 x: Theme.List.rowPaddingX + (Theme.List.markSlot - side) / 2, y: nameMiddle - side / 2, width: side, height: side)
         }
         let name = fittedSize(nameField)
-        nameField.frame = NSRect(x: left, y: (nameMiddle - name.height / 2).rounded(), width: max(0, right - left), height: name.height)
+        // Card A1711. The chip follows the name; a long name gives way and fades, the chip is never cut.
+        var nameWidth = max(0, right - left)
+        if let stageChip {
+            let width = stageChip.width
+            nameWidth = max(0, min(name.width, right - left - Theme.Stage.chipGap - width))
+            stageChip.frame = NSRect(
+                x: left + nameWidth + Theme.Stage.chipGap, y: (nameMiddle - Theme.List.chipHeight / 2).rounded(), width: width,
+                height: Theme.List.chipHeight)
+        }
+        nameField.frame = NSRect(x: left, y: (nameMiddle - name.height / 2).rounded(), width: nameWidth, height: name.height)
         if let detailField {
             let detail = fittedSize(detailField)
             detailField.frame = NSRect(
@@ -898,16 +1015,20 @@ private final class ArchivedListRow: HoverButton {
 
 /// Card A914. "Add a project" as the last row of the list: a "+" in the
 /// slot of the marks and the words in `mute`; under the pointer on `tint`,
-/// in `text`.
+/// in `text`. Card A1704: the same row says "New workspace" under the
+/// heading of a git project that has no workspace.
 @MainActor
-private final class AddProjectRow: HoverButton {
+private final class PlusRow: HoverButton {
     private let plus = NSImageView()
-    private let label = shellLabel("Add a project", font: Theme.Font.ui(Theme.List.nameSize), color: Theme.List.mute)
+    private let label: NSTextField
 
-    override init() {
+    init(title: String, id: String, label accessibility: String) {
+        label = shellLabel(title, font: Theme.Font.ui(Theme.List.nameSize), color: Theme.List.mute)
         super.init()
-        identifier = NSUserInterfaceItemIdentifier(WorkID.addProject)
-        setAccessibilityLabel("Add a project")
+        identifier = NSUserInterfaceItemIdentifier(id)
+        // "New workspace in fitfight": the tooltip names the project when the words do not.
+        if accessibility != title { toolTip = accessibility }
+        setAccessibilityLabel(accessibility)
         layer?.cornerRadius = Theme.List.rowRadius
         plus.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
@@ -919,7 +1040,7 @@ private final class AddProjectRow: HoverButton {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("AddProjectRow is made in code")
+        fatalError("PlusRow is made in code")
     }
 
     override func hoverChanged() {
@@ -936,6 +1057,106 @@ private final class AddProjectRow: HoverButton {
         let left = Theme.List.rowPaddingX + Theme.List.markSlot + Theme.List.rowInnerGap
         let size = fittedSize(label)
         label.frame = NSRect(x: left, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+    }
+}
+
+/// Card A1704b. The notice of a machine that does not answer at the top of
+/// the list: the line that shows above a chat's composer (its text in `del`,
+/// the button "Connect again", the "x"), here in a box with the corners of a
+/// row and the border of a floating panel (`lineStrong`), so the button keeps
+/// its fill (`raised`) as above a chat; its text wraps in the width of the
+/// list, its button under it.
+@MainActor
+private final class UnansweredLine: FlippedView {
+    var notice: UnansweredNotice {
+        didSet { if notice != oldValue { show() } }
+    }
+    var onConnectAgain: (@MainActor (String) -> Void)?
+    var onClose: (@MainActor (String) -> Void)?
+
+    private let field = NSTextField(wrappingLabelWithString: "")
+    private let button: ConnectAgainButton
+    private let close = IconButton(frame: .zero)
+    private let textFont = Theme.Font.ui(Theme.Chat.noticeSize)
+
+    init(notice: UnansweredNotice) {
+        self.notice = notice
+        button = ConnectAgainButton(id: WorkID.connectAgain(notice.hostID))
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(WorkID.unanswered(notice.hostID))
+        wantsLayer = true
+        layer?.cornerRadius = Theme.List.rowRadius
+        layer?.borderWidth = 1
+        field.identifier = NSUserInterfaceItemIdentifier(WorkID.unansweredText(notice.hostID))
+        field.font = textFont
+        field.isSelectable = false
+        button.onClick = { [weak self] in
+            guard let self else { return }
+            self.onConnectAgain?(self.notice.hostID)
+        }
+        close.identifier = NSUserInterfaceItemIdentifier(WorkID.unansweredClose(notice.hostID))
+        close.toolTip = "Hide this message"
+        close.onClick = { [weak self] in
+            guard let self else { return }
+            self.onClose?(self.notice.hostID)
+        }
+        addSubview(field)
+        addSubview(button)
+        addSubview(close)
+        applyColors()
+        show()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("UnansweredLine is made in code")
+    }
+
+    func applyColors() {
+        layer?.borderColor = Theme.Color.lineStrong.cgColor
+        field.textColor = Theme.Color.del
+        close.configure(symbol: "xmark", size: Theme.Chat.queueCancelIcon, color: Theme.Color.mute)
+        button.applyColors()
+    }
+
+    private func show() {
+        field.stringValue = notice.text
+        button.connecting = notice.connecting
+        needsLayout = true
+    }
+
+    /// Its height at `width`: the padding of a row, the text wrapped, the
+    /// button under it as under a notice of the chat, and the padding again.
+    func height(for width: CGFloat) -> CGFloat {
+        let padding = Theme.List.rowPaddingX
+        return padding + textHeight(textWidth(width)) + Theme.Chat.noticeButtonsTop + Theme.Chat.noticeButtonHeight + padding
+    }
+
+    /// The room of the text: from the padding of a row to the "x", which
+    /// stands at the right in half that padding.
+    private func textWidth(_ width: CGFloat) -> CGFloat {
+        max(0, closeX(width) - Theme.List.buttonGap - Theme.List.rowPaddingX)
+    }
+
+    private func closeX(_ width: CGFloat) -> CGFloat {
+        width - Theme.List.rowPaddingX / 2 - Theme.List.headingButton
+    }
+
+    private func textHeight(_ width: CGFloat) -> CGFloat {
+        ceil(field.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000)).height ?? 0)
+    }
+
+    override func layout() {
+        super.layout()
+        let padding = Theme.List.rowPaddingX
+        let width = textWidth(bounds.width)
+        field.frame = NSRect(x: padding, y: padding, width: width, height: textHeight(width))
+        // The "x" in the middle of the first line of the text.
+        let line = shellTextSize(" ", font: textFont).height
+        let side = Theme.List.headingButton
+        close.frame = NSRect(x: closeX(bounds.width), y: padding + ((line - side) / 2).rounded(), width: side, height: side)
+        button.frame = NSRect(
+            x: padding, y: field.frame.maxY + Theme.Chat.noticeButtonsTop, width: button.measuredWidth, height: Theme.Chat.noticeButtonHeight)
     }
 }
 

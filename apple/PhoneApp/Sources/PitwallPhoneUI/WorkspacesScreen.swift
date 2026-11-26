@@ -50,15 +50,19 @@ struct WorkspacesScreen: View {
         zip(workspaces, recordIDs).map { Entry(recordID: $1, workspace: $0) }
     }
 
+    /// Card A1713: the stage of each row of a record (`PhoneRoot.stages`).
+    @Environment(\.phoneStages) private var stages
+
     private func rowButton(_ row: PhoneWorkspace, recordID: String, first: Bool, last: Bool) -> some View {
-        Button {
+        let stage = stages[PhoneStageChip.key(recordID: recordID, workspaceID: row.id)]
+        return Button {
             onOpen(row)
             if !recordID.isEmpty { actions.openOnRecord(recordID, row) }
         } label: {
-            WorkspaceRow(workspace: row, host: host)
+            WorkspaceRow(workspace: row, host: host, stage: stage)
         }
         .buttonStyle(PhoneCardRowStyle(first: first, last: last, inset: W.rowDot + W.rowDotGap))
-        .accessibilityLabel(row.spoken(host: host))
+        .accessibilityLabel(row.spoken(host: host, stage: stage))
         .accessibilityIdentifier(recordID.isEmpty ? "workspace.\(row.id)" : "workspace.\(recordID).\(row.id)")
     }
 
@@ -351,6 +355,8 @@ struct WorkspaceRowStyle: ButtonStyle {
 private struct WorkspaceRow: View {
     var workspace: PhoneWorkspace
     var host: PhoneMachine
+    /// Card A1713: the chip after the name, once the host sent the progress.
+    var stage: PhoneStageChip?
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -385,6 +391,8 @@ private struct WorkspaceRow: View {
                         .foregroundStyle(nameColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    // The name gives way first: the chip is never cut.
+                    if let stage { StageChipView(chip: stage) }
                     Spacer(minLength: 0)
                     Text(workspace.age)
                         .phoneFont(W.ageSize)
@@ -415,9 +423,11 @@ private struct WorkspaceRow: View {
 
 extension PhoneWorkspace {
     /// What VoiceOver says for the row: the state first, then the counts as
-    /// words.
-    func spoken(host: PhoneMachine) -> String {
-        var parts = [state.spoken, name, detail, age]
+    /// words. Card A1713: the stage after the name.
+    func spoken(host: PhoneMachine, stage: PhoneStageChip? = nil) -> String {
+        var parts = [state.spoken, name]
+        if let stage { parts.append(stage.spoken) }
+        parts += [detail, age]
         if machine != host { parts.append(machine.name) }
         if added > 0 || removed > 0 { parts.append(PhoneFormat.spokenCounts(added: added, removed: removed)) }
         return parts.joined(separator: ", ")
@@ -451,6 +461,103 @@ private struct Counts: View {
             .phoneFont(W.countsSize, mono: true)
             .lineLimit(1)
             .fixedSize()
+    }
+}
+
+// MARK: The stage of a row (card A1713, CONTRACTS-17.md 11.1)
+
+extension PhoneTheme {
+    /// The chip of the stage after the name of a row.
+    enum Stage {
+        static let size: CGFloat = 11
+        static let side: CGFloat = 6
+        static let height: CGFloat = 18
+        static let radius: CGFloat = 5
+        /// The color of the word under it.
+        static let wash: Double = 0.14
+    }
+}
+
+/// The stage of a workspace as its row shows it (CONTRACTS-17.md 9.1, which
+/// the phone follows): the word in the tertiary text, the accent for "Ready
+/// to merge", amber for a workspace that nobody moved for
+/// `IDLE_AMBER_AFTER`.
+struct PhoneStageChip: Equatable, Sendable {
+    enum Tone: Equatable, Sendable {
+        case plain, ready, idle
+    }
+
+    var word: String
+    var tone: Tone
+
+    /// What VoiceOver says: "In review", or "Ready for PR, idle".
+    var spoken: String { tone == .idle ? "\(word), idle" : word }
+
+    /// The key of a row in `phoneStages`.
+    static func key(recordID: String, workspaceID: String) -> String { recordID + "/" + workspaceID }
+
+    /// The chip of `progress` at `now`, or nil for a stage this build does
+    /// not know (an engine newer than the app).
+    static func of(_ progress: PWWorkspaceProgress, now: Date) -> PhoneStageChip? {
+        guard let word = word(progress.stage) else { return nil }
+        let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
+        let idleMs = progress.waitsOn == .idle && progress.idleSinceMs > 0 && nowMs > progress.idleSinceMs ? nowMs - progress.idleSinceMs : 0
+        if Double(idleMs) / 1000 >= Limits.idleAmberAfter { return PhoneStageChip(word: word, tone: .idle) }
+        return PhoneStageChip(word: word, tone: progress.stage == .readyToMerge ? .ready : .plain)
+    }
+
+    /// The names of the stages (`docs/TODO.md` 35.2).
+    static func word(_ stage: PWWorkspaceStage) -> String? {
+        switch stage {
+        case .idea: "Idea"
+        case .building: "Building"
+        case .readyForPr: "Ready for PR"
+        case .inReview: "In review"
+        case .readyToMerge: "Ready to merge"
+        case .merged: "Merged"
+        case .closed: "Closed"
+        case .unspecified, .UNRECOGNIZED: nil
+        }
+    }
+}
+
+private struct PhoneStagesKey: EnvironmentKey {
+    static let defaultValue: [String: PhoneStageChip] = [:]
+}
+
+extension EnvironmentValues {
+    /// Card A1713. The chip of each row of the live list, by
+    /// `PhoneStageChip.key`; a row with none shows no chip.
+    var phoneStages: [String: PhoneStageChip] {
+        get { self[PhoneStagesKey.self] }
+        set { self[PhoneStagesKey.self] = newValue }
+    }
+}
+
+struct StageChipView: View {
+    var chip: PhoneStageChip
+
+    private typealias S = PhoneTheme.Stage
+
+    private var color: Color {
+        switch chip.tone {
+        case .plain: C.mute
+        case .ready: C.accent
+        case .idle: C.amber
+        }
+    }
+
+    var body: some View {
+        Text(chip.word)
+            .phoneFont(S.size, .medium)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .padding(.horizontal, S.side)
+            .phoneMinHeight(S.height, text: S.size)
+            .background(RoundedRectangle(cornerRadius: S.radius, style: .continuous).fill(color.opacity(S.wash)))
+            .fixedSize()
+            // The label of the row says the stage.
+            .accessibilityHidden(true)
     }
 }
 

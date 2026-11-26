@@ -71,6 +71,14 @@ public struct ComposerModel: Equatable, Sendable {
     public var hostColorHex = ""
     /// A turn of the chat runs.
     public var isRunning = false
+    /// Card A1701. The workspace of the chat is not ready yet: what its
+    /// setup does now (`WorkspaceList.stepText`). `nil`: it is ready.
+    public var workspaceStep: String?
+    /// Card A1701. `ChatState.sessionState` of the chat: with it, a prompt
+    /// of the queue says what it waits for (`QueueReason`). `nil`: not
+    /// given; a prompt says "Queued", or "Sends when this turn ends" while
+    /// `isRunning`.
+    public var sessionState: PWSessionState?
     /// False: the owner cannot write or send (the host is not connected).
     public var isEnabled = true
     /// Shown in the box while it has no text.
@@ -401,8 +409,10 @@ public enum ComposerID {
 /// one and the box. A row has the identifier `ComposerID.queueRow(id)`:
 /// `queueRowHeight` high, corners of `queueRowRadius`, `surface` behind, a
 /// border of 1 in `line`, `queueRowPaddingX` at each side, and from the
-/// left, `queueRowInnerGap` apart: the word "Queued", or "Sending" when
-/// `sending` (`Theme.Font.ui(queueLabelSize)`, `mute`); the text of the
+/// left, `queueRowInnerGap` apart: why the prompt waits (card A1701,
+/// `QueueReason`), or "Sending" when `sending` (`Theme.Font.ui(queueLabelSize)`,
+/// `mute`; as wide as its words, else the room that the prompt's text
+/// leaves but at least half of the room, cut with "…"); the text of the
 /// prompt on one line (`Theme.Font.ui(queueTextSize)`, `body`, cut with "…"
 /// when it does not fit; with no text and `attachments` above 0: "1 file",
 /// "<n> files"); and at the right end a button with the SF Symbol `xmark`
@@ -469,7 +479,7 @@ public final class ComposerView: NSView {
     private let textView: ComposerTextView
     private let placeholderLabel = NSTextField(labelWithString: "")
     private var chipScroll: NSScrollView?
-    private var queueRowViews: [NSView] = []
+    private var queueRowViews: [QueueRowView] = []
     private var controlViews: [NSView] = []
 
     private var modelPill: PickerPill?
@@ -1052,17 +1062,86 @@ public final class ComposerView: NSView {
     }
 
     private func buildQueue() {
-        guard storedModel.queue != builtQueue else { return }
+        guard storedModel.queue != builtQueue else {
+            // The same rows; what they wait for can change all the same (a
+            // turn, a step of the setup, the machine): card A1701.
+            noteWaits()
+            refreshQueueStates()
+            countWhileWaiting()
+            return
+        }
         builtQueue = storedModel.queue
         for view in queueRowViews { view.removeFromSuperview() }
         queueRowViews.removeAll()
+        noteWaits()
         for entry in storedModel.queue {
-            let row = QueueRowView(entry: entry)
+            let row = QueueRowView(entry: entry, state: queueState(entry))
             row.cancelButton.target = self
             row.cancelButton.action = #selector(cancelQueuedPressed(_:))
             queueRowViews.append(row)
             addSubview(row)
         }
+        countWhileWaiting()
+    }
+
+    // MARK: - Why a prompt waits (card A1701)
+
+    /// The clock of "Waiting for <machine> · <n> s". A test gives its own.
+    var now: @MainActor () -> Date = { Date() }
+    /// Since when each prompt of the queue waits with nothing in its way (no
+    /// setup, no turn), by its ID: its count starts there.
+    var waitStarts: [String: Date] = [:]
+    private var waitTicker: Task<Void, Never>?
+
+    /// What the prompts of the queue wait for (`QueueReason.wait`).
+    private var queueWait: QueueReason.Wait {
+        QueueReason.wait(workspaceStep: storedModel.workspaceStep, isRunning: storedModel.isRunning, session: storedModel.sessionState)
+    }
+
+    /// Keeps the start of each wait with nothing in its way, and forgets
+    /// the prompts that wait for something else or left the queue.
+    private func noteWaits() {
+        let free = queueWait == .machine
+        let date = now()
+        var starts: [String: Date] = [:]
+        for entry in storedModel.queue where free && !entry.sending {
+            starts[entry.id] = waitStarts[entry.id] ?? date
+        }
+        waitStarts = starts
+    }
+
+    /// The words of a row in the place of the bare "Queued".
+    private func queueState(_ entry: ChatQueueRow) -> String {
+        if entry.sending { return "Sending" }
+        let waited = waitStarts[entry.id].map { now().timeIntervalSince($0) } ?? 0
+        return QueueReason.text(queueWait, machine: storedModel.hostName, waited: waited)
+    }
+
+    /// The rows say again why they wait, at the time of `now`.
+    func refreshQueueStates() {
+        for (row, entry) in zip(queueRowViews, storedModel.queue) { row.setState(queueState(entry)) }
+    }
+
+    /// While a prompt waits with nothing in its way, its row counts at each
+    /// whole second of the wait.
+    private func countWhileWaiting() {
+        guard waitTicker == nil else { return }
+        waitTicker = Task { [weak self] in
+            while let wait = self?.untilNextSecond() {
+                try? await Task.sleep(for: .seconds(wait))
+                guard let self, !Task.isCancelled else { break }
+                self.refreshQueueStates()
+            }
+            self?.waitTicker = nil
+        }
+    }
+
+    /// The time until the count of the oldest wait grows by one. `nil`: no
+    /// prompt waits with nothing in its way.
+    private func untilNextSecond() -> TimeInterval? {
+        guard let start = waitStarts.values.min() else { return nil }
+        let waited = max(0, now().timeIntervalSince(start))
+        return waited.rounded(.down) + 1 - waited
     }
 
     private func addControl(_ view: NSView) {
@@ -2124,8 +2203,9 @@ private final class QueueRowView: NSView {
     private let text: NSTextField
     let cancelButton = NSButton()
 
-    init(entry: ChatQueueRow) {
-        state = NSTextField(labelWithString: entry.sending ? "Sending" : "Queued")
+    /// `stateText`: "Sending", or why the prompt waits (card A1701).
+    init(entry: ChatQueueRow, state stateText: String) {
+        state = NSTextField(labelWithString: stateText)
         state.font = Theme.Font.ui(Look.queueLabelSize)
         state.textColor = Theme.Color.mute
         state.isEditable = false
@@ -2133,7 +2213,7 @@ private final class QueueRowView: NSView {
         state.drawsBackground = false
         state.isSelectable = false
         state.maximumNumberOfLines = 1
-        state.lineBreakMode = .byClipping
+        state.lineBreakMode = .byTruncatingTail
 
         let prompt = entry.text.isEmpty
             ? (entry.attachments == 1 ? "1 file" : "\(entry.attachments) files")
@@ -2176,13 +2256,25 @@ private final class QueueRowView: NSView {
         fatalError("QueueRowView is made in code")
     }
 
+    /// Card A1701. The words before the prompt change in place: the count
+    /// of a wait grows each second.
+    func setState(_ text: String) {
+        guard state.stringValue != text else { return }
+        state.stringValue = text
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
-        let stateWidth = ceil(state.fittingSize.width) + 2
-        let stateHeight = ceil(state.fittingSize.height)
-        state.frame = NSRect(x: Look.queueRowPaddingX, y: (bounds.height - stateHeight) / 2, width: stateWidth, height: stateHeight)
         let cancelSide: CGFloat = 20
         cancelButton.frame = NSRect(x: bounds.width - Look.queueRowPaddingX - cancelSide, y: (bounds.height - cancelSide) / 2, width: cancelSide, height: cancelSide)
+        // Card A1701: a reason is longer than "Queued". It gives way to the
+        // prompt's text, down to half of the room.
+        let room = max(0, cancelButton.frame.minX - Look.queueRowInnerGap - Look.queueRowPaddingX)
+        let promptWidth = ceil(text.fittingSize.width) + 2
+        let stateWidth = min(ceil(state.fittingSize.width) + 2, max((room / 2).rounded(.down), room - Look.queueRowInnerGap - promptWidth))
+        let stateHeight = ceil(state.fittingSize.height)
+        state.frame = NSRect(x: Look.queueRowPaddingX, y: (bounds.height - stateHeight) / 2, width: stateWidth, height: stateHeight)
         let textX = state.frame.maxX + Look.queueRowInnerGap
         let textWidth = max(0, cancelButton.frame.minX - Look.queueRowInnerGap - textX)
         let textHeight = ceil(text.fittingSize.height)

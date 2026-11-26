@@ -1348,6 +1348,8 @@ impl Engine {
         }
         self.registry().publish(|snapshot| {
             snapshot.workspaces.retain(|old| old.workspace_id != *id);
+            // Part 17 (CONTRACTS-17.md 6.1): its progress goes with it.
+            snapshot.workspace_progress.retain(|old| old.workspace_id != *id);
             Some(Event::WorkspaceRemoved(pb::Removed { id: id.clone() }))
         });
         if let Ok(mut lines) = self.inner.archive_lines.lock() {
@@ -1723,6 +1725,8 @@ impl Engine {
         }
         self.registry().publish(|snapshot| {
             snapshot.workspaces.retain(|old| old.workspace_id != *id);
+            // Part 17 (CONTRACTS-17.md 6.1): its progress goes with it.
+            snapshot.workspace_progress.retain(|old| old.workspace_id != *id);
             Some(Event::WorkspaceRemoved(pb::Removed { id: id.clone() }))
         });
         if let Ok(mut lines) = self.inner.archive_lines.lock() {

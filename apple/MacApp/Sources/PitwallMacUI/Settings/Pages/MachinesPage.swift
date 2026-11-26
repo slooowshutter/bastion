@@ -9,8 +9,10 @@ import SwiftUI
 // and "Add a phone" and "Add a machine…" under the rows. The rows follow the
 // hosts while the page shows (`MachinesFeed`). The web's rows of "New
 // workspaces" ("Run new workspaces on", "Keep … awake while agents work")
-// are left out: the app has neither behavior. Card A1903: under each row,
-// the health of its machine, its Keep awake and its restart
+// are left out: the app has neither behavior. Card A1702: a machine that
+// needs an update says so, with its reason line under its name, and its
+// "…" has "Update…" first (CONTRACTS-17.md 2.4). Card A1903: under each
+// row, the health of its machine, its Keep awake and its restart
 // (`MachinesHealthView.swift`).
 
 extension SettingsPage {
@@ -187,6 +189,17 @@ struct MachineRowView: View {
                     if let kind = line.kind {
                         Text(kind).foregroundStyle(mute).lineLimit(1).fixedSize().text(tokens, MachinesMetrics.kindFont)
                     }
+                }
+                // Card A1702: what to do, under the name, a step brighter than what the app knows of it. VoiceOver
+                // reads it with the state.
+                if let reason = line.state.reason {
+                    Text(reason)
+                        .foregroundStyle(Color(tokens.soft))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .text(tokens, MachinesMetrics.detailFont, leading: MachinesMetrics.detailLeading)
+                        .help(reason)
+                        .accessibilityHidden(true)
                 }
                 if !line.detail.isEmpty {
                     Text(line.detail)

@@ -552,9 +552,10 @@ public actor Connection {
     /// `Limits.commandsWaitingMax` commands waiting already it throws
     /// `ConnectionError.tooManyCommands` at once, the same way. A caller that
     /// is cancelled gets `CancellationError`, and its command is dropped: it
-    /// is not sent again after a reconnect.
-    public func run(_ command: PWCommand.OneOf_Body) async throws -> PWCommandResult {
-        let id = PitwallID.make()
+    /// is not sent again after a reconnect. `id` is the command's
+    /// `command_id`: a caller that follows the command's live steps (part 17,
+    /// `HostState.commandSteps`) makes it first.
+    public func run(_ command: PWCommand.OneOf_Body, id: String = PitwallID.make()) async throws -> PWCommandResult {
         var message = PWClientMessage()
         message.command.commandID = id
         message.command.body = command

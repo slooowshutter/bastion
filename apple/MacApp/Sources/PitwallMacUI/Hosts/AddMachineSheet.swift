@@ -260,8 +260,8 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
     private let installButton = DialogButton()
     private let closeButton = DialogButton()
 
-    private var rowViews: [AddMachineListRow] = []
-    private var shownList: [AddMachineListRow.Content] = []
+    private var rowViews: [StepRow] = []
+    private var shownList: [StepRow.Content] = []
     /// The height of the page's content, from the last layout.
     private var contentHeight: CGFloat = 0
     /// Where the line over the buttons is, while the page scrolls under it.
@@ -385,17 +385,42 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
         return line
     }
 
-    private func listContent() -> [AddMachineListRow.Content] {
-        if !model.steps.isEmpty { return model.steps.map { .step($0) } }
+    /// The rows of the list (card A1703: the shared `StepRow`): a check of the probe or a step of the install, its
+    /// mark, its name in the code face, the text of the tool (wrapped, never cut), and for a failing one with a
+    /// command the command in the approval card's box with "Copy".
+    private func listContent() -> [StepRow.Content] {
+        if !model.steps.isEmpty { return model.steps.map(AddMachineSheet.content(of:)) }
         // SSH failed: the other rows were not checked, not failed.
         let sshFailed = model.checks.contains { $0.name == "ssh" && !$0.ok }
-        return model.rows.map { .check($0, skipped: sshFailed && $0.id != "ssh" && !$0.ok) }
+        return model.rows.map { AddMachineSheet.content(of: $0, skipped: sshFailed && $0.id != "ssh" && !$0.ok) }
+    }
+
+    /// A check of the probe as a row of the list.
+    private static func content(of row: AddMachineRow, skipped: Bool) -> StepRow.Content {
+        let mark: StepMark = skipped ? .skipped : (row.ok ? .ok : (row.required ? .fail : .warn))
+        return StepRow.Content(
+            identifier: AddMachineID.row(row.id), mark: mark, name: row.id, layout: .column, text: row.text, tone: tone(of: mark),
+            command: row.command, commandID: AddMachineID.command(row.id), copyID: AddMachineID.copy(row.id), showsCopy: row.showsCopy)
+    }
+
+    /// A step of the install as a row of the list.
+    private static func content(of step: MachineStep) -> StepRow.Content {
+        let mark: StepMark = step.state == .ok ? .ok : (step.state == .fail ? .fail : .run)
+        let command = step.state == .fail ? step.command : ""
+        return StepRow.Content(
+            identifier: AddMachineID.step(step.name), mark: mark, name: step.name, layout: .column, text: step.text, tone: tone(of: mark),
+            command: command, commandID: AddMachineID.command(step.name), copyID: AddMachineID.copy(step.name), showsCopy: !command.isEmpty)
+    }
+
+    /// A check that passed, was not looked at, or runs is quiet; one that needs the owner reads in `text`.
+    private static func tone(of mark: StepMark) -> StepRow.Content.Tone {
+        mark == .ok || mark == .skipped || mark == .run ? .quiet : .plain
     }
 
     private func rebuildRows() {
         for row in rowViews { row.removeFromSuperview() }
         rowViews = shownList.map { content in
-            let row = AddMachineListRow(content: content) { [weak self] command in self?.onAction?(.copy(command)) }
+            let row = StepRow(content: content) { [weak self] command in self?.onAction?(.copy(command)) }
             document.addSubview(row)
             return row
         }
@@ -605,114 +630,6 @@ private final class AddMachineFound: FlippedView {
         y += SettingsMetrics.labelLeading
         let detail = fittedSize(detailField)
         detailField.frame = NSRect(x: left, y: y + ((Theme.Dialog.detailLine - detail.height) / 2).rounded(), width: max(0, bounds.width - left), height: detail.height)
-    }
-}
-
-/// One row of the list: a check of the probe or a step of the install, as
-/// a row of the web's settings with no control: its mark, its name in the
-/// code face, the text of the tool (wrapped, never cut), and for a failing
-/// one with a command the command in the approval card's box with "Copy".
-@MainActor
-private final class AddMachineListRow: FlippedView {
-    enum Content: Equatable {
-        case check(AddMachineRow, skipped: Bool)
-        case step(MachineStep)
-    }
-
-    private let icon: DialogMark
-    private let nameField: NSTextField
-    private let textField: DialogParagraph
-    private let box: DialogCommandBox?
-
-    init(content: Content, copy: @escaping @MainActor (String) -> Void) {
-        let name: String
-        let text: String
-        let command: String
-        let state: DialogMark.State
-        let identifier: String
-        let copyID: String
-        let commandID: String
-        var showsCopy = false
-        switch content {
-        case .check(let row, let skipped):
-            name = row.id
-            text = row.text
-            command = row.command
-            state = skipped ? .skipped : (row.ok ? .ok : (row.required ? .fail : .warn))
-            identifier = AddMachineID.row(row.id)
-            copyID = AddMachineID.copy(row.id)
-            commandID = AddMachineID.command(row.id)
-            showsCopy = row.showsCopy
-        case .step(let step):
-            name = step.name
-            text = step.text
-            command = step.state == .fail ? step.command : ""
-            state = step.state == .ok ? .ok : (step.state == .fail ? .fail : .run)
-            identifier = AddMachineID.step(step.name)
-            copyID = AddMachineID.copy(step.name)
-            commandID = AddMachineID.command(step.name)
-            showsCopy = !command.isEmpty
-        }
-        // A check that passed or was not looked at is quiet; one that needs the owner reads in `text`.
-        let quiet = state == .ok || state == .skipped || state == .run
-        icon = DialogMark(state, name: name)
-        nameField = DialogText.label(name, size: Theme.Dialog.codeSize, color: state == .skipped ? Theme.Color.soft : Theme.Color.text, mono: true)
-        textField = DialogText.wrapping(size: Theme.Dialog.textSize, color: quiet ? Theme.Color.soft : Theme.Color.text, line: Theme.Dialog.textLine)
-        textField.set(text)
-        if command.isEmpty {
-            box = nil
-        } else {
-            let box = DialogCommandBox(command: command, copy: showsCopy ? copy : nil)
-            box.commandField.identifier = NSUserInterfaceItemIdentifier(commandID)
-            box.copyButton?.identifier = NSUserInterfaceItemIdentifier(copyID)
-            box.copyButton?.setAccessibilityLabel("Copy the command of \(name)")
-            self.box = box
-        }
-        super.init(frame: .zero)
-        self.identifier = NSUserInterfaceItemIdentifier(identifier)
-        for view in [icon, nameField, textField] { addSubview(view) }
-        if let box { addSubview(box) }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("AddMachineListRow is made in code")
-    }
-
-    private enum Metric {
-        /// Ours: a row of the list is 32 high (the web's `h-8` rows) for one line.
-        static let paddingY: CGFloat = 6
-        /// Between the text and the box of its command.
-        static let boxGap: CGFloat = 8
-    }
-
-    private var textX: CGFloat { Theme.Dialog.markSlot + Theme.Dialog.markGap + Theme.Dialog.nameWidth + Theme.Dialog.markGap }
-
-    private func textHeight(_ width: CGFloat) -> CGFloat {
-        textField.stringValue.isEmpty ? Theme.Dialog.textLine : textField.height(forWidth: max(0, width - textX))
-    }
-
-    func height(forWidth width: CGFloat) -> CGFloat {
-        var inner = textHeight(width)
-        if let box { inner += Metric.boxGap + box.height(forWidth: max(0, width - textX)) }
-        return inner + 2 * Metric.paddingY
-    }
-
-    override func layout() {
-        super.layout()
-        let line = Theme.Dialog.textLine
-        let top = Metric.paddingY
-        let slot = Theme.Dialog.markSlot
-        icon.frame = NSRect(x: 0, y: top + ((line - slot) / 2).rounded(), width: slot, height: slot)
-        let name = fittedSize(nameField)
-        let nameX = slot + Theme.Dialog.markGap
-        nameField.frame = NSRect(x: nameX, y: top + ((line - name.height) / 2).rounded(), width: Theme.Dialog.nameWidth, height: name.height)
-        let column = max(0, bounds.width - textX)
-        let height = textHeight(bounds.width)
-        textField.frame = NSRect(x: textX, y: top, width: column, height: height)
-        if let box {
-            box.frame = NSRect(x: textX, y: top + height + Metric.boxGap, width: column, height: box.height(forWidth: column))
-        }
     }
 }
 

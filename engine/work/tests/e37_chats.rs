@@ -2418,8 +2418,9 @@ async fn e37_no_field_that_the_engine_fills_holds_a_path_of_the_host() {
     assert_eq!(
         notices(&events, pb::NoticeLevel::Warning),
         [
-            "The checkpoint before this prompt could not be made. The log of the engine has the cause.",
-            "The checkpoint at the end of this turn could not be made. The log of the engine has the cause.",
+            // Part 17 (CONTRACTS-17.md 2.2 rule 3): the cause, with no path of the host.
+            "The checkpoint before this prompt could not be made: fatal: not a git repository (or any of the parent directories): .git",
+            "The checkpoint at the end of this turn could not be made: fatal: not a git repository (or any of the parent directories): .git",
         ]
     );
     assert_eq!(completed(&events).len(), 3, "the turn goes on with no checkpoint");

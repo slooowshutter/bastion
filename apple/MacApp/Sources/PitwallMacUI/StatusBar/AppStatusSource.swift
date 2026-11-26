@@ -19,6 +19,9 @@ struct AppStatusState: Equatable {
             /// Card A976. The app reads its token, and the Keychain may wait
             /// for the owner's answer to its prompt.
             case waitingForKeychain
+            /// Card A1702. Its engine answered "update required", with the
+            /// reason line; kept while card A977 tries it again.
+            case needsUpdate(String)
         }
 
         var id: String
@@ -150,7 +153,7 @@ enum AppStatusWords {
         switch machine.state {
         case .ready: .ok
         case .connecting, .waitingForKeychain: .busy
-        case .offline: .error
+        case .offline, .needsUpdate: .error
         }
     }
 
@@ -165,6 +168,10 @@ enum AppStatusWords {
             return workLine(of: machine).map { "\(state)\n\($0)" } ?? state
         case .offline:
             return canConnectAgain ? "\(detail(of: machine))\nClick to connect again" : detail(of: machine)
+        // Card A1702: the state, then its reason line, in the Machines page's words.
+        case .needsUpdate(let line):
+            let lines = [MachineEntry.State.needsUpdate(line).word, line] + (canConnectAgain ? ["Click to connect again"] : [])
+            return lines.joined(separator: "\n")
         case .connecting, .waitingForKeychain:
             return detail(of: machine)
         }
@@ -187,6 +194,7 @@ enum AppStatusWords {
         case .connecting: "Connecting…"
         case .offline(let why): why.isEmpty ? "Not connected" : "Not connected: \(why)"
         case .waitingForKeychain: "Waiting for Keychain access"
+        case .needsUpdate(let line): MachineEntry.State.needsUpdate(line).sentence
         }
     }
 
@@ -200,9 +208,15 @@ enum AppStatusWords {
         let menu = StatusBarMenu(
             title: "Machines",
             rows: state.machines.map { other in
-                // Card A3101: a machine that is not connected connects again on a click.
+                // Card A3101: a machine that is not connected connects again on a click. Card A1702: one that
+                // needs an update too, as it did as "Not connected": the owner may have updated it a moment ago.
                 var reconnect: (@MainActor () -> Void)?
-                if case .offline = other.state, let connectAgain = actions.connectAgain { reconnect = { connectAgain(other.id) } }
+                switch other.state {
+                case .offline, .needsUpdate:
+                    if let connectAgain = actions.connectAgain { reconnect = { connectAgain(other.id) } }
+                case .ready, .connecting, .waitingForKeychain:
+                    break
+                }
                 return StatusBarMenu.Row(
                     id: other.id, text: other.name, detail: menuDetail(of: other, canConnectAgain: reconnect != nil), tone: tone(of: other),
                     selected: other.id == machine.id, run: reconnect)
@@ -438,13 +452,21 @@ final class AppStatusReader {
         // Card A976: a machine whose token read waits says so, also before
         // its first connection (the Local engine's start reads it first).
         let waits = app.keychainWaits
+        // Card A1702: the Machines page's feed keeps the reason line of a
+        // machine that needs an update while card A977 tries it again.
+        let feed = MachinesFeed.of(app)
         state.machines = app.tabInputs().map { input in
             let machineState: AppStatusState.Machine.State
-            switch input.connection {
-            case _ where waits.contains(where: { $0.id == input.chip.id }): machineState = .waitingForKeychain
-            case .ready: machineState = .ready
-            case .connecting, .handshaking: machineState = .connecting
-            default: machineState = .offline(input.failure ?? "")
+            if waits.contains(where: { $0.id == input.chip.id }) {
+                machineState = .waitingForKeychain
+            } else if let line = feed.updateLine(of: input) {
+                machineState = .needsUpdate(line)
+            } else {
+                switch input.connection {
+                case .ready: machineState = .ready
+                case .connecting, .handshaking: machineState = .connecting
+                default: machineState = .offline(input.failure ?? "")
+                }
             }
             return AppStatusState.Machine(id: input.chip.id, name: input.chip.name, isLocal: input.isLocal, state: machineState)
         }

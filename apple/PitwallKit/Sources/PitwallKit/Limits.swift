@@ -476,6 +476,30 @@ public enum Limits {
     /// last 16 MiB of the size of the first answer (`LOG_VIEW_MAX_BYTES`).
     public static let logViewMaxBytes: UInt64 = 16_777_216
 
+    // Part 17 (CONTRACTS-17.md 1): the steps of long commands, and waits that say why.
+    /// At most one `command_steps` of a command in this time, in seconds (`COMMAND_STEPS_EVERY`).
+    public static let commandStepsEvery: TimeInterval = 0.25
+    /// `detail` of one `CommandStep`, in bytes (`COMMAND_STEP_DETAIL_MAX_BYTES`).
+    public static let commandStepDetailMaxBytes = 200
+    /// A wait with no answer yet adds how long and why after this time, in seconds (`SLOW_HINT_AFTER`).
+    public static let slowHintAfter: TimeInterval = 5
+
+    // Part 17, wave 2 (CONTRACTS-17.md 6.2): where each workspace is, and its tests.
+    /// At most one `workspace_progress_upserted` of a workspace in this time, in seconds (`PROGRESS_EVERY`).
+    public static let progressEvery: TimeInterval = 1
+    /// An Idle workspace shows amber after this time, in seconds (`IDLE_AMBER_AFTER`).
+    public static let idleAmberAfter: TimeInterval = 3_600
+    /// `.context/review.json`, in bytes (`REVIEW_FILE_MAX_BYTES`).
+    public static let reviewFileMaxBytes = 65_536
+    /// Test items read from one file (`TEST_ITEMS_MAX`).
+    public static let testItemsMax = 20
+    /// Each text of a test item, in bytes (`TEST_TEXT_MAX_BYTES`).
+    public static let testTextMaxBytes = 500
+    /// The owner's note with "Does not work", in bytes (`TEST_NOTE_MAX_BYTES`).
+    public static let testNoteMaxBytes = 4_000
+    /// "Later" hides a test item this long, in seconds (`TEST_LATER_FOR`).
+    public static let testLaterFor: TimeInterval = 43_200
+
     // Fix wave, brief "kit" (25 Nov 2026).
 
     /// Commands of one connection that wait for their result, sent or not

@@ -83,7 +83,27 @@ impl ToolRun {
 /// is `TOOL_FAILED`. A program that cannot start is `TOOL_FAILED` too, with
 /// the cause.
 pub async fn run(program: &Path, args: &[&str], cwd: &Path, env: &[(String, String)], timeout: Duration) -> Result<ToolRun, EngineError> {
-    Ok(run_with(program, args, cwd, env, timeout, Out::Tail, false).await?.0)
+    Ok(run_with(program, args, cwd, env, timeout, Out::Tail, false, None).await?.0)
+}
+
+/// What gets each line of stderr while a tool runs (`run_with_lines`).
+pub type Lines = Box<dyn FnMut(&str) + Send>;
+
+/// As `run`, and each line that the tool prints on stderr goes to `lines`
+/// while it runs: the text between two `\r` or `\n`, not empty, at most
+/// `TOOL_OUTPUT_MAX_BYTES` of it. The last one comes at the end of the
+/// pipe even with no line end. For git's progress (CONTRACTS-17.md 3.2),
+/// which rewrites its line with `\r`. `stderr` of the answer is as `run`
+/// gives it.
+pub async fn run_with_lines(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+    lines: Lines,
+) -> Result<ToolRun, EngineError> {
+    Ok(run_with(program, args, cwd, env, timeout, Out::Tail, false, Some(lines)).await?.0)
 }
 
 /// As `run`, and everything that the tool prints on stdout, whole: `stdout`
@@ -98,7 +118,17 @@ pub async fn run_to_vec(
     env: &[(String, String)],
     timeout: Duration,
 ) -> Result<(ToolRun, Vec<u8>), EngineError> {
-    run_with(program, args, cwd, env, timeout, Out::Whole(TOOL_WHOLE_OUTPUT_MAX_BYTES), false).await
+    run_with(
+        program,
+        args,
+        cwd,
+        env,
+        timeout,
+        Out::Whole(TOOL_WHOLE_OUTPUT_MAX_BYTES),
+        false,
+        None,
+    )
+    .await
 }
 
 /// As `run`, and everything that the tool prints on stdout goes to the new
@@ -112,7 +142,7 @@ pub async fn run_to_file(
     timeout: Duration,
     out: &Path,
 ) -> Result<ToolRun, EngineError> {
-    Ok(run_with(program, args, cwd, env, timeout, Out::File(out), false).await?.0)
+    Ok(run_with(program, args, cwd, env, timeout, Out::File(out), false, None).await?.0)
 }
 
 /// As `run_to_file` into the new file `out`, then that file read whole and
@@ -319,11 +349,13 @@ pub(crate) async fn add_update_excluding(
         timeout,
         Out::Tail,
         true,
+        None,
     )
     .await?
     .0)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_with(
     program: &Path,
     args: &[&str],
@@ -332,6 +364,7 @@ async fn run_with(
     timeout: Duration,
     out_to: Out<'_>,
     magic: bool,
+    lines: Option<Lines>,
 ) -> Result<(ToolRun, Vec<u8>), EngineError> {
     let name = program
         .file_name()
@@ -362,8 +395,8 @@ async fn run_with(
     // the end of the tool is not the end of its pipes (`drain`).
     let (out, err) = (Kept::default(), Kept::default());
     let mut readers = tokio::task::JoinSet::new();
-    readers.spawn(read_end(child.stdout.take(), out.clone(), whole));
-    readers.spawn(read_end(child.stderr.take(), err.clone(), None));
+    readers.spawn(read_end(child.stdout.take(), out.clone(), whole, None));
+    readers.spawn(read_end(child.stderr.take(), err.clone(), None, lines));
     let ended = tokio::time::timeout(timeout, child.wait()).await;
     match ended {
         Ok(status) => {
@@ -430,10 +463,12 @@ fn text_of(kept: &Kept) -> String {
 /// `TOOL_OUTPUT_MAX_BYTES`: the start of a long output is dropped.
 /// `whole`: nothing is dropped, up to that many bytes; past them nothing
 /// more is kept, `over` is set, and the pipe is still read to its end so
-/// that the tool is not stopped by a full pipe.
-async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept, whole: Option<usize>) {
+/// that the tool is not stopped by a full pipe. With `lines`, each line
+/// goes there too, as `run_with_lines` says.
+async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept, whole: Option<usize>, mut lines: Option<Lines>) {
     let Some(mut pipe) = pipe else { return };
     let mut buf = [0u8; 8192];
+    let mut line = Vec::new();
     loop {
         match pipe.read(&mut buf).await {
             Ok(0) => {
@@ -443,20 +478,25 @@ async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept, w
                 break;
             }
             Ok(n) => {
-                let Ok(mut kept) = kept.lock() else { break };
-                match whole {
-                    Some(max) if kept.over || kept.bytes.len() + n > max => {
-                        kept.over = true;
-                        kept.bytes = Vec::new();
-                    }
-                    Some(_) => kept.bytes.extend_from_slice(&buf[..n]),
-                    None => {
-                        kept.bytes.extend_from_slice(&buf[..n]);
-                        if kept.bytes.len() > 2 * TOOL_OUTPUT_MAX_BYTES {
-                            let cut = kept.bytes.len() - TOOL_OUTPUT_MAX_BYTES;
-                            kept.bytes.drain(..cut);
+                {
+                    let Ok(mut kept) = kept.lock() else { break };
+                    match whole {
+                        Some(max) if kept.over || kept.bytes.len() + n > max => {
+                            kept.over = true;
+                            kept.bytes = Vec::new();
+                        }
+                        Some(_) => kept.bytes.extend_from_slice(&buf[..n]),
+                        None => {
+                            kept.bytes.extend_from_slice(&buf[..n]);
+                            if kept.bytes.len() > 2 * TOOL_OUTPUT_MAX_BYTES {
+                                let cut = kept.bytes.len() - TOOL_OUTPUT_MAX_BYTES;
+                                kept.bytes.drain(..cut);
+                            }
                         }
                     }
+                }
+                if let Some(hand) = lines.as_mut() {
+                    split_lines(&buf[..n], &mut line, hand);
                 }
             }
             Err(error) => {
@@ -466,6 +506,28 @@ async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept, w
                 }
                 break;
             }
+        }
+    }
+    if let Some(hand) = lines.as_mut()
+        && !line.is_empty()
+    {
+        hand(&String::from_utf8_lossy(&line));
+    }
+}
+
+/// Gives `hand` each line of `chunk` that ends in it, with what `line` held
+/// from the chunks before; keeps the rest in `line`. `\r` and `\n` end a
+/// line, and an empty line is no line. A UTF-8 character never holds either
+/// byte, so no character is cut here.
+fn split_lines(chunk: &[u8], line: &mut Vec<u8>, hand: &mut Lines) {
+    for &byte in chunk {
+        if byte == b'\r' || byte == b'\n' {
+            if !line.is_empty() {
+                hand(&String::from_utf8_lossy(line));
+                line.clear();
+            }
+        } else if line.len() < TOOL_OUTPUT_MAX_BYTES {
+            line.push(byte);
         }
     }
 }
@@ -710,7 +772,7 @@ mod tests {
     async fn fix_work_a_whole_output_is_all_of_it_or_an_error_past_its_limit() {
         let dir = std::env::temp_dir();
         let (sh, print) = (sh(), ["-c", "head -c 300000 /dev/zero"]);
-        let whole = |max| run_with(&sh, &print, &dir, &[], Duration::from_secs(30), Out::Whole(max), false);
+        let whole = |max| run_with(&sh, &print, &dir, &[], Duration::from_secs(30), Out::Whole(max), false, None);
         let (done, bytes) = whole(300_000).await.expect("it ran");
         assert!(done.success());
         assert_eq!((done.stdout.as_str(), bytes.len()), ("", 300_000));
@@ -787,5 +849,93 @@ mod tests {
         .expect_err("missing");
         assert_eq!(error.code, ErrorCode::ToolFailed);
         assert!(error.message.contains("did not start"), "{}", error.message);
+    }
+
+    /// CONTRACTS-17.md 3.2: each line of stderr comes while the tool runs,
+    /// split on `\r` and `\n`, and the answer keeps its stderr whole.
+    #[tokio::test]
+    async fn e1703_each_line_of_stderr_comes_while_the_tool_runs() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
+        let (into, mark) = (seen.clone(), dir.path().join("ended"));
+        // The first three lines come while the tool sleeps, before it
+        // writes the file `ended`; "two" comes in two writes, "last" with
+        // no line end.
+        let script = "printf 'one 1%%\\rone 2%%\\r\\n' >&2; printf 'two' >&2; printf '\\n' >&2; sleep 0.3; touch ended; printf 'last' >&2";
+        let run = run_with_lines(
+            &sh(),
+            &["-c", script],
+            dir.path(),
+            &[],
+            Duration::from_secs(10),
+            Box::new(move |line| {
+                if let Ok(mut seen) = into.lock() {
+                    seen.push((line.to_string(), mark.exists()));
+                }
+            }),
+        )
+        .await
+        .expect("it ran");
+        assert!(run.success());
+        assert_eq!(run.stderr, "one 1%\rone 2%\r\ntwo\nlast");
+        let seen = seen.lock().expect("lock").clone();
+        assert_eq!(
+            seen,
+            [
+                ("one 1%".to_string(), false),
+                ("one 2%".to_string(), false),
+                ("two".to_string(), false),
+                ("last".to_string(), true),
+            ]
+        );
+    }
+
+    /// Review of E1703: `run_with_lines` keeps the time limit of `run`, and
+    /// its kill of the whole group.
+    #[tokio::test]
+    async fn e1703_the_time_limit_still_kills_a_tool_that_hands_its_lines() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let into = seen.clone();
+        let script = "echo begun >&2; sleep 300 & echo $! > child.pid; wait";
+        let started = std::time::Instant::now();
+        let error = run_with_lines(
+            &sh(),
+            &["-c", script],
+            dir.path(),
+            &[],
+            Duration::from_secs(1),
+            Box::new(move |line| {
+                if let Ok(mut seen) = into.lock() {
+                    seen.push(line.to_string());
+                }
+            }),
+        )
+        .await
+        .expect_err("the limit");
+        assert_eq!(error.code, ErrorCode::ToolFailed);
+        assert!(error.message.contains("did not end in 1 seconds"), "{}", error.message);
+        assert!(started.elapsed() < Duration::from_secs(10), "it took {:?}", started.elapsed());
+        assert_eq!(*seen.lock().expect("lock"), ["begun"]);
+        let child: i32 = std::fs::read_to_string(dir.path().join("child.pid"))
+            .expect("pid")
+            .trim()
+            .parse()
+            .expect("a number");
+        let mut gone = false;
+        for _ in 0..100 {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &child.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .expect("kill")
+                .success();
+            if !alive {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(gone, "the child {child} of the tool lived on");
     }
 }

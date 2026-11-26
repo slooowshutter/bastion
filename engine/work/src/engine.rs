@@ -168,6 +168,8 @@ pub(crate) struct Inner {
     /// Part 13: the finder's answers, the runs in progress and the sessions
     /// of the database browser (CONTRACTS-13.md 3.2, 3.3, 3.10).
     pub(crate) data: crate::data::Data,
+    /// Part 17: the progress of each workspace and its loop (CONTRACTS-17.md 7.6).
+    pub(crate) progress: crate::progress::ProgressWatch,
     /// Part 19: the health of this machine, "Keep this Mac awake" and its
     /// restart (CONTRACTS-8.md section 19, `machine.rs`).
     pub(crate) machine: crate::machine::Machine,
@@ -528,6 +530,7 @@ impl Engine {
                 push_watches_host: std::sync::atomic::AtomicBool::new(false),
                 talks: Default::default(),
                 data: Default::default(),
+                progress: Default::default(),
                 machine: Default::default(),
             }),
         };
@@ -564,6 +567,11 @@ impl Engine {
         // 2. Orphans are named, never removed.
         for orphan in engine.orphans()? {
             tracing::warn!(%orphan, "an orphan of a workspace. Nothing is deleted");
+        }
+        // The login "GitHub on this machine" (CONTRACTS-17.md 4.1), before
+        // the git config of the organizations that get it.
+        if let Err(error) = engine.host_login().await {
+            tracing::warn!(%error, "the GitHub login of this machine could not be offered");
         }
         // 3. The git config of every organization.
         for organization in engine.store(|s| s.organizations())? {
@@ -609,8 +617,11 @@ impl Engine {
         }
         // Part 6: the ports of the workspaces, while a client watches.
         tokio::spawn(crate::ports::watch(Arc::downgrade(&engine.inner)));
+        crate::git_stream::watch_every_workspace(&engine);
         // Part 12 (CONTRACTS-12.md 10.2, 10.3), card E1204: the kept log level, and the retention of the logs.
         crate::logs::start(&engine);
+        // Part 17 (CONTRACTS-17.md 7.6), card E1712: the progress of every workspace, beside the engine.
+        crate::progress::start(&engine);
         // Part 19 (CONTRACTS-8.md 19.4), card E1903: "Keep this Mac awake" and the samples of the hot rule.
         crate::machine::start(&engine);
         // The terminal of a login that lived through the restart, or got a
@@ -963,8 +974,14 @@ impl Engine {
             upsert(&mut snapshot.workspaces, workspace, |old| {
                 old.workspace_id == workspace.workspace_id
             });
+            // Part 17 (CONTRACTS-17.md 7.6): an archived workspace has no progress.
+            if !crate::progress::has_progress_state(workspace) {
+                snapshot.workspace_progress.retain(|old| old.workspace_id != workspace.workspace_id);
+            }
             Some(Event::WorkspaceUpserted(workspace.clone()))
         });
+        // Part 17 (CONTRACTS-17.md 7.6): its `workspace_progress` follows.
+        self.inner.progress.changed(&workspace.workspace_id);
     }
 
     fn publish_organization(&self, organization: &pb::Organization) {
@@ -1043,7 +1060,7 @@ impl Engine {
         }
     }
 
-    async fn run(&self, body: Body, caller: &Caller) -> Result<Outcome, EngineError> {
+    async fn run(&self, body: Body, caller: &Caller, command_id: &str) -> Result<Outcome, EngineError> {
         let local = caller.local;
         match body {
             Body::ListFolder(list) => {
@@ -1071,23 +1088,7 @@ impl Engine {
                 .await?;
                 Ok(Outcome::Repos(pb::RepoList { repos }))
             }
-            Body::CloneProject(clone) => {
-                let mut env = self.logged_in_env(&clone.git_login_id).await?;
-                env.extend(organization_env(
-                    self.paths(),
-                    &self.organization_or_first(&clone.organization_id)?,
-                    "",
-                ));
-                let row = add_clone::clone_project(
-                    &self.add_context()?,
-                    &env,
-                    &clone.repo,
-                    &self.checked_projects_folder().await?,
-                    &clone.organization_id,
-                )
-                .await?;
-                self.added(&row).await
-            }
+            Body::CloneProject(clone) => self.clone_project(command_id, clone).await,
             Body::CreateProject(create) => {
                 let login_env = if create.git_login_id.is_empty() {
                     None
@@ -1261,6 +1262,8 @@ impl Engine {
             Body::LogFileAction(action) => self.log_file_action(action).await.map(Outcome::LogFiles),
             Body::SetLogSettings(set) => self.set_log_settings(set).await.map(Outcome::LogFiles),
             Body::ReadLogFile(read) => self.read_log_file(read).await.map(Outcome::LogChunk),
+            // Part 17, wave 2 (CONTRACTS-17.md 7.4), card E1712: `progress.rs`.
+            Body::AnswerTestItem(answer) => self.answer_test_item(&answer).await.map(|()| Outcome::Done(pb::Done {})),
             // Part 18 (CONTRACTS-18.md section 2), card E1803: `vault.rs`.
             Body::ListVault(_) => self.list_vault().await.map(Outcome::Vault),
             Body::SetVaultKey(set) => self.set_vault_key(set).await.map(Outcome::Vault),
@@ -1349,6 +1352,46 @@ impl Engine {
         Ok(logins::login_env(&folder))
     }
 
+    /// `clone_project` with its steps on the `host` stream (CONTRACTS-17.md
+    /// 3.2): `check` from the start (the login, the projects folder), then
+    /// `clone` and `open`. The steps change no snapshot.
+    async fn clone_project(&self, command_id: &str, clone: pb::CloneProject) -> Result<Outcome, EngineError> {
+        let registry = self.registry().clone();
+        let steps = add_clone::Steps::begin(
+            command_id,
+            &add_clone::CLONE_STEPS,
+            &self.inner.options.home,
+            Arc::new(move |steps| registry.publish(|_| Some(Event::CommandSteps(steps)))),
+        );
+        // `/opt/pitwall/state/…` is a path of the host too.
+        let root = self.paths().root();
+        steps.hide(root, "the engine folder");
+        if let Ok(resolved) = tokio::fs::canonicalize(root).await {
+            steps.hide(&resolved, "the engine folder");
+        }
+        let result = async {
+            let mut env = self.logged_in_env(&clone.git_login_id).await?;
+            env.extend(organization_env(
+                self.paths(),
+                &self.organization_or_first(&clone.organization_id)?,
+                "",
+            ));
+            let row = add_clone::clone_with_steps(
+                &self.add_context()?,
+                &env,
+                &clone.repo,
+                &self.checked_projects_folder().await?,
+                &clone.organization_id,
+                Some(&steps),
+            )
+            .await?;
+            self.added(&row).await
+        }
+        .await;
+        steps.end(&result);
+        result
+    }
+
     /// After a project was added: its event, and the workspace of a plain folder.
     async fn added(&self, row: &ProjectRow) -> Result<Outcome, EngineError> {
         let project = self.publish_project(row).await;
@@ -1433,6 +1476,8 @@ impl Engine {
             })?;
             self.registry().publish(|snapshot| {
                 snapshot.workspaces.retain(|old| old.workspace_id != workspace.workspace_id);
+                // Part 17 (CONTRACTS-17.md 6.1): its progress goes with it.
+                snapshot.workspace_progress.retain(|old| old.workspace_id != workspace.workspace_id);
                 Some(Event::WorkspaceRemoved(pb::Removed {
                     id: workspace.workspace_id.clone(),
                 }))
@@ -1503,6 +1548,48 @@ impl Engine {
         self.write_gitconfig(&organization)?;
         self.publish_organization(&organization);
         Ok(organization)
+    }
+
+    /// The login "GitHub on this machine" (CONTRACTS-17.md 4.1): the host
+    /// user's own `gh`, so a login that the machine has needs no new one.
+    /// When `~/.config/gh` is a folder, its folder in `state/gh/` is a link
+    /// to it and its row is there, and every organization with no login
+    /// gets it, with its event. Made at each start; never removed.
+    async fn host_login(&self) -> Result<(), EngineError> {
+        let own = self.inner.options.home.join(".config/gh");
+        if !logins::link_host_login(&own, &self.paths().gh_login(logins::HOST_LOGIN_ID)).await? {
+            return Ok(());
+        }
+        if self.store(|s| s.git_login(logins::HOST_LOGIN_ID))?.is_none() {
+            // A name is unique in any case of its letters (`NOCASE`): a
+            // login of the owner can have this one already.
+            let taken: Vec<String> = self.store(|s| s.git_logins())?.into_iter().map(|row| row.name).collect();
+            let free = |name: &String| !taken.iter().any(|old| old.eq_ignore_ascii_case(name));
+            let name = std::iter::once(logins::HOST_LOGIN_NAME.to_string())
+                .chain((2..).map(|number| format!("{} ({number})", logins::HOST_LOGIN_NAME)))
+                .find(free)
+                .unwrap_or_else(|| logins::HOST_LOGIN_NAME.to_string());
+            self.store(|s| {
+                s.insert_git_login(&GitLoginRow {
+                    git_login_id: logins::HOST_LOGIN_ID.to_string(),
+                    name,
+                    created_ms: now_ms(),
+                })
+            })?;
+        }
+        for mut organization in self.store(|s| s.organizations())? {
+            if !organization.git_login_id.is_empty() {
+                continue;
+            }
+            organization.git_login_id = logins::HOST_LOGIN_ID.to_string();
+            match self.store(|s| s.update_organization(&organization)) {
+                Ok(()) => self.publish_organization(&organization),
+                Err(error) => {
+                    tracing::warn!(%error, organization = %organization.name, "an organization did not get the GitHub login of this machine")
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn create_git_login(&self, name: &str) -> Result<pb::GitLogin, EngineError> {
@@ -1739,7 +1826,7 @@ impl Engine {
         let ran = again.is_none();
         let result = match again {
             Some(result) => result,
-            None => answer(self.run(body, caller).await),
+            None => answer(self.run(body, caller, &command_id).await),
         };
         if ran
             && stored
