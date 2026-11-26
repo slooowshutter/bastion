@@ -94,7 +94,8 @@
 //! - `error` (schema): `notice` with `params.error.message`, level
 //!   `WARNING` when `params.willRetry` is true, else `ERROR`, with no
 //!   action. The decoder keeps `params.error.codexErrorInfo` of the open
-//!   turn when `willRetry` is false, for 12.4.
+//!   turn when `willRetry` is false, for 12.4. With `willRetry` true, an
+//!   `api_retry` follows the notice (CONTRACTS-3.md 5.11, to-do 24).
 //! - `mcpServer/startupStatus/updated` with `params.name` `pitwall` and
 //!   `params.status` `failed`: `notice` level `ERROR`, text "The tools of
 //!   Bastion did not start in this chat.", action `retry`. Every other
@@ -155,7 +156,9 @@ use crate::tools::{CODEX_APPLY_PATCH, CODEX_SHELL};
 ///
 /// 2: the notes `hub_approval` and `nested_run` (CONTRACTS-4.md 9 rule 9,
 /// 22.6; card E417), read by `notes_events`.
-pub const DECODER_VERSION: u32 = 2;
+/// 3: an `error` notification with `willRetry` true also gives `api_retry`
+/// (CONTRACTS-3.md 5.11).
+pub const DECODER_VERSION: u32 = 3;
 
 /// What the decoder keeps of one tool call of the open turn with no result
 /// yet. No output, no full input: only what a later approval or the end of
@@ -1091,7 +1094,12 @@ impl Decoder {
         } else {
             pb::NoticeLevel::Error
         };
-        vec![notice(ts_ms, &self.state.turn_id(), raw_ref, level, message)]
+        let retry = will_retry.then(|| api_retry_of(error, &message));
+        let mut events = vec![notice(ts_ms, &self.state.turn_id(), raw_ref, level, message)];
+        if let Some(retry) = retry {
+            events.push(make(ts_ms, &self.state.turn_id(), "", raw_ref, Body::ApiRetry(retry)));
+        }
+        events
     }
 
     fn frame_mcp_startup(&mut self, params: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
@@ -1332,6 +1340,38 @@ fn mcp_output(item: &Value) -> String {
                 .join("\n")
         })
         .unwrap_or_default()
+}
+
+/// The `api_retry` event of an `error` notification with `willRetry` true
+/// (CONTRACTS-3.md 5.11): the count of its text ("Reconnecting... 2/5"),
+/// else 0 and 0; the `httpStatusCode` of its `codexErrorInfo`, else 0; its
+/// `additionalDetails` as the error, else its text. Codex says no wait.
+fn api_retry_of(error: &Value, message: &str) -> pb::ApiRetry {
+    let (attempt, max_retries) = retry_count(message).unwrap_or((0, 0));
+    let error_status = error
+        .get("codexErrorInfo")
+        .and_then(Value::as_object)
+        .and_then(|info| info.values().find_map(|variant| get_u64(variant, "httpStatusCode")))
+        .map(|status| u32::try_from(status).unwrap_or(0))
+        .unwrap_or(0);
+    let details = get_str(error, "additionalDetails");
+    pb::ApiRetry {
+        attempt,
+        max_retries,
+        retry_delay_ms: 0,
+        error_status,
+        error: if details.is_empty() { message } else { details }.to_string(),
+        message: message.to_string(),
+    }
+}
+
+/// The first `<n>/<m>` of a text, two whole numbers: "Reconnecting...
+/// 2/5" gives 2 and 5. `None` when the text has none.
+fn retry_count(text: &str) -> Option<(u32, u32)> {
+    text.split(|c: char| !c.is_ascii_digit() && c != '/').find_map(|word| {
+        let (attempt, max) = word.split_once('/')?;
+        Some((attempt.parse().ok()?, max.parse().ok()?))
+    })
 }
 
 fn joined_text(list: Option<&Value>) -> String {

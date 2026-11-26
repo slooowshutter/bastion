@@ -985,7 +985,8 @@ public final class ChatListView: NSView {
                 ids.append(reasoning.id)
             // Card A1201: the steps of a start: its folded line, and the
             // row of the start that runs (`start-<start_id>#mcp.<status>`).
-            case .working(let working) where working.id == key || working.start.map({ $0.key == base }) == true:
+            // Card A1901: the tries of a retry (`working#<ts_ms>`).
+            case .working(let working) where working.id == key || working.id == base || working.start.map({ $0.key == base }) == true:
                 ids.append(working.id)
             default:
                 break
@@ -1136,6 +1137,7 @@ public final class ChatListView: NSView {
         case .notice(let notice): return noticeHeight(notice.text)
         case .restored(let restored): return noticeHeight(restored.text)
         case .working(let working):
+            if let retry = working.retry { return RetryLineView.height(retry, open: currentExpanded.contains(retry.key)) }
             guard let start = working.start else { return Theme.Chat.workingLineHeight }
             return StartStepsView.height(start, width: width, open: startIsOpen(working, start), expanded: currentExpanded, fullLog: logChat != nil)
         }
@@ -1202,6 +1204,12 @@ public final class ChatListView: NSView {
             return makeNotice(notice.text, level: notice.level)
         case .restored(let restored): return makeNotice(restored.text, level: .info)
         case .working(let working):
+            if let retry = working.retry {
+                // Card A1901: the retry line, in place of "Working".
+                let view = RetryLineView(retry: retry, open: currentExpanded.contains(retry.key), width: width)
+                view.onToggle = { [weak self] in self?.onAction?(.toggle(retry.key)) }
+                return view
+            }
             guard let start = working.start else { return makeWorking(working) }
             return StartStepsView.make(
                 working, start: start, width: width, open: startIsOpen(working, start), expanded: currentExpanded, fullLog: logChat

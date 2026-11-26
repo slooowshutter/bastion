@@ -22,7 +22,8 @@ pub struct Spec {
     /// The folder of the workspace.
     pub cwd: PathBuf,
     /// Variables on top of the environment of the engine. Of the engine's
-    /// own, `CLAUDECODE` and every `CLAUDE_CODE_*` are removed.
+    /// own, `CLAUDECODE` and every `CLAUDE_CODE_*` that this list does not
+    /// set are removed.
     pub env: Vec<(String, String)>,
     /// `CLAUDE_CONFIG_DIR`. `None`: the default folder of the agent, and
     /// the variable is not set at all (CONTRACTS-3.md 3.2).
@@ -148,7 +149,7 @@ impl AgentProcess {
             .args(arguments(spec))
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
-        clean_env(&mut command, spec.config_dir.as_deref());
+        clean_env(&mut command, spec.config_dir.as_deref(), &spec.env);
         spawn(command, program, chat_id)
     }
 
@@ -245,11 +246,14 @@ impl AgentProcess {
 /// The environment of a `claude` process: of the engine's own variables,
 /// `CLAUDECODE` and every `CLAUDE_CODE_*` are removed (an engine that was
 /// started inside another agent must not pass the settings of that agent
-/// on), and `CLAUDE_CONFIG_DIR` is `config_dir`, or not set at all.
-pub(crate) fn clean_env(command: &mut Command, config_dir: Option<&Path>) {
+/// on), but for those that `keep` sets: the engine's choice, or the
+/// workspace's (`CLAUDE_CODE_MAX_RETRIES`, CONTRACTS-3.md 5.11 rule 6). And
+/// `CLAUDE_CONFIG_DIR` is `config_dir`, or not set at all.
+pub(crate) fn clean_env(command: &mut Command, config_dir: Option<&Path>, keep: &[(String, String)]) {
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy();
-        if text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_") {
+        let kept = keep.iter().any(|(key, _)| *key == text);
+        if (text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_")) && !kept {
             command.env_remove(&name);
         }
     }

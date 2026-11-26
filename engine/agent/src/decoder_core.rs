@@ -314,10 +314,12 @@ mod tests {
     use crate::{acp, claude, codex};
 
     /// States that the decoders wrote before this core: each loads, gives
-    /// the same text again, and keeps its limit.
+    /// the same text again, and keeps its limit. Their versions are those
+    /// of now: CONTRACTS-3.md 5.11 made Claude 6 and Codex 3 with no change
+    /// of the layout.
     #[test]
     fn agent_a_state_of_before_the_shared_core_writes_the_same_bytes() {
-        let claude = r#"{"decoder_version":5,"native_session_id":"s","turn":{"turn_id":"t1","prompt_id":"p1","interrupted":false,"tool_calls":{"toolu_1":{"name":"Write","title":"a.txt","parent":"","denied":false}},"approvals":{"r1":"toolu_1"},"msg_counts":{"msg_1":1},"rejected":false,"worked":true},"totals":{"m":{"input":3,"cache_read":null,"cache_write":1,"output":2,"cost":0.5}},"limit":{"turn_id":"t0","worked":false,"wait":5556},"last":["t0",false],"host":"h","account":"a"}"#;
+        let claude = r#"{"decoder_version":6,"native_session_id":"s","turn":{"turn_id":"t1","prompt_id":"p1","interrupted":false,"tool_calls":{"toolu_1":{"name":"Write","title":"a.txt","parent":"","denied":false}},"approvals":{"r1":"toolu_1"},"msg_counts":{"msg_1":1},"rejected":false,"worked":true},"totals":{"m":{"input":3,"cache_read":null,"cache_write":1,"output":2,"cost":0.5}},"limit":{"turn_id":"t0","worked":false,"wait":5556},"last":["t0",false],"host":"h","account":"a"}"#;
         let decoder = claude::decode::Decoder::from_state(claude).expect("a Claude state");
         assert_eq!(decoder.state(), claude);
         let wanted = LimitTurn {
@@ -327,7 +329,7 @@ mod tests {
         };
         assert_eq!(decoder.limit_turn(), Some(wanted));
 
-        let codex = r#"{"decoder_version":2,"native_session_id":"s","model":"gpt","turn":{"turn_id":"t1","prompt_id":"p1","native_turn":"n","model":"gpt","calls":{"exec-1":{"name":"shell","title":"ls","kind":4,"denied":false,"server":"","changes":null,"order":0}},"approvals":{"1:0":{"id":0,"item_id":"exec-1"},"hub-1":{"id":null,"item_id":""}},"usage":{"input_new":0,"cache_read":0,"cache_write":0,"output":0,"reasoning":0,"context_window":null,"saw":false},"worked":true,"codex_error_info":"","next_order":1},"open_requests":{"7":"turn/start"},"process_count":1,"limit":null,"last":["t0",true]}"#;
+        let codex = r#"{"decoder_version":3,"native_session_id":"s","model":"gpt","turn":{"turn_id":"t1","prompt_id":"p1","native_turn":"n","model":"gpt","calls":{"exec-1":{"name":"shell","title":"ls","kind":4,"denied":false,"server":"","changes":null,"order":0}},"approvals":{"1:0":{"id":0,"item_id":"exec-1"},"hub-1":{"id":null,"item_id":""}},"usage":{"input_new":0,"cache_read":0,"cache_write":0,"output":0,"reasoning":0,"context_window":null,"saw":false},"worked":true,"codex_error_info":"","next_order":1},"open_requests":{"7":"turn/start"},"process_count":1,"limit":null,"last":["t0",true]}"#;
         let decoder = codex::decode::Decoder::from_state(codex).expect("a Codex state");
         assert_eq!(decoder.state(), codex);
         assert_eq!(decoder.limit_turn(), None);

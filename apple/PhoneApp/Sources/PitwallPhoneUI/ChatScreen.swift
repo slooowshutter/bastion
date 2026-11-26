@@ -38,6 +38,12 @@ struct ChatScreen: View {
     /// The chat was just made on the screen before (a workspace with no chat):
     /// the composer takes the keyboard when it opens.
     var focusOnOpen = false
+    /// Card A1901. The retry line of the sample, for its picture; a chat of
+    /// a host takes `values.retry`. `retryNow` is the clock of its countdown,
+    /// and `retryOpen` shows its tries.
+    var retry: RetryRow? = nil
+    var retryNow: @Sendable () -> Date = { Date() }
+    var retryOpen = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -56,6 +62,9 @@ struct ChatScreen: View {
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                 .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
+            if let retry = live.map(\.values.retry) ?? retry {
+                RetryLineBar(retry: retry, now: retryNow, open: retryOpen)
+            }
             if live?.values.catchingUp == true { CatchingUpBar() }
             Composer(model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats)
         }

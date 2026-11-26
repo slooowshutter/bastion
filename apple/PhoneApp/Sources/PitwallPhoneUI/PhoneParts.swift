@@ -384,6 +384,9 @@ struct WorkspacesActions: Sendable {
     /// Card A725. The close button of the banner of a newer host:
     /// `PhoneModel.closeNewerBanner(recordID)`.
     var closeNewer: @MainActor @Sendable (_ recordID: String) -> Void = { _ in }
+    /// Card A1903. The health of each paired Mac, under its row of the
+    /// Machines sheet, and its restart. Nil: the sheet shows none.
+    var machineHealth: PhoneMachineHealth?
 
     /// Actions that do nothing: the pictures.
     static let none = WorkspacesActions(open: { _ in }, tryAgain: { _ in }, pairAgain: { _ in }, openSettings: {})
@@ -460,6 +463,9 @@ struct ChatValues: Equatable, Sendable {
     /// Card A725. The banner of the host of this chat when it is newer than
     /// this app, at the top of the chat.
     var newerHost: NewerHostBanner? = nil
+    /// Card A1901. The retry line above the composer while the agent retries
+    /// a request and its newest try shows (`RetryLine.shows`), or nil.
+    var retry: RetryRow? = nil
     /// The connection to the host of this chat is ready. False: Stop sends
     /// nothing and says so. A stop that waited for the connection would end
     /// whatever turn runs when it comes back, maybe one started on the Mac.

@@ -899,21 +899,31 @@ public final class ChatController {
         defaults?.removeObject(forKey: Self.selectedKey(workspaceID))
     }
 
-    /// What the shell model shows of a chat with a pane.
-    private func shellKey(_ slot: ChatPaneSlot) -> [AgentDot] {
-        [record(of: slot.chat).map { dot(of: $0) } ?? .idle]
+    /// What the shell model shows of a chat with a pane: its dot, and
+    /// whether it retries (card A1901: the line at the top of the window
+    /// and the mark of its workspace).
+    private struct ShellKey: Equatable {
+        var dot: AgentDot
+        var retrying: Bool
+    }
+
+    private func shellKey(_ slot: ChatPaneSlot) -> ShellKey {
+        let record = self.record(of: slot.chat)
+        return ShellKey(
+            dot: record.map { dot(of: $0) } ?? .idle, retrying: record.map { isRetrying($0, onHost: slot.chat.hostID) } ?? false)
     }
 
     /// The state of a chat with a pane changed. Its pane is drawn again.
-    /// The whole shell only when its dot changed: a text that streams
-    /// changes many times each second.
-    private func stateChanged(_ slot: ChatPaneSlot, from before: [AgentDot]) {
+    /// The whole shell only when what it shows of the chat changed: a text
+    /// that streams changes many times each second.
+    private func stateChanged(_ slot: ChatPaneSlot, from before: ShellKey) {
         if inOnePass({ paneChanged(slot, from: before) }) { changed() }
     }
 
-    /// Draws the pane of a chat whose state changed. True when its dot
-    /// changed: then the owner draws the whole shell, the pane with it.
-    private func paneChanged(_ slot: ChatPaneSlot, from before: [AgentDot]) -> Bool {
+    /// Draws the pane of a chat whose state changed. True when what the
+    /// shell shows of it changed: then the owner draws the whole shell,
+    /// the pane with it.
+    private func paneChanged(_ slot: ChatPaneSlot, from before: ShellKey) -> Bool {
         slot.rowsAreStale = true
         if windowIsKey() { markSeen(slot.chat) }
         guard shellKey(slot) == before else { return true }

@@ -67,7 +67,7 @@ pub async fn run(spec: &ProbeSpec, wait: Duration) -> Result<String, ProbeError>
         .process_group(0)
         .kill_on_drop(true);
     // As for a chat (section 6.2).
-    clean_env(&mut command, spec.config_dir.as_deref());
+    clean_env(&mut command, spec.config_dir.as_deref(), &[]);
     let mut child = command.spawn().map_err(ProbeError::Spawn)?;
     let group = child.id();
     let talk = async {
