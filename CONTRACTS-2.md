@@ -32,7 +32,7 @@ PRAGMA busy_timeout = 5000;
 ```
 
 - The schema is the files `engine/migrations/NNNN_<name>.sql`, in the order of their number. `PRAGMA user_version` holds the number of the last file that ran. A start runs every file with a higher number, each in one transaction with its `user_version`.
-- A database with a `user_version` above the last file of this build stops the engine with an error. The engine never changes a database that a newer build wrote.
+- A database with a `user_version` above the last file of this build is used as it is when every newer file only adds, and stops the engine with an error otherwise (2.1). The engine never changes a database that a newer build wrote.
 - A file that ran once is never changed. A change of the schema is a new file. `0001_part2.sql` is frozen from the first deploy of part 2 (12 Nov 2026) on.
 - One connection behind one lock. Every call of the store is a short blocking call. Async code may make it directly, with the lock held for that one call and never across an `await`. That is the exception to rule 9 of AGENTS.md for the store. No SQL is written outside the crate `pitwall-store`.
 - Lists (`copy_list`, `shared_folders`, `rebuildable`) are JSON arrays of text in one column.
@@ -58,6 +58,21 @@ Not in part 2: chats, checkpoints and usage. Part 3 adds them with its own migra
 **The first start.** A new store gets one organization with the name "Personal" and the fixed ID `00000000-0000-4000-8000-000000000001`, so that it is the same organization on every host (section 12, item 5). A store with no organization cannot exist.
 
 **The move from the state file (P2.3).** When `state/engine.json` exists and the store has no `host_id`, the engine copies the host ID, the start count, the terminals and the stored results into the store in one transaction, and then renames the file to `engine.json.moved`. From then on the engine never reads it again.
+
+### 2.1 The record of the migrations, and an older build (card E1902, to-do 13)
+
+An update of the engine can be undone without losing data. The gate allows only migrations that add (`scripts/migrations-check.py`), so an older build can use a newer database as it is. No migration is undone.
+
+- **A version is a place.** The version of a migration is its place in the list `MIGRATIONS` of `engine/store/src/lib.rs`, from 1, not the number in its file name. `MIGRATION_FILES` names the file of each place.
+- **The table `schema_migrations`.** One row for each version: `version` (the key), `file` (its file name), `sha256` (of the text of the file, lower-case hex), `additive` (1 when the file only adds, by the rule of `migrations-check.py`), `build` (the build of the engine that ran it), `ran_ms`. STRICT. `Store::open` makes it with `CREATE TABLE IF NOT EXISTS`; it is not a file of `MIGRATIONS`.
+- **The versions before it.** At an open, each version up to `user_version` with no row gets one, with `build` "unknown" and `ran_ms` 0, in one transaction with the table.
+- **A migration and its row.** Each migration that runs writes its row in its own transaction, with the file and its `user_version`. A migration that fails leaves no row and the old version.
+- **The check after a migration.** When a migration ran, `PRAGMA integrity_check` and `PRAGMA foreign_key_check` must pass. When one fails, the open stops with an error that says which, and the backup written before the migration (`<file>.v<version>.bak`, below) is put back in the place of the database: a copy beside it, renamed over it, after the `-wal` and `-shm` files are gone. The backup stays. A new database has no backup to put back, and the error says so.
+- **An older build on a newer database.** When `user_version` is above the version of the build, the build reads the rows of the versions above its own, and changes nothing:
+  - Each of them has its row, and each says `additive` 1: the build uses the database as it is. It runs no migration, writes no row, leaves `user_version` and the newer tables and columns alone, and logs one line that says so. `pitwall doctor` is green for the store then, and says that the store is of a newer build.
+  - A version with no row (or no table at all), or a row with `additive` 0: the engine does not start. The error names the version of the database, the version of the build, the first version that fails and why, and the backups beside the database ("The backups beside it: pitwall.db.v12.bak, pitwall.db.v13.bak." or "There is no backup beside it."). Never a silent start on a schema the build does not know.
+- **The backups.** `Store::open` writes `<file>.v<version>.bak` with `VACUUM INTO` before it migrates a database of a version above 0 and below its own, and keeps the three of highest version (unchanged).
+- **The engine to go back to**: CONTRACTS-8.md 5.6.
 
 ## 3. Data
 

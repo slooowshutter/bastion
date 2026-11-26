@@ -123,7 +123,8 @@ use crate::tools::Family;
 /// 4: the notes `hub_approval` and `nested_run` (CONTRACTS-4.md 9 rule 9).
 /// 5: the note `start_steps`, a login that failed as an ERROR notice, and a
 /// `result` with `is_error` as a FAILED turn (CONTRACTS-12.md 2.3, section 7).
-pub const DECODER_VERSION: u32 = 5;
+/// 6: `system` `api_retry` as an `api_retry` event (CONTRACTS-3.md 5.11).
+pub const DECODER_VERSION: u32 = 6;
 
 /// The action of the notice of a login that failed (CONTRACTS-5.md 18.6).
 const LOGIN: &str = "login";
@@ -444,6 +445,7 @@ impl Decoder {
             Some("init") => self.frame_init(obj, ts_ms, raw_ref),
             Some("session_state_changed") | Some("status") => Vec::new(),
             Some("thinking_tokens") => self.frame_thinking_tokens(obj, ts_ms),
+            Some("api_retry") => vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::ApiRetry(api_retry_of(obj)))],
             _ => vec![raw_event(ts_ms, &raw_native_type(obj), raw_ref)],
         }
     }
@@ -1056,6 +1058,21 @@ fn raw_native_type(obj: &Value) -> String {
     match subtype {
         Some(subtype) => format!("{native}/{subtype}"),
         None => native.to_string(),
+    }
+}
+
+/// A `system` `api_retry` frame (CONTRACTS-3.md 5.11): its five keys as
+/// they are. A key that is missing, `null` or of another type is 0 or empty;
+/// a count above `u32::MAX` is `u32::MAX`.
+fn api_retry_of(obj: &Value) -> pb::ApiRetry {
+    let count = |key: &str| get_u64(obj, key).map(|value| u32::try_from(value).unwrap_or(u32::MAX)).unwrap_or(0);
+    pb::ApiRetry {
+        attempt: count("attempt"),
+        max_retries: count("max_retries"),
+        retry_delay_ms: get_u64(obj, "retry_delay_ms").unwrap_or(0),
+        error_status: count("error_status"),
+        error: get_str(obj, "error").to_string(),
+        message: String::new(),
     }
 }
 

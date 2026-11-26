@@ -274,6 +274,14 @@ impl Body {
             Body::ReadXMedia(_) => v2("read_x_media").app_only(),
             Body::StartBuild(_) => v2("start_build").app_only(),
             Body::ListAsks(_) => v2("list_asks").app_only(),
+            // Part 19 (CONTRACTS-8.md 19.1): `sysctl`, `ps`, `pmset`,
+            // `fdesetup` and `defaults`, each up to `MACHINE_READ_TIMEOUT`.
+            // An agent on the host speaks as `cli`: it may read the health,
+            // and never restart the Mac or change how it sleeps.
+            Body::ReadMachineHealth(_) => v2("read_machine_health").beside(),
+            Body::SetKeepAwake(_) => v2("set_keep_awake").beside().app_only(),
+            Body::RestartMachine(_) => v2("restart_machine").beside().app_only(),
+            Body::CancelRestart(_) => v2("cancel_restart").beside().app_only(),
         }
     }
 }

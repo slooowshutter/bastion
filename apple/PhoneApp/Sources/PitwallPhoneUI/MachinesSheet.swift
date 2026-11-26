@@ -88,39 +88,18 @@ struct MachinesSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            head
+            MachinesSheetHead { dismiss() }
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    WorkspaceGroupHead(title: "Macs", count: machines.count, first: true)
-                    ForEach(machines) { mac in
-                        MachineRowView(
-                            glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: mac.stateWord,
-                            stateColor: mac.stateColor, pulses: mac.link == .connecting, address: mac.address, workLine: mac.workLine
-                        )
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(mac.spoken)
-                        .accessibilityIdentifier("machines.row.\(mac.recordID)")
-                        if case .problem(let row) = mac.link {
-                            PairedHostRowView(
-                                row: PairedHostRow(recordID: mac.recordID, name: mac.machine.name, row: row), actions: actions, backdrop: C.surface)
-                        }
-                    }
-                    WorkspaceGroupHead(title: "Phones", count: 1, first: false)
-                    MachineRowView(
-                        glyph: "iphone", tint: C.soft, name: "This iPhone", stateWord: "Screen only", stateColor: C.mute, pulses: false, address: "",
-                        workLine: "Work runs on your Macs"
-                    )
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("This iPhone, screen only. Work runs on your Macs.")
-                    .accessibilityIdentifier("machines.thisPhone")
-                }
+                MachinesSheetList(machines: machines, actions: actions)
             }
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.surface.ignoresSafeArea())
-        // A Mac that does not answer adds its card: the half sheet would cut the list.
-        .presentationDetents(machines.contains(where: \.isDown) ? [.large] : [.medium, .large])
+        // Card A1903: each connected Mac's health, read as the sheet opens.
+        .task { actions.machineHealth?.readAll(machines) }
+        // A Mac that does not answer adds its card, and each Mac its health (card A1903): the half sheet would cut the list.
+        .presentationDetents(machines.contains(where: \.isDown) || actions.machineHealth != nil ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)
@@ -128,15 +107,20 @@ struct MachinesSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.machines")
     }
+}
 
-    private var head: some View {
+/// The title of the sheet and its "Done".
+struct MachinesSheetHead: View {
+    var done: () -> Void
+
+    var body: some View {
         HStack(spacing: 0) {
             Text("Machines")
                 .phoneFont(N.titleSize, .semibold)
                 .foregroundStyle(C.text)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: N.gap)
-            Button("Done") { dismiss() }
+            Button("Done", action: done)
                 .phoneFont(N.cancelSize, .medium)
                 .foregroundStyle(C.soft)
                 .frame(minHeight: PhoneTheme.Metric.tap)
@@ -146,6 +130,48 @@ struct MachinesSheet: View {
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.top, N.headTop)
         .frame(minHeight: N.headHeight)
+    }
+}
+
+/// The list of the sheet: the Macs, each with its row of 5.3 when it does not answer and its health (card A1903),
+/// then this iPhone. Its own view, so a picture draws it with no scroll view (card A1903).
+struct MachinesSheetList: View {
+    var machines: [PhoneMachineRow]
+    var actions: WorkspacesActions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            WorkspaceGroupHead(title: "Macs", count: machines.count, first: true)
+            ForEach(machines) { mac in
+                // Card A1903: a Mac gone while it restarts says so, not "Not connected".
+                let track = actions.machineHealth?.entry(mac.recordID).track
+                let restarting = track?.leftAt != nil && track?.backHealth == nil
+                MachineRowView(
+                    glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: restarting ? "Restarting…" : mac.stateWord,
+                    stateColor: restarting ? C.blue : mac.stateColor, pulses: restarting || mac.link == .connecting, address: mac.address,
+                    workLine: mac.workLine
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(mac.spoken)
+                .accessibilityIdentifier("machines.row.\(mac.recordID)")
+                // Card A1903: a Mac that went away while it restarts shows its restart, not "Can't reach".
+                if case .problem(let row) = mac.link, actions.machineHealth?.entry(mac.recordID).track.leftAt == nil {
+                    PairedHostRowView(
+                        row: PairedHostRow(recordID: mac.recordID, name: mac.machine.name, row: row), actions: actions, backdrop: C.surface)
+                }
+                if let health = actions.machineHealth {
+                    MachineHealthPanel(store: health, mac: mac)
+                }
+            }
+            WorkspaceGroupHead(title: "Phones", count: 1, first: false)
+            MachineRowView(
+                glyph: "iphone", tint: C.soft, name: "This iPhone", stateWord: "Screen only", stateColor: C.mute, pulses: false, address: "",
+                workLine: "Work runs on your Macs"
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("This iPhone, screen only. Work runs on your Macs.")
+            .accessibilityIdentifier("machines.thisPhone")
+        }
     }
 }
 

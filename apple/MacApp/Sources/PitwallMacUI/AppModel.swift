@@ -1809,6 +1809,10 @@ public final class AppModel {
         if host.model != model {
             host.model = model
         }
+        // Card A1901. The line of many chats that retry; no notification for a retry.
+        dock.setRetryBanner(RetryLine.banner(retrying: chat.retryingChats())) { [weak self] in
+            if let url = URL(string: RetryLine.statusPage) { self?.chat.openLink(url) }
+        }
         // Card A725. The banner of the host of the window, when it is newer than this app.
         let newer = model.headerHostID.flatMap { id in newerHosts.shown.contains(id) ? hosts[id].map { (id: id, name: $0.record.name) } : nil }
         dock.setNewerHost(newer.map { Self.newerText($0.name) }) { [weak self] in

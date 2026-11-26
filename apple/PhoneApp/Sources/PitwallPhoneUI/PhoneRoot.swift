@@ -20,6 +20,9 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     case workspaces
     /// One chat, with an approval that waits.
     case chat
+    /// Card A1901: the same chat while its agent retries a request at an
+    /// overloaded Anthropic.
+    case chatRetry = "chat-retry"
     /// One terminal of a workspace.
     case terminal
     /// Card A1001: the Ideas tab with its ideas.
@@ -56,6 +59,13 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     /// Card A3101: the machines sheet over the workspaces, one Mac connected
     /// and one that does not answer.
     case machines
+    /// Card A1903: charlot in the machines sheet, sick (fseventsd), with
+    /// "Restart this Mac".
+    case machinesSick = "machines-sick"
+    /// charlot gone while it restarts.
+    case machinesRestarting = "machines-restarting"
+    /// charlot back, with its checks.
+    case machinesBack = "machines-back"
     /// Card A1803 (CONTRACTS-18.md 7): ideas and posts of X in one list.
     case ideasX = "ideas-x"
     /// A post with four photos.
@@ -81,11 +91,15 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .ideasPhotos: PhoneIdeaPhotosSample.list
         case .ideasX: PhoneXSample.list()
         case .asks: PhoneXSample.asksPage
-        case .workspaces, .chat, .terminal, .idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard,
-            .addToIdea, .machines, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt:
+        case .workspaces, .chat, .chatRetry, .terminal, .idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
+            .photoViewer, .screenshotCard, .addToIdea, .machines, .machinesSick, .machinesRestarting, .machinesBack, .xPostPhotos,
+            .xPostVideo, .xPostQuote, .buildIt:
             nil
         }
     }
+
+    /// The pictures of the machines sheet (cards A3101 and A1903).
+    static let machinesPictures: [PhoneScreen] = [.machines, .machinesSick, .machinesRestarting, .machinesBack]
 
     /// The screens over the Ideas tab that `--screen` opens with no tab.
     static let overIdeas: [PhoneScreen] = [
@@ -111,6 +125,10 @@ extension PhoneScreen {
         switch self {
         case .workspaces: WorkspacesScreen().phoneTabBar(.workspaces)
         case .chat: ChatScreen()
+        case .chatRetry:
+            ChatScreen(
+                tabs: PhoneChatSample.retryTabs, blocks: PhoneChatSample.retryBlocks, retry: PhoneChatSample.retry,
+                retryNow: { PhoneChatSample.retryNow })
         case .terminal: TerminalScreen()
         case .ideas, .ideasEmpty, .ideasTalking, .ideasTalks, .ideasOffline, .ideasPhotos, .ideasX, .asks:
             IdeasScreen(values: ideasSample ?? PhoneIdeasSample.empty).phoneTabBar(.ideas, talking: self == .ideasTalking)
@@ -169,6 +187,13 @@ extension PhoneScreen {
                 WorkspacesScreen(machines: PhoneSample.machines).phoneTabBar(.workspaces)
             } sheet: {
                 MachinesSheet(machines: PhoneSample.machines)
+            }
+        case .machinesSick, .machinesRestarting, .machinesBack:
+            let kind: MachineHealthSample.Case = self == .machinesSick ? .sick : self == .machinesRestarting ? .restarting : .back
+            PhoneSheetPicture {
+                WorkspacesScreen(machines: [PhoneSample.charlotRow(kind)]).phoneTabBar(.workspaces)
+            } sheet: {
+                MachinesSheet(machines: [PhoneSample.charlotRow(kind)], actions: PhoneSample.healthActions(kind))
             }
         }
     }
@@ -297,11 +322,12 @@ public struct PhoneRoot: View {
         let id = PhoneSample.chatWorkspace.id
         switch screen {
         case .workspaces: return []
-        case .chat: return [.chat(id)]
+        case .chat, .chatRetry: return [.chat(id)]
         case .terminal: return [.chat(id), .terminal(id)]
         // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
         case .ideas, .ideasEmpty, .ideasTalking, .idea, .ideasTalks, .ideasOffline, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
-            .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea, .machines, .ideasX, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt, .asks:
+            .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea, .machines, .machinesSick, .machinesRestarting, .machinesBack,
+            .ideasX, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt, .asks:
             return []
         }
     }
@@ -312,7 +338,7 @@ public struct PhoneRoot: View {
         guard let flag = arguments.firstIndex(of: "--screen"), arguments.indices.contains(flag + 1),
             let screen = PhoneScreen(rawValue: arguments[flag + 1])
         else { return nil }
-        return PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil || screen == .machines ? screen : nil
+        return PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil || PhoneScreen.machinesPictures.contains(screen) ? screen : nil
     }
 
     public var body: some View {
@@ -423,8 +449,11 @@ struct PhoneLiveRoot: View {
     /// Card A1501: the editor, the viewer, the screenshot card and the
     /// pictures of the photos.
     @State private var ideaFlow: IdeaFlow
+    /// Card A1903: the health of each paired Mac, and its restart.
+    @State private var machineHealth: PhoneMachineHealth
 
     init(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier, ideas: IdeasStore, talk: VoiceTalk) {
+        _machineHealth = State(initialValue: PhoneMachineHealth.live(model))
         self.model = model
         self.life = life
         self.flow = flow
@@ -500,6 +529,8 @@ struct PhoneLiveRoot: View {
             if kept != path { path = kept }
         }
         .onOpenURL { PhoneRoot.open($0, flow: flow) }
+        // Card A1903: a Mac that goes away while it restarts, and comes back, is seen with the sheet closed too.
+        .onChange(of: values.machines, initial: true) { _, machines in machineHealth.follow(machines) }
         // Card A1501 (CONTRACTS-15.md 4.7): what the share extension left comes in each time the app comes to the front.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { ideas.takeShared() }
@@ -647,7 +678,8 @@ struct PhoneLiveRoot: View {
                 madeHere.insert(route)
                 path = [route]
             },
-            closeNewer: { [model] in model.closeNewerBanner($0) })
+            closeNewer: { [model] in model.closeNewerBanner($0) },
+            machineHealth: machineHealth)
     }
 
     @ViewBuilder private func destination(_ route: PhoneLiveRoute) -> some View {
@@ -1252,7 +1284,14 @@ extension PhoneRoot {
             catchingUp: model.chatCatchingUp, chatID: chat.chatID, running: state == .starting || state == .running || state == .compacting,
             hasOlder: chat.state.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
             effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil,
-            connected: host.state == .ready)
+            retry: retryRow(of: chat.state), connected: host.state == .ready)
+    }
+
+    /// Card A1901. The retry line of a chat: its retry while the newest try
+    /// shows (`RetryLine.shows`), or nil.
+    static func retryRow(of state: ChatState) -> RetryRow? {
+        guard let retry = state.retry, RetryLine.shows(retry.newest.retry) else { return nil }
+        return RetryLine.row(retry, timeZone: .current, locale: .current)
     }
 
     /// The values of the terminal screen of the workspace `workspaceID` from

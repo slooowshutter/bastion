@@ -484,12 +484,17 @@ public struct WorkingRow: Equatable, Sendable, Identifiable {
     /// Card A1201. The steps of the start. `nil`: no steps (a Codex or ACP
     /// chat, an engine of an older part), the row of before.
     public var start: StartRow?
+    /// Card A1901. The retry of the agent, while its newest try shows
+    /// (`RetryLine.shows`): the row is the retry line in place of "Working"
+    /// (CONTRACTS-3.md 5.11). `nil`: no retry, or a row with `start`.
+    public var retry: RetryRow?
 
-    public init(id: String, gapAbove: ChatGap, text: String, start: StartRow? = nil) {
+    public init(id: String, gapAbove: ChatGap, text: String, start: StartRow? = nil, retry: RetryRow? = nil) {
         self.id = id
         self.gapAbove = gapAbove
         self.text = text
         self.start = start
+        self.retry = retry
     }
 }
 
@@ -557,7 +562,8 @@ public enum ChatRows {
     ///   prepares). Then its `start` is `StartSteps.row(state.startSteps,
     ///   eventTsMs: state.startStepsTsMs)` with `head` the text of a start
     ///   with no steps ("Starting <name>", below), and its text the `title`
-    ///   of that.
+    ///   of that. Card A1901: with no start, its `retry` is `state.retry`
+    ///   when its newest try shows (`RetryLine.shows`).
     ///
     /// **The gap above a row** is the first of these that fits:
     /// 1. The first row: `.none`.
@@ -727,7 +733,12 @@ public enum ChatRows {
                 }
             } ?? false
             if !quiet {
-                rows.append(.working(WorkingRow(id: "working", gapAbove: .none, text: session == .starting ? starting(state.chat, agents: agents) : "Working")))
+                let retry = state.retry.flatMap { RetryLine.shows($0.newest.retry) ? RetryLine.row($0, timeZone: timeZone, locale: locale) : nil }
+                rows.append(
+                    .working(
+                        WorkingRow(
+                            id: "working", gapAbove: .none, text: session == .starting ? starting(state.chat, agents: agents) : "Working",
+                            retry: retry)))
             }
         }
 

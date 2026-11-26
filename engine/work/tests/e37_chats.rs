@@ -504,6 +504,7 @@ fn kind(event: &pb::AgentEvent) -> String {
         EventBody::Raw(raw) => format!("raw:{}", raw.native_type),
         EventBody::NestedRun(_) => "nested_run".to_string(),
         EventBody::StartSteps(_) => "start_steps".to_string(),
+        EventBody::ApiRetry(_) => "api_retry".to_string(),
     }
 }
 

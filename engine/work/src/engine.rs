@@ -168,6 +168,9 @@ pub(crate) struct Inner {
     /// Part 13: the finder's answers, the runs in progress and the sessions
     /// of the database browser (CONTRACTS-13.md 3.2, 3.3, 3.10).
     pub(crate) data: crate::data::Data,
+    /// Part 19: the health of this machine, "Keep this Mac awake" and its
+    /// restart (CONTRACTS-8.md section 19, `machine.rs`).
+    pub(crate) machine: crate::machine::Machine,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -525,6 +528,7 @@ impl Engine {
                 push_watches_host: std::sync::atomic::AtomicBool::new(false),
                 talks: Default::default(),
                 data: Default::default(),
+                machine: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -607,6 +611,8 @@ impl Engine {
         tokio::spawn(crate::ports::watch(Arc::downgrade(&engine.inner)));
         // Part 12 (CONTRACTS-12.md 10.2, 10.3), card E1204: the kept log level, and the retention of the logs.
         crate::logs::start(&engine);
+        // Part 19 (CONTRACTS-8.md 19.4), card E1903: "Keep this Mac awake" and the samples of the hot rule.
+        crate::machine::start(&engine);
         // The terminal of a login that lived through the restart, or got a
         // new shell: its end is still the sign to ask `gh` again.
         for row in engine.store(|s| s.terminals())? {
@@ -1270,6 +1276,11 @@ impl Engine {
             // Part 18 (CONTRACTS-18.md section 5), card E1802: `builds.rs`.
             Body::StartBuild(start) => self.start_build(start, caller).await.map(Outcome::Ask),
             Body::ListAsks(_) => self.list_asks().await.map(Outcome::Asks),
+            // Part 19 (CONTRACTS-8.md section 19), card E1903: `machine.rs`.
+            Body::ReadMachineHealth(_) => self.read_machine_health().await.map(Outcome::MachineHealth),
+            Body::SetKeepAwake(set) => self.set_keep_awake(set).await.map(Outcome::MachineHealth),
+            Body::RestartMachine(ask) => self.restart_machine(ask).await.map(Outcome::MachineRestart),
+            Body::CancelRestart(_) => Ok(Outcome::MachineRestart(self.cancel_restart())),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",

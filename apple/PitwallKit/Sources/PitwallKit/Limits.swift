@@ -518,4 +518,28 @@ public enum Limits {
     public static let buildReadyWait: TimeInterval = 600
     /// Asks in one `list_asks` answer, newest first (`ASKS_LIST_MAX`).
     public static let asksListMax = 500
+
+    // Part 19 (CONTRACTS-8.md section 19): a server Mac that comes back by itself.
+
+    /// "When idle": the most a restart waits for the turns that run, in seconds (`MACHINE_TURN_WAIT`).
+    public static let machineTurnWait: TimeInterval = 600
+    /// Between two looks at a restart under way (it waits for turns, or macOS was asked), in seconds (`MACHINE_TURN_STEP`).
+    public static let machineTurnStep: TimeInterval = 5
+    /// The app says a Mac that restarts did not come back after this, in seconds (`RESTART_BACK_WAIT`).
+    public static let restartBackWait: TimeInterval = 600
+
+    // To-do 24, the retries (CONTRACTS-3.md 5.11).
+
+    /// The retry line shows for a try whose wait is at least this, in
+    /// seconds (`RETRY_SHOW_DELAY`).
+    public static let retryShowDelay: TimeInterval = 3
+    /// The retry line shows from this try on, whatever the wait (`RETRY_SHOW_ATTEMPT`).
+    public static let retryShowAttempt: UInt32 = 2
+    /// Chats that show the retry line at once, from which the window shows
+    /// one line at its top (`RETRY_BANNER_CHATS`).
+    public static let retryBannerChats = 2
+    /// The countdown of the retry line wakes this long after its second
+    /// changes, in seconds (`RetryLine.nextTick`), so the text it reads then
+    /// is the new one. Client only.
+    public static let retryTickSlack: TimeInterval = 0.01
 }

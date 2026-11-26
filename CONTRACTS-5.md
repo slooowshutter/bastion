@@ -478,7 +478,7 @@ Stored unless the row says transient. A method marked (schema) is in no recordin
 | another agent request | `raw`, then `notice` (5.8) |
 | `thread/tokenUsage/updated` | `usage_updated` with `context_used` = `tokenUsage.last.inputTokens` and the model of the session, no turn amounts. The decoder adds `last` to the sums of the open turn (12.1) |
 | `account/rateLimits/updated` | `ratelimit_updated` with the source `event` (12.2) |
-| `error` (schema) | `notice` with `error.message`: the level `warning` when `willRetry` is true, else `error`. The decoder keeps `error.codexErrorInfo` of the open turn for the limit rule (12.4) |
+| `error` (schema) | `notice` with `error.message`: the level `warning` when `willRetry` is true, else `error`. The decoder keeps `error.codexErrorInfo` of the open turn for the limit rule (12.4). With `willRetry` true, then `api_retry` (CONTRACTS-3.md 5.11 rule 3, to-do 24) |
 | `turn/completed` | The end of a turn (6.3) |
 | any other | `raw` (4.4 rule 2) |
 

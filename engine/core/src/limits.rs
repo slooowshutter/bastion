@@ -898,6 +898,13 @@ pub const MACHINE_OUTPUT_MAX_BYTES: usize = 1_048_576;
 /// (CONTRACTS-2.md 11, named in CONTRACTS-8.md 12).
 pub const GIT_MIN_VERSION: (u32, u32) = (2, 31);
 
+/// The engines that an update of a host keeps to go back to (CONTRACTS-8.md
+/// 5.6): one, `<root>/bin/pitwalld.prev` and `pitwall.prev`. The scripts
+/// hold it in that name, so a change of it is a change of
+/// `deploy/machine.sh` and `deploy/deploy-host.sh` (test
+/// `e1902_one_previous_engine_in_the_scripts`).
+pub const ENGINES_KEPT: usize = 1;
+
 // ------------------------------------------------ search (CONTRACTS-9.md 5)
 // Each is also in `Limits.swift`.
 
@@ -1303,3 +1310,87 @@ pub const BUILD_READY_WAIT: Duration = Duration::from_secs(600);
 
 /// Asks in one `list_asks` answer, newest first.
 pub const ASKS_LIST_MAX: usize = 500;
+
+// ------------------------------------------------------------------ part 19
+// A server Mac that comes back by itself (CONTRACTS-8.md section 19).
+
+/// A process of the system that uses at least this share of one CPU, in
+/// percent, is hot (docs/TODO.md 79.2).
+pub const HOT_PROCESS_CPU_PERCENT: u64 = 90;
+
+/// A process of the system hot for this long is a problem: "Restart this
+/// Mac" (79.2).
+pub const HOT_PROCESS_FOR: Duration = Duration::from_secs(3_600);
+
+/// The health says how long a process was hot in weeks from this long on
+/// ("18 weeks"), in days from `HOT_IN_DAYS_FROM` ("12 days"), in hours from
+/// `HOT_IN_HOURS_FROM` ("3 hours"), and "over an hour" below that (79.2).
+pub const HOT_IN_WEEKS_FROM: Duration = Duration::from_secs(14 * 86_400);
+
+/// See `HOT_IN_WEEKS_FROM`.
+pub const HOT_IN_DAYS_FROM: Duration = Duration::from_secs(2 * 86_400);
+
+/// See `HOT_IN_WEEKS_FROM`.
+pub const HOT_IN_HOURS_FROM: Duration = Duration::from_secs(2 * 3_600);
+
+/// A process run by a user below this ID is a process of the system: macOS
+/// gives its daemons IDs below it, and its people 501 and up.
+pub const SYSTEM_UID_BELOW: u32 = 500;
+
+/// How often the engine samples the processes of its machine for the hot
+/// rule. The rule keeps only the last sample and the start of each hot run.
+pub const HOT_SAMPLE_EVERY: Duration = Duration::from_secs(180);
+
+/// A start of the agent this long or longer is a warning: a start fails at
+/// `AGENT_INIT_WAIT` (79.2).
+pub const START_NEAR_LIMIT: Duration = Duration::from_secs(30);
+
+/// The newest starts that the health reads (79.2).
+pub const HEALTH_STARTS_READ: usize = 50;
+
+/// One run of `sysctl`, `ps`, `pmset`, `fdesetup` or `defaults` for the
+/// health and the restart.
+pub const MACHINE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The run of `osascript` that asks loginwindow to restart (79.4): it ends
+/// when loginwindow answered the Apple event, which takes longer than a read
+/// on a Mac that is slow to answer.
+pub const RESTART_SEND_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How often the engine looks whether work runs, for "Keep this Mac awake"
+/// (docs/TODO.md section 2, note 51).
+pub const KEEP_AWAKE_CHECK_EVERY: Duration = Duration::from_secs(30);
+
+/// A Mac whose engine still runs this long after macOS was asked to
+/// restart did not restart: an app stopped it (79.4).
+pub const RESTART_STALL: Duration = Duration::from_secs(300);
+
+/// The app says a Mac that restarts did not come back after this (client
+/// only, 79.4).
+pub const RESTART_BACK_WAIT: Duration = Duration::from_secs(600);
+
+// ------------------------- to-do 24, the retries (CONTRACTS-3.md 5.11)
+// `RETRY_SHOW_DELAY`, `RETRY_SHOW_ATTEMPT` and `RETRY_BANNER_CHATS` are the
+// app's: they are also in `Limits.swift`, and no engine code reads them.
+
+/// `CLAUDE_CODE_MAX_RETRIES` of a Claude process, unless the variables of
+/// the workspace set it: the most that Claude Code takes (it cuts a larger
+/// value to 15).
+pub const CLAUDE_MAX_RETRIES: u32 = 15;
+
+/// The app shows the retry line of a try whose wait is at least this, so a
+/// retry that works in a second does not flash (client too).
+pub const RETRY_SHOW_DELAY: Duration = Duration::from_secs(3);
+
+/// The app shows the retry line from this try on, whatever the wait
+/// (client too).
+pub const RETRY_SHOW_ATTEMPT: u32 = 2;
+
+/// Chats of all hosts that show the retry line at once, from which the
+/// window shows one line at its top (client too).
+pub const RETRY_BANNER_CHATS: usize = 2;
+
+/// The most of `error` and of `message` in `Chat.retry`, in bytes, cut at a
+/// character: every `chat_upserted` and list carries it. The stored
+/// `api_retry` keeps its text, up to `EVENT_TEXT_MAX_BYTES` (5.11 rule 5).
+pub const CHAT_RETRY_TEXT_MAX_BYTES: usize = 512;

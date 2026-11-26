@@ -206,6 +206,24 @@ enum PhoneTheme {
         static let fadeTop: CGFloat = 16
     }
 
+    /// Card A1901. The retry line of a chat, above the composer
+    /// (`RetryLineBar`): the line in `amber`, and the tries that a tap opens.
+    enum Retry {
+        static let size: CGFloat = 13.5
+        static let line: CGFloat = 19
+        static let icon: CGFloat = 12
+        static let gap: CGFloat = 8
+        static let chevron: CGFloat = 10
+        static let vertical: CGFloat = 8
+        /// The rest of the line after the count: `amber`, a step quieter.
+        static let quiet: Double = 0.78
+        static let rowSize: CGFloat = 12.5
+        static let rowTop: CGFloat = 6
+        static let rowGap: CGFloat = 4
+        static let timeWidth: CGFloat = 78
+        static let titleWidth: CGFloat = 88
+    }
+
     /// The screen of a workspace with no chat yet (`WorkspaceStartScreen`).
     enum Start {
         static let top: CGFloat = 28

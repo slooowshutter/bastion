@@ -331,9 +331,15 @@ extension ChatController {
             let approvals = model.state.approvals
             let lastSeq = model.state.lastSeq
             let session = model.state.sessionState
+            // Card A1901: the first text that streams ends a retry, and stores no event.
+            let retrying = model.state.retry != nil
             model.receive(event)
             guard !follows.behind.contains(key) else { return }
-            if model.state.approvals != approvals || model.state.lastSeq != lastSeq || model.state.sessionState != session { changed() }
+            if model.state.approvals != approvals || model.state.lastSeq != lastSeq || model.state.sessionState != session
+                || (model.state.retry != nil) != retrying
+            {
+                changed()
+            }
         case .catchingUp(let chatID, let behind):
             noteCatchingUp(chatID, behind, from: hostID)
         }
