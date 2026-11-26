@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pitwall_core::limits::{DEBUG_FILES_KEPT, LOG_READ_MAX_BYTES, LOG_WRITING_WINDOW};
+use pitwall_core::limits::{DEBUG_FILES_KEPT, LOG_MASK_CONTEXT_BYTES, LOG_READ_MAX_BYTES, LOG_WRITING_WINDOW};
 use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -27,6 +27,8 @@ use rustix::fs::OFlags;
 use rustix::io::Errno;
 
 use super::redact;
+
+use crate::helpers::lock;
 
 /// A clear, a delete and a cut of the same file at once could leave it
 /// longer than its writer made it: one at a time in this process.
@@ -492,7 +494,7 @@ pub(super) fn act(paths: &Paths, entry: &Entry, clear: bool, running: &HashSet<S
     if let Some(reason) = entry.kind.refusal(clear) {
         return Err(EngineError::new(ErrorCode::FailedPrecondition, reason));
     }
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one = lock(&ONE_AT_A_TIME);
     if clear {
         empty(paths, entry)
     } else {
@@ -587,7 +589,7 @@ fn line_end_from(file: &File, at: u64) -> io::Result<Option<u64>> {
 /// checked, with one name (10.2). The size before and after, `None` when
 /// nothing was cut; `NOT_FOUND` when there is no such file.
 pub(super) fn cut_oldest(path: &Path, limit: u64) -> Result<Option<(u64, u64)>, EngineError> {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one = lock(&ONE_AT_A_TIME);
     let checked = one_file(path)?;
     if limit == 0 || checked.len() <= limit {
         return Ok(None);
@@ -632,7 +634,7 @@ pub(super) fn cut_oldest(path: &Path, limit: u64) -> Result<Option<(u64, u64)>, 
 /// The newest file of a chat in `running` (its Claude process runs) stays,
 /// whatever its age: its Claude writes it. The bytes of each file deleted.
 pub(super) fn sweep_debug_files(paths: &Paths, keep_days: u32, now: SystemTime, running: &HashSet<String>) -> Vec<u64> {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one = lock(&ONE_AT_A_TIME);
     let oldest = (keep_days > 0).then(|| now.checked_sub(DAY * keep_days)).flatten();
     let mut deleted = Vec::new();
     for chat in id_folders(&paths.chats()) {
@@ -659,7 +661,8 @@ pub(super) fn limit_bytes(keep_mb: u32) -> u64 {
 }
 
 /// The read of a log or of a Claude debug file: at most `LOG_READ_MAX_BYTES`
-/// from `offset`, and the size now. A log is read as it is. A Claude debug
+/// from `offset`, and the size now. A log is read as it is, but for its
+/// bare tokens, masked in place (`read_at`). A Claude debug
 /// file is read as its redacted text (10.2), and `offset` and the size count
 /// the bytes of that text, not of the file: the redaction changes the length
 /// of a line, and a reader that asks again from `offset` plus what it got,
@@ -681,13 +684,36 @@ pub(super) fn read(paths: &Paths, entry: &Entry, offset: u64) -> Result<(Vec<u8>
     read.map_err(|error| EngineError::internal("the log to read", error))
 }
 
+/// A log, from `offset`, with each bare token masked in place (the log is
+/// sent to paired devices): the offsets stay those of the file. The chunk
+/// is judged with `LOG_MASK_CONTEXT_BYTES` of the file on each side, so a
+/// token cut by its edge is found. The end of a last line with no line end
+/// yet that could still grow into a token (`redact::open_end`) is held
+/// back, and the size ends before it, until more of it is written.
 fn read_at(file: &File, offset: u64) -> io::Result<(Vec<u8>, u64)> {
-    let size = file.metadata()?.len();
+    let mut size = file.metadata()?.len();
+    let start = offset.saturating_sub(LOG_MASK_CONTEXT_BYTES as u64);
     let mut reader = file;
-    reader.seek(SeekFrom::Start(offset))?;
-    let mut data = Vec::new();
-    reader.take(LOG_READ_MAX_BYTES as u64).read_to_end(&mut data)?;
-    Ok((data, size))
+    reader.seek(SeekFrom::Start(start))?;
+    let mut window = Vec::new();
+    let before = (offset - start) as usize;
+    reader
+        .take((before + LOG_READ_MAX_BYTES + LOG_MASK_CONTEXT_BYTES) as u64)
+        .read_to_end(&mut window)?;
+    redact::mask(&mut window);
+    let mut end = window.len();
+    if start + window.len() as u64 >= size {
+        let line = window.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+        if let Some(open) = redact::open_end(&window[line..]) {
+            end = line + open;
+            // Never below the offset asked: a reader that is past the held
+            // end already waits there.
+            size = (start + end as u64).max(offset.min(size));
+        }
+    }
+    let from = before.min(end);
+    let to = (from + LOG_READ_MAX_BYTES).min(end);
+    Ok((window[from..to].to_vec(), size))
 }
 
 /// The redacted text of a Claude debug file from `offset`, and the size of
@@ -1133,6 +1159,63 @@ mod tests {
         std::fs::write(paths.log_file(), "0123456789").expect("log");
         let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("entry");
         assert_eq!(read(&paths, &entry, 4).expect("read"), (b"456789".to_vec(), 10));
+    }
+
+    /// Fix wave "work", item 4: the log of the engine is sent with each bare
+    /// token masked in place, also when a chunk starts or ends inside it;
+    /// its offsets and size stay those of the file.
+    #[test]
+    fn fix_work_a_token_in_the_engine_log_is_masked_in_every_chunk() {
+        let (_dir, paths) = root();
+        let token = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+        let filler = "x".repeat(LOG_READ_MAX_BYTES - 10);
+        let text = format!("{filler} token {token} after\n");
+        std::fs::write(paths.log_file(), &text).expect("write");
+        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("entry");
+        let (first, size) = read(&paths, &entry, 0).expect("read");
+        assert_eq!((first.len(), size), (LOG_READ_MAX_BYTES, text.len() as u64));
+        let (rest, _) = read(&paths, &entry, first.len() as u64).expect("read");
+        let whole = [first, rest].concat();
+        let masked = format!("{filler} token ghp_{} after\n", "*".repeat(36));
+        assert_eq!(String::from_utf8(whole).expect("text"), masked);
+        // A chunk that starts inside the token.
+        let inside = (LOG_READ_MAX_BYTES + 10) as u64;
+        let (tail, _) = read(&paths, &entry, inside).expect("read");
+        assert_eq!(tail, masked.as_bytes()[inside as usize..]);
+    }
+
+    /// The lead's finding 7: a token that is being written is not sent in
+    /// clear before its end comes. The old code sent `ghp_aBcDeFgH`, too
+    /// short then to be a token, as it was.
+    #[test]
+    fn fix_agents_engine_a_token_being_written_is_held_back() {
+        let (_dir, paths) = root();
+        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("entry");
+        for (part, sent) in [
+            ("line one\npushed ghp_aBcDeFgH", "line one\npushed "),
+            ("line one\nAuthorization: Bearer 12", "line one\nAuthorization: "),
+            ("line one\nfrom https://bob:hun", "line one\nfrom "),
+            ("line one\nhalf a mark gh", "line one\nhalf a mark "),
+        ] {
+            std::fs::write(paths.log_file(), part).expect("write");
+            assert_eq!(
+                read(&paths, &entry, 0).expect("read"),
+                (sent.as_bytes().to_vec(), sent.len() as u64),
+                "{part}"
+            );
+        }
+        let token = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+        std::fs::write(paths.log_file(), format!("line one\npushed {token}\n")).expect("write");
+        let (rest, size) = read(&paths, &entry, 9).expect("read");
+        assert_eq!(String::from_utf8(rest).expect("text"), format!("pushed ghp_{}\n", "*".repeat(36)));
+        assert_eq!(size, 9 + 7 + token.len() as u64 + 1);
+        // The check of wave 2: an offset inside the held end gets nothing,
+        // and a size that is not below it.
+        std::fs::write(paths.log_file(), "line one\npushed ghp_aBcDeFgH").expect("write");
+        assert_eq!(read(&paths, &entry, 20).expect("read"), (Vec::new(), 20));
+        // A last line with no mark of a token is sent as it is.
+        std::fs::write(paths.log_file(), "line one\nprogress 50%").expect("write");
+        assert_eq!(read(&paths, &entry, 0).expect("read").0, b"line one\nprogress 50%");
     }
 
     #[test]

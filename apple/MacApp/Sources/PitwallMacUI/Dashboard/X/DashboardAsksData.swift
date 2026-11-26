@@ -158,7 +158,7 @@ final class DashboardAsks: ObservableObject {
             var claude = PWAgent()
             claude.agentID = "claude"
             claude.kind = .claude
-            claude.name = AppModel.agentName("claude")
+            claude.name = AgentKinds.name(ofKind: "claude")
             return [claude]
         }
         let first = registry.first { $0.agentID == preferred } ?? registry.first { $0.agentID == "claude" } ?? registry[0]
@@ -167,7 +167,7 @@ final class DashboardAsks: ObservableObject {
 
     static func agentName(_ agent: PWAgent) -> String {
         let name = PairSheetModel.shown(agent.name)
-        return name.isEmpty ? AppModel.agentName(agent.agentID) : name
+        return name.isEmpty ? AgentKinds.name(ofAgent: agent.agentID, in: []) : name
     }
 
     /// Start: `start_build` to the source's host with the sheet's ask ID; the project and agent are kept as the ones
@@ -274,7 +274,7 @@ final class DashboardAsks: ObservableObject {
     func agent(_ row: DashboardAskRow) -> String {
         let id = row.ask.agent.isEmpty ? "claude" : row.ask.agent
         let registry = commands?.hosts().first { $0.chip.id == row.id.hostID }?.work.agents ?? []
-        return registry.first { $0.agentID == id }.map(Self.agentName) ?? AppModel.agentName(id)
+        return registry.first { $0.agentID == id }.map(Self.agentName) ?? AgentKinds.name(ofAgent: id, in: registry)
     }
 
     /// The name of a host the app knows.

@@ -91,9 +91,9 @@ final class TourGlide {
     }
 }
 
-/// Card A962d. The dark of the tour's shadows: the dialog scrim's own (`Theme.Dialog.dark`), at each shadow's alpha.
+/// Card A962d. The dark of the tour's shadows: the dialog scrim's own (`SettingsMetrics.black`), at each shadow's alpha.
 enum TourShade {
-    static func color(_ alpha: CGFloat) -> NSColor { Theme.Dialog.dark.color(alpha) }
+    static func color(_ alpha: CGFloat) -> NSColor { SettingsMetrics.black.color(alpha) }
 }
 
 // MARK: - The caption card

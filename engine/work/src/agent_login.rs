@@ -12,14 +12,13 @@
 //! The lead joined the command to the engine (`engine.rs`: its result is
 //! stored, as the result of `open_terminal`).
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use pitwall_core::EngineError;
 use pitwall_protocol::pb;
 use pitwall_term::registry::OpenSpec;
 
-use crate::agent_check::{agent_env, engine_env, find_program, read_settings};
+use crate::agent_check::{agent_env, engine_env, is_found};
 use crate::engine::Engine;
 
 /// The line that the engine types into the login terminal (3.5), with no
@@ -157,13 +156,7 @@ impl Engine {
         }
         // The program is looked for before the terminal opens: a search
         // that fails leaves no terminal behind.
-        let settings = read_settings(&self.paths().settings_file()).await;
-        let agent_id = agent.agent_id.clone();
-        let command0 = agent.command.first().cloned().unwrap_or_default();
-        let path = std::env::var_os("PATH");
-        let program = tokio::task::spawn_blocking(move || find_program(&agent_id, &command0, settings.as_ref(), path.as_deref()))
-            .await
-            .map_err(|error| EngineError::internal("the search for the program of an agent", error))?;
+        let program = self.program_of(&agent).await?;
         let home = &self.inner.options.home;
         // The variables that the terminal gets on top of the engine's: the
         // `env` of the entry and the config folder of the account, which is
@@ -172,7 +165,7 @@ impl Engine {
         // `TERM`, `COLORTERM` and `TERM_PROGRAM` over the terminal's.
         let env = agent_env(&[], &agent, home, &account);
         let line = match &program {
-            Some(program) if can_run(&agent.agent_id, program).await => login_line(&agent, program, &engine_env(), &env),
+            Some(program) if is_found(&agent.agent_id, program).await => login_line(&agent, program, &engine_env(), &env),
             _ => None,
         };
         let terminal = self
@@ -192,24 +185,6 @@ impl Engine {
             session.input(terminal.epoch, format!("{line}\n").as_bytes()).await?;
         }
         Ok(terminal)
-    }
-}
-
-/// Whether the login line may name `program`: an absolute path (the shell
-/// of the terminal starts in another folder than the engine) to a regular
-/// file, after links, with an execute bit.
-async fn can_run(agent_id: &str, program: &Path) -> bool {
-    if !program.is_absolute() {
-        tracing::warn!(agent = %agent_id, program = %program.display(), "the program of an agent is not an absolute path");
-        return false;
-    }
-    match tokio::fs::metadata(program).await {
-        Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o111 != 0,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => {
-            tracing::warn!(agent = %agent_id, program = %program.display(), %error, "the program of an agent cannot be looked at");
-            false
-        }
     }
 }
 

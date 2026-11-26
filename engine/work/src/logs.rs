@@ -2,7 +2,7 @@
 //! delete, the level and the retention, and the read of a file.
 
 mod files;
-mod redact;
+pub(crate) mod redact;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Weak};

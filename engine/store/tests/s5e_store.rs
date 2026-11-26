@@ -56,7 +56,10 @@ fn s5e_a_store_of_version_3_moves_to_4_and_its_chats_get_the_claude_capabilities
     );
     assert_eq!(store.chats().expect("all").len(), 2);
     // Rule 3: each chat of before has the list of 3.6 for `claude`.
-    assert_eq!(CLAUDE_CAPABILITIES, ["images", "effort", "deny_message", "account", "limits"]);
+    assert_eq!(
+        CLAUDE_CAPABILITIES,
+        ["images", "model_list", "effort", "deny_message", "account", "limits"]
+    );
     for chat_id in ["c1", "c2"] {
         assert_eq!(store.chat_capabilities(chat_id).expect("read"), claude_capabilities());
     }

@@ -63,6 +63,16 @@ extension Connection {
         return models
     }
 
+    /// The models and the efforts of an agent entry, for a chat that is not
+    /// made yet (the new-chat menu, the default of Settings). An ACP entry
+    /// lists its models only inside a chat: `FAILED_PRECONDITION`.
+    public func listModels(agentID: String) async throws -> PWModelList {
+        var list = PWListModels()
+        list.agentID = agentID
+        guard case .models(let models) = try await result(of: .listModels(list)) else { throw Self.otherKind }
+        return models
+    }
+
     /// The project's own config of one agent kind in a workspace, as the
     /// owner must see it before he allows it (CONTRACTS-5.md 5.10 rule 5).
     public func readProjectConfig(workspaceID: String, kind: PWAgentKind) async throws -> PWProjectConfig {

@@ -8,6 +8,8 @@ enum PaletteGlyph {
     /// for JSON, `database` for SQL (the web's `FileMark`).
     case fileCode, fileText, braces, database
     case hash, at, check, settings, help, enter
+    /// `circle-alert`: the toast of a problem (`PaletteToastView`).
+    case alert
 
     /// The web's `FileMark`: the glyph of the file at `path`.
     static func file(_ path: String) -> PaletteGlyph {
@@ -108,6 +110,13 @@ enum PaletteGlyph {
             pen.curve(to: (11.92, 13), (14.92, 12), (11.92, 13))
             pen.move(12, 17)
             pen.line(12.01, 17)
+        case .alert:
+            // `circle-alert`: a ring of 10, `M12 8v4` and the dot `M12 16h.01`.
+            pen.circle(12, 12, 10)
+            pen.move(12, 8)
+            pen.line(12, 12)
+            pen.move(12, 16)
+            pen.line(12.01, 16)
         case .enter:
             // `corner-down-left`: `M20 4v7a4 4 0 0 1-4 4H4` and `m9 10-5 5 5 5`.
             pen.move(20, 4)

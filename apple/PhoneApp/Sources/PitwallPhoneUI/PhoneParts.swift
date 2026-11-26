@@ -460,6 +460,10 @@ struct ChatValues: Equatable, Sendable {
     /// Card A725. The banner of the host of this chat when it is newer than
     /// this app, at the top of the chat.
     var newerHost: NewerHostBanner? = nil
+    /// The connection to the host of this chat is ready. False: Stop sends
+    /// nothing and says so. A stop that waited for the connection would end
+    /// whatever turn runs when it comes back, maybe one started on the Mac.
+    var connected = true
 
     /// The sample of card A701, as the pictures show it.
     static let sample = ChatValues(

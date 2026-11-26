@@ -42,13 +42,16 @@ struct DashboardCommands {
     let isReady: @MainActor (String) -> Bool
     /// Sends one command to one host; `done` gets its answer on the main actor (at once for the fixture's host).
     let send: @MainActor (_ hostID: String, _ command: PWCommand.OneOf_Body, _ done: @escaping @MainActor (Answer) -> Void) -> Void
+    /// The last model lists of each host, which name a model ("Opus 5.5" for `opus`).
+    var modelLists: @MainActor () -> ModelLists = { ModelLists() }
 
     /// The app's: its work's hosts and connections, ready as the chat counts them.
     static func controllers(work: WorkController, chat: ChatController) -> DashboardCommands {
         DashboardCommands(
             hosts: { [weak work] in work?.hosts() ?? [] },
             isReady: { [weak chat] hostID in chat?.isReady(hostID) ?? false },
-            send: { [weak work] hostID, command, done in send(command, on: work?.connection(hostID), done: done) })
+            send: { [weak work] hostID, command, done in send(command, on: work?.connection(hostID), done: done) },
+            modelLists: { [weak chat] in chat?.part5.agentLists ?? ModelLists() })
     }
 
     /// One command on a connection: the host's result, or its error's words.

@@ -115,13 +115,7 @@ impl ModeTracker {
             joined.extend_from_slice(part);
         }
         let mut text = String::from_utf8_lossy(&joined).into_owned();
-        if text.len() > limits::TITLE_MAX_BYTES {
-            let mut end = limits::TITLE_MAX_BYTES;
-            while end > 0 && !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            text.truncate(end);
-        }
+        pitwall_core::text::shorten(&mut text, limits::TITLE_MAX_BYTES);
         self.title = text;
     }
 

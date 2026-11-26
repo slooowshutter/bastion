@@ -211,7 +211,7 @@ extension ChatController {
     /// stopped, with its watches), to be followed again on the new one, and
     /// the chats whose stream failed there may be watched again.
     private func noteConnections() {
-        for host in hosts() {
+        for host in currentHosts() {
             let hostID = host.chip.id
             let link = connection(hostID)
             let ready = isReady(hostID)
@@ -234,7 +234,7 @@ extension ChatController {
     /// its stream).
     private func waitingChats() -> [(chat: ShownChat, activeMs: UInt64)] {
         var waiting: [(chat: ShownChat, activeMs: UInt64)] = []
-        for host in hosts() {
+        for host in currentHosts() {
             let work = WorkController.active(host.work)
             let workspaces = Dictionary(work.workspaces.map { ($0.workspaceID, $0) }, uniquingKeysWith: { first, _ in first })
             for record in work.chats where Self.waitsOnOwner(record) {

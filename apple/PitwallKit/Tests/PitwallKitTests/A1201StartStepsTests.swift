@@ -114,7 +114,7 @@ private func workingRows(_ state: ChatState) -> [WorkingRow] {
     #expect(state.lastSeq == 0, "a transient event moves no position")
 
     // A chat with no steps (Codex, ACP, an engine of an older part) keeps its row.
-    #expect(workingRows(chat(.starting)) == [WorkingRow(id: "working", gapAbove: .none, text: "Starting Claude")])
+    #expect(workingRows(chat(.starting)) == [WorkingRow(id: "working", gapAbove: .none, text: "Starting \(AgentKinds.claude.name)")])
     #expect(workingRows(chat(.running)).map(\.text) == ["Working"])
     #expect(workingRows(chat(.exited)).isEmpty)
 }

@@ -93,85 +93,14 @@ pub fn reject(protocol: u32, protocol_min: u32, host_build: &str) -> pb::Reject 
     }
 }
 
-/// `INVALID_ARGUMENT` for a command that is new in protocol 2 on a
-/// connection of version 1 (CONTRACTS-7.md 2.4). `Ok` for any other.
+/// `INVALID_ARGUMENT` for a command that is new in a protocol above
+/// `version` (CONTRACTS-7.md 2.4): every arm that is not in the frozen
+/// schema of version 1 (`Body::rule`). `Ok` for any other.
 pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineError> {
-    let new_in_2 = matches!(
-        command.body,
-        Some(
-            Body::AnswerPair(_)
-                | Body::RegisterPush(_)
-                | Body::RemovePush(_)
-                | Body::SetPresence(_)
-                | Body::SetPushKey(_)
-                | Body::BeginPairing(_)
-                | Body::EndPairing(_)
-                // Part 8 (CONTRACTS-8.md 3.3).
-                | Body::PreviewMove(_)
-                | Body::MoveOutPrepare(_)
-                | Body::MoveRead(_)
-                | Body::MoveOutFinish(_)
-                | Body::MoveCancel(_)
-                | Body::MoveInBegin(_)
-                | Body::MoveWrite(_)
-                | Body::MoveInFinish(_)
-                // Search (CONTRACTS-9.md section 3).
-                | Body::SearchFiles(_)
-                // Part 10 (CONTRACTS-10.md, "Protocol rules").
-                | Body::SaveIdea(_)
-                | Body::ListIdeas(_)
-                | Body::ListFeedback(_)
-                | Body::UpdateFeedback(_)
-                | Body::SetVoiceKey(_)
-                | Body::StartVoice(_)
-                | Body::ReadIdea(_)
-                // Part 11 (CONTRACTS-11.md, "Protocol rules").
-                | Body::ListTalks(_)
-                | Body::ReadTalk(_)
-                | Body::ReadVoiceSettings(_)
-                | Body::SetVoiceSettings(_)
-                | Body::ListVoices(_)
-                // Part 15 (CONTRACTS-15.md, "Protocol rules").
-                | Body::PutIdeaPhoto(_)
-                | Body::ReadIdeaPhoto(_)
-                // Part 13 (CONTRACTS-13.md section 9).
-                | Body::ListDataConnections(_)
-                | Body::ReadDataSchema(_)
-                | Body::ReadDataStructure(_)
-                | Body::ReadDataRows(_)
-                | Body::RunDataQuery(_)
-                | Body::ReadDataCell(_)
-                | Body::StopDataRun(_)
-                // Part 12 (CONTRACTS-12.md, "Protocol rules" and 10.6).
-                | Body::ListChatStarts(_)
-                | Body::ListAgentInventory(_)
-                | Body::AgentInventoryAction(_)
-                | Body::FinishAgentSignIn(_)
-                | Body::ListApprovalModes(_)
-                | Body::SetApprovalMode(_)
-                | Body::ListLogFiles(_)
-                | Body::LogFileAction(_)
-                | Body::SetLogSettings(_)
-                | Body::ReadLogFile(_)
-                // Part 18 (CONTRACTS-18.md, "Protocol rules").
-                | Body::ListVault(_)
-                | Body::SetVaultKey(_)
-                | Body::RemoveVaultKey(_)
-                | Body::BeginXLogin(_)
-                | Body::FinishXLogin(_)
-                | Body::SignOutX(_)
-                | Body::ReadXAccount(_)
-                | Body::SyncX(_)
-                | Body::ListXPosts(_)
-                | Body::ReadXMedia(_)
-                | Body::StartBuild(_)
-                | Body::ListAsks(_)
-        )
-    );
-    if version < 2 && new_in_2 {
-        return Err(EngineError::invalid("This command needs protocol 2."));
+    match command.body.as_ref().map(Body::rule) {
+        Some(rule) if rule.protocol > version => Err(EngineError::invalid(format!("This command needs protocol {}.", rule.protocol))),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// The numbers of one subscription of the `host` stream (CONTRACTS-7.md

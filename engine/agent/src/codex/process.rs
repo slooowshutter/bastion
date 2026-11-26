@@ -18,32 +18,10 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::claude::driver::{AgentProcess, Output};
-use crate::codex::wire::{self, ApprovalKind};
+use crate::codex::wire;
+// The old path of `approval_kind`: the engine reads it from here.
+pub use crate::codex::wire::{ApprovalKind, approval_kind};
 use crate::rpc::{self, Shape};
-
-/// The kind of an approval request of the agent (9.2), from its method and
-/// its params: `item/commandExecution/requestApproval`,
-/// `item/fileChange/requestApproval`, and `mcpServer/elicitation/request`
-/// with the `mode` `form` and `_meta.codex_approval_kind` `mcp_tool_call`
-/// (5.8). `None` for every other request: one of "the others" of 5.8.
-pub fn approval_kind(request: &Value) -> Option<ApprovalKind> {
-    let params = request.get("params").unwrap_or(&Value::Null);
-    match request.get("method").and_then(Value::as_str)? {
-        "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
-        "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
-        "mcpServer/elicitation/request"
-            if params.get("mode").and_then(Value::as_str) == Some("form")
-                && params
-                    .get("_meta")
-                    .and_then(|meta| meta.get("codex_approval_kind"))
-                    .and_then(Value::as_str)
-                    == Some("mcp_tool_call") =>
-        {
-            Some(ApprovalKind::McpTool)
-        }
-        _ => None,
-    }
-}
 
 /// Why a side process gave no answer (5.9). For the log: `Start` can name
 /// the program by its path, and `Answer` holds the message of the agent.

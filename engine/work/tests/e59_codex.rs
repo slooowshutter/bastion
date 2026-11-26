@@ -1007,5 +1007,8 @@ async fn e59_create_chat_takes_an_agent_of_the_registry() {
     let error = c.chat_of("codex", "b").await.expect_err("not an account of the organization");
     assert_eq!(error.code, pb::ErrorCode::NotFound as i32);
     let claude = c.chat_of("claude", "").await.expect("a Claude chat");
-    assert_eq!(claude.capabilities, ["images", "effort", "deny_message", "account", "limits"]);
+    assert_eq!(
+        claude.capabilities,
+        ["images", "model_list", "effort", "deny_message", "account", "limits"]
+    );
 }

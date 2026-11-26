@@ -74,7 +74,7 @@ struct DashboardBuildSheet: View {
             }
             .padding(.top, 18)
             field("Agent") {
-                menu(draft.agents.first { $0.agentID == draft.agentID }.map(DashboardAsks.agentName) ?? AppModel.agentName(draft.agentID), glyph: "sparkle", id: "build.agent") {
+                menu(draft.agents.first { $0.agentID == draft.agentID }.map(DashboardAsks.agentName) ?? AgentKinds.name(ofAgent: draft.agentID, in: draft.agents), glyph: "sparkle", id: "build.agent") {
                     ForEach(Array(draft.agents.enumerated()), id: \.element.agentID) { index, agent in
                         choice(DashboardAsks.agentName(agent) + (index == 0 ? " (default)" : ""), on: agent.agentID == draft.agentID) { draft.agentID = agent.agentID }
                     }

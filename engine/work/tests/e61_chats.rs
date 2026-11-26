@@ -165,8 +165,16 @@ fn session_started(events: &[pb::AgentEvent]) -> Option<pb::SessionStarted> {
 async fn e61_create_chat_with_each_agent() {
     let c = CodexWorld::new("text", &FLAGS).await;
     let cases = [
-        ("", "claude", vec!["images", "effort", "deny_message", "account", "limits"]),
-        ("claude", "claude", vec!["images", "effort", "deny_message", "account", "limits"]),
+        (
+            "",
+            "claude",
+            vec!["images", "model_list", "effort", "deny_message", "account", "limits"],
+        ),
+        (
+            "claude",
+            "claude",
+            vec!["images", "model_list", "effort", "deny_message", "account", "limits"],
+        ),
         ("codex", "codex", vec!["images", "model_list", "effort", "account", "limits"]),
         ("opencode", "opencode", vec!["model_list"]),
     ];
@@ -1122,6 +1130,7 @@ async fn e61_side_processes_one_at_a_time_and_a_shared_answer() {
             command_id: new_id(),
             body: Some(Body::ListModels(pb::ListModels {
                 chat_id: chat.chat_id.clone(),
+                agent_id: String::new(),
             })),
         };
         let engine = c.w.engine.clone();
@@ -1298,6 +1307,7 @@ fn list_models(c: &CodexWorld, chat_id: &str) -> tokio::task::JoinHandle<Result<
         command_id: new_id(),
         body: Some(Body::ListModels(pb::ListModels {
             chat_id: chat_id.to_string(),
+            agent_id: String::new(),
         })),
     };
     let engine = c.w.engine.clone();

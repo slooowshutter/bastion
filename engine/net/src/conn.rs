@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use futures_util::FutureExt;
 use pitwall_core::{EngineError, limits};
+use pitwall_protocol::commands::Answerer;
 use pitwall_protocol::frame;
 use pitwall_protocol::ids::StreamName;
 use pitwall_protocol::message::{ClientFrame, decode_client, encode_host};
@@ -223,10 +224,12 @@ async fn command_loop(host: Host, caller: oneshot::Receiver<(Caller, u32)>, mut 
         }
         // The commands of an approver run here, before the upper engine
         // (CONTRACTS-7.md 8.1).
-        if matches!(
-            command.body,
-            Some(Body::BeginPairing(_) | Body::EndPairing(_) | Body::AnswerPair(_))
-        ) {
+        if command
+            .body
+            .as_ref()
+            .map(Body::rule)
+            .is_some_and(|rule| rule.answerer == Answerer::Connection)
+        {
             let command_id = command.command_id.clone();
             let result = match guarded(pair_answer::execute(command, &caller, &host.name, &host.devices, &host.registry)).await {
                 Ok(result) => result,

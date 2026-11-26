@@ -317,7 +317,7 @@ struct AgentsMonitor: View {
 
     /// "Opus 5.5 on Home Mac", as the web's role line.
     private func role(_ agent: DashboardAgent) -> String {
-        guard let host = link.chat?.hosts().first(where: { $0.chip.id == agent.hostID })?.chip.name, !host.isEmpty else { return agent.model }
+        guard let host = link.chat?.chip(ofHost: agent.hostID)?.name, !host.isEmpty else { return agent.model }
         return "\(agent.model) on \(host)"
     }
 

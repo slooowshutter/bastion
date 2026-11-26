@@ -134,10 +134,7 @@ final class MachinesFeed: ObservableObject {
     private init(app: AppModel) {
         self.app = app
         facts = app.machineFacts
-        // After the app's other followers (the status bar's), as they chain theirs.
-        let previous = app.onChange
-        app.onChange = { [weak self] in
-            previous?()
+        app.followChanges { [weak self] in
             guard let self, self.isWatched else { return }
             self.refresh()
         }

@@ -175,7 +175,7 @@ impl Engine {
         let error = match fetched {
             Ok(done) if done.success() => String::new(),
             Ok(done) => {
-                tracing::warn!(project = %project.name, stderr = %done.stderr.trim(), "git fetch failed");
+                tracing::warn!(project = %project.name, stderr = %crate::logs::redact::hide(done.stderr.trim()), "git fetch failed");
                 fetch_error_text(&done.stderr).to_string()
             }
             Err(error) => {

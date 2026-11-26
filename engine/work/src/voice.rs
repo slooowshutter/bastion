@@ -17,7 +17,7 @@
 //! same writer (`write_state_file`), which also writes `vault.json`.
 
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,6 +35,7 @@ use pitwall_term::registry::Caller;
 use serde_json::{Value, json};
 
 use crate::engine::Engine;
+use crate::helpers::lock;
 
 /// Where ElevenLabs gives a signed address of an agent (its docs of 21 Nov
 /// 2026: `GET /v1/convai/conversation/get-signed-url?agent_id=…`, answer
@@ -285,7 +286,7 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
     }
     let file = paths.voice_file();
     // A panic of another call holds no state to fear: each call looks at the disk again.
-    let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = lock(&WRITING);
     if caller.device_id == CLI_DEVICE_ID {
         match std::fs::symlink_metadata(&file) {
             Ok(_) => return Err(EngineError::new(ErrorCode::FailedPrecondition, KEY_IS_SET)),
@@ -392,19 +393,8 @@ pub(crate) fn write_state_file(paths: &Paths, file: &Path, bytes: &[u8]) -> Resu
         .create(&state)
         .map_err(|error| EngineError::internal(&format!("cannot make {}", state.display()), error))?;
     let new = new_path(file);
-    let written = write_new(&new, bytes).and_then(|()| std::fs::rename(&new, file));
-    if let Err(error) = written {
-        if let Err(removed) = std::fs::remove_file(&new)
-            && removed.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(path = %new.display(), error = %removed, "cannot remove a new file of the state folder");
-        }
-        return Err(EngineError::internal(&format!("cannot write {}", file.display()), error));
-    }
-    // The rename is on disk only once the folder is synced.
-    std::fs::File::open(&state)
-        .and_then(|folder| rustix::fs::fsync(&folder).map_err(std::io::Error::from))
-        .map_err(|error| EngineError::internal(&format!("cannot sync {}", state.display()), error))
+    crate::helpers::write_via(&new, file, 0o600, |opened| opened.write_all(bytes))
+        .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
 }
 
 /// `start_voice` with the voice file `file` and the address `signed_url` of
@@ -527,14 +517,6 @@ fn query_value(text: &str) -> String {
         }
     }
     out
-}
-
-/// Writes `bytes` to the new file `path`, made with mode 0600 before a byte
-/// is in it, and syncs it.
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
 }
 
 /// A new file of this process beside `file`, with a name of its own for each

@@ -126,6 +126,8 @@ final class IdeaPhotoCache {
             keep(decoded, photoID, size)
             failed.remove(photoID)
         } catch {
+            // The tile left the screen: it loads again when it comes back.
+            if Task.isCancelled { return }
             ideasLog.error("photo \(photoID, privacy: .public) cannot be shown: \(String(describing: error), privacy: .public)")
             failed.insert(photoID)
         }

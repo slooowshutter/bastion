@@ -475,6 +475,17 @@ public enum Limits {
     /// The most the app reads of one log file into its viewer, in bytes: the
     /// last 16 MiB of the size of the first answer (`LOG_VIEW_MAX_BYTES`).
     public static let logViewMaxBytes: UInt64 = 16_777_216
+
+    // Fix wave, brief "kit" (25 Nov 2026).
+
+    /// Commands of one connection that wait for their result, sent or not
+    /// yet. The engine queues at most this many on a connection and closes
+    /// it at one more (`COMMAND_QUEUE` of `engine/net/src/conn.rs`).
+    public static let commandsWaitingMax = 256
+    /// Chat items whose parsed Markdown a cache keeps. Above it the cache
+    /// starts again: a longer chat parses some items again.
+    public static let parsedChatItemsMax = 2_000
+
     // The Vault, bookmarks from X, Build it: CONTRACTS-18.md section 1. Each
     // is also in `limits.rs`.
     /// `name` of a key of the owner's in the Vault, in UTF-8 bytes (`VAULT_NAME_MAX_BYTES`).

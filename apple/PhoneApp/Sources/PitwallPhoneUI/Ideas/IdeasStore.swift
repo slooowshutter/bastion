@@ -260,6 +260,11 @@ final class IdeasStore {
                 talksList = .failed(IdeasError.unexpected.description)
             }
         } catch {
+            // The view that asked went: the command was dropped, as when the host is not ready.
+            if Task.isCancelled {
+                if talksList == .loading { talksList = .notLoaded }
+                return
+            }
             ideasLog.error("list_talks failed: \(String(describing: error), privacy: .public)")
             talksList = .failed(Self.reason(error, host: host.name()))
         }
@@ -307,6 +312,11 @@ final class IdeasStore {
                 list = .failed(IdeasError.unexpected.description)
             }
         } catch {
+            // The view that asked went: the command was dropped, as when the host is not ready.
+            if Task.isCancelled {
+                if list == .loading { list = .notLoaded }
+                return
+            }
             ideasLog.error("list_ideas failed: \(String(describing: error), privacy: .public)")
             list = .failed(Self.reason(error, host: host.name()))
         }

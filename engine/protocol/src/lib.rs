@@ -83,6 +83,7 @@ mod e1803_secrets_in_debug {
     }
 }
 
+pub mod commands;
 pub mod frame;
 pub mod ids;
 pub mod message;

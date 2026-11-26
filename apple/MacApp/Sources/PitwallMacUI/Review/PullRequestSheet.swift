@@ -113,63 +113,6 @@ public enum PullRequestSheetID {
 /// `NSControl.textDidChangeNotification` of the field and by its action; a
 /// change of the body by `textDidChange` of the text view. Each one looks
 /// at the problem again.
-/// A button of the pull request sheet: no border, a dark pill, and a title
-/// in `Theme.Sheet.buttonSize`. The main button has `text` behind and its
-/// word in `bg`; off, both are `raised` and `mute`. It reports a press
-/// through `onPress` and never changes `isEnabled` itself: the owner does.
-@MainActor
-private final class PullRequestSheetButton: NSButton {
-    var onPress: (@MainActor () -> Void)?
-
-    private let isMain: Bool
-
-    init(isMain: Bool) {
-        self.isMain = isMain
-        super.init(frame: .zero)
-        isBordered = false
-        setButtonType(.momentaryChange)
-        focusRingType = .none
-        wantsLayer = true
-        layer?.cornerRadius = Theme.Sheet.buttonRadius
-        layer?.backgroundColor = Theme.Color.raised.cgColor
-        target = self
-        action = #selector(fire)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("PullRequestSheetButton is made in code")
-    }
-
-    override var isFlipped: Bool { true }
-
-    /// Shows `title`, in the colors of `enabled`.
-    func show(_ title: String, enabled: Bool) {
-        self.title = title
-        isEnabled = enabled
-        let background: NSColor
-        let foreground: NSColor
-        if isMain {
-            background = enabled ? Theme.Color.text : Theme.Color.raised
-            foreground = enabled ? Theme.Color.bg : Theme.Color.mute
-        } else {
-            background = Theme.Color.raised
-            foreground = enabled ? Theme.Color.text : Theme.Color.mute
-        }
-        layer?.backgroundColor = background.cgColor
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium),
-                .foregroundColor: foreground,
-            ]
-        )
-    }
-
-    @objc private func fire() {
-        onPress?()
-    }
-}
 
 /// The cell of the title: its one line draws at the left of the field and is
 /// centered in its height, so the title lines up with the body's text.
@@ -352,8 +295,8 @@ public final class PullRequestSheet: NSView {
     private let uncommittedLabel = shellLabel("", font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.amber)
     private let problemLabel = shellLabel("", font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.del)
     private let draftCheckbox = NSButton(checkboxWithTitle: "Draft", target: nil, action: nil)
-    private let createButton = PullRequestSheetButton(isMain: true)
-    private let cancelButton = PullRequestSheetButton(isMain: false)
+    private let createButton = SheetFootButton()
+    private let cancelButton = SheetFootButton()
 
     private var storedModel: PullRequestSheetModel
     private var appliedDraft: PullRequestDraft
@@ -510,9 +453,9 @@ public final class PullRequestSheet: NSView {
 
         let creating = storedModel.isCreating
         let off = storedModel.offReason
-        createButton.show(creating ? "Creating…" : "Create", enabled: draft.problem == nil && !creating && off == nil)
+        createButton.show(title: creating ? "Creating…" : "Create", style: .main, enabled: draft.problem == nil && !creating && off == nil)
         createButton.toolTip = off
-        cancelButton.show("Cancel", enabled: true)
+        cancelButton.show(title: "Cancel", style: .normal, enabled: true)
         titleField.isEditable = !creating
         bodyTextView.isEditable = !creating
         draftCheckbox.isEnabled = !creating

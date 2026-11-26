@@ -430,60 +430,6 @@ public enum DeleteWorkspaceID {
     public static let cancel = "delete.cancel"
 }
 
-/// A button of the delete sheet: no border, a dark pill in
-/// `Theme.Sheet`. The button that destroys has `del` behind and its word
-/// in `bg`; off, `raised` behind and the word in `mute`. It reports a press
-/// and never changes `isEnabled` itself: the owner does.
-@MainActor
-private final class DeleteSheetButton: NSButton {
-    var onPress: (@MainActor () -> Void)?
-
-    private let destructive: Bool
-
-    init(destructive: Bool) {
-        self.destructive = destructive
-        super.init(frame: .zero)
-        isBordered = false
-        setButtonType(.momentaryChange)
-        focusRingType = .none
-        wantsLayer = true
-        layer?.cornerRadius = Theme.Sheet.buttonRadius
-        target = self
-        action = #selector(fire)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("DeleteSheetButton is made in code")
-    }
-
-    override var isFlipped: Bool { true }
-
-    func show(_ title: String, enabled: Bool) {
-        self.title = title
-        isEnabled = enabled
-        let background: NSColor
-        let foreground: NSColor
-        if destructive {
-            background = enabled ? Theme.Color.del : Theme.Color.raised
-            foreground = enabled ? Theme.Color.bg : Theme.Color.mute
-        } else {
-            background = Theme.Color.raised
-            foreground = enabled ? Theme.Color.text : Theme.Color.mute
-        }
-        layer?.backgroundColor = background.cgColor
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium),
-                .foregroundColor: foreground,
-            ])
-    }
-
-    @objc private func fire() {
-        onPress?()
-    }
-}
 
 /// The delete sheet: a view of `DeleteWorkspaceSheet.size`, on `surface`,
 /// with `Theme.Sheet.padding` around. Delete is only for an archived
@@ -544,8 +490,8 @@ public final class DeleteWorkspaceSheet: NSView {
     private let problemLabel = shellLabel("", font: Theme.Font.ui(Theme.Sheet.problemSize), color: Theme.Color.del)
     private let fieldBox = DeleteWorkspaceSheet.makeFieldBox()
     private let nameField = DeleteWorkspaceSheet.makeNameField()
-    private let deleteButton = DeleteSheetButton(destructive: true)
-    private let cancelButton = DeleteSheetButton(destructive: false)
+    private let deleteButton = SheetFootButton()
+    private let cancelButton = SheetFootButton()
 
     public init(model: DeleteWorkspaceModel) {
         storedModel = model
@@ -603,8 +549,8 @@ public final class DeleteWorkspaceSheet: NSView {
         let deleting = storedModel.isDeleting
         let typed = nameField.stringValue
         let canDelete = !storedModel.workspaceName.isEmpty && typed == storedModel.workspaceName && !deleting
-        deleteButton.show(deleting ? "Deleting…" : "Delete", enabled: canDelete)
-        cancelButton.show("Cancel", enabled: !deleting)
+        deleteButton.show(title: deleting ? "Deleting…" : "Delete", style: .destructive, enabled: canDelete)
+        cancelButton.show(title: "Cancel", style: .normal, enabled: !deleting)
     }
 
     @objc private func fieldChanged() {
