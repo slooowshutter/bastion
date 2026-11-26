@@ -6,6 +6,7 @@ pub mod limits;
 pub mod log_level;
 pub mod paths;
 pub mod secret;
+pub mod text;
 
 pub use error::EngineError;
 pub use paths::Paths;

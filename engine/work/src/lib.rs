@@ -15,6 +15,8 @@ mod agents;
 pub mod apns;
 mod archive;
 pub mod attachments;
+// Part 18, card E1802 (CONTRACTS-18.md section 5): Build it and Asks.
+mod builds;
 pub mod chats;
 pub mod checkpoint;
 pub mod codex_profile;
@@ -32,6 +34,8 @@ pub mod files;
 pub mod folders;
 pub mod git;
 mod git_stream;
+// Fix wave "work": helpers that several files had each written again.
+mod helpers;
 // Part 10 (CONTRACTS-10.md sections 2 to 4), card E1001: the ideas and the
 // feedback, the voice key and `start_voice`.
 mod ideas;
@@ -84,7 +88,11 @@ mod talk_tools;
 pub mod tool_memory;
 mod tool_profile;
 pub mod tools;
+// Part 18, card E1803 (CONTRACTS-18.md section 2): the Vault.
+mod vault;
 pub mod voice;
+// Part 18, card E1801 (CONTRACTS-18.md sections 3 and 4): X.
+mod x;
 
 pub use pitwall_store::SharedStore;
 

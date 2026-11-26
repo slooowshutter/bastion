@@ -24,7 +24,9 @@
 //! And part 12 (CONTRACTS-12.md 10.6): commands 111 to 120, results 75 to
 //! 80, and the event `start_steps` (28): a connection of version 1 gets no
 //! transient one, and a stored one as a `raw` event, so its numbers have no
-//! gap.
+//! gap. And part 18, the Vault, bookmarks from X, Build it and Asks
+//! (CONTRACTS-18.md, "Protocol rules"): commands 140 to 151, results 95 to
+//! 102.
 //!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
 //! `prost` drops an unknown field (CONTRACTS.md 13, decision 3), and keeps an
@@ -91,77 +93,14 @@ pub fn reject(protocol: u32, protocol_min: u32, host_build: &str) -> pb::Reject 
     }
 }
 
-/// `INVALID_ARGUMENT` for a command that is new in protocol 2 on a
-/// connection of version 1 (CONTRACTS-7.md 2.4). `Ok` for any other.
+/// `INVALID_ARGUMENT` for a command that is new in a protocol above
+/// `version` (CONTRACTS-7.md 2.4): every arm that is not in the frozen
+/// schema of version 1 (`Body::rule`). `Ok` for any other.
 pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineError> {
-    let new_in_2 = matches!(
-        command.body,
-        Some(
-            Body::AnswerPair(_)
-                | Body::RegisterPush(_)
-                | Body::RemovePush(_)
-                | Body::SetPresence(_)
-                | Body::SetPushKey(_)
-                | Body::BeginPairing(_)
-                | Body::EndPairing(_)
-                // Part 8 (CONTRACTS-8.md 3.3).
-                | Body::PreviewMove(_)
-                | Body::MoveOutPrepare(_)
-                | Body::MoveRead(_)
-                | Body::MoveOutFinish(_)
-                | Body::MoveCancel(_)
-                | Body::MoveInBegin(_)
-                | Body::MoveWrite(_)
-                | Body::MoveInFinish(_)
-                // Search (CONTRACTS-9.md section 3).
-                | Body::SearchFiles(_)
-                // Part 10 (CONTRACTS-10.md, "Protocol rules").
-                | Body::SaveIdea(_)
-                | Body::ListIdeas(_)
-                | Body::ListFeedback(_)
-                | Body::UpdateFeedback(_)
-                | Body::SetVoiceKey(_)
-                | Body::StartVoice(_)
-                | Body::ReadIdea(_)
-                // Part 11 (CONTRACTS-11.md, "Protocol rules").
-                | Body::ListTalks(_)
-                | Body::ReadTalk(_)
-                | Body::ReadVoiceSettings(_)
-                | Body::SetVoiceSettings(_)
-                | Body::ListVoices(_)
-                // Part 15 (CONTRACTS-15.md, "Protocol rules").
-                | Body::PutIdeaPhoto(_)
-                | Body::ReadIdeaPhoto(_)
-                // Part 13 (CONTRACTS-13.md section 9).
-                | Body::ListDataConnections(_)
-                | Body::ReadDataSchema(_)
-                | Body::ReadDataStructure(_)
-                | Body::ReadDataRows(_)
-                | Body::RunDataQuery(_)
-                | Body::ReadDataCell(_)
-                | Body::StopDataRun(_)
-                // Part 12 (CONTRACTS-12.md, "Protocol rules" and 10.6).
-                | Body::ListChatStarts(_)
-                | Body::ListAgentInventory(_)
-                | Body::AgentInventoryAction(_)
-                | Body::FinishAgentSignIn(_)
-                | Body::ListApprovalModes(_)
-                | Body::SetApprovalMode(_)
-                | Body::ListLogFiles(_)
-                | Body::LogFileAction(_)
-                | Body::SetLogSettings(_)
-                | Body::ReadLogFile(_)
-                // Part 19 (CONTRACTS-8.md 19.1).
-                | Body::ReadMachineHealth(_)
-                | Body::SetKeepAwake(_)
-                | Body::RestartMachine(_)
-                | Body::CancelRestart(_)
-        )
-    );
-    if version < 2 && new_in_2 {
-        return Err(EngineError::invalid("This command needs protocol 2."));
+    match command.body.as_ref().map(Body::rule) {
+        Some(rule) if rule.protocol > version => Err(EngineError::invalid(format!("This command needs protocol {}.", rule.protocol))),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// The numbers of one subscription of the `host` stream (CONTRACTS-7.md
@@ -457,6 +396,32 @@ mod tests {
         assert!(check_command(2, &new).is_ok());
         let error = check_command(1, &new).expect_err("refused on version 1");
         assert_eq!(error.code, pb::ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn e1801_the_commands_of_part_18_need_protocol_2() {
+        for body in [
+            Body::ListVault(pb::ListVault {}),
+            Body::SetVaultKey(pb::SetVaultKey::default()),
+            Body::RemoveVaultKey(pb::RemoveVaultKey::default()),
+            Body::BeginXLogin(pb::BeginXLogin::default()),
+            Body::FinishXLogin(pb::FinishXLogin::default()),
+            Body::SignOutX(pb::SignOutX {}),
+            Body::ReadXAccount(pb::ReadXAccount {}),
+            Body::SyncX(pb::SyncX {}),
+            Body::ListXPosts(pb::ListXPosts::default()),
+            Body::ReadXMedia(pb::ReadXMedia::default()),
+            Body::StartBuild(pb::StartBuild::default()),
+            Body::ListAsks(pb::ListAsks {}),
+        ] {
+            let command = pb::Command {
+                command_id: String::new(),
+                body: Some(body),
+            };
+            let error = check_command(1, &command).expect_err("refused on version 1");
+            assert_eq!(error.code, pb::ErrorCode::InvalidArgument);
+            assert!(check_command(2, &command).is_ok());
+        }
     }
 
     #[test]

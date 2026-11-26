@@ -1238,6 +1238,79 @@ pub const LOG_VIEW_MAX_BYTES: u64 = 16_777_216;
 /// `pending` (CONTRACTS-12.md 9.1).
 pub const INVENTORY_STATUS_EVERY: Duration = Duration::from_secs(1);
 
+// ------------------------------------------ fix wave "net" (25 Nov 2026)
+
+/// The pause of a listener after a connection that it could not take, for
+/// example when the engine has no file handle left: it goes on accepting
+/// after it, and does not spin.
+pub const ACCEPT_RETRY_WAIT: Duration = Duration::from_millis(100);
+
+// Fix wave, brief "chats".
+
+/// A line of a secret with line breaks (a PEM key) shorter than this is not
+/// hidden on its own in `stderr.log`: it would hide ordinary text.
+pub const MCP_SECRET_LINE_MIN_BYTES: usize = 8;
+
+// ---- Fix wave "work" (25 Nov 2026).
+
+/// The most that `tools::run_to_vec` reads of the output of one tool that
+/// is read whole (a list of refs or of tracked paths): about a million ref
+/// names. Past it the run fails: a list is never cut.
+pub const TOOL_WHOLE_OUTPUT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// A log of the engine is judged with this many bytes of the file on each
+/// side of the chunk that `read_log_file` sends: a token cut by the edge of
+/// the chunk is still masked whole.
+pub const LOG_MASK_CONTEXT_BYTES: usize = 16 * 1024;
+
+// ------------------- the Vault, bookmarks from X, Build it (CONTRACTS-18.md 1)
+// Each is also in `Limits.swift`.
+
+/// `name` of a key of the owner's in the Vault, in UTF-8 bytes.
+pub const VAULT_NAME_MAX_BYTES: usize = 64;
+
+/// `value` of any key of the Vault, in UTF-8 bytes.
+pub const VAULT_VALUE_MAX_BYTES: usize = 8_192;
+
+/// Keys of the owner's in the Vault, the built-in rows not counted.
+pub const VAULT_KEYS_MAX: usize = 100;
+
+/// The loopback port of the Mac app during a sign-in to X. The callback is
+/// `http://127.0.0.1:47615/x/callback`, which the owner registers in his X
+/// app (CONTRACTS-18.md 3.1).
+pub const X_LOGIN_PORT: u16 = 47_615;
+
+/// A sign-in to X that was begun and not finished is forgotten after this.
+pub const X_LOGIN_WAIT: Duration = Duration::from_secs(600);
+
+/// `max_results` of the first sync, when the host holds no post.
+pub const X_FIRST_PAGE: u32 = 100;
+
+/// The longest one sync runs; what was read by then is kept.
+pub const X_SYNC_WAIT: Duration = Duration::from_secs(120);
+
+/// The JSON kept for one post; above it, `includes` is cut to the post's
+/// own author and media (CONTRACTS-18.md 4.2).
+pub const X_POST_JSON_MAX_BYTES: usize = 262_144;
+
+/// The posts of one `list_x_posts` answer, their JSON counted.
+pub const X_POST_LIST_BYTES: usize = 786_432;
+
+/// One downloaded photo or video (512 MiB); a larger one is `too_large`.
+pub const X_MEDIA_MAX_BYTES: u64 = 536_870_912;
+
+/// `data` of one `read_x_media` answer (896 KiB).
+pub const X_MEDIA_CHUNK: usize = 917_504;
+
+/// `note` of `start_build`, in UTF-8 bytes.
+pub const BUILD_NOTE_MAX_BYTES: usize = 8_192;
+
+/// How long a Build it waits for its workspace to be ready.
+pub const BUILD_READY_WAIT: Duration = Duration::from_secs(600);
+
+/// Asks in one `list_asks` answer, newest first.
+pub const ASKS_LIST_MAX: usize = 500;
+
 // ------------------------------------------------------------------ part 19
 // A server Mac that comes back by itself (CONTRACTS-8.md section 19).
 

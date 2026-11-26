@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 // Card A903. The dock as plain values: a tree of splits whose leaves are
-// groups of tabs. It comes from the spike of card A902 (`apple/DockSpike`),
+// groups of tabs. It comes from the spike of card A902 (deleted since),
 // with sides that keep their size in points, the tab used before on a close,
 // drops on the edges of the whole dock, and a saved file (see `DockStore`).
 // Every change is a method of `DockLayout`; the view only draws what it holds.

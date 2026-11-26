@@ -22,11 +22,14 @@ use std::time::{Duration, Instant};
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
-    DEVICE_COMMAND_MAX_BYTES, DEVICE_CWD_MAX_BYTES, DEVICE_OUTPUT_MAX_BYTES, DEVICE_RUN_MAX_TIMEOUT, STOP_STEP_WAIT, TOOL_DRAIN,
+    DEVICE_COMMAND_MAX_BYTES, DEVICE_CWD_MAX_BYTES, DEVICE_OUTPUT_MAX_BYTES, DEVICE_RUN_MAX_TIMEOUT, STOP_STEP_WAIT,
 };
 use pitwall_protocol::pb;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::Signal;
 use tokio::io::AsyncReadExt;
+use tokio::task::JoinSet;
+
+use crate::helpers::{Group, blocking, drain, login_shell};
 
 /// Runs one command (14.5 rules 2 to 9).
 ///
@@ -48,7 +51,8 @@ pub async fn run(command: &pb::RunDeviceCommand, home: &Path) -> Result<pb::Devi
     check_command(text)?;
     let cwd = resolve_cwd(&command.cwd, home)?;
     let timeout = check_timeout(command.timeout_s)?;
-    let shell = login_shell().await?;
+    // From the user database, not from `$SHELL` (14.5 rule 5, CONTRACTS.md 8.2).
+    let shell = blocking(login_shell).await?;
 
     let started = Instant::now();
     let (reader, stdout, stderr) = output_pair()?;
@@ -68,16 +72,15 @@ pub async fn run(command: &pb::RunDeviceCommand, home: &Path) -> Result<pb::Devi
         .kill_on_drop(true)
         .spawn()
         .map_err(|error| EngineError::internal("the login shell of the user did not start", error))?;
-    let pid = child.id();
-    let group = pid.and_then(|pid| Pid::from_raw(pid as i32));
     // `kill_on_drop` reaches the shell only: if this future is dropped (the
-    // local connection ends), the guard stops what the command started too.
-    let mut guard = GroupGuard { group, armed: true };
+    // local connection ends), the group stops what the command started too.
+    let group = Group::of(&child);
 
     // The pipe is read while the command runs: a full pipe would stop it. The
     // reader keeps going after the limit and drops the bytes above it.
     let kept = Arc::new(Mutex::new(Output::default()));
-    let reader_task = tokio::spawn(drain(reader, Arc::clone(&kept)));
+    let mut readers = JoinSet::new();
+    readers.spawn(read_pipe(reader, Arc::clone(&kept)));
 
     let mut timed_out = false;
     let status = match tokio::time::timeout(timeout, child.wait()).await {
@@ -85,9 +88,9 @@ pub async fn run(command: &pb::RunDeviceCommand, home: &Path) -> Result<pb::Devi
         Ok(Err(error)) => return Err(EngineError::internal("the device command", error)),
         Err(_) => {
             timed_out = true;
-            stop_group(group, Signal::TERM);
+            group.signal(Signal::TERM);
             tokio::time::sleep(STOP_STEP_WAIT).await;
-            stop_group(group, Signal::KILL);
+            group.signal(Signal::KILL);
             child
                 .wait()
                 .await
@@ -95,17 +98,8 @@ pub async fn run(command: &pb::RunDeviceCommand, home: &Path) -> Result<pb::Devi
         }
     };
     // The leader was waited for: its id may be given again, so no signal now.
-    guard.armed = false;
-
-    // The process ended; a child that it left behind can still hold the pipe,
-    // so the reader gets `TOOL_DRAIN` more and is then stopped.
-    let quiet = async {
-        while !reader_task.is_finished() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    let _ = tokio::time::timeout(TOOL_DRAIN, quiet).await;
-    reader_task.abort();
+    group.ended();
+    drain(&mut readers).await;
 
     let (output, output_cut) = match kept.lock() {
         Ok(output) => (String::from_utf8_lossy(&output.kept).into_owned(), output.cut),
@@ -143,7 +137,7 @@ struct Output {
 
 /// Reads one pipe to its end, keeping the first `DEVICE_OUTPUT_MAX_BYTES`
 /// bytes and dropping the rest.
-async fn drain(mut pipe: tokio::net::UnixStream, kept: Arc<Mutex<Output>>) {
+async fn read_pipe(mut pipe: tokio::net::UnixStream, kept: Arc<Mutex<Output>>) {
     let mut buf = [0u8; 8192];
     loop {
         match pipe.read(&mut buf).await {
@@ -218,42 +212,6 @@ fn check_timeout(timeout_s: u32) -> Result<Duration, EngineError> {
     Ok(Duration::from_secs(u64::from(timeout_s)))
 }
 
-/// The login shell of the user, from the user database, not from `$SHELL`
-/// (14.5 rule 5, CONTRACTS.md 8.2). The lookup blocks, so it runs on a
-/// blocking thread.
-async fn login_shell() -> Result<PathBuf, EngineError> {
-    tokio::task::spawn_blocking(login_shell_blocking)
-        .await
-        .map_err(|error| EngineError::internal("the user database lookup of the login shell", error))?
-}
-
-fn login_shell_blocking() -> Result<PathBuf, EngineError> {
-    let uid = rustix::process::getuid().as_raw().to_string();
-    // macOS keeps the user database in Directory Services; `id -P` prints the
-    // passwd entry, as `getent passwd` does on Linux.
-    let lookup = if cfg!(target_os = "macos") {
-        std::process::Command::new("id").arg("-P").arg(&uid).output()
-    } else {
-        std::process::Command::new("getent").arg("passwd").arg(&uid).output()
-    }
-    .map_err(|error| EngineError::internal("the user database lookup of the login shell", error))?;
-    if !lookup.status.success() {
-        return Err(EngineError::internal(
-            "the user database lookup of the login shell",
-            format!("the lookup ended with {}", lookup.status),
-        ));
-    }
-    let entry = String::from_utf8_lossy(&lookup.stdout);
-    let shell = entry.trim().rsplit(':').next().unwrap_or_default();
-    if shell.is_empty() {
-        return Err(EngineError::internal(
-            "the user database lookup of the login shell",
-            "the entry has no shell field",
-        ));
-    }
-    Ok(PathBuf::from(shell))
-}
-
 /// One pipe for stdout and stderr: a socket pair whose write end goes to both
 /// so that the output keeps its order (14.5 rules 5 and 8).
 fn output_pair() -> Result<(tokio::net::UnixStream, Stdio, Stdio), EngineError> {
@@ -268,31 +226,6 @@ fn output_pair() -> Result<(tokio::net::UnixStream, Stdio, Stdio), EngineError> 
         .try_clone()
         .map_err(|error| EngineError::internal("the pipe of the device command", error))?;
     Ok((reader, Stdio::from(writer), Stdio::from(error_end)))
-}
-
-/// A signal to the process group of the command, so that the shell and every
-/// child it started are reached (14.5 rule 7).
-fn stop_group(group: Option<Pid>, signal: Signal) {
-    if let Some(group) = group
-        && let Err(error) = kill_process_group(group, signal)
-    {
-        tracing::warn!(%error, ?signal, "the group of a device command could not be signalled");
-    }
-}
-
-/// Sends `SIGKILL` to the group of the command when it is dropped armed:
-/// the run was cancelled before its leader was waited for.
-struct GroupGuard {
-    group: Option<Pid>,
-    armed: bool,
-}
-
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            stop_group(self.group, Signal::KILL);
-        }
-    }
 }
 
 /// The name of a signal, for example `SIGKILL`.

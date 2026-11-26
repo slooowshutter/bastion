@@ -56,7 +56,7 @@ use tracing::warn;
 
 use crate::copy::matches;
 use crate::git::Env;
-use crate::tools::{Tools, run_to_file};
+use crate::tools::{Tools, run_via_file};
 
 /// The start of the name of the temporary file of a write (3.4 rule 3).
 /// The whole name is this plus a new UUID (`pitwall_protocol::ids::new_id`).
@@ -389,11 +389,10 @@ pub(crate) struct Item {
 /// `list_files` (3.2): one page of the tree of a workspace.
 ///
 /// `tools.git` is the program. `env` goes to every git run. Each of the
-/// three git lists below can be long: run them with
-/// `crate::tools::run_to_file` and `TOOL_TIMEOUT`. `tmp` is a folder that
-/// exists, for the output files: name them `pitwall-files-<new uuid>`
-/// (`pitwall_protocol::ids::new_id`) and remove them before the function
-/// returns, in every case. `after` is the last path of the page before, and empty
+/// three git lists below can be long, with no limit: they run with
+/// `crate::tools::run_via_file` and `TOOL_TIMEOUT`, through the files
+/// `pitwall-files-<new uuid>` of `tmp`, a folder that exists, each removed
+/// in every case. `after` is the last path of the page before, and empty
 /// for the first page. It is compared as bytes and not checked.
 ///
 /// # A project of kind `GIT`
@@ -498,7 +497,7 @@ pub(crate) struct Item {
 ///
 /// A git command that does not start, does not end in time or ends with a
 /// status that is not 0: `TOOL_FAILED` with `LIST_FAILED`, the cause in the
-/// log. A file of `tmp` that cannot be read: the same.
+/// log. An output file that cannot be read: the same.
 ///
 /// # A project of kind `FOLDER`
 ///
@@ -545,8 +544,8 @@ async fn list_folder(workspace: &Path, project: &ProjectRow, after: &str) -> Res
     .map_err(|error| EngineError::internal("the file list", error))?
 }
 
-/// A page of a project of kind `GIT`: four git runs, then the parse and
-/// the walks off the runtime. The output files go away in every case.
+/// A page of a project of kind `GIT`: four git runs, each through a file
+/// of `tmp`, then the parse and the walks off the runtime.
 async fn list_git(
     tools: &Tools,
     workspace: &Path,
@@ -555,41 +554,15 @@ async fn list_git(
     tmp: &Path,
     after: &str,
 ) -> Result<pb::FileList, EngineError> {
-    let files = [
-        tmp.join(format!("pitwall-files-{}", new_id())),
-        tmp.join(format!("pitwall-files-{}", new_id())),
-        tmp.join(format!("pitwall-files-{}", new_id())),
-        tmp.join(format!("pitwall-files-{}", new_id())),
-    ];
-    let result = gather_git(tools, workspace, project, env, &files, after).await;
-    for path in &files {
-        if let Err(error) = std::fs::remove_file(path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            warn!(%error, "a temporary file of the list could not be removed");
-        }
-    }
-    result
-}
-
-/// The four git lists, their output read, then `build_git_list`.
-async fn gather_git(
-    tools: &Tools,
-    workspace: &Path,
-    project: &ProjectRow,
-    env: &Env,
-    files: &[PathBuf; 4],
-    after: &str,
-) -> Result<pb::FileList, EngineError> {
-    run_list(
+    let first = run_list(
         tools,
         &["ls-files", "-s", "--cached", "--others", "--exclude-standard", "-z"],
         workspace,
         env,
-        &files[0],
+        tmp,
     )
     .await?;
-    run_list(
+    let second = run_list(
         tools,
         &[
             "--no-optional-locks",
@@ -601,21 +574,18 @@ async fn gather_git(
         ],
         workspace,
         env,
-        &files[1],
+        tmp,
     )
     .await?;
-    run_list(
+    let copies = run_list(
         tools,
         &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
         workspace,
         env,
-        &files[2],
+        tmp,
     )
     .await?;
-    let staged_links = staged_gitlinks(tools, workspace, env, &files[3]).await?;
-    let first = read_output(&files[0]).await?;
-    let second = read_output(&files[1]).await?;
-    let copies = read_output(&files[2]).await?;
+    let staged_links = staged_gitlinks(tools, workspace, env, tmp).await?;
     let workspace = workspace.to_path_buf();
     let project = project.clone();
     let after = after.to_string();
@@ -631,13 +601,13 @@ async fn gather_git(
 /// are compared with those of `git ls-tree -r -z --full-tree HEAD`, which
 /// reads no work tree. `None`: the worktree has no commit yet, so each
 /// gitlink of the index is added.
-async fn staged_gitlinks(tools: &Tools, workspace: &Path, env: &Env, out: &Path) -> Result<Option<Vec<u8>>, EngineError> {
+async fn staged_gitlinks(tools: &Tools, workspace: &Path, env: &Env, tmp: &Path) -> Result<Option<Vec<u8>>, EngineError> {
     let args = ["ls-tree", "-r", "-z", "--full-tree", "HEAD"];
-    let outcome = run_to_file(&tools.git, &args, workspace, env, TOOL_TIMEOUT, out)
+    let (outcome, listed) = run_via_file(&tools.git, &args, workspace, env, TOOL_TIMEOUT, &list_file(tmp))
         .await
         .map_err(list_failed)?;
     if outcome.success() {
-        return read_output(out).await.map(Some);
+        return Ok(Some(listed));
     }
     match crate::git::commit_of(tools, workspace, "HEAD", env).await {
         Ok(None) => Ok(None),
@@ -729,11 +699,16 @@ fn parse_staged_gitlinks(first: &[u8], head: Option<&[u8]>, map: &mut BTreeMap<V
     }
 }
 
-/// One git list, to a file. A command that does not start, does not end in
-/// time or ends with a status that is not 0: `LIST_FAILED`, the cause in
-/// the log.
-async fn run_list(tools: &Tools, args: &[&str], workspace: &Path, env: &Env, out: &Path) -> Result<(), EngineError> {
-    let outcome = run_to_file(&tools.git, args, workspace, env, TOOL_TIMEOUT, out)
+/// A new output file of a list in `tmp`.
+fn list_file(tmp: &Path) -> PathBuf {
+    tmp.join(format!("pitwall-files-{}", new_id()))
+}
+
+/// One git list, through a file of `tmp`. A command that does not start,
+/// does not end in time or ends with a status that is not 0: `LIST_FAILED`,
+/// the cause in the log.
+async fn run_list(tools: &Tools, args: &[&str], workspace: &Path, env: &Env, tmp: &Path) -> Result<Vec<u8>, EngineError> {
+    let (outcome, listed) = run_via_file(&tools.git, args, workspace, env, TOOL_TIMEOUT, &list_file(tmp))
         .await
         .map_err(list_failed)?;
     if !outcome.success() {
@@ -743,12 +718,7 @@ async fn run_list(tools: &Tools, args: &[&str], workspace: &Path, env: &Env, out
             outcome.stderr.trim()
         )));
     }
-    Ok(())
-}
-
-/// The bytes of the output of one git list.
-async fn read_output(path: &Path) -> Result<Vec<u8>, EngineError> {
-    tokio::fs::read(path).await.map_err(list_failed)
+    Ok(listed)
 }
 
 /// The paths of both sources, the roots and the copy list, then one page.
@@ -947,61 +917,24 @@ fn walk_root_dir(
     if *cut {
         return;
     }
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) => {
-            warn!(%error, "a folder of the roots could not be read");
-            return;
+    walk(dir, prefix, &mut |_, _| true, &mut |_, relative, metadata| {
+        if *count >= limit {
+            *cut = true;
+            return false;
         }
-    };
-    let mut names: Vec<(Vec<u8>, PathBuf)> = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry) => names.push((entry.file_name().as_bytes().to_vec(), entry.path())),
-            Err(error) => warn!(%error, "an entry of the roots could not be read"),
+        *count += 1;
+        if std::str::from_utf8(&relative).is_err() {
+            skipped.insert(relative);
+            return true;
         }
-    }
-    names.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, path) in names {
-        if *cut {
-            return;
-        }
-        let metadata = match std::fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                warn!(%error, "an entry of the roots could not be looked at");
-                continue;
-            }
-        };
-        let file_type = metadata.file_type();
-        if file_type.is_dir() {
-            if name.eq_ignore_ascii_case(b".git") {
-                continue;
-            }
-            let mut child = prefix.to_vec();
-            child.extend_from_slice(&name);
-            child.push(b'/');
-            walk_root_dir(&path, &child, map, skipped, count, cut, limit);
-        } else if file_type.is_file() {
-            if *count >= limit {
-                *cut = true;
-                return;
-            }
-            let mut relative = prefix.to_vec();
-            relative.extend_from_slice(&name);
-            *count += 1;
-            if std::str::from_utf8(&relative).is_err() {
-                skipped.insert(relative);
-                continue;
-            }
-            map.entry(relative.clone()).or_insert_with(|| Item {
-                path: relative,
-                kind: Some(pb::FileKind::File),
-                git: pb::FileGitState::Ignored,
-                bytes: Some(metadata.len()),
-            });
-        }
-    }
+        map.entry(relative.clone()).or_insert_with(|| Item {
+            path: relative,
+            kind: Some(pb::FileKind::File),
+            git: pb::FileGitState::Ignored,
+            bytes: Some(metadata.len()),
+        });
+        true
+    });
 }
 
 /// One folder of a project of kind `FOLDER`. `.git`, the rebuild folders
@@ -1020,73 +953,84 @@ pub(crate) fn walk_folder(
     if *cut {
         return;
     }
+    let mut enter = |name: &[u8], relative: &[u8]| {
+        let rebuild = REBUILD_FOLDERS.iter().any(|folder| name == folder.as_bytes())
+            || project.settings.rebuildable.iter().any(|entry| match entry.contains('/') {
+                true => relative == entry.as_bytes(),
+                false => name == entry.as_bytes(),
+            });
+        !rebuild
+    };
+    walk(dir, prefix, &mut enter, &mut |name, relative, metadata| {
+        if name.starts_with(WRITE_PREFIX.as_bytes()) {
+            return true;
+        }
+        if items.len() >= limit {
+            *cut = true;
+            return false;
+        }
+        match String::from_utf8(relative.clone()) {
+            Ok(_) => items.push(Item {
+                path: relative,
+                kind: Some(pb::FileKind::File),
+                git: pb::FileGitState::Clean,
+                bytes: Some(metadata.len()),
+            }),
+            Err(_) => *skipped += 1,
+        }
+        true
+    });
+}
+
+/// What `walk` does with a plain file: its name, its path, its metadata.
+type OnFile<'a> = dyn FnMut(&[u8], Vec<u8>, &std::fs::Metadata) -> bool + 'a;
+
+/// The walk that `walk_root_dir` and `walk_folder` share: the names of each
+/// folder in byte order, no link followed and none listed, a folder named
+/// `.git` in any case never entered. `enter` gets the name and the path
+/// (from `prefix`) of a folder and says whether it is walked; `file` gets
+/// the name, the path and the metadata of each plain file and answers false
+/// to stop. False: the walk was stopped.
+fn walk(dir: &Path, prefix: &[u8], enter: &mut dyn FnMut(&[u8], &[u8]) -> bool, file: &mut OnFile<'_>) -> bool {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
-            warn!(%error, "a folder could not be read");
-            return;
+            warn!(%error, "a folder of a walk could not be read");
+            return true;
         }
     };
     let mut names: Vec<(Vec<u8>, PathBuf)> = Vec::new();
     for entry in entries {
         match entry {
             Ok(entry) => names.push((entry.file_name().as_bytes().to_vec(), entry.path())),
-            Err(error) => warn!(%error, "an entry could not be read"),
+            Err(error) => warn!(%error, "an entry of a walk could not be read"),
         }
     }
     names.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, path) in names {
-        if *cut {
-            return;
-        }
         let metadata = match std::fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) => {
-                warn!(%error, "an entry could not be looked at");
+                warn!(%error, "an entry of a walk could not be looked at");
                 continue;
             }
         };
+        let mut relative = prefix.to_vec();
+        relative.extend_from_slice(&name);
         let file_type = metadata.file_type();
         if file_type.is_dir() {
-            if name.eq_ignore_ascii_case(b".git") || REBUILD_FOLDERS.iter().any(|folder| name.as_slice() == folder.as_bytes()) {
+            if name.eq_ignore_ascii_case(b".git") || !enter(&name, &relative) {
                 continue;
             }
-            let mut relative = prefix.to_vec();
-            relative.extend_from_slice(&name);
-            let rebuild = project.settings.rebuildable.iter().any(|entry| {
-                if entry.contains('/') {
-                    relative.as_slice() == entry.as_bytes()
-                } else {
-                    name.as_slice() == entry.as_bytes()
-                }
-            });
-            if rebuild {
-                continue;
+            relative.push(b'/');
+            if !walk(&path, &relative, enter, file) {
+                return false;
             }
-            let mut child = relative;
-            child.push(b'/');
-            walk_folder(&path, &child, project, items, skipped, cut, limit);
-        } else if file_type.is_file() {
-            if name.starts_with(WRITE_PREFIX.as_bytes()) {
-                continue;
-            }
-            if items.len() >= limit {
-                *cut = true;
-                return;
-            }
-            let mut relative = prefix.to_vec();
-            relative.extend_from_slice(&name);
-            match String::from_utf8(relative.clone()) {
-                Ok(_) => items.push(Item {
-                    path: relative,
-                    kind: Some(pb::FileKind::File),
-                    git: pb::FileGitState::Clean,
-                    bytes: Some(metadata.len()),
-                }),
-                Err(_) => *skipped += 1,
-            }
+        } else if file_type.is_file() && !file(&name, relative, &metadata) {
+            return false;
         }
     }
+    true
 }
 
 /// The files of the copy list (`project.settings.copy_list`): a plain file
@@ -1302,6 +1246,42 @@ fn read_blocking(workspace: &Path, project: &ProjectRow, read: &pb::ReadFile) ->
         text,
         written: false,
     })
+}
+
+/// A plain file of a workspace opened with the rules of `read_file` (3.1:
+/// the path rule, `O_NOFOLLOW`, the inode check), and its size as the look
+/// saw it. `None`: something else than a plain file is there. The search
+/// and the database finder open their files with it.
+pub(crate) fn open_plain(workspace: &Path, project: &ProjectRow, path: &str) -> Result<Option<(std::fs::File, u64)>, EngineError> {
+    let place = resolve(workspace, project, path)?;
+    let seen = std::fs::symlink_metadata(&place).map_err(read_failed)?;
+    if !seen.file_type().is_file() {
+        return Ok(None);
+    }
+    Ok(Some((open_checked(&place, &seen)?, seen.len())))
+}
+
+/// What `read_small` found.
+pub(crate) enum Small {
+    Bytes(Vec<u8>),
+    /// Something else than a plain file.
+    NotPlain,
+    /// Above `FILE_READ_MAX_BYTES`, when looked at or when read.
+    TooBig,
+}
+
+/// A plain file of a workspace (`open_plain`), read whole.
+pub(crate) fn read_small(workspace: &Path, project: &ProjectRow, path: &str) -> Result<Small, EngineError> {
+    let Some((mut file, length)) = open_plain(workspace, project, path)? else {
+        return Ok(Small::NotPlain);
+    };
+    if length > FILE_READ_MAX_BYTES {
+        return Ok(Small::TooBig);
+    }
+    match read_bounded(&mut file).map_err(read_failed)? {
+        (_, true) => Ok(Small::TooBig),
+        (bytes, false) => Ok(Small::Bytes(bytes)),
+    }
 }
 
 /// Reads the whole file, and says when the read found more than
@@ -1561,12 +1541,8 @@ fn remove_leftovers(folder: &Path) {
 /// `target`, both in `folder`. On any failure the temporary file is
 /// removed.
 fn write_atomic(folder: &Path, target: &Path, mode: u32, data: &[u8]) -> Result<(), EngineError> {
-    let temp = write_temp(folder, mode, data)?;
-    if let Err(error) = std::fs::rename(&temp, target) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(write_failed(error));
-    }
-    Ok(())
+    let temp = folder.join(format!("{WRITE_PREFIX}{}", new_id()));
+    crate::helpers::write_via(&temp, target, 0o600, fill(mode, data)).map_err(write_failed)
 }
 
 /// As `write_atomic` for a new file (3.4 rule 2): the temporary file
@@ -1574,9 +1550,12 @@ fn write_atomic(folder: &Path, target: &Path, mode: u32, data: &[u8]) -> Result<
 /// file that another writer made after the look of `create_place` is never
 /// replaced: `ALREADY_EXISTS` (review finding 10).
 fn create_atomic(folder: &Path, target: &Path, data: &[u8]) -> Result<(), EngineError> {
-    let temp = write_temp(folder, NEW_FILE_MODE, data)?;
+    let temp = folder.join(format!("{WRITE_PREFIX}{}", new_id()));
+    crate::helpers::write_new(&temp, 0o600, fill(NEW_FILE_MODE, data)).map_err(write_failed)?;
     if let Err(error) = publish_new(&temp, target) {
-        let _ = std::fs::remove_file(&temp);
+        if let Err(removed) = std::fs::remove_file(&temp) {
+            warn!(error = %removed, "the temporary file of a write could not be removed");
+        }
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             return Err(EngineError::new(ErrorCode::AlreadyExists, "something is already at the path"));
         }
@@ -1607,21 +1586,13 @@ fn publish_new(temp: &Path, target: &Path) -> std::io::Result<()> {
     }
 }
 
-/// A new temporary file in `folder` with `data`, synced to the disk. On a
-/// failure it is removed.
-fn write_temp(folder: &Path, mode: u32, data: &[u8]) -> Result<PathBuf, EngineError> {
-    let temp = folder.join(format!("{WRITE_PREFIX}{}", new_id()));
-    let mut file = create_exclusive(&temp, mode)?;
-    let written = (|| -> std::io::Result<()> {
-        file.write_all(data)?;
-        file.sync_all()
-    })();
-    drop(file);
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&temp);
-        return Err(write_failed(error));
+/// What a temporary file of a write holds: exactly `mode` (no umask), then
+/// `data`.
+fn fill(mode: u32, data: &[u8]) -> impl FnOnce(&mut std::fs::File) -> std::io::Result<()> + '_ {
+    move |file| {
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        file.write_all(data)
     }
-    Ok(temp)
 }
 
 /// The answer of a write that was made: the revision of `write.data`.

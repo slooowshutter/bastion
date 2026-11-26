@@ -10,7 +10,7 @@ use pitwall_store::{SCHEMA_VERSION, Store, StoreError};
 use rusqlite::Connection;
 
 /// The files of `MIGRATIONS`, in its order (the order of the merges).
-const FILES: [(&str, &str); 14] = [
+const FILES: [(&str, &str); 15] = [
     ("0001_part2.sql", include_str!("../../migrations/0001_part2.sql")),
     ("0002_part3.sql", include_str!("../../migrations/0002_part3.sql")),
     ("0003_part6.sql", include_str!("../../migrations/0003_part6.sql")),
@@ -25,6 +25,7 @@ const FILES: [(&str, &str); 14] = [
     ("0011_part12_servers.sql", include_str!("../../migrations/0011_part12_servers.sql")),
     ("0012_part12_modes.sql", include_str!("../../migrations/0012_part12_modes.sql")),
     ("0013_part12_logs.sql", include_str!("../../migrations/0013_part12_logs.sql")),
+    ("0025_part18.sql", include_str!("../../migrations/0025_part18.sql")),
 ];
 
 /// `shasum -a 256 engine/migrations/0001_part2.sql`: the file is frozen.
@@ -160,7 +161,7 @@ fn e1902_the_versions_that_ran_before_the_record_are_filled_in() {
     }
     assert_eq!(all[0].sha256, SHA_0001);
 
-    // A database of version 9: rows 1 to 9 are filled in, 10 to 14 ran now.
+    // A database of version 9: rows 1 to 9 are filled in, the others ran now.
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("pitwall.db");
     old_database(&path, 9);
@@ -183,11 +184,11 @@ fn e1902_a_migration_that_fails_leaves_no_row() {
     let path = dir.path().join("pitwall.db");
     let last = FILES.len();
     old_database(&path, last - 1);
-    // The last file makes `log_setting`: here it is there already, so the
-    // file fails in the middle of its transaction.
+    // The last file makes `ask` after its tables of X: here it is there
+    // already, so the file fails in the middle of its transaction.
     Connection::open(&path)
         .expect("raw")
-        .execute_batch("CREATE TABLE log_setting (key TEXT);")
+        .execute_batch("CREATE TABLE ask (key TEXT);")
         .expect("the table in the way");
 
     match Store::open(&path, 9_000) {
@@ -207,10 +208,11 @@ fn e1902_an_older_build_uses_a_newer_store_that_only_adds() {
     newer(&path, &[("0015_later.sql", true), ("0016_more.sql", true)]);
     // A newer column of an old table, with its default.
     let conn = Connection::open(&path).expect("raw");
-    conn.execute_batch(
+    let later = SCHEMA_VERSION + 1;
+    conn.execute_batch(&format!(
         "ALTER TABLE engine ADD COLUMN note TEXT NOT NULL DEFAULT 'newer';
-         INSERT INTO later_15 (x) VALUES ('kept');",
-    )
+         INSERT INTO later_{later} (x) VALUES ('kept');"
+    ))
     .expect("newer changes");
     drop(conn);
     let before = rows(&path);
@@ -228,7 +230,7 @@ fn e1902_an_older_build_uses_a_newer_store_that_only_adds() {
     assert_eq!(rows(&path), before);
     let conn = Connection::open(&path).expect("raw");
     let kept: String = conn
-        .query_row("SELECT x FROM later_15", [], |row| row.get(0))
+        .query_row(&format!("SELECT x FROM later_{later}"), [], |row| row.get(0))
         .expect("the newer row");
     assert_eq!(kept, "kept");
     let note: String = conn
@@ -272,7 +274,7 @@ fn e1902_a_newer_store_that_does_not_only_add_is_refused() {
 
 #[test]
 fn e1902_a_newer_version_with_no_row_is_refused() {
-    // Version 15 and no row for it.
+    // The next version, and no row for it.
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("pitwall.db");
     newer(&path, &[]);
@@ -286,7 +288,7 @@ fn e1902_a_newer_version_with_no_row_is_refused() {
     assert!(text.contains("There is no backup beside it."), "{text}");
     assert_eq!(version_of(&path), next);
 
-    // A gap: rows for 15 and 17, none for 16.
+    // A gap: rows for the next version and the third, none for the second.
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("pitwall.db");
     newer(&path, &[("0015_a.sql", true), ("0016_b.sql", true), ("0017_c.sql", true)]);

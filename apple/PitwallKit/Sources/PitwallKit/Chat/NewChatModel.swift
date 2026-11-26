@@ -21,18 +21,17 @@ public struct NewChatModel: Equatable, Codable, Sendable, Identifiable {
         return (String(value[..<slash]), String(value[value.index(after: slash)...]))
     }
 
-    /// Uses only the host's registry and model lists. Codex's default works before
-    /// its first chat exists; named GPT models come from that chat's live list.
+    /// Uses only the host's registry and model lists, by `agent_id`. An agent
+    /// whose list did not come yet offers its default alone.
     public static func choices(agents: [PWAgent], lists: [String: PWModelList] = [:]) -> [NewChatModel] {
         AgentChoices.ordered(agents).flatMap { agent -> [NewChatModel] in
             let title = agent.name.isEmpty ? agent.agentID : agent.name
             let models: [AgentChoice]
-            if agent.kind == .claude {
-                models = AgentModels.models
+            // A model provider's models are the entry's own: no stored list replaces them.
+            if agent.hasModelProvider, !agent.modelProvider.models.isEmpty {
+                models = agent.modelProvider.models.map { AgentChoice(id: $0, name: $0, note: "") }
             } else if let list = lists[agent.agentID] {
                 models = ModelChoices.models(list, current: "")
-            } else if agent.hasModelProvider, !agent.modelProvider.models.isEmpty {
-                models = agent.modelProvider.models.map { AgentChoice(id: $0, name: $0, note: "") }
             } else {
                 models = [AgentChoice(id: "", name: "Default", note: "")]
             }

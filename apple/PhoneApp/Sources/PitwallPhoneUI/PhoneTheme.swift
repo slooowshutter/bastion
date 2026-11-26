@@ -17,27 +17,31 @@ enum PhoneTheme {
     // MARK: Colors (the Graphite theme)
 
     enum Color {
+        /// The Graphite theme of the Mac app: each color that it holds is
+        /// read from it, the others are the phone's own.
+        private static let graphite = (Themes.named("graphite") ?? Themes.all[0]).colors
+
         /// Graphite's `window`: the screen, behind everything.
-        static let bg = hex(0x161615)
+        static let bg = rgb(graphite.window)
         /// Graphite's `work` at depth 70: cards, the composer, sheets.
         static let surface = hex(0x232322)
         /// Graphite's `raised`: pills, the tab in front, the owner's bubble.
-        static let raised = hex(0x30302e)
+        static let raised = rgb(graphite.raised)
         /// Under the finger, and the key that is on.
         static let hover = hex(0x3a3a37)
         /// Graphite's `text` at 9 percent, as the Mac draws its lines.
-        static let line = hex(0xedecea).opacity(0.09)
+        static let line = text.opacity(0.09)
         /// The same at 14 percent.
-        static let lineStrong = hex(0xedecea).opacity(0.14)
-        static let text = hex(0xedecea)
+        static let lineStrong = text.opacity(0.14)
+        static let text = rgb(graphite.text)
         static let body = hex(0xd5d3ce)
-        static let soft = hex(0xa9a8a4)
+        static let soft = rgb(graphite.soft)
         static let mute = hex(0x7f7e79)
         static let faint = hex(0x53524e)
         /// Graphite's sand: the one warm mark of the theme (the Mac's status
         /// bar). On the phone: the square of a head, the tab in front of the
         /// tab bar and the Talk button.
-        static let accent = hex(0xd9c7a5)
+        static let accent = rgb(graphite.accent)
         static let add = hex(0x74d39a)
         static let del = hex(0xf0766b)
         static let amber = hex(0xf0b545)
@@ -46,9 +50,9 @@ enum PhoneTheme {
         /// The placeholder of the composer.
         static let placeholder = hex(0x6b6a66)
         /// Inline code in the text of the agent: `text` at 9 percent.
-        static let codeWash = hex(0xedecea).opacity(0.09)
+        static let codeWash = text.opacity(0.09)
         /// The line under a file link: `text` at 35 percent.
-        static let linkLine = hex(0xedecea).opacity(0.35)
+        static let linkLine = text.opacity(0.35)
         /// The border of the approval card: `orange` at 45 percent.
         static let approvalBorder = orange.opacity(0.45)
         /// The fill of the approval card: `orange` at 7 percent over
@@ -500,6 +504,11 @@ enum PhoneTheme {
     }
 
     private static func hex(_ value: UInt32) -> SwiftUI.Color { SwiftUI.Color(hex: value) }
+
+    /// A color of a theme of PitwallKit.
+    private static func rgb(_ color: RGB) -> SwiftUI.Color {
+        hex(UInt32(color.red) << 16 | UInt32(color.green) << 8 | UInt32(color.blue))
+    }
 }
 
 /// The font of `size` points at the standard setting, scaled by the Dynamic

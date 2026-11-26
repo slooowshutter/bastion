@@ -15,6 +15,7 @@
 //! Pure: no I/O, no clock, no log. Nothing here panics, for any value and
 //! any bytes.
 
+use crate::hub::SERVER_NAME;
 use crate::rpc::{self, Dialect};
 use crate::tools::Family;
 use pitwall_core::limits::{
@@ -126,7 +127,7 @@ pub fn initialize(id: u64, version: &str) -> Vec<u8> {
 /// `{"name":"pitwall","command":<tool>,"args":["--root",<root>,"mcp","--chat",<chat_id>],"env":[]}`.
 pub fn hub_server(tool: &str, root: &str, chat_id: &str) -> Value {
     json!({
-        "name": "pitwall",
+        "name": SERVER_NAME,
         "command": tool,
         "args": ["--root", root, "mcp", "--chat", chat_id],
         "env": [],
@@ -537,6 +538,7 @@ pub fn config_models(options: &Value) -> pb::ModelList {
                 id: id.clone(),
                 name: name.clone(),
                 is_default: false,
+                note: String::new(),
             };
             let bytes = prost::Message::encoded_len(&choice);
             if used + bytes > MODEL_LIST_BYTES {

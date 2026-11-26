@@ -56,25 +56,22 @@ pub struct Spec {
     pub approval_mode: pb::ApprovalMode,
 }
 
+/// The flags of the stream form of `claude`, JSON lines on stdin and
+/// stdout: the start of the arguments of a chat (CONTRACTS-3.md 6.2) and of
+/// the limit probe (17.1).
+pub(crate) const STREAM_FLAGS: [&str; 5] = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
+
 /// The categories of Claude's debug file: the hook and server lines of
 /// CONTRACTS-12.md 2.4 and the `[STARTUP]` lines, and a small file.
 const DEBUG_CATEGORIES: &str = "--debug=hooks,mcp,startup";
 
 /// The arguments after the program, in the order of CONTRACTS-3.md 6.2.
 pub fn arguments(spec: &Spec) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--permission-prompt-tool",
-        "stdio",
-    ]
-    .iter()
-    .map(|arg| arg.to_string())
-    .collect();
+    let mut args: Vec<String> = STREAM_FLAGS
+        .iter()
+        .chain(&["--include-partial-messages", "--permission-prompt-tool", "stdio"])
+        .map(|arg| arg.to_string())
+        .collect();
     // CONTRACTS-12.md 9.6: right after `--permission-prompt-tool stdio`,
     // which stays, so a question that Claude still asks is a card. Only
     // `AUTO` runs unasked.
@@ -152,20 +149,7 @@ impl AgentProcess {
             .args(arguments(spec))
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
-        // An engine that was started inside another agent must not pass
-        // the settings of that agent on. A variable of `env` is the
-        // engine's choice, or the workspace's: it stays.
-        for (name, _) in std::env::vars_os() {
-            let text = name.to_string_lossy();
-            let given = spec.env.iter().any(|(key, _)| *key == text);
-            if (text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_")) && !given {
-                command.env_remove(&name);
-            }
-        }
-        match &spec.config_dir {
-            Some(dir) => command.env("CLAUDE_CONFIG_DIR", dir),
-            None => command.env_remove("CLAUDE_CONFIG_DIR"),
-        };
+        clean_env(&mut command, spec.config_dir.as_deref(), &spec.env);
         spawn(command, program, chat_id)
     }
 
@@ -226,16 +210,8 @@ impl AgentProcess {
         }
         // The leader ended, by itself or by `SIGTERM`. A background command
         // of the agent can live on in its group: it ends with the agent.
-        if !self.signal(rustix::process::Signal::TERM) {
-            return;
-        }
-        let deadline = tokio::time::Instant::now() + AGENT_KILL_WAIT;
-        while self.group_lives() {
-            if tokio::time::Instant::now() >= deadline {
-                self.signal(rustix::process::Signal::KILL);
-                return;
-            }
-            tokio::time::sleep(GROUP_LOOK).await;
+        if self.signal(rustix::process::Signal::TERM) {
+            kill_rest_of_group(self.pid).await;
         }
     }
 
@@ -262,26 +238,61 @@ impl AgentProcess {
     }
 
     /// A signal to the group of the process. False: the group has no member.
-    ///
-    /// Also after the end of the leader: the number of a group is not given
-    /// to another process while the group has a member.
     fn signal(&self, signal: rustix::process::Signal) -> bool {
-        let Some(group) = rustix::process::Pid::from_raw(self.pid as i32) else {
-            return false;
-        };
-        match rustix::process::kill_process_group(group, signal) {
-            Ok(()) => true,
-            Err(rustix::io::Errno::SRCH) => false,
-            Err(error) => {
-                tracing::warn!(%error, pid = self.pid, "a signal to the group of an agent process failed");
-                false
-            }
+        signal_group(self.pid, signal)
+    }
+}
+
+/// The environment of a `claude` process: of the engine's own variables,
+/// `CLAUDECODE` and every `CLAUDE_CODE_*` are removed (an engine that was
+/// started inside another agent must not pass the settings of that agent
+/// on), but for those that `keep` sets: the engine's choice, or the
+/// workspace's (`CLAUDE_CODE_MAX_RETRIES`, CONTRACTS-3.md 5.11 rule 6). And
+/// `CLAUDE_CONFIG_DIR` is `config_dir`, or not set at all.
+pub(crate) fn clean_env(command: &mut Command, config_dir: Option<&Path>, keep: &[(String, String)]) {
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        let kept = keep.iter().any(|(key, _)| *key == text);
+        if (text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_")) && !kept {
+            command.env_remove(&name);
         }
     }
+    match config_dir {
+        Some(dir) => command.env("CLAUDE_CONFIG_DIR", dir),
+        None => command.env_remove("CLAUDE_CONFIG_DIR"),
+    };
+}
 
-    /// True while the group of the process has a member.
-    fn group_lives(&self) -> bool {
-        rustix::process::Pid::from_raw(self.pid as i32).is_some_and(|group| rustix::process::test_kill_process_group(group).is_ok())
+/// A signal to the process group `pid`. False: the group has no member.
+///
+/// Also after the end of the leader: the number of a group is not given
+/// to another process while the group has a member.
+pub(crate) fn signal_group(pid: u32, signal: rustix::process::Signal) -> bool {
+    let Some(group) = rustix::process::Pid::from_raw(pid as i32) else {
+        return false;
+    };
+    match rustix::process::kill_process_group(group, signal) {
+        Ok(()) => true,
+        Err(rustix::io::Errno::SRCH) => false,
+        Err(error) => {
+            tracing::warn!(%error, pid, "a signal to the group of an agent process failed");
+            false
+        }
+    }
+}
+
+/// After a `SIGTERM` to the group `pid`: `SIGKILL` to what is left of it
+/// once `AGENT_KILL_WAIT` has passed. Returns when the group has no member
+/// or got the `SIGKILL`.
+pub(crate) async fn kill_rest_of_group(pid: u32) {
+    let deadline = tokio::time::Instant::now() + AGENT_KILL_WAIT;
+    let lives = || rustix::process::Pid::from_raw(pid as i32).is_some_and(|group| rustix::process::test_kill_process_group(group).is_ok());
+    while lives() {
+        if tokio::time::Instant::now() >= deadline {
+            signal_group(pid, rustix::process::Signal::KILL);
+            return;
+        }
+        tokio::time::sleep(GROUP_LOOK).await;
     }
 }
 

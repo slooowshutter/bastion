@@ -2,10 +2,8 @@
 //! of a login, the question to `gh` if it works, and the file that
 //! `GIT_CONFIG_GLOBAL` names (CONTRACTS-2.md section 7).
 
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::TOOL_TIMEOUT;
@@ -100,33 +98,7 @@ pub fn write_gitconfig(file: &Path, text: &str) -> Result<(), EngineError> {
         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
             .map_err(|error| EngineError::internal("the mode of the folder of the git config", error))?;
     }
-    let name = file
-        .file_name()
-        .map_or_else(|| "gitconfig".to_string(), |name| name.to_string_lossy().into_owned());
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    for _ in 0..100 {
-        let count = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = parent.join(format!(".{name}.pitwall-{}-{count}.tmp", std::process::id()));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true).mode(0o600);
-        let mut handle = match options.open(&temp) {
-            Ok(handle) => handle,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(EngineError::internal("the git config", error)),
-        };
-        if let Err(error) = handle.write_all(text.as_bytes()) {
-            drop(handle);
-            let _ = std::fs::remove_file(&temp);
-            return Err(EngineError::internal("the git config", error));
-        }
-        drop(handle);
-        if let Err(error) = std::fs::rename(&temp, file) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(EngineError::internal("the git config", error));
-        }
-        return Ok(());
-    }
-    Err(EngineError::internal("the git config", "no free name beside the target"))
+    crate::helpers::write_atomic(file, 0o600, text.as_bytes()).map_err(|error| EngineError::internal("the git config", error))
 }
 
 /// Makes the folder of a login with mode 0700. It may exist: its mode is set

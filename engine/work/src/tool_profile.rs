@@ -11,7 +11,7 @@
 //! `self.tools_changed(organization_id, workspace_id)` (CONTRACTS-4.md 4.2
 //! rule 8, 10.6 rule 2).
 
-use pitwall_agent::acp::wire::BUILT_IN_AGENTS;
+use pitwall_agent::hub::MCP_TOOL_PREFIX;
 use pitwall_agent::tools::{self, Family, is_model_name, parse_key};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
@@ -24,9 +24,6 @@ use pitwall_protocol::pb::host_event::Event;
 use pitwall_store::{SubAgentRow, ToolStateRow};
 
 use crate::engine::{Engine, now_ms};
-
-/// The names of the built-in agents of Claude; a sub-agent may not take one (12.1).
-const CLAUDE_AGENT_NAMES: &[&str] = &["claude", "explore", "general-purpose", "plan", "statusline-setup", "web-fetch"];
 
 /// The refusal of 12.1 for an OpenCode sub-agent whose description, prompt
 /// or model holds `{env:` or `{file:` (section 18): OpenCode fills in a
@@ -81,7 +78,7 @@ impl Engine {
         // A tool of the hub has its `hub:` key: as a built-in name it would
         // reach `--disallowedTools` past the lock of 10.2 rule 4.
         if let tools::ToolKey::Builtin { name, .. } = &key
-            && name.starts_with("mcp__pitwall__")
+            && name.starts_with(MCP_TOOL_PREFIX)
         {
             return Err(EngineError::invalid(format!("this is not a tool key: {}", set.key)));
         }
@@ -277,7 +274,7 @@ fn key_asks(key: &tools::ToolKey) -> bool {
 fn key_locked(key: &tools::ToolKey) -> bool {
     match key {
         tools::ToolKey::Hub(name) => name == "workspace_info",
-        tools::ToolKey::Builtin { family, name } => *family == Family::Codex && name == "apply_patch",
+        tools::ToolKey::Builtin { family, name } => *family == Family::Codex && name == tools::CODEX_APPLY_PATCH.name,
         _ => false,
     }
 }
@@ -306,7 +303,7 @@ fn has_placeholder(texts: &[&str]) -> bool {
 /// or model. A row written before those rules (card E412) can break them;
 /// the start leaves it out (12.4).
 pub(crate) fn opencode_row_allowed(row: &SubAgentRow) -> bool {
-    !BUILT_IN_AGENTS.contains(&row.name.as_str()) && !has_placeholder(&[&row.description, &row.prompt, &row.model])
+    !Family::OpenCode.builtin_agents().contains(&row.name.as_str()) && !has_placeholder(&[&row.description, &row.prompt, &row.model])
 }
 
 /// The checks of 12.1, else `INVALID_ARGUMENT`: `subagent_id` a UUID v4;
@@ -334,12 +331,11 @@ pub fn check_subagent(subagent: &pb::SubAgent) -> Result<(), EngineError> {
             "the name of a sub-agent is 1 to {SUBAGENT_NAME_MAX} characters of a-z, 0-9 and -, the first a letter"
         )));
     }
-    if CLAUDE_AGENT_NAMES.contains(&subagent.name.as_str()) {
+    if Family::Claude.builtin_agents().contains(&subagent.name.as_str()) {
         return Err(EngineError::invalid(format!("{} is a built-in agent of Claude", subagent.name)));
     }
-    let family = match subagent.family.as_str() {
-        "claude" => Family::Claude,
-        "opencode" => Family::OpenCode,
+    let family = match Family::from_name(&subagent.family) {
+        Some(family @ (Family::Claude | Family::OpenCode)) => family,
         _ => return Err(EngineError::invalid("the family of a sub-agent is claude or opencode")),
     };
     if subagent.description.is_empty() || subagent.description.len() > SUBAGENT_DESCRIPTION_MAX_BYTES {
@@ -363,7 +359,8 @@ pub fn check_subagent(subagent: &pb::SubAgent) -> Result<(), EngineError> {
     if family == Family::OpenCode && !subagent.model.is_empty() && !subagent.model.contains('/') {
         return Err(EngineError::invalid("the model of an OpenCode sub-agent is <provider>/<model>"));
     }
-    if family == Family::OpenCode && BUILT_IN_AGENTS.contains(&subagent.name.as_str()) {
+    // Claude's names were refused above, whatever the family.
+    if family.builtin_agents().contains(&subagent.name.as_str()) {
         return Err(EngineError::invalid(format!("{} is a built-in agent of OpenCode", subagent.name)));
     }
     if family == Family::OpenCode && has_placeholder(&[&subagent.description, &subagent.prompt, &subagent.model]) {

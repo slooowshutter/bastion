@@ -246,11 +246,7 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
     /// The chat card's notes on what it shows, and the page's own when it does not draw the input whole.
     @MainActor static func notes(of approval: ApprovalRow) -> [String] {
         // Card A959d: of the words as the chat's card shows them.
-        let summary = ChatBlockViews.shownSummary(approval.summary)
-        var notes: [String] = []
-        if summary.hasHiddenSpace { notes.append("This command holds long runs of spaces.") }
-        if summary.inputCut { notes.append("The host cut this input: it is too long to show whole.") }
-        if summary.needsNewerApp { notes.append(ChatBlockViews.needsNewerApp) }
+        var notes = ChatBlockViews.notes(of: ChatBlockViews.shownSummary(approval.summary))
         if !NeedsYouItem.drawsWhole(approval) { notes.append(Self.tooLong) }
         return notes
     }

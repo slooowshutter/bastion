@@ -320,17 +320,29 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     // MARK: The confirmation
 
-    /// The web's `say`: a line at the foot of the window for a moment.
-    func say(_ text: String) {
+    /// Says a problem to VoiceOver, with a high priority. A test listens here.
+    var announce: @MainActor (_ text: String, _ element: NSObject) -> Void = { text, element in
+        NSAccessibility.post(
+            element: element, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// The web's `say`: a line at the foot of the window for a moment. A
+    /// problem of the app stays longer, with the sign of an alert, and is
+    /// said to VoiceOver.
+    func say(_ text: String, isProblem: Bool = false) {
         guard let root = owner?.root else { return }
         toast?.removeFromSuperview()
-        let view = PaletteToastView(text: text, style: style)
+        let view = PaletteToastView(text: text, style: style, isProblem: isProblem)
         toast = view
         root.addSubview(view)
-        root.layoutSubtreeIfNeeded()
+        // Placed now: a root that needs no layout would leave it with no size.
+        view.place(in: root.bounds)
         view.appear()
+        // VoiceOver reads a problem at once: the toast goes after a few seconds.
+        if isProblem { announce(text, root.window ?? root) }
         Task { @MainActor [weak self, weak view] in
-            try? await Task.sleep(for: .seconds(Theme.Bar.toastTime))
+            try? await Task.sleep(for: .seconds(isProblem ? Theme.Bar.problemTime : Theme.Bar.toastTime))
             guard let view else { return }
             view.disappear()
             if self?.toast === view { self?.toast = nil }

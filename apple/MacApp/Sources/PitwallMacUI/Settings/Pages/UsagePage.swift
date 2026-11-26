@@ -98,7 +98,7 @@ struct UsagePageData {
     /// The Claude accounts of the organizations of the host whose work the window shows, in their order.
     @MainActor
     static func accounts(of app: AppModel?) -> [UsageAccount] {
-        guard let app, let id = app.work.currentHostID, let host = app.work.hosts().first(where: { $0.chip.id == id }) else { return [] }
+        guard let app, let id = app.work.currentHostID, let host = app.work.workHost(id) else { return [] }
         return host.work.organizations.flatMap { organization in
             organization.accounts.filter { $0.agent == "claude" }.map { UsageAccount(name: $0.name, organization: organization.name) }
         }
@@ -459,8 +459,9 @@ struct UsageBar: View {
     }
 }
 
-/// The ledger of the page in its theme: its tabs and pickers send what the owner did to `onAction`.
-private struct UsageLedgerView: NSViewRepresentable {
+/// A928's ledger in a theme (the Usage page's, the Dashboard's): its tabs and pickers send what the owner did to
+/// `onAction`.
+struct UsageLedgerView: NSViewRepresentable {
     let model: UsageSheetModel
     let tokens: StyleTokens
     let onAction: @MainActor (UsageSheetAction) -> Void

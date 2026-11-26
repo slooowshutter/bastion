@@ -61,7 +61,7 @@ final class DockWorkShell: WorkShell {
 
     private func agentDots() -> [String: AgentDot] {
         guard let work, let hostID = work.currentHostID, let chat = (dock?.window?.windowController as? DockWindowController)?.chat,
-            let state = work.hosts().first(where: { $0.chip.id == hostID })?.work
+            let state = work.work(ofHost: hostID)
         else { return [:] }
         var dots: [String: AgentDot] = [:]
         for workspace in state.workspaces where workspace.state == .ready && !chat.chats(ofWorkspace: workspace.workspaceID, onHost: hostID).isEmpty {

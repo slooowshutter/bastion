@@ -211,13 +211,8 @@ fn reset_state(seq: u64, chat: pb::Chat, queue: Vec<pb::QueuedPrompt>, mut pendi
     for prompt in &mut reset.queue {
         for block in &mut prompt.blocks {
             if let Some(Block::Text(text)) = &mut block.block
-                && text.len() > each
+                && pitwall_core::text::shorten(text, each)
             {
-                let mut end = each;
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                text.truncate(end);
                 prompt.cut = true;
             }
         }

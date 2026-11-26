@@ -261,8 +261,9 @@ private func replay(_ transport: FixtureTransport, chat: String, handle: UInt32 
     #expect(snapshot.terminals.allSatisfy { $0.cols == 80 && $0.rows == 24 })
     // A host sends the IDs of the model and the effort, which the app turns into names.
     #expect(snapshot.chats.allSatisfy { $0.model == "opus" && $0.effort == "xhigh" })
-    #expect(AgentModels.name("opus") == PhoneChatSample.model)
-    #expect(AgentModels.effortName("xhigh") == PhoneChatSample.effort)
+    // The name comes from the host's list (the fixture's Claude list, as the engine gives it).
+    #expect(ModelChoices.label(modelID: "opus", list: AgentSamples.claudeModels) == PhoneChatSample.model)
+    #expect(ModelChoices.effortName("xhigh") == PhoneChatSample.effort)
     for sample in PhoneSample.workspaces where sample.id != PhoneSample.chatWorkspace.id {
         let chat = try #require(snapshot.chats.first { $0.workspaceID == sample.id })
         #expect(chat.chatID == "chat-\(sample.id)")

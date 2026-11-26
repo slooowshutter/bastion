@@ -296,6 +296,7 @@ impl TerminalSession {
             waiting,
             handle,
             backlog: Vec::new(),
+            backlog_at: 0,
             stop: Some(stop_tx),
             stop_waiters: Vec::new(),
             stopped: None,
@@ -435,8 +436,10 @@ struct Core {
     waiting: Arc<AtomicUsize>,
     /// The terminal itself: the size, and a read that never waits.
     handle: PtyHandle,
-    /// Output that was read and waits for its turn in the screen model.
+    /// Output that was read and waits for its turn in the screen model:
+    /// the bytes from `backlog_at` on. Empty once all had their turn.
     backlog: Vec<u8>,
+    backlog_at: usize,
     stop: Option<oneshot::Sender<Ending>>,
     stop_waiters: Vec<oneshot::Sender<ExitStatus>>,
     /// Set by the clean stop.
@@ -468,9 +471,16 @@ impl Core {
                 // One piece of the output that was read. Between two pieces
                 // the other arms get their turn: input, a stop, a snapshot.
                 _ = std::future::ready(()), if !self.backlog.is_empty() => {
-                    let rest = self.backlog.split_off(self.backlog.len().min(limits::OUTPUT_SLICE_BYTES));
-                    let piece = std::mem::replace(&mut self.backlog, rest);
-                    self.output(&piece).await;
+                    // A cursor, so that a piece costs no copy of the rest.
+                    let backlog = std::mem::take(&mut self.backlog);
+                    let end = backlog.len().min(self.backlog_at + limits::OUTPUT_SLICE_BYTES);
+                    self.output(&backlog[self.backlog_at..end]).await;
+                    self.backlog = backlog;
+                    self.backlog_at = end;
+                    if end == self.backlog.len() {
+                        self.backlog.clear();
+                        self.backlog_at = 0;
+                    }
                 }
                 read = reader.read(&mut buf), if reading && self.backlog.is_empty() => match read {
                     Ok(0) => reading = false,
@@ -495,7 +505,8 @@ impl Core {
                         // Nothing more is read from here on. What the PTY
                         // still holds waits there for the next engine.
                         let rest = std::mem::take(&mut self.backlog);
-                        self.output(&rest).await;
+                        let at = std::mem::take(&mut self.backlog_at);
+                        self.output(&rest[at..]).await;
                         self.flush_all().await;
                         if let Some(log) = self.log.take() {
                             match tokio::task::spawn_blocking(move || log.close_clean()).await {
@@ -530,7 +541,7 @@ impl Core {
                         let more = if reading && self.backlog.is_empty() {
                             self.handle.read_now(&mut buf).unwrap_or(0)
                         } else {
-                            self.backlog.len()
+                            self.backlog.len() - self.backlog_at
                         };
                         if more == 0 {
                             let held = self.screen.release_held();
@@ -697,7 +708,8 @@ impl Core {
     async fn close(&mut self) {
         // Output that was read and did not have its turn yet.
         let rest = std::mem::take(&mut self.backlog);
-        self.output(&rest).await;
+        let at = std::mem::take(&mut self.backlog_at);
+        self.output(&rest[at..]).await;
         self.flush_all().await;
         if let Some(log) = self.log.take() {
             match tokio::task::spawn_blocking(move || log.close_clean()).await {

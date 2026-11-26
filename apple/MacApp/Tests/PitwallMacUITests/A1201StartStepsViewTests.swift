@@ -114,7 +114,9 @@ private func container(in root: NSView) -> StartStepsContainer? {
     #expect(close((find(steps[0], StartStepsID.time(key, "prepare")) as? NSTextField)?.textColor, Theme.Color.mute))
     // Open, the head is the whole start, quiet: the step that runs has the accent below it.
     let head = try #require(find(window.root, StartStepsID.headTitle(key)) as? NSTextField)
-    #expect(head.stringValue == "Starting Claude · 45 s", "32.63 s to the MCP servers, then 12.3 s")
+    // The working row's own text: the agent's name in the host's registry ("Starting Claude Code").
+    let agent = AgentChoices.name(of: try sample("collapsed", startID: "a1201-open").chat.agent, in: window.chat.agents(onHost: Fixture.workHostID))
+    #expect(head.stringValue == "Starting \(agent) · 45 s", "32.63 s to the MCP servers, then 12.3 s")
     #expect(close(head.attributedStringValue.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, Theme.Color.soft))
     let mcpLabel = try #require(steps[4].subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "MCP servers" })
     #expect(close(mcpLabel.textColor, Theme.Color.blue), "the step that runs is in the accent color")
@@ -318,7 +320,7 @@ private func drawn(_ state: ChatState, opens: Bool, expanded: Set<String> = []) 
         for opens in [false, true] {
             let (window, list) = try drawn(state, opens: opens)
             let title = try #require(find(list, StartStepsID.headTitle("start-\(liveID)")) as? NSTextField)
-            #expect(title.stringValue.hasPrefix(opens ? "Starting Claude · " : "Connecting MCP servers · "))
+            #expect(title.stringValue.hasPrefix(opens ? "Starting \(AgentKinds.claude.name) · " : "Connecting MCP servers · "))
             withExtendedLifetime(window) {}
         }
 
