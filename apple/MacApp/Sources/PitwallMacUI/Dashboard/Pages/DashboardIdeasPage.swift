@@ -270,7 +270,8 @@ private struct IdeasTop: View {
                     DashboardIdeasSearch(ideas: ideas, look: look)
                 }
             }
-            if let line = x.line {
+            // The setup in the pane says it all: no line pointing to the Vault over it.
+            if let line = x.line, !DashboardXSetup.shows(ideas, x) {
                 DashboardXSyncLineView(line: line, look: look) { x.openVault() }.padding(.leading, 4)
             }
         }
@@ -818,6 +819,16 @@ private struct IdeasEmpty: View {
     @ObservedObject var x: DashboardX
 
     var body: some View {
+        // No Mac signed in to X: the X tab holds the sign-in itself, never a dead end.
+        if DashboardXSetup.shows(ideas, x), let commands = DashboardCommands.of(model) {
+            DashboardXSetupView(look: model.look, feed: DashboardXSetup.feed(of: model, commands: commands), x: x)
+        } else {
+            empty
+        }
+    }
+
+    @ViewBuilder
+    private var empty: some View {
         let look = model.look
         let loading = !ideas.lists.asked || ideas.lists.isLoading || !x.listing.isEmpty
         let notes = ideas.lists.notes("ideas") + x.notes
