@@ -4,6 +4,9 @@ import AppKit
 // (testing-ui/app/variants/statusbar/items.tsx): the value a source gives,
 // which the bar draws in its look. Card A933: every item of the web's
 // catalog (`StatusBarCatalog`), and the menu a click opens above an item.
+// Part 22, card A2203 (CONTRACTS-22.md section 2.3): what the looks other
+// than Classic read too, the web's `detail`, `meter`, `diff`, `short` and
+// `figure`.
 
 /// One item of the status bar: its words, its tooltip, its tone and what a
 /// click does: a menu above the item, or an action.
@@ -30,6 +33,9 @@ struct StatusBarItem {
     /// The value, short enough to stand alone: "3 of 4", "21%", "Home Mac".
     /// Empty: the item has nothing to say now and is not drawn.
     var text: String
+    /// Card A2203. What the value is about, for looks with room for it:
+    /// "2 to push", "5-hour window". `nil`: nothing more to say.
+    var detail: String?
     /// The full sentence, for the tooltip and for VoiceOver.
     var tooltip: String
     var tone: Tone
@@ -40,10 +46,12 @@ struct StatusBarItem {
     var menu: StatusBarMenu?
 
     init(
-        _ id: ID, text: String, tooltip: String, tone: Tone = .plain, click: (@MainActor (NSView) -> Void)? = nil, menu: StatusBarMenu? = nil
+        _ id: ID, text: String, detail: String? = nil, tooltip: String, tone: Tone = .plain, click: (@MainActor (NSView) -> Void)? = nil,
+        menu: StatusBarMenu? = nil
     ) {
         self.id = id
         self.text = text
+        self.detail = detail
         self.tooltip = tooltip
         self.tone = tone
         self.click = click
@@ -55,6 +63,61 @@ struct StatusBarItem {
 
     /// A click does something: it opens the menu or runs the action.
     var isClickable: Bool { click != nil || menu != nil }
+
+    /// Card A2203. The tone says something (a state); `plain` is only
+    /// information. The web's `speaks`.
+    var speaks: Bool { tone != .plain }
+
+    /// Card A2203. One word for the item, for looks that name each value:
+    /// "Checks", "5 hours".
+    var short: String { StatusBarCatalog.entry(id).short }
+
+    /// Card A2203. The kind of the item, for looks that group them.
+    var group: StatusBarGroup { StatusBarCatalog.entry(id).group }
+
+    /// Card A2203. A share from 0 to 100, for looks that draw it as a bar
+    /// or a ring: the checks that passed, the context, the 5-hour window,
+    /// Fable. It is read from the words, which say the same share, so the
+    /// two never differ whatever the source.
+    var meter: Int? {
+        switch id {
+        case .checks:
+            let parts = text.components(separatedBy: " of ")
+            guard parts.count == 2, let passed = Double(parts[0]), let counted = Double(parts[1]) else { return nil }
+            return counted > 0 ? Int((passed / counted * 100).rounded()) : 100
+        case .context, .usage, .fable:
+            guard text.hasSuffix("%") else { return nil }
+            return Int(text.dropLast())
+        default:
+            return nil
+        }
+    }
+
+    /// Card A2203. The lines added and removed of "+26 −2", for looks that
+    /// color them.
+    var diff: (added: Int, removed: Int)? {
+        guard id == .changes else { return nil }
+        let parts = text.split(separator: " ")
+        guard parts.count == 2, let added = Int(parts[0].dropFirst()), let removed = Int(parts[1].dropFirst()) else { return nil }
+        return (added, removed)
+    }
+
+    /// Card A2203. The number the item carries, for looks with no room for
+    /// words (the web's `figure`): a count, a share, a time. `nil` when it
+    /// has none.
+    var figure: String? {
+        if diff != nil { return nil }
+        switch id {
+        case .checks: return text.replacingOccurrences(of: " of ", with: "/")
+        case .reset, .cost, .notifications: return text
+        case .cursor: return text.replacingOccurrences(of: "Ln ", with: "").replacingOccurrences(of: ", Col ", with: ":")
+        case .update: return detail
+        default: break
+        }
+        if meter != nil { return text }
+        let count = text.prefix { $0.isASCII && $0.isNumber }
+        return count.isEmpty ? nil : String(count)
+    }
 }
 
 /// Card A933. The menu of an item, as the web's `ItemMenu`: a title, rows

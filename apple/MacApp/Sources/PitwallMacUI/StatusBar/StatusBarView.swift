@@ -7,12 +7,18 @@ import PitwallKit
 // (how the two sides give way). Card A933: only the items the settings
 // turn on, a click on an item with a menu opens it above the item, and a
 // right click opens the bar's own menu (`StatusBarMenuView`).
+// Part 22, card A2203 (CONTRACTS-22.md section 2.3): the bar draws in the
+// look picked in Settings (`Looks/`), and changes at once with it. The items,
+// their order, their side, the clicks and the menus are the same in every
+// look; the look draws the bar, spaces and decorates its sides, and draws
+// each item.
 
-/// The bar: the theme's accent end to end, the Mac on its darker block at
-/// the left edge, the rest of the left side after it, and the right side up
-/// to the right edge. When the window is too narrow for every item, both
+/// The bar: the item at the left edge that the look puts there (Classic's
+/// Mac on its block), the rest of the left side after it, and the right side
+/// up to the right edge. When the window is too narrow for every item, both
 /// sides give way from the middle in proportion to their length, each faded
-/// where it is cut; the Mac and the item at the right edge stay.
+/// where it is cut; the item at the left edge and the one at the right edge
+/// stay.
 @MainActor
 final class StatusBarView: NSView {
     static let id = "dock.statusBar"
@@ -27,10 +33,24 @@ final class StatusBarView: NSView {
     private var views: [StatusBarItem.ID: StatusBarItemView] = [:]
     /// Card A933. The menu open now: an item's, or the right-click one.
     private(set) var shownMenu: StatusBarMenuView?
+    /// Card A2203. The look picked in Settings → Status bar.
+    private(set) var look: any StatusBarDrawing
+    /// Card A2203. What the look reads of the bar now.
+    private(set) var context: StatusBarContext
+    /// Card A2203. The pointer over the bar, or an item's menu open, as the
+    /// look's motion brings it (`StatusBarContext.focus`).
+    private var focus = StatusBarFocus()
+    private var pointerInside = false
+    /// Card A2203. Draws again at each frame while something moves.
+    private var ticker: Timer?
 
     init(source: any StatusBarSource) {
         self.source = source
+        look = StatusBarLooks.look(source.settings.style)
+        context = StatusBarContext(tokens: Theme.style, still: !Motion.moves)
         super.init(frame: .zero)
+        // Card A2203. A look draws inside the bar only, as the web's looks (`overflow-hidden`).
+        clipsToBounds = true
         identifier = NSUserInterfaceItemIdentifier(Self.id)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -56,35 +76,60 @@ final class StatusBarView: NSView {
         (edge.map { [$0] } ?? []) + left.items + right.items
     }
 
-    /// Takes the source's items again: one view for each item with words,
-    /// in the order of `StatusBarItem.ID.allCases`.
+    /// Card A2203. The height of the bar in its look.
+    var height: CGFloat { look.height(context) }
+
+    /// Takes the source's items and the look again: one view for each item
+    /// with words, in the order of `StatusBarItem.ID.allCases`, on its side
+    /// or at the left edge as the look puts it.
     func reload() {
         let given = source.items
         let settings = self.settings
+        let before = height
+        let picked = StatusBarLooks.look(settings.style)
+        let newLook = picked.style.id != look.style.id
+        if newLook { look = picked }
+        context.busy = given.contains { $0.id == .working && $0.tone == .busy }
         let drawn = StatusBarItem.ID.allCases.compactMap { id in given.first { $0.id == id } }.filter { !$0.text.isEmpty && settings.isOn($0.id) }
         var next: [StatusBarItem.ID: StatusBarItemView] = [:]
         for item in drawn {
-            let view = views[item.id] ?? StatusBarItemView(item: item)
+            let view = views[item.id] ?? StatusBarItemView(item: item, look: look)
             view.item = item
+            if newLook { view.look = look }
+            view.context = context
             view.onPress = { [weak self] view in self?.press(view) }
+            view.onFocus = { [weak self] in self?.tick() }
             next[item.id] = view
         }
         for (id, view) in views where next[id] == nil { view.removeFromSuperview() }
         views = next
 
-        let lefts = drawn.filter { $0.id.side == .left }.compactMap { next[$0.id] }
-        let host = lefts.first.flatMap { $0.item.id == .host ? $0 : nil }
+        let lefts = drawn.filter { $0.id.side == .left }
+        let rights = drawn.filter { $0.id.side == .right }
+        let edgeID = look.edge(left: lefts, right: rights)
+        let host = edgeID.flatMap { next[$0] }
         if edge !== host { edge?.isEdge = false }
         edge = host
         if let host {
             host.isEdge = true
             if host.superview !== self { addSubview(host) }
         }
-        left.items = host == nil ? lefts : Array(lefts.dropFirst())
-        right.items = drawn.filter { $0.id.side == .right }.compactMap { next[$0.id] }
+        for side in [left, right] {
+            side.look = look
+            side.context = context
+            let items = look.order((side.side == .left ? lefts : rights).filter { $0.id != edgeID })
+            side.items = items.compactMap { next[$0.id] }
+            // Each item's place from the outer edge of its side.
+            let outward = side.side == .left ? side.items : side.items.reversed()
+            for (index, view) in outward.enumerated() { view.spot = StatusBarSpot(side: side.side, index: index, count: outward.count) }
+        }
+        host?.spot = StatusBarSpot(side: .left, index: 0, count: 1)
         needsLayout = true
         needsDisplay = true
+        // The window makes room for a bar of another height.
+        if newLook || height != before { superview?.needsLayout = true }
         followMenu()
+        tick()
     }
 
     // MARK: Card A933: the menus
@@ -114,11 +159,15 @@ final class StatusBarView: NSView {
         let open = StatusBarMenuView(kind: .item(id), anchor: view, lines: Self.lines(of: rows))
         open.onClose = { [weak self, weak open, weak view] in
             view?.isOpen = false
-            if let self, self.shownMenu === open { self.shownMenu = nil }
+            if let self, self.shownMenu === open {
+                self.shownMenu = nil
+                self.refocus()
+            }
         }
         shownMenu = open
         view.isOpen = true
         open.show(in: root, animated: animated)
+        refocus()
         return true
     }
 
@@ -146,9 +195,11 @@ final class StatusBarView: NSView {
         super.viewDidMoveToWindow()
         if window == nil {
             shownMenu?.close(animated: false)
+            stopTicking()
         } else {
             // Card A933. The settings show and hide this bar from now on.
             StatusBarPresenter.adopt(self)
+            tick()
         }
     }
 
@@ -221,22 +272,27 @@ final class StatusBarView: NSView {
     /// The colors and the face of a new theme, which `Theme.style` holds
     /// already.
     func applyColors() {
+        let before = height
+        context.tokens = Theme.style
+        share(context)
         for view in shown { view.invalidateText() }
         left.applyColors()
         right.applyColors()
         shownMenu?.applyColors()
         needsLayout = true
         needsDisplay = true
+        // A look as tall as the theme's gap (A2204's Glass and Well) changes its height with it.
+        if height != before { superview?.needsLayout = true }
     }
 
     override func layout() {
         super.layout()
-        let height = bounds.height
+        let content = look.content(of: bounds, context)
         let edgeWidth = edge?.naturalWidth ?? 0
-        edge?.frame = CGRect(x: 0, y: 0, width: edgeWidth, height: height)
-        let widths = Self.spread(left: left.naturalWidth, right: right.naturalWidth, room: bounds.width - edgeWidth)
-        left.frame = CGRect(x: edgeWidth, y: 0, width: widths.left, height: height)
-        right.frame = CGRect(x: bounds.width - widths.right, y: 0, width: widths.right, height: height)
+        if let edge { edge.frame = edge.frame(x: content.minX, width: edgeWidth, in: content) }
+        let widths = Self.spread(left: left.naturalWidth, right: right.naturalWidth, room: content.width - edgeWidth)
+        left.frame = CGRect(x: content.minX + edgeWidth, y: content.minY, width: widths.left, height: content.height)
+        right.frame = CGRect(x: content.maxX - widths.right, y: content.minY, width: widths.right, height: content.height)
     }
 
     /// The widths of the two sides in `room`: their own when both fit;
@@ -250,24 +306,124 @@ final class StatusBarView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        StatusBarLook.background.setFill()
-        bounds.fill()
+        look.drawBar(in: bounds, items: shown.map(\.item), context)
+    }
+
+    /// Card A2203. The bar as its look draws it under `view`, in the
+    /// coordinates of `view`: the sides fade into it.
+    func drawBar(under view: NSView) {
+        let origin = convert(bounds.origin, to: view)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let move = NSAffineTransform()
+        move.translateX(by: origin.x, yBy: origin.y)
+        move.concat()
+        look.drawBar(in: bounds, items: shown.map(\.item), context)
+    }
+
+    // MARK: Card A2203: the pointer over the bar, and what moves
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        pointerInside = true
+        refocus()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        pointerInside = false
+        refocus()
+    }
+
+    /// The bar's focus goes to 1 while the pointer is over it or an item's
+    /// menu is open (the web's `:hover` and `data-open`), else to 0.
+    private func refocus() {
+        var open = false
+        if let shownMenu, case .item = shownMenu.kind { open = true }
+        let wanted: CGFloat = pointerInside || open ? 1 : 0
+        guard wanted != focus.target else { return }
+        focus.go(to: wanted, Motion.moves ? look.focusMotion : .none, at: CACurrentMediaTime())
+        tick()
+    }
+
+    /// Brings what moves to this moment: the bar's focus, each item's, and
+    /// a look that moves on its own. Keeps a timer while anything moves.
+    func tick() {
+        let now = CACurrentMediaTime()
+        let before = height
+        var next = context
+        next.focus = focus.value(at: now)
+        next.still = !Motion.moves
+        var moving = focus.isMoving(at: now)
+        if next != context {
+            context = next
+            share(context)
+            needsLayout = true
+            needsDisplay = true
+            if height != before { superview?.needsLayout = true }
+        }
+        for view in shown where view.step(at: now) { moving = true }
+        if !context.still, look.moves(context) {
+            needsDisplay = true
+            moving = true
+        }
+        if moving, window != nil {
+            startTicking()
+        } else {
+            stopTicking()
+        }
+    }
+
+    /// Gives the bar's context to its sides and items.
+    private func share(_ context: StatusBarContext) {
+        left.context = context
+        right.context = context
+        for view in shown { view.context = context }
+    }
+
+    private func startTicking() {
+        guard ticker == nil else { return }
+        let timer = Timer(timeInterval: StatusBarMotion.frame, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            MainActor.assumeIsolated { self.tick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        ticker = timer
+    }
+
+    private func stopTicking() {
+        ticker?.invalidate()
+        ticker = nil
     }
 }
 
 /// One side of the bar. Its items sit from its outer edge: the left side's
-/// from its left, the right side's up to its right. It keeps `fade` of room
-/// at its inner edge; when it is narrower than its items, what passes its
-/// inner edge is cut and fades there.
+/// from its left, the right side's up to its right, as far apart as the look
+/// says. It keeps `fade` of room at its inner edge; when it is narrower than
+/// its items, what passes its inner edge is cut and fades there. The items
+/// nearer the middle of the bar lie over their outer neighbours (Powerline's
+/// segments overlap so).
 @MainActor
 final class StatusBarSideView: NSView {
     let side: StatusBarItem.Side
     private let fadeView: StatusBarFadeView
+    /// Card A2203. The bar's look and what it reads now.
+    var look: any StatusBarDrawing = StatusBarLooks.all[0] {
+        didSet { needsLayout = true }
+    }
+    var context = StatusBarContext(tokens: Theme.style) {
+        didSet { if context != oldValue { applyColors() } }
+    }
 
     var items: [StatusBarItemView] = [] {
         didSet {
-            for view in oldValue where !items.contains(where: { $0 === view }) && view.superview === self { view.removeFromSuperview() }
-            for view in items where view.superview !== self { addSubview(view, positioned: .below, relativeTo: fadeView) }
+            // The inner items over the outer ones, the fade over them all.
+            let stack = (side == .left ? items : items.reversed()) + [fadeView]
+            if subviews != stack { subviews = stack }
             needsLayout = true
         }
     }
@@ -285,34 +441,51 @@ final class StatusBarSideView: NSView {
 
     override var isFlipped: Bool { true }
 
-    /// Its items side by side, and the room for the fade.
+    /// Card A2203. The room before each item, then after the last.
+    private var gaps: [CGFloat] {
+        let ends = [nil] + items.map(\.item) + [nil]
+        return zip(ends, ends.dropFirst()).map { look.gap(side, between: $0, and: $1) }
+    }
+
+    /// Its items side by side, the room between them, and the room for the fade.
     var naturalWidth: CGFloat {
-        items.reduce(StatusBarLook.fade) { $0 + $1.naturalWidth }
+        guard !items.isEmpty else { return StatusBarLook.fade }
+        return items.reduce(StatusBarLook.fade + gaps.reduce(0, +)) { $0 + $1.naturalWidth }
     }
 
     override func layout() {
         super.layout()
         let widths = items.map(\.naturalWidth)
-        var x = side == .left ? 0 : bounds.width - widths.reduce(0, +)
-        for (view, width) in zip(items, widths) {
-            view.frame = CGRect(x: x, y: 0, width: width, height: bounds.height)
+        let gaps = items.isEmpty ? [] : self.gaps
+        var x = side == .left ? 0 : bounds.width - widths.reduce(0, +) - gaps.reduce(0, +)
+        for (index, view) in items.enumerated() {
+            x += gaps[index]
+            view.frame = view.frame(x: x, width: widths[index], in: bounds)
             // An item wholly cut away is not under the pointer nor read aloud.
             view.isHidden = view.frame.maxX <= 0 || view.frame.minX >= bounds.width
-            x += width
+            x += widths[index]
         }
         let fade = StatusBarLook.fade
         fadeView.frame = CGRect(x: side == .left ? bounds.width - fade : 0, y: 0, width: fade, height: bounds.height)
+        needsDisplay = true
     }
 
-    /// The accent of a new theme on the fade.
+    /// Card A2203. What the look draws under the items: capsules, lines between them.
+    override func draw(_ dirtyRect: NSRect) {
+        look.drawSide(side, items.filter { !$0.isHidden }.map { ($0.item, $0.frame) }, in: bounds, context)
+    }
+
+    /// The colors of a new theme on the fade and under the items.
     func applyColors() {
         fadeView.needsDisplay = true
+        needsDisplay = true
     }
 }
 
-/// The fade at the inner edge of a side: the bar's accent from clear to
-/// whole toward the middle of the bar. Over the bar's plain accent it reads
-/// as the web's mask, which makes the cut items clear over the same accent.
+/// The fade at the inner edge of a side: the bar itself, as its look draws
+/// it there, from clear to whole toward the middle of the bar. It reads as
+/// the web's mask, which makes the cut items clear over the bar, its lines
+/// and its colors whole.
 @MainActor
 final class StatusBarFadeView: NSView {
     private let side: StatusBarItem.Side
@@ -325,51 +498,80 @@ final class StatusBarFadeView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    override var isFlipped: Bool { true }
+
     /// The pointer goes through to the item under the fade.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        let accent = StatusBarLook.background
-        let clear = accent.withAlphaComponent(0)
-        let gradient = side == .left ? NSGradient(starting: clear, ending: accent) : NSGradient(starting: accent, ending: clear)
+        guard let bar = superview?.superview as? StatusBarView, let context = NSGraphicsContext.current?.cgContext else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        context.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil)
+        bar.drawBar(under: self)
+        // Keeps of the bar a share that grows toward the middle of the bar.
+        context.setBlendMode(.destinationIn)
+        let whole = StatusBarLook.shade.color()
+        let clear = whole.withAlphaComponent(0)
+        let gradient = side == .left ? NSGradient(starting: clear, ending: whole) : NSGradient(starting: whole, ending: clear)
         gradient?.draw(in: bounds, angle: 0)
+        context.endTransparencyLayer()
     }
 }
 
-/// One item: its icon and its words on the bar, a button when it has a
-/// click (the web's `Hit`): the wash of `hoverAlpha` under the pointer and
-/// of `pressedAlpha` while pressed. A warning or an error stands on its
-/// plate; the Mac at the left edge on its block.
+/// Card A2203. An item's side, and its place from the outer edge of that side.
+struct StatusBarSpot: Equatable {
+    var side = StatusBarItem.Side.left
+    var index = 0
+    var count = 1
+}
+
+/// One item, drawn by the bar's look, a button when it has a click (the
+/// web's `Hit`): its wash under the pointer and while pressed or open, as
+/// the look draws them.
 @MainActor
 final class StatusBarItemView: NSView {
     var item: StatusBarItem {
         didSet { apply() }
     }
-    /// The Mac at the left edge: on its block, with more room at each side.
+    /// Card A2203. The look that draws it, and what the bar reads now.
+    var look: any StatusBarDrawing {
+        didSet { invalidateText() }
+    }
+    var context = StatusBarContext(tokens: Theme.style) {
+        didSet { if context != oldValue { invalidateText() } }
+    }
+    /// Card A2203. Its side and its place there.
+    var spot = StatusBarSpot() {
+        didSet { if spot != oldValue { invalidateText() } }
+    }
+    /// At the left edge, outside the two sides (Classic's Mac on its block).
     var isEdge = false {
-        didSet {
-            guard isEdge != oldValue else { return }
-            needsDisplay = true
-            superview?.needsLayout = true
-        }
+        didSet { if isEdge != oldValue { invalidateText() } }
     }
     private(set) var hovered = false {
-        didSet { if hovered != oldValue { needsDisplay = true } }
+        didSet { if hovered != oldValue { refocus() } }
     }
     private(set) var pressed = false {
-        didSet { if pressed != oldValue { needsDisplay = true } }
+        didSet { if pressed != oldValue { refocus() } }
     }
-    /// Card A933. Its menu is open: the wash of `pressedAlpha` stays.
+    /// Card A933. Its menu is open: the pressed wash stays.
     var isOpen = false {
-        didSet { if isOpen != oldValue { needsDisplay = true } }
+        didSet { if isOpen != oldValue { refocus() } }
     }
     /// Card A933. A click: the bar opens the item's menu or runs its action.
     var onPress: (@MainActor (StatusBarItemView) -> Void)?
-    /// The words and their size, made once for each value and each theme.
-    private var measured: (text: NSAttributedString, size: CGSize)?
+    /// Card A2203. Its focus starts to move: the bar keeps time for it.
+    var onFocus: (@MainActor () -> Void)?
+    /// Card A2203. Hovered, pressed or open, as the look's motion brings it.
+    private var focus = StatusBarFocus()
+    private var focusNow: CGFloat = 0
+    /// What the look draws, made once for each value, state and theme.
+    private var made: StatusBarCell?
 
-    init(item: StatusBarItem) {
+    init(item: StatusBarItem, look: any StatusBarDrawing = StatusBarLooks.all[0]) {
         self.item = item
+        self.look = look
         super.init(frame: .zero)
         setAccessibilityElement(true)
         apply()
@@ -390,89 +592,74 @@ final class StatusBarItemView: NSView {
         invalidateText()
     }
 
-    private var paddingX: CGFloat { isEdge ? StatusBarLook.edgePaddingX : StatusBarLook.paddingX }
-
-    var text: NSAttributedString { measure().text }
-
-    private func measure() -> (text: NSAttributedString, size: CGSize) {
-        if let measured { return measured }
-        let text = NSAttributedString(
-            string: item.text, attributes: [.font: StatusBarLook.font(loud: item.isLoud), .foregroundColor: StatusBarLook.ink])
-        let size = text.size()
-        let made = (text, CGSize(width: ceil(size.width), height: ceil(size.height)))
-        measured = made
-        return made
+    /// Card A2203. Where it stands and in what state, for its look.
+    var place: StatusBarPlace {
+        StatusBarPlace(
+            side: spot.side, index: spot.index, count: spot.count, isEdge: isEdge, hovered: hovered, active: pressed || isOpen,
+            clickable: item.isClickable, focus: focusNow)
     }
 
-    /// The words or the theme changed: measure and draw again.
+    /// What its look draws for it now.
+    var cell: StatusBarCell {
+        if let made { return made }
+        let cell = look.cell(item, place, context)
+        made = cell
+        return cell
+    }
+
+    /// The words of its value, as its look draws them.
+    var text: NSAttributedString { cell.value(in: bounds)?.text ?? NSAttributedString() }
+
+    /// Where the words of its value stand.
+    var textRect: CGRect { cell.value(in: bounds)?.frame ?? .zero }
+
+    /// The value, the state or the theme changed: make and draw again.
     func invalidateText() {
-        measured = nil
+        made = nil
         needsDisplay = true
         superview?.needsLayout = true
     }
 
     /// The width the item takes with its words whole.
-    var naturalWidth: CGFloat {
-        2 * paddingX + iconWidth + StatusBarLook.gap + measure().size.width
-    }
+    var naturalWidth: CGFloat { cell.width }
 
-    /// The symbol of the item, in the template's black: `drawIcon` tints it.
-    private var symbol: NSImage? {
-        if let image = Self.symbols[item.id] { return image }
-        let configuration = NSImage.SymbolConfiguration(pointSize: StatusBarLook.symbolSize, weight: StatusBarLook.symbolWeight)
-            .applying(.preferringMonochrome())
-        let image = NSImage(systemSymbolName: item.id.symbol, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
-        Self.symbols[item.id] = image
-        return image
-    }
-
-    /// The symbols, made once: their size does not follow the theme.
-    private static var symbols: [StatusBarItem.ID: NSImage] = [:]
-
-    /// The icon's box: `icon` wide, or the symbol's width when it is wider.
-    private var iconWidth: CGFloat {
-        max(StatusBarLook.icon, ceil(symbol?.size.width ?? 0))
-    }
-
-    /// Where the icon and the words are drawn.
-    var iconRect: CGRect {
-        CGRect(x: paddingX, y: ((bounds.height - StatusBarLook.icon) / 2).rounded(), width: iconWidth, height: StatusBarLook.icon)
-    }
-
-    var textRect: CGRect {
-        let size = measure().size
-        return CGRect(x: paddingX + iconWidth + StatusBarLook.gap, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+    /// Card A2203. Its frame at `x`, `width` wide, in `band`: the band's
+    /// height, or the middle of it at the height of its cell.
+    func frame(x: CGFloat, width: CGFloat, in band: CGRect) -> CGRect {
+        let height = cell.height ?? band.height
+        return CGRect(x: x, y: band.minY + ((band.height - height) / 2).rounded(), width: width, height: height)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let shade = StatusBarLook.shade
-        if isEdge {
-            shade.color(StatusBarLook.edgeAlpha).setFill()
-            bounds.fill(using: .sourceOver)
-        } else if item.isLoud {
-            shade.color(StatusBarLook.plateAlpha).setFill()
-            bounds.fill(using: .sourceOver)
-        }
-        if item.isClickable, pressed || isOpen || hovered {
-            shade.color(pressed || isOpen ? StatusBarLook.pressedAlpha : StatusBarLook.hoverAlpha).setFill()
-            bounds.fill(using: .sourceOver)
-        }
-        drawIcon(in: iconRect)
-        text.draw(at: textRect.origin)
+        cell.draw(in: bounds)
     }
 
-    /// The symbol in the ink, centred in its box. It is drawn in one
-    /// colour, as Lucide's line icons are: a symbol's second layer (the
-    /// screen of a computer) is a line too, not a fill.
-    private func drawIcon(in box: CGRect) {
-        guard let image = symbol, let context = NSGraphicsContext.current?.cgContext else { return }
-        let size = image.size
-        let rect = CGRect(x: box.midX - size.width / 2, y: box.midY - size.height / 2, width: size.width, height: size.height)
-        context.beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
-        image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        StatusBarLook.ink.setFill()
-        rect.fill(using: .sourceAtop)
-        context.endTransparencyLayer()
+    /// Card A2203. The pointer reaches the item inside its look's outline only.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        guard let outline = cell.outline, let superview else { return hit }
+        return outline(bounds).contains(convert(point, from: superview)) ? hit : nil
+    }
+
+    /// Card A2203. Its focus goes to 1 while hovered, pressed or open; the
+    /// washes follow at once.
+    private func refocus() {
+        let wanted: CGFloat = hovered || pressed || isOpen ? 1 : 0
+        let now = CACurrentMediaTime()
+        if wanted != focus.target { focus.go(to: wanted, Motion.moves ? look.focusMotion : .none, at: now) }
+        focusNow = focus.value(at: now)
+        invalidateText()
+        onFocus?()
+    }
+
+    /// Card A2203. Brings its focus to `now`; true while it still moves.
+    func step(at now: TimeInterval) -> Bool {
+        let value = focus.value(at: now)
+        if value != focusNow {
+            focusNow = value
+            invalidateText()
+        }
+        return focus.isMoving(at: now)
     }
 
     // The pointer.
