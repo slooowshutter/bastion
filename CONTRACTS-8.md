@@ -1183,7 +1183,7 @@ Protocol 2 only. `Command` arms 200 to 204 and `CommandResult` arms 130 to 134 a
 | Command | Result | Refused when |
 |---|---|---|
 | `read_tailnet {}` | `tailnet` | the engine does not listen on the tailnet (the role `local`): `FAILED_PRECONDITION` "This engine does not listen on the tailnet." |
-| `test_link { address }` | `link_test` | the device `cli`: `FAILED_PRECONDITION` "Use the app." (a test sends tens of MB to a phone); an address outside the tailnet: `INVALID_ARGUMENT`; no peer has it: `NOT_FOUND` |
+| `test_link { address }` | `link_test` | the device `cli`: `FAILED_PRECONDITION` "Use the app." (a test sends up to hundreds of MB to a phone); an address outside the tailnet: `INVALID_ARGUMENT`; no peer has it: `NOT_FOUND` |
 
 The engine runs the `tailscale` program that it found at its start (`TailscaleIdentity::load`): `tailscale status --json` for both, and `tailscale ping --c SPEED_PINGS --timeout 2s <address>` for a test, up to `SPEED_PING_TIMEOUT`.
 
@@ -1194,7 +1194,7 @@ The engine runs the `tailscale` program that it found at its start (`TailscaleId
 `test_link` takes one test at a time on a host: a second waits for the first. Offline: no ping, the note "The device is offline.". Else the ping: the path of the last pong (the first ones go through a relay while Tailscale looks for a direct path), and the shortest time on that path. Then, when an app of that device is connected and asked for probes (the newest connection if several), the speed:
 
 1. `SPEED_RTT_PROBES` empty probes one after the other; the shortest round trip is `app_rtt_ms`.
-2. Download: bursts of `SPEED_CHUNK_BYTES` probes sent back to back, the first burst one chunk, each next 4 times larger, until one takes `SPEED_BURST_MIN` or is `SPEED_BURST_MAX_BYTES`. The speed is that burst's bits over its time less one round trip.
+2. Download: bursts of `SPEED_CHUNK_BYTES` probes sent back to back, the first burst one chunk, each next 4 times larger, until one takes `SPEED_BURST_MIN` or is `SPEED_BURST_MAX_BYTES`. The speed is that burst's bits over its time less one round trip. So the data of a test grows with the speed: about 21 MiB each way at 100 Mbit/s, about 85 MiB at 500 Mbit/s, about 341 MiB at 1 Gbit/s. At most `SPEED_WINDOW_CHUNKS` probes of a burst are out at once: every half window, the probe one window back must have come back before the next is sent, so neither the host's queue nor the app's ever holds a whole burst.
 3. Upload: the same with empty probes that each ask for a chunk back.
 
 Each of the three steps that does not end in `SPEED_WAY_TIMEOUT` ends the test with what it measured so far, and a note. An app that did not ask for probes gets none: the note says to update it. With no app, the ping only and no note: the list says why. A connection that closes during a test ends it with "The app's connection closed during the test.".
@@ -1220,7 +1220,8 @@ Rust in `engine/core/src/limits.rs`; the client's in `Limits.swift`.
 |---|---|---|
 | `SPEED_CHUNK_BYTES` | 256 KiB | The most zero bytes of one probe or echo (client too) |
 | `SPEED_BURST_MIN` | 1 second | A burst this long gives the speed of its way |
-| `SPEED_BURST_MAX_BYTES` | 16 MiB | The largest burst of one way |
+| `SPEED_BURST_MAX_BYTES` | 512 MiB | The largest burst of one way: matters only above about 2 Gbit/s |
+| `SPEED_WINDOW_CHUNKS` | 64 | The most probes of a burst out at once (16 MiB) |
 | `SPEED_WAY_TIMEOUT` | 20 seconds | The round trip, the download or the upload of one test |
 | `SPEED_RTT_PROBES` | 3 | Empty probes for the app's round trip |
 | `SPEED_PINGS` | 5 | `tailscale ping --c` |

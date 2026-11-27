@@ -412,7 +412,7 @@ struct NetworkFoot: View {
 
     var body: some View {
         Text(
-            "The server measures both ways over the Bastion app's own connection, so a device needs Bastion open; any other device gets Tailscale's ping only. A test sends tens of MB each way: on a phone's cellular plan it uses data."
+            "The server measures both ways over the Bastion app's own connection, so a device needs Bastion open; any other device gets Tailscale's ping only. A test sends more the faster the link, up to a few hundred MB each way: on a phone's cellular plan it uses data."
         )
         .foregroundStyle(MachinesMetrics.mute(tokens))
         .fixedSize(horizontal: false, vertical: true)

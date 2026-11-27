@@ -212,3 +212,66 @@ async fn e2001_an_engine_off_the_tailnet_says_so() {
     };
     assert_eq!(error.code, pb::ErrorCode::FailedPrecondition as i32);
 }
+
+/// A slow app: it holds its echoes until no probe came for a moment. A host
+/// that keeps its window sends at most `SPEED_WINDOW_CHUNKS` and a half
+/// before an echo, so a burst of hundreds of MB never waits whole in a queue.
+#[tokio::test(flavor = "multi_thread")]
+async fn e2001_a_burst_never_has_more_than_its_window_out() {
+    use pitwall_net::carrier::{CarrierRx, CarrierTx};
+    use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
+
+    let host = TestHost::start().await;
+    host.devices.links().set_program(&fake_tailscale(&host));
+    let Raw::Local(mut rx, mut tx) = app(&host, PHONE, "Marc\u{2019}s iPhone", true).await else {
+        panic!("a local carrier")
+    };
+    let (probes, mut held_up) = tokio::sync::mpsc::unbounded_channel::<pb::SpeedProbe>();
+    tokio::spawn(async move {
+        while let Ok(Some(frame)) = rx.recv().await {
+            if let Ok(HostFrame::Message(pb::HostMessage {
+                body: Some(FromHost::SpeedProbe(probe)),
+            })) = decode_host(&frame)
+                && probes.send(probe).is_err()
+            {
+                break;
+            }
+        }
+    });
+    let most = Arc::new(AtomicUsize::new(0));
+    let seen = most.clone();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_millis(200), held_up.recv()).await {
+                Ok(Some(probe)) => held.push(probe),
+                Ok(None) => break,
+                Err(_) => {
+                    seen.fetch_max(held.len(), Ordering::SeqCst);
+                    for probe in held.drain(..) {
+                        let echo = pb::SpeedEcho {
+                            id: probe.id,
+                            fill: vec![0; probe.answer_bytes as usize],
+                        };
+                        let frame = encode_client(&pb::ClientMessage {
+                            body: Some(FromClient::SpeedEcho(echo)),
+                        })
+                        .expect("encodes");
+                        if tx.send(bytes::Bytes::from(frame)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let mut mac = host.mac().await;
+    let Outcome::LinkTest(test) = test_link(&mut mac, PHONE).await else {
+        panic!("not a link test")
+    };
+    assert!(test.down_bps > 0 && test.up_bps > 0, "{test:?}");
+    let window = pitwall_core::limits::SPEED_WINDOW_CHUNKS;
+    let most = most.load(Ordering::SeqCst);
+    assert!(most > window / 2, "bursts larger than half a window were sent: {most}");
+    assert!(most <= window + window / 2, "at most a window and a half out at once, not {most}");
+}

@@ -115,8 +115,8 @@ impl Links {
     pub async fn execute(&self, command: pb::Command, caller: &Caller, devices: &DeviceStore) -> pb::CommandResult {
         let result = match command.body {
             Some(Body::ReadTailnet(_)) => self.read(devices).await.map(Outcome::Tailnet),
-            // An agent on the host speaks as `cli`: a test sends tens of MB
-            // to a phone that may be on its cellular plan.
+            // An agent on the host speaks as `cli`: a test sends up to
+            // hundreds of MB to a phone that may be on its cellular plan.
             Some(Body::TestLink(_)) if caller.device_id == CLI_DEVICE_ID => {
                 Err(EngineError::new(ErrorCode::FailedPrecondition, "Use the app."))
             }
@@ -269,29 +269,47 @@ impl Links {
     }
 
     /// Sends `count` probes back to back and waits for the echo of the last:
-    /// the echoes of one connection come in order.
+    /// the echoes of one connection come in order. At most
+    /// `SPEED_WINDOW_CHUNKS` probes are out at once, so a burst of hundreds of
+    /// MB never waits whole in a queue of the host or of the app: every half
+    /// window, the probe one window back must have come back first.
     async fn burst(&self, connection: u64, live: &Live, count: usize, fill: usize, answer: usize) -> Result<Duration, EngineError> {
         let gone = || EngineError::new(ErrorCode::Internal, "The app's connection closed during the test.");
-        let (first, done) = {
+        let window = limits::SPEED_WINDOW_CHUNKS;
+        let step = (window / 2).max(1);
+        let first = {
             let mut state = self.lock();
             let first = state.next_probe;
             state.next_probe = first.wrapping_add(count as u32);
-            let (waiter, done) = oneshot::channel();
-            state.waiting.insert(first.wrapping_add(count as u32 - 1), (connection, waiter));
-            (first, done)
+            first
         };
+        // The probes whose echo is waited for: each `step`-th and the last.
+        let mut marks: std::collections::VecDeque<(usize, oneshot::Receiver<()>)> = std::collections::VecDeque::new();
         let started = Instant::now();
         let filler = vec![0; fill];
         for n in 0..count {
+            while marks.front().is_some_and(|(mark, _)| mark + window <= n) {
+                if let Some((_, back)) = marks.pop_front() {
+                    back.await.map_err(|_| gone())?;
+                }
+            }
+            let id = first.wrapping_add(n as u32);
+            if (n + 1) % step == 0 || n + 1 == count {
+                let (waiter, back) = oneshot::channel();
+                self.lock().waiting.insert(id, (connection, waiter));
+                marks.push_back((n, back));
+            }
             let probe = pb::SpeedProbe {
-                id: first.wrapping_add(n as u32),
+                id,
                 answer_bytes: answer as u32,
                 fill: filler.clone(),
             };
             let outbox = live.outbox.upgrade().ok_or_else(gone)?;
             conn::send(&outbox, FromHost::SpeedProbe(probe)).await.map_err(|_| gone())?;
         }
-        done.await.map_err(|_| gone())?;
+        for (_, back) in marks {
+            back.await.map_err(|_| gone())?;
+        }
         Ok(started.elapsed())
     }
 

@@ -288,7 +288,7 @@ impl Body {
             // Part 20 (CONTRACTS-8.md 20.1): the connection layer answers
             // them, beside the later commands: it alone knows which device
             // is connected from where. It refuses a test from the device
-            // `cli`: a test sends tens of MB to a phone.
+            // `cli`: a test sends up to hundreds of MB to a phone.
             Body::ReadTailnet(_) => v2("read_tailnet").by(Connection).beside(),
             Body::TestLink(_) => v2("test_link").by(Connection).beside().app_only(),
         }

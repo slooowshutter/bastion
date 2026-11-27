@@ -99,7 +99,7 @@ struct NetworkSheetList: View {
                     }
                 }
             }
-            Text("A tap on a device tests it from the Mac: Tailscale's ping, then the speed both ways over the Bastion app. A device where Bastion is closed gets the ping only. A test sends tens of MB each way.")
+            Text("A tap on a device tests it from the Mac: Tailscale's ping, then the speed both ways over the Bastion app. A device where Bastion is closed gets the ping only. A test sends more the faster the link, up to a few hundred MB each way.")
                 .phoneFont(W.detailSize)
                 .foregroundStyle(C.mute)
                 .fixedSize(horizontal: false, vertical: true)

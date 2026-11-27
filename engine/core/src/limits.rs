@@ -1446,8 +1446,14 @@ pub const SPEED_CHUNK_BYTES: usize = 256 * 1024;
 /// followed by one 4 times larger.
 pub const SPEED_BURST_MIN: Duration = Duration::from_secs(1);
 
-/// The largest burst of one way: a faster link is measured on it.
-pub const SPEED_BURST_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// The largest burst of one way. A burst stops growing once it takes
+/// `SPEED_BURST_MIN`, so this matters only above about 2 Gbit/s; the data
+/// of a test grows with the speed of the link.
+pub const SPEED_BURST_MAX_BYTES: usize = 512 * 1024 * 1024;
+
+/// The most probes of a burst that are out at once, waiting for their echo:
+/// what a burst holds in the queues of the host and of the app (16 MiB).
+pub const SPEED_WINDOW_CHUNKS: usize = 64;
 
 /// The round trip, the download or the upload of one test stops the test
 /// when it has not ended after this.
