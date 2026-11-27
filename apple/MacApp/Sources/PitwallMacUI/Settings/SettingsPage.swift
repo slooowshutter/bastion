@@ -29,6 +29,8 @@ public enum SettingsPageID: String, CaseIterable, Sendable {
     case machines
     /// Card A1204. "Files and logs", after Machines (CONTRACTS-12.md 10.5).
     case files
+    /// Part 20. "Network", after Files and logs (CONTRACTS-8.md 20.4).
+    case network
     case shortcuts
 }
 
@@ -98,7 +100,7 @@ struct SettingsPage: Identifiable, Sendable {
     static let groups: [[SettingsPage]] = [
         [.account, .usage],
         [.appearance, .theme, .statusBar, .chat, .editor, .terminal, .notifications, .approvals],
-        [.projects, .agents, .vault, .machines, .files],
+        [.projects, .agents, .vault, .machines, .files, .network],
         [.shortcuts],
     ]
 }

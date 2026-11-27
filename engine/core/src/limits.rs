@@ -1435,3 +1435,36 @@ pub const RETRY_BANNER_CHATS: usize = 2;
 /// character: every `chat_upserted` and list carries it. The stored
 /// `api_retry` keeps its text, up to `EVENT_TEXT_MAX_BYTES` (5.11 rule 5).
 pub const CHAT_RETRY_TEXT_MAX_BYTES: usize = 512;
+
+// ------------------------- part 20, the speed of the tailnet (CONTRACTS-8.md 20.5)
+
+/// The most zero bytes of one `speed_probe` or `speed_echo` (client too: an
+/// app never echoes more).
+pub const SPEED_CHUNK_BYTES: usize = 256 * 1024;
+
+/// A burst of probes this long gives the speed of its way; a shorter one is
+/// followed by one 4 times larger.
+pub const SPEED_BURST_MIN: Duration = Duration::from_secs(1);
+
+/// The largest burst of one way. A burst stops growing once it takes
+/// `SPEED_BURST_MIN`, so this matters only above about 2 Gbit/s; the data
+/// of a test grows with the speed of the link.
+pub const SPEED_BURST_MAX_BYTES: usize = 512 * 1024 * 1024;
+
+/// The most probes of a burst that are out at once, waiting for their echo:
+/// what a burst holds in the queues of the host and of the app (16 MiB).
+pub const SPEED_WINDOW_CHUNKS: usize = 64;
+
+/// The round trip, the download or the upload of one test stops the test
+/// when it has not ended after this.
+pub const SPEED_WAY_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Empty probes sent one after the other for the round trip of the app's
+/// connection; the shortest counts.
+pub const SPEED_RTT_PROBES: u32 = 3;
+
+/// `tailscale ping --c`: it stops earlier when it finds a direct path.
+pub const SPEED_PINGS: u32 = 5;
+
+/// The whole run of `tailscale ping`.
+pub const SPEED_PING_TIMEOUT: Duration = Duration::from_secs(15);

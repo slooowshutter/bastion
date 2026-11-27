@@ -97,6 +97,8 @@ impl Client {
                 session_id: new_id(),
                 resume: Vec::new(),
                 client_nonce: Vec::new(),
+                // This client answers no `speed_probe` (CONTRACTS-8.md 20.3).
+                echoes: false,
             }))
             .await?;
         let first = tokio::time::timeout(limits::HANDSHAKE_TIMEOUT, client.read())

@@ -98,12 +98,14 @@ struct MachinesSheet: View {
     var actions = WorkspacesActions.none
 
     @Environment(\.dismiss) private var dismiss
+    /// Part 20: the Network sheet is open over this one.
+    @State private var showingNetwork = false
 
     var body: some View {
         VStack(spacing: 0) {
             MachinesSheetHead { dismiss() }
             ScrollView {
-                MachinesSheetList(machines: machines, actions: actions)
+                MachinesSheetList(machines: machines, actions: actions, openNetwork: { showingNetwork = true })
             }
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
         }
@@ -117,6 +119,9 @@ struct MachinesSheet: View {
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showingNetwork) {
+            if let network = actions.network { NetworkSheet(machines: machines, network: network) }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.machines")
     }
@@ -151,6 +156,8 @@ struct MachinesSheetHead: View {
 struct MachinesSheetList: View {
     var machines: [PhoneMachineRow]
     var actions: WorkspacesActions
+    /// Part 20: "Network speed", under the Macs; shown when `actions.network` is there.
+    var openNetwork: @MainActor () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -178,6 +185,9 @@ struct MachinesSheetList: View {
                 if let health = actions.machineHealth {
                     MachineHealthPanel(store: health, mac: mac)
                 }
+            }
+            if actions.network != nil, !machines.isEmpty {
+                NetworkEntryRow(tap: openNetwork)
             }
             WorkspaceGroupHead(title: "Phones", count: 1, first: false)
             MachineRowView(

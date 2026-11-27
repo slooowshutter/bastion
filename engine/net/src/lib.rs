@@ -12,6 +12,7 @@ pub mod eleven;
 pub mod fwd;
 pub mod keyed;
 pub mod keys;
+pub mod links;
 pub mod local;
 pub mod mcp_http;
 pub mod oauth;

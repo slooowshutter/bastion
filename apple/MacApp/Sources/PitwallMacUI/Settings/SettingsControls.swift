@@ -370,6 +370,8 @@ enum SettingsGlyph {
     case fileText
     /// Card A1801. The page "Vault" (CONTRACTS-18.md 6.1).
     case key
+    /// Part 20. The page "Network" (CONTRACTS-8.md 20.4).
+    case wifi
 
     /// The glyph in a square of `size`, stroked in `color`.
     func view(size: CGFloat, color: Color) -> some View {
@@ -407,7 +409,7 @@ enum SettingsGlyph {
                 path.addLine(to: at(3, 8))
                 path.addLine(to: at(8, 8))
             case .user, .gauge, .palette, .panelBottom, .messageSquare, .code, .squareTerminal, .bell, .shieldCheck, .folderGit, .bot,
-                .laptop, .keyboard, .fileText, .key:
+                .laptop, .keyboard, .fileText, .key, .wifi:
                 var pen = SettingsPen(rect: rect)
                 glyph.drawSection(&pen)
                 path = pen.path

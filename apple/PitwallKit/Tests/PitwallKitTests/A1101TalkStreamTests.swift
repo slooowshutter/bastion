@@ -88,7 +88,7 @@ private actor TalkHost {
         case .command(let command):
             reply.commandResult.commandID = command.commandID
             reply.commandResult.done = PWDone()
-        case .pairRequest, .keyProof, .pairCancel, nil:
+        case .pairRequest, .keyProof, .pairCancel, .speedEcho, nil:
             return
         }
         if let frame = try? FrameCodec.encode(reply) { push(link, frame) }

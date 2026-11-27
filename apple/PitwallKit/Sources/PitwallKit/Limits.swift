@@ -552,6 +552,11 @@ public enum Limits {
     /// The app says a Mac that restarts did not come back after this, in seconds (`RESTART_BACK_WAIT`).
     public static let restartBackWait: TimeInterval = 600
 
+    // Part 20 (CONTRACTS-8.md section 20): the speed of the tailnet.
+
+    /// The most zero bytes that an app puts in one `speed_echo` (`SPEED_CHUNK_BYTES`).
+    public static let speedChunkBytes = 262_144
+
     // To-do 24, the retries (CONTRACTS-3.md 5.11).
 
     /// The retry line shows for a try whose wait is at least this, in

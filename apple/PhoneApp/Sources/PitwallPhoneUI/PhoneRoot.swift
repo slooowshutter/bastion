@@ -78,6 +78,10 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     case buildIt = "build-it"
     /// The Asks page of the Ideas tab.
     case asks
+    /// Part 20: the Network sheet over the Machines sheet, after "Test all".
+    case network
+    /// The Network sheet while the phone's test runs and the Mac mini's waits.
+    case networkTesting = "network-testing"
 
     /// The values of the Ideas tab that this screen shows, or nil for a
     /// screen that is not the Ideas tab.
@@ -93,13 +97,13 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .asks: PhoneXSample.asksPage
         case .workspaces, .chat, .chatRetry, .terminal, .idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
             .photoViewer, .screenshotCard, .addToIdea, .machines, .machinesSick, .machinesRestarting, .machinesBack, .xPostPhotos,
-            .xPostVideo, .xPostQuote, .buildIt:
+            .xPostVideo, .xPostQuote, .buildIt, .network, .networkTesting:
             nil
         }
     }
 
     /// The pictures of the machines sheet (cards A3101 and A1903).
-    static let machinesPictures: [PhoneScreen] = [.machines, .machinesSick, .machinesRestarting, .machinesBack]
+    static let machinesPictures: [PhoneScreen] = [.machines, .machinesSick, .machinesRestarting, .machinesBack, .network, .networkTesting]
 
     /// The screens over the Ideas tab that `--screen` opens with no tab.
     static let overIdeas: [PhoneScreen] = [
@@ -187,6 +191,21 @@ extension PhoneScreen {
                 WorkspacesScreen(machines: PhoneSample.machines).phoneTabBar(.workspaces)
             } sheet: {
                 MachinesSheet(machines: PhoneSample.machines)
+            }
+        case .network, .networkTesting:
+            let now = Date()
+            PhoneSheetPicture {
+                WorkspacesScreen(machines: [PhoneSample.charlot]).phoneTabBar(.workspaces)
+            } sheet: {
+                VStack(spacing: 0) {
+                    NetworkSheetHead {}
+                    ScrollView {
+                        NetworkSheetList(
+                            machines: [PhoneSample.charlot], network: PhoneSample.network(self == .network ? .tested : .testing, now: now),
+                            now: now)
+                    }
+                }
+                .background(PhoneTheme.Color.surface)
             }
         case .machinesSick, .machinesRestarting, .machinesBack:
             let kind: MachineHealthSample.Case = self == .machinesSick ? .sick : self == .machinesRestarting ? .restarting : .back
@@ -327,7 +346,7 @@ public struct PhoneRoot: View {
         // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
         case .ideas, .ideasEmpty, .ideasTalking, .idea, .ideasTalks, .ideasOffline, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
             .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea, .machines, .machinesSick, .machinesRestarting, .machinesBack,
-            .ideasX, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt, .asks:
+            .ideasX, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt, .asks, .network, .networkTesting:
             return []
         }
     }
@@ -451,9 +470,12 @@ struct PhoneLiveRoot: View {
     @State private var ideaFlow: IdeaFlow
     /// Card A1903: the health of each paired Mac, and its restart.
     @State private var machineHealth: PhoneMachineHealth
+    /// Part 20: the tailnet of each paired Mac, and its tests.
+    @State private var network: PhoneNetwork
 
     init(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier, ideas: IdeasStore, talk: VoiceTalk) {
         _machineHealth = State(initialValue: PhoneMachineHealth.live(model))
+        _network = State(initialValue: PhoneNetwork.live(model))
         self.model = model
         self.life = life
         self.flow = flow
@@ -547,7 +569,10 @@ struct PhoneLiveRoot: View {
         }
         .onOpenURL { PhoneRoot.open($0, flow: flow) }
         // Card A1903: a Mac that goes away while it restarts, and comes back, is seen with the sheet closed too.
-        .onChange(of: values.machines, initial: true) { _, machines in machineHealth.follow(machines) }
+        .onChange(of: values.machines, initial: true) { _, machines in
+            machineHealth.follow(machines)
+            network.follow(machines)
+        }
         // Card A1501 (CONTRACTS-15.md 4.7): what the share extension left comes in each time the app comes to the front.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { ideas.takeShared() }
@@ -741,7 +766,8 @@ struct PhoneLiveRoot: View {
                 path = [route]
             },
             closeNewer: { [model] in model.closeNewerBanner($0) },
-            machineHealth: machineHealth)
+            machineHealth: machineHealth,
+            network: network)
     }
 
     /// A screen of `stack`: the path of the Workspaces tab, or of Needs you.

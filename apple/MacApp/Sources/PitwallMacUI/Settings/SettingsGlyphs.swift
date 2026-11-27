@@ -264,6 +264,16 @@ extension SettingsGlyph {
             pen.move(21, 2)
             pen.line(11.4, 11.6)
             pen.circle(7.5, 15.5, 5.5)
+        case .wifi:
+            // Part 20. Lucide's `wifi`: three arcs and the dot under them.
+            pen.move(2, 8.82)
+            pen.arc(15, sweep: true, 22, 8.82)
+            pen.move(5, 12.859)
+            pen.arc(10, sweep: true, 19, 12.859)
+            pen.move(8.5, 16.429)
+            pen.arc(5, sweep: true, 15.5, 16.429)
+            pen.move(12, 20)
+            pen.line(12.01, 20)
         case .search, .swatchBook, .rotateCcw, .chevronsUpDown:
             // Drawn with the window's own glyphs, in `SettingsControls.swift`.
             break
