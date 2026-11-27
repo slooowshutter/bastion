@@ -76,12 +76,13 @@ enum VaultX {
     /// What the owner registers in his X app: X wants `127.0.0.1`, not `localhost`, and an exact match.
     static let callbackURI = "http://127.0.0.1:\(Limits.xLoginPort)\(callbackPath)"
 
-    /// The steps of 3.1, in Markdown: what the page opens under "How to get a Client ID". The Callback URI and its
-    /// Copy follow the first.
+    /// The steps of 3.1, in Markdown: what the row's How opens. The Callback URI and its Copy follow the first.
+    /// Every page of the console sits under the owner's account number (`/accounts/<id>/apps`), and an address without
+    /// it lands on the dashboard: console.x.com is the closest link, so each step names the button to click there.
     static let steps = [
-        "At [console.x.com](https://console.x.com), make an app. In its **User authentication settings**, choose **Native App** and the permission **Read**, set the **Callback URI** to the address below, and any address of yours as the **Website URL** (X asks for one).",
-        "Copy its **Client ID** (OAuth 2.0) into the field of X above, and Save.",
-        "Buy credits and set a spending limit in the console: X charges each read to your app.",
+        "At [console.x.com](https://console.x.com), click **Apps** in the sidebar, then **Create app**. On the app's page, under **User authentication settings**, click **Set up**: permission **Read**, type **Native App**, the **Callback URI** below, and any address of yours as the **Website URL**.",
+        "On the app's **Keys & Tokens** tab, copy its **Client ID** (OAuth 2.0) into the field of X above, and Save.",
+        "Click **Credits** in the sidebar, then **Buy credits**, and **Manage spend cap** to set a spending limit: X charges each read to your app.",
         "Click **Sign in with X** here, and approve in the browser.",
     ]
     static let stepsNote = "A Native App has no secret: its Client ID is all Bastion needs. Each person who runs Bastion makes their own app."
@@ -105,6 +106,17 @@ enum VaultX {
         else { return nil }
         return (page, state)
     }
+}
+
+/// Where the ElevenLabs key comes from: its API keys page, and the permissions Talk uses (the signed address and the
+/// talks of ElevenAgents, the list of Voices; Write lets `deploy/voice-agent/apply.sh` make the agent with the same key).
+enum VaultElevenLabs {
+    static let steps = [
+        "Open [API keys](https://elevenlabs.io/app/developers/api-keys) on ElevenLabs and click **Create Key**.",
+        "Keep **Restrict Key** on. Give **ElevenAgents** Write and **Voices** Read, and leave the rest at No Access.",
+        "Click **Create Key**, copy the key into the field of ElevenLabs above, and Save.",
+    ]
+    static let note = "A machine's first key also needs its voice agent, made once: `deploy/voice-agent/apply.sh`, then `pitwall voice key --agent <id>`."
 }
 
 /// One row of the Vault as the page draws it.
@@ -134,6 +146,15 @@ struct VaultRow: Equatable, Identifiable {
     /// What the empty field says.
     var placeholder: String { id == VaultX.keyID ? "Client ID" : "Paste the key" }
     var fieldLabel: String { id == VaultX.keyID ? "The Client ID of your X app" : "The \(name) key" }
+    /// What the row's How opens: where to get the key, step by step, with the link of each page. A key of the
+    /// owner's has none: Bastion does not know where it comes from.
+    var guide: (steps: [String], note: String)? {
+        switch id {
+        case VaultX.keyID: (VaultX.steps, VaultX.stepsNote)
+        case VaultX.elevenLabsID: (VaultElevenLabs.steps, VaultElevenLabs.note)
+        default: nil
+        }
+    }
 }
 
 /// The line under the X row: the account of `read_x_account`, or the sign-in that runs.
@@ -188,8 +209,10 @@ struct VaultPageFacts: Equatable {
     var accountError: String?
     /// "Signing out…".
     var accountBusy: String?
-    /// "How to get a Client ID" is open.
-    var stepsOpen = false
+    /// The row whose How is open: one at a time.
+    var howOpen: String?
+    /// X's How is open.
+    var stepsOpen: Bool { howOpen == VaultX.keyID }
     /// "Add a key" is open, with its state.
     var adding = false
     var addBusy: String?
@@ -241,7 +264,7 @@ final class VaultFeed: ObservableObject {
     private var adding = false
     private var addBusy: String?
     private var addError: String?
-    private var stepsOpen = false
+    private var howOpen: String?
     /// A sign-in that runs, numbered: a late step of an old one never touches a newer one.
     private struct SignIn {
         let number: Int
@@ -537,9 +560,14 @@ final class VaultFeed: ObservableObject {
 
     // MARK: X
 
-    /// "How to get a Client ID".
+    /// X's How.
     func toggleSteps() {
-        stepsOpen.toggle()
+        toggleHow(VaultX.keyID)
+    }
+
+    /// A row's How: opens its steps under it, and closes the ones open under another row.
+    func toggleHow(_ id: String) {
+        howOpen = howOpen == id ? nil : id
         publish()
     }
 
@@ -547,7 +575,7 @@ final class VaultFeed: ObservableObject {
         actions.copy(VaultX.callbackURI)
     }
 
-    /// A link of the steps (console.x.com): in the browser, as an https address only.
+    /// A link of the steps (console.x.com, ElevenLabs' API keys): in the browser, as an https address only.
     func open(_ url: URL) {
         guard url.scheme?.lowercased() == "https", url.host != nil else { return }
         actions.open(url)
@@ -824,7 +852,7 @@ final class VaultFeed: ObservableObject {
         var facts = VaultPageFacts()
         facts.hosts = hosts
         facts.hostID = hostID
-        facts.stepsOpen = stepsOpen
+        facts.howOpen = howOpen
         defer { if facts != self.facts { self.facts = facts } }
         guard let hostID, let host = hosts.first(where: { $0.id == hostID }) else { return }
         guard let vault else {

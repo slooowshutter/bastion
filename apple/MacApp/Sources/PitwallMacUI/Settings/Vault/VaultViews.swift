@@ -7,8 +7,10 @@ import SwiftUI
 // picker when the app knows more than one), X and ElevenLabs, then the
 // owner's keys and "Add a key", then where they are kept. Each row: its mark
 // in a square, its name and what it is for, then its field and Save, or its
-// masked value with Replace and Remove. Under X: the account on X with Sign
-// in with X or Sign out, and "How to get a Client ID". The page draws
+// masked value with Replace and Remove. A built-in row has a small How
+// before its controls: it opens, under the row, where to get the key, with
+// the link of each page. Under X: the account on X with Sign in with X or
+// Sign out. The page draws
 // `VaultFeed.facts`; every action goes through the feed with the host its
 // row was drawn for.
 
@@ -99,17 +101,12 @@ private struct VaultShown: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(facts.builtins.filter { found?.contains(VaultPageRows.key($0.id)) ?? true }) { row in
                 if row.id == VaultX.keyID {
-                    VaultRowView(tokens: tokens, row: row, feed: feed, hasMore: true) {
+                    VaultRowView(tokens: tokens, row: row, feed: feed, open: facts.howOpen == row.id, hasMore: true) {
                         VaultAccountView(tokens: tokens, facts: facts, feed: feed)
-                        // Signed in, the Client ID did its work: the steps come back with a sign-out.
-                        if case .signedIn? = facts.account {
-                        } else {
-                            VaultHowTo(tokens: tokens, open: facts.stepsOpen, feed: feed)
-                        }
                     }
                     .settingsRow(VaultPageRows.key(row.id), model: model)
                 } else {
-                    VaultRowView(tokens: tokens, row: row, feed: feed, hasMore: false) { EmptyView() }
+                    VaultRowView(tokens: tokens, row: row, feed: feed, open: facts.howOpen == row.id, hasMore: false) { EmptyView() }
                         .settingsRow(VaultPageRows.key(row.id), model: model)
                 }
             }
@@ -122,7 +119,7 @@ private struct VaultShown: View {
                 }
             }
             ForEach(facts.keys.filter { found?.contains(VaultPageRows.key($0.id)) ?? true }) { row in
-                VaultRowView(tokens: tokens, row: row, feed: feed, hasMore: false) { EmptyView() }
+                VaultRowView(tokens: tokens, row: row, feed: feed, open: false, hasMore: false) { EmptyView() }
                     .settingsRow(VaultPageRows.key(row.id), model: model)
             }
             if found?.contains(VaultPageRows.add) ?? true {
@@ -146,11 +143,12 @@ private struct VaultShown: View {
 // MARK: - A row
 
 /// One key: its mark, name and use, its controls at the right; under it, the question of Remove, the host's refusal,
-/// and `more` (X's account and steps).
+/// `more` (X's account), and the steps of its How when `open`.
 private struct VaultRowView<More: View>: View {
     let tokens: StyleTokens
     let row: VaultRow
     @ObservedObject var feed: VaultFeed
+    let open: Bool
     /// `more` draws something.
     let hasMore: Bool
     @ViewBuilder var more: () -> More
@@ -166,10 +164,10 @@ private struct VaultRowView<More: View>: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
-                VaultControls(tokens: tokens, row: row, feed: feed)
+                VaultControls(tokens: tokens, row: row, feed: feed, open: open)
             }
             .frame(minHeight: VaultMetrics.rowHeight)
-            if row.question != nil || row.error != nil || hasMore {
+            if row.question != nil || row.error != nil || hasMore || open {
                 VStack(alignment: .leading, spacing: VaultMetrics.underSpacing) {
                     if let question = row.question {
                         VaultQuestion(text: question, tokens: tokens) {
@@ -182,6 +180,9 @@ private struct VaultRowView<More: View>: View {
                         AgentsErrorLine(text: PairSheetModel.shown(error), tokens: tokens)
                     }
                     more()
+                    if open, let guide = row.guide {
+                        VaultSteps(tokens: tokens, steps: guide.steps, note: guide.note, callback: row.id == VaultX.keyID, feed: feed)
+                    }
                 }
                 .padding(.leading, VaultMetrics.textColumn)
                 .padding(.bottom, VaultMetrics.underBottom)
@@ -209,15 +210,19 @@ private struct VaultTile: View {
     }
 }
 
-/// The right of a row: what is on its way; or the field with Save (and Cancel of Replace); or the masked value with
-/// Replace and Remove.
+/// The right of a row: How when the row has steps; then what is on its way; or the field with Save (and Cancel of
+/// Replace); or the masked value with Replace and Remove.
 private struct VaultControls: View {
     let tokens: StyleTokens
     let row: VaultRow
     @ObservedObject var feed: VaultFeed
+    let open: Bool
 
     var body: some View {
         HStack(spacing: VaultMetrics.controlSpacing) {
+            if row.guide != nil {
+                VaultHowButton(name: row.name, open: open, tokens: tokens) { feed.toggleHow(row.id) }
+            }
             if let busy = row.busy {
                 VaultBusy(text: busy, tokens: tokens)
             } else if row.editing {
@@ -428,48 +433,50 @@ private struct VaultPhoto: View {
     }
 }
 
-/// "How to get a Client ID", and the four steps of 3.1 once it is open.
-private struct VaultHowTo: View {
-    let tokens: StyleTokens
+/// A row's How: a quiet "How" with a chevron, that opens or closes where to get the key under the row.
+private struct VaultHowButton: View {
+    let name: String
     let open: Bool
-    let feed: VaultFeed
+    let tokens: StyleTokens
+    let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                feed.toggleSteps()
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text("How to get a Client ID").lineLimit(1).fixedSize().text(tokens, SettingsMetrics.descriptionFont)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: AgentLoadsMetrics.chevron, weight: .semibold))
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                }
-                .foregroundStyle(Color(hovered ? tokens.text : tokens.soft))
-                .contentShape(Rectangle())
+        Button(action: action) {
+            HStack(spacing: VaultMetrics.howSpacing) {
+                Text("How").lineLimit(1).fixedSize().text(tokens, SettingsMetrics.descriptionFont)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: AgentLoadsMetrics.chevron, weight: .semibold))
+                    .rotationEffect(.degrees(open ? 180 : 0))
             }
-            .buttonStyle(.plain)
-            .onHover { hovered = $0 }
-            .accessibilityValue(open ? "Open" : "Closed")
-            if open {
-                VaultSteps(tokens: tokens, feed: feed)
-                    .padding(.top, VaultMetrics.stepsTop)
-            }
+            .foregroundStyle(Color(hovered || open ? tokens.text : tokens.soft))
+            .padding(.horizontal, AgentsMetrics.smallButtonPadding)
+            .frame(height: AgentsMetrics.smallButtonHeight)
+            .background(RoundedRectangle(cornerRadius: AgentsMetrics.smallButtonRadius).fill(hovered || open ? tokens.tintShade : .clear))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(AgentsAsDrawn())
+        .onHover { hovered = $0 }
+        .help("Where to get the \(name) key")
+        .accessibilityLabel("How to get the \(name) key")
+        .accessibilityValue(open ? "Open" : "Closed")
     }
 }
 
-/// The owner's part, once: the steps, the Callback URI to register with Copy beside it, and why nothing else.
+/// Where to get a key, step by step with the link of each page, and a note. X's has the Callback URI to register,
+/// with Copy beside it, under its first step (`callback`).
 private struct VaultSteps: View {
     let tokens: StyleTokens
+    let steps: [String]
+    let note: String
+    let callback: Bool
     let feed: VaultFeed
     @State private var copied = 0
 
     var body: some View {
         let mute = AgentsMetrics.mute(tokens)
         VStack(alignment: .leading, spacing: VaultMetrics.stepSpacing) {
-            ForEach(Array(VaultX.steps.enumerated()), id: \.offset) { index, step in
+            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text("\(index + 1).").foregroundStyle(mute).monospacedDigit().text(tokens, SettingsMetrics.descriptionFont)
                         .frame(width: VaultMetrics.stepNumber, alignment: .leading)
@@ -479,7 +486,7 @@ private struct VaultSteps: View {
                             .tint(Color(tokens.text))
                             .fixedSize(horizontal: false, vertical: true)
                             .text(tokens, SettingsMetrics.descriptionFont)
-                        if index == 0 {
+                        if callback, index == 0 {
                             HStack(spacing: AgentsMetrics.buttonSpacing) {
                                 Text(VaultX.callbackURI)
                                     .font(tokens.mono(VaultMetrics.uriFont))
@@ -498,13 +505,14 @@ private struct VaultSteps: View {
                     }
                 }
             }
-            Text(VaultX.stepsNote).foregroundStyle(mute).fixedSize(horizontal: false, vertical: true).text(tokens, SettingsMetrics.descriptionFont)
+            Text(Self.attributed(note, tokens: tokens)).foregroundStyle(mute).fixedSize(horizontal: false, vertical: true)
+                .text(tokens, SettingsMetrics.descriptionFont)
                 .padding(.leading, VaultMetrics.stepNumber)
         }
         .padding(VaultMetrics.stepsPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: VaultMetrics.stepsRadius).fill(Color(tokens.text, alpha: VaultMetrics.stepsAlpha)))
-        // The link of the console goes through the feed: https only, in the browser.
+        // A link of the steps goes through the feed: https only, in the browser.
         .environment(\.openURL, OpenURLAction { url in
             feed.open(url)
             return .handled
@@ -522,7 +530,8 @@ private struct VaultSteps: View {
         }
     }
 
-    /// A step's Markdown: its strong words and its link in the text's color, the strong ones a little heavier.
+    /// A step's Markdown: its strong words and its link in the text's color, the strong ones a little heavier; a
+    /// command in mono.
     static func attributed(_ markdown: String, tokens: StyleTokens) -> AttributedString {
         var text = (try? AttributedString(markdown: markdown)) ?? AttributedString(markdown)
         for run in text.runs {
@@ -533,6 +542,9 @@ private struct VaultSteps: View {
             if run.link != nil {
                 text[run.range].foregroundColor = Color(tokens.text)
                 text[run.range].underlineStyle = .single
+            }
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                text[run.range].font = tokens.mono(VaultMetrics.uriFont)
             }
         }
         return text
