@@ -137,6 +137,94 @@
 .aui-theme .tools-cell small[data-tone="amber"] {
     color: var(--at-amber);
 }
+/* The account a login uses, after a small person, so it never reads as a version or a host. */
+.aui-theme .tools-cell__who {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    min-width: 0;
+    white-space: nowrap;
+    vertical-align: bottom;
+}
+.aui-theme .tools-cell__who svg {
+    flex: none;
+}
+/* A long account name ends in an ellipsis; the cell's tooltip has it whole. */
+.aui-theme .tools-cell__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+/* "+1": the Mac is logged in to more accounts than its default; the fold under the tool's name lists them. */
+.aui-theme .tools-cell__more {
+    flex: none;
+    margin-left: 2px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--at-tint);
+    font-size: 11.5px;
+    line-height: 16px;
+    color: var(--at-soft);
+}
+
+/* The accounts of a tool, unfolded under its row: one row for each account, the same columns as the Macs. */
+.aui-theme .tools-table__fold {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin: 3px 0 0 -4px;
+    padding: 1px 7px 1px 3px;
+    border-radius: var(--aui-radius);
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--at-soft);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+.aui-theme .tools-table__fold:hover,
+.aui-theme .tools-table__fold:focus-visible {
+    background: var(--at-press);
+    color: var(--at-text);
+}
+.aui-theme .tools-table__fold:focus-visible {
+    outline: 2px solid var(--aui-focus);
+    outline-offset: 0;
+}
+.aui-theme .tools-table__fold svg {
+    transition: transform 120ms ease;
+}
+.aui-theme .tools-table__fold[aria-expanded="true"] svg {
+    transform: rotate(90deg);
+}
+.aui-theme .tools-table tbody tr.tools-account {
+    background: color-mix(in srgb, var(--at-tint) 55%, transparent);
+}
+.aui-theme .tools-table tbody tr.tools-account th[scope="row"] {
+    padding: 6px 8px 6px 34px;
+}
+.aui-theme .tools-account .tools-cell {
+    min-height: 38px;
+}
+.aui-theme .tools-account__name {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+.aui-theme .tools-account__name svg {
+    flex: none;
+    color: var(--at-soft);
+}
+.aui-theme .tools-account__default > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 500;
+}
+.aui-theme .tools-account__default svg {
+    color: var(--at-green);
+}
 .aui-theme .tools-cell__act {
     align-self: center;
     font-weight: 500;
@@ -403,6 +491,8 @@
     .aui-theme button.tools-same,
     .aui-theme .tools-cell__rest,
     .aui-theme .tools-cell__act,
+    .aui-theme .tools-table__fold,
+    .aui-theme .tools-table__fold svg,
     .aui-theme .mcp-cells__marks,
     .aui-theme .mcp-cells__block,
     .aui-theme .mcp-mark {
