@@ -28,13 +28,13 @@ enum DashboardXSetupWords {
     static let text = "Bastion brings in the posts you bookmark on X, with their photos and videos. You set it up once, in about five minutes."
     static let appTitle = "Make an app on X"
     static let appText =
-        "At [console.x.com](https://console.x.com), make an app. In its **User authentication settings**, choose **Native App** and the permission **Read**, then set the **Callback URI** to:"
+        "At [console.x.com](https://console.x.com), click **Apps**, then **Create app**. On the app's page, under **User authentication settings**, click **Set up**: permission **Read**, type **Native App**, and this **Callback URI**:"
     static let appNote =
-        "X asks for a **Website URL** too: any address of yours works. Then buy credits and set a spending limit in the console: X charges each read to your app."
+        "X asks for a **Website URL** too: any address of yours works. Then click **Credits** in the sidebar, **Buy credits**, and **Manage spend cap** to set a spending limit: X charges each read to your app."
     static let appDone = "Callback URI"
     static let openConsole = "Open console.x.com"
     static let clientTitle = "Paste its Client ID"
-    static let clientText = "Copy the app's **Client ID** (OAuth 2.0) from the console. A Native App has no secret: its Client ID is all Bastion needs."
+    static let clientText = "On the app's **Keys & Tokens** tab, copy its **Client ID** (OAuth 2.0). A Native App has no secret: its Client ID is all Bastion needs."
     static let signInTitle = "Sign in with X"
     static let signInText = "Approve in the browser. From then on, Bastion reads your new bookmarks each time you open this page."
     static let signInFirst = "Save the Client ID first."
