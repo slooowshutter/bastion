@@ -143,7 +143,7 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
     }
 }
 
-// MARK: - 3. The `git:` stream and the push
+// MARK: - 3. The `git:` stream and the action button
 
 /// A `git:` stream that the host ends (its worktree is gone, git does not
 /// run) is asked again at once, for ever: `receive(.ended)` clears
@@ -165,42 +165,10 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
     }
 }
 
-/// While the force confirmation is open, "Next Unread" (cmd-J) or a click
-/// on a notification shows another workspace (`WorkController.show` asks
-/// no sheet). The answer of the push is then dropped with `isPushing` left
-/// true in the sheet: "Cancel" and Escape do nothing, and the sheet stays
-/// over the window for good.
-@MainActor @Test func a35check_theForceConfirmationCanBeClosedAfterTheWorkspaceChanged() async throws {
-    let answer = Shared<PWCommandResult.OneOf_Result?>(a35Error(.failedPrecondition, ReviewController.originMoved))
-    try await withA35(git: git(unpushed: 2), answer: { command in
-        switch command.body {
-        case .pushBranch: return answer.value
-        case .diffWorkspace: return noDiff
-        default: return nil
-        }
-    }) { bench in
-        let root = bench.root
-        try await a35Until("Push shows") { isShown(root, PullRequestBarID.push) }
-        #expect(press(root, PullRequestBarID.push))
-        try await a35Until("the confirmation shows") { find(root, ForcePushID.push) != nil }
-
-        await bench.host.hold { if case .pushBranch = $0.body { true } else { false } }
-        #expect(press(root, ForcePushID.push))
-        try await a35Until("the push with force is at the host") { await bench.commands { if case .pushBranch(let push) = $0 { push } else { nil } }.count == 2 }
-        // As `AppModel.showChat` does for "Next Unread" and a notification.
-        bench.window.work.show(workspaceID: "ws-strava", onHost: Fixture.workHostID)
-        answer.value = .done(PWDone())
-        await bench.host.release()
-        try await Task.sleep(for: .milliseconds(300))
-
-        bench.review.send(ForcePushAction.cancel)
-        #expect(!bench.review.hasSheet, "the sheet of a push that is done cannot be closed")
-    }
-}
-
 /// "Push" shows for a project that the engine never pushes (no origin, or
 /// an origin that is not GitHub: CONTRACTS-6.md 5.1): `unpushed` counts
 /// against the base there, so the button is always on and can only fail.
+/// Card A28c: the action button, in place of "Push", follows the same rule.
 @MainActor @Test func a35check_pushIsNotOfferedForAProjectWithNoOrigin() async throws {
     try await withA35(git: git(unpushed: 2, noOrigin: true), answer: { command in
         if case .diffWorkspace = command.body { return noDiff }
@@ -213,7 +181,7 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         try await a35Until("the state of the branch is read") { bench.review.git?.unpushed == 2 }
         bench.review.render()
         bench.layout()
-        #expect(!isShown(root, PullRequestBarID.push), "a button that can only answer \"this project has no GitHub origin\"")
+        #expect(!isShown(root, PullRequestBarID.action), "a button that can only answer \"this project has no GitHub origin\"")
     }
 }
 

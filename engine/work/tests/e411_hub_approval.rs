@@ -46,6 +46,7 @@ impl Held {
 
     async fn with_waits(waits: Waits) -> Held {
         let w = P4World::with_waits(waits).await;
+        w.ask_mode("claude").await;
         add_echo(&w).await;
         w.claude(HOLD_AGENT);
         let workspace = w.workspace("plain").await;
@@ -742,6 +743,7 @@ async fn e411_answer_writes_no_line_to_the_agent() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e411_allow_always_on_an_agent_question_is_refused() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     add_echo(&w).await;
     // The agent asks for its own tool `Write` (the D1 fixture `allow`).
     w.replay("allow", "");

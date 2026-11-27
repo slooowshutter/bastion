@@ -328,6 +328,7 @@ fn option_of_bytes(total: usize) -> Value {
             id: id.into(),
             name: name.into(),
             is_default: false,
+            note: String::new(),
         })
     };
     let mut values = Vec::new();

@@ -29,7 +29,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use pitwall_core::EngineError;
@@ -42,6 +42,7 @@ use pitwall_store::push::{BadPushRow, token_in_log};
 use pitwall_store::{SharedStore, Store, StoreError};
 use pitwall_term::registry::Caller;
 
+use crate::helpers::lock;
 use crate::push::{Notification, NotifyKind};
 
 /// The error of `register_push` and `remove_push` from a caller that is not
@@ -163,7 +164,7 @@ impl PushState {
     /// poisoned lock is used as it is: a hook of every connection must never
     /// panic.
     fn inner(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner)
     }
 }
 

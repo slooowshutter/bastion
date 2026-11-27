@@ -73,8 +73,11 @@ impl Engine {
         let Some(guard) = self.inner.hub_calls.register(caller.connection, &id, &chat.chat_id) else {
             return Ok(empty());
         };
-        // (6) The engine question (section 9).
-        if tool.asks {
+        // (6) The engine question (section 9). In the mode `AUTO` of the
+        // chat (CONTRACTS-12.md 9.6), an outside tool in state `ON` runs as
+        // one in state `ALWAYS`; the agent of the snapshot of (1).
+        let unasked = matches!(tool.kind, HubToolKind::Outside { .. }) && self.runs_unasked(&chat_facts, &chat.agent);
+        if tool.asks && !unasked {
             match hub_approval::ask(self, &chat.chat_id, &tool, &arguments, &guard).await {
                 // An end that came while the answer was handed over wins: the tool does not run.
                 Asked::Run if guard.is_ended() => return Ok(empty()),

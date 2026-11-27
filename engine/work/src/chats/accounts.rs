@@ -301,11 +301,8 @@ pub fn account_folder(home: &Path, kind: &str, account: &str) -> Option<PathBuf>
     if account == "a" || account.starts_with("provider:") || account.contains('/') || account == "." || account == ".." {
         return None;
     }
-    match kind {
-        "claude" => Some(home.join(format!(".claude-{account}"))),
-        "codex" => Some(home.join(format!(".codex-{account}"))),
-        _ => None,
-    }
+    let folder = AgentKind::from_name(kind)?.spec().config_folder;
+    (!folder.is_empty()).then(|| home.join(format!("{folder}-{account}")))
 }
 
 /// The config folder of an account of `codex` on the disk (13.1): `a` is
@@ -313,8 +310,8 @@ pub fn account_folder(home: &Path, kind: &str, account: &str) -> Option<PathBuf>
 /// `<home>/.codex-<x>`. `None` for a name that `account_folder` refuses.
 pub(crate) fn codex_folder(home: &Path, account: &str) -> Option<PathBuf> {
     match account {
-        "a" => Some(home.join(".codex")),
-        _ => account_folder(home, "codex", account),
+        "a" => Some(home.join(AgentKind::Codex.spec().config_folder)),
+        _ => account_folder(home, AgentKind::Codex.name(), account),
     }
 }
 
@@ -447,10 +444,7 @@ impl Engine {
     /// account other than `a` with no config folder never logged in on
     /// this host: the engine never makes that folder to move a chat there.
     pub(super) fn can_take(&self, kind: AgentKind, account: &str) -> bool {
-        let folder = match kind {
-            AgentKind::Claude => Some(config_folder(&self.inner.options.home, account)),
-            _ => account_folder(&self.inner.options.home, kind.name(), account),
-        };
+        let folder = account_folder(&self.inner.options.home, kind.name(), account);
         (account == "a" || folder.is_some_and(|folder| folder.is_dir())) && qualifies(&self.fresh_limits(kind, account))
     }
 

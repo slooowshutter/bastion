@@ -15,6 +15,8 @@ mod agents;
 pub mod apns;
 mod archive;
 pub mod attachments;
+// Part 18, card E1802 (CONTRACTS-18.md section 5): Build it and Asks.
+mod builds;
 pub mod chats;
 pub mod checkpoint;
 pub mod codex_profile;
@@ -32,6 +34,8 @@ pub mod files;
 pub mod folders;
 pub mod git;
 mod git_stream;
+// Fix wave "work": helpers that several files had each written again.
+mod helpers;
 // Part 10 (CONTRACTS-10.md sections 2 to 4), card E1001: the ideas and the
 // feedback, the voice key and `start_voice`.
 mod ideas;
@@ -44,6 +48,10 @@ pub mod mcp_servers;
 // E806c, `move_in.rs` E808a, `move_in_write.rs` E808b, `move_chats_in.rs`
 // E807b, `move_finish.rs` E809a, `move_build.rs` E809b, `move_old_copy.rs`
 // E809c. `engine.rs` routes the commands and the start to them.
+mod approval_modes;
+mod inventory;
+mod logs;
+mod machine;
 pub mod move_build;
 pub mod move_chats_in;
 pub mod move_chats_out;
@@ -58,8 +66,10 @@ pub mod move_package;
 pub mod moves;
 pub mod names;
 pub mod ports;
+pub mod progress;
 pub mod project_file;
 pub mod pulls;
+mod starts;
 // Part 7 (CONTRACTS-7.md 7.3, 7.5): push. `push.rs` is card E707a,
 // `push_rows.rs` E707b, `push_key.rs` E717 and `apns.rs` E708.
 pub mod push;
@@ -79,7 +89,11 @@ mod talk_tools;
 pub mod tool_memory;
 mod tool_profile;
 pub mod tools;
+// Part 18, card E1803 (CONTRACTS-18.md section 2): the Vault.
+mod vault;
 pub mod voice;
+// Part 18, card E1801 (CONTRACTS-18.md sections 3 and 4): X.
+mod x;
 
 pub use pitwall_store::SharedStore;
 

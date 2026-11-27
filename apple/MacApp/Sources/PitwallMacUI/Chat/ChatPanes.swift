@@ -26,6 +26,10 @@ final class ChatPaneSlot {
     var editTurns: Set<String> = []
     /// The last error of a command of this chat: the line above its composer.
     var lastError: String?
+    /// Card A1704b. The notice of a machine that does not answer that this
+    /// line showed: while `lastError` is still its text, the line has the
+    /// button "Connect again".
+    var unanswered: UnansweredNotice?
 
     init(chat: ShownChat, pane: ChatPaneView) {
         self.chat = chat
@@ -188,6 +192,8 @@ extension ChatController {
             slot.lastError = nil
             self.renderPane(slot)
         }
+        // Card A1704b: "Connect again" of the line of a machine that does not answer.
+        pane.onConnectAgain = { [weak self] hostID in self?.connectAgain(hostID) }
         pane.onLimitAction = { [weak self, weak pane] action in
             guard let self, let slot = self.slot(holding: pane) else { return }
             self.send(action, in: slot)
@@ -210,6 +216,11 @@ extension ChatController {
         pane.list.onAction = { [weak self, weak pane] action in
             guard let self, let slot = self.slot(holding: pane) else { return }
             self.send(action, in: slot)
+        }
+        // Card A1201: the first row of a reply ends the signpost `firstRow`.
+        pane.list.onRowsApplied = { [weak self, weak pane] rows in
+            guard let self, !self.signposts.isEmpty, let slot = self.slot(holding: pane) else { return }
+            self.rowsDrawn(rows, chatID: slot.chat.chatID)
         }
     }
 

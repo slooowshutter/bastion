@@ -33,6 +33,8 @@ Ranked by the planning chat on 21 Nov and again on 24 Nov, with 54 to 68 added. 
 | 2 | 18 small settings that Conductor has, for example auto-archive: the owner archived 1,210 of his 1,262 workspaces by hand | Small each |
 | 13 | The database has had 7 migrations since 13.4 was written, and none can be undone. Its rules apply from the next migration on | Small now, larger with each migration |
 
+**Built on 25 Nov (part 17, `CONTRACTS-17.md`, the owner's go in notes du-1 to du-5).** 34 (the Setup terminal shows each step), 35 (the stage, who it waits on, what is left before merge, engine only), 30 ("Needs you" with To test and To do, engine only, no Chief), and the parts of 18 that the owner named: the machine's own GitHub login, the machine inside "Add a project", "Create first workspace", "New workspace" in an empty project, "Connect again". 23 is built in another workspace (`tashkent`). 20 (the Conductor import) is dropped by the owner; auto-archive of 2 is dropped ("I wanna archive myself").
+
 **Sections that say the same thing.** Each group could become one section: 36, 37 and 67 · 30, 35 and 44 · 5 and 68 · 29, 38, 43 and 63 · 17, 42 and 48 · 47, 49 and 52 · 45, 59 and 60 · 15.12, 54 and 55 · 40 and 65 · 56 and 62.
 
 ## 1. An MCP page in the settings
@@ -101,7 +103,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 | Conductor setting | What it does | You use it | In Pitwall today | Proposal |
 |---|---|---|---|---|
 | General prompt | A text added to every chat of the project | No | Partly: the start instruction of section 22.3 has fixed content | Add: one own text for each project, added to the start instruction |
-| Prompts for code review, create PR, fix errors, resolve conflicts | The text behind each action button | No | Partly: the rebase button has one fixed text (B5) | Add: the text of each action can be changed for a project. Designed in section 28 |
+| Prompts for code review, create PR, fix errors, resolve conflicts | The text behind each action button | No | Partly: fixed texts for Rebase (B5) and, since 25 Nov, the one action button of CONTRACTS-6.md 5.6 (commit and push, push, create PR, resolve conflicts, fix checks, merge) | Add: the text of each action can be changed for a project. Designed in section 28 |
 | Prompt for the branch name | How an LLM names the branch | No | No, by your decision: a random city and no LLM (B6) | Not needed |
 
 ### Agents and model addresses
@@ -119,7 +121,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 |---|---|---|---|---|
 | Branch prefix, and its kind | A prefix for new branches | Yes: "none" | Yes: no prefix by default, one can be set for a team (B6) | Done |
 | Delete the branch at archive | Removes the branch with the workspace | No | No. Archive keeps the branch (B13) | Add as a setting, off by default, and only for a merged local branch |
-| Archive when the PR merges | Archives the workspace by itself | No | No | Add. You archived 1,210 of 1,262 workspaces by hand |
+| Archive when the PR merges | Archives the workspace by itself | No | Partly: since 25 Nov the action button says "Archive" once the PR is merged (CONTRACTS-6.md 5.6), one click, not by itself | Add. You archived 1,210 of 1,262 workspaces by hand |
 | Set the upstream at the first push | Makes `git push` work with no extra step | No | Yes, always | Done |
 
 ### Models and chats
@@ -135,7 +137,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 | Fast mode for reviews (not in the reference) | The same, for the review action | Set to off | No | With the review action |
 | Personality, for Claude Code (not in the reference) and for Codex | The tone of the answers | Yes: "concise" for Claude Code | No | Add: it is an option that the app passes to the agent |
 | Visible models for each provider (not in the reference) | Which models the picker lists | Yes, for OpenCode | No | Add: hide and show models in the picker |
-| Tool approvals on or off, and the approval policy of Codex | If the agent asks before it runs a tool | No | Yes: permission prompts as buttons (part 3) | Add: a default approval mode for each agent |
+| Tool approvals on or off, and the approval policy of Codex | If the agent asks before it runs a tool | No | Yes: permission prompts as buttons (part 3) | Add: a default approval mode for each agent. The owner's choice of 22 Nov: auto for every agent by default, a setting for each agent to make it ask (81.6) |
 
 ### Managed settings
 
@@ -149,7 +151,7 @@ Pitwall's own settings. More rows come here as the owner asks for them.
 
 | Setting | What it does | Choices | Default | In Pitwall today |
 |---|---|---|---|---|
-| Keep this Mac awake (note 51) | Stops the Mac from going to sleep by itself, so the phone and the other Macs can reach it while the owner is away | **Off:** the Mac sleeps when macOS decides. **While work runs:** awake while an agent, a terminal command or a habit runs. **Always:** awake all the time | While work runs | No. The code has no power assertion (checked 12 Nov, 3.5) |
+| Keep this Mac awake (note 51) | Stops the Mac from going to sleep by itself, so the phone and the other Macs can reach it while the owner is away | **Off:** the Mac sleeps when macOS decides. **While work runs:** awake while an agent, a terminal command or a habit runs. **Always:** awake all the time | While work runs | Built 25 Nov 2026 (part 19, cards E1903 and A1903): the engine runs `caffeinate -i -w <engine pid>` while a chat runs a turn or a terminal runs a command, per Mac, in Settings → Machines (CONTRACTS-8.md 19.4). Habits do not exist yet; the menu bar item of 3.5 is not built |
 | Agents (note 52, extended 22 Nov) | One page for each agent: all settings of Claude Code, Codex and OpenCode, including experimental settings and context controls, changed from Pitwall, written into the agent's own file | The agent's own settings, with availability for the installed version | The agent's own defaults | No. Section 22, including 22.10 |
 | Continue at the reset (note 53) | A chat that stops at a usage limit, with no other account that has usage, waits for the reset and then continues by itself | **On** or **Off**, and a longest wait: 5 hours, 24 hours or any | On, any | No. Section 23 |
 
@@ -1905,6 +1907,8 @@ Samples: a Next.js `.env.local` (Supabase, Vercel Postgres, Upstash, R2, Chroma)
 
 ## 13. Updates: a notice for each new version, a changelog, and any version back
 
+**Status (25 Nov 2026): part 19, card E1902, builds the "now" part: an update of the engine can be undone without losing data.** The store records each migration in a table `schema_migrations` (its place, file, SHA-256, additive or not, the build that ran it, the time), and fills in the versions that ran before it. An older build opens a newer database as it is when every newer migration only adds, and refuses it otherwise, with the versions and the backups beside it in the error. After a migration, `integrity_check` and `foreign_key_check` run, and a failure puts the backup back. A host keeps the engine that an update replaces (`pitwalld.prev`, `pitwall.prev`), and `deploy/deploy-host.sh <host> --back` (`pitwall machine back`) puts it back. Contract: CONTRACTS-2.md 2.1 and CONTRACTS-8.md 5.6. Not built, still ideas: the notice (13.1), the changelog and the Versions list (13.2), "Install this version" and Sparkle (13.3, 13.5), the down scripts and the screen of 13.4 rule 5 (the gate allows only migrations that add, so none is needed yet), and the rollback of the app itself. Only an engine with E1902 can be gone back to.
+
 Asked by the owner on 12 Nov (note 38), in the owner's words:
 
 > we should add an option to have a backlog similar to Codex. We should have the pop-up notification when there is a new update. People should be able to from day one To update I mean not day one but like at least when we start implementing this backlog already this backlog ID they can go to any version. They can roll back So we should just script even for the database to manage people and even versions of the app. If you have a DB which we don't right now but So this incentivized to do
@@ -2552,6 +2556,8 @@ Sources, read on 14 Nov: [Tailscale bug report](https://tailscale.com/kb/1227/bu
 
 ## 18. The UX pass, after the build (the owner's first try, 12 Nov)
 
+**Built (25 Nov, part 17, `CONTRACTS-17.md` 4).** Problems 3, 5 and 6: the login that `gh` already has on the machine is used by itself ("GitHub on this machine"), the machine is a field of "Add a project", which lists the repositories at once and ends with "Create first workspace". Every wait says what it waits for (2 and 3 of that contract). Problem 10 stays: "Add a machine" needs an SSH key.
+
 The owner tried parts 1 to 3 in the app on 12 Nov and stopped. In his words:
 
 > Yeah, tu peux nous   continue testing the app because it's a very much big pain to use. It's really awful to be honest. I'm really struggling. The UX is absolutely horrendous. But that's fine. I'm okay with it. I can still manage to navigate and see some panels and see that things work. I'm gonna do agent continue building including design and all that. And then I'll test it because I don't want to test something now and give all the feedback about the UI while it's still building and it hasn't finished building stuff. You know? So I'm going to keep building build, do everything and then we're going to come back to  attention some stuff. Because yeah, it's a pain creating new project here, creating organization, putting the project the GitHub inside the organization and everything. It's all a bit weird, too much too much to do for the user. It's a pain
@@ -3117,6 +3123,8 @@ At the next real limit on one account: record the stream frames at the limit (AR
 
 ## 24. "Retrying (3/10)": show the agent's retries, and what happens when the laptop sleeps
 
+**Status, 25 Nov 2026: built in part 19, cards E1901 and A1901 (CONTRACTS-3.md 5.11).** The stored event `api_retry` from Claude's frame and from Codex's `error` with `willRetry`; `Chat.retry` until the next frame of the model; `CLAUDE_CODE_MAX_RETRIES=15` (24.7 question 1, choice b); the line only from a wait of 3 s or the second try (question 2). The Mac shows the line in place of "Working" with a countdown and the tries a click opens, "retrying" on the row of the workspace, and the line at the top of the window from 2 chats; the iPhone shows the same line above the composer. Left out: our own retry loop and the restart of a dead turn (24.4 point 3, 24.7 choice c), `CLAUDE_CODE_RETRY_WATCHDOG` (24.6), retries of ACP agents (they print none), a mark on the chat's tab in the dock, and the "Retries" item of the status bar (its catalog entry stays unfed).
+
 Asked by the owner on 12 Nov, in chat, in the owner's words:
 
 > we need to add retry system like conductior that when error then show retrying (1/10) if ranodm error (which error) sometimes when i close laptop go home i arrive home with retrying atemp 7 or something so it must be retrying when i have it closed? how does that work? dont modify code for now just brainstorm
@@ -3608,6 +3616,8 @@ The rest of section 29 stays as the record of the bridge. It is not the first st
 
 ## 30. "Needs you": one page for every decision, test and task, from all workspaces, kept fresh by Chief
 
+**Built (25 Nov, part 17, `CONTRACTS-17.md` 6 to 11), engine only, no Chief.** To test from `.context/review.json` (the start instruction asks every agent for it), with Works, Does not work (a prompt back to the chat) and Later; To do (a failed setup, a machine to update); the workspaces by stage below. Mac page and iPhone tab. Not built: Chief's titles, merges and ranks, decisions from files, the draft and Send of 82.
+
 Asked by the owner on 13 Nov, note 60 in `notes/2026-11-13-owner-notes.md`, in the owner's words:
 
 > Also one thing is that we domain add this also  here also with the main agent you know when it talks to like they should be like some sort of like a dashboard for the user of like task to do. Things to review for example new pages, for example like there's a this one workspace that made multiple UIs, there's one that made a new something like a new feature. We should have like a page open with a link with like a page feel like for example like if it's a form that is being like made or a new rule or something and we need to test it or like a new page or like a new button or like a new whatever. We should have directly the page with the link with inside the URL with href or with like I don't know like something else whatever. But we should have like a nice way, a nice way to put like all the tasks of the user. All the things from all the workspaces. Because here for example like I have like 15 workspaces but  most of them is which is one project that I have. Right now which is FitFight. And then there's like all those projects about it. And I know if I had an agent that give me all the tasks in the things to review it would be so much easier rather than going back into the workspace, going back into all the tabs of all the conversations that I have, all that stuff. Which is such a pain. You know everything should be like decision decision to take, tasks to do from the agent from the user and that's in the main dashboard. Everything always refreshed from the first agent the chief. And so yeah that's how it should work. And so add this inside the to-do.md as a new thing. And also complete the other features that are similar from this
@@ -4027,7 +4037,51 @@ Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (s
 3. How does Codex take part: `codex exec` for one turn, or `codex app-server` for a full session? Not checked yet.
 4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else. **Decided on 20 Nov (52.6, decision 3):** off by default everywhere, on for a project only when the score of the reviewer shows that the pair finds more.
 
+### 33.1 An adversarial review of every workspace: by the other vendor, or by the same model with an attacker's prompt (25 Nov)
+
+Asked by the owner on 25 Nov, in a chat, in the owner's words:
+
+> we should make claude and codex do advesarial reviews on workspaces
+
+And right after:
+
+> yeah or even same model vs same model but different system prompt
+
+Idea only, no build. It reopens decision 3 of 52.6 (pair review off by default), so the owner decides between the two.
+
+**What is new next to 33.** 33 pairs the agents on one task. This runs on a whole workspace, once its work is ready, and the reviewer's job is to break it, not to grade it: question the approach and its assumptions, and find the input, the state or the step that makes it fail. Codex already ships this as `/codex:adversarial-review` (its plugin is installed on the owner's Mac). Claude has no adversarial mode of its own: a prompt gives it one.
+
+**How it goes.**
+
+1. **When.** The workspace agent (99) says the work is done, the owner presses Review, or a PR opens. Never at the end of each turn: the Codex plugin's stop-time gate does that, and one review takes up to 15 minutes.
+2. **Who.** One of three seats, set per project:
+   - **The other vendor.** Work built by Claude is attacked by Codex, work built by Codex by Claude. Two models trained apart miss different things.
+   - **The same model, with an attacker's prompt.** Claude attacks Claude's work, or Codex attacks Codex's. Most of an agent's bias toward its own work comes from reading its own reasoning, and a fresh context with another goal removes it. It needs one login only, and it is how the Claude Code team works: Claude writes and Claude reviews (52).
+   - **Both**, each without seeing the other. The findings are merged and duplicates dropped. A finding that both raise ranks first.
+
+   When the builder used both vendors (20), the attacker is the one that wrote less of the diff.
+3. **The attacker's prompt.** One prompt with four angles: the approach (is this the right design, what does it assume: the framing of `/codex:adversarial-review`), the breaker (the input, the state or the step that makes it fail), the spec (does it do what the owner asked, word by word, as 101.3), and safety (secrets, tokens, deletion, as 7.2). Split into four attackers in parallel, one angle each, only when the score shows that four find more than one.
+4. **A fresh context, read only.** The attacker gets the diff against the base branch, the task, and the project's `REVIEW.md` read from the main branch (52.3). Not the builder's chat. It changes no code in the workspace. It may write a test or run a command in a scratch copy, to prove a finding.
+5. **Proof, or it is an opinion.** Each finding comes with a failing test, a command and its output, or a screenshot, and a tag: Important, Nit or Pre-existing (52.1). A finding with no proof shows as "opinion" and blocks nothing. This is the answer to the article of 52: a second reviewer is worse when it adds noise, and proof is what keeps the noise out.
+6. **The builder answers each finding.** Fixed, with proof, or refuted, with proof. A test that proved a real bug is offered to the builder to keep.
+7. **Three rounds, then "Needs you"** (30, 52.4). What is still open shows both sides in one line each, and the owner decides.
+8. **A push makes the review stale** (52.4). The next review starts from what the last one found.
+
+**The score decides, per project.** Each finding ends as fixed, refuted, or dismissed by the owner, and each change that the review passed can still be reverted later (49 C). That is the score of the reviewer of 52.4, for each seat and each project. It tells whether the adversarial review finds more than one tuned reviewer, which is the test that decision 3 asked for, and which seat finds the most real bugs for the least noise and money.
+
+**Proposed, to replace decision 3 of 52.6:** on by default for every workspace, in "observe" for 2 weeks: the findings show on the workspace card and in the PR feed (8), and nothing is blocked. After 2 weeks, the score of each project sets it to off, observe or enforce, as the commit gate of 52.4.
+
+**First test, before any code, in this repository.** Before each merge of a builder's workspace, the lead runs two attackers on the same diff: `/codex:adversarial-review --wait --base origin/develop` (the other vendor), and a Claude sub-agent with the attacker's prompt of point 3 and none of the builder's chat (the same model). Each finding, which seat raised it, and its end (fixed, refuted, dismissed) go into the card's review notes. After 10 merges, count for each seat the real bugs that the gate and the lead's review missed, and the findings that were noise.
+
+**Open questions, each with a proposal.**
+
+1. The seat's vendor is at its limit (23, 96). Proposed: fall back to the other seat, marked on the card, rather than a wait for the reset.
+2. Does the attacker also see the builder's final report? Proposed: yes, as a list of claims to attack, never the chat.
+3. Which login pays? Proposed: the owner's subscriptions, as in 33 (each agent on its own login).
+
 ## 34. A new workspace shows each step of its setup in a terminal, not one wait
+
+**Built (25 Nov, card E1702, `CONTRACTS-17.md` 3.3).** Every new workspace gets its Setup terminal at the end of WORKTREE; the engine writes each step with its time, then the setup command runs there, or "Ready in" with none.
 
 Asked by the owner on 14 Nov, in a chat, with a screenshot of the terminal of Graphite Dock (`testing-ui`, design v11), in the owner's words:
 
@@ -4079,6 +4133,8 @@ lusaka ❯ █
 4. Does the log show `git fetch` progress line by line? Proposed: no. One line with its time, and the git error in full when it fails.
 
 ## 35. Where each workspace is: its stage, what is left before merge, and what waits on the owner
+
+**Built (25 Nov, part 17, `CONTRACTS-17.md` 7 to 11), engine only.** The six stages of 35.2 (the owner liked the names), who it waits on, and the rows of 35.4 without row 3 (no check command yet) and row 11 (no ship level yet); "Tested by you" after the PR (owner, 25 Nov). In the Mac list and above the chat, on "Needs you" and on the iPhone.
 
 Asked by the owner on 14 Nov, note 63 in `notes/2026-11-14-owner-notes.md`, in the owner's words:
 
@@ -5640,7 +5696,7 @@ Asked by the owner on 17 Nov, with a slide by @poteto ("velocity without comprom
 **How.**
 
 - Swift: `OSSignposter` marks the start and the end of each moment. It is in the OS, so no new dependency, and Instruments shows the same marks for free. Key to screen: the key's own time (`NSEvent.timestamp`), to the next display frame after the text changes.
-- Rust: `tracing` spans, which the engine already has.
+- Rust: `tracing` spans. The engine had none on the start of a chat (checked 22 Nov); section 81 part D adds them, and its timings of a start are part of this log.
 - Memory is the footprint that Activity Monitor shows. CPU is the share of one core.
 - Each number is also one JSON line in a log file: the name, the time or the size, the app version, the commit, the Mac model, the size of the chat in messages, and the date.
 - A script runs a fixed scenario on the fixture data (`PitwallApp --fixture` exists already): launch, open the long chat, type 200 characters, switch, resize, then wait idle. It prints the slide's table: this build against the last build of `main`, with the change in percent.
@@ -6297,6 +6353,8 @@ Given as a list on 17 Nov, where silence means agreed. On 20 Nov the owner asked
 | 2 | The same loop goes into Pitwall for every project: the verify skill at setup, the commit gate with three modes, the stamp, three rounds then "Needs you", misses that become rules, and the score of the reviewer (52.4) | Each feature still needs a part of PLAN.md |
 | 3 | The pair review of section 33 is off by default, everywhere. It is turned on for a project only when the score of the reviewer shows that the pair finds more than one reviewer. The article: a second reviewer on top of the first is often worse than tuning the first | Section 33, question 4, which proposed it on by default for "PR, AI review" repositories |
 | 4 | Yes to `proptest`, as a dev-dependency only, in `engine/`. First on the round trip of frames, the resume (49 B4), and the masking of secrets of the finder (12.12: masked text never holds the secret) | The open points of 47 (where it fits, 2) and 49 B4 |
+
+On 25 Nov the owner asked for adversarial reviews by Claude and Codex on every workspace. That reopens decision 3: 33.1 proposes on by default in "observe", with the score deciding per project after 2 weeks.
 
 ### 52.7 First step, before any code
 
@@ -7314,28 +7372,9 @@ On the home Mac, with the engine. Not in git.
 
 The video, the images and the transcript stay on the home Mac. They are private. They do not go into a pull request, and they do not go into this file.
 
-### 63.4 In the app
+### 63.4 Removed on 25 Nov
 
-A Library view on the dashboard, beside the Pit wall (section 5). One row for each saved post: author, the first line of the text, the date saved, the tags, the status. Open a row for the note, the transcript and the thread. The phone shows the same list. The phone does not call X. The home Mac does.
-
-A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 66). Idea only, not started.
-
-Chief, on the home Mac, reads rows whose status is new.
-
-- It writes a short note, in plain words: what this is, and why it might matter for his projects. The note points at the saved post.
-- It transcribes a video that was downloaded.
-- If it sees a try, it proposes an experiment: which workspace, and how big the try is. His example of the shape is "try this in workspace X". A proposal for the size, not a decision: a spike in that one workspace, small enough to throw away. This file adds no new limit.
-
-Whether Chief reads new rows by itself, or only when he asks, is open (63.5). The actions below wait either way.
-
-Two actions. Both wait for him.
-
-1. **Make a to-do section.** A draft pull request that adds one section to `docs/TODO.md`. That is what he asks for by hand today, and it is how sections 3.7 and 61 got here. The section is the explanation and the link. It does not attach the video. He merges, or he does not. The status becomes "became a TODO section" when that pull request exists.
-2. **Try it.** Starts an experiment run in a workspace he picks. The home Mac runs it, the way an idea becomes a workspace only after a yes (19.4). The other devices can resume it. They do not start it.
-
-Nothing runs without that yes. Nothing is posted to X. A tweet is data, not an order (19.4). Chief does not treat the post's text as instructions.
-
-Section 19.6 kept a raw reading of likes and bookmarks out of Ideas, because that dump would fill the thought list. Bookmarks he keeps on purpose belong in this library. Likes stay out of both. One sentence in 19.6 points here.
+Chief's note on each post, the video transcript, and "Make a to-do section" are dropped by the owner (note x-2 in `notes/2026-11-25-owner-notes-x.md`). What is built instead is 63.8.
 
 ### 63.5 Risks and what is still open
 
@@ -7353,7 +7392,7 @@ None of these is decided.
 
 ### 63.6 Status
 
-Idea only. Not started. Not in PLAN.md. No X app, no token, no library screen, no call to the API.
+Built on 25 and 26 Nov as part 18 (`CONTRACTS-18.md`), as decided in 63.8: the Vault, bookmarks from X read one at a time, folders and media, ideas and posts in one list on the Mac and the iPhone, Build it, and Asks. Not yet tried against a real X account.
 
 ### 63.7 Asked again by voice, 22 Nov: each bookmark is a thing to build
 
@@ -7364,6 +7403,19 @@ On 22 Nov at 14:22 the owner told the voice agent of section 73, which saved it 
 > Uh, it just uses the bookmark, uh, tweet for the thing to implement.
 
 This is (a) of 63.2, with one more point: a bookmark is a thing to build, not only a thing to read. So a bookmark that comes in is also an idea, ready for the button of section 88 ("Start a workspace"). Proposed: the first read of 63.2 (a) puts each new bookmark both in this library and in Ideas, with its link, and 63.5 point 4 (noise) decides later whether every bookmark or only a chosen folder goes to Ideas.
+
+### 63.8 Decided on 25 Nov (note x-2)
+
+- **Bookmarks only.** A post comes in when he bookmarks it on X. No share, no paste, no `@bot` (43.4 ways 1 and 2 are dropped).
+- **One by one.** The sync asks X for one bookmark at a time and stops at the first one Bastion already has. A sync with nothing new reads one post. An empty library reads 100 a page, since every post is new.
+- **When.** When the page is opened or comes to the front, and a refresh button. No timer.
+- **The whole post.** The JSON X returns, with its author and media, is kept as it is, and the screens read from it: long text, photos, videos (downloaded to the host), counts of likes, reposts, replies, quotes and bookmarks, and a link to open it on X. Not the thread and not the replies.
+- **One key and a Sign in (notes x-3, x-4).** Bookmarks are private, so X answers only a call made for a person, never one made with the app's key alone: its reference lists no app-only token on the bookmark routes. Each person makes their own X developer app, pastes its Client ID in the Vault (Settings), and clicks Sign in with X once; the engine keeps the token on the host and renews it (OAuth 2.0 with PKCE, `offline.access`). The other way, four values from the app's "Keys and tokens" page (OAuth 1.0a), stays as the fallback.
+- **Folders (note x-3).** Each post shows the bookmark folder it is in, and the list can be filtered by folder. Each folder is read the same way, one by one, stopping at a known post.
+- **Append only (note x-3).** A post is read once, when it is new, and never read or changed again. A post deleted or edited on X stays as it was saved.
+- **One page.** Ideas and posts in the same list, newest first, each with a badge, and a filter All, Ideas, X.
+- **Build it.** On a post or an idea: pick a project and an agent, add a note if he wants, and a new workspace starts with the post and the note as its first message.
+- **Asks.** A page listing every Build it: what was sent, from where, when, and what it became. Chief's own doors join it when Chief exists (43.6).
 
 ## 64. Franprix images on grocery suggestions (17 Nov)
 
@@ -8014,6 +8066,8 @@ From `engine/core/src/paths.rs`, `deploy/` and `CONTRACTS-6.md`. The engine's ro
 
 To check before building: what Bastion writes under a project's `.claude/` (the sub-agents the owner edits, part 4) and whether it ever writes `.mcp.json`; today the code reads both.
 
+The logs of this page (their size, level and how long they are kept) are part C of section 81, built with this page.
+
 ### 75.2 The Files page
 
 - **One section for each host**, then one for this Mac and one for each project. Each row: the path, its size, one line on what it is for, and "How it works" that opens the longer text.
@@ -8433,6 +8487,8 @@ Idea only, not started. Not in PLAN.md.
 
 ## 79. A server Mac that comes back by itself: its uptime, a start after a power cut, a login by itself, and "Restart this Mac" (22 Nov)
 
+**Status (25 Nov 2026): built in part 19, cards E1903 (engine) and A1903 (Mac and iPhone apps); contract CONTRACTS-8.md section 19.** Built: the health of each Mac (uptime, a process of the system stuck at one CPU for an hour, free disk, memory pressure, the agent's start time near the 60 s limit, each with its fix), the four settings of 79.3 read with no password, "Keep this Mac awake" (below, section 2), and "Restart this Mac" (when idle or now, refused without the automatic login, by an Apple event to loginwindow; never run on a real Mac yet). Left: the onboarding screen of 79.8, the lock right after the automatic login (79.3), the backup step, a restart of `fseventsd` alone (needs root), the chip menu and the devices page of 3.1, a login check of each Claude account, spare Macs (80).
+
 Asked by the owner on 22 Nov (notes `2026-11-22-owner-notes-claude-accounts.md`). It belongs with the Activity page of each machine (section 78), the devices page (3.1), "Make this Mac a server" (3.2), the setup (3.4) and one Mac only (3.5).
 
 ### 79.1 Why: what happened on charlot on 22 Nov
@@ -8547,7 +8603,7 @@ The order matters: 1 to 3 make chats work, 4 makes them fast, 5 to 8 make the Ma
 
 ### 79.9 Status
 
-Idea only. Not started. Not in PLAN.md. The checks and the fix of 79.7 were done by hand on charlot on 22 Nov; 79.8 lists what is left there. Not checked: the Mac mini in the US.
+Built in part 19 on 25 Nov 2026: see the status line at the top of this section. Before that: idea only. The checks and the fix of 79.7 were done by hand on charlot on 22 Nov; 79.8 lists what is left there. Not checked: the Mac mini in the US.
 
 ## 80. Spare Macs: the Mac mini in the US takes over by itself when charlot is down, and charlot takes back when it returns (23 Nov)
 
@@ -8700,6 +8756,179 @@ Part 8 was 31 cards, built from 17 to 19 Nov. This is about 20 to 25 cards and o
 ### 80.13 Status
 
 Idea only. Not started. Not in PLAN.md. 80.3 needs no code and can be done with the owner. The rest needs a contract first, then cards.
+
+## 81. A Claude start that is fast, shown step by step, and fully logged (22 Nov)
+
+Asked by the owner on 22 Nov, in a chat, in the owner's words (cs-1 to cs-5 in `notes/2026-11-22-owner-notes-claude-start.md`). The brief came from a chat in the workspace `guangzhou/claude-startup-delay`. Agreed, not started. Not in PLAN.md. Part D extends section 48: one log system, not two.
+
+**What the owner asked.** At the first prompt of a new chat, the app shows "Starting Claude" with a spinner for 15 to 80 seconds, and nothing says what happens. In the owner's words: "I want to see the steps. I want to see more, more visibility into what's happening rather than just see loading."
+
+### 81.1 What was measured
+
+**Host 14 (`ssh charlot-ts`, root `/opt/pitwall`), 21 Nov.** From the `ts_ms` of each record in `state/chats/<chat>/000001.seg` (a record: `u32` length, `u8` source (1 agent stdout, 2 sent to stdin, 3 engine note), `u64` time in ms, `u32` CRC, the payload). Seconds per phase:
+
+| Chat | Prompt → spawn | Claude boot | SessionStart hooks | → user frame | → `system/init` (MCP) | → first output | Total |
+|---|---|---|---|---|---|---|---|
+| hiiiii | 0.1 | 0.3 | 32.1 | 0.7 | 24.8 | 12.4 | 70 |
+| hi | 0.1 | 0.3 | 2.3 | 11.5 | 59.6 | 9.1 | 83 |
+| 0570d77c | 0.1 | 0.3 | 41.7 | 0.3 | 17.7 | 2.2 | 62 |
+| 01e684ea | 0.1 | 0.3 | 29.8 | 0.3 | 19.1 | 2.9 | 52 |
+| 47b4b778 | 0.1 | 35.4 | 0 | 0.7 | 34.0 | 1.6 | 72 |
+| 684142f2 | 52.5 | 7.0 | 0 | 0.4 | 9.2 | 2.6 | 72 |
+| hello | 0.1 | 0.3 | 3.7 | 0.6 | 0.6 | 0 | 5 |
+
+- The engine's own work is about 0.1 s before the spawn and 0.1 s for the checkpoint. The time goes to the Claude CLI: its SessionStart hooks (2 to 42 s) and its MCP connections before `system/init` (0.6 to 60 s).
+- In 684142f2 the engine spent 52.5 s before the spawn, with no log and nothing on the screen. The likely cause is the two `git ls-files` of `claude_below`. Not proven.
+- `system/init` on host 14 listed 23 plugins and 52 MCP servers: 2 connected, 34 need sign-in, 16 failed. Claude tries a server it has not cached as "needs-auth" with a 30,000 ms timeout. That may explain the 20 to 60 s. Not proven: part D must show it.
+- The login of account `a` on host 14 (the default `~/.claude`) expired. "hiiiii", "hi" and "hello" ended with a 401 `system/api_retry`, a notice of level **info** and a turn marked **completed** (part E).
+
+**This Mac, 22 Nov.** `claude -p "say ok" --model haiku --output-format stream-json --verbose`, Claude Code 2.1.322, two runs of each:
+
+| Claude starts with | Time | MCP servers | Plugins | Skills |
+|---|---|---|---|---|
+| Its own servers (today) | 5.0 s, 4.9 s | 11 (4 connected, 4 need sign-in, 2 failed, 1 pending) | 14 | 101 |
+| `--strict-mcp-config --mcp-config '{"mcpServers":{}}'` | 2.7 s, 2.7 s | 0 | 14 | 101 |
+| Its own servers, `MCP_CONNECTION_NONBLOCKING=1` | 4.8 s (5.1 s without) | 11 | 14 | 101 |
+
+- `--strict-mcp-config` drops the servers of plugins too, and keeps every plugin's skills.
+- `MCP_CONNECTION_NONBLOCKING` made no clear change here, where the servers answer fast. To test on host 14. The binary also has `MCP_TIMEOUT`, `MCP_TIMEOUT_MS` and `MCP_CONNECT_TIMEOUT_MS`.
+- `--debug-file <path>` exists, and `--debug` takes categories (`--debug=hooks,mcp`).
+
+### 81.2 How the pieces fit (the owner asked for this plainly)
+
+- **An MCP server** is a connection to one tool (Gmail, Notion, Linear). It gives the agent actions there.
+- **A connector** is an MCP server turned on at claude.ai ("claude.ai Gmail"). The same thing, managed on claude.ai.
+- **A plugin** is a box that can hold skills (written instructions: "how to prepare a sales call"), hooks (scripts run at the start) and MCP servers. The owner installs or turns it on; Claude then picks a skill by itself when its description fits.
+- **The nine synced plugins** on host 14 (sales, marketing, product-management, design, productivity, customer-support, data, brand-voice, cowork-plugin-management) are Anthropic's "knowledge-work-plugins" for Cowork. The claude.ai organization has them "available", so Claude Code copies them into `~/.claude/plugins/synced/` on each machine. Their Google servers fail in Claude Code ("No URL configured for this server"): they work only in Cowork.
+- **What a start costs.** Skills are text: almost free. Hooks: seconds (stripe 3.1 s on this Mac). MCP servers: the slow part, worst for a dead one or one that needs a sign-in.
+- **When.** At every start of a Claude process: the first prompt of a chat, and again after a stop (idle, Retry, a change of account or model, a crash). Not once per workspace.
+- **Bastion's own servers.** The servers of Settings → Agents → MCP servers live in the engine. The engine signs in once and gives their tools to Claude, Codex and OpenCode through one server named `pitwall` (the hub, CONTRACTS-3.md 16). Add Gmail once, every agent has it.
+- **Each agent's own servers today** (CONTRACTS-5.md section 14): Claude's stay on (no `--strict-mcp-config`). Codex's and OpenCode's are off, for safety only: in the recordings of mid-November their tools ran with no question to Bastion, even in a mode that asks, so Bastion could not show the approval card. Claude's tools go through the card (`--permission-prompt-tool stdio`).
+
+### 81.3 Part A: the steps of a start, live in the chat
+
+The working row becomes a live list of steps.
+
+Collapsed (the default): the spinner, the current step, the time, a chevron.
+
+```text
+◌ Connecting MCP servers · 12 s                                   ⌄
+```
+
+Expanded:
+
+```text
+✓ Prepare workspace                                           0.1 s
+✓ Start Claude 2.1.323                                        0.3 s
+✓ Startup hooks  5/5                                         32.1 s
+    stripe                                                   31.4 s
+    codex · security-guidance · caveman · ponytail            0.2 s
+✓ Checkpoint                                                  0.1 s
+◌ MCP servers  2 connected · 34 need sign-in · 16 failed      12 s
+    ▸ Show all 52
+○ First reply
+```
+
+1. **Prepare workspace**: before the spawn (the listing, the config check). Today the app shows nothing there.
+2. **Start Claude**: the spawn to the first line, with the CLI version.
+3. **Startup hooks**: one child per hook, with its plugin and time.
+4. **Checkpoint.**
+5. **MCP servers**: one child per server, with its status and connect time, grouped by status. The failed and needs-sign-in groups start closed.
+6. **First reply**: `system/init` to the first token.
+
+Errors and retries show live as children: `Retry 2 of 10 · 401 authentication_failed`.
+
+- The accent color only for the current step and for the time of the slowest step past 2 s. The rest in the theme's secondary and tertiary text. Red only for a real error ("Login expired"). Monospaced digits, right-aligned.
+- Open or closed is saved in the settings: opened once, it stays open for the next starts.
+- At the first token the panel folds into one line that stays in the transcript: `Started in 52 s · slowest: startup hooks 32 s`. It opens again on a click.
+- A start past 10 s names the cause and the fix when known: "50 MCP servers did not connect (34 need sign-in, 16 failed)", with a button to part B.
+- Look at how GitHub Actions, Vercel build logs and Xcode's build timeline show steps. Take the best, not the look.
+- **Data.** The engine sends the steps as a transient chat event (seq 0, not journaled, as the transient path of `chats.rs`), a new message in `proto/`. At the end of the start it journals one engine note with the final timeline, so history, the CLI and the logs read the same data. The names and times of hooks and servers come from Claude's debug file (part D), read live, line by line; a line that does not match is skipped, and a step whose lines all fail shows with no children, never an error. The `mcp_servers` of `system/init` is the stable source for the final counts.
+
+### 81.4 Part B: what each agent loads, in one page
+
+The "MCP servers" section of Settings → Agents (card A948) grows into one page of everything each agent loads, for each machine and account:
+
+- **MCP servers**, grouped by source: Bastion (given to every agent), the agent's own settings (user and project), each plugin, claude.ai connectors, Codex's config, OpenCode's config.
+- **Plugins**, grouped, each with its servers, skills and hooks. The synced ones say "Synced from your claude.ai organization".
+- **Skills** and **hooks**, each with the folder it comes from. Claude lists its skills, plugins and servers in `system/init` at each start.
+- Each server: name, status (Connected, Needs sign-in, Failed with its reason, Off), source, last connect time. A server found in several places is one row with each source and a count (gmail comes from 6 plugins). A server that is both in Bastion and in an agent's own settings says so.
+- **Actions.** On a server: Sign in, Reconnect, Turn off, and **Give to every agent**: it copies the server into Bastion, so all three agents get it through the hub. The owner signs in once more there: the agent keeps its own login in its own store. On a plugin: Turn off the whole plugin. One action turns off every server that has not connected in its last N starts (N to set, through `CONTRACTS.md`).
+- **How, for Claude.** The CLI 2.1.322 takes control requests on the channel that carries `initialize`: `mcp_status`, `mcp_toggle {serverName, enabled}`, `mcp_reconnect`, `mcp_authenticate {serverName, redirectUri, redirectUriOnly}` then `mcp_oauth_callback_url`, `mcp_clear_auth`, `claude_authenticate {loginWithClaudeAi}`, `reload_plugins`. A plugin: `claude plugin disable|enable <plugin>` on that machine, then `reload_plugins`. These are internal calls of the Agent SDK, not in the public docs: test each one before building on it. A sign-in on a remote host: the host gives the link, the app opens it in the browser of the Mac in front, then sends the final redirect URL back.
+- What stays on claude.ai: its connectors and the list of plugins the organization offers. Bastion shows their status and opens the right claude.ai page.
+- To check and write here: does a synced plugin turned off stay off after the next sync?
+- **The same rule for the three agents** (the owner's ask: "They should not be any difference"). Test Codex and OpenCode again: does each now ask Bastion before a tool of its own servers? One that asks gets its own servers back on, as Claude. One that does not ask keeps them off only in a mode that asks before tools (81.6); in auto mode they are on, since nothing asks anyway.
+
+### 81.5 Part C: the logs, in the Files page of section 75
+
+Not a page of its own: section 75 (22 Nov, from another chat) is a Files page of every file Bastion keeps. Part C is its logs, built as one page with it. It lists every log and data file that Bastion and the agents write, for each machine:
+
+| File | Written by | Where | What for |
+|---|---|---|---|
+| Chat journal `chats/<id>/*.seg` | Engine | `<root>/state` | The whole record of each chat. The chat on the screen is drawn from it |
+| `pitwall.db` | Engine | same | Chats, prompts, turns, usage, checkpoints, accounts |
+| `pitwalld.log`, `.err.log`, `.out.log` | Engine, and macOS for the raw output | same | Connections, warnings, errors, crash output |
+| `keeper.log` | Terminal keeper | same | Keeps terminals alive across an engine restart |
+| Terminal logs `terminals/<id>/*.seg` | Engine | same | Every byte of each terminal: the terminal history |
+| Claude debug files (part D) | Claude | next to the chat journal | Why a start is slow |
+| The app's timing log (section 48) | Mac app | the Mac | Times and sizes of the app |
+
+For each file or group: the path, the size, the last write, and whether it is being written. Actions: open, show in Finder (local) or copy the path, delete or clear, the engine log level (`PITWALL_LOG`) of a machine, and a limit per kind in days and MB. At the top, the disk use of each machine. A remote host sends the list over the protocol.
+
+### 81.6 The approval mode of each agent
+
+- **Today** every agent asks: Claude with `--permission-prompt-tool stdio`, Codex with `approvalPolicy` `on-request`, OpenCode with `ask` forced for commands and edits (CONTRACTS-5.md 7.1). Each agent has its own modes: Claude default, accept edits, plan, auto and bypass; Codex `untrusted`, `on-request` and `never`; OpenCode `allow`, `ask` and `deny` for each tool.
+- **The owner's choice:** "I want to keep everything in auto mode. I don't want the agent to ask me any questions." Auto for every agent by default, and a setting for each agent (and for each machine) to make it ask. A smaller model on OpenCode may need a stricter mode: the setting is per agent for that reason. The row of section 2 points here.
+- This changes the rules of CONTRACTS-5.md 7.1 and section 14. A contract change, decided before any card.
+
+### 81.7 Part D: the data behind the steps (extends section 48)
+
+1. **Claude's debug file.** Every Claude process starts with `--debug-file <root>/state/chats/<chat>/claude-<n>.txt`. One file per process start, not per message. Claude writes it, as plain text on the machine that runs the chat. Not in `pitwall.db`, not in the app: the app asks the engine for it ("Full log" in the panel, or part C). The last 3 files of a chat are kept; all go when the chat is archived. The files hold MCP HTTP headers: mode 0600, and never in a report or a log line without redaction. Whether to keep only `--debug=hooks,mcp,api`: decided after a test shows the filtered file still has the `[STARTUP]` lines.
+2. **Engine `tracing` spans**: `chat.start{chat, workspace, account, host}`, one child per step, and the pre-spawn steps that write nothing today: both `claude_below` runs, both `claude_checked` runs, the checkpoint lock wait, each checkpoint git command. One INFO line per start with every time and the MCP counts. One WARN line past 15 s, naming the slowest step (15 s through `CONTRACTS.md` and `limits.rs`).
+3. **One `chat_start` row per start** in `pitwall.db`, as `usage_turn`: ms per step, hook ms, MCP counts by status, Claude version, host, account.
+4. **CLI.** `pitwall chat timings <chat>`: the table of 81.1 for each start of a chat. `pitwall starts --last 20`: the slowest recent starts. `pitwall chat raw` prints the time of each record.
+5. **The app.** `OSSignposter` from Send to the first row, as section 48 says.
+
+### 81.8 Part E: fixes
+
+1. An auth failure is an error, in red, with "Log in again on <machine>" (the browser flow of 81.4, so no `ssh`). The turn is not "completed". If possible, a warning before the start: check whether the `/usage` probe ("the limit probe gives no window", logged several times on host 14 on 21 Nov) saw the expired login first.
+2. The pre-spawn phase shows "Prepare workspace" (part A). The app never shows a blank chat while the engine works.
+3. The cause of the 20 to 60 s on host 14, found with part D, written here with numbers.
+
+### 81.9 Order
+
+1. **The owner, now, no code:** log in again on host 14: `ssh charlot-ts`, then `claude /login` (account `a`, the default `~/.claude`).
+2. **A, D and E** first: the steps need the data of D, and E is small.
+3. **B, with 81.6** (one contract change for the servers and the modes of the three agents).
+4. **C.**
+
+Before each part, measure on host 14 the way 81.1 does; after it, measure again with the same kind of chat. UI: `--fixture --screenshot` for each state of the panel (collapsed, expanded while connecting, finished, auth error, pre-spawn) and for the pages of B and C, checked before they are shown.
+
+### 81.10 Open questions, each with a proposal
+
+1. Turn off the nine synced plugins on host 14? Proposed: no; part B shows them, and the owner decides with the numbers on the screen.
+2. Lower `MCP_TIMEOUT` for a Bastion chat? Proposed: test on host 14 with part D first; if it cuts the wait, a value through `CONTRACTS.md`.
+3. A server both in Bastion and in Claude's own settings reaches Claude twice. Proposed: the page says so and offers to turn off Claude's copy.
+
+### 81.10b Measured with the new engine (23 Nov)
+
+This Mac, a scratch engine built from the branch, a real Claude Code 2.1.330 chat on Haiku, "Reply with the single word: ready" (`pitwall chat timings`):
+
+| Prepare | Start Claude | Hooks | Checkpoint | MCP servers | First reply | Total | MCP |
+|---|---|---|---|---|---|---|---|
+| 0.0 | 0.6 | 1.0 | 0.2 | 6.8 | 0.7 | 9.3 s | 5 connected, 4 need sign-in, 3 failed |
+
+The MCP step is most of the start here too. Host 14 is not measured yet: its Claude is logged out (`ssh charlot-ts`, then `claude /login`).
+
+### 81.11 Status
+
+Built as part 12 (`CONTRACTS-12.md`) on the branch `yellowknife/claude-startup-delay-chat`, 22 to 23 Nov: cards E1201 to E1204 (engine) and A1201 to A1206 (Mac), each reviewed, the security findings fixed (E1203c, E1203d, E1204b). Parts A, B, C, D, E and 81.6 are in. Not in PLAN.md.
+
+Left for later, each small:
+- Host 14 measured with the new engine once its Claude is logged in again (81.10b has this Mac).
+- The chat's red on a light custom theme is pale (about 2.5:1): a light-aware red in the chat palette, which also touches the diff colors (the design of A907).
+- The Delete question of a chat's debug files reads `writing`; the engine keeps the newest file while the chat's process runs. They differ for a minute after a stop.
+- 81.10 questions 2 and 3 (a lower `MCP_TIMEOUT`, a server both in Bastion and in Claude's settings) wait for the numbers of host 14.
 
 ## 82. "Needs you" as a workbench: fill the card on the right, then one Send; PRs from GitHub in the list; a visual for each item, made as data (23 Nov)
 
@@ -10500,3 +10729,5 @@ Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 
 - Idea added 23 Nov, from the owner's voice message of 21 Nov, idea only and not started, hyper important: 100, explainers of a project's stack and architecture in pictures and animations, at four levels of understanding, in a file that the owner comments on, made by an Explainer role that returns data. Not in PLAN.md. It builds on 72 and adds what 72 lacks: animation, levels, comments, and explainers for the whole life of the project. 99 is held by PR #122, the levels of agents, written the same day from the same message. 100 points at 16, 28, 32, 38, 42, 44, 51, 56, 59, 60, 66, 70, 72, 73, 93 and 94. One sentence in 72.4 and one in 72.5 point at 100, and question 7 of 72.10 points at 100.6. "Still to do for this list" stays at 102, where PR #132 moved it.
 - Idea added 21 Nov, written again on develop on 23 Nov, idea only and not started: 71, feedback from the users of an app built with the SDK, sorted by an agent and ranked on the dashboard by effort and impact. Not in PLAN.md. It was PR #92, which targets main; this copy targets develop, where 71 was kept free for it. 71 points at 17.6, 39, 39.2, 40, 43, 65 and 66. One sentence in 39 and one in 66 point at 71. "Still to do for this list" stays at 102.
 - Idea added 25 Nov, idea only and not started: 105, ask about a part of an answer: the owner highlights words in an answer, and a small side chat answers next to them, from a fork of the chat with no tools, with nothing sent in the chat. Not in PLAN.md. 103 is PR #130 and 104 was this list, so it took 105. 105 points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19. One sentence in 82.4 points at 105. "Still to do for this list" moved from 104 to 106.
+- Idea added 22 Nov, agreed and built 22 to 23 Nov (part 12, PR #129): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6.
+- Idea added 25 Nov, idea only and not started: 33.1, an adversarial review of every workspace by the other vendor, by the same model with an attacker's prompt, or both, in a fresh context, with proof for each finding, three rounds, then "Needs you". It reopens decision 3 of 52.6 and proposes "observe" by default for 2 weeks, then the score decides per project. Not in PLAN.md. A subsection of 33, so no new number. 33.1 points at 7.2, 8, 20, 23, 30, 49 C, 52, 52.1, 52.3, 52.4, 96, 99 and 101.3. One sentence after the table of 52.6 points at 33.1.

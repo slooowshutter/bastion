@@ -1,10 +1,11 @@
 import Foundation
 
-// Card A40. The agents sheet: the rows of the registry with their status,
-// and the form that adds or edits an entry, with the checks of
+// Card A40. The agents of a host: the rows of the registry with their
+// status, and the form that adds or edits an entry, with the checks of
 // CONTRACTS-5.md 3.1 and 17.1 that the app can make before the host makes
 // them again. Pure. Every limit comes from `Limits` (CONTRACTS-5.md section
-// 20). The sheets are `AgentsSheet` and `AgentEditSheet` in the Mac app.
+// 20). The Mac app shows them in the Agents page of Settings
+// (`AgentsPage`, its form in `AgentsForms`).
 
 /// The form of an entry that the owner adds or edits. Every field is text,
 /// as the owner types it. A built-in entry is never edited here
@@ -50,13 +51,14 @@ public struct AgentDraft: Equatable, Sendable {
     /// the first part of `command` is "opencode", else "".
     public var flavor: String {
         if !agentID.isEmpty { return editedFlavor }
-        return kind == .acp && commandParts.first == "opencode" ? "opencode" : ""
+        let program = commandParts.first ?? ""
+        return AgentKinds.all.first { $0.kind == kind && !$0.flavor.isEmpty && $0.flavor == program }?.flavor ?? ""
     }
 
     /// The form shows the model provider (CONTRACTS-5.md 3.1): for the kind
     /// `CODEX`, and for the kind `ACP` with `flavor` "opencode".
     public var canHaveProvider: Bool {
-        kind == .codex || (kind == .acp && flavor == "opencode")
+        AgentKinds.of(kind, flavor: flavor)?.takesProvider ?? false
     }
 
     /// What stops a save, in this order, each text once; empty when the
@@ -359,12 +361,9 @@ public enum AgentRegistry {
     /// for `ACP` with the flavor "opencode", "ACP" for another `ACP`
     /// entry, and "Unknown kind" for any other value.
     public static func kindText(_ agent: PWAgent) -> String {
-        switch agent.kind {
-        case .claude: "Claude Code"
-        case .codex: "Codex"
-        case .acp: agent.flavor == "opencode" ? "ACP (OpenCode)" : "ACP"
-        default: "Unknown kind"
-        }
+        guard let row = AgentKinds.of(agent) else { return "Unknown kind" }
+        guard row.kind == .acp else { return row.name }
+        return row.flavor.isEmpty ? "ACP" : "ACP (\(row.name))"
     }
 
     /// The status of an entry, from `check_agent`:
@@ -383,7 +382,7 @@ public enum AgentRegistry {
         guard status.found else { return ("Not installed", true) }
         var parts = [status.version.isEmpty ? "No version" : "Version \(status.version)"]
         var isProblem = false
-        if agent.kind == .codex || agent.flavor == "opencode" {
+        if AgentKinds.of(agent)?.showsTested == true {
             parts.append(status.tested ? "tested" : "not tested with Bastion")
             if !status.tested { isProblem = true }
         }

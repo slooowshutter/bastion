@@ -450,6 +450,7 @@ fn echo_log(w: &P4World) -> PathBuf {
 #[tokio::test(flavor = "multi_thread")]
 async fn e418_hub_outside_claude() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let log = echo_log(&w);
     hub_outside(&w, stdio_server(&log), &log).await;
     w.stop().await;
@@ -458,6 +459,7 @@ async fn e418_hub_outside_claude() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e418_hub_outside_claude_http() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let log = echo_log(&w);
     let echo = HttpEcho::start(&w.top, &log).await;
     hub_outside(&w, http_server(&echo.url), &log).await;

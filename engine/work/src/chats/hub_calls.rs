@@ -12,11 +12,13 @@
 //! connection): such a call does not run.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use pitwall_core::limits::HUB_CALLS_MAX;
 use serde_json::Value;
 use tokio::sync::watch;
+
+use crate::helpers::lock;
 
 /// The key of a call: the connection, and the JSON-RPC `id` as JSON text
 /// (so `1` and `"1"` are two keys, as JSON-RPC says).
@@ -43,12 +45,6 @@ struct State {
 /// The calls that wait, of every connection.
 pub(crate) struct HubCalls {
     state: Arc<Mutex<State>>,
-}
-
-/// A poisoned lock only means that another thread panicked while it held
-/// it; the map is still whole.
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn key(connection: u64, id: &Value) -> Key {

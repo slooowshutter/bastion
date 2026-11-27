@@ -11,7 +11,7 @@ use pitwall_core::EngineError;
 use pitwall_core::limits::TOOL_TIMEOUT;
 use pitwall_protocol::pb;
 
-use crate::tools::{Tools, run};
+use crate::tools::{Tools, run, run_to_vec};
 
 /// The environment of a tool run: pairs of a name and a value.
 pub type Env = [(String, String)];
@@ -88,14 +88,13 @@ pub async fn common_dir(tools: &Tools, folder: &Path, env: &Env) -> Result<PathB
 
 /// Every path that git tracks in this worktree (`git ls-files -z`).
 pub async fn tracked(tools: &Tools, worktree: &Path, env: &Env) -> Result<BTreeSet<String>, EngineError> {
-    let outcome = run(&tools.git, &["ls-files", "-z"], worktree, env, TOOL_TIMEOUT)
-        .await?
-        .ok("git ls-files")?;
-    Ok(outcome
-        .stdout
-        .split('\0')
+    // Whole: `run` keeps only the end of a long list.
+    let (outcome, listed) = run_to_vec(&tools.git, &["ls-files", "-z"], worktree, env, TOOL_TIMEOUT).await?;
+    outcome.ok("git ls-files")?;
+    Ok(listed
+        .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
-        .map(str::to_string)
+        .map(|path| String::from_utf8_lossy(path).into_owned())
         .collect())
 }
 
@@ -199,11 +198,9 @@ pub async fn worktree_add(
 ) -> Result<(), EngineError> {
     let mut create = true;
     if again {
-        let listing = run(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT)
-            .await?
-            .ok("git worktree list")?;
+        let listing = worktree_list(tools, main, env).await?;
         // Only a worktree of ours on exactly this branch may be replaced.
-        create = !worktree_on_branch(&listing.stdout, folder, branch);
+        create = !worktree_on_branch(&listing, folder, branch);
         worktree_remove(tools, main, folder, env).await?;
     }
     let flag = if create { "-b" } else { "-B" };
@@ -220,14 +217,19 @@ pub async fn worktree_add(
     Ok(())
 }
 
+/// `git worktree list --porcelain`, whole: a project with hundreds of
+/// workspaces lists more than `run` keeps.
+pub(crate) async fn worktree_list(tools: &Tools, main: &Path, env: &Env) -> Result<String, EngineError> {
+    let (done, listed) = run_to_vec(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT).await?;
+    done.ok("git worktree list")?;
+    Ok(String::from_utf8_lossy(&listed).into_owned())
+}
+
 /// `git worktree remove --force <folder>` when git knows the folder, then
 /// `git worktree prune`. A folder that git does not know and that exists
 /// on disk is removed from the disk. No error when nothing is there.
 pub async fn worktree_remove(tools: &Tools, main: &Path, folder: &Path, env: &Env) -> Result<(), EngineError> {
-    let listing = run(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT)
-        .await?
-        .ok("git worktree list")?;
-    if worktree_known(&listing.stdout, folder) {
+    if worktree_known(&worktree_list(tools, main, env).await?, folder) {
         let folder_text = folder.to_string_lossy();
         run(
             &tools.git,
@@ -242,15 +244,7 @@ pub async fn worktree_remove(tools: &Tools, main: &Path, folder: &Path, env: &En
     run(&tools.git, &["worktree", "prune"], main, env, TOOL_TIMEOUT)
         .await?
         .ok("git worktree prune")?;
-    if let Ok(metadata) = std::fs::symlink_metadata(folder) {
-        let removed = if metadata.is_dir() {
-            std::fs::remove_dir_all(folder)
-        } else {
-            std::fs::remove_file(folder)
-        };
-        removed.map_err(|error| EngineError::internal("remove the folder of a worktree", error))?;
-    }
-    Ok(())
+    crate::helpers::remove_any(folder).map_err(|error| EngineError::internal("remove the folder of a worktree", error))
 }
 
 /// `(behind, ahead)` of `HEAD` of the worktree against `origin/<base>`:
@@ -305,6 +299,43 @@ pub async fn unpushed(tools: &Tools, worktree: &Path, branch: &str, base: &str, 
         }
     }
     Ok(0)
+}
+
+/// The files of the worktree that git names as changed, untracked ones
+/// included (CONTRACTS-6.md 5.6 rule 3): the records of
+/// `git status --porcelain=v1 -z --untracked-files=all --no-renames`, so a
+/// rename is two records and a path with a newline is one.
+///
+/// It runs every `GIT_STATE_INTERVAL` with no click, so it runs no program
+/// that the config of the repository names: no file monitor and no hook,
+/// as the listings of `chats/project_config.rs`. A clean filter of
+/// `.gitattributes` can still run, as in the `git status` of `files.rs`.
+pub async fn uncommitted(tools: &Tools, worktree: &Path, env: &Env) -> Result<u32, EngineError> {
+    // Whole: `run` keeps only the end of a long list, and a worktree with
+    // thousands of changed files would be counted short.
+    let (outcome, listed) = run_to_vec(
+        &tools.git,
+        &[
+            "-c",
+            "core.fsmonitor=",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ],
+        worktree,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .await?;
+    outcome.ok("git status")?;
+    // Each record ends with a NUL, and a path holds none.
+    let records = listed.iter().filter(|byte| **byte == 0).count();
+    Ok(u32::try_from(records).unwrap_or(u32::MAX))
 }
 
 /// True when `git status --porcelain --ignored -- <path>` prints a line:
@@ -406,5 +437,57 @@ mod tests {
         let inside = main.join("deep/er");
         std::fs::create_dir_all(&inside).expect("folders");
         assert_eq!(common_dir(&tools(), &inside, &env()).await.expect("common dir"), main.join(".git"));
+    }
+
+    #[tokio::test]
+    async fn e44c_uncommitted_counts_each_changed_and_untracked_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        repo(&main);
+        std::fs::write(main.join("README.md"), "# test\n").expect("write");
+        std::fs::write(main.join(".gitignore"), "build/\n").expect("write");
+        git(&main, &["add", "README.md", ".gitignore"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("clean"), 0);
+
+        // One changed file, two untracked files in a new folder (each
+        // counts), one with a newline in its name, and an ignored one.
+        std::fs::write(main.join("README.md"), "# changed\n").expect("write");
+        std::fs::create_dir_all(main.join("new")).expect("folder");
+        std::fs::write(main.join("new/a.txt"), "a").expect("write");
+        std::fs::write(main.join("new/b\nc.txt"), "b").expect("write");
+        std::fs::create_dir_all(main.join("build")).expect("folder");
+        std::fs::write(main.join("build/out.o"), "o").expect("write");
+        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("changed"), 3);
+
+        // A file monitor that the repository names never runs. The
+        // control, a plain `git status`, shows that the plant works.
+        let outside = tempfile::tempdir().expect("temp dir");
+        let marker = outside.path().join("monitor-ran");
+        let monitor = outside.path().join("monitor.sh");
+        std::fs::write(&monitor, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display())).expect("write");
+        std::fs::set_permissions(&monitor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+        git(&main, &["config", "core.fsmonitor", monitor.to_str().expect("utf-8")]);
+        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("changed"), 3);
+        assert!(!marker.exists(), "the file monitor ran");
+        git(&main, &["status"]);
+        assert!(marker.exists(), "the control ran no file monitor: the plant does not work");
+    }
+
+    /// An output longer than what `run` keeps is counted to its end.
+    #[tokio::test]
+    async fn e44c_uncommitted_counts_an_output_longer_than_a_tool_keeps() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        repo(&main);
+        // Each record is longer than its name: together they pass the limit.
+        let name = "x".repeat(100);
+        let many = pitwall_core::limits::TOOL_OUTPUT_MAX_BYTES / name.len() + 1;
+        std::fs::create_dir_all(main.join("many")).expect("folder");
+        for index in 0..many {
+            std::fs::write(main.join(format!("many/{index}-{name}")), "").expect("write");
+        }
+        let counted = uncommitted(&tools(), &main, &env()).await.expect("counted");
+        assert_eq!(usize::try_from(counted).expect("fits"), many);
     }
 }

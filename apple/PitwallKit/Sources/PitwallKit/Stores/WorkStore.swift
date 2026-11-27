@@ -21,6 +21,10 @@ public struct WorkState: Equatable, Sendable {
     /// Part 5. The registry of agents (CONTRACTS-5.md 3.1), in the order of
     /// the host: the order of the snapshot, and a new entry at the end.
     public var agents: [PWAgent] = []
+    /// Part 17 (CONTRACTS-17.md 6.3): where each workspace is, by
+    /// `workspaceID`. Removed with its workspace, and when it is archived or
+    /// moved (7.6).
+    public var progress: [String: PWWorkspaceProgress] = [:]
 
     public init() {}
 
@@ -58,6 +62,8 @@ public enum WorkStore {
                 state.workspaces = sortedWorkspaces(snapshot.workspaces)
                 state.chats = sortedChats(snapshot.chats)
                 state.agents = snapshot.agents
+                state.progress = Dictionary(
+                    snapshot.workspaceProgress.map { ($0.workspaceID, $0) }, uniquingKeysWith: { _, last in last })
             }
         case .hostEvent(let hostEvent)?:
             switch hostEvent.event {
@@ -75,8 +81,17 @@ public enum WorkStore {
             case .workspaceUpserted(let workspace)?:
                 upsert(&state.workspaces, workspace, id: \.workspaceID)
                 state.workspaces = sortedWorkspaces(state.workspaces)
+                // An archived or moved workspace has no progress (CONTRACTS-17.md 7.6): the host takes it out of its
+                // snapshot with this event, and sends none of its own.
+                switch workspace.state {
+                case .archiving, .archived, .restoring, .moving, .moved: state.progress[workspace.workspaceID] = nil
+                default: break
+                }
             case .workspaceRemoved(let removed)?:
                 state.workspaces.removeAll { $0.workspaceID == removed.id }
+                state.progress[removed.id] = nil
+            case .workspaceProgressUpserted(let progress)?:
+                state.progress[progress.workspaceID] = progress
             case .chatUpserted(let chat)?:
                 upsert(&state.chats, chat, id: \.chatID)
                 state.chats = sortedChats(state.chats)

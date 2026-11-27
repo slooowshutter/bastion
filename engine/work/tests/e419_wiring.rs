@@ -411,6 +411,7 @@ fn answer_body(chat_id: &str, request_id: &str, decision: ApprovalOption) -> Bod
 async fn e419_hub_call_runs_beside() {
     let net = Net::new().await;
     let w = &net.w;
+    w.ask_mode("claude").await;
     echo_ready(w, &[], &[]).await;
     let (_, chat_id) = w.held_chat("plain").await;
     let mut agent = net.cli().await;
@@ -456,6 +457,7 @@ async fn e419_hub_call_runs_beside() {
 async fn e419_cli_cannot_answer_an_engine_question() {
     let net = Net::new().await;
     let w = &net.w;
+    w.ask_mode("claude").await;
     echo_ready(w, &[], &[]).await;
     let (_, chat_id) = w.held_chat("plain").await;
     let mut agent = net.cli().await;
@@ -508,6 +510,7 @@ async fn e419_cli_cannot_change_the_tools() {
             server_id: id.clone(),
             slot: "env:TOKEN".into(),
             value: marker.clone(),
+            seen_target: String::new(),
         }),
         Body::BeginMcpLogin(pb::BeginMcpLogin {
             server_id: id.clone(),
@@ -825,6 +828,7 @@ async fn e419_set_secret_debug_hides_value() {
         server_id: new_id(),
         slot: "header".into(),
         value: marker.clone(),
+        seen_target: String::new(),
     };
     let whole = pb::Command {
         command_id: new_id(),
@@ -851,6 +855,7 @@ async fn e419_set_secret_debug_hides_value() {
             server_id: made.server_id.clone(),
             slot: slot.to_string(),
             value: marker.clone(),
+            seen_target: String::new(),
         });
         let error = command(client, body).await.expect_err("refused");
         assert!(!format!("{error:?}").contains(&marker), "{error:?}");
@@ -909,6 +914,7 @@ async fn e419_secret_never_leaves() {
             server_id: server_id.clone(),
             slot: slot.into(),
             value: marker.clone(),
+            seen_target: String::new(),
         });
         assert!(matches!(command(&mut app, body).await, Ok(Outcome::Done(_))));
     }

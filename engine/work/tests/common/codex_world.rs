@@ -374,6 +374,17 @@ impl CodexWorld {
         self.w.run(body).await
     }
 
+    /// Sets the approval mode of an agent entry to `ASK` (CONTRACTS-12.md
+    /// 9.6), as the app: for a test of the behavior of that mode, which
+    /// was the only one before card E1203 (the default is `AUTO`).
+    pub async fn ask_mode(&self, agent: &str) {
+        let set = Body::SetApprovalMode(pb::SetApprovalMode {
+            agent: agent.to_string(),
+            mode: pb::ApprovalMode::Ask as i32,
+        });
+        assert!(matches!(self.run(set).await, Ok(Outcome::ApprovalModes(_))), "set_approval_mode");
+    }
+
     pub async fn answer(&self, chat_id: &str, request_id: &str, decision: pb::ApprovalOption) {
         let answer = Body::AnswerApproval(pb::AnswerApproval {
             chat_id: chat_id.to_string(),

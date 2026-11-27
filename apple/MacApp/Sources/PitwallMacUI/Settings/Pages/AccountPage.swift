@@ -305,7 +305,7 @@ struct AccountPageContent {
         let list = form?.organization.accounts ?? []
         accounts = list.enumerated().map { index, account in
             let place = list[..<index].filter { $0.agent == account.agent }.count
-            let isClaude = account.agent == "claude"
+            let isClaude = account.agent == AgentKinds.claude.id
             return Account(
                 id: account.accountID, name: account.name, badge: Self.badge(account.name),
                 line: "\(Self.agentName(account.agent)), used \(Self.ordinal(place + 1))", isClaude: isClaude,
@@ -346,14 +346,9 @@ struct AccountPageContent {
 
     func note(_ row: String) -> String? { notes[row] }
 
-    /// "Claude", "Codex", "ACP".
+    /// The name of the agent kind of an account, as every page names it: "Claude Code", "Codex", "ACP agent".
     static func agentName(_ agent: String) -> String {
-        switch agent {
-        case "claude": "Claude"
-        case "codex": "Codex"
-        case "acp": "ACP"
-        default: agent
-        }
+        AgentKinds.name(ofKind: agent)
     }
 
     /// "first", "second", "third", then "4th", "11th", "21st", "22nd", "23rd", "101st", "111th".
@@ -741,7 +736,7 @@ private struct AccountAccounts: View {
             HStack(spacing: AgentsMetrics.buttonSpacing) {
                 ProjectMenuField(
                     id: OrganizationSettingsID.newAccountAgent,
-                    choices: ["claude", "codex", "acp"].map { ProjectsMenuChoice(value: $0, label: AccountPageContent.agentName($0)) }, value: agent,
+                    choices: AgentKinds.ids.map { ProjectsMenuChoice(value: $0, label: AccountPageContent.agentName($0)) }, value: agent,
                     label: "Agent", tokens: tokens
                 ) { agent = $0 }
                 .disabled(!content.connected)

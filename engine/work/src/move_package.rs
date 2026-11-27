@@ -8,9 +8,9 @@
 //! writes the functions and keeps the types as they are.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, Permissions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -19,7 +19,8 @@ use pitwall_core::limits::{MOVE_PACKAGE_MAX_BYTES, MOVE_ROWS_MAX_BYTES, REBUILD_
 use pitwall_protocol::ids::is_valid_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::{ErrorCode, LostWhy};
-use pitwall_store::{ChatRow, ProjectRow};
+use pitwall_store::{ChatRow, MoveRow, ProjectRow};
+use prost::Message;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -27,6 +28,7 @@ use crate::checkpoint::git_fed;
 use crate::copy::matches;
 use crate::engine::Engine;
 use crate::git::{Env, commit_of};
+use crate::helpers::blocking;
 use crate::lost::Lost;
 use crate::move_chats_out::chats_out;
 use crate::move_pack::{PackEntry, PackError, PackKind, write_pack};
@@ -45,6 +47,11 @@ pub const LOST_JSON: &str = "lost.json";
 
 /// `MoveManifest.version` of this build (7.7, the lack `VERSION`).
 pub const MANIFEST_VERSION: u32 = 1;
+
+/// The manifest stored in a `move` row.
+pub(crate) fn manifest_of(row: &MoveRow) -> Result<pb::MoveManifest, EngineError> {
+    pb::MoveManifest::decode(row.manifest.as_slice()).map_err(|error| EngineError::internal("the manifest of a move", error))
+}
 
 /// The text of a package above the limit (7.3 step 4), followed by the
 /// limit in GB (`max_bytes / 2^30`, rounded down) and ` GB`.
@@ -492,18 +499,7 @@ async fn worktree_pack(
     folder: &Path,
 ) -> Result<(), EngineError> {
     let (tools, env) = (engine.tools()?, engine.project_env(project)?);
-    // The ignored files, as the lost list reads them: a file of the copy
-    // list is one of them.
-    let status = [
-        "--no-optional-locks",
-        "status",
-        "--porcelain=v2",
-        "-z",
-        "--ignored=matching",
-        "--untracked-files=normal",
-        "--no-renames",
-    ];
-    let status = git_fed(tools, worktree, &env, &status, b"").await?;
+    let status = git_fed(tools, worktree, &env, &IGNORED_STATUS, b"").await?;
     let lost = engine.lost_of(workspace, project).await?.entries;
     let (settings, worktree, folder) = (project.settings.clone(), worktree.to_path_buf(), folder.to_path_buf());
     blocking(move || {
@@ -516,10 +512,29 @@ async fn worktree_pack(
     .await
 }
 
+/// The ignored files of a worktree, as the lost list reads them: a file of
+/// the copy list is one of them. `status` gives them to `worktree_entries`.
+pub(crate) const IGNORED_STATUS: [&str; 7] = [
+    "--no-optional-locks",
+    "status",
+    "--porcelain=v2",
+    "-z",
+    "--ignored=matching",
+    "--untracked-files=normal",
+    "--no-renames",
+];
+
 /// The entries of `worktree.pack` (7.4): each file of the copy list that
 /// git ignores (one that it does not is in the checkpoint), `.context/`,
 /// and the lost entries of the kinds `TOO_LARGE` and `CHANGED_BYTES`.
-fn worktree_entries(worktree: &Path, settings: &pb::ProjectSettings, status: &[u8], lost: &[Lost]) -> Result<Vec<PackEntry>, EngineError> {
+/// `move_out_prepare` measures the package with it too, so a name that
+/// cannot travel is refused before anything is stopped.
+pub(crate) fn worktree_entries(
+    worktree: &Path,
+    settings: &pb::ProjectSettings,
+    status: &[u8],
+    lost: &[Lost],
+) -> Result<Vec<PackEntry>, EngineError> {
     let mut entries = BTreeMap::new();
     for record in status.split(|byte| *byte == 0) {
         let Some(raw) = record.strip_prefix(b"! ") else { continue };
@@ -584,9 +599,27 @@ fn shared_entries(main: &Path, checked: &[String]) -> Result<Vec<PackEntry>, Eng
     Ok(outermost(entries))
 }
 
+/// What the shared folders `checked` of the main folder `main` add to a
+/// package: the bytes of `shared.pack` as `pack_bytes` counts them, so a
+/// name in them that cannot travel refuses at the prepare. An entry that
+/// `shared_entries` refuses (a link on the way to it) counts nothing here:
+/// step 4 refuses it, with its package folder made then.
+pub(crate) fn shared_bytes(main: &Path, checked: &[String]) -> Result<u64, EngineError> {
+    // No folder checked: step 4 makes no `shared.pack`.
+    if checked.is_empty() {
+        return Ok(0);
+    }
+    let folders: Vec<String> = checked
+        .iter()
+        .filter(|entry| shared_entries(main, std::slice::from_ref(*entry)).is_ok())
+        .cloned()
+        .collect();
+    Ok(crate::move_pack::pack_bytes(PackKind::Shared, &shared_entries(main, &folders)?)?.bytes)
+}
+
 /// True when a part of the path is a folder that a build makes again: never
 /// in a package (7.4).
-fn rebuilt(path: &str, settings: &pb::ProjectSettings) -> bool {
+pub(crate) fn rebuilt(path: &str, settings: &pb::ProjectSettings) -> bool {
     path.split('/')
         .any(|part| REBUILD_FOLDERS.contains(&part) || settings.rebuildable.iter().any(|name| name == part))
 }
@@ -724,22 +757,8 @@ fn pack(kind: PackKind, entries: &[PackEntry], to: &Path) -> Result<(), EngineEr
 /// chats), synced to the disk.
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
     remove_old(path)?;
-    let disk = |error| EngineError::internal(&format!("write {}", path.display()), error);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(disk)?;
-    file.write_all(bytes).map_err(disk)?;
-    file.sync_all().map_err(disk)
-}
-
-/// Disk work on a blocking thread.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, EngineError> + Send + 'static) -> Result<T, EngineError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| EngineError::internal("the package of a move", error))?
+    crate::helpers::write_new(path, 0o600, |file| file.write_all(bytes))
+        .map_err(|error| EngineError::internal(&format!("write {}", path.display()), error))
 }
 
 // The tests below need a whole engine and a workspace full of work, as the

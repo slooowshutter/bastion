@@ -136,7 +136,7 @@ The app's sheet fills the title with the title of the newest chat of the workspa
 `GitState` gets `pull_request` (unset when the branch has none), `pr_error`, and `unpushed`: the count of commits of the branch that `origin/<branch>` does not have (`git rev-list --count origin/<branch>..HEAD`; with no such ref, the count of `<base>..HEAD`), computed with `behind` and `ahead` (CONTRACTS-2.md section 9).
 
 1. **The list**: for each project with at least one watched `git:` stream, when the last ask is older than `PR_INTERVAL`, and then every `PR_INTERVAL` while one is watched: `gh pr list --repo R --state all --limit PR_LIST_MAX --json number,url,state,isDraft,headRefName,isCrossRepository,updatedAt`, written to a file (`run_to_file`: the output can be large). PRs with `isCrossRepository` true are dropped. For each branch: an open PR counts first; with none, the newest by `updatedAt`.
-2. **The checks**: for each watched workspace whose branch has a PR, in the same round: `gh pr view <number> --repo R --json statusCheckRollup`, also to a file. An entry `CheckRun` (`name`, `workflowName`, `status`, `conclusion`, `detailsUrl`, `startedAt`) or `StatusContext` (`context`, `state`, `targetUrl`, `startedAt`).
+2. **The checks**: for each watched workspace whose branch has a PR, in the same round: `gh pr view <number> --repo R --json statusCheckRollup,mergeable`, also to a file (`mergeable`: 5.6 rule 2). An entry `CheckRun` (`name`, `workflowName`, `status`, `conclusion`, `detailsUrl`, `startedAt`) or `StatusContext` (`context`, `state`, `targetUrl`, `startedAt`).
 3. **The name of a check**: `<workflowName> / <name>` for a check run with a workflow name, else `name`; `context` for a status. Two entries with the same name: the one with the newest `startedAt` counts.
 4. **The state of a check**: a `CheckRun` whose `status` is not `COMPLETED` is `PENDING`; a completed one by its `conclusion`: `SUCCESS` and `NEUTRAL` `PASSED`, `SKIPPED` `SKIPPED`, `CANCELLED` `CANCELLED`, `FAILURE`, `TIMED_OUT`, `ACTION_REQUIRED`, `STARTUP_FAILURE` and `STALE` `FAILED`, any other `FAILED`. A `StatusContext` by its `state`: `SUCCESS` `PASSED`, `PENDING` and `EXPECTED` `PENDING`, `FAILURE` and `ERROR` `FAILED`.
 5. **The PR**: `number`, `url`, `state` (`OPEN`, `DRAFT` for an open PR with `isDraft`, `MERGED`, `CLOSED`), `checks` sorted by name and cut at `CHECKS_MAX`, and `checks_passed`, `checks_failed`, `checks_pending`, counted before the cut (`SKIPPED` and `CANCELLED` are in no count).
@@ -146,6 +146,43 @@ The app's sheet fills the title with the title of the newest chat of the workspa
 ### 5.5 In the app (card A28)
 
 The header shows the PR as a chip `#<number>` in the color of its state (open `add`, draft `soft`, merged `blue`, closed `mute`); a click opens the URL. The Checks drawer (`v15-drawer-checks.png`) lists the checks with their state; a click opens the check's URL. A button "Push" in the workspace header when `unpushed` is above 0. When a push answers `FAILED_PRECONDITION` (origin moved), the app offers "Push with force" with a confirmation that says that the commits of origin that this branch does not have are replaced.
+
+**Replaced on 25 Nov 2026 (5.6).** In the Mac app, "Create PR", "Push", "Push with force" and the sheet of 5.3 are gone: one action button sends each step to the agent. The chip and the Checks drawer stay. The commands `push_branch` and `create_pull_request` stay in the protocol.
+
+### 5.6 One action button, through the agent (cards E44c, A28c)
+
+Decided by the owner on 25 Nov 2026 (`notes/2026-11-25-owner-notes-pr-buttons.md`): every step from a commit to the merge is a prompt to the agent, as in Conductor, so it shows in the chat. GitHub is asked every 30 seconds.
+
+**Engine (E44c).**
+
+1. `PR_INTERVAL` is 30 seconds (it was 60).
+2. `PullRequest.conflicts`: true when `mergeable` is `CONFLICTING` in the `gh pr view` of 5.4 rule 2, and the PR is open or a draft. `MERGEABLE`, `UNKNOWN` (GitHub has not computed it yet), no value, or a merged or closed PR: false. The read-back of 5.2 and 5.3 asks for `mergeable` too, with the same rule.
+3. `GitState.uncommitted`: the count of records of `git --no-optional-locks status --porcelain=v1 -z --untracked-files=all --no-renames` in the worktree, computed with `unpushed`. The same files as `FileListing.uncommitted` of the app (3.2).
+4. Protocol 1 gets neither field (CONTRACTS-7.md 2.4): `version.rs` clears them in the `git:` stream and in the `pull_request` result.
+
+**App (A28c).** The header shows the chip of 5.5 and at most one action button (`prbar.action`), in the look of "Create PR" (`Theme.Review`, card A916). It shows only when the project has a GitHub origin and its organization a GitHub login (5.1), and the host is connected (`isReady`). Its action is the first row that holds:
+
+| # | When | Label | A click |
+|---|---|---|---|
+| 1 | The PR is merged | Archive | Opens the archive sheet of the workspace, as the menu "Archive Workspace…" does. No prompt |
+| 2 | `uncommitted` above 0 | Commit and push | Prompt 1 |
+| 3 | `unpushed` above 0 | Push | Prompt 2 |
+| 4 | No PR, or a closed one, and `ahead` above 0 | Create PR | Prompt 3 |
+| 5 | An open or draft PR with `conflicts` | Resolve conflicts | Prompt 4 |
+| 6 | An open or draft PR with `checks_failed` above 0 | Fix checks | Prompt 5 |
+| 7 | An open or draft PR with `checks_pending` above 0 | Merge, off, with the tooltip "Checks are still running" | Nothing |
+| 8 | An open or draft PR | Merge | Prompt 6 |
+
+No row holds: no button. The prompt goes to the chat on the screen, or to a new chat when the workspace has none, exactly as "Rebase" (section 6): the same `sendPrompt`, so a checkpoint comes first and a prompt sent while a turn runs waits in the queue (CONTRACTS-3.md 7.4). One at a time for a workspace: the button is off while its prompt is on its way. The tooltip of an enabled button is the first sentence of its prompt. `<base>` is the base branch of the project (`main` when empty), `<number>` the number of the PR, No text from GitHub goes into a prompt: the name of a check is anyone's who can push a workflow, so the agent lists the failed checks itself.
+
+1. `Commit every change in this workspace with a short message that says what changed, then push this branch to origin. If origin has commits that this branch does not have: when they are only this branch's commits from before a rebase, push with --force-with-lease --force-if-includes; else merge them in first, then push. If a hook fails, fix the cause and try again. Never use --no-verify or a plain --force.`
+2. `Push this branch to origin. If origin has commits that this branch does not have: when they are only this branch's commits from before a rebase, push with --force-with-lease --force-if-includes; else merge them in first, then push. Never use --no-verify or a plain --force.`
+3. `Open a pull request of this branch into <base> with gh. First commit and push anything that is left. Give it a short title, and a body that says what changed and how it was tested. Then tell me its number.`
+4. `Pull request #<number> has conflicts with <base>. Fetch, merge origin/<base> into this branch, and resolve every conflict so that the work of both sides stays. Run the tests, then commit and push. Do not rebase: the branch is already on GitHub.`
+5. `Checks failed on pull request #<number>. List them with gh pr checks <number>, read the logs of the failed ones with gh, fix the cause, run the tests, then commit and push.`
+6. `Merge pull request #<number> with gh pr merge <number> --squash. If it is a draft, mark it ready first with gh pr ready. If GitHub refuses, tell me why and change nothing else.`
+
+"Rebase" (section 6) stays as it is, beside the button. It does not push, so a branch that it rewrote still has its old commits on origin, and the next step is "Commit and push" or "Push". Prompts 1 and 2 then push with a lease, as "Push with force" of 5.2 did: a merge would bring the old copies of the commits back into the PR (review of 26 Nov 2026). `--force-if-includes` refuses when origin got a commit that this branch never saw, also after the engine's own fetch moved `origin/<branch>`.
 
 ## 6. Behind, and the rebase button (card A29)
 
@@ -341,7 +378,7 @@ The Rust names go to `engine/core/src/limits.rs`, the ones the app needs to `Lim
 | `PUSH_TIMEOUT` | 300 seconds | A push, with its hooks |
 | `PR_TITLE_MAX` | 256 characters | |
 | `PR_BODY_MAX_BYTES` | 65,536 | |
-| `PR_INTERVAL` | 60 seconds | Between two asks of the PRs of a project |
+| `PR_INTERVAL` | 30 seconds | Between two asks of the PRs of a project (60 until 25 Nov 2026, 5.6) |
 | `PR_LIST_MAX` | 200 | PRs of one ask |
 | `CHECKS_MAX` | 100 | Checks of one PR in the `git:` stream |
 | `LOST_LIST_MAX` | 1,000 | Entries of `lost` |

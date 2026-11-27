@@ -1277,6 +1277,101 @@ async fn e1302_a_write_fails_with_25006_and_changes_nothing() {
     w.registry.shutdown().await;
 }
 
+/// The answer to a console text with a statement that is not a read.
+const NOT_A_READ: &str =
+    "The console only reads, in a read-only transaction. It runs SELECT, WITH, VALUES, TABLE, EXPLAIN, SHOW, SET and RESET.";
+
+/// Asserts that the console refused `sql` as not a read.
+fn assert_refused(result: &pb::DataResult, sql: &str) {
+    let error = statement_error(result);
+    assert_eq!((error.code.as_str(), error.message.as_str()), ("25006", NOT_A_READ), "{sql}");
+    assert!(
+        error.detail.ends_with("is refused, so nothing was sent to the database."),
+        "{}",
+        error.detail
+    );
+    assert!(
+        result.rows.is_empty() && result.columns.is_empty() && result.tag.is_empty(),
+        "{sql}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1302_a_text_that_ends_the_read_only_transaction_is_refused_and_sends_nothing() {
+    let server = server(Kind::Plain).await;
+    let database = server.database("CREATE TABLE t (a int); INSERT INTO t VALUES (7), (8);").await;
+    let admin = server.admin(&database).await;
+    let w = EngineWorld::new("exit 1").await;
+    let db = browse(&w, "shop", &server.url("postgres", &database, "")).await;
+    // Sent as they are, each would write: the transaction ends and the
+    // rest runs in a new one that can write (or turns read-write first).
+    for sql in [
+        "COMMIT; CREATE TABLE x (a int)",
+        "END; INSERT INTO t VALUES (1)",
+        "ROLLBACK; DELETE FROM t",
+        "select 1; commit; delete from t",
+        "/* first */ Abort; -- then\nDELETE FROM t",
+        "SET TRANSACTION READ WRITE; DELETE FROM t",
+        "SET LOCAL transaction_read_only = off; DELETE FROM t",
+    ] {
+        assert_refused(&db.query(sql).await.expect("an answer"), sql);
+    }
+    // Nothing reached the server: the console never opened its session.
+    assert_eq!(sessions_on(&admin, &database).await, "0");
+    assert_eq!(one(&admin, "SELECT string_agg(a::text, ',' ORDER BY a) FROM t").await, "7,8");
+    assert_eq!(one(&admin, "SELECT to_regclass('x') IS NULL").await, "t");
+
+    // Reads still run.
+    let select = db.query("SELECT a FROM t ORDER BY a").await.expect("select");
+    assert_eq!(
+        (column(&select, 0), select.tag.as_str()),
+        (vec!["7".to_string(), "8".to_string()], "SELECT 2")
+    );
+    let with = db
+        .query("WITH big AS (SELECT a FROM t WHERE a > 7) SELECT a FROM big")
+        .await
+        .expect("with");
+    assert_eq!((column(&with, 0), with.tag.as_str()), (vec!["8".to_string()], "WITH 1"));
+    let explain = db.query("EXPLAIN SELECT a FROM t").await.expect("explain");
+    assert_eq!((explain.error, explain.tag.starts_with("EXPLAIN ")), (None, true));
+    let show = db.query("SHOW server_version").await.expect("show");
+    assert_eq!((show.error, show.tag.as_str()), (None, "SHOW 1"));
+    assert!(show.rows[0].cells[0].text.starts_with("16"), "{:?}", show.rows);
+    let quoted = db
+        .query("SELECT 'COMMIT; DELETE FROM t' AS a, $$END; DROP TABLE t$$ AS b")
+        .await
+        .expect("quoted");
+    assert_eq!(column(&quoted, 1), ["END; DROP TABLE t"]);
+    assert_eq!(one(&admin, "SELECT count(*) FROM t").await, "2");
+    w.registry.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1302_a_commit_hidden_by_standard_conforming_strings_off_is_refused() {
+    let server = server(Kind::Plain).await;
+    let database = server.database("CREATE TABLE t (a int); INSERT INTO t VALUES (7);").await;
+    let admin = server.admin("postgres").await;
+    admin
+        .batch_execute(&format!("ALTER DATABASE {database} SET standard_conforming_strings = off"))
+        .await
+        .expect("off");
+    let checks = server.admin(&database).await;
+    let w = EngineWorld::new("exit 1").await;
+    let db = browse(&w, "shop", &server.url("postgres", &database, "")).await;
+    // Postgres reads the whole text with the setting off, before the
+    // `SET LOCAL` of 3.3 runs: `'\''` is one quote, so `COMMIT` and
+    // `INSERT` are statements. Read with the setting on, the text is one
+    // `SELECT`.
+    let sql = r"SELECT '\''; COMMIT; INSERT INTO t VALUES (1); SELECT ''";
+    assert_refused(&db.query(sql).await.expect("an answer"), sql);
+    assert_eq!(sessions_on(&checks, &database).await, "0");
+    assert_eq!(one(&checks, "SELECT string_agg(a::text, ',') FROM t").await, "7");
+    // A read with `\'` still runs, read as the server reads it.
+    let read = db.query(r"SELECT 'it\'s' AS a").await.expect("a read");
+    assert_eq!(column(&read, 0), ["it's"]);
+    w.registry.shutdown().await;
+}
+
 // ---------------------------------------------------- the timeout and 3.10
 
 #[tokio::test(flavor = "multi_thread")]

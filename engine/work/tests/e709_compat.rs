@@ -460,6 +460,8 @@ fn change_arm(event: Option<&HostChange>) -> &'static str {
         Some(HostChange::ToolsChanged(_)) => "toolsChanged",
         Some(HostChange::PairOfferUpserted(_)) => "pairOfferUpserted",
         Some(HostChange::PairOfferEnded(_)) => "pairOfferEnded",
+        Some(HostChange::CommandSteps(_)) => "commandSteps",
+        Some(HostChange::WorkspaceProgressUpserted(_)) => "workspaceProgressUpserted",
         None => "",
     }
 }
@@ -484,6 +486,8 @@ fn event_arm(event: Option<&pb::AgentEvent>) -> &'static str {
         Some(pb::agent_event::Body::Checkpoint(_)) => "checkpoint",
         Some(pb::agent_event::Body::Raw(_)) => "raw",
         Some(pb::agent_event::Body::NestedRun(_)) => "nestedRun",
+        Some(pb::agent_event::Body::StartSteps(_)) => "startSteps",
+        Some(pb::agent_event::Body::ApiRetry(_)) => "apiRetry",
         None => "",
     }
 }
@@ -1021,6 +1025,54 @@ fn recorded_session_events(lines: &[Line], conn: u32) -> Vec<pb::AgentEvent> {
         .collect()
 }
 
+/// CONTRACTS-12.md, "Protocol rules": a host of part 12 sends the stored
+/// `start_steps` of a Claude start to a client of protocol 1 as a `raw`
+/// event, right before the first answer of the agent, with its own number.
+/// The recording is older: the events after it have one number more.
+fn with_start_steps(mut events: Vec<pb::AgentEvent>) -> Vec<pb::AgentEvent> {
+    let started = events
+        .iter()
+        .position(|event| matches!(event.body, Some(EventBody::SessionStarted(_))))
+        .expect("the recording holds session_started");
+    let at = started
+        + events[started..]
+            .iter()
+            .position(|event| matches!(event.body, Some(EventBody::ItemCompleted(_))))
+            .expect("the recording holds the first answer");
+    let seq = events[at].seq;
+    events[at..].iter_mut().for_each(|event| event.seq += 1);
+    let raw = pb::AgentEvent {
+        seq,
+        raw_ref: Some(pb::RecordRef { segment: 1, offset: 0 }),
+        body: Some(EventBody::Raw(pb::RawEvent {
+            native_type: "start_steps".to_string(),
+        })),
+        ..Default::default()
+    };
+    events.insert(at, raw);
+    events
+}
+
+/// `with_start_steps` for the kinds of a connection: `sessionEvent.raw`
+/// before the first `sessionEvent.itemCompleted` after `sessionStarted`.
+fn with_start_steps_kind(mut kinds: Vec<KindEntry>) -> Vec<KindEntry> {
+    let Some(started) = kinds.iter().position(|entry| entry.kind == "sessionEvent.sessionStarted") else {
+        return kinds;
+    };
+    let Some(after) = kinds[started..].iter().position(|entry| entry.kind == "sessionEvent.itemCompleted") else {
+        return kinds;
+    };
+    let handle = kinds[started].handle;
+    kinds.insert(
+        started + after,
+        KindEntry {
+            handle,
+            kind: "sessionEvent.raw".to_string(),
+        },
+    );
+    kinds
+}
+
 /// The volatile parts of a stored event, replaced (6.3): the time, the
 /// journal offset, the turn ID (made by the host) and the duration of a turn.
 fn normalize_event(mut event: pb::AgentEvent) -> pb::AgentEvent {
@@ -1378,7 +1430,7 @@ async fn e709_old_client_to_new_host() {
     for (index, live) in [&run.conn1, &run.conn2].iter().enumerate() {
         let conn = index as u32 + 1;
         let recorded: Vec<Line> = lines.iter().filter(|line| line.conn == conn).cloned().collect();
-        let want = recorded_kinds(&recorded);
+        let want = with_start_steps_kind(recorded_kinds(&recorded));
         let got = live_kinds(live, &run.closed);
         assert!(
             want.len() >= 5,
@@ -1397,7 +1449,7 @@ async fn e709_old_client_to_new_host() {
     }
 
     // The stored session events equal the recorded ones after normalization.
-    let want: Vec<pb::AgentEvent> = recorded_session_events(&lines, 1).into_iter().map(normalize_event).collect();
+    let want: Vec<pb::AgentEvent> = with_start_steps(recorded_session_events(&lines, 1).into_iter().map(normalize_event).collect());
     let got: Vec<pb::AgentEvent> = session_events(&run.conn1).into_iter().map(normalize_event).collect();
     assert_eq!(got, want, "the stored session events equal the recorded ones");
 

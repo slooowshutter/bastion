@@ -174,8 +174,8 @@ public final class ArchiveSheet: NSView {
     private let summaryField = shellLabel("", font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.soft)
     private let warningField = ArchiveSheet.bodyLabel(font: Theme.Font.ui(Theme.Sheet.metaSize), color: Theme.Color.mute)
     private let problemField = shellLabel("", font: Theme.Font.ui(Theme.Sheet.problemSize), color: Theme.Color.del)
-    private let archiveButton = ArchiveSheetButton()
-    private let cancelButton = ArchiveSheetButton()
+    private let archiveButton = SheetFootButton()
+    private let cancelButton = SheetFootButton()
 
     private var rows: [ArchiveRowView] = []
     private var separators: [NSView] = []
@@ -340,7 +340,7 @@ public final class ArchiveSheet: NSView {
         return deleted > 0 ? "Archive and delete \(deleted)" : "Archive"
     }
 
-    private func archiveStyle(_ plan: ArchivePlan?) -> ArchiveSheetButton.Style {
+    private func archiveStyle(_ plan: ArchivePlan?) -> SheetFootButton.Style {
         guard let plan else { return .main }
         return plan.deleted.count > 0 ? .destructive : .main
     }
@@ -592,63 +592,3 @@ private final class ChoiceMenu: NSPopUpButton {
     }
 }
 
-/// A button of the sheet. The main button has `text` behind and its word in
-/// `bg`; a button that destroys has `del` behind and its word in `bg`; else
-/// `raised` behind and `text` (`mute` when off). It reports a press through
-/// `onPress` and never changes `isEnabled` itself.
-@MainActor
-private final class ArchiveSheetButton: NSButton {
-    enum Style { case main, destructive, normal }
-
-    var onPress: (@MainActor () -> Void)?
-    private var style: Style = .normal
-
-    init() {
-        super.init(frame: .zero)
-        isBordered = false
-        setButtonType(.momentaryChange)
-        focusRingType = .none
-        wantsLayer = true
-        layer?.cornerRadius = Theme.Sheet.buttonRadius
-        target = self
-        action = #selector(fire)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("ArchiveSheetButton is made in code")
-    }
-
-    override var isFlipped: Bool { true }
-
-    func show(title: String, style: Style, enabled: Bool) {
-        self.style = style
-        self.title = title
-        isEnabled = enabled
-        let background: NSColor
-        let foreground: NSColor
-        switch style {
-        case .main:
-            background = enabled ? Theme.Color.text : Theme.Color.raised
-            foreground = enabled ? Theme.Color.bg : Theme.Color.mute
-        case .destructive:
-            background = enabled ? Theme.Color.del : Theme.Color.raised
-            foreground = enabled ? Theme.Color.bg : Theme.Color.mute
-        case .normal:
-            background = Theme.Color.raised
-            foreground = enabled ? Theme.Color.text : Theme.Color.mute
-        }
-        layer?.backgroundColor = background.cgColor
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium),
-                .foregroundColor: foreground,
-            ]
-        )
-    }
-
-    @objc private func fire() {
-        onPress?()
-    }
-}

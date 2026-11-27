@@ -95,6 +95,8 @@ private func a955Window() throws -> (window: FixtureDock, dashboard: DashboardCo
     window.work.hosts = { hosts }
     window.chat.hosts = { hosts }
     window.review.hosts = { hosts }
+    // The host's Claude list names the models (the fixture's, as the engine gives it).
+    window.chat.setModelList(AgentSamples.claudeModels, ofAgent: "claude", onHost: hosts[0].chip.id)
     window.refresh()
     let dashboard = try #require(window.dock.controller.dashboard)
     dashboard.model.clock = { a955Now }

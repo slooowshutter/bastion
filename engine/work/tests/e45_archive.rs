@@ -265,7 +265,10 @@ async fn e45_the_preview_lists_what_an_archive_would_lose_and_changes_nothing() 
         "sorted by path, with the bytes of each"
     );
     assert!(seen.lost.iter().all(|entry| entry.count == 0));
-    assert_eq!(seen.live_terminals, std::slice::from_ref(&terminal.terminal_id));
+    // Part 17 (CONTRACTS-17.md 3.3): every new workspace also has its own
+    // live "Setup" terminal, which the archive closes too.
+    assert_eq!(seen.live_terminals.len(), 2, "{:?}", seen.live_terminals);
+    assert!(seen.live_terminals.contains(&terminal.terminal_id));
     assert!(seen.running_chats.is_empty());
 
     // Nothing changed: no file, no index, no status, no ref, no state.

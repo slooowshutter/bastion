@@ -92,6 +92,7 @@ Part 8 only adds to protocol 2 (CONTRACTS-7.md 6.5: "the schema only adds to pro
 pitwall machine probe   <ssh name> [--update] [test options]
 pitwall machine install <ssh name> [--update] [--device-name <name>] [--now] [--programs <folder>] [test options]
 pitwall machine remove  <ssh name> [test options]
+pitwall machine back    <ssh name> [--now] [test options]
 test options: --root <dir> --port <n> --label-suffix <s> [--ssh-config <file>]
 ```
 
@@ -112,7 +113,7 @@ The tool runs on the client Mac. It is the one place of the install logic (D2): 
 The tool writes, before the script, one line for each, in this order, each value in single quotes with every `'` written `'\''`:
 
 ```
-PW_MODE='probe'            probe | root | install | token | remove
+PW_MODE='probe'            probe | root | install | token | remove | back
 PW_ROOT='/opt/pitwall'     the root
 PW_PORT='7433'
 PW_SUFFIX=''               the test label suffix, or empty
@@ -169,6 +170,15 @@ gui_job() { launchctl print "gui/$uid/$1" > /dev/null 2>&1; }
 linger() { loginctl show-user "$user" -p Linger --value 2> /dev/null; }
 # The root is a folder of this user, not a link: a link under /tmp can be another user's, and can change.
 mine() { [ ! -L "$PW_ROOT" ] && [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; }
+# One certificate and a fixed identifier keep macOS's privacy grants from one
+# build to the next (deploy/signing-keychain.sh). With no keychain: ad-hoc.
+sign() {
+    kc=$HOME/Library/Keychains/pitwall-signing.keychain-db
+    if [ -f "$kc" ]; then
+        security unlock-keychain -p "" "$kc" \
+            && codesign --force --sign "Pitwall Engine Signing" --identifier "dev.pitwall.$2" --timestamp=none "$1"
+    else codesign --force --sign - "$1"; fi
+}
 
 probe() {
     say os "$os"; say arch "$arch"; say user "$user"; say home "$HOME"
@@ -222,12 +232,8 @@ make_root() {
     say step root
 }
 
-install_programs() {
-    for program in pitwalld pitwall; do
-        chmod 0755 "$staged/$program" || fail program
-        if [ "$os" = macos ]; then codesign --force --sign - "$staged/$program" > /dev/null 2>&1 || fail codesign; fi
-    done
-    [ "$("$staged/pitwalld" --build 2> /dev/null)" = "$PW_BUILD" ] || fail build
+# The turns of chats that run end first, unless PW_NOW. The tool of now asks its engine.
+wait_turns() {
     if [ "$PW_NOW" = 0 ] && [ -x "$PW_ROOT/bin/pitwall" ]; then
         tries=0
         while :; do
@@ -239,6 +245,27 @@ install_programs() {
             sleep "$PW_TURN_STEP"
         done
     fi
+}
+
+# The engine that an update replaces stays as pitwalld.prev and pitwall.prev, for
+# the mode back (CONTRACTS-8.md 5.6). The same build again keeps the one before it.
+keep_previous() {
+    { [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwall" ]; } || return 0
+    old=$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)
+    if [ -n "$old" ] && [ "$old" != "$PW_BUILD" ]; then
+        { mv -f "$PW_ROOT/bin/pitwalld" "$PW_ROOT/bin/pitwalld.prev" \
+            && mv -f "$PW_ROOT/bin/pitwall" "$PW_ROOT/bin/pitwall.prev"; } || fail program
+    fi
+}
+
+install_programs() {
+    for program in pitwalld pitwall; do
+        chmod 0755 "$staged/$program" || fail program
+        if [ "$os" = macos ]; then sign "$staged/$program" "$program" > /dev/null 2>&1 || fail codesign; fi
+    done
+    [ "$("$staged/pitwalld" --build 2> /dev/null)" = "$PW_BUILD" ] || fail build
+    wait_turns
+    keep_previous
     { mv -f "$staged/pitwalld" "$PW_ROOT/bin/pitwalld" && mv -f "$staged/pitwall" "$PW_ROOT/bin/pitwall"; } || fail program
     say step programs
 }
@@ -246,6 +273,11 @@ install_programs() {
 install_macos() {
     { mkdir -p "$agents" && cp "$staged/engine.plist" "$agents/$engine.plist" \
         && cp "$staged/keeper.plist" "$agents/$keeper.plist"; } || fail service
+    restart_macos
+}
+
+# The engine starts again with the program at its fixed path. A Keeper that runs stays.
+restart_macos() {
     launchctl bootout "gui/$uid/$engine" > /dev/null 2>&1
     tries=0
     while gui_job "$engine"; do
@@ -260,11 +292,15 @@ install_linux() {
     { mkdir -p "$units" && cp "$staged/engine.service" "$units/$unit_engine" \
         && cp "$staged/keeper.service" "$units/$unit_keeper"; } || fail service
     systemctl --user daemon-reload || fail service
-    systemctl --user is-active --quiet "$unit_keeper" || systemctl --user start "$unit_keeper" || fail service
-    systemctl --user restart "$unit_engine" || fail service
+    restart_linux
     if [ -z "$PW_SUFFIX" ]; then
         systemctl --user enable "$unit_keeper" "$unit_engine" > /dev/null 2>&1 || fail service
     fi
+}
+
+restart_linux() {
+    systemctl --user is-active --quiet "$unit_keeper" || systemctl --user start "$unit_keeper" || fail service
+    systemctl --user restart "$unit_engine" || fail service
 }
 
 install() {
@@ -275,6 +311,11 @@ install() {
     # What `doctor` checks as the services of this root (CONTRACTS-8.md 6.1).
     printf '{"engine": "%s", "keeper": "%s"}\n' "$e" "$k" > "$PW_ROOT/state/service.json" || fail service
     say step services
+    started
+}
+
+# The engine answers doctor, with a Keeper.
+started() {
     tries=0
     until tool doctor 2> /dev/null | awk '$1 == "ok" && $2 == "engine" { f = 1 } END { exit !f }'; do
         tries=$((tries + 1)); [ "$tries" -gt "$PW_ENGINE_TRIES" ] && fail engine; sleep 0.1
@@ -285,6 +326,45 @@ install() {
 }
 
 token() { mine || fail root_owner; tool token new -- "$PW_NAME" || fail token; }
+
+# bin/$1 and bin/$1.prev trade places. A move that fails puts back the moves
+# before it: the program is never missing, and never half traded.
+trade() {
+    at=$PW_ROOT/bin/$1
+    had=0
+    [ -e "$at" ] && had=1
+    mv -f "$at.prev" "$at.back" || return 1
+    if [ "$had" = 1 ] && ! mv -f "$at" "$at.prev"; then
+        mv -f "$at.back" "$at.prev"
+        return 1
+    fi
+    mv -f "$at.back" "$at" && return 0
+    [ "$had" = 0 ] || mv -f "$at.prev" "$at"
+    mv -f "$at.back" "$at.prev"
+    return 1
+}
+
+# Back to the engine that the last update replaced (CONTRACTS-8.md 5.6). It and the
+# engine of now trade places, so a second back goes forward again. The services stay.
+back() {
+    mine || fail root_owner
+    for program in pitwalld pitwall; do
+        { [ -O "$PW_ROOT/bin/$program.prev" ] && [ -x "$PW_ROOT/bin/$program.prev" ]; } || fail no_previous
+    done
+    # A previous engine that does not run here is none: refused before anything moves.
+    previous=$("$PW_ROOT/bin/pitwalld.prev" --build 2> /dev/null) && [ -n "$previous" ] || fail no_previous
+    wait_turns
+    # The two programs trade as a pair: when the second cannot, the first trades back.
+    trade pitwalld || fail program
+    if ! trade pitwall; then
+        trade pitwalld
+        fail program
+    fi
+    say step programs
+    if [ "$os" = macos ]; then restart_macos; else restart_linux; fi
+    say step services
+    started
+}
 
 remove() {
     [ -L "$PW_ROOT" ] && fail root_owner
@@ -311,12 +391,13 @@ case "$PW_MODE" in
     install) install ;;
     token) token ;;
     remove) remove ;;
+    back) back ;;
     *) fail mode ;;
 esac < /dev/null
 say end ok
 ```
 
-The Keeper stops first in `remove`, then the engine, as `deploy-host.sh --remove` does: the engine then stops its terminals itself (CONTRACTS-2.md 8.3). The root stays.
+The Keeper stops first in `remove`, then the engine, as `deploy-host.sh --remove` does: the engine then stops its terminals itself (CONTRACTS-2.md 8.3). The root stays. `install` keeps the engine that it replaces, and `back` puts it back (5.6).
 
 ### 4.4 The probe
 
@@ -368,7 +449,7 @@ Each step prints `run`, then `ok` or `fail`. A step that fails stops the install
 | 1 | `probe` | 4.4. Not ready: stop | the failing checks |
 | 2 | `root` | The script, mode `root` | `root_sudo`: "<root> is missing, and sudo needs a password." with the command of 4.4; `root_owner`; `folders` |
 | 3 | `copy` | `scp` of `pitwalld`, `pitwall` and the two service files of 5.3, rendered for this machine, into `<root>/state/tmp/install/` | "The copy to <name> failed." |
-| 4 | `install` | The script, mode `install`: the programs (checked by `--build` on the machine, signed ad hoc on a Mac, the wait for turns unless `--now`, renamed into `<root>/bin/`), then the services and `state/service.json`, then the engine must answer `doctor` with a Keeper | `build`, `codesign`, `turns` ("A chat of <name> still runs a turn. Install again with --now to stop it."), `linger` (with its command), `service`, `engine`, `keeper` |
+| 4 | `install` | The script, mode `install`: the programs (checked by `--build` on the machine, signed ad hoc on a Mac, the wait for turns unless `--now`, the engine of another build that was there kept as `.prev` (5.6), renamed into `<root>/bin/`), then the services and `state/service.json`, then the engine must answer `doctor` with a Keeper | `build`, `codesign`, `turns` ("A chat of <name> still runs a turn. Install again with --now to stop it."), `linger` (with its command), `service`, `engine`, `keeper` |
 | 5 | `credential` | Only with `--device-name`: the script, mode `token`, which runs `pitwall token new <device name>` on the machine. The two lines `device <id>` and `token <token>` are checked (an ID and 64 hex) and become the `credential` line | `token` |
 
 **The programs** (D4). macOS arm64: the `pitwalld` and `pitwall` beside the tool (the app's own `Contents/Helpers/`). Linux arm64 and x86_64: `Contents/Resources/engines/linux-<arch>/pitwalld` and `pitwall` of the app bundle, static, from `scripts/build-linux.sh` (card E804), with a file `BUILD` beside them that holds their build string. `--programs <folder>` replaces both with `<folder>/<os>-<arch>/` (`macos-arm64`, `linux-arm64`, `linux-x86_64`), for `deploy-host.sh` and tests. Before any copy, step 3 checks that the programs are there and that their build is the tool's: `--build` of a macOS program, the file `BUILD` for a Linux one (a Linux program cannot run on the Mac). The script checks `--build` again on the machine (`fail build`).
@@ -410,11 +491,23 @@ WantedBy=default.target
 
 ### 5.4 `deploy-host.sh` and the install
 
-`deploy-host.sh <ssh host>` calls `pitwall machine install --update` for its remote work (D2: one place; no drift; `--update` keeps the required checks of an existing host, 4.1 rule 9). It keeps for itself what a developer needs: the build from source with `PITWALL_BUILD` and its commit check, `--test` (passed as `--root /opt/pitwall-test --port 7434 --label-suffix test`: the labels `dev.pitwall.engine.test` and `dev.pitwall.keeper.test` and the folder `~/Library/LaunchAgents/` of today), `--restart-keeper` (it stops the Keeper over SSH first, as today), `--token` and `--remove` (`pitwall machine remove`). It passes `--programs` with a folder of its fresh build (`macos-arm64/`), so the programs it ships are the commit it built. `deploy-host.sh --dry-run <ssh host>` prints the command line of the tool that the real run would run, so the dry run and the real run do not differ. `deploy-host.sh --local`, `--dry-run --local` and `--print-plist` keep their code of today: the tests of card E13a stay as they are.
+`deploy-host.sh <ssh host>` calls `pitwall machine install --update` for its remote work (D2: one place; no drift; `--update` keeps the required checks of an existing host, 4.1 rule 9). It keeps for itself what a developer needs: the build from source with `PITWALL_BUILD` and its commit check, `--test` (passed as `--root /opt/pitwall-test --port 7434 --label-suffix test`: the labels `dev.pitwall.engine.test` and `dev.pitwall.keeper.test` and the folder `~/Library/LaunchAgents/` of today), `--restart-keeper` (it stops the Keeper over SSH first, as today), `--token` and `--remove` (`pitwall machine remove`). It passes `--programs` with a folder of its fresh build (`macos-arm64/`), so the programs it ships are the commit it built. `deploy-host.sh --dry-run <ssh host>` prints the command line of the tool that the real run would run, so the dry run and the real run do not differ. `deploy-host.sh <ssh host> --back` builds nothing and runs `pitwall machine back` with `--now` and the test options as given (5.6). `deploy-host.sh --local`, `--dry-run --local` and `--print-plist` keep their code of today: the tests of card E13a stay as they are.
 
 ### 5.5 In the app
 
 "Add a machine…" in the host menu (`HostChipMenu.swift`, card A802; the tool runs through `MachineTool` of the Mac app, A808): one field "SSH name", the button "Check" (`probe`), the list of checks with the text, the command and a "Copy" button for each failing one, and "Install" when `ready`. The steps show live. At the end the app adds the host record from the `credential` line: a new record ID, the name `name`, the short name its first word (at most 8 characters), the next free color of `Pairing.colors`, the endpoint `url`, the device ID; the token first into the Keychain, then the record (as `Pairing.addHost`). For a machine that has a record already (the same address), the app runs `install --update` without `--device-name`: an update. Then the sheet says "Log in to Claude in a terminal of <name>: run `claude` and follow its login." with a button that opens a terminal on the new host. Logins stay the vendor's own flow (D4); the install touches none.
+
+### 5.6 Back to the previous engine (card E1902, to-do 13)
+
+An update can be undone without losing data. The store takes care of the data (CONTRACTS-2.md 2.1); this section keeps the program to go back to.
+
+- **The kept engine.** An update keeps the engine that it replaces as `<root>/bin/pitwalld.prev` and `<root>/bin/pitwall.prev`: one engine, `ENGINES_KEPT`. It is kept by rename, after the wait for turns, just before the new programs take the fixed paths. Only an engine of another build is kept: the same build again keeps the one before it. A first install keeps nothing. This holds for `pitwall machine install` (the script, mode `install`) and for `deploy-host.sh --local`.
+- **`pitwall machine back <ssh name> [--now] [test options]`.** One step, `back`, with no probe: the script in the mode `back`, within `MACHINE_STEP_TIMEOUT`, with `PW_NOW` for `--now` and an empty `PW_BUILD`. With no probe the OS is not known, so `PW_PATH` is the PATH of the macOS template, which holds every folder of the Linux one. Status 0 when it passed, 1 when it failed, 2 for a refused argument.
+- **The mode `back`.** Both `.prev` programs must be there, of this user, and executable, and `pitwalld.prev --build` must answer (a previous engine that does not run on this machine is none), else `fail no_previous` and nothing changes. Then the wait for turns of the mode `install`. Then the previous engine and the engine of now trade places, so that a second `back` goes forward again. They trade as a pair: when `pitwall` cannot trade, `pitwalld` trades back, and a program is never missing from its fixed path. Then the engine starts again: on a Mac `bootout`, the wait for launchd, the Keeper when it does not run, `bootstrap`; on Linux the Keeper unit when it is not active, then `restart` of the engine unit. The service files and `state/service.json` stay as the install wrote them. A Keeper that runs is left alone. Last, the engine must answer `doctor` with a Keeper, as after an install.
+- **Its texts.** `no_previous`: "There is no previous engine on <name> to go back to." `turns`: "A chat of <name> still runs a turn. Go back again with --now to stop it." `engine`: "The previous engine on <name> did not answer. Go back again to return to the engine it replaced." `keeper`: "The previous engine on <name> has no Keeper." Any other word has its text of 5.1.
+- **`deploy-host.sh --back`.** `deploy-host.sh [--dry-run] [--test] [--restart-keeper] [--now] --back (--local | <ssh host>)`. It builds nothing. An SSH host: the tool of the last build runs `pitwall machine back` (5.4). `--local`: both `.prev` programs must be there, else "there is no previous engine to go back to: <path> is missing" and status 1, and `pitwalld.prev --build` must answer, else "the previous engine does not run: <path> --build failed" and status 1, in a dry run too; then step 4b (the wait for turns), the trade of places, and steps 6 to 9 of a deploy. `--back` with `--remove` or `--token` is refused, status 2.
+- **What an older engine does with a newer store**: CONTRACTS-2.md 2.1. An engine of a build before card E1902 refuses any newer store, so the first build that can be gone back to is one with E1902.
+- **Tested** with `e1902_` tests only (`engine/cli/tests/e1902_back.rs`): the script run by `sh` and `dash` with fakes in a temp root, the tool against the fake machine, `deploy-host.sh --back` as dry runs for an SSH host and as a real `--local --test` run under a temp `HOME` with a fake `launchctl`. Never against a real host.
 
 ## 6. Linux as a host
 
@@ -747,6 +840,7 @@ The Rust names go into `engine/core/src/limits.rs` (shared change S8). "Client" 
 | `MACHINE_DISK_MIN_BYTES` | 10,000,000,000 | Free bytes a machine needs for the install | `e801b_disk_at_limit` |
 | `MACHINE_OUTPUT_MAX_BYTES` | 1,048,576 | What the tool reads of one run of the script | `e801a_output_at_limit` |
 | `GIT_MIN_VERSION` | 2.31 | git of a host (the number of CONTRACTS-2.md 11, now named; `doctor` uses it) | `e801b_git_at_limit`, `e810_git_at_limit` |
+| `ENGINES_KEPT` | 1 | Engines that an update of a host keeps to go back to (5.6). The scripts hold it in the name `.prev` | `e1902_one_previous_engine_in_the_scripts` |
 
 Reused: `PORT_STABLE`, `DEVICE_NAME_MAX`, `DISK_LOW_BYTES`, `KEEPER_RETRY`, `CLONE_TIMEOUT`, `TOOL_TIMEOUT`, `TOOL_OUTPUT_MAX_BYTES` (client too: the line limit of the machine tool), `CHECKPOINT_FILE_MAX_BYTES`, `REBUILD_FOLDERS`, `LOST_LIST_MAX`, `LOST_LIST_BYTES`.
 
@@ -986,3 +1080,94 @@ The check of the third version (no blocker; 6 majors, 3 minors). All fixed.
 | 47 | The account rule narrower than the engine's | `check_name` of `update_organization`, not `.` or `..` (7.7 step 2) |
 
 **The drafts.** `cargo check --workspace --all-targets` passes with them (run once, foreground, after round 2). It needs five changes of code that exists, which S8 replaces or keeps: the four fields of `Workspace` set empty in `store/src/workspaces.rs` (`workspace_of`), the two kinds in `agent/src/notes.rs`, the eight names in `body_name` of `work/src/engine.rs`, and `even_if_changed: false` in `cli/src/bin/pitwall.rs` and in the test helper `work/tests/common/archive_world.rs`.
+
+## 19. A server Mac that comes back by itself (part 19, cards E1903 and A1903)
+
+Added on 25 Nov 2026 for docs/TODO.md 79 and the row "Keep this Mac awake" of section 2. The phone talks to the engine of one Mac. When that Mac is sick, or waits at the login window after a restart, everything is down and nothing said why. Each engine now reads the health of its own machine, holds it awake while work runs, and can restart it.
+
+### 19.1 The commands
+
+Protocol 2 only (a connection of version 1 gets `INVALID_ARGUMENT` "This command needs protocol 2."). `Command` arms 190 to 194 and `CommandResult` arms 125 to 129 are part 19's; 194 and 127 to 129 are free.
+
+| Command | Result | Stored | Beside | Refused when |
+|---|---|---|---|---|
+| `read_machine_health {}` | `machine_health` | no | yes | never: what cannot be read is left out or says so |
+| `set_keep_awake { keep_awake }` | `machine_health` | no | yes | the device `cli`: "Use the app."; a value of no meaning: `INVALID_ARGUMENT` |
+| `restart_machine { now }` | `machine_restart` | no | yes | the device `cli`: "Use the app."; the Mac would not come back by itself (19.5): `FAILED_PRECONDITION`, the reason then the fix |
+| `cancel_restart {}` | `machine_restart` | no | yes | the device `cli`: "Use the app." |
+
+A phone may send all four: it is how the owner restarts a Mac from far away. An agent on the host speaks as `cli`, so it can read the health but never restart the Mac or change how it sleeps.
+
+### 19.2 The health (`MachineHealth`)
+
+The engine reads, with no password: `sysctl -n kern.boottime kern.memorystatus_level kern.memorystatus_vm_pressure_level` (Linux: `/proc/stat` and `/proc/meminfo`), `statvfs` of its root, and `ps -A -o pid=,pgid=,tpgid=,uid=,time=,etime=,comm=`.
+
+- `boot_ms`: when the machine started. The app shows "Up 130 days".
+- `disk_free_bytes`, `disk_total_bytes`: the disk of the root.
+- `memory_free_percent`: as `memory_pressure` says it.
+- `lines`: what is wrong, problems first, each a `HealthLine` with its text and its fix:
+  - `hot_process`, a problem: a process of the system (a user ID below `SYSTEM_UID_BELOW`, or a program under `/System/`, `/usr/libexec/`, `/usr/sbin/`, `/sbin/`; never the kernel) that used at least `HOT_PROCESS_CPU_PERCENT` of one CPU for `HOT_PROCESS_FOR`. "fseventsd has used all of one CPU for 3 hours." Fix: "Restart this Mac."
+  - `disk`: a problem under `MACHINE_DISK_MIN_BYTES`, a warning under `DISK_LOW_BYTES`.
+  - `memory`: macOS's own pressure level, 2 a warning, 4 a problem.
+  - `agent_start`: the newest start since the boot (the table `chat_start`) took `START_NEAR_LIMIT` or more: a warning, "Claude starts in 41 s on account b, near the 60 s limit." A start that failed at `AGENT_INIT_WAIT`: a problem. With a hot process the fix names it.
+- `accounts`: the newest start of each account of each agent since the boot, from the newest `HEALTH_STARTS_READ` starts. A start before the boot says nothing of the Mac now.
+
+**The hot rule.** The engine samples `ps` every `HOT_SAMPLE_EVERY`, and once at the first `read_machine_health`. It keeps only the last sample and the start of each hot run. Between two samples a process's share is its CPU time used over the time between them. A run starts at the first of a row of samples at the share or above, and ends at the first sample under it. A process seen for the first time counts its whole life: hot since its start when its CPU time over its age is at the share, and its age is `HOT_PROCESS_FOR` or more. A process ID given again is a younger process: its run starts again.
+
+### 19.3 Come back after a cut (`come_back`, macOS only)
+
+Four rows, in this order, each with `state`, a `title`, a `value`, why in one line, the cost in plain words, where to change it, the page of System Settings that the app on that Mac opens, and `good` (the setting does not stop the Mac from coming back):
+
+| `id` | Read with | On | Off |
+|---|---|---|---|
+| `auto_login` | `defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser` (a name: on; "does not exist": off) | good | After a restart, nothing of Bastion runs until someone types the password. Its cost: a person in front of the Mac gets in without the password; it needs FileVault off |
+| `filevault` | `fdesetup status` | not good: the Mac asks for its password before anything starts | good; its cost: a stolen Mac's files are less protected |
+| `power_restart` | `autorestart` of `pmset -g` | good | Absent on a MacBook: `NOT_OFFERED`, "Not offered on a MacBook", "The battery covers a short cut." |
+| `sleep` | `sleep` and `SleepDisabled` of `pmset -g`, and "Keep awake" (19.4) | held by Bastion, or macOS never sleeps | sleeps after N minutes |
+
+A value that cannot be read is `UNKNOWN`, with why in `value`.
+
+### 19.4 Keep this Mac awake
+
+A setting of each engine: `OFF`, `WHILE_WORK_RUNS` (the default) or `ALWAYS`, kept in `<root>/state/machine.json` as `{"keep_awake": "off" | "while_work_runs" | "always"}`, written whole by `set_keep_awake`, read at the start. No file, or a value it does not know: the default, and the log says why.
+
+Every `KEEP_AWAKE_CHECK_EVERY`, and at once after `set_keep_awake`, the engine holds the Mac awake when the setting asks for it: `/usr/bin/caffeinate -i -w <engine pid>`, stopped when not. `-i` stops idle sleep only, so the screen still turns off and locks; `-w` ends it with the engine. Never `-d`. Work runs while a chat runs a turn, or a terminal of the engine runs a command in the foreground (the foreground group of its shell is not the shell's own). Habits do not exist yet. `awake_held` says whether `caffeinate` runs now. Linux: no hold.
+
+### 19.5 Restart this Mac
+
+`restart_machine` first reads the automatic login and FileVault again. It refuses when the Mac would not come back by itself, with the reason and then the fix: FileVault on ("after a restart this Mac asks for its password before anything starts"), the automatic login off ("Bastion would wait at the login window until someone types the password"; fix: "Turn on System Settings → Users & Groups → Automatically log in as, then restart."), a login that cannot be read, or a machine that is not a Mac. `restart_refused` and `restart_fix` of the health say the same before the owner asks.
+
+Then the restart is `WAITING`. When idle (`now` false) it waits for the turns that run, as `deploy/deploy-host.sh` does: it looks every `MACHINE_TURN_STEP` and goes on after `MACHINE_TURN_WAIT` even if one still runs. "Now" does not wait; the turns stop with the Mac. `cancel_restart` stops a restart that waits. A second `restart_machine` while one waits or was sent answers that one (with `now`, a waiting one goes now).
+
+The ask is an Apple event to loginwindow, run as the owner with no password: `/usr/bin/osascript -e 'tell application "loginwindow" to «event aevtrest»'` (kAERestart). loginwindow asks each app to quit, then restarts. Checked on 25 Nov 2026 with an event of no meaning, from a launchd job of the owner: loginwindow answered "not handled" (-1708), not "not authorized" (-1743), and macOS asked nothing. `System Events` needs the owner's consent first ("wants to control System Events"), and `shutdown -r` needs an administrator. The state is then `SENT`. An app with a document that is not saved can stop the restart: an engine still running `RESTART_STALL` after the ask sets `FAILED` with "This Mac did not restart. An app may have stopped it…". The restart itself was not run on a real Mac; the tests use a runner of their own.
+
+### 19.6 In the apps
+
+- **Mac, Settings → Machines** (card A1903): each Mac's row shows "Up 130 days", its health lines with their fixes, its come-back rows (for the Mac the app runs on, a button opens the page of System Settings; for another Mac, where to change it), Keep awake, and "Restart this Mac" with "When idle" or "Now". A refused restart shows the reason and the fix in place of the button.
+- **iPhone, the Machines sheet** (card A3101): each connected Mac shows its uptime, its health line and "Restart this Mac".
+- **The restart, on both:** "Restarting charlot", then the time since it went away; when its engine answers again, one list of checks: the engine runs, the agents' accounts (their newest start since the restart), the agent's start time, the health line. Then "charlot is back, all good", or what is not. After `RESTART_BACK_WAIT` with no answer: "charlot has not come back", with the likely reason (the login window, or a power cut on a Mac with no start after a power failure).
+
+### 19.7 Limits
+
+Rust in `engine/core/src/limits.rs`; the client's in `Limits.swift`.
+
+| Name | Value | What |
+|---|---|---|
+| `HOT_PROCESS_CPU_PERCENT` | 90 | A process of the system at this share of one CPU or more is hot |
+| `HOT_PROCESS_FOR` | 1 hour | A hot run this long is a problem |
+| `HOT_SAMPLE_EVERY` | 3 minutes | Between two samples of `ps` |
+| `SYSTEM_UID_BELOW` | 500 | A user ID below it is the system's |
+| `START_NEAR_LIMIT` | 30 seconds | A start this long is a warning |
+| `HEALTH_STARTS_READ` | 50 | The newest starts that the health reads |
+| `MACHINE_READ_TIMEOUT` | 10 seconds | One run of `sysctl`, `ps`, `pmset`, `fdesetup`, `defaults` or `osascript` |
+| `KEEP_AWAKE_CHECK_EVERY` | 30 seconds | Between two looks at the work for Keep awake |
+| `RESTART_STALL` | 5 minutes | An engine still running this long after the ask: the restart did not happen |
+| `RESTART_BACK_WAIT` | 10 minutes | Client only: a Mac with no answer this long after it left has not come back |
+| `RESTART_SEND_TIMEOUT` | 60 seconds | The run of `osascript` that asks loginwindow to restart |
+| `HOT_IN_WEEKS_FROM` | 14 days | A hot run this long is said in weeks ("18 weeks") |
+| `HOT_IN_DAYS_FROM` | 2 days | A hot run this long is said in days |
+| `HOT_IN_HOURS_FROM` | 2 hours | A hot run this long is said in hours; below it, "over an hour" |
+
+Reused: `MACHINE_TURN_WAIT` and `MACHINE_TURN_STEP` (client too: the app says the wait, and looks again at a restart that waits or was asked of macOS), `AGENT_INIT_WAIT`, `DISK_LOW_BYTES`, `MACHINE_DISK_MIN_BYTES`.
+
+**Not built in part 19:** the full onboarding screen of docs/TODO.md 79.8, the backup step, a restart of `fseventsd` alone (it needs root), spare Macs (section 80), and a login check of each Claude account (the engine has no read of a Claude login that needs no model request; the accounts' newest starts stand for it).

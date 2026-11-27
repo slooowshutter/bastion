@@ -19,11 +19,7 @@ public enum AppWindow {
         // Card A955. The Dashboard reads the app again after each change of it, while its tab is open, and its
         // "Show the usage" opens the app's usage, as the command bar's does.
         if let dashboard = dock.controller.dashboard {
-            let previous = app.onChange
-            app.onChange = { [weak dashboard] in
-                previous?()
-                dashboard?.refresh()
-            }
+            app.followChanges { [weak dashboard] in dashboard?.refresh() }
             if let usage = dock.controller.paletteActions.usage, usage.isOn() { dashboard.model.openUsage = usage.run }
         }
         // Card A933. The status bar on the app's state, shown while its settings say so.

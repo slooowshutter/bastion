@@ -54,6 +54,7 @@ async fn secret(w: &P4World, server_id: &str, slot: &str, value: &str) -> Result
         server_id: server_id.to_string(),
         slot: slot.to_string(),
         value: value.to_string(),
+        seen_target: String::new(),
     });
     w.run(body).await
 }

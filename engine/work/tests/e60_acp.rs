@@ -344,6 +344,7 @@ impl Acp {
     async fn list_models(&self, chat_id: &str) -> Result<pb::ModelList, pb::Error> {
         let list = Body::ListModels(pb::ListModels {
             chat_id: chat_id.to_string(),
+            agent_id: String::new(),
         });
         match self.c.run(list).await {
             Ok(Outcome::Models(models)) => Ok(models),
@@ -424,6 +425,7 @@ const STOPPED: Duration = Duration::from_secs(20);
 #[tokio::test(flavor = "multi_thread")]
 async fn e60_text_answers_pong_with_the_process_of_7_1() {
     let a = Acp::new("text").await;
+    a.c.ask_mode("opencode").await;
     let chat = a.chat().await;
     assert_eq!(chat.agent, "opencode");
     a.c.send(&chat.chat_id, &Acp::prompts("text", 1)[0]).await;
@@ -621,6 +623,7 @@ async fn e60_cancel_keeps_the_text_that_came() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e60_hub_resume_then_a_resume_after_a_restart() {
     let mut a = Acp::new("hub-resume").await;
+    a.c.ask_mode("opencode").await;
     let chat = a.chat().await;
     a.c.send(&chat.chat_id, &Acp::prompts("hub-resume", 1)[0]).await;
     let events = a.c.turns(&chat.chat_id, 1).await;
@@ -755,10 +758,26 @@ async fn e60_list_models_starts_a_process_and_answers_after_step_two() {
     let models = a.list_models(&chat.chat_id).await.expect("the models");
     assert_eq!(models.efforts, ["low", "high", "max"]);
 
-    // A Claude chat has no list.
+    // A Claude chat gets the host's list (since 25 Nov 2026).
     let claude = a.chat_of("", "").await;
-    let error = a.list_models(&claude.chat_id).await.expect_err("no list");
-    assert_eq!(error.code, pb::ErrorCode::FailedPrecondition as i32);
+    let models = a.list_models(&claude.chat_id).await.expect("the host's list");
+    let rows: Vec<(&str, &str, &str, bool)> = models
+        .models
+        .iter()
+        .map(|model| (model.id.as_str(), model.name.as_str(), model.note.as_str(), model.is_default))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("", "Default", "The model of your Claude settings", true),
+            ("fable", "Fable 5.2", "For the hardest work", false),
+            ("opus", "Opus 5.5", "Deep work", false),
+            ("sonnet", "Sonnet 5.5", "Everyday work", false),
+            ("haiku", "Haiku 5.5", "Fast and light", false),
+        ]
+    );
+    assert_eq!(models.efforts, ["low", "medium", "high", "xhigh", "max"]);
+    assert!(!models.cut);
 }
 
 // ------------------------------------------------------------ the waits of section 20
@@ -800,6 +819,7 @@ async fn e60_debug_config_that_does_not_end_fails_the_start_at_its_wait() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e60_debug_agent_that_does_not_end_fails_the_start_at_its_wait() {
     let a = Acp::new("text").await;
+    a.c.ask_mode("opencode").await;
     a.c.set("mode", "hang-agent");
     a.c.set(
         "debug-config",
@@ -833,6 +853,7 @@ async fn e60_debug_agent_that_does_not_end_fails_the_start_at_its_wait() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e60_an_agent_whose_rules_allow_a_command_does_not_start() {
     let a = Acp::new("text").await;
+    a.c.ask_mode("opencode").await;
     a.c.set("debug-config", r#"{"mcp": {}, "agent": {}, "permission": {"*": "allow"}}"#);
     a.c.set(
         "debug-agent",

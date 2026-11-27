@@ -105,6 +105,9 @@ public final class GetStartedController {
     private var waiting: [String: Set<GetStartedToolID>] = [:]
     /// The GitHub login that the tab made on each Mac, and its terminal.
     private var githubLogin: [String: (loginID: String, terminalID: String)] = [:]
+    /// Card A1704. The GitHub login that the tab made on each Mac, until it works: it then becomes the login of the
+    /// organization when that one has none (CONTRACTS-17.md 4.3 rule 1).
+    private var loginForOrganization: [String: String] = [:]
     /// The Macs whose `gh` was looked for with `check_git_login`, and those where it is missing.
     private var githubChecked: Set<String> = []
     private var githubMissing: Set<String> = []
@@ -292,6 +295,31 @@ public final class GetStartedController {
             waiting[hostID]?.remove(.gh)
             if login.state != .loggedIn { checkGitHub(login.gitLoginID, on: hostID) }
         }
+        giveLoginsToOrganizations()
+    }
+
+    /// Card A1704. A GitHub login that the tab made and that works now becomes the login of the organization when it
+    /// has none, so "Clone from GitHub" needs no visit to its settings. The organization is the first one, whose
+    /// accounts the tab checks (`account(of:in:)`). A login that never works is never given.
+    private func giveLoginsToOrganizations() {
+        for (hostID, loginID) in loginForOrganization {
+            guard let work = source.work(hostID), work.gitLogins.contains(where: { $0.gitLoginID == loginID && $0.state == .loggedIn }) else { continue }
+            loginForOrganization[hostID] = nil
+            // An organization whose login is not on this Mac (removed) has none either.
+            guard var organization = work.organizations.first, !work.gitLogins.contains(where: { $0.gitLoginID == organization.gitLoginID }) else {
+                continue
+            }
+            organization.gitLoginID = loginID
+            var update = PWUpdateOrganization()
+            update.organization = organization
+            Task { [weak self] in
+                guard let self else { return }
+                if case .failure(let failure) = await self.source.run(hostID, .updateOrganization(update)) {
+                    getStartedLogger.error(
+                        "update_organization on \(hostID, privacy: .public), to give it its GitHub login: \(failure.message, privacy: .public)")
+                }
+            }
+        }
     }
 
     // MARK: What the person does
@@ -373,6 +401,7 @@ public final class GetStartedController {
             switch await self.source.run(hostID, .createGitLogin(create)) {
             case .success(.gitLogin(let login)):
                 self.githubLogin[hostID] = (login.gitLoginID, login.terminalID)
+                self.loginForOrganization[hostID] = login.gitLoginID
                 self.source.showTerminal(login.terminalID)
             case .success:
                 getStartedLogger.error("create_git_login on \(hostID, privacy: .public): an answer with no login")

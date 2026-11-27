@@ -61,6 +61,14 @@ import PitwallMacUI
 //                                              handoff (the default: the tab "Get started" closes into the chat, then step 1).
 //                                              With --screenshot: drawn into the PNG at the step's picture moment, and ends.
 //                                              Help → Play the Tour plays it in the app, on the sample, in place of the window
+//   PitwallApp --fixture --start-steps [state] the chat in front during the start of Claude (card A1201): prepare, collapsed (the
+//                                              default: the MCP servers connect), expanded (the same, its steps open),
+//                                              finished (the folded line), cause (a start slowed by its MCP servers, with
+//                                              "MCP servers…"), auth-error (a login that expired); "-open" after finished, cause
+//                                              or auth-error opens its folded line
+//   PitwallApp --fixture --retry [state]       "Review before merge" in front, its agent retrying at an overloaded Anthropic
+//                                              (card A1901): one (that chat only), many (the default: two more chats retry, and
+//                                              the window shows its line at the top), open (many, with the tries open)
 
 let arguments = CommandLine.arguments
 
@@ -379,6 +387,15 @@ MainActor.assumeIsolated {
         var playTourItem: MenuAction?
         if arguments.contains("--settings") {
             // The Settings window alone, card A906.
+            if let sample = value(after: "--machines-health"), let path = value(after: "--screenshot") {
+                // Card A1903. The Machines page with charlot's health in one of its states.
+                let custom = value(after: "--size") == nil ? nil : size
+                guard let png = try SettingsWindowController.machinesHealthPicture(style: style, sample: sample, size: custom) else {
+                    fail("--machines-health wants one of: \(MachineHealthSample.Case.allCases.map(\.rawValue).joined(separator: ", "))")
+                }
+                try png.write(to: URL(fileURLWithPath: path))
+                exit(0)
+            }
             if let path = value(after: "--screenshot") {
                 try SettingsWindowController.picture(style: style, size: value(after: "--size") == nil ? nil : size).write(to: URL(fileURLWithPath: path))
                 exit(0)
@@ -413,6 +430,10 @@ MainActor.assumeIsolated {
                 dock.showSearch()
                 dock.search?.find(text)
             }
+            // Card A1201. The steps of a start in the chat in front.
+            if arguments.contains("--start-steps") { dock.showStartStepsSample(choice(after: "--start-steps")) }
+            // Card A1901. The agent retries: its line, the marks of the list, the line at the top.
+            if arguments.contains("--retry") { dock.showRetrySample(choice(after: "--retry")) }
             // Card A926. Part 8's screens on the dock window.
             if arguments.contains("--moved-rows") { dock.showMovedRowsSample(choice(after: "--moved-rows")) }
             if arguments.contains("--move-sheet") { dock.showMoveSample(choice(after: "--move-sheet")) }

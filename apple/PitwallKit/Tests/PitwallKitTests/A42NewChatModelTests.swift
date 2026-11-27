@@ -10,7 +10,8 @@ import Testing
     codex.agentID = "codex"
     codex.kind = .codex
     codex.name = "Codex"
-    let first = NewChatModel.choices(agents: [codex, claude])
+    // Claude Code's models are the host's list too (the fixture's, as the engine gives it).
+    let first = NewChatModel.choices(agents: [codex, claude], lists: ["claude": AgentSamples.claudeModels])
     #expect(first.contains { $0.agent == "claude" && $0.model == "opus" })
     #expect(first.filter { $0.agent == "codex" }.map(\.model) == [""])
     var list = PWModelList()

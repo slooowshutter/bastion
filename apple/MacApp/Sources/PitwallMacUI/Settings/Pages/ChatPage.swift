@@ -13,7 +13,9 @@ import SwiftUI
 //
 // Card A951: "Model" and "Effort", the model and the effort that a new chat
 // starts with (`ChatController.newChat` passes them to `create_chat`), with
-// the choices of the composer's menus and "The agent's default" first.
+// the choices of the composer's menus and "The agent's default" first. The
+// choices are the host's lists (`list_models`, 25 Nov 2026): those of the
+// first connected machine, as no chat names a machine here.
 //
 // Left out, as the card says for a setting whose behavior the app does not
 // have: "Credit the agent in commits" (neither the app nor the engine adds or
@@ -26,7 +28,7 @@ extension SettingsPage {
     static func chatPage(settings: ChatSettings?) -> SettingsPage {
         SettingsPage(
             id: .chat, label: "Chat", glyph: .messageSquare, category: "Chat",
-            rows: { _ in ChatSetting.all.map(\.row) },
+            rows: { _ in ChatSetting.all.map { (settings ?? .shared).row(of: $0) } },
             view: { model in AnyView(ChatPageView(model: model, settings: settings ?? .shared)) },
             results: { model, found in
                 let ids = Set(found.map(\.id))
@@ -69,8 +71,13 @@ struct ChatSetting: Identifiable, Hashable, Sendable {
         SettingsPage.Row(id: id, label: label, description: description, keywords: keywords)
     }
 
-    /// True for a value the row can hold.
+    /// "Model" and "Effort": their choices are the lists of a host, not of the row.
+    var isHostList: Bool { id == ChatSetting.model.id || id == ChatSetting.effort.id }
+
+    /// True for a value the row can hold. A row of a host's list holds any
+    /// one-line text: a list of another host may hold it.
     func takes(_ value: String) -> Bool {
+        if isHostList { return !value.unicodeScalars.contains { $0.properties.generalCategory == .control } }
         switch control {
         case .segmented, .menu: return choices.contains { $0.value == value }
         case .toggle: return value == "true" || value == "false"
@@ -80,18 +87,20 @@ struct ChatSetting: Identifiable, Hashable, Sendable {
     /// Card A951. The first choice of "Model" and "Effort": nothing is sent, the agent uses its own.
     static let agentsDefault = ThemeChoice(value: "", label: "The agent's default")
 
-    /// Card A951. The model of a new chat: the choices of the composer's model menu for Claude Code
-    /// (`AgentModels.models`, its "Default" being the first choice here).
+    /// What "Model" and "Effort" show while no machine is connected: no list to choose from.
+    static let connectToChoose = "Connect a machine to choose"
+
+    /// Card A951. The model of a new chat: "The agent's default", then the models of each agent of the first
+    /// connected machine (`ChatSettings.modelChoices`).
     static let model = ChatSetting(
-        id: "chat.model", group: "New messages", label: "Model", keywords: "claude opus sonnet fable haiku", control: .menu,
-        choices: [agentsDefault] + AgentModels.models.filter { !$0.id.isEmpty }.map { ThemeChoice(value: $0.id, label: $0.name, note: $0.note) },
+        id: "chat.model", group: "New messages", label: "Model", keywords: "claude codex agent", control: .menu, choices: [agentsDefault],
         initial: "")
-    /// Card A951. The effort of a new chat: the choices of the composer's effort menu (`AgentModels.efforts`).
-    /// The web's words also hold "reasoning", which finds "What the agent thought" alone here (card A939).
+    /// Card A951. The effort of a new chat: "The agent's default", then the efforts of Claude Code's list on the
+    /// first connected machine (`ChatSettings.effortChoices`). The web's words also hold "reasoning", which finds
+    /// "What the agent thought" alone here (card A939).
     static let effort = ChatSetting(
         id: "chat.effort", group: "New messages", label: "Effort", description: "More effort thinks longer before it acts.",
-        keywords: "thinking", control: .menu,
-        choices: [agentsDefault] + AgentModels.efforts.filter { !$0.id.isEmpty }.map { ThemeChoice(value: $0.id, label: $0.name) }, initial: "")
+        keywords: "thinking", control: .menu, choices: [agentsDefault], initial: "")
 
     static let send = ChatSetting(
         id: "chat.send", group: "New messages", label: "Send with", keywords: "enter return keyboard", control: .segmented,
@@ -125,18 +134,37 @@ final class ChatSettings: ObservableObject {
 
     private let defaults: UserDefaults
     private var values: [String: String] = [:]
-    private(set) var modelCatalog: [NewChatModel] = []
+    /// The models of the agents of the first connected machine. `nil`: no machine is connected.
+    private(set) var modelCatalog: [NewChatModel]?
+    /// The efforts of Claude Code's list on that machine.
+    private(set) var effortCatalog: [String] = []
+    /// Asks the first connected machine for Claude Code's list. The chat controller sets it.
+    var wantsModels: (@MainActor () -> Void)?
 
-    func setModelCatalog(_ choices: [NewChatModel]) {
-        guard modelCatalog != choices else { return }
+    func setModelCatalog(_ choices: [NewChatModel]?, efforts: [String] = []) {
+        guard modelCatalog != choices || effortCatalog != efforts else { return }
         objectWillChange.send()
         modelCatalog = choices
+        effortCatalog = efforts
     }
 
+    /// The value of a model of the catalog: Claude Code's built-in entry keeps the plain model ID that older
+    /// versions saved; any other agent's is "<agent>/<model>".
+    private static func value(of choice: NewChatModel) -> String {
+        choice.agent == AgentKinds.claude.builtInID ? choice.model : choice.id
+    }
+
+    /// What the menu shows for a model of the catalog: its name; an agent's default is "<agent> default".
+    private static func label(of choice: NewChatModel) -> String {
+        choice.model.isEmpty ? "\(choice.agentName) default" : choice.name
+    }
+
+    /// "The agent's default", then each model of the catalog, each agent's under its name, then the saved value
+    /// when no list holds it (a choice of another machine).
     var modelChoices: [ThemeChoice] {
-        var result = ChatSetting.model.choices + [ThemeChoice(value: "codex/", label: "Codex default")]
-        for choice in modelCatalog where choice.agent != "claude" && !result.contains(where: { $0.value == choice.id }) {
-            result.append(ThemeChoice(value: choice.id, label: choice.name, note: choice.agentName))
+        var result = ChatSetting.model.choices
+        for choice in modelCatalog ?? [] where !result.contains(where: { $0.value == Self.value(of: choice) }) {
+            result.append(ThemeChoice(value: Self.value(of: choice), label: Self.label(of: choice), note: choice.agentName))
         }
         let saved = value(of: .model)
         if !result.contains(where: { $0.value == saved }) {
@@ -145,12 +173,60 @@ final class ChatSettings: ObservableObject {
         return result
     }
 
+    /// "The agent's default", then the efforts of the catalog, then the saved value when the list lacks it.
+    var effortChoices: [ThemeChoice] {
+        var result = ChatSetting.effort.choices
+        for effort in effortCatalog + [value(of: .effort)] where !result.contains(where: { $0.value == effort }) {
+            result.append(ThemeChoice(value: effort, label: ModelChoices.effortName(effort)))
+        }
+        return result
+    }
+
+    /// The row of a setting for the search: "Model" is found by the names of the models of the catalog too.
+    func row(of setting: ChatSetting) -> SettingsPage.Row {
+        var row = setting.row
+        if setting.id == ChatSetting.model.id, let catalog = modelCatalog {
+            row.keywords = ([row.keywords] + catalog.map { "\($0.agentName) \($0.name)" }).joined(separator: " ")
+        }
+        return row
+    }
+
+    /// The choices of a row: a host's list for "Model" and "Effort".
+    func choices(of setting: ChatSetting) -> [ThemeChoice] {
+        switch setting.id {
+        case ChatSetting.model.id: modelChoices
+        case ChatSetting.effort.id: effortChoices
+        default: setting.choices
+        }
+    }
+
+    /// Card A1201. Where `opensStartSteps` is saved. It is no row of the page: the head of the steps sets it.
+    static let startStepsKey = "settings.chat.startStepsOpen"
+
+    /// Card A1201 (CONTRACTS-12.md 8.4). The steps of a start that runs show open: the owner opened them once,
+    /// and the next starts show them open, until he closes them. Closed at first.
+    private(set) var opensStartSteps: Bool
+
     /// A saved value that the row cannot hold (a choice no longer offered) is logged, and the initial one is used.
     init(defaults: UserDefaults) {
         self.defaults = defaults
         for setting in ChatSetting.all {
             values[setting.id] = Self.saved(setting, in: defaults) ?? setting.initial
         }
+        let saved = defaults.object(forKey: Self.startStepsKey)
+        if saved != nil, !(saved is Bool) {
+            chatSettingsLogger.error("\(Self.startStepsKey, privacy: .public) holds \(String(describing: saved), privacy: .public): the steps start closed")
+        }
+        opensStartSteps = saved as? Bool ?? false
+    }
+
+    /// Card A1201. Sets and saves `opensStartSteps`, and posts `didChange` when it changed.
+    func setOpensStartSteps(_ open: Bool) {
+        guard open != opensStartSteps else { return }
+        objectWillChange.send()
+        opensStartSteps = open
+        defaults.set(open, forKey: Self.startStepsKey)
+        NotificationCenter.default.post(name: Self.didChange, object: self)
     }
 
     private static func saved(_ setting: ChatSetting, in defaults: UserDefaults) -> String? {
@@ -158,9 +234,7 @@ final class ChatSettings: ObservableObject {
         let value: String? =
             switch setting.control {
             case .toggle: (object as? Bool).map { $0 ? "true" : "false" }
-            case .segmented, .menu: (object as? String).flatMap {
-                setting.takes($0) || (setting.id == ChatSetting.model.id && $0.contains("/") && !$0.hasPrefix("/")) ? $0 : nil
-            }
+            case .segmented, .menu: (object as? String).flatMap { setting.takes($0) ? $0 : nil }
             }
         if value == nil {
             chatSettingsLogger.error("\(setting.key, privacy: .public) holds \(String(describing: object), privacy: .public): the initial value is used")
@@ -176,7 +250,8 @@ final class ChatSettings: ObservableObject {
     /// Sets and saves a row's value. False, and nothing changes, for a value the row cannot hold.
     @discardableResult
     func set(_ setting: ChatSetting, to value: String) -> Bool {
-        guard setting.takes(value) || (setting.id == ChatSetting.model.id && modelChoices.contains { $0.value == value }) else { return false }
+        let takes = setting.isHostList ? choices(of: setting).contains { $0.value == value } : setting.takes(value)
+        guard takes else { return false }
         guard value != self.value(of: setting) else { return true }
         objectWillChange.send()
         values[setting.id] = value
@@ -184,8 +259,8 @@ final class ChatSettings: ObservableObject {
         case .toggle: defaults.set(value == "true", forKey: setting.key)
         case .segmented, .menu: defaults.set(value, forKey: setting.key)
         }
-        if setting.id == ChatSetting.model.id, let choice = modelCatalog.first(where: { $0.id == value }) {
-            defaults.set(choice.name, forKey: "settings.chat.modelName")
+        if setting.id == ChatSetting.model.id, let choice = modelCatalog?.first(where: { Self.value(of: $0) == value }) {
+            defaults.set(Self.label(of: choice), forKey: "settings.chat.modelName")
         }
         NotificationCenter.default.post(name: Self.didChange, object: self)
         return true
@@ -303,8 +378,18 @@ private struct ChatRowView: View {
         case .toggle:
             SettingsSwitch(on: value == "true", label: row.label) { settings.set(row, to: $0 ? "true" : "false") }
         case .menu:
-            MenuField(choices: row.id == ChatSetting.model.id ? settings.modelChoices : row.choices,
-                      value: value, label: row.label, tokens: model.tokens) { settings.set(row, to: $0) }
+            if row.isHostList, settings.modelCatalog == nil {
+                // No machine is connected: no list to choose from, and the saved value stays.
+                MenuField(
+                    choices: [ThemeChoice(value: value, label: ChatSetting.connectToChoose)], value: value, label: row.label,
+                    tokens: model.tokens
+                ) { _ in }
+                .disabled(true)
+                .opacity(SettingsMetrics.offAlpha)
+            } else {
+                MenuField(choices: settings.choices(of: row), value: value, label: row.label, tokens: model.tokens) { settings.set(row, to: $0) }
+                    .onAppear { if row.isHostList { settings.wantsModels?() } }
+            }
         }
     }
 }

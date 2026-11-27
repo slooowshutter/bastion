@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use futures_util::FutureExt;
 use pitwall_core::{EngineError, limits};
+use pitwall_protocol::commands::Answerer;
 use pitwall_protocol::frame;
 use pitwall_protocol::ids::StreamName;
 use pitwall_protocol::message::{ClientFrame, decode_client, encode_host};
@@ -223,10 +224,12 @@ async fn command_loop(host: Host, caller: oneshot::Receiver<(Caller, u32)>, mut 
         }
         // The commands of an approver run here, before the upper engine
         // (CONTRACTS-7.md 8.1).
-        if matches!(
-            command.body,
-            Some(Body::BeginPairing(_) | Body::EndPairing(_) | Body::AnswerPair(_))
-        ) {
+        if command
+            .body
+            .as_ref()
+            .map(Body::rule)
+            .is_some_and(|rule| rule.answerer == Answerer::Connection)
+        {
             let command_id = command.command_id.clone();
             let result = match guarded(pair_answer::execute(command, &caller, &host.name, &host.devices, &host.registry)).await {
                 Ok(result) => result,
@@ -586,7 +589,7 @@ async fn subscribe_to(
             talk: None,
         },
         StreamName::Git(id) => Subscription {
-            task: tokio::spawn(git_stream(host.registry.clone(), id, handle, outbox.clone())),
+            task: tokio::spawn(git_stream(host.registry.clone(), id, handle, version, outbox.clone())),
             session: None,
             talk: None,
         },
@@ -727,7 +730,7 @@ async fn host_stream(registry: Registry, handle: u16, version: u32, outbox: Outb
 
 /// The `git:` stream of one subscriber: the state of now, then each new
 /// state (CONTRACTS-2.md section 9).
-async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbox: Outbox) {
+async fn git_stream(registry: Registry, workspace_id: String, handle: u16, version: u32, outbox: Outbox) {
     let handle = u32::from(handle);
     let ended = |error: EngineError| {
         FromHost::StreamError(pb::StreamError {
@@ -748,7 +751,8 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbo
         }
     };
     let mut seq = 0;
-    let state = states.borrow_and_update().clone();
+    let mut state = states.borrow_and_update().clone();
+    version::rewrite_git_state(version, &mut state);
     let reset = pb::ResumeReset {
         handle,
         epoch: registry.epoch(),
@@ -760,7 +764,8 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbo
     }
     while states.changed().await.is_ok() {
         seq += 1;
-        let state = states.borrow_and_update().clone();
+        let mut state = states.borrow_and_update().clone();
+        version::rewrite_git_state(version, &mut state);
         let event = pb::GitEvent {
             handle,
             seq,
@@ -892,12 +897,13 @@ async fn session_stream(
             ended: true,
         })
     };
+    // `None`: the version of the connection does not get this event.
     let event = |mut event: pb::AgentEvent| {
-        version::rewrite_agent_event(version, &mut event);
-        FromHost::SessionEvent(pb::SessionEvent {
+        let sent = version::rewrite_agent_event(version, &mut event);
+        sent.then_some(FromHost::SessionEvent(pb::SessionEvent {
             handle,
             event: Some(event),
-        })
+        }))
     };
     // Sends one message of the stream. False: the stream is over. A message
     // that fits in no frame ends it with an error: after a gap that the
@@ -942,7 +948,10 @@ async fn session_stream(
         }
         while let Some(stored) = subscription.replay.recv().await {
             let sent = match stored {
-                Ok(stored) => deliver(event(stored)).await,
+                Ok(stored) => match event(stored) {
+                    Some(body) => deliver(body).await,
+                    None => true,
+                },
                 Err(error) => {
                     let _ = send(&outbox, ended(error)).await;
                     return;
@@ -953,14 +962,18 @@ async fn session_stream(
             }
         }
         for open in subscription.open {
-            if !deliver(event(open)).await {
+            if let Some(body) = event(open)
+                && !deliver(body).await
+            {
                 return;
             }
         }
         loop {
             match subscription.events.recv().await {
                 Ok(live) => {
-                    if !deliver(event(live)).await {
+                    if let Some(body) = event(live)
+                        && !deliver(body).await
+                    {
                         return;
                     }
                 }

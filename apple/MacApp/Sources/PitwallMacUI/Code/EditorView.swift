@@ -263,10 +263,25 @@ public final class EditorView: NSView {
     public var text: String { codeView.text }
 
     /// The text is not `document.text`. False with no document.
+    ///
+    /// Read once for each change of the text (`CodeView.textGeneration`)
+    /// and each model, and with no compare when the lengths differ: a key
+    /// asks it several times, and the text can be 512 KB (fix wave, item 5).
     public var isDirty: Bool {
         guard let document = storedModel.document else { return false }
-        return codeView.text != document.text
+        let generation = codeView.textGeneration
+        if let known = dirtiness, known.generation == generation { return known.dirty }
+        let length = documentLength ?? document.text.utf16.count
+        documentLength = length
+        let dirty = codeView.textLength != length || codeView.text != document.text
+        dirtiness = (generation, dirty)
+        return dirty
     }
+
+    /// `isDirty` for the text of a `textGeneration`, and the length of
+    /// `document.text`; both forgotten with each new model.
+    private var dirtiness: (generation: Int, dirty: Bool)?
+    private var documentLength: Int?
 
     /// A key while the editor is open: the answer of `CodeView.handleKey`
     /// of the code view of the file (cmd-S, cmd-F, cmd-L, cmd-G, Escape
@@ -324,6 +339,8 @@ public final class EditorView: NSView {
     private func apply(_ new: EditorModel) {
         let documentChanged = !hasAppliedDocument || new.document != shownDocument
         storedModel = new
+        dirtiness = nil
+        documentLength = nil
         if documentChanged {
             shownDocument = new.document
             hasAppliedDocument = true

@@ -187,7 +187,7 @@ private func a1102Read() -> (hosts: A1102Hosts, model: DashboardModel, talks: Da
 @MainActor @Test func a1102_talksIsAPageAfterIdeas() throws {
     // The web's eight stay first; Talks comes right after Ideas.
     let more = DashboardPage.listed.dropFirst(DashboardPage.all.count).map(\.id)
-    #expect(more == [.ideas, .talks, .feedback])
+    #expect(more == [.ideas, .talks, .feedback, .asks])
     #expect(DashboardPage.of(.talks).id == .talks && DashboardPage.talks.title == "Talks")
     #expect(DashboardPage.talks.isBuilt && DashboardPage.talks.building == nil)
     #expect(DashboardPageID(rawValue: "talks") == .talks)

@@ -26,6 +26,14 @@ pub struct PartToSummarize {
 /// The columns of a part, in the order of `read_part`.
 const PART_COLUMNS: &str = "part, conversation_id, device_id, started_ms, ended_ms, end_reason, summary";
 
+/// The columns of a talk `t` with its counts, in the order of `read_head`.
+/// `?2` is `now_ms`: a part that runs counts until then.
+const HEAD_COLUMNS: &str = "t.talk_id, t.device_id, t.started_ms, t.title,
+    COALESCE((SELECT text FROM talk_line l WHERE l.talk_id = t.talk_id AND l.who = 'owner' ORDER BY seq LIMIT 1), ''),
+    (SELECT COUNT(*) FROM idea i WHERE i.talk_id = t.talk_id),
+    (SELECT COALESCE(SUM(MAX(CASE WHEN p.end_reason = '' THEN ?2 ELSE p.ended_ms END - p.started_ms, 0)), 0)
+       FROM talk_part p WHERE p.talk_id = t.talk_id)";
+
 impl Store {
     /// Starts the next part of `talk_id` for `device_id` at `now_ms`, and
     /// answers its number: a new `talk_id` gets its row (no title yet) and
@@ -67,18 +75,15 @@ impl Store {
     /// the talk holds `TALK_LINES_MAX` lines already, and nothing is stored.
     pub fn add_talk_line(&self, talk_id: &str, part: u32, who: &str, text: &str, at_ms: i64) -> Result<Option<pb::TalkLine>> {
         let tx = self.conn().unchecked_transaction()?;
-        let (count, seq): (i64, u32) = tx.query_row(
-            "SELECT COUNT(*), COALESCE(MAX(seq), 0) + 1 FROM talk_line WHERE talk_id = ?1",
-            [talk_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        // Cached, as the insert: a talk adds a line each time someone speaks.
+        let (count, seq): (i64, u32) = tx
+            .prepare_cached("SELECT COUNT(*), COALESCE(MAX(seq), 0) + 1 FROM talk_line WHERE talk_id = ?1")?
+            .query_row([talk_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
         if count >= TALK_LINES_MAX as i64 {
             return Ok(None);
         }
-        tx.execute(
-            "INSERT INTO talk_line (talk_id, seq, part, who, text, at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![talk_id, seq, part, who, text, at_ms],
-        )?;
+        tx.prepare_cached("INSERT INTO talk_line (talk_id, seq, part, who, text, at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
+            .execute(params![talk_id, seq, part, who, text, at_ms])?;
         tx.commit()?;
         Ok(Some(pb::TalkLine {
             seq,
@@ -91,10 +96,11 @@ impl Store {
 
     /// `agent_response_correction` (3.3): the last `agent` line of the part
     /// whose text is `original` gets `corrected`, and keeps its `seq`.
-    /// `None`: no such line, and nothing changed.
+    /// `None`: no such line, and nothing changed. The find and the change
+    /// are one transaction.
     pub fn correct_talk_line(&self, talk_id: &str, part: u32, original: &str, corrected: &str) -> Result<Option<pb::TalkLine>> {
-        let found = self
-            .conn
+        let tx = self.conn.unchecked_transaction()?;
+        let found = tx
             .query_row(
                 "SELECT seq, at_ms FROM talk_line WHERE talk_id = ?1 AND part = ?2 AND who = 'agent' AND text = ?3
                  ORDER BY seq DESC LIMIT 1",
@@ -103,10 +109,11 @@ impl Store {
             )
             .optional()?;
         let Some((seq, at_ms)) = found else { return Ok(None) };
-        self.conn.execute(
+        tx.execute(
             "UPDATE talk_line SET text = ?3 WHERE talk_id = ?1 AND seq = ?2",
             params![talk_id, seq, corrected],
         )?;
+        tx.commit()?;
         Ok(Some(pb::TalkLine {
             seq,
             who: "agent".to_string(),
@@ -202,19 +209,25 @@ impl Store {
     /// the list stops at the first talk that would take the encoded `talks`
     /// above `TALK_LIST_BYTES`. A part that runs counts until `now_ms`.
     pub fn list_talks(&self, now_ms: i64) -> Result<Vec<pb::Talk>> {
-        let mut statement = self.conn.prepare(
-            "SELECT talk_id FROM talk t
-             ORDER BY (SELECT MAX(started_ms) FROM talk_part p WHERE p.talk_id = t.talk_id) DESC, talk_id DESC LIMIT ?1",
-        )?;
-        let ids = statement
-            .query_map([TALK_LIST_MAX as i64], |row| row.get::<_, String>(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+        // One query for every talk with its counts and its last part. The
+        // columns of the part come after the `HEAD_LEN` of the talk.
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {HEAD_COLUMNS},
+                lp.part, lp.conversation_id, lp.device_id, lp.started_ms, lp.ended_ms, lp.end_reason, lp.summary
+             FROM (SELECT talk_id, (SELECT MAX(started_ms) FROM talk_part p WHERE p.talk_id = talk.talk_id) AS last_start
+                   FROM talk ORDER BY last_start DESC, talk_id DESC LIMIT ?1) AS listed
+             JOIN talk t ON t.talk_id = listed.talk_id
+             LEFT JOIN talk_part lp ON lp.talk_id = t.talk_id
+               AND lp.part = (SELECT MAX(part) FROM talk_part m WHERE m.talk_id = t.talk_id)
+             ORDER BY listed.last_start DESC, t.talk_id DESC"
+        ))?;
+        let mut rows = statement.query(params![TALK_LIST_MAX as i64, now_ms])?;
         let (mut talks, mut bytes) = (Vec::new(), 0usize);
-        for talk_id in ids {
-            let Some(mut talk) = self.talk_head(&talk_id, now_ms)? else {
-                continue;
-            };
-            talk.parts = self.talk_parts(&talk_id, true)?;
+        while let Some(row) = rows.next()? {
+            let mut talk = read_head(row)?;
+            if row.get::<_, Option<u32>>(HEAD_LEN)?.is_some() {
+                talk.parts.push(read_part(row, HEAD_LEN)??);
+            }
             // What the talk adds to the encoded `TalkList`: its tag, its length and its bytes.
             let adds = prost::encoding::message::encoded_len(1, &talk);
             if bytes + adds > TALK_LIST_BYTES {
@@ -234,7 +247,7 @@ impl Store {
         let Some(mut talk) = self.talk_head(talk_id, now_ms)? else {
             return Ok(None);
         };
-        talk.parts = self.talk_parts(talk_id, false)?;
+        talk.parts = self.talk_parts(talk_id)?;
         talk.lines = self.talk_lines(talk_id)?;
         talk.ideas = self.ideas_of_talk(talk_id)?;
         Ok(Some(talk))
@@ -242,42 +255,23 @@ impl Store {
 
     /// The talk with its counts, and no parts, lines or ideas.
     fn talk_head(&self, talk_id: &str, now_ms: i64) -> Result<Option<pb::Talk>> {
-        let head = self
+        Ok(self
             .conn
             .query_row(
-                "SELECT t.talk_id, t.device_id, t.started_ms, t.title,
-                    COALESCE((SELECT text FROM talk_line l WHERE l.talk_id = t.talk_id AND l.who = 'owner' ORDER BY seq LIMIT 1), ''),
-                    (SELECT COUNT(*) FROM idea i WHERE i.talk_id = t.talk_id),
-                    (SELECT COALESCE(SUM(MAX(CASE WHEN p.end_reason = '' THEN ?2 ELSE p.ended_ms END - p.started_ms, 0)), 0)
-                       FROM talk_part p WHERE p.talk_id = t.talk_id)
-                 FROM talk t WHERE t.talk_id = ?1",
+                &format!("SELECT {HEAD_COLUMNS} FROM talk t WHERE t.talk_id = ?1"),
                 params![talk_id, now_ms],
-                |row| {
-                    let first_line: String = row.get(4)?;
-                    Ok(pb::Talk {
-                        talk_id: row.get(0)?,
-                        device_id: row.get(1)?,
-                        started_ms: row.get(2)?,
-                        title: row.get(3)?,
-                        first_line: first_line[..first_line.floor_char_boundary(TALK_FIRST_LINE_MAX_BYTES)].to_string(),
-                        idea_count: row.get(5)?,
-                        length_ms: row.get(6)?,
-                        ..Default::default()
-                    })
-                },
+                read_head,
             )
-            .optional()?;
-        Ok(head)
+            .optional()?)
     }
 
-    /// The parts of a talk in order, or its last part only.
-    fn talk_parts(&self, talk_id: &str, last_only: bool) -> Result<Vec<pb::TalkPart>> {
-        let order = if last_only { "DESC LIMIT 1" } else { "" };
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT {PART_COLUMNS} FROM talk_part WHERE talk_id = ?1 ORDER BY part {order}"
-        ))?;
+    /// The parts of a talk in order.
+    fn talk_parts(&self, talk_id: &str) -> Result<Vec<pb::TalkPart>> {
+        let mut statement = self
+            .conn
+            .prepare(&format!("SELECT {PART_COLUMNS} FROM talk_part WHERE talk_id = ?1 ORDER BY part"))?;
         let rows = statement
-            .query_map([talk_id], read_part)?
+            .query_map([talk_id], |row| read_part(row, 0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         rows.into_iter().collect()
     }
@@ -290,18 +284,36 @@ pub fn said(line: &pb::TalkLine) -> String {
     format!("{who}: {}", line.text)
 }
 
-/// One row of `PART_COLUMNS`. A reason that 2.1 does not name is
-/// `StoreError::Corrupt`.
-fn read_part(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<pb::TalkPart>> {
-    let name: String = row.get(5)?;
+/// How many columns `HEAD_COLUMNS` has.
+const HEAD_LEN: usize = 7;
+
+/// One row of `HEAD_COLUMNS`: a talk with no parts, lines or ideas.
+fn read_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<pb::Talk> {
+    let first_line: String = row.get(4)?;
+    Ok(pb::Talk {
+        talk_id: row.get(0)?,
+        device_id: row.get(1)?,
+        started_ms: row.get(2)?,
+        title: row.get(3)?,
+        first_line: first_line[..first_line.floor_char_boundary(TALK_FIRST_LINE_MAX_BYTES)].to_string(),
+        idea_count: row.get(5)?,
+        length_ms: row.get(6)?,
+        ..Default::default()
+    })
+}
+
+/// The columns of `PART_COLUMNS` from column `at` on. A reason that 2.1
+/// does not name is `StoreError::Corrupt`.
+fn read_part(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Result<pb::TalkPart>> {
+    let name: String = row.get(at + 5)?;
     let part = pb::TalkPart {
-        part: row.get(0)?,
-        conversation_id: row.get(1)?,
-        device_id: row.get(2)?,
-        started_ms: row.get(3)?,
-        ended_ms: row.get(4)?,
+        part: row.get(at)?,
+        conversation_id: row.get(at + 1)?,
+        device_id: row.get(at + 2)?,
+        started_ms: row.get(at + 3)?,
+        ended_ms: row.get(at + 4)?,
         end_reason: 0,
-        summary: row.get(6)?,
+        summary: row.get(at + 6)?,
     };
     Ok(match reason_of(&name) {
         Some(reason) => Ok(pb::TalkPart {
@@ -355,6 +367,69 @@ mod tests {
             assert_eq!(reason_of(reason_name(reason)), Some(reason));
         }
         assert_eq!(reason_of("lost"), None);
+    }
+
+    /// The list reads every talk with its last part in one query, and gives
+    /// what a read of each talk gave: the same talks in the same order,
+    /// with the same counts and the same last part.
+    #[test]
+    fn e1101_the_list_in_one_query_is_the_list_of_one_query_per_talk() {
+        let store = Store::open_in_memory(1).expect("store");
+        let talk = |n: u8| format!("0b6c3a52-9d4e-4f1a-8c2b-7e5d6f8a9b{n:02}");
+        // Talk 1: two parts, the second still runs, with lines and an idea.
+        store.start_talk_part(&talk(1), "phone", 1_000).expect("part");
+        store.add_talk_line(&talk(1), 1, "agent", "Hello.", 1_100).expect("line");
+        store.add_talk_line(&talk(1), 1, "owner", "A first idea.", 1_200).expect("line");
+        store.end_talk_part(&talk(1), 1, 2_000, TalkEndReason::Stopped).expect("end");
+        store.start_talk_part(&talk(1), "mac", 5_000).expect("resume");
+        store
+            .save_idea(
+                &pb::Idea {
+                    idea_id: "i1".into(),
+                    title: "An idea".into(),
+                    source: "voice".into(),
+                    talk_id: talk(1),
+                    ..Default::default()
+                },
+                1,
+            )
+            .expect("idea");
+        // Talks 2 and 3 start at the same time, so the ID orders them.
+        for n in [2, 3] {
+            store.start_talk_part(&talk(n), "phone", 3_000).expect("part");
+            store.end_talk_part(&talk(n), 1, 3_500, TalkEndReason::Agent).expect("end");
+        }
+        store.set_talk_summary(&talk(3), 1, "A title", "A summary").expect("summary");
+        // Talk 4: a row with no part.
+        store
+            .conn
+            .execute(
+                "INSERT INTO talk (talk_id, device_id, started_ms, title) VALUES (?1, 'phone', 9, '')",
+                [talk(4)],
+            )
+            .expect("a talk with no part");
+
+        let mut statement = store
+            .conn
+            .prepare(
+                "SELECT talk_id FROM talk t
+                 ORDER BY (SELECT MAX(started_ms) FROM talk_part p WHERE p.talk_id = t.talk_id) DESC, talk_id DESC",
+            )
+            .expect("prepare");
+        let one_by_one: Vec<pb::Talk> = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("ids")
+            .map(|talk_id| {
+                let talk_id = talk_id.expect("id");
+                let mut talk = store.talk_head(&talk_id, 6_000).expect("head").expect("there");
+                talk.parts = store.talk_parts(&talk_id).expect("parts").pop().into_iter().collect();
+                talk
+            })
+            .collect();
+        let ids: Vec<&str> = one_by_one.iter().map(|talk| talk.talk_id.as_str()).collect();
+        assert_eq!(ids, [talk(1), talk(3), talk(2), talk(4)]);
+        assert_eq!((one_by_one[0].idea_count, one_by_one[0].length_ms), (1, 1_000 + 1_000));
+        assert_eq!(store.list_talks(6_000).expect("list"), one_by_one);
     }
 
     #[test]

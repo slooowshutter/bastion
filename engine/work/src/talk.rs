@@ -48,7 +48,6 @@ use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::TalkEndReason;
 use pitwall_protocol::pb::talk_event::Event as TalkEvent;
-use pitwall_store::{Store, StoreError};
 use pitwall_term::registry::{TalkEvents, TalkInput, TalkLetGo, TalkOut, TalkSender, talk_channel};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -144,12 +143,7 @@ struct Seat {
 impl Drop for Seat {
     fn drop(&mut self) {
         self.ended.send_replace(true);
-        let mut running = self
-            .engine
-            .talks()
-            .running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut running = crate::helpers::lock(&self.engine.talks().running);
         if running.as_ref().is_some_and(|running| running.run == self.run) {
             *running = None;
         }
@@ -263,11 +257,11 @@ impl Engine {
     /// on this Mac and short waits; the next part takes them.
     #[doc(hidden)]
     pub fn set_talk_setup(&self, setup: TalkSetup) {
-        *self.talks().setup.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = setup;
+        *crate::helpers::lock(&self.talks().setup) = setup;
     }
 
     pub(crate) fn talk_setup(&self) -> TalkSetup {
-        self.talks().setup.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        crate::helpers::lock(&self.talks().setup).clone()
     }
 
     fn talks(&self) -> &Talks {
@@ -342,12 +336,7 @@ impl Engine {
             replace,
             ended: ended_seen,
         };
-        let before = self
-            .talks()
-            .running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .replace(mine);
+        let before = crate::helpers::lock(&self.talks().running).replace(mine);
         let before = before.map(|before| {
             // A run that ended already took its receiver with it: nothing to tell.
             let _ = before.replace.send(());
@@ -377,7 +366,7 @@ impl Engine {
         wait_before(before).await;
         let (id, device) = (talk_id.to_string(), device_id.to_string());
         let number = self
-            .stored(move |s| s.start_talk_part(&id, &device, now()))
+            .store_blocking(move |e| e.store(|s| s.start_talk_part(&id, &device, now())))
             .await
             .map_err(Failure::Refused)?;
         *part = Some(Part {
@@ -387,7 +376,10 @@ impl Engine {
             conversation_id: String::new(),
         });
         tracing::info!(talk_id, part = number, "a talk part starts");
-        let stored_voice = self.stored(|s| s.voice_settings()).await.map_err(Failure::Refused)?;
+        let stored_voice = self
+            .store_blocking(|e| e.store(|s| s.voice_settings()))
+            .await
+            .map_err(Failure::Refused)?;
         let voice_id = stored_voice.map_or_else(|| VOICE_DEFAULT_ID.to_string(), |settings| settings.voice_id);
         let earlier = match number {
             1 => None,
@@ -441,7 +433,7 @@ impl Engine {
             }
         };
         let (id, conversation) = (talk_id.to_string(), conversation_id.clone());
-        self.stored(move |s| s.set_talk_conversation(&id, number, &conversation))
+        self.store_blocking(move |e| e.store(|s| s.set_talk_conversation(&id, number, &conversation)))
             .await
             .map_err(Failure::Refused)?;
         if let Some(part) = part.as_mut() {
@@ -636,7 +628,10 @@ impl Engine {
     async fn write_end(&self, part: Option<&Part>, reason: TalkEndReason) {
         let Some(part) = part else { return };
         let (id, number) = (part.talk_id.clone(), part.part);
-        if let Err(error) = self.stored(move |s| s.end_talk_part(&id, number, now(), reason)).await {
+        if let Err(error) = self
+            .store_blocking(move |e| e.store(|s| s.end_talk_part(&id, number, now(), reason)))
+            .await
+        {
             tracing::error!(talk_id = part.talk_id, part = part.part, %error, "the end of a talk part could not be stored");
         }
     }
@@ -663,7 +658,8 @@ impl Engine {
             return Ok(false);
         };
         let id = talk_id.to_string();
-        self.stored(move |s| s.set_talk_summary(&id, part, &title, &summary)).await?;
+        self.store_blocking(move |e| e.store(|s| s.set_talk_summary(&id, part, &title, &summary)))
+            .await?;
         Ok(true)
     }
 
@@ -695,19 +691,10 @@ impl Engine {
     async fn earlier_talk(&self, talk_id: &str) -> Result<pb::Talk, EngineError> {
         let id = talk_id.to_string();
         // The part that starts was just stored, so the talk is there.
-        Ok(self.stored(move |s| s.read_talk(&id, now())).await?.unwrap_or_default())
-    }
-
-    /// One store call of a talk on a blocking thread: the lock of the store
-    /// can be held long by another command.
-    pub(crate) async fn stored<T: Send + 'static>(
-        &self,
-        call: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, EngineError> {
-        let engine = self.clone();
-        tokio::task::spawn_blocking(move || engine.store(call))
-            .await
-            .map_err(|error| EngineError::internal("a store call of a talk", error))?
+        Ok(self
+            .store_blocking(move |e| e.store(|s| s.read_talk(&id, now())))
+            .await?
+            .unwrap_or_default())
     }
 
     // ---------------------------------------------------------- commands

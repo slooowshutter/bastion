@@ -102,3 +102,71 @@ final class IconButton: ShellButton {
         setSymbol(symbol, size: size, color: color)
     }
 }
+
+/// A button at the foot of a sheet (a blocked chat, the archive, the
+/// delete, the pull request, the account): no border, a pill of
+/// `Theme.Sheet.buttonRadius`, its word in `Theme.Sheet.buttonSize`
+/// medium. The main button has `text` behind and its word in `bg`; one
+/// that destroys has `del` behind and its word in `bg`; off, both are
+/// `raised` and `mute`. Else `raised` behind and `text` (`mute` when off).
+/// It reports a press through `onPress` and never changes `isEnabled`
+/// itself: the owner does, with `show`.
+@MainActor
+final class SheetFootButton: NSButton {
+    enum Style { case main, destructive, normal }
+
+    var onPress: (@MainActor () -> Void)?
+    /// The click count of the mouse-down of the press that runs now; 1 for
+    /// a press by a key or by accessibility, which has no mouse-down.
+    private(set) var pressClickCount = 1
+
+    init() {
+        super.init(frame: .zero)
+        isBordered = false
+        setButtonType(.momentaryChange)
+        focusRingType = .none
+        wantsLayer = true
+        layer?.cornerRadius = Theme.Sheet.buttonRadius
+        target = self
+        action = #selector(fire)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SheetFootButton is made in code")
+    }
+
+    override var isFlipped: Bool { true }
+
+    func show(title: String, style: Style, enabled: Bool) {
+        self.title = title
+        isEnabled = enabled
+        let background: NSColor
+        let foreground: NSColor
+        switch style {
+        case .main:
+            background = enabled ? Theme.Color.text : Theme.Color.raised
+            foreground = enabled ? Theme.Color.bg : Theme.Color.mute
+        case .destructive:
+            background = enabled ? Theme.Color.del : Theme.Color.raised
+            foreground = enabled ? Theme.Color.bg : Theme.Color.mute
+        case .normal:
+            background = Theme.Color.raised
+            foreground = enabled ? Theme.Color.text : Theme.Color.mute
+        }
+        layer?.backgroundColor = background.cgColor
+        attributedTitle = NSAttributedString(
+            string: title, attributes: [.font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium), .foregroundColor: foreground])
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        // The button tracks the click and sends its action in here.
+        pressClickCount = event.clickCount
+        defer { pressClickCount = 1 }
+        super.mouseDown(with: event)
+    }
+
+    @objc private func fire() {
+        onPress?()
+    }
+}

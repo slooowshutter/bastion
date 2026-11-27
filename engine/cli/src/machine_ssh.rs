@@ -84,10 +84,13 @@ pub enum Mode {
     Install,
     Token,
     Remove,
+    /// Back to the engine that the last update replaced (CONTRACTS-8.md 5.6).
+    Back,
 }
 
 impl Mode {
-    /// The text of `PW_MODE`: `probe`, `root`, `install`, `token`, `remove`.
+    /// The text of `PW_MODE`: `probe`, `root`, `install`, `token`, `remove`,
+    /// `back`.
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Probe => "probe",
@@ -95,6 +98,7 @@ impl Mode {
             Mode::Install => "install",
             Mode::Token => "token",
             Mode::Remove => "remove",
+            Mode::Back => "back",
         }
     }
 }

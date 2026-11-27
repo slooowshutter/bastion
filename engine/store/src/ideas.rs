@@ -21,6 +21,8 @@
 //! `idea_photo_data` only: an idea carries its photos with their size, from
 //! `length(data)`, which SQLite answers from the row's header.
 
+use std::collections::HashMap;
+
 use pitwall_core::limits::{IDEA_LIST_BYTES, IDEA_LIST_MAX, IDEA_PHOTO_UNPLACED_MS, IDEA_PHOTOS_MAX};
 use pitwall_protocol::pb;
 use rusqlite::{OptionalExtension, params};
@@ -212,10 +214,17 @@ impl Store {
         })?;
         let mut found = Vec::new();
         for row in rows {
-            let (mut idea, day, local) = row?;
+            let (idea, day, local) = row?;
             let date = spoken_date(day, &local).ok_or_else(|| StoreError::Corrupt(format!("the date of idea {}", idea.idea_id)))?;
-            idea.photos = self.photos_of(&idea.idea_id)?;
             found.push(FoundIdea { idea, date });
+        }
+        if found.is_empty() {
+            return Ok(found);
+        }
+        let listed = vec!["?"; found.len()].join(", ");
+        let mut photos = self.photos_by_idea(&listed, rusqlite::params_from_iter(found.iter().map(|found| &found.idea.idea_id)))?;
+        for found in &mut found {
+            found.idea.photos = photos.remove(&found.idea.idea_id).unwrap_or_default();
         }
         Ok(found)
     }
@@ -226,6 +235,8 @@ impl Store {
     /// the encoded `ideas`, photos counted, above `IDEA_LIST_BYTES`: the rows
     /// after it are not read.
     pub fn list_ideas(&self) -> Result<Vec<pb::Idea>> {
+        const NEWEST: &str = "SELECT idea_id FROM idea ORDER BY created_ms DESC, idea_id DESC LIMIT ?1";
+        let mut photos = self.photos_by_idea(NEWEST, [IDEA_LIST_MAX as i64])?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {LISTED} FROM idea ORDER BY created_ms DESC, idea_id DESC LIMIT ?1"
         ))?;
@@ -233,7 +244,7 @@ impl Store {
         let (mut ideas, mut bytes) = (Vec::new(), 0usize);
         while let Some(row) = rows.next()? {
             let mut idea = read_idea(row)?;
-            idea.photos = self.photos_of(&idea.idea_id)?;
+            idea.photos = photos.remove(&idea.idea_id).unwrap_or_default();
             // What the idea adds to the encoded `IdeaList`: its tag, its length and its bytes.
             let adds = prost::encoding::message::encoded_len(1, &idea);
             if bytes + adds > IDEA_LIST_BYTES {
@@ -320,6 +331,22 @@ impl Store {
                 },
             )
             .optional()?)
+    }
+
+    /// The placed photos of the ideas whose IDs the SQL `ideas` gives, by
+    /// idea, each in the order of `place`, with no bytes. One query for all
+    /// of them, not one for each idea.
+    fn photos_by_idea(&self, ideas: &str, params: impl rusqlite::Params) -> Result<HashMap<String, Vec<pb::IdeaPhoto>>> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {PHOTO_COLUMNS}, idea_id FROM idea_photo
+             WHERE place IS NOT NULL AND idea_id IN ({ideas}) ORDER BY idea_id, place"
+        ))?;
+        let mut rows = statement.query(params)?;
+        let mut photos: HashMap<String, Vec<pb::IdeaPhoto>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            photos.entry(row.get(5)?).or_default().push(read_photo(row)?);
+        }
+        Ok(photos)
     }
 
     /// The placed photos of an idea, in the order of `place`, with no bytes.
@@ -569,6 +596,70 @@ mod tests {
         // None listed: both go.
         let (changes, saved) = save(4, &[]);
         assert_eq!((changes, saved.photos.len()), (3, 0));
+    }
+
+    /// The list and `find_ideas` read the photos of all their ideas in one
+    /// query, and give what a read of each idea gives: the same ideas in the
+    /// same order, each with its own placed photos in their order.
+    #[test]
+    fn e1501_the_list_and_find_give_each_idea_its_own_photos() {
+        let store = Store::open_in_memory(1).expect("store");
+        let put = |photo_id: &str, idea_id: &str| pb::PutIdeaPhoto {
+            photo_id: photo_id.into(),
+            idea_id: idea_id.into(),
+            media_type: "image/jpeg".into(),
+            width: 2,
+            height: 3,
+            data: vec![0xFF, 0xD8, 0xFF, 0],
+        };
+        let plan: [(&str, i64, &[&str]); 5] = [
+            ("a", 10, &[]),
+            ("b", 20, &["b1"]),
+            ("c", 20, &["c3", "c1", "c2"]),
+            ("d", 30, &["d1", "d2"]),
+            ("e", 5, &[]),
+        ];
+        for (idea_id, created_ms, photos) in plan {
+            for photo_id in photos {
+                store.put_idea_photo(&put(photo_id, idea_id), "phone", 100).expect("put");
+            }
+            let mut saved = idea(idea_id, created_ms);
+            saved.photos = photos
+                .iter()
+                .map(|photo_id| pb::IdeaPhoto {
+                    photo_id: photo_id.to_string(),
+                    ..Default::default()
+                })
+                .collect();
+            store.save_idea(&saved, 100).expect("save");
+        }
+        // A photo that no save placed is in no list.
+        store.put_idea_photo(&put("unplaced", "e"), "phone", 100).expect("put");
+
+        // Each idea read alone, as the list gives it: no transcript.
+        let one_by_one = |ids: &[&str]| -> Vec<pb::Idea> {
+            ids.iter()
+                .map(|idea_id| pb::Idea {
+                    transcript: String::new(),
+                    ..store.idea(idea_id).expect("read").expect("there")
+                })
+                .collect()
+        };
+        let expected = one_by_one(&["d", "c", "b", "a", "e"]);
+        let photo_ids = |idea: &pb::Idea| idea.photos.iter().map(|photo| photo.photo_id.clone()).collect::<Vec<_>>();
+        assert_eq!(photo_ids(&expected[1]), ["c3", "c1", "c2"]);
+        assert_eq!(store.list_ideas().expect("list"), expected);
+        let found = |query: &str| -> Vec<pb::Idea> {
+            store
+                .find_ideas(query, 100)
+                .expect("find")
+                .into_iter()
+                .map(|found| found.idea)
+                .collect()
+        };
+        assert_eq!(found("idea"), expected);
+        assert_eq!(found("Idea c"), one_by_one(&["c"]));
+        assert_eq!(found("no such idea"), []);
     }
 
     /// The cleanup finds the old unplaced photos through the partial index

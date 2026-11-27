@@ -76,6 +76,26 @@ A Swift test that reaches a `notBuilt` call stops the whole test run with "Fatal
 - Comments say why, in plain short sentences. No comment that repeats the code.
 - Keep it small. The shortest code that passes the tests and follows the contract is the right code.
 
+## Shared helpers: use them, never write a second copy
+
+A review on 25 Nov 2026 found the same helper written up to 10 times, once per card. Before you write any of these, use the one that exists. Rule 7 does not forbid using a helper that is already there.
+
+| Need | Use |
+|---|---|
+| Cut a text at a character border | `pitwall_core::text::{head, shorten}` |
+| Write a file atomically (temp, fsync, rename, folder fsync) | `helpers::{write_atomic, write_via, write_new}` (`engine/work/src/helpers.rs`) |
+| Make or open a folder without following a link | `helpers::{open_folder, open_below, write_via_at}` |
+| Remove a file, folder or link, "not there" is no error | `helpers::remove_any` |
+| A lock that survives a poisoned mutex | `helpers::lock` |
+| Disk or SQLite work from async code | `helpers::blocking`, or `Engine::store_blocking` for a long store call |
+| Kill a process group, drain its pipes | `helpers::{Group, drain}` |
+| Run a tool and keep all of its output | `tools::run_to_vec` (held in memory, capped), `tools::run_via_file` (no cap) |
+| Mask tokens in a log or text | `logs::redact::{mask, hide}` |
+| What an agent kind can do, its name, its tools | `pitwall_agent::decode::AGENTS`, `pitwall_agent::tools` tables |
+| Which commands are stored, beside, app-only, protocol 2 | `pitwall_protocol::commands` (`Body::rule()`) |
+| Swift: agent kinds and their names | `AgentKinds` (`PitwallKit/Chat/AgentKinds.swift`) |
+| Swift: models and efforts | the host's `list_models`, through `ModelLists` (`PitwallKit/Chat/ModelLists.swift`); never a model list in the app |
+
 ## Never
 
 - Never put a secret, a token or a `.env` value in code, a test, a log or your report.

@@ -649,7 +649,7 @@ fn e51_the_error_notification_is_a_notice_by_its_retry() {
     live.note(notes::process(1, "0.153.4", false, "a"));
     live.turn(1);
     let events = live.agent(&json!({"method":"error","params":{"willRetry":true,"error":{"message":"busy"}}}));
-    assert_eq!(kinds(&events), ["notice"]);
+    assert_eq!(kinds(&events), ["notice", "api_retry"]);
     assert_eq!(notice(&events[0]).level(), pb::NoticeLevel::Warning);
     assert_eq!(notice(&events[0]).text, "busy");
     let events = live.agent(&json!({"method":"error","params":{"willRetry":false,"error":{"message":"gone"}}}));
@@ -807,7 +807,7 @@ fn e51_a_decoder_from_the_state_at_a_turn_start_goes_on_as_the_one_that_gave_it(
         let before = play_into(&mut first, &records[..=cut]);
         let state = first.state();
         let parsed_state: Value = serde_json::from_str(&state).expect("the state is JSON");
-        assert_eq!(parsed_state["decoder_version"], 2);
+        assert_eq!(parsed_state["decoder_version"], 3);
         let mut second = AnyDecoder::from_state(CODEX, &state).expect("from_state");
         assert_eq!(second.state(), state, "{name}: the same text again");
         let after = play_into(&mut second, &records[cut + 1..]);
@@ -833,7 +833,7 @@ fn e51_the_state_at_a_turn_start_holds_no_content() {
 fn e51_a_state_of_another_version_or_not_a_state_is_refused() {
     assert!(matches!(
         AnyDecoder::from_state(CODEX, r#"{"decoder_version":99}"#),
-        Err(DecodeError::Version { found: 99, known: 2 })
+        Err(DecodeError::Version { found: 99, known: 3 })
     ));
     assert!(matches!(AnyDecoder::from_state(CODEX, "not json"), Err(DecodeError::State(_))));
 }

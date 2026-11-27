@@ -451,8 +451,10 @@ struct A917RealEngineTests {
             #expect(rig.app.selectedTerminalID == secondTerminal)
             #expect((rig.view.panel("term:\(secondTerminal)")?.view as? DockSurfaceView)?.surface === rig.app.surface(of: secondTerminal))
             // The standard layout of a workspace with a chat: no Checks beside it.
+            // CONTRACTS-17.md 3.3 and 4.3 rule 4: the second's Setup terminal is with its terminal, under the tools.
+            let secondSetup = try #require(rig.app.host.model.tabs.first { $0.title == "Setup" }?.id)
             #expect(rig.view.model.groups.map(\.tabs) == [
-                ["workspaces"], ["chat:\(secondChat)"], ["changes", "files", "checks", "search"], ["term:\(secondTerminal)"],
+                ["workspaces"], ["chat:\(secondChat)"], ["changes", "files", "checks", "search"], ["term:\(secondSetup)", "term:\(secondTerminal)"],
             ])
             // Changes: the second's two files, and their count on the tab.
             rig.bringForward("changes")

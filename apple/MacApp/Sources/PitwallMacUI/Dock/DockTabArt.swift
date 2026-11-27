@@ -184,6 +184,11 @@ enum DockGlyph {
     /// Card A916. Lucide's `git-pull-request`, before "Create PR" and the
     /// number of a pull request in the title bar.
     case pullRequest
+    /// Card A28c. Before the other steps of the action button of the title
+    /// bar: Lucide's `git-commit-horizontal` ("Commit and push"),
+    /// `arrow-up` ("Push"), `git-merge` ("Resolve conflicts", "Merge"),
+    /// `circle-x` ("Fix checks") and `archive` ("Archive").
+    case commit, push, merge, failed, archive
     /// Card A955. Lucide's `layout-dashboard`, before the title of the Dashboard's tab and in the "+".
     case dashboard
 
@@ -253,6 +258,49 @@ enum DockGlyph {
             path.line(to: at(18, 15))
             path.move(to: at(6, 9))
             path.line(to: at(6, 21))
+        case .commit:
+            // A ring of radius 3 at the middle, a line at each side.
+            path.appendOval(in: CGRect(origin: at(9, 9), size: CGSize(width: 6 * scale, height: 6 * scale)))
+            path.move(to: at(3, 12))
+            path.line(to: at(9, 12))
+            path.move(to: at(15, 12))
+            path.line(to: at(21, 12))
+        case .push:
+            // `m5 12 7-7 7 7` and `M12 19V5`.
+            path.move(to: at(5, 12))
+            path.line(to: at(12, 5))
+            path.line(to: at(19, 12))
+            path.move(to: at(12, 19))
+            path.line(to: at(12, 5))
+        case .merge:
+            // Rings of radius 3 at (18, 18) and (6, 6), and `M6 21V9a9 9 0 0 0 9 9`:
+            // the line up, then a quarter circle around (15, 9) into the other ring.
+            let ring = CGSize(width: 6 * scale, height: 6 * scale)
+            path.appendOval(in: CGRect(origin: at(15, 15), size: ring))
+            path.appendOval(in: CGRect(origin: at(3, 3), size: ring))
+            let kappa: CGFloat = 0.5523
+            path.move(to: at(6, 21))
+            path.line(to: at(6, 9))
+            path.curve(to: at(15, 18), controlPoint1: at(6, 9 + 9 * kappa), controlPoint2: at(15 - 9 * kappa, 18))
+        case .failed:
+            // A circle of radius 10 and a cross in it.
+            path.appendOval(in: CGRect(origin: at(2, 2), size: CGSize(width: 20 * scale, height: 20 * scale)))
+            path.move(to: at(15, 9))
+            path.line(to: at(9, 15))
+            path.move(to: at(9, 9))
+            path.line(to: at(15, 15))
+        case .archive:
+            // The lid (20 by 5, `rx` 1), the box under it with corners of 2, and its handle.
+            path.appendRoundedRect(CGRect(origin: at(2, 3), size: CGSize(width: 20 * scale, height: 5 * scale)), xRadius: scale, yRadius: scale)
+            let round: CGFloat = 2 * 0.5523
+            path.move(to: at(4, 8))
+            path.line(to: at(4, 19))
+            path.curve(to: at(6, 21), controlPoint1: at(4, 19 + round), controlPoint2: at(6 - round, 21))
+            path.line(to: at(18, 21))
+            path.curve(to: at(20, 19), controlPoint1: at(18 + round, 21), controlPoint2: at(20, 19 + round))
+            path.line(to: at(20, 8))
+            path.move(to: at(10, 12))
+            path.line(to: at(14, 12))
         case .dashboard:
             // Four rounded rectangles: 7 by 9 and 7 by 5 at the left, 7 by 5 and 7 by 9 at the right (`rx` 1).
             for (x, y, w, h) in [(3.0, 3.0, 7.0, 9.0), (14.0, 3.0, 7.0, 5.0), (14.0, 12.0, 7.0, 9.0), (3.0, 16.0, 7.0, 5.0)] {

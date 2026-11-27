@@ -34,7 +34,6 @@ final class DockReviewHost: ReviewHost {
     private weak var dock: DockView?
     private weak var root: DockRootView?
     private weak var review: ReviewController?
-    private var sheet: NSView?
     /// The editor on the screen and the path of its file: its tab is `file:<path>`.
     private var cover: (view: NSView, path: String)?
     /// Card A1301. The `.env` view of the open file's tab, around its editor, when the file is an env file.
@@ -157,8 +156,6 @@ final class DockReviewHost: ReviewHost {
 
     // MARK: ReviewHost
 
-    var window: NSWindow? { dock?.window }
-
     func setHeaderRight(_ view: NSView?, width: CGFloat) {
         root?.setHeaderRight(view, width: width)
     }
@@ -241,16 +238,6 @@ final class DockReviewHost: ReviewHost {
         let tab = EnvTab(editor: editor, path: path, review: review)
         envTab = tab
         return tab
-    }
-
-    func setSheet(_ view: NSView?) {
-        guard sheet !== view else { return }
-        sheet?.removeFromSuperview()
-        sheet = view
-        guard let view, let content = window?.contentView else { return }
-        view.frame = content.bounds
-        view.autoresizingMask = [.width, .height]
-        content.addSubview(view)
     }
 }
 
