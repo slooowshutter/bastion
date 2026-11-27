@@ -525,6 +525,9 @@ impl Engine {
             tracing::warn!(now = ask.now, "the owner asked to restart this Mac");
             let engine = self.clone();
             let waits = self.machine().restart_waits.lock().map(|waits| *waits).unwrap_or_default();
+            // A new restart answers `WAITING` (19.5). Read before the task
+            // starts: with no turn running it can send the restart first.
+            let asked = restart::state_of(&self.machine().restart);
             tokio::spawn(restart::run(
                 self.machine().restart.clone(),
                 generation,
@@ -532,6 +535,7 @@ impl Engine {
                 move || engine.turns_running(),
                 waits,
             ));
+            return Ok(asked);
         }
         Ok(restart::state_of(&self.machine().restart))
     }
@@ -771,7 +775,12 @@ mod tests {
         runner.said("/bin/ps", 0, PS_IDLE, "");
         engine.apply_keep_awake().await;
         assert!(!engine.awake_held());
-        assert_eq!(runner.log().last().map(String::as_str), Some("stop caffeinate"));
+        // The engine's own keep-awake loop may run `ps` after this on a busy
+        // Mac: the last thing done to caffeinate counts, not the last run.
+        assert_eq!(
+            runner.log().iter().rfind(|run| run.contains("caffeinate")).map(String::as_str),
+            Some("stop caffeinate")
+        );
         // Always: held with nothing running, written to state/machine.json, and read again at a start.
         let Outcome::MachineHealth(health) = command(
             &engine,
