@@ -1285,10 +1285,12 @@ impl Engine {
             Body::RestartMachine(ask) => self.restart_machine(ask).await.map(Outcome::MachineRestart),
             Body::CancelRestart(_) => Ok(Outcome::MachineRestart(self.cancel_restart())),
             // The connection layer answers these before the upper engine (8.1).
-            Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
-                "a command",
-                format!("{} is answered by the connection, not by this engine", body_name(&body)),
-            )),
+            Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) | Body::ReadTailnet(_) | Body::TestLink(_) => {
+                Err(EngineError::internal(
+                    "a command",
+                    format!("{} is answered by the connection, not by this engine", body_name(&body)),
+                ))
+            }
             // The name only: a field of a command can hold a secret.
             other => Err(EngineError::internal(
                 "a command",

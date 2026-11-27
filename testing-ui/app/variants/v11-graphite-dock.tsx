@@ -89,6 +89,14 @@ const ease: [number, number, number, number] = [0.2, 0, 0, 1];
 // Long secondary text dissolves at its end. No row of three dots.
 const fadeRight = "linear-gradient(to right, #000 calc(100% - 28px), transparent)";
 const fadeTop = "linear-gradient(to bottom, transparent, #000 16px)";
+// The hover of a sidebar row, after X's developer console, three times as strong. The label shrinks to 97% (95% while pressed) toward its own
+// last visible letter: the first letters move most, each next one less, the last one not at all. The box is as wide as
+// the text (never wider than the row allows), so a short title is anchored at its end, not at the end of the row.
+// X's icon grows to 104% (96% while pressed); the agent's mark is a 7 px dot, where 104% is invisible, so it grows to 130%.
+// Badges and counts are outside the label and never move. Off when the Mac asks for less motion.
+const hoverShrink = "inline-block max-w-full align-top origin-right transition-transform duration-150 ease-out motion-safe:group-hover:scale-[0.97] motion-safe:group-active:scale-[0.95]";
+const hoverGrow = "transition-transform duration-200 ease-out motion-safe:group-hover:scale-[1.04] motion-safe:group-active:scale-[0.96]";
+const markGrow = "transition-transform duration-200 ease-out motion-safe:group-hover:scale-[1.3] motion-safe:group-active:scale-[0.9]";
 // Chat text and the message box share one column. It uses the width of its panel, up to a line that still reads well.
 const column = "mx-auto w-full max-w-[1080px] px-7";
 
@@ -327,6 +335,12 @@ let foldedGroups = new Set(["done"]);
 function WorkspacesPanel() {
     const { workspace, selectWorkspace, agentOf } = useIde();
     const [folded, setFolded] = useState(foldedGroups);
+    // One hover background for the whole list, as in X's developer console: it slides from row to row,
+    // and fades in on the row where the pointer arrives instead of flying in from the last one.
+    const [hover, setHover] = useState({ top: 0, height: 0, on: false, jump: true });
+    const reduce = useReducedMotion();
+    const hoverRow = (row: HTMLElement) => setHover((h) => ({ top: row.offsetTop, height: row.offsetHeight, on: true, jump: !h.on }));
+    const leave = () => setHover((h) => (h.on ? { ...h, on: false } : h));
     const org = organizations.find((item) => item.id === workspace.org) ?? organizations[0];
     const fold = (id: string) =>
         setFolded((set) => {
@@ -339,13 +353,21 @@ function WorkspacesPanel() {
 
     return (
         <div className="flex h-full flex-col">
-            <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Workspaces" data-demo="workspaces">
+            <nav className="relative min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Workspaces" data-demo="workspaces" onPointerLeave={leave}>
+                <motion.div
+                    aria-hidden
+                    className="pointer-events-none absolute inset-x-2 top-0 rounded-[10px]"
+                    style={{ background: p.tint }}
+                    initial={false}
+                    animate={{ y: hover.top, height: hover.height, opacity: hover.on ? 1 : 0 }}
+                    transition={{ ...(hover.jump || reduce ? { duration: 0 } : { type: "spring", bounce: 0, duration: 0.25 }), opacity: { duration: reduce ? 0 : 0.15, ease } }}
+                />
                 {statusGroups.map((group) => {
                     const rows = workspaces.filter((item) => item.status === group.id);
                     const open = !folded.has(group.id);
                     return (
                         <section key={group.id} className="mt-4 first:mt-0">
-                            <button type="button" onClick={() => fold(group.id)} aria-expanded={open} className="group flex h-7 w-full items-center gap-2 rounded-lg px-3 text-left text-[12.5px] text-[var(--mute)] transition-colors duration-150 hover:text-[var(--text)]">
+                            <button type="button" onClick={() => fold(group.id)} onPointerEnter={leave} aria-expanded={open} className="group relative flex h-7 w-full items-center gap-2 rounded-lg px-3 text-left text-[12.5px] text-[var(--mute)] transition-colors duration-150 hover:text-[var(--text)]">
                                 {group.label}
                                 <span className="tabular-nums" style={{ color: p.faint }}>
                                     {rows.length}
@@ -362,17 +384,18 @@ function WorkspacesPanel() {
                                               key={row.id}
                                               type="button"
                                               onClick={() => selectWorkspace(row.id)}
+                                              onPointerEnter={(event) => hoverRow(event.currentTarget)}
                                               data-demo={`ws-${row.id}`}
                                               aria-current={selected ? "true" : undefined}
                                               title={row.host !== "home" ? `${row.title}, on ${hosts[row.host].name}` : row.title}
-                                              className={`mt-0.5 flex h-8 w-full items-center gap-2 rounded-[10px] px-3 text-left transition-colors duration-150 ${selected ? "bg-[var(--press)]" : "hover:bg-[var(--tint)]"}`}
+                                              className={`group relative mt-0.5 flex h-8 w-full items-center gap-2 rounded-[10px] px-3 text-left transition-colors duration-150 active:bg-[var(--press)] ${selected ? "bg-[var(--press)]" : ""}`}
                                           >
                                               {/* A fixed slot, so every title starts at the same place whether or not the agent shows a mark. */}
-                                              <span className="flex w-[10px] shrink-0 justify-center">
+                                              <span className={`flex w-[10px] shrink-0 justify-center ${markGrow}`}>
                                                   <StateMark state={state} />
                                               </span>
-                                              <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-[13px] leading-5" style={{ color: selected || speaks ? p.text : p.soft, fontWeight: selected ? 500 : 400, maskImage: fadeRight, WebkitMaskImage: fadeRight }}>
-                                                  {row.title}
+                                              <span className={`min-w-0 flex-1 overflow-hidden whitespace-nowrap text-[13px] leading-5 transition-colors duration-150 ${selected || speaks ? "text-[var(--text)]" : "text-[var(--soft)] group-hover:text-[var(--text)]"}`} style={{ fontWeight: selected ? 500 : 400, maskImage: fadeRight, WebkitMaskImage: fadeRight }}>
+                                                  <span className={hoverShrink}>{row.title}</span>
                                               </span>
                                               {row.host !== "home" ? (
                                                   <span className="shrink-0 rounded-[5px] px-1.5 text-[11px] leading-[18px]" style={{ background: p.tint, color: p.soft }}>
@@ -389,12 +412,12 @@ function WorkspacesPanel() {
                 })}
             </nav>
             <div className="shrink-0 px-2 pb-2">
-                <button type="button" title={`${org.account}, 5-hour window`} className="flex h-10 w-full items-center gap-2.5 rounded-[10px] px-3 text-left transition-colors duration-150 hover:bg-[var(--tint)]">
-                    <span className="flex size-6 shrink-0 items-center justify-center rounded-[7px] text-[11.5px] font-medium" style={{ background: p.press, color: p.text }}>
+                <button type="button" title={`${org.account}, 5-hour window`} className="group flex h-10 w-full items-center gap-2.5 rounded-[10px] px-3 text-left transition-colors duration-150 hover:bg-[var(--tint)] active:bg-[var(--press)]">
+                    <span className={`flex size-6 shrink-0 items-center justify-center rounded-[7px] text-[11.5px] font-medium ${hoverGrow}`} style={{ background: p.press, color: p.text }}>
                         {org.initial}
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: p.soft }}>
-                        {org.name}
+                    <span className="min-w-0 flex-1 text-[13px] text-[var(--soft)] transition-colors duration-150 group-hover:text-[var(--text)]">
+                        <span className={`truncate ${hoverShrink}`}>{org.name}</span>
                     </span>
                     <span className="text-[12px] tabular-nums" style={{ color: p.mute }}>
                         {org.usage}% used

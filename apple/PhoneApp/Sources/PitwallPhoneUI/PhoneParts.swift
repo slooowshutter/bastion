@@ -387,6 +387,9 @@ struct WorkspacesActions: Sendable {
     /// Card A1903. The health of each paired Mac, under its row of the
     /// Machines sheet, and its restart. Nil: the sheet shows none.
     var machineHealth: PhoneMachineHealth?
+    /// Part 20. The tailnet of each paired Mac, and its tests: "Network speed" of the Machines sheet. Nil: no
+    /// such row.
+    var network: PhoneNetwork?
 
     /// Actions that do nothing: the pictures.
     static let none = WorkspacesActions(open: { _ in }, tryAgain: { _ in }, pairAgain: { _ in }, openSettings: {})

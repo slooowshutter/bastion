@@ -37,6 +37,9 @@ message ClientMessage {
     PairCancel pair_cancel = 12;
     // Part 11 (CONTRACTS-11.md 3.1). Protocol 2 only. The mic of a talk.
     TalkAudio talk_audio = 13;
+    // Part 20 (CONTRACTS-8.md 20.3). Protocol 2 only. The answer to
+    // `speed_probe`.
+    SpeedEcho speed_echo = 14;
   }
 }
 
@@ -69,6 +72,9 @@ message HostMessage {
     // Part 11 (CONTRACTS-11.md 3.1). Protocol 2 only. One event of a
     // `talk:` stream.
     TalkEvent talk_event = 23;
+    // Part 20 (CONTRACTS-8.md 20.3). Protocol 2 only. Sent only to a client
+    // whose `hello` set `echoes`.
+    SpeedProbe speed_probe = 24;
   }
 }
 
@@ -97,6 +103,10 @@ message Hello {
   // `token` and `resume` are then empty, and the host answers
   // `key_challenge` (CONTRACTS-7.md section 3).
   bytes client_nonce = 8;
+  // Part 20 (CONTRACTS-8.md 20.3). The client answers each `speed_probe`
+  // with a `speed_echo`. False: the host never sends it one, because an
+  // older app closes its connection on a frame that it does not know.
+  bool echoes = 9;
 }
 
 message Welcome {
@@ -595,6 +605,11 @@ message Command {
     SetKeepAwake set_keep_awake = 191;
     RestartMachine restart_machine = 192;
     CancelRestart cancel_restart = 193;
+    // Part 20 (CONTRACTS-8.md section 20): the speed between the host and
+    // each device of its tailnet. Protocol 2 only. 200 to 204 are part 20's.
+    // `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
+    ReadTailnet read_tailnet = 200;
+    TestLink test_link = 201;
   }
 }
 
@@ -733,6 +748,11 @@ message CommandResult {
     MachineHealth machine_health = 125;
     // For restart_machine and cancel_restart.
     MachineRestart machine_restart = 126;
+    // Part 20 (CONTRACTS-8.md section 20). 130 to 134 are part 20's.
+    // For read_tailnet.
+    Tailnet tailnet = 130;
+    // For test_link.
+    LinkTest link_test = 131;
   }
 }
 
@@ -4758,4 +4778,106 @@ message MachineHealth {
   // Empty: "Restart this Mac" is offered. Else why not, and the fix.
   string restart_refused = 13;
   string restart_fix = 14;
+}
+
+// ---------------------------------------------------------------- part 20: the speed of the tailnet
+
+// The devices of the host's tailnet, as `tailscale status` says them, each
+// with its last test. Changes nothing (CONTRACTS-8.md 20.1).
+message ReadTailnet {}
+
+// Tests the link between the host and one device of its tailnet: the ping
+// of Tailscale, then the speed both ways over the connection of a Bastion
+// app of that device (CONTRACTS-8.md 20.2).
+message TestLink {
+  // A tailnet address of the device: `TailnetDevice.address`.
+  string address = 1;
+}
+
+// How the packets between the host and a device travel.
+enum LinkPath {
+  // Not known: the device is offline, idle, or did not answer.
+  LINK_PATH_UNSPECIFIED = 0;
+  // Straight between the two, with no server in the middle.
+  LINK_PATH_DIRECT = 1;
+  // Through a relay server of Tailscale (DERP), or a peer relay.
+  LINK_PATH_RELAY = 2;
+}
+
+// The answer of `read_tailnet`.
+message Tailnet {
+  // This host, as Tailscale names it: the first label of its DNS name.
+  string host = 1;
+  // Every other device of the tailnet: online first, then by name.
+  repeated TailnetDevice devices = 2;
+}
+
+// One device of the tailnet, as this host sees it.
+message TailnetDevice {
+  // The first label of its Tailscale DNS name, for example "iphone181".
+  string name = 1;
+  // As Tailscale says it: "macOS", "iOS", "linux", "windows", "android".
+  string os = 2;
+  // Its first tailnet address, IPv4 when it has one. `test_link` takes it.
+  string address = 3;
+  bool online = 4;
+  // From `tailscale status`: DIRECT when Tailscale has a direct address for
+  // it now, RELAY when they talk through a relay now, else UNSPECIFIED.
+  LinkPath path = 5;
+  // For RELAY: the region of the relay, for example "par", or "peer relay".
+  string relay = 6;
+  // The Bastion apps connected to this host from this device now, each by
+  // its device name ("Marc's iPhone"). Empty: none.
+  repeated string apps = 7;
+  // One of those apps answers probes: `test_link` measures the speed.
+  // False: `test_link` gives the ping only.
+  bool testable = 8;
+  // The last `test_link` of this device since the engine started. Unset:
+  // none.
+  LinkTest last = 9;
+}
+
+// The result of one `test_link`.
+message LinkTest {
+  // As `TestLink.address`.
+  string address = 1;
+  // When the test ended, host clock, ms since 1970 UTC.
+  uint64 tested_ms = 2;
+  // The round trip of `tailscale ping` on the path it found. 0: no pong.
+  uint32 ping_ms = 3;
+  // The path of the last pong.
+  LinkPath path = 4;
+  // As `TailnetDevice.relay`.
+  string relay = 5;
+  // From the host to the device (the device downloads), in bits per
+  // second. 0: not measured.
+  uint64 down_bps = 6;
+  // From the device to the host (the device uploads), in bits per second.
+  // 0: not measured.
+  uint64 up_bps = 7;
+  // The round trip of an empty probe over the app's connection, in ms. 0:
+  // not measured.
+  uint32 app_rtt_ms = 8;
+  // What went wrong, in words for the owner. Empty: nothing did. A device
+  // with no app (`TailnetDevice.apps` empty) gets the ping only, and no
+  // note: the list says why.
+  string note = 9;
+}
+
+// From the host: the client answers at once with a `speed_echo` of the same
+// `id` (CONTRACTS-8.md 20.3).
+message SpeedProbe {
+  uint32 id = 1;
+  // The echo carries this many zero bytes in `fill`: 0 to SPEED_CHUNK_BYTES.
+  uint32 answer_bytes = 2;
+  // 0 to SPEED_CHUNK_BYTES zero bytes, which the client drops.
+  bytes fill = 3;
+}
+
+// From the client: the answer to a `speed_probe`.
+message SpeedEcho {
+  // The `id` of the probe.
+  uint32 id = 1;
+  // `answer_bytes` zero bytes.
+  bytes fill = 2;
 }

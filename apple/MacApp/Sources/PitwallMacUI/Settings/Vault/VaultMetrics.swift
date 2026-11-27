@@ -47,14 +47,15 @@ enum VaultMetrics {
     static let photo: CGFloat = 24
     static let photoSpacing: CGFloat = 10
     static let photoFont: CGFloat = 11
-    /// The steps of "How to get a Client ID": a wash as the web's open form (`rounded-[10px] p-3`), the numbers
+    /// A row's How: the space between its word and its chevron.
+    static let howSpacing: CGFloat = 4
+    /// The steps of a row's How: a wash as the web's open form (`rounded-[10px] p-3`), the numbers
     /// in a column of 18, `space-y-2`.
     static let stepsPadding: CGFloat = 12
     static let stepsRadius: CGFloat = 10
     static let stepsAlpha = 0.04
     static let stepNumber: CGFloat = 18
     static let stepSpacing: CGFloat = 8
-    static let stepsTop: CGFloat = 8
     /// The Callback URI: a field's look in mono, Copy beside it.
     static let uriHeight: CGFloat = 26
     static let uriRadius: CGFloat = 7

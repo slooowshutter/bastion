@@ -834,6 +834,8 @@ public actor Connection {
         message.hello.deviceID = credentials.deviceID
         message.hello.token = credentials.token
         message.hello.sessionID = sessionID
+        // Part 20 (CONTRACTS-8.md 20.3): this client answers `speed_probe`.
+        message.hello.echoes = true
         let hello = try FrameCodec.encode(message)
 
         // The first result counts: the answer, an error of the transport, or the end of the time.
@@ -1253,6 +1255,15 @@ public actor Connection {
         send(pending.frame)
     }
 
+    /// Part 20 (CONTRACTS-8.md 20.3): the host times these to measure the link. At once, and never more than
+    /// `speedChunkBytes`, whatever the host asks.
+    private func echo(_ probe: PWSpeedProbe) {
+        var message = PWClientMessage()
+        message.speedEcho.id = probe.id
+        message.speedEcho.fill = Data(count: min(Int(probe.answerBytes), Limits.speedChunkBytes))
+        send(message)
+    }
+
     private func sendPing() {
         var message = PWClientMessage()
         message.ping.nonce = UInt64.random(in: 1...UInt64.max)
@@ -1497,6 +1508,8 @@ public actor Connection {
             } else {
                 streamFailed(terminalID, error.error)
             }
+        case .speedProbe(let probe):
+            echo(probe)
         case .goodbye:
             closeTransport()
         case .welcome, .reject, nil:

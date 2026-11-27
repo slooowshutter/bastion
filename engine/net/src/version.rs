@@ -491,6 +491,21 @@ mod tests {
     }
 
     #[test]
+    fn e2001_the_commands_of_part_20_need_protocol_2() {
+        for body in [Body::ReadTailnet(pb::ReadTailnet {}), Body::TestLink(pb::TestLink::default())] {
+            let command = pb::Command {
+                command_id: String::new(),
+                body: Some(body),
+            };
+            assert_eq!(
+                check_command(1, &command).expect_err("version 1").code,
+                pb::ErrorCode::InvalidArgument
+            );
+            assert!(check_command(2, &command).is_ok());
+        }
+    }
+
+    #[test]
     fn e1903_the_commands_of_part_19_need_protocol_2() {
         let bodies = [
             Body::ReadMachineHealth(pb::ReadMachineHealth {}),

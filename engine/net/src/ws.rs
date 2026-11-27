@@ -399,6 +399,13 @@ impl TailscaleIdentity {
     }
 }
 
+impl TailscaleIdentity {
+    /// The `tailscale` program that `load` found.
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+}
+
 impl PeerIdentity for TailscaleIdentity {
     async fn is_owner(&self, peer: SocketAddr) -> bool {
         // One answer of Tailscale counts for a short time, so a peer that
@@ -490,7 +497,7 @@ const WHOIS_KEPT: Duration = Duration::from_secs(30);
 /// How long a run of the `tailscale` program may take.
 const TAILSCALE_WAIT: Duration = Duration::from_secs(5);
 
-async fn json_of(program: &str, arguments: &[&str]) -> Result<serde_json::Value, EngineError> {
+pub(crate) async fn json_of(program: &str, arguments: &[&str]) -> Result<serde_json::Value, EngineError> {
     let run = tokio::process::Command::new(program)
         .args(arguments)
         .stdin(std::process::Stdio::null())
