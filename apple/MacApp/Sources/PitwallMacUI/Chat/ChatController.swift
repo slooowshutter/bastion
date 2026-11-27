@@ -329,11 +329,13 @@ public final class ChatController {
     }
 
     /// The state of a chat that this app holds: of a chat with a pane
-    /// from its stream, or a sample of the fixture mode.
-    private func state(of chatID: String) -> ChatState? {
+    /// from its stream, or a sample of the fixture mode. By host and chat:
+    /// after a move both hosts list the chat under its ID (CONTRACTS-8.md
+    /// 7.11), and the pane of one copy holds nothing of the other.
+    private func state(of chatID: String, onHost hostID: String?) -> ChatState? {
         if let sample = sampleState(chatID) { return sample }
         // Before the first reset of its stream the state says nothing.
-        if let state = slots[chatID]?.model?.state, !state.chat.chatID.isEmpty { return state }
+        if let slot = slots[chatID], slot.chat.hostID == hostID, let state = slot.model?.state, !state.chat.chatID.isEmpty { return state }
         return nil
     }
 
@@ -372,7 +374,7 @@ public final class ChatController {
     }
 
     private func markSeen(_ chat: ShownChat) {
-        let newest = max(record(of: chat)?.lastSeq ?? 0, state(of: chat.chatID)?.lastSeq ?? 0)
+        let newest = max(record(of: chat)?.lastSeq ?? 0, state(of: chat.chatID, onHost: chat.hostID)?.lastSeq ?? 0)
         guard newest > seenSeq(chat.chatID) else { return }
         seen[chat.chatID] = newest
         storeSeen(chat.chatID)
@@ -417,13 +419,14 @@ public final class ChatController {
         chats(ofWorkspace: chat.workspaceID, onHost: chat.hostID).first { $0.chatID == chat.chatID }
     }
 
-    /// The dot of one chat. For a chat whose state this app holds, the
-    /// state is newer than the record of the host list, and it knows if the
-    /// last turn failed.
-    public func dot(of chat: PWChat) -> AgentDot {
+    /// The dot of one chat of `hostID`. For a chat whose state this app
+    /// holds, the state is newer than the record of the host list, and it
+    /// knows if the last turn failed. `hostID` `nil`: the host of its
+    /// workspace's live copy (after a move both hosts list it).
+    public func dot(of chat: PWChat, onHost hostID: String? = nil) -> AgentDot {
         var chat = chat
         var failed = false
-        if let state = state(of: chat.chatID) {
+        if let state = state(of: chat.chatID, onHost: hostID ?? self.hostID(ofWorkspace: chat.workspaceID)) {
             chat.state = state.sessionState
             chat.lastSeq = max(chat.lastSeq, state.lastSeq)
             chat.pendingApprovals = UInt32(clamping: state.approvals.count)
@@ -439,7 +442,7 @@ public final class ChatController {
 
     /// The dot of a workspace: of all its chats.
     public func dot(ofWorkspace workspaceID: String, onHost hostID: String) -> AgentDot {
-        AgentDot.of(workspace: chats(ofWorkspace: workspaceID, onHost: hostID).map { dot(of: $0) })
+        AgentDot.of(workspace: chats(ofWorkspace: workspaceID, onHost: hostID).map { dot(of: $0, onHost: hostID) })
     }
 
     /// Every chat in the order of the rail, with its dot: the hosts in
@@ -451,13 +454,15 @@ public final class ChatController {
         for host in currentHosts() {
             // An archived workspace is not in the rail: its chats do not count.
             let rows = WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows)
+            let hostID = host.chip.id
             for row in rows {
-                for chat in chats(ofWorkspace: row.id, onHost: host.chip.id) {
+                for chat in chats(ofWorkspace: row.id, onHost: hostID) {
                     // The tool of the oldest approval: known for the chats on the screen.
-                    let tool = slots[chat.chatID] != nil ? (state(of: chat.chatID)?.approvals.first?.request.toolName ?? "") : ""
+                    let onScreen = slots[chat.chatID]?.chat.hostID == hostID
+                    let tool = onScreen ? (state(of: chat.chatID, onHost: hostID)?.approvals.first?.request.toolName ?? "") : ""
                     out.append(
                         ChatDotInfo(
-                            id: chat.chatID, workspaceID: row.id, workspaceName: row.name, chatTitle: chat.title, dot: dot(of: chat),
+                            id: chat.chatID, workspaceID: row.id, workspaceName: row.name, chatTitle: chat.title, dot: dot(of: chat, onHost: hostID),
                             approvalTool: tool))
                 }
             }
@@ -503,7 +508,9 @@ public final class ChatController {
             shell.setHeaderCenter(nil, width: 0)
         } else {
             // A nested chat sits right after its parent (CONTRACTS-4.md 11.6).
-            let tabs = NestedRuns.ordered(chats).map { ChatTab(id: $0.chat.chatID, title: $0.chat.title, dot: dot(of: $0.chat), depth: $0.depth, orphan: $0.orphan) }
+            let tabs = NestedRuns.ordered(chats).map {
+                ChatTab(id: $0.chat.chatID, title: $0.chat.title, dot: dot(of: $0.chat, onHost: selection.hostID), depth: $0.depth, orphan: $0.orphan)
+            }
             if header.tabs.tabs != tabs { header.tabs.tabs = tabs }
             if header.tabs.selectedID != shown?.chatID { header.tabs.selectedID = shown?.chatID }
             // Card A42: the arrow of the agent menu, for a host with a registry.
@@ -928,7 +935,7 @@ public final class ChatController {
     private func shellKey(_ slot: ChatPaneSlot) -> ShellKey {
         let record = self.record(of: slot.chat)
         return ShellKey(
-            dot: record.map { dot(of: $0) } ?? .idle, retrying: record.map { isRetrying($0, onHost: slot.chat.hostID) } ?? false)
+            dot: record.map { dot(of: $0, onHost: slot.chat.hostID) } ?? .idle, retrying: record.map { isRetrying($0, onHost: slot.chat.hostID) } ?? false)
     }
 
     /// The state of a chat with a pane changed. Its pane is drawn again.
