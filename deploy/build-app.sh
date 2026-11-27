@@ -30,11 +30,16 @@ xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Release -de
     -skipPackagePluginValidation -skipMacroValidation clean build > "$repo/apple/MacApp/.build/xcode-release.log" 2>&1 \
     || { tail -20 "$repo/apple/MacApp/.build/xcode-release.log" >&2; exit 1; }
 app="$repo/apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app"
-# The certificate of deploy/signing-keychain.sh, when this Mac has it. An
-# ad-hoc app is a new program to the Keychain at each build, so each update
-# asked again for the host tokens (26 Nov). Its helpers are signed already.
+# The Keychain knows an app with no team by its exact build (partition
+# cdhash:), so each update asked again for the host tokens. A Developer ID
+# of the team makes every build the same app to it (teamid:). Without one,
+# the certificate of deploy/signing-keychain.sh still keeps privacy grants.
+# Its helpers are signed already.
+devid="$(security find-identity -v -p codesigning | awk '/"Developer ID Application: / { print $2; exit }')"
 keychain="$HOME/Library/Keychains/pitwall-signing.keychain-db"
-if [ -f "$keychain" ]; then
+if [ -n "$devid" ]; then
+    codesign --force --sign "$devid" --identifier dev.pitwall.mac --timestamp=none "$app"
+elif [ -f "$keychain" ]; then
     security unlock-keychain -p "" "$keychain"
     codesign --force --sign "Pitwall Engine Signing" --identifier dev.pitwall.mac --timestamp=none "$app"
 fi
