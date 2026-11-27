@@ -54,9 +54,9 @@ public enum WorkspaceAction: Equatable, Sendable, CaseIterable {
         case .archive:
             nil
         case .commitAndPush:
-            "Commit every change in this workspace with a short message that says what changed, then push this branch to origin. If a hook fails, fix the cause and try again. Never use --no-verify or a plain --force."
+            "Commit every change in this workspace with a short message that says what changed, then push this branch to origin. If origin has commits that this branch does not have: when they are only this branch's commits from before a rebase, push with --force-with-lease --force-if-includes; else merge them in first, then push. If a hook fails, fix the cause and try again. Never use --no-verify or a plain --force."
         case .push:
-            "Push this branch to origin. If origin has commits that this branch does not have, merge them in first, then push. Never use --no-verify or a plain --force."
+            "Push this branch to origin. If origin has commits that this branch does not have: when they are only this branch's commits from before a rebase, push with --force-with-lease --force-if-includes; else merge them in first, then push. Never use --no-verify or a plain --force."
         case .createPullRequest:
             "Open a pull request of this branch into <base> with gh. First commit and push anything that is left. Give it a short title, and a body that says what changed and how it was tested. Then tell me its number."
         case .resolveConflicts:

@@ -94,11 +94,11 @@ private func git(
     #expect(prompt(.archive) == nil, "Archive opens the archive sheet, with no prompt")
     #expect(
         prompt(.commitAndPush)
-            == "Commit every change in this workspace with a short message that says what changed, then push this branch to origin. If a hook fails, fix the cause and try again. Never use --no-verify or a plain --force."
+            == "Commit every change in this workspace with a short message that says what changed, then push this branch to origin. If origin has commits that this branch does not have: when they are only this branch's commits from before a rebase, push with --force-with-lease --force-if-includes; else merge them in first, then push. If a hook fails, fix the cause and try again. Never use --no-verify or a plain --force."
     )
     #expect(
         prompt(.push)
-            == "Push this branch to origin. If origin has commits that this branch does not have, merge them in first, then push. Never use --no-verify or a plain --force."
+            == "Push this branch to origin. If origin has commits that this branch does not have: when they are only this branch's commits from before a rebase, push with --force-with-lease --force-if-includes; else merge them in first, then push. Never use --no-verify or a plain --force."
     )
     #expect(
         prompt(.createPullRequest)
