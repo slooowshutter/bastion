@@ -63,9 +63,8 @@ struct ProjectIcon: Equatable {
         "music.note", "camera", "paintpalette", "gamecontroller", "dumbbell", "cart", "book", "map",
     ]
 
-    /// Notion's colors of a page icon (grey, brown, orange, yellow, green, blue, purple, pink, red): Notion's own,
-    /// the same in every theme, as the contract keeps Notion's tones.
-    static let colors: [UInt32] = [0x9B9B9B, 0xBA856F, 0xE99A5C, 0xCA9849, 0x64B886, 0x5E9BDD, 0xA57BD9, 0xD46A9F, 0xE0675F]
+    /// Notion's colors of a page icon (`SidebarMetrics.iconColors`).
+    static let colors = SidebarMetrics.iconColors
 
     /// The icon of the project `projectID`. FNV-1a over its bytes picks the glyph, and what is left of it the color:
     /// Swift's own hash changes at each run, this one never.
@@ -77,7 +76,7 @@ struct ProjectIcon: Equatable {
         let glyphs = UInt64(symbols.count)
         let symbol = symbols[Int(hash % glyphs)]
         let color = colors[Int((hash / glyphs) % UInt64(colors.count))]
-        return ProjectIcon(symbol: symbol, color: NSColor(srgbHex: color))
+        return ProjectIcon(symbol: symbol, color: SidebarMetrics.iconColor(color))
     }
 
     /// A workspace whose project the app does not know: a page in the soft text, as the web's `FileText`.

@@ -106,7 +106,7 @@ private func css(_ shadow: Shadow) -> String {
 
 @Test func a901_tokensAreTheWebsForEveryThemeAndChange() throws {
     let rows = try golden().rows
-    #expect(rows.count == 84)
+    #expect(rows.count == 88)
     for row in rows {
         let theme = try #require(Themes.named(row.theme))
         let tokens = StyleTokens(ThemeLook(theme, custom: try custom(row.custom)))

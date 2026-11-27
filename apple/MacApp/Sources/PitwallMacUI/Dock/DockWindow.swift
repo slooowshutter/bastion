@@ -182,7 +182,7 @@ final class DockRootView: NSView {
 
     override func layout() {
         super.layout()
-        let bar = statusBar == nil ? 0 : StatusBarLook.height
+        let bar = statusBar?.height ?? 0
         let banner = newerHost == nil ? 0 : DockNewerHostView.height
         newerHost?.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: banner)
         let retry = retryBanner == nil ? 0 : DockRetryBannerView.height

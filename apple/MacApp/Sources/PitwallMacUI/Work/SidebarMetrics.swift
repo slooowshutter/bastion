@@ -6,6 +6,15 @@ import AppKit
 // `--theme-button-radius` rounds every button; colors are the theme's (`SidebarColors`).
 
 enum SidebarMetrics {
+    // MARK: Project icons
+
+    /// Notion's colors of a page icon (grey, brown, orange, yellow, green, blue, purple, pink, red): Notion's own,
+    /// the same in every theme, as the contract keeps Notion's tones.
+    static let iconColors: [UInt32] = [0x9B9B9B, 0xBA856F, 0xE99A5C, 0xCA9849, 0x64B886, 0x5E9BDD, 0xA57BD9, 0xD46A9F, 0xE0675F]
+
+    /// One of `iconColors` as a color.
+    static func iconColor(_ hex: UInt32) -> NSColor { NSColor(srgbHex: hex) }
+
     // MARK: The top (213-242)
 
     /// `px-2 pt-2`: the top and the side of everything, the list and the footer too.
