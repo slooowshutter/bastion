@@ -6,6 +6,12 @@ import SwiftUI
 // drawing of each theme on its card, as the web draws them (v11-palette.tsx:
 // `ThemePreview`, `ThemeSwatch`). Pictures from the tokens, not the real dock.
 
+/// Part 22, card A2202. The Notion shape's `shadow` (theme-explorer.tsx 82), `inset 0 -2px` in the text color, which the
+/// web's window in small draws as it is, in the corners of the tab.
+private enum NotionPreviewMetrics {
+    static let edge: CGFloat = 2
+}
+
 /// The band of an inset shadow with no blur: the shape less itself moved by `offset` and shrunk by `inset`.
 private struct InsetBand: Shape {
     let radius: CGFloat
@@ -253,6 +259,11 @@ struct ThemePreview: View {
                 Spacer(minLength: 0)
                 Rectangle().fill(accent).frame(height: 2 * SettingsMetrics.line).offset(y: SettingsMetrics.line)
             }
+        case .notion:
+            // The band of `inset 0 -2px text` in the tab's round corners, as the web's preview draws it.
+            InsetBand(radius: tokens.corner(tokens.spec.tabRadius, height: height), offset: CGSize(width: 0, height: -NotionPreviewMetrics.edge), inset: 0)
+                .fill(Color(tokens.text), style: FillStyle(eoFill: true))
+                .clipShape(tabShape(height: height))
         case .none:
             EmptyView()
         }
@@ -376,8 +387,9 @@ struct ThemeSwatch: View {
                 .frame(width: front, height: height)
                 .background {
                     switch look.shape {
-                    case .underline:
-                        VStack { Spacer(minLength: 0); Rectangle().fill(Color(colors.accent)).frame(height: edge) }
+                    case .underline, .notion:
+                        // `inset 0 -2px`: the accent under Underline's tab, the text under Notion's.
+                        VStack { Spacer(minLength: 0); Rectangle().fill(Color(look.shape == .notion ? colors.text : colors.accent)).frame(height: edge) }
                     case .cursor, .framed:
                         Color(look.shape == .cursor ? tokens.work : colors.raised)
                             .overlay(alignment: .top) { Rectangle().fill(Color(colors.accent)).frame(height: edge) }

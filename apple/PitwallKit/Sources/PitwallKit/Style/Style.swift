@@ -72,7 +72,7 @@ public struct RGB: Sendable, Hashable, Codable {
 
 /// How the tabs of a theme look, and the corners of its panels.
 public enum TabShape: String, CaseIterable, Codable, Sendable {
-    case cursor, framed, soft, capsule, underline, affect
+    case cursor, framed, soft, capsule, underline, affect, notion
 }
 
 /// Panels apart on the window color, or flush with one line between them.
@@ -110,6 +110,9 @@ public enum TabEdge: Sendable, Hashable {
     case outline
     /// `underline`: the accent, 1 point, under the tab, on the line of the bar.
     case underline
+    /// `notion`: a line of 2 points with round ends, under the tab and on the line of the bar, a little in from
+    /// each side (theme-explorer.css): the text color in the group in front, the quiet text in another.
+    case notion
 }
 
 /// What fills the tab in front: the web's `active` of a shape.
@@ -153,6 +156,8 @@ public struct ShapeSpec: Sendable, Hashable {
             return ShapeSpec(label: "Card", note: "Outlined tabs with soft corners", panelRadius: 16, tabRadius: 9, tabMarginBlock: 8, tabMarginInline: 2, buttonRadius: 9, edge: .outline, activeFill: .raised, split: .gap, gap: 8, bar: 44)
         case .underline:
             return ShapeSpec(label: "Underline", note: "A colored line under the tab in front", panelRadius: 6, tabRadius: 0, tabMarginBlock: 0, tabMarginInline: 2, buttonRadius: 5, edge: .underline, activeFill: .clear, split: .line, gap: 8, bar: 35)
+        case .notion:
+            return ShapeSpec(label: "Notion", note: "Quiet tabs with a line in the text color under the one in front", panelRadius: 0, tabRadius: 6, tabMarginBlock: 6, tabMarginInline: 1, buttonRadius: 6, edge: .notion, activeFill: .clear, split: .line, gap: 8, bar: 40)
         }
     }
 }
@@ -430,7 +435,7 @@ public enum Themes {
     public static let tintAlpha: Double = 0.05
     public static let pressAlpha: Double = 0.09
 
-    /// The 21 themes of the web, in its order, with its exact ids, names,
+    /// The 22 themes of the web, in its order, with its exact ids, names,
     /// notes, shapes, colors and faces. The first is the default.
     public static let all: [ThemeDef] = catalog
 

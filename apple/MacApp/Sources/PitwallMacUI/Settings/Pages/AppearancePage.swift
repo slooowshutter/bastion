@@ -7,6 +7,7 @@ import SwiftUI
 // art reads (`DockTabArt`), and "Motion", which every place that moves reads (`Motion`). The web's other rows are
 // left out: every theme is dark ("Light or dark"), and only SF Pro ships ("Interface font").
 // Card A951: "Chat text size", which the chat's list and composer read (`chatSize`), in the web's place.
+// Part 22, card A2202: "Layout" (CONTRACTS-22.md 2.1), the first row, which writes `layout`.
 
 extension SettingsPage {
     static let appearance = appearance(settings: nil)
@@ -134,6 +135,14 @@ extension AppearanceSettings: SettingsStore {
     }
 }
 
+extension AppearanceSettings {
+    /// Part 22, card A2202. What the Layout row does with the choice clicked, by the web's value; a value it does not
+    /// offer changes nothing.
+    func pickLayout(_ value: String) {
+        if let layout = PageLayout(rawValue: value) { self.layout = layout }
+    }
+}
+
 /// Part 22 (CONTRACTS-22.md 2.1). How a page is built: Classic (cards) or Notion (Notion's style, our pages:
 /// `design/notion-layout.md`). The raw value is the web's.
 enum PageLayout: String, CaseIterable, Sendable {
@@ -143,7 +152,7 @@ enum PageLayout: String, CaseIterable, Sendable {
 /// One row of the page: the web's `Setting`, in its words and order.
 struct AppearanceRow: Identifiable, Sendable {
     enum Control: Sendable {
-        case toggle, motion, chatSize
+        case toggle, motion, chatSize, layout
     }
 
     let key: AppearanceSettings.Key
@@ -166,14 +175,26 @@ struct AppearanceRow: Identifiable, Sendable {
         ThemeChoice(value: Motion.Choice.full.rawValue, label: "Full"),
     ]
 
+    /// Part 22, card A2202. The choices of "Layout", the web's `layouts` (notion-layout/store.ts), in the order of `PageLayout`.
+    static let layouts = [
+        ThemeChoice(value: PageLayout.classic.rawValue, label: "Classic", note: "Cards and panels, as the pages were first drawn."),
+        ThemeChoice(value: PageLayout.notion.rawValue, label: "Notion", note: "Notion's style on our own pages: clean rows, tags, callouts and toggles."),
+    ]
+
     /// Card A951. The choices of "Chat text size", as the web names them, in points.
     static let chatSizes = [
         ThemeChoice(value: "13", label: "Small"), ThemeChoice(value: "13.5", label: "Default"), ThemeChoice(value: "14.5", label: "Large"),
         ThemeChoice(value: "15.5", label: "Larger"),
     ]
 
-    /// In the web's order: "Chat text size" after the web's two rows the Mac leaves out.
+    /// In the web's order: "Layout" after "Light or dark", "Chat text size" after "Interface font", the two rows
+    /// the Mac leaves out.
     static let all: [AppearanceRow] = [
+        // The web's keywords, and "classic", its other choice, so that the search finds it by either name.
+        AppearanceRow(
+            key: .layout, label: "Layout",
+            description: "How pages are built. Notion draws them in Notion's style: clean rows, tags, callouts and toggles, with few boxes.",
+            keywords: "notion page design system cards table classic", control: .layout),
         AppearanceRow(key: .chatSize, label: "Chat text size", description: nil, keywords: "font zoom bigger smaller", control: .chatSize),
         AppearanceRow(
             key: .tabCounts, label: "Counts on tabs", description: "The number of changed files and passed checks, beside the name of their tab.",
@@ -245,6 +266,10 @@ private struct AppearanceRowView: View {
             case .motion:
                 SegmentedControl(choices: AppearanceRow.motions, value: settings.motion.rawValue, label: row.label, tokens: tokens) { value in
                     if let choice = Motion.Choice(rawValue: value) { settings.motion = choice }
+                }
+            case .layout:
+                SegmentedControl(choices: AppearanceRow.layouts, value: settings.layout.rawValue, label: row.label, tokens: tokens) {
+                    settings.pickLayout($0)
                 }
             }
         }

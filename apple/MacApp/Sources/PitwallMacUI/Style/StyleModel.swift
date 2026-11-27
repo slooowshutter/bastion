@@ -38,9 +38,12 @@ public final class StyleModel {
     /// The values of the theme in front, with its changes. Computed again only when the settings change.
     public private(set) var tokens: StyleTokens
 
-    /// Puts this theme in front. An id that no theme has changes nothing and posts nothing.
+    /// Puts this theme in front. An id that no theme has changes nothing and posts nothing. Part 22, card A2202: the Notion
+    /// theme is a preset of its colors, its tabs and the Notion layout, as the web's `setTheme`: picking it, also
+    /// again, sets the app's layout to Notion; another theme keeps the layout.
     public func select(_ themeID: String) {
         guard Themes.named(themeID) != nil else { return }
+        if themeID == "notion" { AppearanceSettings.current.layout = .notion }
         var next = settings
         next.themeID = themeID
         apply(next)
