@@ -171,7 +171,7 @@ enum AccountRow: String, CaseIterable, Identifiable, Sendable {
         case .accounts: "Accounts"
         case .addAccount: "Add an account"
         case .accountChange: "Change account at a limit"
-        case .continueAtReset: "Continue after a reset"
+        case .continueAtReset: "Automatically restart after a limit"
         case .login: "GitHub login"
         case .newLogin: "New login"
         case .tools: "Tools"
@@ -188,7 +188,7 @@ enum AccountRow: String, CaseIterable, Identifiable, Sendable {
         case .accounts: "The agents’ accounts, in the order chats use them."
         case .addAccount: "A chat uses it once the accounts above it are at their limit."
         case .accountChange: "Automatic: a chat at a limit goes on with the next account that has room. Manual: it waits until you choose."
-        case .continueAtReset: "When every account is at its limit, a chat goes on by itself a minute after the limit resets, even a weekly one. Off: it waits until you continue it."
+        case .continueAtReset: "When every account is at its limit, a chat restarts by itself a minute after the limit resets, even a weekly one. Each chat can change it on its limit card. Off: it waits until you restart it."
         case .login: "Pull requests, reviews and checks of its projects come from it."
         case .newLogin: "Opens a terminal where you run gh auth login."
         case .tools: "What the agents of its chats may use, unless a workspace says otherwise."
@@ -1028,7 +1028,7 @@ struct AccountLimitRows: View {
         keywords: "rate limit change account automatic manual organization")
 }
 
-/// To-do 23 (CONTRACTS-6.md 9.4): "Continue after a reset", a switch that sends the organization at once.
+/// To-do 23 (CONTRACTS-6.md 9.4): "Automatically restart after a limit", a switch that sends the organization at once.
 private struct ContinueAtResetRow: View {
     let content: AccountPageContent
     let source: AccountSource

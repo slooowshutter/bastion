@@ -142,7 +142,7 @@ public enum OrganizationSettingsID {
     public static let newAccountName = "organization.newAccountName"
     public static let addAccount = "organization.addAccount"
     public static let accountChange = "organization.accountChange"
-    /// To-do 23: "Continue after a reset", `Organization.continue_at_reset`.
+    /// To-do 23: "Automatically restart after a limit", `Organization.continue_at_reset`.
     public static let continueAtReset = "organization.continueAtReset"
     public static let github = "organization.github"
     public static let login = "organization.login"

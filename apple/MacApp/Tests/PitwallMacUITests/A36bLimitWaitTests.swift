@@ -92,7 +92,7 @@ private let boxWidth = Theme.Chat.composerMaxWidth
     await rig.stop()
 }
 
-/// To-do 23: "Continue after a reset" is a switch of the Account page, on for an empty value, which sends "off".
+/// To-do 23: "Automatically restart after a limit" is a switch of the Account page, on for an empty value, which sends "off".
 @MainActor @Test func t23_continueAfterAResetIsASwitchOfTheOrganization() async throws {
     var organization = a949Work()
     organization.continueAtReset = ""
@@ -100,7 +100,7 @@ private let boxWidth = Theme.Chat.composerMaxWidth
     let host = try await rig.connect()
     let window = try A949Window(source: rig.source)
     defer { window.finish() }
-    #expect(AccountRow.continueAtReset.label == "Continue after a reset")
+    #expect(AccountRow.continueAtReset.label == "Automatically restart after a limit")
     let button = try #require(find(try window.root, OrganizationSettingsID.continueAtReset) as? ProjectsSwitchButton)
     #expect(button.isOn && button.isEnabled, "empty is on")
     button.performClick(nil)

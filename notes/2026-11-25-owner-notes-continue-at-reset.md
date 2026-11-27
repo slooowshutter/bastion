@@ -25,3 +25,15 @@ Answer: read "isnted" as "instead". The switch now says "Go on by itself at 3:41
 > actually 'automatically restart at'
 
 Answer: the switch now says "Automatically restart at 3:41 PM", and "Automatically restart" when the time of the reset is not known.
+
+## cr-5, 27 Nov 2026: merge develop, run the gate
+
+> well merged once the 11 new commeits are here no? and the full gate has run too
+
+Answer: develop merged (8 files in conflict, resolved: the field numbers 19 and 20 of `Chat` were already kept for to-do 23 on develop; migration 0016 runs after part 17's 0021). The Settings switch now says "Automatically restart after a limit", to match the switch of the limit card. Full gate run on the merged tree.
+
+## cr-6, 27 Nov 2026: a card of the app, not of the conversation
+
+> Um, also do we have a message in the chat from the app like a specific UI or like a specific card that says that like this is about the computer? About the app and not the conversation itself that just say like we automatically switch the accounts we can tell the user when this happens?
+
+Answer: today the engine writes a notice, drawn as one grey line in the chat: "Now on account b", "Back on account a: its limit reset", "The limit reset: this chat goes on by itself." Nothing marks it as Bastion's rather than the agent's, and the line does not say why the account changed.
