@@ -88,14 +88,12 @@ struct DashboardState: Equatable, Sendable {
     /// archived workspaces left out). A workspace that moved lives on another host: its chats are left out, and a
     /// chat that two hosts list counts once.
     ///
-    /// Card A955c. After a move both hosts list the same chats (CONTRACTS-8.md 7.11), and the rail gives each copy
-    /// its own dot, the hosts in their order: the k-th dot of a chat is of the k-th host whose rail lists it. The copy
-    /// kept is the first whose workspace did not move away, with its own dot: the live chat on the target host.
+    /// After a move the rail lists only the live host's copy (CONTRACTS-8.md 7.11).
     @MainActor
     static func make(hosts: [WorkHost], dots: [ChatDotInfo]) -> DashboardState {
         var listing: [String: [Int]] = [:]
         for (index, host) in hosts.enumerated() {
-            let rows = Set(WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows).map(\.id))
+            let rows = Set(ChatController.liveChatRows(in: host.work).map(\.id))
             for chat in host.work.chats where rows.contains(chat.workspaceID) { listing[chat.chatID, default: []].append(index) }
         }
         var copies: [String: Int] = [:]

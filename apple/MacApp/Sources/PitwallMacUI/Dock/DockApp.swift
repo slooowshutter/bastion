@@ -56,7 +56,7 @@ public final class DockAppHost: AppHost {
     let reviewHost: DockReviewHost
     /// Card A923. The tab Search, on the review's hosts.
     let search: SearchController
-    private let style: StyleModel
+    let style: StyleModel
     private let store: DockStore?
     private var dock: DockView { controller.dock }
     private var root: DockRootView { controller.root }

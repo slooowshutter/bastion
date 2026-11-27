@@ -446,11 +446,6 @@ impl Decoder {
         ))
     }
 
-    /// The item of a tool call of the open turn, from what the state keeps.
-    fn tool_call_item(&self, item_id: &str, status: pb::ToolStatus, output: &str) -> pb::Item {
-        self.state.call_item_with(item_id, status, output)
-    }
-
     // ------------------------------------------------------------ notes
 
     fn push_note(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
@@ -1053,43 +1048,7 @@ impl Decoder {
             .unwrap_or((None, false, None, false));
         let reason = get_str(result, "stopReason");
         let mut events = Vec::new();
-        // Every tool call with no last status (8.4).
-        let calls: Vec<String> = self
-            .state
-            .turn
-            .as_ref()
-            .map(|turn| turn.tool_calls.keys().cloned().collect())
-            .unwrap_or_default();
-        for item_id in calls {
-            let item = self.tool_call_item(&item_id, pb::ToolStatus::Cancelled, "");
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                &item_id,
-                raw_ref,
-                Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-            ));
-        }
-        // Every pending approval (8.4).
-        let approvals: Vec<String> = self
-            .state
-            .turn
-            .as_ref()
-            .map(|turn| turn.approvals.keys().cloned().collect())
-            .unwrap_or_default();
-        for request_id in approvals {
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::ApprovalResolved(pb::ApprovalResolved {
-                    request_id,
-                    outcome: pb::ApprovalOutcome::Cancelled as i32,
-                    by: pb::ApprovalBy::Agent as i32,
-                }),
-            ));
-        }
+        notes_events::cancel_at_turn_end(&self.state, &turn_id, ts_ms, raw_ref, &mut events);
         // The amounts of the turn, left out for the stop reason `cancelled`.
         if error.is_some() || reason != "cancelled" {
             let entry = self.turn_usage(result.get("usage"), had_tool_call, cost_before, cost_seen);

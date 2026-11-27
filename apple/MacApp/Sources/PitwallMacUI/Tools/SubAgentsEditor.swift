@@ -1,16 +1,8 @@
 import AppKit
 import PitwallKit
 
-// Card A405. The sub-agents tab of the organization settings
-// (CONTRACTS-4.md 11.7, 12.1, 12.2, 12.5): the list of the sub-agents of one
-// organization by family, and the edit form. The view gives actions; the
-// wiring (card A408) sends the commands and puts the tab into
-// `OrganizationSettingsSheet`. Every color, size and font comes from
-// `Theme`.
-//
-// The prompt of the `host` stream is empty (12.2): the form of a sub-agent
-// that exists waits for `read_subagent` before it shows a prompt, and never
-// saves an empty prompt over a real one.
+// The AppKit editor and the Settings page share the sub-agent draft and its commands.
+// The native editor keeps the control types and identifiers exposed by SubAgentsID.
 
 /// One row of the list.
 public enum SubAgentsRow: Equatable, Sendable {
@@ -269,15 +261,17 @@ public enum SubAgentsID {
 /// exists) sends `.remove`; "Cancel" sends `.cancel`.
 public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSComboBoxDelegate {
     public var model: SubAgentsModel {
-        get { current }
-        set { apply(newValue) }
+        get { state.model }
+        set {
+            let previous = state.form
+            state.take(newValue)
+            refresh(previous: previous)
+        }
     }
 
     public var onAction: (@MainActor (SubAgentsAction) -> Void)?
 
-    private var current: SubAgentsModel
-    /// The copy of `model.form` that the owner types into.
-    private var form: SubAgentForm?
+    private let state: SubAgentsState
 
     // The list.
     private let listView = FlippedView()
@@ -316,10 +310,11 @@ public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDeleg
     private var toolsView: NSTextView? { toolsScroll.documentView as? NSTextView }
 
     public init(model: SubAgentsModel) {
-        current = model
+        state = SubAgentsState(model: model) { _ in }
         super.init(frame: .zero)
+        state.sender = { [weak self] action in self?.onAction?(action) }
         build()
-        apply(model)
+        refresh(previous: nil)
     }
 
     @available(*, unavailable)
@@ -340,7 +335,7 @@ public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDeleg
 
     private func build() {
         addButton.identifier = id(SubAgentsID.add)
-        addButton.onPress = { [weak self] in self?.onAction?(.add) }
+        addButton.onClick = state.add
 
         rowsScroll.drawsBackground = false
         rowsScroll.borderType = .noBorder
@@ -382,17 +377,11 @@ public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDeleg
         toolsHint.identifier = id(SubAgentsID.formToolsHint)
 
         saveButton.identifier = id(SubAgentsID.save)
-        saveButton.onPress = { [weak self] in
-            guard let self, let form = self.form, form.validate().isEmpty else { return }
-            self.onAction?(.upsert(form.subagent()))
-        }
+        saveButton.onClick = state.save
         removeButton.identifier = id(SubAgentsID.remove)
-        removeButton.onPress = { [weak self] in
-            guard let self, let form = self.form, !form.isNew else { return }
-            self.onAction?(.remove(subagentID: form.subagentID))
-        }
+        removeButton.onClick = state.remove
         cancelButton.identifier = id(SubAgentsID.cancel)
-        cancelButton.onPress = { [weak self] in self?.onAction?(.cancel) }
+        cancelButton.onClick = state.cancel
 
         for view in [listTitle, addButton, rowsScroll] { listView.addSubview(view) }
         for view in [formTitle, nameLabel, nameField, familyLabel, familyPopup, descriptionLabel, descriptionField,
@@ -431,31 +420,22 @@ public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDeleg
 
     // MARK: the model
 
-    private func apply(_ new: SubAgentsModel) {
-        current = new
-        switch (new.form, form) {
-        case (nil, _):
-            form = nil
-        case (let incoming?, var copy?) where incoming.subagentID == copy.subagentID:
-            // The prompt that arrived is taken; what was typed stays.
-            if incoming.promptLoaded, !copy.promptLoaded {
-                copy.prompt = incoming.prompt
-                copy.promptLoaded = true
-                form = copy
-                syncPrompt()
-            }
-        case (let incoming?, _):
-            form = incoming
+    private func refresh(previous: SubAgentForm?) {
+        if state.form?.subagentID != previous?.subagentID {
             syncAll()
+        } else if previous?.promptLoaded == false, state.form?.promptLoaded == true {
+            // Keep the field editor and insertion point when only the pending prompt arrives.
+            syncPrompt()
         }
-        errorLabel.stringValue = new.error
+        errorLabel.stringValue = model.error
+        errorLabel.isHidden = model.error.isEmpty
         rebuildRows()
         updateState()
     }
 
     private func rebuildRows() {
         for view in rowViews { view.removeFromSuperview() }
-        rowViews = current.rows.map { row in
+        rowViews = model.rows.map { row in
             switch row {
             case .family(let title, let enabled):
                 let label = shellLabel(title, font: Theme.Font.ui(12, .semibold), color: enabled ? Theme.Color.soft : Theme.Color.mute)
@@ -464,7 +444,7 @@ public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDeleg
             case .subagent(let subagentID, let name, let detail):
                 let button = SubAgentsRowButton(name: name, detail: detail)
                 button.identifier = id(SubAgentsID.row(subagentID))
-                button.onPress = { [weak self] in self?.onAction?(.read(subagentID: subagentID)) }
+                button.onClick = { [state] in state.open(subagentID) }
                 return button
             }
         }
@@ -474,7 +454,7 @@ public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDeleg
 
     /// Puts every control of the form in line with the copy.
     private func syncAll() {
-        guard let form else { return }
+        guard let form = state.form else { return }
         nameField.stringValue = form.name
         descriptionField.stringValue = form.description
         modelCombo.stringValue = form.model
@@ -483,7 +463,7 @@ public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDeleg
     }
 
     private func syncPrompt() {
-        guard let form, let view = promptView else { return }
+        guard let form = state.form, let view = promptView else { return }
         if form.promptLoaded {
             view.string = form.prompt
             view.textColor = Theme.Color.text
@@ -498,9 +478,9 @@ public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDeleg
     /// What follows from the copy: the pop-up, the model hints, the problems
     /// and the buttons.
     private func updateState() {
-        listView.isHidden = form != nil
-        formView.isHidden = form == nil
-        guard let form else {
+        listView.isHidden = state.form != nil
+        formView.isHidden = state.form == nil
+        guard let form = state.form else {
             needsLayout = true
             return
         }
@@ -513,11 +493,11 @@ public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDeleg
             modelCombo.addItems(withObjectValues: hints)
         }
 
-        let problems = form.validate()
+        let problems = state.problems
         problemsLabel.stringValue = problems.joined(separator: "\n")
         problemsLabel.isHidden = problems.isEmpty
         saveButton.isEnabled = problems.isEmpty
-        removeButton.isHidden = form.isNew
+        removeButton.isHidden = !state.showsRemove
         formTitle.stringValue = form.isNew ? "New sub-agent" : "Sub-agent"
         needsLayout = true
     }
@@ -526,35 +506,35 @@ public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDeleg
 
     @objc private func familyChosen(_ sender: NSMenuItem) {
         guard let family = sender.representedObject as? String else { return }
-        form?.family = family
+        state.change { $0.family = family }
         updateState()
     }
 
     public func controlTextDidChange(_ notification: Notification) {
-        guard form != nil, let field = notification.object as? NSTextField else { return }
+        guard let field = notification.object as? NSTextField else { return }
         if field === nameField {
-            form?.name = field.stringValue
+            state.change { $0.name = field.stringValue }
         } else if field === descriptionField {
-            form?.description = field.stringValue
+            state.change { $0.description = field.stringValue }
         } else if field === modelCombo {
-            form?.model = field.stringValue
+            state.change { $0.model = field.stringValue }
         }
         updateState()
     }
 
     public func comboBoxSelectionDidChange(_ notification: Notification) {
         // The text of the box is not yet the choice at this point.
-        guard form != nil, let choice = modelCombo.objectValueOfSelectedItem as? String else { return }
-        form?.model = choice
+        guard let choice = modelCombo.objectValueOfSelectedItem as? String else { return }
+        state.change { $0.model = choice }
         updateState()
     }
 
     public func textDidChange(_ notification: Notification) {
-        guard form != nil, let view = notification.object as? NSTextView else { return }
-        if view === promptView, form?.promptLoaded == true {
-            form?.prompt = view.string
+        guard let view = notification.object as? NSTextView else { return }
+        if view === promptView, state.form?.promptLoaded == true {
+            state.change { $0.prompt = view.string }
         } else if view === toolsView {
-            form?.toolsText = view.string
+            state.change { $0.toolsText = view.string }
         }
         updateState()
     }
@@ -581,7 +561,7 @@ public final class SubAgentsEditor: NSView, NSTextFieldDelegate, NSTextViewDeleg
         let errorHeight = wrappedHeight(errorLabel, width: width)
         errorLabel.isHidden = errorHeight == 0
 
-        if form == nil {
+        if state.form == nil {
             listTitle.frame = NSRect(x: pad, y: pad, width: max(0, width - 80), height: Theme.Sheet.titleHeight)
             let addWidth = addButton.fittedWidth
             addButton.frame = NSRect(x: bounds.width - pad - addWidth, y: pad - 4, width: addWidth, height: Theme.Sheet.buttonHeight)
@@ -674,25 +654,17 @@ private func subAgentsField() -> NSTextField {
     return field
 }
 
-/// A pill button. It reports a press through `onPress`; the owner sets
-/// `isEnabled`.
+/// A pill button in the sheet’s colors.
 @MainActor
-private final class SubAgentsButton: NSButton {
+private final class SubAgentsButton: ShellButton {
     enum Kind { case plain, main, destroy }
 
-    var onPress: (@MainActor () -> Void)?
     private let kind: Kind
 
     init(title: String, kind: Kind = .plain) {
         self.kind = kind
         super.init(frame: .zero)
         self.title = title
-        isBordered = false
-        setButtonType(.momentaryChange)
-        focusRingType = .none
-        target = self
-        action = #selector(fire)
-        wantsLayer = true
         layer?.cornerRadius = Theme.Sheet.buttonRadius
         applyLook()
     }
@@ -724,17 +696,12 @@ private final class SubAgentsButton: NSButton {
             attributes: [.font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium), .foregroundColor: color]
         )
     }
-
-    @objc private func fire() {
-        onPress?()
-    }
 }
 
 /// A sub-agent of the list: a control, with its name at the left and its
 /// detail at the right.
 @MainActor
-private final class SubAgentsRowButton: NSButton {
-    var onPress: (@MainActor () -> Void)?
+private final class SubAgentsRowButton: ShellButton {
     private let nameLabel: NSTextField
     private let detailLabel: NSTextField
 
@@ -742,12 +709,6 @@ private final class SubAgentsRowButton: NSButton {
         nameLabel = shellLabel(name, font: Theme.Font.ui(13), color: Theme.Color.text)
         detailLabel = shellLabel(detail, font: Theme.Font.ui(Theme.Sheet.metaSize), color: Theme.Color.mute)
         super.init(frame: .zero)
-        title = ""
-        isBordered = false
-        setButtonType(.momentaryChange)
-        focusRingType = .none
-        target = self
-        action = #selector(fire)
         addSubview(nameLabel)
         addSubview(detailLabel)
     }
@@ -755,14 +716,6 @@ private final class SubAgentsRowButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("this row is made in code")
-    }
-
-    override var isFlipped: Bool { true }
-
-    /// The labels do not take the click: the whole row is the control.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let local = convert(point, from: superview)
-        return bounds.contains(local) ? self : nil
     }
 
     override func layout() {
@@ -773,9 +726,5 @@ private final class SubAgentsRowButton: NSButton {
         let detailHeight = fittedSize(detailLabel).height
         nameLabel.frame = NSRect(x: 8, y: (bounds.height - nameHeight) / 2, width: nameWidth, height: nameHeight)
         detailLabel.frame = NSRect(x: bounds.width - detailWidth - 8, y: (bounds.height - detailHeight) / 2, width: detailWidth, height: detailHeight)
-    }
-
-    @objc private func fire() {
-        onPress?()
     }
 }

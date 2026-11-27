@@ -34,6 +34,8 @@ public enum StreamName: Equatable, Hashable, Sendable {
     case host
     /// "term:<terminal_id>"
     case terminal(String)
+    /// "git:<workspace_id>" (part 2)
+    case git(String)
     /// "session:<chat_id>" (part 3)
     case session(String)
     /// "device" (part 4): the requests of the device tool for the device of
@@ -58,6 +60,7 @@ public enum StreamName: Equatable, Hashable, Sendable {
         guard parts.count == 2, PitwallID.isValid(String(parts[1])) else { return nil }
         switch parts[0] {
         case "term": self = .terminal(String(parts[1]))
+        case "git": self = .git(String(parts[1]))
         case "session": self = .session(String(parts[1]))
         case "talk": self = .talk(String(parts[1]))
         default: return nil
@@ -69,6 +72,7 @@ public enum StreamName: Equatable, Hashable, Sendable {
         switch self {
         case .host: return "host"
         case .terminal(let id): return "term:\(id)"
+        case .git(let id): return "git:\(id)"
         case .session(let id): return "session:\(id)"
         case .device: return "device"
         case .talk(let id): return "talk:\(id)"

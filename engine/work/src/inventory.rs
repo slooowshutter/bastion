@@ -38,11 +38,6 @@ use crate::chats::accounts::{account_folder, kind_accounts};
 use crate::engine::{Engine, Inner, failed, now_ms, workspace_env, workspace_folder};
 use crate::mcp_servers::check_server;
 
-// The lead wires these in the start paths after E1203 merges
-// (CONTRACTS-12.md 9.4).
-#[allow(unused_imports)]
-pub(crate) use others::{codex_off_flags, opencode_off_mcp};
-
 /// The four keys of 9.2, resolved.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Keys {

@@ -1104,7 +1104,7 @@ public actor Connection {
         gitHandles[handle] = workspaceID
         var message = PWClientMessage()
         message.subscribe.handle = UInt32(handle)
-        message.subscribe.stream = "git:\(workspaceID)"
+        message.subscribe.stream = StreamName.git(workspaceID).name
         send(message)
     }
 

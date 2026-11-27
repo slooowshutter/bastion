@@ -26,7 +26,7 @@ use super::session::{Session, SessionKey, Slot};
 use super::{Flow, Found, Inventories, Target, keep, lock, row_name};
 use crate::agent_check::engine_env;
 use crate::chats::accounts::{account_folder, config_folder};
-use crate::chats::claude_program;
+use crate::chats::claude_program_async;
 use crate::engine::{Engine, failed, now_ms};
 
 type Live = OwnedMutexGuard<Option<Session>>;
@@ -395,7 +395,12 @@ impl Engine {
             return Err(EngineError::not_found(format!("{} has no plugin {plugin}", target.entry.name)));
         }
         let verb = if on { "enable" } else { "disable" };
-        let argv = [self.inv_claude_path()?, "plugin".to_string(), verb.to_string(), plugin.to_string()];
+        let argv = [
+            claude_program_async(self.paths()).await?,
+            "plugin".to_string(),
+            verb.to_string(),
+            plugin.to_string(),
+        ];
         let ran = run_short(&argv, &target.folder, &self.inv_claude_env(target), self.agent_waits().status)
             .await
             .map_err(|cause| {
@@ -470,7 +475,7 @@ impl Engine {
                     state.sessions.end(&slot);
                     return Err(failed(ErrorCode::FailedPrecondition, "The engine is stopping."));
                 }
-                let spec = self.inv_claude_spec(target)?;
+                let spec = self.inv_claude_spec(target).await?;
                 let started = Session::start(&spec, self.agent_waits().init_max, &slot).await;
                 let session = started.map_err(|cause| {
                     // A session that did not start holds no place.
@@ -510,18 +515,14 @@ impl Engine {
 
     /// Claude as a chat starts it (9.1): the same program, the variables of
     /// the workspace, the config folder of the account; no hub, no debug file.
-    fn inv_claude_spec(&self, target: &Target) -> Result<Spec, EngineError> {
+    async fn inv_claude_spec(&self, target: &Target) -> Result<Spec, EngineError> {
         Ok(Spec {
-            program: vec![self.inv_claude_path()?],
+            program: vec![claude_program_async(self.paths()).await?],
             cwd: target.folder.clone(),
             env: target.env.clone(),
             config_dir: account_folder(&self.inner.options.home, "claude", &target.keys.account),
             ..Spec::default()
         })
-    }
-
-    fn inv_claude_path(&self) -> Result<String, EngineError> {
-        claude_program(self.paths())
     }
 
     /// The variables of a `claude plugin …` command: those of the engine
@@ -544,7 +545,7 @@ impl Engine {
     /// `claude plugin list --json`.
     async fn inv_claude_plugin_list(&self, target: &Target) -> Result<Vec<PluginRow>, String> {
         let argv = [
-            self.inv_claude_path().map_err(|error| error.message)?,
+            claude_program_async(self.paths()).await.map_err(|error| error.message)?,
             "plugin".to_string(),
             "list".to_string(),
             "--json".to_string(),
@@ -565,7 +566,7 @@ impl Engine {
         let deadline = Instant::now() + INVENTORY_WAIT;
         let mut listed = self.inv_claude_plugin_list(target).await?;
         listed.truncate(INVENTORY_ITEMS_MAX);
-        let program = self.inv_claude_path().map_err(|error| error.message)?;
+        let program = claude_program_async(self.paths()).await.map_err(|error| error.message)?;
         let env = self.inv_claude_env(target);
         let config = config_folder(&self.inner.options.home, &target.keys.account);
         let mut plugins = Vec::with_capacity(listed.len());

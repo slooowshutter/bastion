@@ -660,8 +660,6 @@ impl Engine {
     /// 7.8 step 12, 8.1). A chat that is a chat of the engine already (step
     /// 12 that runs again) is left as it is. A journal that does not open is
     /// the error.
-    // Not used until card E807b is merged: it calls this at step 12.
-    #[allow(dead_code)]
     pub(crate) async fn load_one_chat(&self, row: ChatRow) -> Result<(), EngineError> {
         if self.chats().all.lock().map_err(super::poisoned)?.contains_key(&row.chat_id) {
             return Ok(());
@@ -800,6 +798,40 @@ mod tests {
         assert_ne!(off, start(&[]).digest());
         assert_ne!(off, start(&[("pencil", false)]).digest(), "turned back on");
         assert_ne!(off, start(&[("notion", true), ("pencil", true)]).digest());
+    }
+
+    #[test]
+    fn e1202_codex_launch_validates_only_disabled_servers_present_in_the_config() {
+        use pitwall_agent::codex::wire::{ArgsError, ChatArgs, chat_args_with_tools};
+
+        let tools = ToolStart {
+            disallowed: Vec::new(),
+            agents_json: String::new(),
+            too_large: false,
+            offered: Vec::new(),
+            read_only: Vec::new(),
+            server_choices: vec![("local".into(), true), ("invalid.name".into(), true)],
+            mode: pb::ApprovalMode::Auto,
+        };
+        let launch = |configured: &[String]| {
+            let servers = tools.servers_off(configured);
+            chat_args_with_tools(
+                &ChatArgs {
+                    rest: &[],
+                    owner_servers: &servers,
+                    tool: "/bin/pitwall",
+                    root: "/root",
+                    chat_id: "chat",
+                    profile: &[],
+                    model_provider: "",
+                },
+                &tools.disallowed,
+            )
+        };
+        let args = launch(&["local".into(), "enabled".into()]).expect("valid flags");
+        assert!(args.iter().any(|arg| arg == "mcp_servers.local.enabled=false"));
+        assert!(!args.iter().any(|arg| arg.contains("mcp_servers.enabled.")));
+        assert!(matches!(launch(&["invalid.name".into()]), Err(ArgsError::ServerName(name)) if name == "invalid.name"));
     }
 
     /// CONTRACTS-12.md 9.6: the same tools in another approval mode give

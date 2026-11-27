@@ -544,8 +544,10 @@ impl Registry {
                 return stored.result.clone();
             }
         }
-        if let Some(stored) = self.stored_in_store(&command_id) {
-            return stored;
+        match self.stored_in_store(&command_id) {
+            Ok(Some(stored)) => return stored,
+            Ok(None) => {}
+            Err(error) => return error_result(command_id, error),
         }
         let Some(body) = command.body else {
             return error_result(command_id, EngineError::invalid("the command has no body"));
@@ -1134,7 +1136,8 @@ impl Registry {
             collect(&state)
         });
         if let Some(store) = &self.inner.options.store {
-            if let Err(error) = write_to_store(store, &data) {
+            let ttl = self.inner.options.result_ttl.as_millis() as u64;
+            if let Err(error) = write_to_store(store, &data, ttl) {
                 tracing::error!(%error, "the terminals cannot be written to the store");
             }
             return;
@@ -1157,21 +1160,20 @@ impl Registry {
     }
 
     /// A result that an engine before this one stored.
-    fn stored_in_store(&self, command_id: &str) -> Option<pb::CommandResult> {
-        let store = self.inner.options.store.as_ref()?;
-        let ttl = self.inner.options.result_ttl.as_millis() as u64;
-        let bytes = match store.lock() {
-            Ok(store) => store.stored_result(command_id, now_ms(), ttl),
-            Err(_) => return None,
+    fn stored_in_store(&self, command_id: &str) -> Result<Option<pb::CommandResult>, EngineError> {
+        let Some(store) = &self.inner.options.store else {
+            return Ok(None);
         };
-        match bytes {
-            Ok(Some(bytes)) => pb::CommandResult::decode(bytes.as_slice()).ok(),
-            Ok(None) => None,
-            Err(error) => {
-                tracing::warn!(%error, "a stored command result cannot be read from the store");
-                None
-            }
-        }
+        let ttl = self.inner.options.result_ttl.as_millis() as u64;
+        let bytes = store
+            .lock()
+            .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?
+            .stored_result(command_id, now_ms(), ttl)?;
+        bytes
+            .map(|bytes| {
+                pb::CommandResult::decode(bytes.as_slice()).map_err(|error| EngineError::internal("a stored command result", error))
+            })
+            .transpose()
     }
 
     // ---------------------------------------------------------- the Keeper
@@ -1435,7 +1437,7 @@ fn load_from_store(store: &SharedStore, options: &RegistryOptions) -> Result<(St
 /// Makes the store hold exactly the terminals of `data`, and its results.
 // ponytail: every write puts every terminal and every result again. Fine for
 // tens of terminals. Write only what changed if an engine ever holds thousands.
-fn write_to_store(store: &SharedStore, data: &StateFileData) -> Result<(), EngineError> {
+fn write_to_store(store: &SharedStore, data: &StateFileData, ttl_ms: u64) -> Result<(), EngineError> {
     let store = store
         .lock()
         .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
@@ -1449,7 +1451,7 @@ fn write_to_store(store: &SharedStore, data: &StateFileData) -> Result<(), Engin
     }
     for record in &data.results {
         if let Some(bytes) = b64_decode(&record.result) {
-            store.store_result(&record.command_id, record.at_ms, &bytes)?;
+            store.store_result_with_ttl(&record.command_id, record.at_ms, ttl_ms, &bytes)?;
         }
     }
     Ok(())

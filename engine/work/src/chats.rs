@@ -693,30 +693,19 @@ fn config_dir(home: &std::path::Path, account: &str) -> Option<PathBuf> {
     (account != "a").then(|| home.join(format!(".claude-{account}")))
 }
 
-/// The first `claude` that can run in a `PATH`.
-fn find_in_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(path)
-        .map(|folder| folder.join("claude"))
-        .find(|program| std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0))
+/// The configured Claude executable (CONTRACTS-5.md 3.4), or the first one on PATH.
+pub fn claude_program(paths: &pitwall_core::Paths) -> Result<String, EngineError> {
+    codex::configured_program(paths, AGENT, AGENT)
+        .map(|program| program.to_string_lossy().into_owned())
+        .ok_or_else(|| EngineError::not_found("claude is not installed: no executable is configured or on the PATH"))
 }
 
-/// The program of the agent: `claude_path` of `state/settings.json`, else
-/// the first `claude` in the `PATH` of this process (section 6.2).
-pub fn claude_program(paths: &pitwall_core::Paths) -> Result<String, EngineError> {
-    let named = std::fs::read(paths.settings_file())
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .and_then(|settings| settings["claude_path"].as_str().map(str::to_string));
-    if let Some(named) = named {
-        return Ok(named);
-    }
-    std::env::var_os("PATH")
-        .and_then(|path| find_in_path(&path))
-        .map(|program| program.to_string_lossy().into_owned())
-        .ok_or_else(|| {
-            EngineError::not_found("claude is not installed: it is not in the PATH, and state/settings.json names no claude_path")
-        })
+/// Looks up Claude without blocking the async runtime on the settings file or PATH.
+pub async fn claude_program_async(paths: &pitwall_core::Paths) -> Result<String, EngineError> {
+    let paths = paths.clone();
+    tokio::task::spawn_blocking(move || claude_program(&paths))
+        .await
+        .map_err(|error| EngineError::internal("the program of Claude", error))?
 }
 
 /// The title that a chat gets from its first prompt: the first line of its
@@ -1760,7 +1749,9 @@ impl Engine {
     async fn start_claude(&self, chat: &Arc<Chat>, st: &mut State, prep: ClaudePrep, token: u64) -> Result<(), Failed> {
         let ClaudePrep { agent, below } = prep;
         let tools = self.tool_start(&st.row).await.map_err(Failed::retry)?;
-        let program = claude_program(self.paths()).map_err(|error| claude_failed(error, true))?;
+        let program = claude_program_async(self.paths())
+            .await
+            .map_err(|error| claude_failed(error, true))?;
         let mut spec = self.agent_spec(st, &tools, program).map_err(Failed::retry)?;
         let checked = match &st.start {
             Some(start) => tracing::info_span!(parent: start.step_span(), "claude_checked"),
@@ -4392,6 +4383,48 @@ mod start_stop_tests {
     use super::world::codex_world::{CodexWorld, notices};
     use super::world::write;
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e57_check_agent_and_chat_start_run_the_same_configured_claude() -> Result<(), Box<dyn std::error::Error>> {
+        use pitwall_protocol::pb::command::Body;
+        use std::os::unix::fs::PermissionsExt;
+
+        let world = CodexWorld::new("text", &[]).await;
+        let program = world.bin.join("review-claude");
+        let marker = world.bin.join("review-claude-started");
+        let script = r#"#!/bin/sh
+case "$1" in --version) echo '2.1.322'; exit 0 ;; esac
+case " $* " in *" --permission-prompt-tool "*) touch "${0%/*}/review-claude-started" ;; esac
+"#;
+        tokio::fs::write(&program, script).await?;
+        tokio::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).await?;
+        let config = world.w.top.join("root/state/settings.json");
+        tokio::fs::write(&config, json!({ "agent_paths": { "claude": program } }).to_string()).await?;
+        let status = world
+            .run(Body::CheckAgent(pb::CheckAgent {
+                agent_id: AGENT.into(),
+                account: String::new(),
+            }))
+            .await;
+        assert!(
+            matches!(status, Ok(pb::command_result::Result::AgentStatus(ref status)) if status.found && status.version == "2.1.322"),
+            "{status:?}"
+        );
+
+        // A conflicting legacy path must not divert the real chat launch.
+        tokio::fs::write(
+            config,
+            json!({ "agent_paths": { "claude": program }, "claude_path": world.bin.join("missing") }).to_string(),
+        )
+        .await?;
+        let chat = world.chat_of(AGENT, "").await.map_err(|error| error.message)?;
+        world.send(&chat.chat_id, "one").await;
+        world
+            .wait_listed(&chat.chat_id, "configured Claude executable was launched", |_| marker.exists())
+            .await;
+        world.w.engine.stop_agents().await;
+        Ok(())
+    }
 
     /// The flags of the replay agent of Codex (19.2).
     const FLAGS: [&str; 2] = ["--hub-ready", "--only-hub"];

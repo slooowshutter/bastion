@@ -91,7 +91,7 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
     /// photo ID becomes the name of a file, so any other is dropped, and
     /// the drop logged with where it came from.
     static func valid(_ photos: [PhoneIdeaPhoto], of origin: String) -> [PhoneIdeaPhoto] {
-        let kept = photos.filter { PitwallID.isValid($0.photoID) }
+        let kept = photos.filter { SharedInbox.isPhotoID($0.photoID) }
         if kept.count < photos.count {
             ideasLog.error("\(photos.count - kept.count, privacy: .public) photo(s) from \(origin, privacy: .public) dropped: not a lower-case UUID")
         }

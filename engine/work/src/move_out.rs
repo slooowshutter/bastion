@@ -480,8 +480,6 @@ impl Engine {
     /// must not hold it. `moved_to_host_id` is cleared too (7.3 step 1). A
     /// move whose `move_out_finish` began (its intent at step 6) is
     /// finished.
-    // Called by the card E806c once it is built.
-    #[allow(dead_code)]
     pub(crate) async fn move_out_back(&self, move_id: &str) -> Result<pb::Workspace, EngineError> {
         let no_such = || EngineError::not_found(format!("no move {move_id} of this host as source"));
         // The folder of the move is built from the ID: nothing else may name it.

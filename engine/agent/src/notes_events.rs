@@ -357,6 +357,33 @@ fn note_restore(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option
     vec![make(ts_ms, &state.turn_id(), "", raw_ref, Body::Checkpoint(checkpoint))]
 }
 
+/// A turn result cancels unfinished calls first, then the approvals still waiting on the agent.
+pub(crate) fn cancel_at_turn_end(state: &impl NoteState, turn_id: &str, ts_ms: u64, raw_ref: Option<pb::RecordRef>, events: &mut Events) {
+    for item_id in state.open_calls() {
+        let item = state.call_item(&item_id, pb::ToolStatus::Cancelled);
+        events.push(make(
+            ts_ms,
+            turn_id,
+            &item_id,
+            raw_ref,
+            Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
+        ));
+    }
+    for request_id in state.approvals() {
+        events.push(make(
+            ts_ms,
+            turn_id,
+            "",
+            raw_ref,
+            Body::ApprovalResolved(pb::ApprovalResolved {
+                request_id,
+                outcome: pb::ApprovalOutcome::Cancelled as i32,
+                by: pb::ApprovalBy::Agent as i32,
+            }),
+        ));
+    }
+}
+
 fn note_exit(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
     let turn_id = state.turn_id();
     let mut events = Vec::new();

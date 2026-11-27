@@ -211,6 +211,10 @@ pub(crate) struct Sides {
 /// with the cause in the log. Blocking: an async caller runs it in
 /// `spawn_blocking` (`Engine::agent_program`).
 pub(crate) fn program_of(paths: &pitwall_core::Paths, agent: &pb::Agent) -> Option<PathBuf> {
+    configured_program(paths, &agent.agent_id, agent.command.first().map_or("", String::as_str))
+}
+
+pub(super) fn configured_program(paths: &pitwall_core::Paths, agent_id: &str, command0: &str) -> Option<PathBuf> {
     let file = paths.settings_file();
     let settings = match std::fs::read(&file) {
         Ok(raw) => serde_json::from_slice::<Value>(&raw)
@@ -222,8 +226,7 @@ pub(crate) fn program_of(paths: &pitwall_core::Paths, agent: &pb::Agent) -> Opti
             None
         }
     };
-    let command0 = agent.command.first().map_or("", String::as_str);
-    find_program(&agent.agent_id, command0, settings.as_ref(), std::env::var_os("PATH").as_deref())
+    find_program(agent_id, command0, settings.as_ref(), std::env::var_os("PATH").as_deref())
 }
 
 /// The provider of an entry (17.2). Empty: none.

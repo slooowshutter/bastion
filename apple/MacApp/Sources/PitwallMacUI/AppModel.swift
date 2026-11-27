@@ -423,6 +423,10 @@ public final class AppModel {
     /// Shows a chat: its workspace is selected, and the chat in it.
     public func showChat(_ chatID: String, inWorkspace workspaceID: String) {
         guard let hostID = chat.hostID(ofWorkspace: workspaceID) else { return }
+        showChat(chatID, inWorkspace: workspaceID, onHost: hostID)
+    }
+
+    func showChat(_ chatID: String, inWorkspace workspaceID: String, onHost hostID: String) {
         chat.show(chatID, inWorkspace: workspaceID)
         work.show(workspaceID: workspaceID, onHost: hostID)
         chat.focusComposer()
@@ -462,12 +466,12 @@ public final class AppModel {
     /// "Next Unread" (cmd-J): the next chat that needs the owner, then
     /// the unread ones, then the failed ones (CONTRACTS-6.md section 8).
     public func showNextUnread() {
-        let rail = chat.railDots()
-        guard let next = NextUnread.next(rail: rail, currentChatID: chat.shown?.chatID), let info = rail.first(where: { $0.id == next }) else {
+        let rail = chat.railChats()
+        guard let next = NextUnread.next(rail: rail.map(\.dot), currentChatID: chat.shown?.chatID), let info = rail.first(where: { $0.dot.id == next }) else {
             NSSound.beep()
             return
         }
-        showChat(info.id, inWorkspace: info.workspaceID)
+        showChat(info.dot.id, inWorkspace: info.dot.workspaceID, onHost: info.hostID)
     }
 
     /// The menu of the host chip of the header: "Screen Sharing" for a

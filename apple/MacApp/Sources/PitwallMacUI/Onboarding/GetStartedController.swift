@@ -81,9 +81,15 @@ public final class GetStartedController {
     }
     public weak var dock: (any GetStartedDock)? {
         didSet {
+            NotificationCenter.default.removeObserver(self, name: StyleModel.didChange, object: nil)
+            view.style = (dock as? DockAppHost)?.style
+            if let style = view.style {
+                NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+            }
             dock?.onGetStartedClosed = { [weak self] in self?.closedByPerson() }
         }
     }
+    private var styleUpdateQueued = false
     private let defaults: UserDefaults?
     /// The first start was looked at: the tab opened, or was not wanted.
     public private(set) var decided = false
@@ -115,14 +121,14 @@ public final class GetStartedController {
     public init(defaults: UserDefaults?) {
         self.defaults = defaults
         view.onAction = { [weak self] action in self?.send(action) }
-        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: nil)
     }
 
     public var isOpen: Bool { dock?.isGetStartedOpen ?? false }
 
     /// The panel of the dock: the view, on the lit work color.
     public var panel: DockPanel {
-        DockPanel(id: Self.panelID, title: GetStartedText.tabTitle, isWork: true, view: view)
+        view.applyColorsIfNeeded()
+        return DockPanel(id: Self.panelID, title: GetStartedText.tabTitle, isWork: true, view: view)
     }
 
     /// Help → Get Started: the tab comes back, in front, as it was left.
@@ -133,9 +139,14 @@ public final class GetStartedController {
     }
 
     @objc private func styleChanged(_ note: Notification) {
-        // After the window put the new theme in `Theme.style`.
+        view.needsColorUpdate = true
+        guard isOpen, view.superview != nil, !styleUpdateQueued else { return }
+        styleUpdateQueued = true
+        // The dock installs the latest tokens before the next main-queue turn.
         DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.view.applyColors() }
+            guard let self else { return }
+            self.styleUpdateQueued = false
+            if self.isOpen, self.view.superview != nil { self.view.applyColorsIfNeeded() }
         }
     }
 

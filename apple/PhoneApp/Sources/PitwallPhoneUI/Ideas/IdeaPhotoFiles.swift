@@ -1,5 +1,4 @@
 import Foundation
-import PitwallKit
 
 // Card A1501 (CONTRACTS-15.md 4.2). `idea-photos/` in the folder of the
 // phone: the JPEG of each photo of an idea, written the moment it is added,
@@ -32,13 +31,13 @@ struct IdeaPhotoFiles: Sendable {
     /// Where the bytes of `photoID` are. Throws `invalidID` for an ID that
     /// is not a lower-case UUID ("../x", a slash, anything else).
     func file(_ photoID: String) throws -> URL {
-        guard PitwallID.isValid(photoID) else { throw IdeaPhotoFilesError.invalidID }
+        guard SharedInbox.isPhotoID(photoID) else { throw IdeaPhotoFilesError.invalidID }
         return url.appendingPathComponent("\(photoID).jpg")
     }
 
     /// False for an invalid ID too.
     func has(_ photoID: String) -> Bool {
-        guard PitwallID.isValid(photoID) else { return false }
+        guard SharedInbox.isPhotoID(photoID) else { return false }
         return FileManager.default.fileExists(atPath: url.appendingPathComponent("\(photoID).jpg").path)
     }
 

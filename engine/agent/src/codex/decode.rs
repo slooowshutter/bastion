@@ -686,41 +686,7 @@ impl Decoder {
     ) -> Events {
         let turn_id = self.turn_id();
         let mut events = Vec::new();
-        let calls: Vec<String> = self
-            .state
-            .turn
-            .as_ref()
-            .map(|turn| turn.calls.keys().cloned().collect())
-            .unwrap_or_default();
-        for item_id in calls {
-            let item = self.state.call_item_of(&item_id, pb::ToolStatus::Cancelled);
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                &item_id,
-                raw_ref,
-                Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-            ));
-        }
-        let approvals: Vec<String> = self
-            .state
-            .turn
-            .as_ref()
-            .map(|turn| turn.approvals.keys().cloned().collect())
-            .unwrap_or_default();
-        for request_id in approvals {
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::ApprovalResolved(pb::ApprovalResolved {
-                    request_id,
-                    outcome: pb::ApprovalOutcome::Cancelled as i32,
-                    by: pb::ApprovalBy::Agent as i32,
-                }),
-            ));
-        }
+        notes_events::cancel_at_turn_end(&self.state, &turn_id, ts_ms, raw_ref, &mut events);
         if let Some(usage) = self.turn_usage_event(ts_ms, raw_ref) {
             events.push(usage);
         }

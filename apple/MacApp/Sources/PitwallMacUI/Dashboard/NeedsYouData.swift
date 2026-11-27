@@ -340,24 +340,15 @@ extension NeedsYouItem {
         .map(\.element)
     }
 
-    /// The state of a chat that the app holds for this host: a sample of the fixture, or the chat's pane, when that
-    /// pane is of this very chat of this host (`ChatController.state(in:)` finds a chat by its ID alone).
-    @MainActor
-    static func heldState(_ shown: ShownChat, in chat: ChatController) -> ChatState? {
-        if let sample = chat.sampleState(shown.chatID), !sample.chat.chatID.isEmpty { return sample }
-        guard let slot = chat.slots[shown.chatID], slot.chat == shown, let state = slot.model?.state, !state.chat.chatID.isEmpty else { return nil }
-        return state
-    }
-
     @MainActor
     private static func item(_ agent: DashboardAgent, chat: ChatController?, host: WorkHost?, reader: NeedsYouReader) -> NeedsYouItem {
         let shown = ShownChat(hostID: agent.hostID, workspaceID: agent.workspaceID, chatID: agent.id)
         let workspace = host?.work.workspaces.first { $0.workspaceID == agent.workspaceID }
         let project = host?.work.projects.first { $0.projectID == workspace?.projectID }?.name ?? ""
         let hostName = host?.chip.name ?? ""
-        let offReason = chat?.movedReason(of: shown)
+        let offReason = chat?.answerUnavailableReason(in: shown)
         let record = chat?.record(of: shown)
-        let held = chat.flatMap { heldState(shown, in: $0) }
+        let held = chat?.heldState(ofChat: shown.chatID, onHost: shown.hostID)
         let read = held.map { reader.read($0, key: NeedsYouKey.item(agent.hostID, agent.id), timeZone: chat?.timeZone ?? .current, locale: chat?.locale ?? .current) }
         let rows = read?.rows ?? []
         func make(_ kind: Kind, said: String = "") -> NeedsYouItem {

@@ -293,7 +293,7 @@ pub fn check_host_key(paths: &Paths) -> Check {
 /// asks the vendor nothing: it uses no usage of an account.
 // ponytail: the PATH of this command, as for `tools`.
 async fn claude(paths: &Paths) -> Check {
-    let program = match pitwall_work::chats::claude_program(paths) {
+    let program = match pitwall_work::chats::claude_program_async(paths).await {
         Ok(program) => program,
         Err(error) => return failed("claude", format!("{}. No chat can run", error.message)),
     };

@@ -236,6 +236,19 @@ impl Store {
         Ok(())
     }
 
+    /// Records a completed execution, replacing only a result that had expired.
+    /// A stale snapshot or a second write within the same window keeps the first result.
+    pub fn store_result_with_ttl(&self, command_id: &str, at_ms: u64, ttl_ms: u64, result: &[u8]) -> Result<()> {
+        let cutoff = into_i64(at_ms.saturating_sub(ttl_ms), "cutoff")?;
+        self.conn().execute(
+            "INSERT INTO command_result (command_id, at_ms, result) VALUES (?1, ?2, ?3)
+             ON CONFLICT(command_id) DO UPDATE SET at_ms = excluded.at_ms, result = excluded.result
+             WHERE command_result.at_ms < ?4",
+            params![command_id, into_i64(at_ms, "at_ms")?, result, cutoff],
+        )?;
+        Ok(())
+    }
+
     /// Removes every result that is older than `ttl_ms` at `now_ms`, and
     /// returns how many.
     pub fn prune_results(&self, now_ms: u64, ttl_ms: u64) -> Result<usize> {
@@ -371,6 +384,23 @@ mod tests {
         // The same line for the prune: exactly the limit keeps it.
         assert_eq!(store.prune_results(1_500, 500).expect("prune at the limit"), 0);
         assert_eq!(store.prune_results(1_501, 500).expect("prune past the limit"), 1);
+    }
+
+    #[test]
+    fn e18_a_reused_result_id_replays_the_first_result_in_each_window() -> Result<()> {
+        let store = store();
+        let id = new_id();
+        let ttl = pitwall_core::limits::COMMAND_RESULT_TTL.as_millis() as u64;
+        store.store_result(&id, 0, b"original")?;
+        store.store_result_with_ttl(&id, ttl, ttl, b"duplicate")?;
+        assert_eq!(store.stored_result(&id, ttl, ttl)?.as_deref(), Some(b"original".as_slice()));
+        assert_eq!(store.stored_result(&id, ttl + 1, ttl)?, None);
+
+        store.store_result_with_ttl(&id, ttl + 1, ttl, b"new")?;
+        store.store_result_with_ttl(&id, 0, ttl, b"stale snapshot")?;
+        store.store_result_with_ttl(&id, ttl + 2, ttl, b"duplicate")?;
+        assert_eq!(store.stored_result(&id, ttl + 2, ttl)?.as_deref(), Some(b"new".as_slice()));
+        Ok(())
     }
 
     #[test]

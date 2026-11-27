@@ -632,6 +632,14 @@ public enum ChatRows {
             }
         }
 
+        // A late assistant item can name the model of an already completed turn.
+        var modelByTurn: [String: String] = [:]
+        for entry in state.entries {
+            if case .item(let item) = entry.body, item.kind == .assistantText, !item.model.isEmpty {
+                modelByTurn[entry.turnID] = item.model
+            }
+        }
+        var restorePoint: UInt32?
         for entry in state.entries {
             placeNested(before: entry.tsMs)
             switch entry.body {
@@ -649,7 +657,8 @@ public enum ChatRows {
                     if item.synthetic {
                         rows.append(.notice(syntheticNotice(item)))
                     } else {
-                        rows.append(.user(userRow(entry: entry, item: item, entries: state.entries, time: formatTime(entry.tsMs))))
+                        rows.append(.user(userRow(item: item, restorePoint: restorePoint, time: formatTime(entry.tsMs))))
+                        restorePoint = nil
                     }
                 case .assistantText:
                     let blocks = ChatMarkdown.blocks(item.text)
@@ -674,6 +683,9 @@ public enum ChatRows {
                 row.subject = notice.subject
                 rows.append(.notice(row))
             case .checkpoint(let checkpoint):
+                if checkpoint.kind == .beforePrompt && !checkpoint.restored {
+                    restorePoint = checkpoint.n
+                }
                 if checkpoint.restored {
                     flush()
                     rows.append(.restored(RestoredRow(id: entry.id, gapAbove: .none, n: checkpoint.n, savedAs: checkpoint.savedAs, text: restoredText(checkpoint))))
@@ -681,7 +693,8 @@ public enum ChatRows {
             case .turn(let turn):
                 if let completed = turn.completed {
                     flush()
-                    rows.append(.turnEnd(turnEndRow(entry: entry, turn: turn, completed: completed, entries: state.entries, time: formatTime(entry.tsMs))))
+                    let model = modelByTurn[entry.turnID] ?? turn.usage.first?.model ?? ""
+                    rows.append(.turnEnd(turnEndRow(entry: entry, model: model, completed: completed, time: formatTime(entry.tsMs))))
                 }
             case .start(let steps):
                 flush()
@@ -765,7 +778,7 @@ public enum ChatRows {
         return formatter
     }
 
-    private static func userRow(entry: ChatEntry, item: PWItem, entries: [ChatEntry], time: String) -> UserRow {
+    private static func userRow(item: PWItem, restorePoint: UInt32?, time: String) -> UserRow {
         var blocks: [ChatTextBlock] = []
         var attachments: [AttachmentChip] = []
         for block in item.blocks {
@@ -778,24 +791,7 @@ public enum ChatRows {
                 break
             }
         }
-        return UserRow(id: item.itemID, gapAbove: .none, time: time, blocks: blocks, attachments: attachments, restorePoint: restorePoint(entries: entries, forID: entry.id))
-    }
-
-    private static func restorePoint(entries: [ChatEntry], forID id: String) -> UInt32? {
-        guard let start = entries.lastIndex(where: { $0.id == id }) else { return nil }
-        var index = start - 1
-        while index >= 0 {
-            switch entries[index].body {
-            case .checkpoint(let checkpoint):
-                if checkpoint.kind == .beforePrompt && !checkpoint.restored { return checkpoint.n }
-            case .item(let item):
-                if item.kind == .userMessage && !item.synthetic { return nil }
-            default:
-                break
-            }
-            index -= 1
-        }
-        return nil
+        return UserRow(id: item.itemID, gapAbove: .none, time: time, blocks: blocks, attachments: attachments, restorePoint: restorePoint)
     }
 
     private static func lastName(_ path: String) -> String {
@@ -844,7 +840,7 @@ public enum ChatRows {
         return NoticeRow(id: item.itemID, gapAbove: .none, level: .info, text: text)
     }
 
-    private static func turnEndRow(entry: ChatEntry, turn: ChatTurn, completed: PWTurnCompleted, entries: [ChatEntry], time: String) -> TurnEndRow {
+    private static func turnEndRow(entry: ChatEntry, model: String, completed: PWTurnCompleted, time: String) -> TurnEndRow {
         var isError = false
         let status: String?
         switch completed.status {
@@ -856,7 +852,8 @@ public enum ChatRows {
         default: status = nil
         }
         let duration = completed.hasDurationMs ? duration(completed.durationMs) : ""
-        return TurnEndRow(id: entry.id, gapAbove: .none, model: modelName(entry: entry, turn: turn, entries: entries), time: time, duration: duration, status: status, isError: isError)
+        let name = model.isEmpty ? "" : AgentModels.name(model)
+        return TurnEndRow(id: entry.id, gapAbove: .none, model: name, time: time, duration: duration, status: status, isError: isError)
     }
 
     /// The status of a failed turn (`TurnEndRow.status`): the word "Failed"
@@ -866,16 +863,6 @@ public enum ChatRows {
         let word = message.prefix { $0.isLetter }
         guard word.lowercased() == "failed" else { return "Failed: \(message)" }
         return "F" + message.dropFirst()
-    }
-
-    private static func modelName(entry: ChatEntry, turn: ChatTurn, entries: [ChatEntry]) -> String {
-        for candidate in entries.reversed() {
-            if case .item(let item) = candidate.body, item.kind == .assistantText, candidate.turnID == entry.turnID, !item.model.isEmpty {
-                return AgentModels.name(item.model)
-            }
-        }
-        if let first = turn.usage.first, !first.model.isEmpty { return AgentModels.name(first.model) }
-        return ""
     }
 
     private static func restoredText(_ checkpoint: PWCheckpointEvent) -> String {

@@ -52,6 +52,8 @@ public enum GetStartedID {
 
 @MainActor
 public final class GetStartedView: NSView {
+    weak var style: StyleModel?
+    var needsColorUpdate = false
     public var onAction: (@MainActor (GetStartedAction) -> Void)?
     public private(set) var model = GetStartedModel()
     /// Card A962. The tour can play here: "Start the tour" is on. Off, it
@@ -86,6 +88,10 @@ public final class GetStartedView: NSView {
 
     /// Draws the tab for `model`, in the theme in front.
     public func show(_ model: GetStartedModel) {
+        // Other dock windows can draw between a style change and this tab's next turn.
+        let previous = Theme.style
+        if let tokens = style?.tokens, tokens != previous { Theme.style = tokens }
+        defer { if Theme.style != previous { Theme.style = previous } }
         self.model = model
         columnStack.removeFromSuperview()
         foot.removeFromSuperview()
@@ -98,6 +104,17 @@ public final class GetStartedView: NSView {
         page.addSubview(pageStack)
         needsLayout = true
         needsDisplay = true
+    }
+
+    override public func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { applyColorsIfNeeded() }
+    }
+
+    func applyColorsIfNeeded() {
+        guard needsColorUpdate else { return }
+        needsColorUpdate = false
+        applyColors()
     }
 
     /// The theme changed: the same model in the new colors.
