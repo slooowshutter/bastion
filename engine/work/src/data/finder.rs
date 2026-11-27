@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
-use pitwall_core::EngineError;
 use pitwall_core::limits::{DATA_CONNECTIONS_MAX, DATA_ENV_FILES_MAX, DATA_SQLITE_FILES_MAX, FILE_LIST_MAX, FILE_READ_MAX_BYTES};
 use pitwall_protocol::pb;
 use pitwall_store::ProjectRow;
@@ -191,55 +190,30 @@ fn is_sqlite_name(name: &str) -> bool {
     [".db", ".sqlite", ".sqlite3", ".db3"].iter().any(|end| lower.ends_with(end))
 }
 
-/// A plain file of the walk at `path`, opened with the rules of `read_file`
-/// (CONTRACTS-6.md 3.1: the path rule, `O_NOFOLLOW`, the inode check).
-fn open(folder: &Path, project: &ProjectRow, path: &str) -> Result<Option<(std::fs::File, u64)>, EngineError> {
-    let place = files::resolve(folder, project, path)?;
-    let seen = std::fs::symlink_metadata(&place).map_err(|error| EngineError::internal("a file of the finder", error))?;
-    if !seen.file_type().is_file() {
-        return Ok(None);
-    }
-    let length = seen.len();
-    Ok(Some((files::open_checked(&place, &seen)?, length)))
-}
-
 /// The bytes of a file to read whole: `None`, with the path in the log, when
 /// it cannot be read or is above `FILE_READ_MAX_BYTES` (2.1).
 fn read_small(folder: &Path, project: &ProjectRow, path: &str) -> Option<Vec<u8>> {
-    let too_big = || {
-        warn!(
-            path,
-            limit = FILE_READ_MAX_BYTES,
-            "a file of the finder is above the read limit, skipped"
-        )
-    };
-    let file = match open(folder, project, path) {
-        Ok(Some((_, length))) if length > FILE_READ_MAX_BYTES => {
-            too_big();
-            return None;
+    match files::read_small(folder, project, path) {
+        Ok(files::Small::Bytes(bytes)) => Some(bytes),
+        Ok(files::Small::NotPlain) => None,
+        Ok(files::Small::TooBig) => {
+            warn!(
+                path,
+                limit = FILE_READ_MAX_BYTES,
+                "a file of the finder is above the read limit, skipped"
+            );
+            None
         }
-        Ok(Some((file, _))) => file,
-        Ok(None) => return None,
         Err(error) => {
-            warn!(path, %error, "a file of the finder could not be opened, skipped");
-            return None;
+            warn!(path, %error, "a file of the finder could not be read, skipped");
+            None
         }
-    };
-    let mut bytes = Vec::new();
-    if let Err(error) = file.take(FILE_READ_MAX_BYTES + 1).read_to_end(&mut bytes) {
-        warn!(path, %error, "a file of the finder could not be read, skipped");
-        return None;
     }
-    if bytes.len() as u64 > FILE_READ_MAX_BYTES {
-        too_big();
-        return None;
-    }
-    Some(bytes)
 }
 
 /// 2.1 rule 3: the first 16 bytes are `SQLite format 3` and a NUL.
 fn is_sqlite_file(folder: &Path, project: &ProjectRow, path: &str) -> bool {
-    let mut file = match open(folder, project, path) {
+    let mut file = match files::open_plain(folder, project, path) {
         Ok(Some((file, _))) => file,
         Ok(None) => return false,
         Err(error) => {

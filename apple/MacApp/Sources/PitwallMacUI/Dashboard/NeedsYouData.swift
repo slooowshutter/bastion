@@ -9,19 +9,30 @@ import PitwallKit
 // or a sample of the fixture), the item carries the chat's own rows
 // (`ChatRows.make`, as the chat draws them) and so the very buttons of its
 // card; for another, what its record says, and "Open the chat". The web's
-// groups the app has no data for (work to test, tasks for the owner, the
-// defaults that stand) are left out.
+// group the app has no data for (the defaults that stand) is left out.
 //
 // Card A959b. Everything is keyed by host, chat and request: a request ID of
 // Codex ("<process>:<rpc id>") repeats across chats. A chat's rows are made
 // again only when its state changed (`NeedsYouReader`), not at each change of
 // the app. The card's words are the chat card's (`ChatBlockViews.shownSummary`).
+//
+// Card A1712. The page also lists what the engine says waits on the owner
+// beyond the agents (CONTRACTS-17.md 10): the test items of every workspace
+// and the to-dos (a setup that failed, a machine that needs an update), in
+// NeedsYouTestsData.swift. Their cards are drawn and armed by the same rules
+// as an approval's (`NeedsYouCard.test`, `.todo`).
 
 /// The keys of the page: an item is a chat of a host, an action a request (or a notice) of that chat.
 enum NeedsYouKey {
     static func item(_ hostID: String, _ chatID: String) -> String { "\(hostID)|\(chatID)" }
     static func request(_ hostID: String, _ chatID: String, _ requestID: String) -> String { "\(hostID)|\(chatID)|\(requestID)" }
     static func notice(_ hostID: String, _ chatID: String, _ rowID: String) -> String { "\(hostID)|\(chatID)|\(rowID)" }
+    /// Card A1712. A test item of a workspace: its item and its card are one.
+    static func test(_ hostID: String, _ workspaceID: String, _ itemID: String) -> String { "test|\(hostID)|\(workspaceID)|\(itemID)" }
+    /// Card A1712. The to-do of a workspace whose setup failed.
+    static func setup(_ hostID: String, _ workspaceID: String) -> String { "setup|\(hostID)|\(workspaceID)" }
+    /// Card A1712. The to-do of a machine that needs an update.
+    static func update(_ hostID: String) -> String { "update|\(hostID)" }
 }
 
 /// What a button of an item sends: exactly what the button of the chat's own card sends.
@@ -57,6 +68,10 @@ struct NeedsYouButton: Equatable, Identifiable, Sendable {
 enum NeedsYouCard: Equatable, Sendable {
     case approval(ApprovalRow)
     case notice(NoticeRow, [NeedsYouButton])
+    /// Card A1712. A test item, with the words it showed.
+    case test(NeedsYouTestCard)
+    /// Card A1712. A to-do, with the words it showed.
+    case todo(NeedsYouToDo)
 }
 
 /// One agent stopped on the owner.
@@ -107,6 +122,9 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
         switch card {
         case .approval(let row): NeedsYouKey.request(agent.hostID, agent.id, row.requestID)
         case .notice(let notice, _): NeedsYouKey.notice(agent.hostID, agent.id, notice.id)
+        // Card A1712: a test or a to-do is never a card of an agent's item.
+        case .test(let test): test.key
+        case .todo(let todo): todo.id
         }
     }
 
@@ -246,11 +264,7 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
     /// The chat card's notes on what it shows, and the page's own when it does not draw the input whole.
     @MainActor static func notes(of approval: ApprovalRow) -> [String] {
         // Card A959d: of the words as the chat's card shows them.
-        let summary = ChatBlockViews.shownSummary(approval.summary)
-        var notes: [String] = []
-        if summary.hasHiddenSpace { notes.append("This command holds long runs of spaces.") }
-        if summary.inputCut { notes.append("The host cut this input: it is too long to show whole.") }
-        if summary.needsNewerApp { notes.append(ChatBlockViews.needsNewerApp) }
+        var notes = ChatBlockViews.notes(of: ChatBlockViews.shownSummary(approval.summary))
         if !NeedsYouItem.drawsWhole(approval) { notes.append(Self.tooLong) }
         return notes
     }

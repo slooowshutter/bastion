@@ -211,7 +211,9 @@ private final class DockRig {
         // No layout was saved for the workspace: it got the standard one,
         // with the terminals in the middle while it has no chat, and saves
         // each change from now on.
-        #expect(rig.view.model.groups.map(\.tabs) == [["workspaces"], ["term:\(terminalID)"], ["changes", "files", "checks", "search"]])
+        // CONTRACTS-17.md 3.3 and 4.3 rule 4: the workspace's Setup terminal shares the middle, behind the test's terminal.
+        let setup = try #require(rig.app.host.model.tabs.first { $0.title == "Setup" }?.id)
+        #expect(rig.view.model.groups.map(\.tabs) == [["workspaces"], ["term:\(setup)", "term:\(terminalID)"], ["changes", "files", "checks", "search"]])
         #expect(rig.store.load(workspace: workspace.workspaceID)?.panels.contains("term:\(terminalID)") == true)
 
         // A sheet covers the dock window: "Add a project" of the list.
@@ -233,12 +235,16 @@ private final class DockRig {
     do {
         try await rig.start()
         let workspace = try await rig.newWorkspace()
+        // CONTRACTS-17.md 3.3 and 4.3 rule 4: the new workspace has its Setup terminal, with its tab, before any other.
+        let setupID = try #require(rig.app.host.model.tabs.first { $0.title == "Setup" }?.id)
+        let setup = "term:\(setupID)"
         let first = try await rig.newTerminal()
         let second = try await rig.newTerminal()
         let (one, two) = ("term:\(first)", "term:\(second)")
         // The second joins the first's group, in front: the model selected it.
         let group = try #require(rig.view.model.group(holding: one))
-        #expect(group.tabs == [one, two] && group.active == two)
+        // CONTRACTS-17.md 3.3: the Setup tab is the first of the terminals' group.
+        #expect(group.tabs == [setup, one, two] && group.active == two)
         #expect(rig.app.selectedTerminalID == second)
 
         // Dragged beside the first, both are in front, each with its own surface.
@@ -248,16 +254,19 @@ private final class DockRig {
         let secondSurface = try #require(rig.app.surface(of: second))
         #expect(firstSurface !== secondSurface)
         #expect(rig.tab(first)?.surface === firstSurface && rig.tab(second)?.surface === secondSurface)
-        #expect(firstSurface.window === rig.dock.window && secondSurface.window === rig.dock.window)
+        #expect(secondSurface.window === rig.dock.window)
 
         // A tab used in the dock selects its terminal in the model.
         rig.view.change(using: one) { $0.activate(one) }
         #expect(rig.app.selectedTerminalID == first)
+        // CONTRACTS-17.md 3.3: the Setup tab shares the first's group, so both terminals are in front once the first is used.
+        #expect(firstSurface.window === rig.dock.window && secondSurface.window === rig.dock.window)
 
         // Closing the first tab (its "x") closes its terminal on the host.
         rig.view.change { $0.close(one) }
+        // CONTRACTS-17.md 3.3: the workspace's Setup terminal stays.
         try await a911Eventually("the host closed the first terminal") {
-            rig.app.host.model.tabs.map(\.id) == [second] && rig.view.panel(one) == nil
+            rig.app.host.model.tabs.map(\.id) == [setupID, second] && rig.view.panel(one) == nil
         }
         #expect(rig.app.selectedTerminalID == second)
         #expect(rig.view.model.panels.contains(two) && !rig.view.model.panels.contains(one))
@@ -269,11 +278,15 @@ private final class DockRig {
         let terminals = try #require(rig.view.model.group(holding: two)?.id)
         rig.view.change(using: "checks") { $0.move("checks", to: terminals, at: Int.max) }
         saved = try #require(rig.store.load(workspace: workspace.workspaceID))
-        #expect(saved.groups.map(\.tabs) == [["workspaces"], [two, "checks"], ["changes", "files", "search"]])
+        // CONTRACTS-17.md 3.3: the Setup tab keeps the group that the first left.
+        #expect(saved.groups.map(\.tabs) == [["workspaces"], [setup], [two, "checks"], ["changes", "files", "search"]])
         // Another workspace has its own layout: the standard one, with none of the first's terminals.
         let other = try await rig.newWorkspace()
         #expect(rig.root.title == other.name)
-        #expect(rig.view.model.groups.map(\.tabs) == [["workspaces"], ["changes", "files", "checks", "search"]])
+        // CONTRACTS-17.md 3.3 and 4.3 rule 4: the other's own Setup terminal takes the middle of its standard layout.
+        let otherSetup = try #require(rig.app.host.model.tabs.first { $0.title == "Setup" }?.id)
+        #expect(otherSetup != setupID)
+        #expect(rig.view.model.groups.map(\.tabs) == [["workspaces"], ["term:\(otherSetup)"], ["changes", "files", "checks", "search"]])
         #expect(rig.view.panel(two) == nil)
         // Back in the first (a click in the list): its saved layout, its terminal in its tab.
         #expect(press(rig.root, WorkID.row(workspace.workspaceID)))

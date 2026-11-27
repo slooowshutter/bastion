@@ -15,6 +15,9 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
         case runningHere, connected, connecting
         /// Not connected, and why, in the words of the "+" menu.
         case notConnected(String)
+        /// Card A1702 (CONTRACTS-17.md 2.4). Its engine answered "update required", with the reason line
+        /// ("Update Bastion on <machine>." or "Update Bastion on this Mac."). Not connected, so in its color.
+        case needsUpdate(String)
 
         /// The words at the right of the row.
         var word: String {
@@ -23,6 +26,7 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
             case .connected: "Connected"
             case .connecting: "Connecting…"
             case .notConnected: "Not connected"
+            case .needsUpdate: "Needs an update"
             }
         }
 
@@ -31,7 +35,7 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
             switch self {
             case .runningHere, .connected: .ok
             case .connecting: .busy
-            case .notConnected: .error
+            case .notConnected, .needsUpdate: .error
             }
         }
 
@@ -42,7 +46,14 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
             case .connected: "Connected"
             case .connecting: "Connecting…"
             case .notConnected(let why): why.isEmpty ? "Not connected" : why
+            case .needsUpdate(let line): "Needs an update. \(line)"
             }
+        }
+
+        /// Card A1702. The line under the name of a machine that needs an update; nil for the other states.
+        var reason: String? {
+            if case .needsUpdate(let line) = self { return line }
+            return nil
         }
     }
 
@@ -96,13 +107,54 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
     }
 
     /// Ready, connecting for the first time, or not connected: once a try failed, the next tries say why, as the
-    /// "+" menu does, and the row does not blink between two states.
+    /// "+" menu does, and the row does not blink between two states. Card A1702: refused with `UPDATE_REQUIRED`, it
+    /// needs an update, with `reason` as its line (the feed keeps it so while card A977 tries it again).
     static func state(_ facts: AppModel.MachineFacts) -> State {
         switch facts.connection {
         case .ready: return facts.isLocal ? .runningHere : .connected
         case .connecting, .handshaking: return facts.failed ? .notConnected(facts.reason) : .connecting
         case .disconnected: return .notConnected(facts.failed ? facts.reason : "")
+        case .rejected(.updateRequired): return .needsUpdate(facts.reason)
         case .rejected, .unverified, .keyMissing: return .notConnected(facts.reason)
+        }
+    }
+
+    // Card A1702 (CONTRACTS-17.md 2.4): a machine that needs an update.
+
+    /// The reason line of a host too old for this Mac: `AppModel.updateText` with no range in the reject.
+    @MainActor
+    static func olderHostLine(_ name: String) -> String {
+        AppModel.updateText(nil, hostName: name)
+    }
+
+    /// The reason line of a host newer than this Mac: `AppModel.updateText` with a range that this Mac is below.
+    /// Nothing on the machine is to update then, so its menu has no "Update…".
+    @MainActor
+    static var olderMacLine: String {
+        var reject = PWReject()
+        reject.protocolMax = Limits.protocolVersionMin
+        return AppModel.updateText(reject, hostName: "")
+    }
+
+    /// The reason line of a host that needs an update, after a read that found it in `connection`, with `failure`
+    /// the app's last failure of it (`HostTabsInput.failure`) and `kept` the line of the read before; nil: it does
+    /// not need one, or the app cannot tell now.
+    /// - Refused with `UPDATE_REQUIRED`: the line that the app made of the reject. The app makes it a moment after
+    ///   the state changed, and until then still holds the cause of an earlier failure: the kept line then, else
+    ///   the one of a host too old, as the "+" menu says.
+    /// - Connecting or handshaking: the kept line. Card A977 tries such a host again every minute through these two
+    ///   states, and its row keeps its state and does not blink.
+    /// - Else nil: it connected, it does not answer, or it refused for another reason.
+    @MainActor
+    static func updateLine(name: String, connection: ConnectionState, failure: String?, kept: String?) -> String? {
+        switch connection {
+        case .rejected(.updateRequired):
+            if let failure, failure == olderHostLine(name) || failure == olderMacLine { return failure }
+            return kept ?? olderHostLine(name)
+        case .connecting, .handshaking:
+            return kept
+        case .ready, .disconnected, .rejected, .unverified, .keyMissing:
+            return nil
         }
     }
 }
@@ -110,13 +162,25 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
 /// The hosts of one app for the Machines page, and its actions there. One for each app (`of(_:)`), which follows
 /// the app's `onChange` from its first page on, and reads the hosts again only while a page shows them (`watch`):
 /// the app changes at each of its redraws, and the Settings window is mostly closed (card A951b).
+///
+/// Card A1702. It also keeps, at every change, the reason line of each host that needs an update (`updates`): a
+/// host refused with `UPDATE_REQUIRED` stays so in `facts` while card A977 tries it again, and the status bar's
+/// Machines menu reads the same lines (`updateLine(of:)`). The status bar makes the feed of its app at launch.
 @MainActor
 final class MachinesFeed: ObservableObject {
+    /// The hosts as the page shows them: a host that needs an update is refused with `UPDATE_REQUIRED`, its reason
+    /// line as `reason`, also while a try of card A977 connects.
     @Published private(set) var facts: [AppModel.MachineFacts]
     private(set) weak var app: AppModel?
     /// Opens a menu under `anchor`, at its right edge when `rightAligned`, and answers whether an item was picked.
     /// A test gives its own: a menu that pops up waits for the mouse.
     var present: @MainActor (_ menu: NSMenu, _ anchor: NSView?, _ rightAligned: Bool) -> Bool = MachinesFeed.popUp
+    /// Card A1702. The reason line of each host that needs an update, by host ID, as the last change of the app
+    /// left them (`MachineEntry.updateLine`).
+    private(set) var updates: [String: String] = [:]
+
+    /// The identifier of "Update…" in the menu of a row.
+    static let updateItem = "machines.update"
 
     private static var feeds: [ObjectIdentifier: MachinesFeed] = [:]
     /// The pages (a list of rows) that show the hosts now.
@@ -133,12 +197,14 @@ final class MachinesFeed: ObservableObject {
 
     private init(app: AppModel) {
         self.app = app
-        facts = app.machineFacts
-        // After the app's other followers (the status bar's), as they chain theirs.
-        let previous = app.onChange
-        app.onChange = { [weak self] in
-            previous?()
-            guard let self, self.isWatched else { return }
+        facts = []
+        noteUpdates()
+        facts = shown(app.machineFacts)
+        app.followChanges { [weak self] in
+            guard let self else { return }
+            // Card A1702: at every change, as a refusal and the tries after it come while no page shows.
+            self.noteUpdates()
+            guard self.isWatched else { return }
             self.refresh()
         }
     }
@@ -149,24 +215,67 @@ final class MachinesFeed: ObservableObject {
     /// A page that shows the hosts comes (`true`: they are read at once, as they are now) or goes.
     func watch(_ shows: Bool) {
         watchers = max(0, watchers + (shows ? 1 : -1))
-        if shows { refresh() }
+        if shows {
+            noteUpdates()
+            refresh()
+        }
     }
 
     /// Reads the hosts again; the page draws again only when they changed.
     func refresh() {
-        let now = app?.machineFacts ?? []
+        let now = shown(app?.machineFacts ?? [])
         if now != facts { facts = now }
     }
 
     /// The hosts as the app has them now, read at the ask: for the window's search and the command bar, which ask
     /// while no page shows them.
-    var current: [AppModel.MachineFacts] { app?.machineFacts ?? facts }
+    var current: [AppModel.MachineFacts] { app.map { shown($0.machineFacts) } ?? facts }
+
+    // Card A1702: the machines that need an update.
+
+    /// The reason line of `input` now when it needs an update, else nil: from its state and the line kept at the
+    /// last change. The status bar's Machines menu asks it at each of its reads.
+    func updateLine(of input: HostTabsInput) -> String? {
+        MachineEntry.updateLine(name: input.chip.name, connection: input.connection, failure: input.failure, kept: updates[input.chip.id])
+    }
+
+    /// Keeps the reason line of each host that needs an update now. The hosts' states are read whether a page shows
+    /// or not: a few values for each host, and nothing is published.
+    private func noteUpdates() {
+        var now: [String: String] = [:]
+        for input in app?.tabInputs() ?? [] {
+            now[input.chip.id] = updateLine(of: input)
+        }
+        updates = now
+    }
+
+    /// `facts` as the page shows them: a host that needs an update refused with `UPDATE_REQUIRED`, with its line.
+    private func shown(_ facts: [AppModel.MachineFacts]) -> [AppModel.MachineFacts] {
+        facts.map { fact in
+            guard let line = updates[fact.id] else { return fact }
+            var held = fact
+            held.connection = .rejected(.updateRequired)
+            held.reason = line
+            held.failed = true
+            return held
+        }
+    }
 
     // The host chip's menu.
 
-    /// The menu that the host chip opens for this host: the same items, which do the same.
+    /// The menu that the host chip opens for this host: the same items, which do the same. Card A1702: for a
+    /// machine too old for this Mac, "Update…" first, which opens "Add a machine" as "Add a machine…" does; its
+    /// check finds the machine's record and installs with `--update`. A machine newer than this Mac has none:
+    /// this Mac is the one to update.
     func menu(forHost hostID: String) -> NSMenu? {
-        app?.fullHostChipMenu(forHost: hostID)
+        guard let menu = app?.fullHostChipMenu(forHost: hostID) else { return nil }
+        if let line = updates[hostID], line != MachineEntry.olderMacLine {
+            let item = MachinesMenuItem.make("Update…") { [weak self] in self?.app?.openAddMachine() }
+            item.identifier = NSUserInterfaceItemIdentifier(Self.updateItem)
+            item.toolTip = line
+            menu.insertItem(item, at: 0)
+        }
+        return menu
     }
 
     /// The "…" of a row: the chip's menu of its host, under the button.

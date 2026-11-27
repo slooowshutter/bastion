@@ -35,9 +35,12 @@ enum DashboardFeedbackID {
 @MainActor
 struct DashboardFeedbackNames {
     let hosts: [String: WorkHost]
+    /// The last model lists of each host.
+    let lists: ModelLists
 
-    init(_ hosts: [WorkHost]) {
+    init(_ hosts: [WorkHost], lists: ModelLists = ModelLists()) {
         self.hosts = Dictionary(hosts.map { ($0.chip.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.lists = lists
     }
 
     /// More than one Mac: each report says on which.
@@ -45,16 +48,15 @@ struct DashboardFeedbackNames {
 
     func mac(_ report: DashboardFeedbackReport) -> String { hosts[report.id.hostID]?.chip.name ?? "A Mac Bastion no longer knows" }
 
-    /// The registry's name of the agent, else the app's.
+    /// The registry's name of the agent, else the kinds table's.
     func agent(_ report: DashboardFeedbackReport) -> String {
         let id = report.feedback.agent
-        if let entry = hosts[report.id.hostID]?.work.agents.first(where: { $0.agentID == id }), !entry.name.isEmpty { return PairSheetModel.shown(entry.name) }
-        return id.isEmpty ? "An agent" : PairSheetModel.shown(AppModel.agentName(id))
+        return id.isEmpty ? "An agent" : PairSheetModel.shown(AgentKinds.name(ofAgent: id, in: hosts[report.id.hostID]?.work.agents ?? []))
     }
 
     /// The model as the picker names it ("Opus 5.5"); a chat with none ran the agent's default.
     func model(_ report: DashboardFeedbackReport) -> String {
-        PairSheetModel.shown(AgentModels.name(report.feedback.model))
+        PairSheetModel.shown(lists.name(of: report.feedback.model, agent: report.feedback.agent, host: report.id.hostID))
     }
 
     func project(_ report: DashboardFeedbackReport) -> String? {
@@ -91,7 +93,7 @@ struct DashboardFeedbackPage: View {
     var body: some View {
         Group {
             if let commands = DashboardCommands.of(model) {
-                DashboardFeedbackBody(model: model, feedback: DashboardFeedback.of(model), names: DashboardFeedbackNames(commands.hosts()))
+                DashboardFeedbackBody(model: model, feedback: DashboardFeedback.of(model), names: DashboardFeedbackNames(commands.hosts(), lists: commands.modelLists()))
             } else {
                 // No app yet, and not the fixture: nothing made up (card A974).
                 DashboardNotConnected(look: model.look)

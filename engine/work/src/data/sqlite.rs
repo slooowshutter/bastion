@@ -41,8 +41,9 @@ use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Batch, Connection, InterruptHandle, OpenFlags, OptionalExtension, Row, Statement, ffi};
 use tracing::warn;
 
-use super::{Run, lock};
+use super::{Run, ident, key_columns, lock, result_column};
 use crate::files;
+use crate::helpers::field_len;
 
 /// A file's place in `Sessions`: the workspace and the `connection_id`.
 type Key = (String, String);
@@ -518,8 +519,8 @@ fn read_schema(conn: &Connection, brake: &Brake) -> rusqlite::Result<pb::DataSch
             columns,
             ..Default::default()
         };
-        let next = inside + delimited(object.encoded_len());
-        if main.objects.len() == DATA_SCHEMA_OBJECTS_MAX || around + delimited(next) > DATA_RESULT_BYTES {
+        let next = inside + field_len(object.encoded_len());
+        if main.objects.len() == DATA_SCHEMA_OBJECTS_MAX || around + field_len(next) > DATA_RESULT_BYTES {
             schema.cut = true;
             break;
         }
@@ -543,11 +544,6 @@ fn read_columns(statement: &mut Statement<'_>, table: &str) -> rusqlite::Result<
             })
         })?
         .collect()
-}
-
-/// The bytes of a message of `len` bytes in a field of its parent.
-fn delimited(len: usize) -> usize {
-    1 + prost::length_delimiter_len(len) + len
 }
 
 /// The SQLite column of 3.6 for `object` of the kept `schema`.
@@ -683,11 +679,6 @@ struct Query {
     columns: Vec<pb::DataResultColumn>,
 }
 
-/// A name of the kept schema in `"…"`, every `"` doubled.
-fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
 fn column<'a>(object: &'a pb::DataObject, name: &str) -> Result<&'a pb::DataColumn, EngineError> {
     object
         .columns
@@ -696,26 +687,12 @@ fn column<'a>(object: &'a pb::DataObject, name: &str) -> Result<&'a pb::DataColu
         .ok_or_else(|| EngineError::invalid(format!("No column {name} in main.{}. Refresh the schema.", object.name)))
 }
 
-fn result_column(column: &pb::DataColumn) -> pb::DataResultColumn {
-    pb::DataResultColumn {
-        name: column.name.clone(),
-        r#type: column.r#type.clone(),
-    }
-}
-
-/// The primary key's columns, in key order.
-fn key_columns(object: &pb::DataObject) -> Vec<&pb::DataColumn> {
-    let mut keys: Vec<&pb::DataColumn> = object.columns.iter().filter(|column| column.key_position > 0).collect();
-    keys.sort_by_key(|column| column.key_position);
-    keys
-}
-
 /// The `SELECT` of 3.7.
 fn rows_query(object: &pb::DataObject, read: &pb::ReadDataRows) -> Result<Query, EngineError> {
     let mut values = Vec::new();
     let mut filters = Vec::new();
     for filter in &read.filters {
-        let name = quote(&column(object, &filter.column)?.name);
+        let name = ident(&column(object, &filter.column)?.name);
         let (sql, binds) = match pb::DataFilterOp::try_from(filter.op) {
             Ok(pb::DataFilterOp::Equal) => (format!("{name} = ?"), 1),
             Ok(pb::DataFilterOp::NotEqual) => (format!("{name} <> ?"), 1),
@@ -733,18 +710,18 @@ fn rows_query(object: &pb::DataObject, read: &pb::ReadDataRows) -> Result<Query,
     let mut order = Vec::new();
     if !read.sort_column.is_empty() {
         let direction = if read.descending { "DESC" } else { "ASC" };
-        order.push(format!("{} {direction}", quote(&column(object, &read.sort_column)?.name)));
+        order.push(format!("{} {direction}", ident(&column(object, &read.sort_column)?.name)));
     }
     let keys = key_columns(object);
     if keys.is_empty() && object.kind == pb::DataObjectKind::Table as i32 {
         // A table with no primary key has a rowid (WITHOUT ROWID needs one).
         order.push("rowid".into());
     }
-    order.extend(keys.iter().map(|key| quote(&key.name)));
+    order.extend(keys.iter().map(|key| ident(&key.name)));
     let offset = i64::try_from(read.offset).map_err(|_| EngineError::invalid("offset is too large"))?;
 
-    let names: Vec<String> = object.columns.iter().map(|column| quote(&column.name)).collect();
-    let mut sql = format!("SELECT {} FROM \"main\".{}", names.join(", "), quote(&object.name));
+    let names: Vec<String> = object.columns.iter().map(|column| ident(&column.name)).collect();
+    let mut sql = format!("SELECT {} FROM \"main\".{}", names.join(", "), ident(&object.name));
     if !filters.is_empty() {
         sql.push_str(" WHERE ");
         sql.push_str(&filters.join(" AND "));
@@ -775,12 +752,12 @@ fn cell_query(object: &pb::DataObject, read: &pb::ReadDataCell) -> Result<Query,
         )));
     }
     let column = column(object, &read.column)?;
-    let matches: Vec<String> = keys.iter().map(|key| format!("{} = ?", quote(&key.name))).collect();
+    let matches: Vec<String> = keys.iter().map(|key| format!("{} = ?", ident(&key.name))).collect();
     Ok(Query {
         sql: format!(
             "SELECT {} FROM \"main\".{} WHERE {}",
-            quote(&column.name),
-            quote(&object.name),
+            ident(&column.name),
+            ident(&object.name),
             matches.join(" AND ")
         ),
         values: read.key.iter().map(|text| Value::Text(text.clone())).collect(),
@@ -904,7 +881,7 @@ fn collect(
             .map(|index| row.get_ref(index).map(|value| cell(value, cell_max)))
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let row = pb::DataRow { cells };
-        let next = bytes + delimited(row.encoded_len());
+        let next = bytes + field_len(row.encoded_len());
         if next > DATA_RESULT_BYTES {
             page.more = true;
             break;
@@ -1286,7 +1263,7 @@ mod tests {
 
     #[test]
     fn e1303_unit_names_are_quoted_and_values_bound() {
-        assert_eq!(quote("a\"b"), "\"a\"\"b\"");
+        assert_eq!(ident("a\"b"), "\"a\"\"b\"");
         let object = pb::DataObject {
             name: "t\"x".into(),
             kind: pb::DataObjectKind::Table as i32,

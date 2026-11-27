@@ -110,6 +110,16 @@ extension Fixture {
                 root?.setNewerHost(nil) {}
             }
         }
+        // Card A1701: `--quiet-waits [state]`, from its own file (the program is not this card's).
+        window.showQuietWaitsSample(arguments: CommandLine.arguments)
+        // Card A1704: `--empty-project`.
+        window.showA1704Samples(CommandLine.arguments)
+        // Card A1703. `--add-project <state>`: "Add a project" over the window, for its pictures.
+        window.showAddProjectSampleFromArguments()
+        // Card A1704b: `--not-answering [state]`, from its own file.
+        window.showA1704bSamples(CommandLine.arguments)
+        // Card A1711: `--stage [state]`, from its own file.
+        window.showA1711Samples(CommandLine.arguments)
         return window
     }
 
@@ -146,7 +156,7 @@ extension Fixture {
         state.machines = [
             AppStatusState.Machine(id: "home", name: "Home Mac", address: "home-mac", workspaces: 6, working: 2, needsYou: 1),
             AppStatusState.Machine(id: "local", name: "This Mac", isLocal: true, workspaces: 2),
-            AppStatusState.Machine(id: "work", name: "Work Mac", state: .offline("no answer for 30 s")),
+            AppStatusState.Machine(id: "work", name: "Work Mac", state: .offline("no answer for 30 s")), a1702NeedsUpdate,
         ]
         state.hostID = "home"
         var actions = AppStatusActions.none
@@ -176,6 +186,10 @@ extension Fixture {
         chat.timeZone = TimeZone(identifier: "UTC") ?? .gmt
         chat.locale = Locale(identifier: "en_US_POSIX")
         chat.setAgentStatuses(AgentSamples.statuses, ofHost: workHostID)
+        // The host's own lists, as `list_models { agent_id }` gives them: Claude Code's names its models.
+        for agent in AgentSamples.agents where agent.kind != .acp && !agent.hasModelProvider {
+            chat.setModelList(AgentSamples.models(ofAgent: agent.agentID), ofAgent: agent.agentID, onHost: workHostID)
+        }
         return chat
     }
 

@@ -54,10 +54,33 @@ struct SafeLink: Equatable, Sendable {
 /// The one place that turns a text of the host into what the chat view
 /// draws, and the one owner of the link rule. No view gives a text of the
 /// host to Markdown, `LocalizedStringKey` or `AttributedString(markdown:)`,
-/// and card A708 never reads Markdown itself: it calls `blocks` for the text
-/// of an agent and puts the result in `ChatValues.blocks`.
+/// and card A708 never reads Markdown itself: it gives the parsed blocks of
+/// the rows of `ChatRows` to `blocks(item:markdown:)` and puts the result in
+/// `ChatValues.blocks`.
 enum ChatText {
-    /// The blocks of `text`, from `ChatMarkdown.blocks` of PitwallKit (the
+    /// `blocks(markdown:)` of `ChatMarkdown.blocks(text)`.
+    static func blocks(_ text: String) -> [PhoneBlock] {
+        blocks(markdown: ChatMarkdown.blocks(text))
+    }
+
+    /// `blocks(markdown:)` of the text item `itemID`, made again only when
+    /// its blocks changed: a chat that streams does not read every answer
+    /// again at each event. One entry for each item, so a text that grows
+    /// replaces its entry.
+    static func blocks(item itemID: String, markdown: [ChatTextBlock]) -> [PhoneBlock] {
+        if let known = made.withLock({ $0[itemID] }), known.markdown == markdown { return known.blocks }
+        let result = blocks(markdown: markdown)
+        made.withLock { cache in
+            // A chat that is longer than this reads some of its items again.
+            if cache.count >= Limits.parsedChatItemsMax { cache.removeAll(keepingCapacity: true) }
+            cache[itemID] = (markdown, result)
+        }
+        return result
+    }
+
+    private static let made = OSAllocatedUnfairLock(initialState: [String: (markdown: [ChatTextBlock], blocks: [PhoneBlock])]())
+
+    /// The blocks of a parsed text (`ChatMarkdown.blocks` of PitwallKit, the
     /// parser of the Mac app), each made with `runs`:
     /// - a paragraph and a quote: `.agentText`;
     /// - a heading: `.agentText` with its runs bold;
@@ -66,24 +89,7 @@ enum ChatText {
     /// - a code block: `.agentText` with one `.code` run of its text;
     /// - a table: one `.agentText` for each row, the cells joined by " · ";
     /// - a rule: nothing.
-    static func blocks(_ text: String) -> [PhoneBlock] {
-        if let known = parsed.withLock({ $0[text] }) { return known }
-        let made = read(text)
-        parsed.withLock { cache in
-            // A chat that is longer than this reads some of its items again.
-            if cache.count >= cacheLimit { cache.removeAll(keepingCapacity: true) }
-            cache[text] = made
-        }
-        return made
-    }
-
-    /// What a chat keeps: the blocks of each text that was read, so that an
-    /// item whose text did not change is not read as Markdown again, whatever
-    /// the chat has grown to.
-    private static let parsed = OSAllocatedUnfairLock(initialState: [String: [PhoneBlock]]())
-    private static let cacheLimit = 2_000
-
-    private static func read(_ text: String) -> [PhoneBlock] {
+    static func blocks(markdown: [ChatTextBlock]) -> [PhoneBlock] {
         var result: [PhoneBlock] = []
         var items: [[PhoneRun]] = []
         func closeList() {
@@ -93,7 +99,7 @@ enum ChatText {
         func add(_ runs: [PhoneRun]) {
             if !runs.isEmpty { result.append(.agentText(runs)) }
         }
-        for block in ChatMarkdown.blocks(text) {
+        for block in markdown {
             if case .listItem(_, _, let inline) = block {
                 items.append(runs(inline))
                 continue

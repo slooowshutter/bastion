@@ -139,6 +139,10 @@ public struct ChatState: Equatable, Sendable {
     public var startSteps: PWStartSteps?
     /// `ts_ms` of that event: the host's clock when it was sent.
     public var startStepsTsMs: UInt64 = 0
+    /// Card A1901. The model request that the agent retries now: its
+    /// stored `api_retry` events since the last frame of the model
+    /// (CONTRACTS-3.md 5.11). `nil`: it retries nothing.
+    public var retry: ChatRetry?
     /// The last stored event that was applied.
     public var lastSeq: UInt64 = 0
     /// The oldest stored event that `entries` holds: `before_seq` of the
@@ -193,9 +197,12 @@ public enum ChatStore {
     ///   start came already. Stored: the row `start-<start_id>` (in place
     ///   of one with that ID), and the start that runs with that ID is no
     ///   more. A stored `session_exited` ends the start that runs too.
+    /// - Card A1901. A stored `api_retry` is a try of `retry`. An item event
+    ///   (also a transient one), `turn_completed` and `session_exited` end
+    ///   it (`RetryLine.ends`).
     /// - `raw`, `session_started` and `turn_started` add nothing. A transient
     ///   event that is not `item_started`, `item_delta` or `start_steps`
-    ///   changes nothing.
+    ///   changes nothing, but for the end of `retry`.
     ///
     /// So the state is the same for a client that saw the transient events
     /// and for one that did not, at each end of a turn.
@@ -287,6 +294,7 @@ public enum ChatStore {
 
     private static func fold(_ state: inout ChatState, _ event: PWAgentEvent) {
         let stored = event.seq > 0
+        if RetryLine.ends(event.body) { state.retry = nil }
         switch event.body {
         case .itemStarted(let started)?:
             put(&state, started.item, event)
@@ -364,6 +372,9 @@ public enum ChatStore {
             turn(&state, event) { $0.completed = completed }
         case .nestedRun? where stored:
             keepNestedRun(&state, event)
+        case .apiRetry(let retry)? where stored:
+            let attempt = ChatRetry.Try(retry: retry, tsMs: event.tsMs)
+            if state.retry == nil { state.retry = ChatRetry(attempt) } else { state.retry?.add(attempt) }
         default:
             break
         }

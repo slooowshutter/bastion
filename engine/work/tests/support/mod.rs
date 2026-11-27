@@ -519,6 +519,7 @@ impl P4World {
             server_id: server_id.to_string(),
             slot: slot.to_string(),
             value: value.to_string(),
+            seen_target: String::new(),
         });
         match self.run(set).await {
             Ok(Outcome::Done(_)) => {}

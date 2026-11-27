@@ -175,14 +175,9 @@ public final class UsageController: ObservableObject {
     /// older part: a chat of Claude Code there has its limits (part 3).
     public static func showsLimits(chats: [PWChat], agents: [PWAgent]) -> @Sendable (_ kind: String, _ account: String) -> Bool {
         func kind(of chat: PWChat) -> String? {
-            let id = chat.agent.isEmpty ? "claude" : chat.agent
-            switch agents.first(where: { $0.agentID == id })?.kind {
-            case .claude?: return "claude"
-            case .codex?: return "codex"
-            case .acp?: return "acp"
-            case nil: return id == "claude" ? "claude" : nil
-            default: return nil
-            }
+            let id = AgentKinds.orClaude(chat.agent)
+            guard let entry = agents.first(where: { $0.agentID == id }) else { return id == AgentKinds.claude.builtInID ? AgentKinds.claude.id : nil }
+            return AgentKinds.of(entry.kind)?.id
         }
         var named: Set<[String]> = []
         var limited: Set<[String]> = []
@@ -190,12 +185,12 @@ public final class UsageController: ObservableObject {
             guard let kind = kind(of: chat) else { continue }
             let key = [kind, chat.account]
             named.insert(key)
-            let hasLimits = chat.capabilities.isEmpty ? kind == "claude" : chat.capabilities.contains("limits")
+            let hasLimits = chat.capabilities.isEmpty ? kind == AgentKinds.claude.id : chat.capabilities.contains("limits")
             if hasLimits { limited.insert(key) }
         }
         let (shown, known) = (limited, named)
         return { kind, account in
-            let key = [kind.isEmpty ? "claude" : kind, account]
+            let key = [AgentKinds.orClaude(kind), account]
             return shown.contains(key) || !known.contains(key)
         }
     }

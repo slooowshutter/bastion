@@ -90,7 +90,7 @@ struct WorkspaceStartScreen: View {
             case .failed(let reason):
                 title("Setup failed")
                 line(reason, color: C.del)
-                line("Open the terminal to see what happened, or try again from your Mac.")
+                line("Open the terminal to see what happened, or try again on \(ChatScreen.hostName(values.workspace.machine.name)).")
             case .unavailable(let state):
                 title(state)
                 line("A chat can start here once the workspace is back.")

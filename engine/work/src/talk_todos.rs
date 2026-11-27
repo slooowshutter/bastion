@@ -22,6 +22,7 @@ use pitwall_protocol::pb;
 use pitwall_store::ProjectRow;
 
 use crate::engine::Engine;
+use crate::helpers::lock;
 use crate::tools::{Tools, run, run_to_file};
 use crate::{git, project_file};
 
@@ -41,13 +42,13 @@ impl TodoCache {
     /// The text of `project_id` at `branch`, when it was read less than
     /// `VOICE_TODO_CACHE` before `now`.
     fn get(&self, project_id: &str, branch: &str, now: Instant) -> Option<Arc<str>> {
-        let kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let kept = lock(&self.kept);
         let (at, text) = kept.get(&(project_id.to_string(), branch.to_string()))?;
         (now.saturating_duration_since(*at) < VOICE_TODO_CACHE).then(|| text.clone())
     }
 
     fn put(&self, project_id: &str, branch: &str, text: Arc<str>, now: Instant) {
-        let mut kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut kept = lock(&self.kept);
         kept.insert((project_id.to_string(), branch.to_string()), (now, text));
     }
 }
@@ -77,7 +78,7 @@ impl Engine {
     /// the log).
     pub(crate) async fn todo_file(&self, asked: &str) -> Result<(ProjectRow, Arc<str>), String> {
         let projects = self
-            .stored(|s| s.projects())
+            .store_blocking(|e| e.store(|s| s.projects()))
             .await
             .map_err(|error| unreadable("the projects could not be read", error))?;
         let projects: Vec<ProjectRow> = projects
@@ -151,10 +152,15 @@ impl Engine {
         let main = Path::new(&project.main_path);
         let fetched = run(&tools.git, &["fetch", "origin", "--", branch], main, env, left).await;
         drop(turn);
-        // What git printed can hold a remote with a token: the log only.
+        // What git printed can hold a remote with a token: the log only, with
+        // the token masked (the log is sent to paired devices).
         match fetched.and_then(|done| done.ok("git fetch origin")) {
             Ok(_) => {}
-            Err(error) => tracing::warn!(project = %project.name, %error, "the fetch of the to-do file failed: the clone's copy is read"),
+            Err(error) => tracing::warn!(
+                project = %project.name,
+                error = %crate::logs::redact::hide(&error.to_string()),
+                "the fetch of the to-do file failed: the clone's copy is read"
+            ),
         }
     }
 }

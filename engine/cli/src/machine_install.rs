@@ -361,6 +361,63 @@ pub async fn install(args: &InstallArgs) -> ExitCode {
 /// mode `remove`, within `MACHINE_STEP_TIMEOUT`, one step line `remove` to
 /// `out`. The root stays. `true` when it passed.
 pub async fn remove_with(programs: &Programs, args: &MachineArgs, out: &mut (dyn Write + Send), log: &mut (dyn Write + Send)) -> bool {
+    one_step(programs, args, Mode::Remove, false, out, log).await
+}
+
+/// `pitwall machine remove`: `remove_with` with the fixed programs,
+/// standard output and standard error. Status as `install`.
+pub async fn remove(args: &MachineArgs) -> ExitCode {
+    one_step_status(args, Mode::Remove, false).await
+}
+
+/// The way back of 5.6 (`back`) with the programs given: the script in the
+/// mode `back` with `PW_NOW` for `now`, within `MACHINE_STEP_TIMEOUT`, one
+/// step line `back` to `out`. On the machine the previous engine and the one
+/// of now trade places after the wait for turns, and the engine starts again
+/// and must answer `doctor` with a Keeper. No previous engine fails with
+/// "There is no previous engine on <name> to go back to." `true` when it
+/// passed.
+pub async fn back_with(
+    programs: &Programs,
+    args: &MachineArgs,
+    now: bool,
+    out: &mut (dyn Write + Send),
+    log: &mut (dyn Write + Send),
+) -> bool {
+    one_step(programs, args, Mode::Back, now, out, log).await
+}
+
+/// `pitwall machine back`: `back_with` with the fixed programs, standard
+/// output and standard error. Status as `install`.
+pub async fn back(args: &MachineArgs, now: bool) -> ExitCode {
+    one_step_status(args, Mode::Back, now).await
+}
+
+/// `remove` or `back`: a refused argument is status 2, a failed step 1.
+async fn one_step_status(args: &MachineArgs, mode: Mode, now: bool) -> ExitCode {
+    let mut log = io::stderr();
+    if let Err(error) = target(args) {
+        say(&mut log, &format!("pitwall: {error}"));
+        return ExitCode::from(2);
+    }
+    if one_step(&Programs::default(), args, mode, now, &mut io::stdout(), &mut log).await {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// One run of the script in `mode` as one step, named as the mode, with no
+/// probe before it: `remove` and `back`.
+async fn one_step(
+    programs: &Programs,
+    args: &MachineArgs,
+    mode: Mode,
+    now: bool,
+    out: &mut (dyn Write + Send),
+    log: &mut (dyn Write + Send),
+) -> bool {
+    let name = mode.as_str();
     let target = match target(args) {
         Ok(target) => target,
         Err(error) => {
@@ -368,18 +425,20 @@ pub async fn remove_with(programs: &Programs, args: &MachineArgs, out: &mut (dyn
             return false;
         }
     };
-    if !write_line(out, log, &step_line("remove", "run", &Failed::default())) {
+    if !write_line(out, log, &step_line(name, "run", &Failed::default())) {
         return false;
     }
-    // The mode remove runs no program of the PATH: the macOS one, as the probe's (4.2).
+    // With no probe the OS is not known: the PATH of the macOS template, as
+    // the probe's (4.2). It holds every folder of the Linux one.
     let done = match job_path_of("macos") {
         Ok(job_path) => {
             let step = ScriptStep {
                 programs,
                 target: &target,
-                mode: Mode::Remove,
+                mode,
                 values: Values {
                     job_path,
+                    now,
                     ..Values::default()
                 },
                 wait: MACHINE_STEP_TIMEOUT,
@@ -389,26 +448,11 @@ pub async fn remove_with(programs: &Programs, args: &MachineArgs, out: &mut (dyn
         Err(failed) => Err(failed),
     };
     match done {
-        Ok(()) => write_line(out, log, &step_line("remove", "ok", &Failed::default())),
+        Ok(()) => write_line(out, log, &step_line(name, "ok", &Failed::default())),
         Err(failed) => {
-            write_line(out, log, &step_line("remove", "fail", &failed));
+            write_line(out, log, &step_line(name, "fail", &failed));
             false
         }
-    }
-}
-
-/// `pitwall machine remove`: `remove_with` with the fixed programs,
-/// standard output and standard error. Status as `install`.
-pub async fn remove(args: &MachineArgs) -> ExitCode {
-    let mut log = io::stderr();
-    if let Err(error) = target(args) {
-        say(&mut log, &format!("pitwall: {error}"));
-        return ExitCode::from(2);
-    }
-    if remove_with(&Programs::default(), args, &mut io::stdout(), &mut log).await {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
     }
 }
 
@@ -638,6 +682,7 @@ impl ScriptStep<'_> {
         let word = run.lines.iter().rev().find_map(|line| line.strip_prefix("fail "));
         Err(match word {
             None if run.status == Some(SSH_OWN_FAILURE) => cannot_reach(&target.ssh_name),
+            Some(word) if self.mode == Mode::Back => back_text(word, target, user),
             word => fail_text(word, target, user),
         })
     }
@@ -686,6 +731,20 @@ fn fail_text(word: Option<&str>, target: &Target, user: &str) -> Failed {
         _ => (format!("The script of Bastion failed on {name}."), String::new()),
     };
     Failed { text, command }
+}
+
+/// The text of 5.6 for a word of the mode `back`: its own for the words
+/// whose text of 5.1 names the install, else the text of 5.1.
+fn back_text(word: &str, target: &Target, user: &str) -> Failed {
+    let name = &target.ssh_name;
+    let text = match word {
+        "no_previous" => format!("There is no previous engine on {name} to go back to."),
+        "turns" => format!("A chat of {name} still runs a turn. Go back again with --now to stop it."),
+        "engine" => format!("The previous engine on {name} did not answer. Go back again to return to the engine it replaced."),
+        "keeper" => format!("The previous engine on {name} has no Keeper."),
+        _ => return fail_text(Some(word), target, user),
+    };
+    Failed::text(text)
 }
 
 /// The check `ssh` of 4.4: ssh did not start, or did not reach the machine.

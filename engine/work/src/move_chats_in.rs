@@ -24,8 +24,12 @@ use serde_json::Value;
 
 use crate::chats::accounts::{account_folder, codex_folder, config_folder, encoded_folder};
 use crate::engine::{Engine, now_ms};
+use crate::helpers::blocking;
 use crate::move_chats_out::session_id_ok;
 use crate::move_in::host_name;
+use crate::move_pack::damaged_package as damaged;
+// The tests of this file read the text through `super::*`.
+#[cfg(test)]
 use crate::move_pack::DAMAGED;
 use crate::move_package::{MoveChatRow, MoveRows};
 use crate::moves::{Conflict, MoveError, move_into};
@@ -198,12 +202,6 @@ enum Session {
     Codex { from: PathBuf, to: PathBuf },
 }
 
-/// `FAILED_PRECONDITION` `DAMAGED`. The cause goes to the log only.
-fn damaged(why: impl std::fmt::Display) -> EngineError {
-    tracing::error!(%why, "the chats of a package were refused");
-    EngineError::new(ErrorCode::FailedPrecondition, DAMAGED)
-}
-
 fn disk(what: &str, path: &Path) -> impl FnOnce(io::Error) -> EngineError {
     let what = format!("{what} {}", path.display());
     move |error| EngineError::internal(&what, error)
@@ -215,12 +213,6 @@ fn moved(error: MoveError) -> EngineError {
 
 fn journal_failed(error: JournalError) -> EngineError {
     EngineError::internal("the journal of a moved chat", error)
-}
-
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, EngineError> + Send + 'static) -> Result<T, EngineError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| EngineError::internal("the chats of a move", error))?
 }
 
 /// The entries of a folder with their kinds, no link followed. A folder

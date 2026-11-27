@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use pitwall_agent::hub;
 use pitwall_core::limits::{
-    IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, PROMPT_TEXT_MAX_BYTES, TOOL_DRAIN, VOICE_WEB_SEARCH_ANSWER_MAX_BYTES,
-    VOICE_WEB_SEARCH_TIMEOUT, VOICE_WEB_SEARCH_TURNS,
+    IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, PROMPT_TEXT_MAX_BYTES, VOICE_WEB_SEARCH_ANSWER_MAX_BYTES, VOICE_WEB_SEARCH_TIMEOUT,
+    VOICE_WEB_SEARCH_TURNS,
 };
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
@@ -37,6 +37,8 @@ use tokio::io::AsyncReadExt;
 
 use crate::chats::claude_program;
 use crate::engine::{Engine, now_ms};
+use crate::helpers::lock;
+use crate::helpers::{Group, drain};
 use crate::push::{Dot, host_dot};
 use crate::talk_todo_pr::{self, NEED_YES, TodoChange};
 use crate::talk_todos::{self, Scratch, base_branch};
@@ -473,27 +475,6 @@ fn search_prompt(query: &str) -> String {
     )
 }
 
-/// The process group of one run of `web_search`: killed when this drops,
-/// so a run whose task stops with its talk leaves nothing behind.
-struct Group(Option<rustix::process::Pid>);
-
-impl Group {
-    fn kill(&mut self) {
-        let Some(group) = self.0.take() else { return };
-        if let Err(error) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-            && error != rustix::io::Errno::SRCH
-        {
-            tracing::warn!(%error, "the processes of a web search could not be killed");
-        }
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
-
 /// What a pipe gave: shared with its reader, so that a reader that is
 /// stopped loses nothing of what it read (as `tools::run`).
 type Kept = Arc<Mutex<Vec<u8>>>;
@@ -506,10 +487,7 @@ async fn read_into(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept) 
     loop {
         match pipe.read(&mut buf).await {
             Ok(0) => break,
-            Ok(n) => kept
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extend_from_slice(&buf[..n]),
+            Ok(n) => lock(&kept).extend_from_slice(&buf[..n]),
             Err(error) => {
                 tracing::warn!(%error, "the output of a web search could not be read to its end");
                 break;
@@ -519,7 +497,7 @@ async fn read_into(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept) 
 }
 
 fn taken(kept: &Kept) -> Vec<u8> {
-    std::mem::take(&mut *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    std::mem::take(&mut *lock(kept))
 }
 
 /// One run of `program` (Claude Code) for `web_search`, in the new empty
@@ -562,7 +540,7 @@ async fn search_web(program: &Path, query: &str, folder: &Path, wait: Duration) 
     };
     // Dropped in the other order: the readers stop, then the group is
     // killed while `child` is not reaped yet, so its ID is not taken again.
-    let mut group = Group(child.id().and_then(|pid| rustix::process::Pid::from_raw(pid as i32)));
+    let mut group = Group::of(&child);
     let (said, told) = (Kept::default(), Kept::default());
     // Both pipes are read while it runs: a full pipe would stop it.
     let mut readers = tokio::task::JoinSet::new();
@@ -576,13 +554,11 @@ async fn search_web(program: &Path, query: &str, folder: &Path, wait: Duration) 
             return Searched::TimedOut;
         }
     };
-    let drained = tokio::time::timeout(TOOL_DRAIN, async { while readers.join_next().await.is_some() {} }).await;
-    match drained {
+    match drain(&mut readers).await {
         // Nothing of the group holds the pipes: the group may be gone and its ID free.
-        Ok(()) => group.0 = None,
-        Err(_) => group.kill(),
+        true => group.ended(),
+        false => group.kill(),
     }
-    readers.abort_all();
     let (said, told) = (taken(&said), taken(&told));
     let said = String::from_utf8_lossy(&said);
     let said = said.trim();

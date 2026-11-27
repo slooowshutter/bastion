@@ -55,12 +55,11 @@ public struct ComposerModel: Equatable, Sendable {
     /// (`AgentChoices.name(of:in:)`). Empty: no chip, as in part 3. Card
     /// A39 also names the agent with it in the menu of the model picker.
     public var agentName = ""
-    /// Card A39. `Chat.capabilities`. `nil`: the composer of part 3, with
-    /// every control as before. Not `nil`: the controls follow "The pickers
-    /// by capability".
+    /// Card A39. `Chat.capabilities`. `nil`: a chat of a host of an older
+    /// part, Claude Code's. The controls follow "The pickers by capability".
     public var capabilities: [String]?
     /// Card A39. What the model picker knows of `list_models`. `nil`: not
-    /// asked yet. Read only with the capability `model_list`.
+    /// asked yet.
     public var modelList: ModelPickerState?
     public var attachments: [ComposerAttachment] = []
     /// The prompts that wait, from `ChatRows.queue`.
@@ -72,6 +71,14 @@ public struct ComposerModel: Equatable, Sendable {
     public var hostColorHex = ""
     /// A turn of the chat runs.
     public var isRunning = false
+    /// Card A1701. The workspace of the chat is not ready yet: what its
+    /// setup does now (`WorkspaceList.stepText`). `nil`: it is ready.
+    public var workspaceStep: String?
+    /// Card A1701. `ChatState.sessionState` of the chat: with it, a prompt
+    /// of the queue says what it waits for (`QueueReason`). `nil`: not
+    /// given; a prompt says "Queued", or "Sends when this turn ends" while
+    /// `isRunning`.
+    public var sessionState: PWSessionState?
     /// False: the owner cannot write or send (the host is not connected).
     public var isEnabled = true
     /// Shown in the box while it has no text.
@@ -79,10 +86,15 @@ public struct ComposerModel: Equatable, Sendable {
 
     public init() {}
 
-    /// What the model picker shows.
-    public var modelLabel: String { AgentModels.name(modelID) }
+    /// What the model picker shows: the name of `modelID` in the list of
+    /// `modelList` when it is `.loaded`, else as `ModelChoices.name` gives it.
+    public var modelLabel: String {
+        var loaded: PWModelList?
+        if case .loaded(let list)? = modelList { loaded = list }
+        return ModelChoices.label(modelID: modelID, list: loaded)
+    }
     /// What the effort picker shows.
-    public var effortLabel: String { AgentModels.effortName(effort) }
+    public var effortLabel: String { ModelChoices.effortName(effort) }
 }
 
 /// One thing of a paste that is not text.
@@ -105,16 +117,14 @@ public enum ComposerAction: Equatable, Sendable {
     case send(String)
     /// Stop the turn that runs.
     case stop
-    /// A choice of the model picker: an `id` of `AgentModels.models`, or
-    /// with the capability `model_list` an `id` of `ModelChoices.models`
-    /// or the name that the owner typed in the popover "Another model…"
+    /// A choice of the model picker: an `id` of `ModelChoices.models`, or
+    /// the name that the owner typed in the popover "Another model…"
     /// (card A39).
     case pickModel(String)
-    /// A choice of the effort picker: an `id` of `AgentModels.efforts`, or
-    /// with the capability `effort` of `ModelChoices.efforts` (card A39).
+    /// A choice of the effort picker: an `id` of `ModelChoices.efforts` (card A39).
     case pickEffort(String)
-    /// Card A39. The model picker of a chat with `model_list` opens: its
-    /// owner sets `modelList` to `.loading` and asks `list_models`.
+    /// Card A39. The model picker opens: for a chat whose agent lists its
+    /// models, its owner sets `modelList` to `.loading` and asks `list_models`.
     case modelMenuOpened
     /// Card A39. "Try again" of a model list that failed.
     case retryModels
@@ -260,8 +270,7 @@ public enum ComposerID {
 ///
 /// **The pickers.** Each is an `NSPopUpButton`, or a button with a `menu`
 /// that it opens. Beside what AppKit adds, the menu has one item for each
-/// choice of `AgentModels.models` (or `AgentModels.efforts`), in order: its
-/// title is the name of the choice, its `representedObject` is the `id` of
+/// choice (below), in order: its title is the name of the choice, its `representedObject` is the `id` of
 /// the choice (a `String`), and its `state` is `.on` for the choice whose
 /// `id` is `model.modelID` (or `model.effort`). Each item has its own
 /// `target` and `action`, so `menu.performActionForItem(at:)` picks it as a
@@ -287,14 +296,14 @@ public enum ComposerID {
 /// **The agent (card A37).** The row has no agent chip (the web's, card
 /// A912): the agent heads the menu of the model picker.
 ///
-/// **The pickers by capability (card A39).** When `model.capabilities` is
-/// not `nil`, the model picker, the effort picker and the account picker
-/// above are replaced by these, in this order, in the same places and
-/// looks (CONTRACTS-5.md 18.2). Let `c` be
-/// `ChatCapabilities(model.capabilities)`.
+/// **The pickers by capability (card A39).** The model picker, the effort
+/// picker and the account picker, in this order (CONTRACTS-5.md 18.2). Let
+/// `c` be `ChatCapabilities(model.capabilities)`; with no capabilities (a
+/// chat of a host of an older part, always Claude Code's) `c` has
+/// `effort` and `account`. The app has no list of models of its own: every
+/// list is the host's (`list_models`, 25 Nov 2026).
 /// - **The model picker** (`ComposerID.model`) is always shown.
-///   - Without `c.hasModelList`: the picker of part 3, as above.
-///   - With it: the text of the pill is `ModelChoices.label(modelID:list:)`
+///   - The text of the pill is `model.modelLabel`: `ModelChoices.label(modelID:list:)`
 ///     with the list of `model.modelList` when it is `.loaded`, else `nil`.
 ///     The menu has a delegate: when it opens (`menuWillOpen(_:)`) the view
 ///     sends `.modelMenuOpened`. Its items, by `model.modelList`:
@@ -311,7 +320,7 @@ public enum ComposerID {
 ///       `representedObject` is `ComposerID.retryModels`, which sends
 ///       `.retryModels`.
 ///     - Else one item for each choice of `ModelChoices.models(list,
-///       current: model.modelID)`, as the items of part 3 are: the title is
+///       current: model.modelID)`, as the items above are: the title is
 ///       the name, the `representedObject` the `id`, the `state` `.on` for
 ///       the `id` that is `model.modelID`, the `subtitle` the note on macOS
 ///       14.4 and newer. A pick sends `.pickModel(id)`.
@@ -342,12 +351,10 @@ public enum ComposerID {
 ///     separator and "Another model…" stay.
 /// - **The effort picker** (`ComposerID.effort`) is shown only with
 ///   `c.hasEffort`. Its text is `ModelChoices.effortName(model.effort)`.
-///   Its items, as the items of part 3 (title, `representedObject`,
-///   `state`, `subtitle`), are `ModelChoices.efforts(_:current:)` with
-///   `model.effort` and: with `c.hasModelList`, the `efforts` of
-///   `model.modelList` when it is `.loaded`, else none; without it, the
-///   `id`s of `AgentModels.efforts` other than "". A pick sends
-///   `.pickEffort(id)`.
+///   Its items, as above (title, `representedObject`, `state`,
+///   `subtitle`), are `ModelChoices.efforts(_:current:)` with
+///   `model.effort` and the `efforts` of `model.modelList` when it is
+///   `.loaded`, else none. A pick sends `.pickEffort(id)`.
 /// - **The account picker** (`ComposerID.account`): with
 ///   `c.accountIsMenu`, as card A36a above (a menu with two names or more,
 ///   no pill with fewer). Without it, nothing (the web's row, card A912).
@@ -402,8 +409,10 @@ public enum ComposerID {
 /// one and the box. A row has the identifier `ComposerID.queueRow(id)`:
 /// `queueRowHeight` high, corners of `queueRowRadius`, `surface` behind, a
 /// border of 1 in `line`, `queueRowPaddingX` at each side, and from the
-/// left, `queueRowInnerGap` apart: the word "Queued", or "Sending" when
-/// `sending` (`Theme.Font.ui(queueLabelSize)`, `mute`); the text of the
+/// left, `queueRowInnerGap` apart: why the prompt waits (card A1701,
+/// `QueueReason`), or "Sending" when `sending` (`Theme.Font.ui(queueLabelSize)`,
+/// `mute`; as wide as its words, else the room that the prompt's text
+/// leaves but at least half of the room, cut with "…"); the text of the
 /// prompt on one line (`Theme.Font.ui(queueTextSize)`, `body`, cut with "…"
 /// when it does not fit; with no text and `attachments` above 0: "1 file",
 /// "<n> files"); and at the right end a button with the SF Symbol `xmark`
@@ -423,6 +432,8 @@ public final class ComposerView: NSView {
     public var model: ComposerModel {
         get { storedModel }
         set {
+            // The chat sets it at each keystroke: an equal value makes nothing again.
+            guard newValue != storedModel else { return }
             let previous = storedModel
             storedModel = newValue
             if newValue.draft != previous.draft, newValue.draft != textView.string {
@@ -468,7 +479,7 @@ public final class ComposerView: NSView {
     private let textView: ComposerTextView
     private let placeholderLabel = NSTextField(labelWithString: "")
     private var chipScroll: NSScrollView?
-    private var queueRowViews: [NSView] = []
+    private var queueRowViews: [QueueRowView] = []
     private var controlViews: [NSView] = []
 
     private var modelPill: PickerPill?
@@ -478,6 +489,25 @@ public final class ComposerView: NSView {
     private var dictateButton: RoundButton?
     private var hostLabel: NSTextField?
     private var sendOrStop: RoundButton?
+
+    /// What the chips, the row, send and the queue were made from last: each
+    /// is made again only when its own inputs change, so a keystroke makes
+    /// none of them again (but send, when the box fills or empties). `nil`:
+    /// made at the next render (a new theme).
+    private var builtChips: ChipsInput?
+    private var builtRow: ComposerModel?
+    private var builtSend: SendInput?
+    private var builtQueue: [ChatQueueRow]?
+
+    private struct ChipsInput: Equatable {
+        var attachments: [ComposerAttachment]
+        var picturesAsPath: Bool
+    }
+
+    private enum SendInput: Equatable {
+        case stop(enabled: Bool)
+        case send(on: Bool)
+    }
 
     /// True while the view puts text into the box, so that no `.draftChanged`
     /// goes out for a change that the owner did not make.
@@ -731,6 +761,10 @@ public final class ComposerView: NSView {
         if let storage = textView.textStorage {
             storage.addAttribute(.foregroundColor, value: Theme.Color.text, range: NSRange(location: 0, length: storage.length))
         }
+        builtChips = nil
+        builtRow = nil
+        builtSend = nil
+        builtQueue = nil
         render()
     }
 
@@ -784,6 +818,9 @@ public final class ComposerView: NSView {
     }
 
     private func buildChips() {
+        let input = ChipsInput(attachments: storedModel.attachments, picturesAsPath: sendsPicturesAsPath)
+        guard input != builtChips else { return }
+        builtChips = input
         chipScroll?.removeFromSuperview()
         chipScroll = nil
         guard !storedModel.attachments.isEmpty else { return }
@@ -806,40 +843,31 @@ public final class ComposerView: NSView {
         }
         content.frame = NSRect(x: 0, y: 0, width: max(0, x - Look.chipGap), height: Look.chipHeight)
         scroll.documentView = content
-        box.addSubview(scroll)
+        // Under the row, as when everything was made at once.
+        box.addSubview(scroll, positioned: .above, relativeTo: placeholderLabel)
         chipScroll = scroll
     }
 
     /// Card A39: adds the pickers of "The pickers by capability" to the row,
-    /// after the agent chip and before the attach button.
-    private func buildPickersByCapability(_ capabilities: ChatCapabilities) {
+    /// after the agent chip and before the attach button. A chat with no
+    /// capabilities is of a host of an older part: Claude Code's, with the
+    /// effort and the account pickers.
+    private func buildPickers(_ capabilities: ChatCapabilities?) {
         let enabled = storedModel.isEnabled
 
-        let model: PickerPill
-        if capabilities.hasModelList {
-            var loaded: PWModelList?
-            if case .loaded(let list)? = storedModel.modelList { loaded = list }
-            model = PickerPill(
-                text: ModelChoices.label(modelID: storedModel.modelID, list: loaded), weight: Look.modelWeight, color: Theme.Color.text)
-            model.identifier = NSUserInterfaceItemIdentifier(ComposerID.model)
-            refreshListMenu()
-            model.menu = listMenu
-        } else {
-            model = makePickerPill(
-                id: ComposerID.model, text: storedModel.modelLabel, weight: Look.modelWeight, color: Theme.Color.text,
-                choices: AgentModels.models, current: storedModel.modelID, selector: #selector(modelItemPicked(_:)))
-        }
+        let model = PickerPill(text: storedModel.modelLabel, weight: Look.modelWeight, color: Theme.Color.text)
+        model.identifier = NSUserInterfaceItemIdentifier(ComposerID.model)
+        refreshListMenu()
+        model.menu = listMenu
         model.isEnabled = enabled
         modelPill = model
         addControl(model)
 
-        if capabilities.hasEffort {
-            var efforts = AgentModels.efforts.map(\.id).filter { !$0.isEmpty }
-            if capabilities.hasModelList {
-                if case .loaded(let list)? = storedModel.modelList { efforts = list.efforts } else { efforts = [] }
-            }
+        if capabilities?.hasEffort ?? true {
+            var efforts: [String] = []
+            if case .loaded(let list)? = storedModel.modelList { efforts = list.efforts }
             let effort = makePickerPill(
-                id: ComposerID.effort, text: ModelChoices.effortName(storedModel.effort), weight: .regular, color: Theme.Color.soft,
+                id: ComposerID.effort, text: storedModel.effortLabel, weight: .regular, color: Theme.Color.soft,
                 choices: ModelChoices.efforts(efforts, current: storedModel.effort), current: storedModel.effort,
                 selector: #selector(effortItemPicked(_:)))
             effort.isEnabled = enabled
@@ -847,13 +875,11 @@ public final class ComposerView: NSView {
             addControl(effort)
         }
 
-        if capabilities.accountIsMenu {
-            if storedModel.accounts.count >= 2 {
-                let account = makeAccountPill()
-                account.isEnabled = enabled
-                accountPill = account
-                addControl(account)
-            }
+        if capabilities?.accountIsMenu ?? true, storedModel.accounts.count >= 2 {
+            let account = makeAccountPill()
+            account.isEnabled = enabled
+            accountPill = account
+            addControl(account)
         }
     }
 
@@ -947,31 +973,28 @@ public final class ComposerView: NSView {
         return row
     }
 
-    /// The model, effort and account pickers of part 3 and card A36a.
-    private func buildPartThreePickers(enabled: Bool) {
-        let model = makePickerPill(
-            id: ComposerID.model, text: storedModel.modelLabel, weight: Look.modelWeight, color: Theme.Color.text,
-            choices: AgentModels.models, current: storedModel.modelID, selector: #selector(modelItemPicked(_:)))
-        model.isEnabled = enabled
-        modelPill = model
-        addControl(model)
-
-        let effort = makePickerPill(
-            id: ComposerID.effort, text: storedModel.effortLabel, weight: .regular, color: Theme.Color.soft,
-            choices: AgentModels.efforts, current: storedModel.effort, selector: #selector(effortItemPicked(_:)))
-        effort.isEnabled = enabled
-        effortPill = effort
-        addControl(effort)
-
-        if storedModel.accounts.count >= 2 {
-            let account = makeAccountPill()
-            account.isEnabled = enabled
-            accountPill = account
-            addControl(account)
-        }
+    private func buildControls() {
+        buildRow()
+        buildSendOrStop()
     }
 
-    private func buildControls() {
+    /// What the row but send shows: the model without what it never reads.
+    private var rowInput: ComposerModel {
+        var input = storedModel
+        input.draft = ""
+        input.attachments = []
+        input.queue = []
+        input.placeholder = ""
+        input.hostColorHex = ""
+        return input
+    }
+
+    private func buildRow() {
+        let input = rowInput
+        guard input != builtRow else { return }
+        builtRow = input
+        // Send sits after attach: it is made again with the row.
+        builtSend = nil
         for view in controlViews { view.removeFromSuperview() }
         controlViews.removeAll()
         modelPill = nil
@@ -980,17 +1003,12 @@ public final class ComposerView: NSView {
         attachButton = nil
         dictateButton = nil
         hostLabel = nil
-        sendOrStop = nil
 
         let enabled = storedModel.isEnabled
 
         // Card A912. The web's row has no agent chip: the agent heads the
         // model's menu instead.
-        if let capabilities = storedModel.capabilities {
-            buildPickersByCapability(ChatCapabilities(capabilities))
-        } else {
-            buildPartThreePickers(enabled: enabled)
-        }
+        buildPickers(storedModel.capabilities.map(ChatCapabilities.init))
         appendNewChatModels()
 
         let attach = makeRoundButton(
@@ -999,24 +1017,6 @@ public final class ComposerView: NSView {
         attach.isEnabled = enabled
         attachButton = attach
         addControl(attach)
-
-        if showStop {
-            let stop = makeRoundButton(
-                id: ComposerID.stop, symbol: "stop.fill", icon: Look.sendIcon, diameter: Look.sendButton,
-                color: Theme.Color.bg, background: Theme.Color.text, selector: #selector(stopPressed))
-            stop.isEnabled = enabled
-            sendOrStop = stop
-            addControl(stop)
-        } else {
-            let send = makeRoundButton(
-                id: ComposerID.send, symbol: "arrow.up", icon: Look.sendIcon, diameter: Look.sendButton,
-                color: isSendOn ? Theme.Color.bg : Theme.Color.mute,
-                background: isSendOn ? Theme.Color.text : Look.sendOff,
-                selector: #selector(sendPressed))
-            send.isEnabled = isSendOn
-            sendOrStop = send
-            addControl(send)
-        }
 
         let dictate = makeRoundButton(
             id: ComposerID.dictate, symbol: "mic", icon: Look.micIcon, diameter: Look.micButton,
@@ -1035,16 +1035,113 @@ public final class ComposerView: NSView {
         }
     }
 
+    /// Send, or stop: the one control that the text of the box changes.
+    private func buildSendOrStop() {
+        let input: SendInput = showStop ? .stop(enabled: storedModel.isEnabled) : .send(on: isSendOn)
+        guard input != builtSend else { return }
+        builtSend = input
+        sendOrStop?.removeFromSuperview()
+        let button: RoundButton
+        switch input {
+        case .stop(let enabled):
+            button = makeRoundButton(
+                id: ComposerID.stop, symbol: "stop.fill", icon: Look.sendIcon, diameter: Look.sendButton,
+                color: Theme.Color.bg, background: Theme.Color.text, selector: #selector(stopPressed))
+            button.isEnabled = enabled
+        case .send(let on):
+            button = makeRoundButton(
+                id: ComposerID.send, symbol: "arrow.up", icon: Look.sendIcon, diameter: Look.sendButton,
+                color: on ? Theme.Color.bg : Theme.Color.mute,
+                background: on ? Theme.Color.text : Look.sendOff,
+                selector: #selector(sendPressed))
+            button.isEnabled = on
+        }
+        sendOrStop = button
+        // In the row's order: after attach, before dictate.
+        box.addSubview(button, positioned: .above, relativeTo: attachButton)
+    }
+
     private func buildQueue() {
+        guard storedModel.queue != builtQueue else {
+            // The same rows; what they wait for can change all the same (a
+            // turn, a step of the setup, the machine): card A1701.
+            noteWaits()
+            refreshQueueStates()
+            countWhileWaiting()
+            return
+        }
+        builtQueue = storedModel.queue
         for view in queueRowViews { view.removeFromSuperview() }
         queueRowViews.removeAll()
+        noteWaits()
         for entry in storedModel.queue {
-            let row = QueueRowView(entry: entry)
+            let row = QueueRowView(entry: entry, state: queueState(entry))
             row.cancelButton.target = self
             row.cancelButton.action = #selector(cancelQueuedPressed(_:))
             queueRowViews.append(row)
             addSubview(row)
         }
+        countWhileWaiting()
+    }
+
+    // MARK: - Why a prompt waits (card A1701)
+
+    /// The clock of "Waiting for <machine> · <n> s". A test gives its own.
+    var now: @MainActor () -> Date = { Date() }
+    /// Since when each prompt of the queue waits with nothing in its way (no
+    /// setup, no turn), by its ID: its count starts there.
+    var waitStarts: [String: Date] = [:]
+    private var waitTicker: Task<Void, Never>?
+
+    /// What the prompts of the queue wait for (`QueueReason.wait`).
+    private var queueWait: QueueReason.Wait {
+        QueueReason.wait(workspaceStep: storedModel.workspaceStep, isRunning: storedModel.isRunning, session: storedModel.sessionState)
+    }
+
+    /// Keeps the start of each wait with nothing in its way, and forgets
+    /// the prompts that wait for something else or left the queue.
+    private func noteWaits() {
+        let free = queueWait == .machine
+        let date = now()
+        var starts: [String: Date] = [:]
+        for entry in storedModel.queue where free && !entry.sending {
+            starts[entry.id] = waitStarts[entry.id] ?? date
+        }
+        waitStarts = starts
+    }
+
+    /// The words of a row in the place of the bare "Queued".
+    private func queueState(_ entry: ChatQueueRow) -> String {
+        if entry.sending { return "Sending" }
+        let waited = waitStarts[entry.id].map { now().timeIntervalSince($0) } ?? 0
+        return QueueReason.text(queueWait, machine: storedModel.hostName, waited: waited)
+    }
+
+    /// The rows say again why they wait, at the time of `now`.
+    func refreshQueueStates() {
+        for (row, entry) in zip(queueRowViews, storedModel.queue) { row.setState(queueState(entry)) }
+    }
+
+    /// While a prompt waits with nothing in its way, its row counts at each
+    /// whole second of the wait.
+    private func countWhileWaiting() {
+        guard waitTicker == nil else { return }
+        waitTicker = Task { [weak self] in
+            while let wait = self?.untilNextSecond() {
+                try? await Task.sleep(for: .seconds(wait))
+                guard let self, !Task.isCancelled else { break }
+                self.refreshQueueStates()
+            }
+            self?.waitTicker = nil
+        }
+    }
+
+    /// The time until the count of the oldest wait grows by one. `nil`: no
+    /// prompt waits with nothing in its way.
+    private func untilNextSecond() -> TimeInterval? {
+        guard let start = waitStarts.values.min() else { return nil }
+        let waited = max(0, now().timeIntervalSince(start))
+        return waited.rounded(.down) + 1 - waited
     }
 
     private func addControl(_ view: NSView) {
@@ -1442,9 +1539,9 @@ public final class ComposerView: NSView {
 }
 
 extension ComposerView: NSMenuDelegate {
-    /// The model menu of a chat with `model_list` opens: its owner asks the
-    /// engine for the list. A list that comes while it is open changes the
-    /// items of the same menu in place (`refreshListMenu`).
+    /// The model menu opens: its owner asks the host for the list. A list
+    /// that comes while it is open changes the items of the same menu in
+    /// place (`refreshListMenu`).
     public func menuWillOpen(_ menu: NSMenu) {
         if menu === listMenu { onAction?(.modelMenuOpened) }
         if !storedModel.newChatModels.isEmpty { onAction?(.newChatMenuOpened) }
@@ -2106,8 +2203,9 @@ private final class QueueRowView: NSView {
     private let text: NSTextField
     let cancelButton = NSButton()
 
-    init(entry: ChatQueueRow) {
-        state = NSTextField(labelWithString: entry.sending ? "Sending" : "Queued")
+    /// `stateText`: "Sending", or why the prompt waits (card A1701).
+    init(entry: ChatQueueRow, state stateText: String) {
+        state = NSTextField(labelWithString: stateText)
         state.font = Theme.Font.ui(Look.queueLabelSize)
         state.textColor = Theme.Color.mute
         state.isEditable = false
@@ -2115,7 +2213,7 @@ private final class QueueRowView: NSView {
         state.drawsBackground = false
         state.isSelectable = false
         state.maximumNumberOfLines = 1
-        state.lineBreakMode = .byClipping
+        state.lineBreakMode = .byTruncatingTail
 
         let prompt = entry.text.isEmpty
             ? (entry.attachments == 1 ? "1 file" : "\(entry.attachments) files")
@@ -2158,13 +2256,25 @@ private final class QueueRowView: NSView {
         fatalError("QueueRowView is made in code")
     }
 
+    /// Card A1701. The words before the prompt change in place: the count
+    /// of a wait grows each second.
+    func setState(_ text: String) {
+        guard state.stringValue != text else { return }
+        state.stringValue = text
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
-        let stateWidth = ceil(state.fittingSize.width) + 2
-        let stateHeight = ceil(state.fittingSize.height)
-        state.frame = NSRect(x: Look.queueRowPaddingX, y: (bounds.height - stateHeight) / 2, width: stateWidth, height: stateHeight)
         let cancelSide: CGFloat = 20
         cancelButton.frame = NSRect(x: bounds.width - Look.queueRowPaddingX - cancelSide, y: (bounds.height - cancelSide) / 2, width: cancelSide, height: cancelSide)
+        // Card A1701: a reason is longer than "Queued". It gives way to the
+        // prompt's text, down to half of the room.
+        let room = max(0, cancelButton.frame.minX - Look.queueRowInnerGap - Look.queueRowPaddingX)
+        let promptWidth = ceil(text.fittingSize.width) + 2
+        let stateWidth = min(ceil(state.fittingSize.width) + 2, max((room / 2).rounded(.down), room - Look.queueRowInnerGap - promptWidth))
+        let stateHeight = ceil(state.fittingSize.height)
+        state.frame = NSRect(x: Look.queueRowPaddingX, y: (bounds.height - stateHeight) / 2, width: stateWidth, height: stateHeight)
         let textX = state.frame.maxX + Look.queueRowInnerGap
         let textWidth = max(0, cancelButton.frame.minX - Look.queueRowInnerGap - textX)
         let textHeight = ceil(text.fittingSize.height)

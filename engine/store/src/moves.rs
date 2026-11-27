@@ -137,12 +137,7 @@ impl Store {
         let mut statement = self
             .conn()
             .prepare(&format!("SELECT {COLUMNS} FROM move WHERE {filter} ORDER BY {order}"))?;
-        let mut rows = statement.query(values)?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(move_of(row)?);
-        }
-        Ok(out)
+        statement.query_and_then(values, move_of)?.collect()
     }
 
     /// The `state` of the row of `move_id`. `NotFound` for no such row.
