@@ -222,6 +222,16 @@ async fn command_loop(host: Host, caller: oneshot::Receiver<(Caller, u32)>, mut 
             send_result(&outbox, refused, version).await;
             continue;
         }
+        // Part 20 (CONTRACTS-8.md 20.1): only the connections know which
+        // device is connected from where. A test runs beside.
+        if matches!(command.body, Some(Body::ReadTailnet(_) | Body::TestLink(_))) {
+            let (links, devices, outbox, caller) = (host.devices.links().clone(), host.devices.clone(), outbox.clone(), caller.clone());
+            tokio::spawn(async move {
+                let result = links.execute(command, &caller, &devices).await;
+                send_result(&outbox, result, version).await;
+            });
+            continue;
+        }
         // The commands of an approver run here, before the upper engine
         // (CONTRACTS-7.md 8.1).
         if command
@@ -382,6 +392,19 @@ async fn run<R: CarrierRx>(
     };
     // The command loop ends at once when it is gone, and then nothing waits.
     let _ = caller_tx.send((caller.clone(), version));
+    // Part 20 (CONTRACTS-8.md 20.3): a device over the tailnet can have its
+    // link tested, with probes when its `hello` asked for them.
+    let _joined = match (via, start.peer.address) {
+        (Via::Tailnet, Some(address)) => {
+            let echoes = hello.echoes && version >= 2;
+            Some(
+                host.devices
+                    .links()
+                    .join(caller.connection, address, &caller.device_id, echoes, outbox),
+            )
+        }
+        _ => None,
+    };
     send(outbox, FromHost::Welcome(welcome(&host, version))).await?;
     for subscribe in resume {
         subscribe_to(subscribe, &host, &caller, version, outbox, subscriptions).await?;
@@ -535,6 +558,8 @@ async fn serve_ready<R: CarrierRx>(
                         let _ = talk.mic.try_send(audio.pcm);
                     }
                 }
+                // Part 20 (CONTRACTS-8.md 20.3): to the test that waits for it.
+                Some(FromClient::SpeedEcho(echo)) => host.devices.links().echoed(caller.connection, echo.id),
                 None => return Err(bad_frame("a message with no body")),
             },
         }

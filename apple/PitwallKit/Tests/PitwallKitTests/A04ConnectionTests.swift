@@ -215,7 +215,7 @@ private actor FakeHost {
                 answer.commandResult.commandID = command.commandID
                 answer.commandResult.done = PWDone()
                 send(link, answer)
-            case .pairRequest, .keyProof, .pairCancel, .talkAudio, nil:
+            case .pairRequest, .keyProof, .pairCancel, .talkAudio, .speedEcho, nil:
                 cut(link)
             }
         }

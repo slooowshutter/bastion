@@ -1171,3 +1171,54 @@ Rust in `engine/core/src/limits.rs`; the client's in `Limits.swift`.
 Reused: `MACHINE_TURN_WAIT` and `MACHINE_TURN_STEP` (client too: the app says the wait, and looks again at a restart that waits or was asked of macOS), `AGENT_INIT_WAIT`, `DISK_LOW_BYTES`, `MACHINE_DISK_MIN_BYTES`.
 
 **Not built in part 19:** the full onboarding screen of docs/TODO.md 79.8, the backup step, a restart of `fseventsd` alone (it needs root), spare Macs (section 80), and a login check of each Claude account (the engine has no read of a Claude login that needs no model request; the accounts' newest starts stand for it).
+
+## 20. The speed of the tailnet (part 20, card E2001 and A2001)
+
+Added on 27 Nov 2026 at the owner's ask: in Settings, every device of the tailnet, and the speed between the server Mac and each one, both ways. The test always runs from the host: the phone to the host, this MacBook to the host, the Mac mini to the host.
+
+### 20.1 The commands
+
+Protocol 2 only. `Command` arms 200 to 204 and `CommandResult` arms 130 to 134 are part 20's; 202 to 204 and 132 to 134 are free. The connection layer answers both (`Answerer::Connection`), beside the later commands of the connection: only it knows which device is connected from which address.
+
+| Command | Result | Refused when |
+|---|---|---|
+| `read_tailnet {}` | `tailnet` | the engine does not listen on the tailnet (the role `local`): `FAILED_PRECONDITION` "This engine does not listen on the tailnet." |
+| `test_link { address }` | `link_test` | the device `cli`: `FAILED_PRECONDITION` "Use the app." (a test sends tens of MB to a phone); an address outside the tailnet: `INVALID_ARGUMENT`; no peer has it: `NOT_FOUND` |
+
+The engine runs the `tailscale` program that it found at its start (`TailscaleIdentity::load`): `tailscale status --json` for both, and `tailscale ping --c SPEED_PINGS --timeout 2s <address>` for a test, up to `SPEED_PING_TIMEOUT`.
+
+### 20.2 The list and a test
+
+`tailnet` lists every peer of `tailscale status`, online first, then by name. A peer's name is the first label of its DNS name ("iphone181"; an iPhone says "localhost" as its host name). An expired key is offline. Its path is `DIRECT` when it has a `CurAddr`, `RELAY` when it is active through a relay (`PeerRelay` gives "peer relay", else the region of `Relay`), else not known: Tailscale finds the path only when something is sent. `apps` are the names of the devices (as `devices.json` has them) connected over the tailnet from one of its addresses; `testable` when one of them asked for probes (20.3). `last` is the last test of the device since the engine started, kept in memory only.
+
+`test_link` takes one test at a time on a host: a second waits for the first. Offline: no ping, the note "The device is offline.". Else the ping: the path of the last pong (the first ones go through a relay while Tailscale looks for a direct path), and the shortest time on that path. Then, when an app of that device is connected and asked for probes (the newest connection if several), the speed:
+
+1. `SPEED_RTT_PROBES` empty probes one after the other; the shortest round trip is `app_rtt_ms`.
+2. Download: bursts of `SPEED_CHUNK_BYTES` probes sent back to back, the first burst one chunk, each next 4 times larger, until one takes `SPEED_BURST_MIN` or is `SPEED_BURST_MAX_BYTES`. The speed is that burst's bits over its time less one round trip.
+3. Upload: the same with empty probes that each ask for a chunk back.
+
+Each of the three steps that does not end in `SPEED_WAY_TIMEOUT` ends the test with what it measured so far, and a note. An app that did not ask for probes gets none: the note says to update it. With no app, the ping only and no note: the list says why. A connection that closes during a test ends it with "The app's connection closed during the test.".
+
+### 20.3 The probes
+
+`Hello.echoes` (field 9): the client answers each `speed_probe` (`HostMessage` arm 24) at once with a `speed_echo` (`ClientMessage` arm 14) of the same `id`, whose `fill` holds `answer_bytes` zero bytes, never more than `SPEED_CHUNK_BYTES`. An older app closes its connection on a frame that it does not know, so the host sends probes only to a connection over the tailnet whose `hello` set `echoes`, on protocol 2. The host waits for the echo of the last probe of each burst only: the echoes of one connection come in order. An echo from another connection, or for a probe that nobody waits for, is dropped. The Rust client (`pitwall`, the moves) does not set `echoes`.
+
+### 20.4 In the Mac app
+
+Settings → Network, after Machines. For each server Mac (each host but this Mac's Local engine): "From charlot", how many devices are online, and "Test all" (every online device, one after the other; "Stop" drops the tests that wait). Then a row for each device: its glyph by its system, its name, its system with "Bastion open: Marc's iPhone" or "Bastion not open: ping only" or "Offline", when it was tested; its path ("Direct" with a green dot, "Relay · par" with an amber one), the ping, the download (from the server to the device), the upload, and "Test". A note of the test shows under the row in amber, a command that failed in red. The list is read when the page shows, when the host connects again, and after the last test of a run. The iPhone app answers probes; it has no page of its own yet.
+
+### 20.5 Limits
+
+Rust in `engine/core/src/limits.rs`; the client's in `Limits.swift`.
+
+| Name | Value | What |
+|---|---|---|
+| `SPEED_CHUNK_BYTES` | 256 KiB | The most zero bytes of one probe or echo (client too) |
+| `SPEED_BURST_MIN` | 1 second | A burst this long gives the speed of its way |
+| `SPEED_BURST_MAX_BYTES` | 16 MiB | The largest burst of one way |
+| `SPEED_WAY_TIMEOUT` | 20 seconds | The round trip, the download or the upload of one test |
+| `SPEED_RTT_PROBES` | 3 | Empty probes for the app's round trip |
+| `SPEED_PINGS` | 5 | `tailscale ping --c` |
+| `SPEED_PING_TIMEOUT` | 15 seconds | The whole run of `tailscale ping` |
+
+**Not built in part 20:** a test between two devices that are not the host, the speed of a device with no Bastion app open (nothing there answers), a page in the iPhone app, and results kept across a restart of the engine.

@@ -27,6 +27,8 @@ public enum SettingsPageID: String, CaseIterable, Sendable {
     /// Card A1801. The Vault: every key Bastion needs, after Agents (CONTRACTS-18.md 6.1).
     case vault
     case machines
+    /// Part 20. "Network", after Machines (CONTRACTS-8.md 20.4).
+    case network
     /// Card A1204. "Files and logs", after Machines (CONTRACTS-12.md 10.5).
     case files
     case shortcuts
@@ -98,7 +100,7 @@ struct SettingsPage: Identifiable, Sendable {
     static let groups: [[SettingsPage]] = [
         [.account, .usage],
         [.appearance, .theme, .statusBar, .chat, .editor, .terminal, .notifications, .approvals],
-        [.projects, .agents, .vault, .machines, .files],
+        [.projects, .agents, .vault, .machines, .network, .files],
         [.shortcuts],
     ]
 }

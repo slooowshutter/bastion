@@ -11,7 +11,8 @@ pub enum Answerer {
     /// The registry of the terminals (part 1).
     Registry,
     /// The connection, before the engine: the commands of an approver
-    /// (CONTRACTS-7.md 8.1).
+    /// (CONTRACTS-7.md 8.1), and the links of the tailnet (CONTRACTS-8.md
+    /// 20.1).
     Connection,
     /// The engine above the registry.
     Engine,
@@ -284,6 +285,12 @@ impl Body {
             Body::SetKeepAwake(_) => v2("set_keep_awake").beside().app_only(),
             Body::RestartMachine(_) => v2("restart_machine").beside().app_only(),
             Body::CancelRestart(_) => v2("cancel_restart").beside().app_only(),
+            // Part 20 (CONTRACTS-8.md 20.1): the connection layer answers
+            // them, beside the later commands: it alone knows which device
+            // is connected from where. It refuses a test from the device
+            // `cli`: a test sends tens of MB to a phone.
+            Body::ReadTailnet(_) => v2("read_tailnet").by(Connection).beside(),
+            Body::TestLink(_) => v2("test_link").by(Connection).beside().app_only(),
         }
     }
 }
