@@ -467,6 +467,34 @@ Grok Bot keeps its own persistent Linux VM. The owner calls it "the box". The id
 4. Which work runs there, and which stays on the home Mac. The owner named always-on jobs, the scheduled agents of section 15 (15.10) and the CVE watch (15.12). Not decided.
 5. The security of putting the VM on the tailnet: Tailscale ACLs and tags. Not decided.
 
+### 3.9 Load history: read every 5 seconds, keep minutes, keep spikes in full (23 Nov)
+
+Asked by the owner on 23 Nov (notes `2026-11-22-owner-notes-notion.md`, notion-3 to notion-5). Built in testing-ui: the load chart of the Machines page (Hour, Day, Week, Month, and back through earlier periods) and five settings in Settings, Machines, "Load history". The engine side is not started.
+
+**What is read.** Eight numbers a reading: processor, memory used, memory pressure, swap, disk free, network in, network out, battery. Each Mac's own engine reads them every 5 seconds by default (1, 2, 5, 10 or 30 s in Settings). A Mac that sleeps is not read, so its chart has a gap.
+
+**What is kept,** in SQLite on the Mac that was read:
+
+| What | Kept for, by default | Setting |
+|---|---|---|
+| Every reading | 1 hour, a ring that rolls over | "Keep every reading for": 1 hour, 6 hours, 1 day |
+| Each minute: the mean and the peak of each number | 90 days | "Keep minutes for": 30 days, 90 days, 1 year, Always |
+| Every reading of a spike minute, with the minute before it and the minute after it | As long as the minutes | "Keep spikes in full" (on), "What counts as a spike" |
+
+The last hour is kept in full for two reasons. The Hour chart draws it. The spike finder needs the 10 minutes before a reading as its baseline, and it needs the minute before a spike as its context.
+
+**What a spike is.** Classic outlier tests, on each reading, against the 10 minutes before it:
+
+1. A robust z-score: the distance from the median, in median absolute deviations (Iglewicz and Hoaglin). Over 3.5 is a spike. "Big jumps" uses 5, "Small ones too" uses 2.5.
+2. A minute that swings: its range (highest minus lowest) is more than 3 times the usual range of a minute in the last hour.
+3. Fixed lines: the processor at 90% or more, the memory pressure at warning or critical, a swap that grows.
+
+A minute that passes none of these keeps only its mean and its peak.
+
+**Size on each Mac, with the defaults.** About 30 bytes a reading and 45 bytes a minute. The minutes of 90 days: about 6 MB. The spikes, on about 5% of minutes: about 2 MB. The last hour in full: about 22 KB. Total: about 8 MB. Settings shows this estimate beside "Load history", and it changes with the settings. For comparison, every reading at 5 seconds for 90 days is about 47 MB. So disk is not the reason to keep minutes. The reasons are speed and the phone: a month chart reads 43,200 minutes instead of 518,400 readings, and the phone syncs a few megabytes, not tens.
+
+**Sending.** The readings stay on the Mac that made them. Another device asks for a range when it opens the chart, and gets the live readings only while the Machines page is on screen. The rest of the time, a heartbeat every 60 seconds carries the current values for the cards and the Tailscale ping time.
+
 ## 4. An own model address for Codex and for Claude Code
 
 Asked by the owner on 11 Nov, in his words:
@@ -5916,6 +5944,45 @@ Inside one kind: square first, then the larger size, then the shorter path (`pub
 4. Look again by itself when files change? Proposed: no. At the add, and on "Look again". Icons rarely change.
 5. Who turns an SVG or an ICO into the small image that travels? Proposed: the Mac app, which macOS already gives the means for, and it sends the result back to the engine. The engine stays without a new dependency. To check before building: that the image tools of the macOS version Pitwall supports read every SVG of the owner's repositories.
 
+### 50.1 The favicon first, and the grid sorted favicon, SVG, PNG (22 Nov)
+
+Asked by the owner on 22 Nov, in a chat about the Notion look of testing-ui, with a screenshot of Conductor's sidebar (note notion-1 in `notes/2026-11-22-owner-notes-notion.md`):
+
+> I really like the icons. But you know in conductor we have like the settings and then we have each project is synchronized with conductor and then you can go on it and change some stuff like the the branch that we use remote, the icon. It would be nice that we automatically add, if they have a favicon, we automatically load the favicon as an image of the project. And then inside the settings of this project we should have [...] when we want to change the image, we should be able to load AWS VG image favicon from the app and sort them by first favicon icon and then SVG and then PNG. So we can choose, we can swap the image of the project to be one of those easily
+
+Read "AWS VG" as "an SVG". What this changes in section 50, and only this:
+
+1. **The favicon wins by itself.** "Which one wins" now puts the favicon first: the owner's pick, then a favicon (`favicon*.ico`, `favicon*.svg`, `favicon*.png`, `icon.*` and `apple-icon.*` of a Next.js `app/`, then the `<link rel="icon">` of `index.html`), then an app icon, then a square logo, then the letter. A project with a web app shows the image its users see in their browser tab. A project with no favicon (an iPhone app only) still gets its app icon.
+2. **The grid of the "Icon" page is sorted in three groups**, each under a small heading: "Favicons", then "SVG", then "PNG". A favicon in SVG or PNG sits in "Favicons" only, never twice. The other types (JPEG, WebP, ICNS) come last, under "Other". Inside a group, the order of section 50 holds: square first, then larger, then the shorter path.
+3. **One click swaps it.** A click on any image of the grid makes it the project's icon at once, everywhere, with no Save. "Reset" gives back the engine's pick.
+4. **The "Icon" page sits with the project's other settings**, as in Conductor: the branch new workspaces start from, the remote, the scripts, and the icon. That page is the project settings of section 50, point 5, reached from the gear of the project and from the project list of the settings window.
+
+**In testing-ui today.** The Sidebar of the Notion look (`testing-ui/app/variants/v11-sidebar.tsx`) gives each project a glyph in one of Notion's colors, chosen by hand (`projectIcon`). It stands in for the found icon until this is built.
+
+**Status.** Idea only. Not started. Not in PLAN.md, like the rest of section 50.
+
+### 50.2 The project's settings as a tab of every workspace (23 Nov)
+
+Asked by the owner on 23 Nov, in the same chat (note notion-2 in `notes/2026-11-22-owner-notes-notion.md`):
+
+> this should be a workspace presets settings so you know how inside each workspace on conductor. We have to go in settings of the app, go on settings of the project and then modify stuff. Here you know the top right where we have like all the files and the change and and all the stuff like this. We should have a new thing which is settings. It's settings of the project, of the repo where you can change all the settings. [...] Just make it the new tab on the top right panel
+
+What this adds to section 50:
+
+1. **A Settings tab beside Changes, Files, Checks and Search.** It shows the settings of the workspace's project, with no trip through the settings window. Its tab is a gear, so the five tools still fit on one row.
+2. **The same settings, not a copy.** A change in the tab is the change of Settings → Projects, and of every workspace of that project. "All settings" at the top of the tab opens that page.
+3. **Compact, in five tabs, since the panel is small** (asked the same day: "much more compact because this is a tiny window"). One setting per line, 34 px high: the label, then the field or the switch; the description is the row's tooltip. A one-line head: the project's icon, its name, its folder, how many workspaces, "All settings".
+   - **General:** Branches (the remote, the base branch, the branch prefix) and Files (to copy, shared).
+   - **Scripts:** Setup (the command, run it by itself, rebuildable folders) and Run (the run command, the archive command). The remote, the run command and the archive command are new to the settings; the run and archive commands are the ones of 28.6.
+   - **Agent** (added 24 Nov, "im sure we can add couple more"): New chats (the model, the effort, a project prompt added to the start of every chat) and Limits (when a chat is done: Push to main, PR with AI review, PR you review, Locked, the levels of section 7; the paths to ask before editing). From the Conductor list of section 2 and from 7.
+   - **Environment** (24 Nov): the variables every agent and terminal of the project gets, on every Mac (Conductor's environment variables, section 2). One per line, `NAME = value`; a name with KEY, TOKEN, SECRET or PASSWORD hides its value until the field is used. A typed name becomes a key (`openai key` gives `OPENAI_KEY`). Kept in testing-ui only (localStorage `testing-ui.project-env`), with no scope yet (every Mac or one).
+   - Scripts also got the check command (runs before a pull request; the branch is done when it passes, section 30) and the preview path (Run opens the dev server there).
+   - **Icon:** a color, then a glyph. One click makes it the icon everywhere at once (the Sidebar, Home), with no Save; "Reset" gives the default back. The images found in the project's files (50.1: favicons, then SVG, then PNG) join this tab once the engine finds them.
+
+**In testing-ui today.** Built, 23 and 24 Nov: `ProjectSettingsPanel` in `testing-ui/app/variants/v11-project-settings.tsx`, a tab of the dock in `v11-graphite-dock.tsx`, the icon picks in `v11-sidebar.tsx` (`useProjectIcon`, localStorage `testing-ui.project-icons`). A layout saved before it gets the tab once, in the tools' group; closed, it stays closed (the "+" brings it back).
+
+**Status.** In testing-ui only. Not in PLAN.md, like the rest of section 50.
+
 ## 51. Notebooks with an agent inside: write what you want in a cell, @ a cell, the agent writes, runs and fixes it
 
 Asked by the owner on 19 Nov, in the owner's words:
@@ -6428,6 +6495,10 @@ What none of them does: say how big the fix is, in lines of the project's code, 
 > Fix: update to 3.0.2, a major update. About 15 to 25 lines in 2 files: `parse()` takes options now.
 > Touches: upload and import. Covered by 6 tests.
 > [Fix it] [Ignore until…]
+
+**The screen: Home → Security (built in testing-ui, 23 Nov).** A page of Home, after Machines, with a red count of the holes to fix now. One row per package to update, not per advisory: one update closes them all. Groups: Act now (exploited in the wild, or critical and reached; pushed to the iPhone), This week (reached, or not sure), In review (a draft PR waits), Not reached, Done (merged or ignored). A row opens on the hole (CISA's callout when exploited, what an attacker gets, every advisory with its EPSS) and the fix (where the code reaches it, with `file:line`, the update, its size in lines, the tests, the change when it is more than the lock file). "Fix it" opens a draft PR and takes along what the same update closes; "Fix in both" does one package in several projects (19.4); "Ignore until…" asks why and until when. Under the list, every watched project with a switch (open question 1). The advisories are real (OSV.dev, CISA KEV, FIRST EPSS); the other projects are made up. `testing-ui/app/dashboard/pages/security.tsx`; `node tests/dashboard/security.mjs` proves it.
+
+**This repository, checked for real on 23 Nov.** OSV.dev on the 9 lock files: one package with known holes, `postcss` 8.4.31, which `next` keeps for its own CSS build in `testing-ui/` and `design/explorer/` (2 high, 2 moderate, fixed in 8.5.23; not reached: build only). The 200 crates of `engine/Cargo.lock`, the research crates and the 17 Swift pins: none.
 
 **This repository today, 21 Nov.** Eight lock files are tracked: `engine/Cargo.lock` (208 crates), three `Package.resolved` in `apple/`, one in `tests/chatlist/`, two `package-lock.json` (`testing-ui/`, `design/explorer/`), and one `Cargo.lock` in `research/`. `scripts/gate.sh` runs `cargo deny check licenses` only, not `advisories`: nothing checks this repository for known holes today.
 
@@ -7390,7 +7461,7 @@ None of these is decided.
 
 ### 63.6 Status
 
-Built on 25 and 26 Nov as part 18 (`CONTRACTS-18.md`), as decided in 63.8: the Vault, bookmarks from X read one at a time, folders and media, ideas and posts in one list on the Mac and the iPhone, Build it, and Asks. Not yet tried against a real X account.
+Built on 25 and 26 Nov as part 18 (`CONTRACTS-18.md`), as decided in 63.8: the Vault, bookmarks from X read one at a time, folders and media, ideas and posts in one list on the Mac and the iPhone, Build it, and Asks. Not yet tried against a real X account. A first design of the page, with made-up posts, is in testing-ui: the Bookmarks page of the Dashboard, `testing-ui/app/dashboard/pages/bookmarks.tsx` (23 Nov).
 
 ### 63.7 Asked again by voice, 22 Nov: each bookmark is a thing to build
 

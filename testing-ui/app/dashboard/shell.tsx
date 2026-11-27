@@ -13,28 +13,32 @@ import { ThemeExplorer } from "../variants/theme-explorer";
 import { LookRoot } from "../variants/v11-palette";
 import { AuiTheme } from "./aui-theme";
 import { dashboardPages, setDashboardPage, useDashboardPage, type DashboardPageId } from "./index";
-import { column } from "./kit";
 import { pages } from "./pages/registry";
+import { useUrgentCount } from "./pages/security";
 import { selectAgent, useDashboard, type Dashboard } from "./state";
 
 const ease: [number, number, number, number] = [0.2, 0, 0, 1];
 const radius = "var(--theme-button-radius, 8px)";
 
-/** The eight pages as a quiet row of words, unlike the dock's tabs above it. A short line marks the page in front and glides to the next. */
-function PageList({ page, waiting }: { page: DashboardPageId; waiting: number }) {
+/**
+ * The pages as a quiet row of words, unlike the dock's tabs above it. A short line marks the page in front and glides to the next.
+ * Needs you counts in amber what waits on you; Security counts in red the holes to fix now.
+ */
+function PageList({ page, waiting, urgent }: { page: DashboardPageId; waiting: number; urgent: number }) {
     const reduced = useReducedMotion();
     return (
         <nav aria-label="Dashboard pages" className="-ml-2.5 flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto py-1 [scrollbar-width:none]">
             {dashboardPages.map((item) => {
                 const on = item.id === page;
-                const count = item.id === "needs-you" ? waiting : 0;
+                const count = item.id === "needs-you" ? waiting : item.id === "security" ? urgent : 0;
+                const color = item.id === "security" ? "var(--at-red)" : "var(--at-amber)";
                 return (
                     <button
                         key={item.id}
                         type="button"
                         data-demo={`dash-nav-${item.id}`}
                         aria-current={on ? "page" : undefined}
-                        aria-label={count ? `${item.title}, ${count} waiting` : undefined}
+                        aria-label={count ? `${item.title}, ${count} ${item.id === "security" ? "to fix now" : "waiting"}` : undefined}
                         onClick={() => setDashboardPage(item.id)}
                         className={`relative flex h-8 shrink-0 items-center gap-1.5 px-2.5 text-[13px] outline-none transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--at-accent)] ${on ? "text-[var(--at-text)]" : "text-[var(--at-soft)] hover:bg-[var(--at-tint)] hover:text-[var(--at-text)]"}`}
                         style={{ borderRadius: radius }}
@@ -42,7 +46,7 @@ function PageList({ page, waiting }: { page: DashboardPageId; waiting: number })
                         {on ? <motion.span layoutId="dashboard-page" aria-hidden className="absolute inset-x-2.5 bottom-[4px] h-[1.5px] rounded-full" style={{ background: "var(--at-text)" }} transition={{ duration: reduced ? 0 : 0.22, ease }} /> : null}
                         <span className="relative">{item.title}</span>
                         {count ? (
-                            <span aria-hidden className="relative flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-[5px] text-[11.5px] font-medium tabular-nums" style={{ color: "var(--at-amber)", background: "color-mix(in srgb, var(--at-amber) 16%, transparent)" }}>
+                            <span aria-hidden className="relative flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-[5px] text-[11.5px] font-medium tabular-nums" style={{ color, background: `color-mix(in srgb, ${color} 16%, transparent)` }}>
                                 <NumberTicker value={count} duration={500} />
                             </span>
                         ) : null}
@@ -55,7 +59,7 @@ function PageList({ page, waiting }: { page: DashboardPageId; waiting: number })
 
 /**
  * What works right now, on every page: affectUI's Running Now. Its list pauses an agent, or opens it on the page Agents.
- * A tab narrower than 820 px keeps the whole row for the page list.
+ * A tab narrower than 960 px keeps the whole row for the page list, so its ten pages fit.
  */
 function AtWork({ dash }: { dash: Dashboard }) {
     // An agent that failed needs the owner as much as one that asks: the pill then counts what the page list counts.
@@ -74,7 +78,7 @@ function AtWork({ dash }: { dash: Dashboard }) {
         setDashboardPage("agents");
     };
     return (
-        <div data-demo="dash-at-work" className="hidden shrink-0 @[820px]:block">
+        <div data-demo="dash-at-work" className="hidden shrink-0 @[960px]:block">
             <RunningNow tasks={tasks} align="end" labels={{ title: "At work", openAll: "See every agent", empty: "No agent works right now.", idle: "No agent at work" }} onPause={dash.pause} onResume={dash.resume} onOpen={openAgent} onOpenAll={() => setDashboardPage("agents")} />
         </div>
     );
@@ -84,12 +88,14 @@ function AtWork({ dash }: { dash: Dashboard }) {
 export function DashboardView() {
     const page = useDashboardPage();
     const dash = useDashboard();
+    const urgent = useUrgentCount();
     const Page = pages[page];
     return (
         <AuiTheme className="flex h-full min-h-0 flex-col text-[13px]" style={{ color: "var(--at-text)", ["--sb-thumb" as string]: "color-mix(in srgb, var(--at-text) 12%, transparent)" }}>
             <header className="@container relative z-20 shrink-0">
-                <div className={`${column} flex h-12 items-center gap-3`}>
-                    <PageList page={page} waiting={dash.needsYou.length} />
+                {/* The pill on the right sits as far from the right edge as from the top (9 px in a 48 px row with a 30 px pill). */}
+                <div className="flex h-12 w-full items-center gap-3 pl-6 pr-[9px]">
+                    <PageList page={page} waiting={dash.needsYou.length} urgent={urgent} />
                     <AtWork dash={dash} />
                 </div>
             </header>

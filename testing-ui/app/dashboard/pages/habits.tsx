@@ -22,6 +22,7 @@ import { hosts } from "../data";
 import { column } from "../kit";
 import { SHORT_RUN, blank, clockWords, habitOf, makesWords, projects, starters, startHabits, type Habit, type NewHabit } from "./habits.data";
 import "./habits.css";
+import "./flat-shell.css";
 
 /** The screen's words, in the owner's: a schedule is a habit. */
 const labels: ScheduleLabels = {

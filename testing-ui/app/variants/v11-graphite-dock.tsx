@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { ArrowLeft, ArrowUp, Braces, Check, ChevronDown, ChevronRight, CircleMinus, Database, FileCode, FileDiff, FileText, FolderTree, GitBranch, GitPullRequest, Layers, LayoutDashboard, ListChecks, Mic, Paperclip, Plus, RotateCcw, Search, Settings, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, Braces, Check, ChevronDown, ChevronRight, CircleMinus, Database, FileCode, FileDiff, FileText, FolderTree, GitBranch, GitPullRequest, House, LayoutDashboard, ListChecks, PanelLeft, Mic, Paperclip, Plus, RotateCcw, Search, Settings, X } from "lucide-react";
 import { DockviewReact, themeAbyssSpaced, type DockviewApi, type DockviewReadyEvent, type DockviewTheme, type IDockviewHeaderActionsProps, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type IWatermarkPanelProps } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
 import {
@@ -12,9 +12,6 @@ import {
     efforts,
     hosts,
     models,
-    organizations,
-    statusGroups,
-    workspaces,
     type AgentState,
     type Change,
     type Chat,
@@ -27,14 +24,21 @@ import {
     type TreeNode,
 } from "../shared/data";
 import { useIde } from "../shared/ide-state";
-import { CodeLine, CodeView, MatchText, RichText, baseName, compact, dirName, useDismiss, useRowWindow, useSearchInputFocus, widest, type CodeChrome } from "../shared/parts";
+import { CodeLine, CodeView, MatchText, RichText, baseName, dirName, useDismiss, useRowWindow, useSearchInputFocus, widest, type CodeChrome } from "../shared/parts";
 import { LookRoot, PaletteLayer, openPalette, openSettings, useLook } from "./v11-palette";
+import { ProjectSettingsPanel } from "./v11-project-settings";
 import { useThemeLook } from "./theme-explorer";
 import { connections } from "../data-area/data";
 import { AgentTagChip, DataNavProvider, Toast, clearAgentTags, removeAgentTag, useAgentTags } from "../data-area/kit";
 import { dataPageById } from "../data-area/registry";
 import { DataPageView, setActiveDataPage } from "../data-area/shell";
 import { DashboardView, setDashboardPage, type DashboardPageId } from "../dashboard";
+import { SidebarPanel } from "./v11-sidebar";
+import { setHomeMode, useHomeMode } from "./v11-home-mode";
+import { useLayout } from "../notion-layout/store";
+import { NotionChatPanel } from "../notion-layout/chat";
+import { NotionChangesPanel, NotionFilePanel } from "../notion-layout/code";
+import { NotionChecksPanel, NotionFilesPanel, NotionSearchPanel, NotionTerminalPanel } from "../notion-layout/tools";
 import { Avatar } from "@/components/ui/avatar";
 import { StatusBar } from "./statusbar";
 import { EnvModeSwitch, EnvView, useEnvMode } from "./v11-env";
@@ -86,17 +90,7 @@ const cssVars = {
 const mono = "font-[family-name:var(--code-font)]";
 const stroke = 1.6;
 const ease: [number, number, number, number] = [0.2, 0, 0, 1];
-// Long secondary text dissolves at its end. No row of three dots.
-const fadeRight = "linear-gradient(to right, #000 calc(100% - 28px), transparent)";
 const fadeTop = "linear-gradient(to bottom, transparent, #000 16px)";
-// The hover of a sidebar row, after X's developer console, three times as strong. The label shrinks to 97% (95% while pressed) toward its own
-// last visible letter: the first letters move most, each next one less, the last one not at all. The box is as wide as
-// the text (never wider than the row allows), so a short title is anchored at its end, not at the end of the row.
-// X's icon grows to 104% (96% while pressed); the agent's mark is a 7 px dot, where 104% is invisible, so it grows to 130%.
-// Badges and counts are outside the label and never move. Off when the Mac asks for less motion.
-const hoverShrink = "inline-block max-w-full align-top origin-right transition-transform duration-150 ease-out motion-safe:group-hover:scale-[0.97] motion-safe:group-active:scale-[0.95]";
-const hoverGrow = "transition-transform duration-200 ease-out motion-safe:group-hover:scale-[1.04] motion-safe:group-active:scale-[0.96]";
-const markGrow = "transition-transform duration-200 ease-out motion-safe:group-hover:scale-[1.3] motion-safe:group-active:scale-[0.9]";
 // Chat text and the message box share one column. It uses the width of its panel, up to a line that still reads well.
 const column = "mx-auto w-full max-w-[1080px] px-7";
 
@@ -117,11 +111,20 @@ const codeChrome: CodeChrome = {
 const LAYOUT_KEY = "testing-ui.v11.layout";
 type Layout = ReturnType<DockviewApi["toJSON"]>;
 
+/** Tabs whose title changed since a layout was saved: the old title is replaced as the layout is read. */
+// The Dashboard tab was called Home for a day, before Home became the whole window (v11-home-mode.ts).
+const renamed: Record<string, [string, string]> = { workspaces: ["Workspaces", "Sidebar"], dashboard: ["Home", "Dashboard"] };
+
 function readLayout(workspaceId: string): Layout | null {
     // The key without a workspace is from before workspaces had their own layout; it was the first workspace's.
     const raw = localStorage.getItem(`${LAYOUT_KEY}.${workspaceId}`) ?? (workspaceId === activeWorkspaceId ? localStorage.getItem(LAYOUT_KEY) : null);
     try {
-        return raw ? (JSON.parse(raw) as Layout) : null;
+        const layout = raw ? (JSON.parse(raw) as Layout) : null;
+        for (const [id, [before, after]] of Object.entries(renamed)) {
+            const panel = layout?.panels[id];
+            if (panel && panel.title === before) panel.title = after;
+        }
+        return layout;
     } catch {
         return null;
     }
@@ -190,7 +193,7 @@ const dockCss = `
 .dv-graphite.dv-lines .dv-drop-target-selection { border-radius: 0; }
 `;
 
-type Kind = "workspaces" | "chat" | "file" | "changes" | "files" | "checks" | "search" | "terminal" | "data" | "dashboard";
+type Kind = "workspaces" | "chat" | "file" | "changes" | "files" | "checks" | "search" | "settings" | "terminal" | "data" | "dashboard";
 type PanelParams = { kind: Kind; id?: string };
 
 // ponytail: one module-level note of which group asked for a new chat. A field in the shared state if two docks ever live at once.
@@ -200,14 +203,15 @@ type PanelDef = { id: string; component: Kind; title: string; params: PanelParam
 
 /** Every panel that can exist, apart from files. A panel with no tab is a closed one, and the "+" menu offers it. */
 function allPanels(chats: Chat[], terminals: Terminal[]): PanelDef[] {
-    const fixed = (id: "workspaces" | "changes" | "files" | "checks" | "search", title: string): PanelDef => ({ id, component: id, title, params: { kind: id } });
+    const fixed = (id: "workspaces" | "changes" | "files" | "checks" | "search" | "settings", title: string): PanelDef => ({ id, component: id, title, params: { kind: id } });
     return [
-        fixed("workspaces", "Workspaces"),
+        fixed("workspaces", "Sidebar"),
         ...chats.map((chat): PanelDef => ({ id: `chat:${chat.id}`, component: "chat", title: chat.title, params: { kind: "chat", id: chat.id } })),
         fixed("changes", "Changes"),
         fixed("files", "Files"),
         fixed("checks", "Checks"),
         fixed("search", "Search"),
+        fixed("settings", "Settings"),
         ...terminals.map((terminal): PanelDef => ({ id: `term:${terminal.id}`, component: "terminal", title: terminal.title, params: { kind: "terminal", id: terminal.id } })),
     ];
 }
@@ -222,11 +226,34 @@ function buildDefault(dock: DockviewApi, chats: Chat[], terminals: Terminal[]) {
     const first = `chat:${chats[0].id}`;
     chats.forEach((chat, index) => add(`chat:${chat.id}`, index === 0 ? {} : { position: { referencePanel: first }, inactive: true }));
     add("workspaces", { position: { referencePanel: first, direction: "left" }, initialWidth: 272 });
-    add("changes", { position: { referencePanel: first, direction: "right" }, initialWidth: 470 });
-    for (const id of ["files", "checks", "search"]) add(id, { position: { referencePanel: "changes" }, inactive: true });
+    add("changes", { position: { referencePanel: first, direction: "right" }, initialWidth: TOOLS_WIDTH });
+    for (const id of ["files", "checks", "search", "settings"]) add(id, { position: { referencePanel: "changes" }, inactive: true });
     const firstTerminal = `term:${terminals[0]?.id}`;
     terminals.forEach((terminal, index) => add(`term:${terminal.id}`, index === 0 ? { position: { referencePanel: "changes", direction: "below" }, initialHeight: 250 } : { position: { referencePanel: firstTerminal }, inactive: true }));
     dock.getPanel(first)?.api.setActive();
+}
+
+/** The tools' width: Changes, Files, Checks, Search and the Settings gear fit on one row in every theme. */
+const TOOLS_WIDTH = 500;
+
+/** Brings the Settings tab forward, or adds it to the tools' group (Changes, Files…). `inactive` adds it behind them. */
+function openSettingsTab(dock: DockviewApi, inactive = false) {
+    const open = dock.getPanel("settings");
+    if (open) {
+        if (!inactive) open.api.setActive();
+        return;
+    }
+    const tools = ["search", "checks", "files", "changes"].map((id) => dock.getPanel(id)).find(Boolean);
+    dock.addPanel<PanelParams>({ id: "settings", component: "settings", title: "Settings", params: { kind: "settings" }, position: tools ? { referenceGroup: tools.group.id } : undefined, inactive });
+    if (tools && tools.group.width < TOOLS_WIDTH) tools.group.api.setSize({ width: TOOLS_WIDTH });
+}
+
+/** The Settings tab came after layouts were saved: it joins the tools of a saved layout once, so one closed later stays closed. */
+function addSettingsOnce(dock: DockviewApi, workspaceId: string) {
+    const key = `${LAYOUT_KEY}.settings.${workspaceId}`;
+    if (localStorage.getItem(key)) return;
+    localStorage.setItem(key, "1");
+    if (dock.getPanel("changes") || dock.getPanel("files")) openSettingsTab(dock, true);
 }
 
 /** Opens a Data page as a tab (12.2): the one already open comes forward, else a new tab joins the group asked, or the chats. */
@@ -243,7 +270,7 @@ function openDataTab(dock: DockviewApi, page: string, groupId?: string) {
     dock.addPanel<PanelParams>({ id, component: "data", title: module.meta.title, params: { kind: "data", id: page }, position: group ? { referenceGroup: group.id } : undefined });
 }
 
-/** Opens the Dashboard as a tab, on the page asked: the tab already open comes forward. */
+/** Opens the Dashboard as a tab, on the page asked: the tab already open comes forward. Home shows the same pages on the whole window. */
 function openDashboardTab(dock: DockviewApi, page?: DashboardPageId, groupId?: string) {
     if (page) setDashboardPage(page);
     const open = dock.getPanel("dashboard");
@@ -325,107 +352,6 @@ function Counts({ added, removed, colored = false, className = "text-[12px]" }: 
 function FileGlyph({ path, size = 15 }: { path: string; size?: number }) {
     const Icon = path.endsWith(".json") ? Braces : /\.(md|txt)$/.test(path) ? FileText : FileCode;
     return <Icon size={size} strokeWidth={1.5} className="shrink-0" style={{ color: p.mute }} aria-hidden />;
-}
-
-// Workspaces -----------------------------------------------------------------------------------
-
-// ponytail: module-level, so the folded groups survive the panel being rebuilt when a workspace's layout comes back.
-let foldedGroups = new Set(["done"]);
-
-function WorkspacesPanel() {
-    const { workspace, selectWorkspace, agentOf } = useIde();
-    const [folded, setFolded] = useState(foldedGroups);
-    // One hover background for the whole list, as in X's developer console: it slides from row to row,
-    // and fades in on the row where the pointer arrives instead of flying in from the last one.
-    const [hover, setHover] = useState({ top: 0, height: 0, on: false, jump: true });
-    const reduce = useReducedMotion();
-    const hoverRow = (row: HTMLElement) => setHover((h) => ({ top: row.offsetTop, height: row.offsetHeight, on: true, jump: !h.on }));
-    const leave = () => setHover((h) => (h.on ? { ...h, on: false } : h));
-    const org = organizations.find((item) => item.id === workspace.org) ?? organizations[0];
-    const fold = (id: string) =>
-        setFolded((set) => {
-            const next = new Set(set);
-            if (next.has(id)) next.delete(id);
-            else next.add(id);
-            foldedGroups = next;
-            return next;
-        });
-
-    return (
-        <div className="flex h-full flex-col">
-            <nav className="relative min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Workspaces" data-demo="workspaces" onPointerLeave={leave}>
-                <motion.div
-                    aria-hidden
-                    className="pointer-events-none absolute inset-x-2 top-0 rounded-[10px]"
-                    style={{ background: p.tint }}
-                    initial={false}
-                    animate={{ y: hover.top, height: hover.height, opacity: hover.on ? 1 : 0 }}
-                    transition={{ ...(hover.jump || reduce ? { duration: 0 } : { type: "spring", bounce: 0, duration: 0.25 }), opacity: { duration: reduce ? 0 : 0.15, ease } }}
-                />
-                {statusGroups.map((group) => {
-                    const rows = workspaces.filter((item) => item.status === group.id);
-                    const open = !folded.has(group.id);
-                    return (
-                        <section key={group.id} className="mt-4 first:mt-0">
-                            <button type="button" onClick={() => fold(group.id)} onPointerEnter={leave} aria-expanded={open} className="group relative flex h-7 w-full items-center gap-2 rounded-lg px-3 text-left text-[12.5px] text-[var(--mute)] transition-colors duration-150 hover:text-[var(--text)]">
-                                {group.label}
-                                <span className="tabular-nums" style={{ color: p.faint }}>
-                                    {rows.length}
-                                </span>
-                                <ChevronRight size={14} strokeWidth={stroke} className={`ml-auto transition-[transform,opacity] duration-150 ${open ? "rotate-90 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" : ""}`} />
-                            </button>
-                            {open
-                                ? rows.map((row) => {
-                                      const selected = row.id === workspace.id;
-                                      const state = agentOf(row.id);
-                                      const speaks = state === "needs-you" || state === "error" || state === "unread";
-                                      return (
-                                          <button
-                                              key={row.id}
-                                              type="button"
-                                              onClick={() => selectWorkspace(row.id)}
-                                              onPointerEnter={(event) => hoverRow(event.currentTarget)}
-                                              data-demo={`ws-${row.id}`}
-                                              aria-current={selected ? "true" : undefined}
-                                              title={row.host !== "home" ? `${row.title}, on ${hosts[row.host].name}` : row.title}
-                                              className={`group relative mt-0.5 flex h-8 w-full items-center gap-2 rounded-[10px] px-3 text-left transition-colors duration-150 active:bg-[var(--press)] ${selected ? "bg-[var(--press)]" : ""}`}
-                                          >
-                                              {/* A fixed slot, so every title starts at the same place whether or not the agent shows a mark. */}
-                                              <span className={`flex w-[10px] shrink-0 justify-center ${markGrow}`}>
-                                                  <StateMark state={state} />
-                                              </span>
-                                              <span className={`min-w-0 flex-1 overflow-hidden whitespace-nowrap text-[13px] leading-5 transition-colors duration-150 ${selected || speaks ? "text-[var(--text)]" : "text-[var(--soft)] group-hover:text-[var(--text)]"}`} style={{ fontWeight: selected ? 500 : 400, maskImage: fadeRight, WebkitMaskImage: fadeRight }}>
-                                                  <span className={hoverShrink}>{row.title}</span>
-                                              </span>
-                                              {row.host !== "home" ? (
-                                                  <span className="shrink-0 rounded-[5px] px-1.5 text-[11px] leading-[18px]" style={{ background: p.tint, color: p.soft }}>
-                                                      {hosts[row.host].short}
-                                                  </span>
-                                              ) : null}
-                                              <Counts added={compact(row.added)} removed={compact(row.removed)} colored={selected} className="text-[11.5px]" />
-                                          </button>
-                                      );
-                                  })
-                                : null}
-                        </section>
-                    );
-                })}
-            </nav>
-            <div className="shrink-0 px-2 pb-2">
-                <button type="button" title={`${org.account}, 5-hour window`} className="group flex h-10 w-full items-center gap-2.5 rounded-[10px] px-3 text-left transition-colors duration-150 hover:bg-[var(--tint)] active:bg-[var(--press)]">
-                    <span className={`flex size-6 shrink-0 items-center justify-center rounded-[7px] text-[11.5px] font-medium ${hoverGrow}`} style={{ background: p.press, color: p.text }}>
-                        {org.initial}
-                    </span>
-                    <span className="min-w-0 flex-1 text-[13px] text-[var(--soft)] transition-colors duration-150 group-hover:text-[var(--text)]">
-                        <span className={`truncate ${hoverShrink}`}>{org.name}</span>
-                    </span>
-                    <span className="text-[12px] tabular-nums" style={{ color: p.mute }}>
-                        {org.usage}% used
-                    </span>
-                </button>
-            </div>
-        </div>
-    );
 }
 
 // A chat ---------------------------------------------------------------------------------------
@@ -1253,7 +1179,7 @@ function DockTab({ api, containerApi, params }: IDockviewPanelHeaderProps<PanelP
             className="flex h-full items-center gap-2 px-2.5 text-[13px]"
             data-demo={`tab-${api.id}`}
             data-shot={kind === "files" || kind === "checks" ? kind : undefined}
-            title={kind === "file" ? id : undefined}
+            title={kind === "file" ? id : kind === "settings" ? "Settings of this project" : undefined}
             onDoubleClick={() => (containerApi.hasMaximizedGroup() ? containerApi.exitMaximizedGroup() : api.maximize())}
             onAuxClick={(event) => {
                 if (event.button === 1) api.close();
@@ -1262,16 +1188,22 @@ function DockTab({ api, containerApi, params }: IDockviewPanelHeaderProps<PanelP
             {kind === "file" && id ? <FileGlyph path={id} size={14} /> : null}
             {kind === "data" ? <Database size={14} strokeWidth={stroke} className="shrink-0" style={{ color: p.mute }} aria-hidden /> : null}
             {kind === "dashboard" ? <LayoutDashboard size={14} strokeWidth={stroke} className="shrink-0" style={{ color: p.mute }} aria-hidden /> : null}
-            <span className={terminal ? `${mono} text-[12.5px]` : ""}>{chat?.title ?? api.title}</span>
+            {/* Settings is a gear, not a word, so it still fits after Changes, Files, Checks and Search in the usual width. */}
+            {kind === "settings" ? (
+                <Settings size={15} strokeWidth={stroke} className="shrink-0" aria-label="Settings" />
+            ) : (
+                <span className={terminal ? `${mono} text-[12.5px]` : ""}>{chat?.title ?? api.title}</span>
+            )}
             {aside ? (
                 <span className="-ml-0.5 text-[12px] tabular-nums" style={{ color: p.mute }}>
                     {aside}
                 </span>
             ) : null}
             {chat ? <StateMark state={chat.state} /> : null}
-            <button type="button" aria-label={`Close ${chat?.title ?? api.title}`} title="Close" onClick={() => api.close()} onDoubleClick={(event) => event.stopPropagation()} className="dock-close -mr-1.5 size-5 items-center justify-center rounded-md text-[var(--mute)] transition-colors duration-150 hover:bg-white/[0.08] hover:text-[var(--text)]">
+            {/* The gear keeps no room for a close button: a middle click closes it, the "+" brings it back. */}
+            {kind === "settings" ? null : <button type="button" aria-label={`Close ${chat?.title ?? api.title}`} title="Close" onClick={() => api.close()} onDoubleClick={(event) => event.stopPropagation()} className="dock-close -mr-1.5 size-5 items-center justify-center rounded-md text-[var(--mute)] transition-colors duration-150 hover:bg-white/[0.08] hover:text-[var(--text)]">
                 <X size={13} strokeWidth={stroke} />
-            </button>
+            </button>}
         </div>
     );
 }
@@ -1298,7 +1230,7 @@ function PopItem({ onClick, children }: { onClick: () => void; children: React.R
     );
 }
 
-const toolIcon = { workspaces: Layers, changes: FileDiff, files: FolderTree, checks: ListChecks, search: Search } as const;
+const toolIcon = { workspaces: PanelLeft, changes: FileDiff, files: FolderTree, checks: ListChecks, search: Search, settings: Settings } as const;
 
 /** After the tabs of every group: a "+" that starts a new chat here, opens any tool (or brings it forward), or opens a closed chat or terminal again. */
 function GroupActions({ containerApi, group }: IDockviewHeaderActionsProps) {
@@ -1348,12 +1280,13 @@ function GroupActions({ containerApi, group }: IDockviewHeaderActionsProps) {
                     </PopItem>
                     <PopItem
                         onClick={() => {
-                            openDashboardTab(containerApi, undefined, group.id);
+                            setDashboardPage("overview");
+                            setHomeMode(true);
                             setMenu(null);
                         }}
                     >
-                        <LayoutDashboard size={14} strokeWidth={stroke} style={{ color: p.soft }} aria-hidden />
-                        Dashboard
+                        <House size={14} strokeWidth={stroke} style={{ color: p.soft }} aria-hidden />
+                        Home
                     </PopItem>
                     {menu.tools.map((def) => {
                         const Icon = toolIcon[def.params.kind as keyof typeof toolIcon];
@@ -1425,9 +1358,14 @@ function DataPanel({ params, api, containerApi }: IDockviewPanelProps<PanelParam
     );
 }
 
-/** The Dashboard in a tab: every workspace, agent and Mac. */
+/** Home in a tab: the Dashboard, with every workspace, agent and Mac. */
 function DashboardPanel() {
     return <DashboardView />;
+}
+
+/** The Sidebar in a tab. */
+function SidebarTab() {
+    return <SidebarPanel />;
 }
 
 /** Every panel carries its id (`data-demo="panel-changes"`, `panel-chat:tie-rule`), so the landing page's tour can point at it. */
@@ -1444,17 +1382,26 @@ function tagged(Panel: (props: IDockviewPanelProps<PanelParams>) => React.ReactN
     };
 }
 
+/** A panel in the layout in front: its Notion version, which is given the Classic one to show until it is built. */
+function byLayout(Classic: (props: IDockviewPanelProps<PanelParams>) => React.ReactNode, Notion: (props: IDockviewPanelProps<PanelParams> & { fallback: React.ReactNode }) => React.ReactNode) {
+    return function ByLayout(props: IDockviewPanelProps<PanelParams>) {
+        const layout = useLayout();
+        return layout === "notion" ? <Notion {...props} fallback={<Classic {...props} />} /> : <Classic {...props} />;
+    };
+}
+
 const components = {
     data: tagged(DataPanel),
     dashboard: tagged(DashboardPanel),
-    workspaces: tagged(WorkspacesPanel),
-    chat: tagged(ChatPanel),
-    file: tagged(FilePanel),
-    changes: tagged(ChangesPanel),
-    files: tagged(FilesPanel),
-    checks: tagged(ChecksPanel),
-    search: tagged(SearchPanel),
-    terminal: tagged(TerminalPanel),
+    workspaces: tagged(SidebarTab),
+    chat: tagged(byLayout(ChatPanel, NotionChatPanel)),
+    file: tagged(byLayout(FilePanel, NotionFilePanel)),
+    changes: tagged(byLayout(ChangesPanel, NotionChangesPanel)),
+    files: tagged(byLayout(FilesPanel, NotionFilesPanel)),
+    checks: tagged(byLayout(ChecksPanel, NotionChecksPanel)),
+    search: tagged(byLayout(SearchPanel, NotionSearchPanel)),
+    terminal: tagged(byLayout(TerminalPanel, NotionTerminalPanel)),
+    settings: tagged(ProjectSettingsPanel),
 };
 
 // The window -------------------------------------------------------------------------------------
@@ -1465,6 +1412,10 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
     const [dock, setDock] = useState<DockviewApi | null>(null);
     const { split, gap } = useThemeLook();
     const theme = useMemo(() => dockTheme(split, gap), [split, gap]);
+    const home = useHomeMode();
+    const stageRef = useRef<HTMLDivElement>(null);
+    // Where Home goes: beside the Sidebar, on the side the owner put it; the whole window when the Sidebar is hidden.
+    const [beside, setBeside] = useState<{ left: number; right: number }>({ left: 0, right: 0 });
     // The docking library calls back outside React, so it reads the newest state from here.
     // `known` holds the chats that already had their tab once: a chat whose tab was closed must not come back by itself.
     // `workspaceId` is the workspace the tabs show now; it trails the state for a moment when the owner picks another one.
@@ -1536,6 +1487,7 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
                 api.fromJSON(saved);
                 restored = true;
                 keepClosedFiles(api);
+                addSettingsOnce(api, state.workspaceId);
             }
         } catch (error) {
             console.warn("The saved layout could not be read, so the first layout is used.", error);
@@ -1587,6 +1539,7 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
                 dock.fromJSON(saved);
                 restored = true;
                 keepClosedFiles(dock);
+                addSettingsOnce(dock, workspace.id);
             } catch (error) {
                 console.warn("The saved layout of this workspace could not be read.", error);
                 dock.clear();
@@ -1611,6 +1564,26 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
         if (dock && openKey > 0 && activeFile) dock.getPanel(`file:${activeFile}`)?.api.setActive();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [dock, openKey]);
+
+    useEffect(() => {
+        if (!dock || !home) return;
+        const measure = () => {
+            const stage = stageRef.current?.getBoundingClientRect();
+            const group = dock.getPanel("workspaces")?.group;
+            const side = group?.api.isVisible ? group.element.getBoundingClientRect() : null;
+            if (!stage || !side || side.width === 0) return setBeside({ left: 0, right: 0 });
+            const onLeft = side.left - stage.left < stage.right - side.right;
+            setBeside(onLeft ? { left: Math.round(side.right - stage.left), right: 0 } : { left: 0, right: Math.round(stage.right - side.left) });
+        };
+        measure();
+        const layout = dock.onDidLayoutChange(measure);
+        const observer = new ResizeObserver(measure);
+        if (stageRef.current) observer.observe(stageRef.current);
+        return () => {
+            layout.dispose();
+            observer.disconnect();
+        };
+    }, [dock, home]);
 
     // Cmd-Shift-F brings the search tab forward, wherever it was dragged.
     useEffect(() => {
@@ -1650,7 +1623,7 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
     // A handle for the landing page, which shows this window in a frame and drives it: see app/landing.
     useEffect(() => {
         const host = window as unknown as { __dock?: unknown };
-        host.__dock = dock ? { api: dock, reset, openData: (page: string) => openDataTab(dock, page), openDashboard: (page?: DashboardPageId) => openDashboardTab(dock, page) } : undefined;
+        host.__dock = dock ? { api: dock, reset, openData: (page: string) => openDataTab(dock, page), openDashboard: (page?: DashboardPageId) => openDashboardTab(dock, page), openProjectSettings: () => openSettingsTab(dock) } : undefined;
         return () => {
             host.__dock = undefined;
         };
@@ -1667,11 +1640,20 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
                 <Lights />
                 {/* The title and branch stop before the command center, so a long name never runs under it. */}
                 <div className="ml-3 flex min-w-0 items-center gap-3" style={{ maxWidth: "calc(50% - min(200px, 15vw) - 108px)" }}>
-                    <h1 className="min-w-0 shrink truncate text-[14px] font-semibold tracking-[-0.01em]">{workspace.title}</h1>
-                    <span className="flex min-w-0 shrink-[2] items-center gap-1.5 text-[12.5px]" style={{ color: p.mute }}>
-                        <GitBranch size={13} strokeWidth={stroke} className="shrink-0" />
-                        <span className="truncate">{workspace.branch}</span>
-                    </span>
+                    {home ? (
+                        <h1 className="flex items-center gap-2 text-[14px] font-semibold tracking-[-0.01em]">
+                            <House size={15} strokeWidth={stroke} style={{ color: p.soft }} aria-hidden />
+                            Home
+                        </h1>
+                    ) : (
+                        <>
+                            <h1 className="min-w-0 shrink truncate text-[14px] font-semibold tracking-[-0.01em]">{workspace.title}</h1>
+                            <span className="flex min-w-0 shrink-[2] items-center gap-1.5 text-[12.5px]" style={{ color: p.mute }}>
+                                <GitBranch size={13} strokeWidth={stroke} className="shrink-0" />
+                                <span className="truncate">{workspace.branch}</span>
+                            </span>
+                        </>
+                    )}
                 </div>
                 {/* The command center, as in VS Code: the visible door to ⌘P. */}
                 <button
@@ -1686,11 +1668,11 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
                     <kbd className="flex h-5 items-center rounded-[5px] bg-white/[0.06] px-1.5 font-system text-[11.5px] text-[var(--soft)]">{"⌘"}P</kbd>
                 </button>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                    <IconButton label="Dashboard" onClick={() => dock && openDashboardTab(dock)}>
-                        <LayoutDashboard size={15} strokeWidth={stroke} />
+                    <IconButton label={home ? `Back to ${workspace.title}` : "Home"} onClick={() => setHomeMode(!home)} className={home ? "bg-[var(--press)] !text-[var(--text)]" : ""}>
+                        <House size={15} strokeWidth={stroke} />
                     </IconButton>
-                    {/* The database button shows only when the engine found something, with the count (12.2). */}
-                    {connections.length ? (
+                    {/* The database button shows only when the engine found something, with the count (12.2). What belongs to a workspace hides on Home. */}
+                    {connections.length && !home ? (
                         <button
                             type="button"
                             onClick={() => dock && openDataTab(dock, "home")}
@@ -1702,23 +1684,53 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
                             <span className="tabular-nums">{connections.length}</span>
                         </button>
                     ) : null}
-                    <button type="button" className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-[12.5px] transition-colors duration-150 hover:bg-white/[0.1]" style={{ color: p.text }}>
-                        <GitPullRequest size={14} strokeWidth={stroke} style={{ color: p.soft }} />
-                        {workspace.pr ? `PR #${workspace.pr}` : "Create PR"}
-                    </button>
-                    <IconButton label="Reset the layout" onClick={reset}>
-                        <RotateCcw size={14} strokeWidth={stroke} />
-                    </IconButton>
+                    {home ? null : (
+                        <>
+                            <button type="button" className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-[12.5px] transition-colors duration-150 hover:bg-white/[0.1]" style={{ color: p.text }}>
+                                <GitPullRequest size={14} strokeWidth={stroke} style={{ color: p.soft }} />
+                                {workspace.pr ? `PR #${workspace.pr}` : "Create PR"}
+                            </button>
+                            <IconButton label="Reset the layout" onClick={reset}>
+                                <RotateCcw size={14} strokeWidth={stroke} />
+                            </IconButton>
+                        </>
+                    )}
                     <IconButton label="Settings (⌘,)" onClick={() => openSettings()}>
                         <Settings size={15} strokeWidth={stroke} />
                     </IconButton>
                 </span>
             </header>
-            <div className="relative min-h-0 flex-1">
+            <div ref={stageRef} className="relative isolate min-h-0 flex-1">
                 {/* Apart, the panels keep the gap from the window's edges too; flush, they meet the title bar on a line. */}
                 <div className="absolute inset-0" style={split === "line" ? { borderTop: `1px solid ${p.line}` } : { padding: `0 ${gap}px ${gap}px` }}>
                     <DockviewReact theme={theme} components={components} defaultTabComponent={DockTab} leftHeaderActionsComponent={GroupActions} watermarkComponent={EmptyDock} onReady={onReady} disableFloatingGroups />
                 </div>
+                {/* Home: everything beside the Sidebar. The workspace's tabs wait behind it, as they were. */}
+                {home ? (
+                    <div
+                        // Above the dock's sashes (z-index 100 and more), which would otherwise take clicks on Home. The stage is
+                        // isolated, so menus and dialogs of the window still open above Home.
+                        className="absolute z-[1000]"
+                        style={
+                            split === "line"
+                                ? { top: 1, bottom: 0, left: beside.left, right: beside.right }
+                                : { top: 0, bottom: gap, left: beside.left + gap, right: beside.right + gap }
+                        }
+                    >
+                        <div
+                            data-demo="home"
+                            data-surface="work"
+                            className="h-full overflow-hidden"
+                            style={{
+                                background: p.work,
+                                borderRadius: split === "line" ? 0 : "var(--theme-panel-radius, 14px)",
+                                boxShadow: split === "line" ? `inset 1px 0 0 ${p.line}` : "var(--theme-depth-panel, inset 0 0 0 1px rgba(255,255,255,0.045))",
+                            }}
+                        >
+                            <DashboardView />
+                        </div>
+                    </div>
+                ) : null}
             </div>
             {statusBar ? <StatusBar actions={{ focus: (id) => dock?.getPanel(id)?.api.setActive() }} /> : null}
             <PaletteLayer actions={{ reset, openData: (page) => dock && openDataTab(dock, page) }} />

@@ -14,6 +14,8 @@ import { say } from "../../data-area/kit";
 import { branchCost, fmt, hosts, subsOf, toolById, tools, toolsOf, workspaceById, type AgentStatus, type AgentStep, type DashAgent, type ToolId } from "../data";
 import { AgentMark, PageFrame, ToolMark } from "../kit";
 import { clockNow, selectAgent, toReal, useClock, useDashboard } from "../state";
+import { useLayout } from "../../notion-layout/store";
+import { NotionAgents } from "../../notion-layout/agents";
 
 const treeStatus: Record<AgentStatus, TreeAgentStatus> = { running: "running", waiting: "waiting", failed: "failed", done: "done", idle: "done", paused: "stopped", stopped: "stopped" };
 const monitorState: Record<AgentStatus, AgentMonitorState> = { running: "running", waiting: "waiting", failed: "failed", done: "finished", idle: "finished", paused: "paused", stopped: "cancelled" };
@@ -37,7 +39,12 @@ function callOf(step: AgentStep): ToolCall {
     };
 }
 
+/** Agents in the layout in front: a list and the agent in front (Notion), or the tree of cards (Classic). */
 export function Page() {
+    return useLayout() === "notion" ? <NotionAgents /> : <ClassicAgents />;
+}
+
+function ClassicAgents() {
     const dash = useDashboard();
     const now = useClock();
     const chief = dash.byId.get("chief");

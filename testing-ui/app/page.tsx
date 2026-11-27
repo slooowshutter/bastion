@@ -10,6 +10,8 @@ import { StatusBarPicker } from "./variants/statusbar";
 import { useCodeColors } from "./variants/v11-palette";
 import { dataPageById } from "./data-area/registry";
 import { DataPicker, useActiveDataPage } from "./data-area/shell";
+import { layouts, setLayout, useLayout } from "./notion-layout/store";
+import { ShowLink } from "./shared/show-link";
 
 const schemes = [
     { id: "vitesse-dark", name: "Before", note: "Vitesse Dark as it is now.", swatches: ["#BD976A", "#CB7676"] },
@@ -17,7 +19,7 @@ const schemes = [
     ...codeColors.map(({ id, name, note, from, to }) => ({ id, name, note, swatches: [from, to] })),
 ];
 
-// Graphite Dock, with a floating picker of versions of its code colors. &bare hides the picker.
+// Graphite Dock, with a floating picker of versions of its code colors. &bare hides the picker, ?show= opens a place (shared/show-link).
 export default function Page() {
     const [mounted, setMounted] = useState(false);
     const [bare, setBare] = useState(false);
@@ -31,7 +33,9 @@ export default function Page() {
     return (
         <IdeProvider>
             <GraphiteDock />
+            <ShowLink />
             <ThemeExplorer hidden={bare} />
+            {bare ? null : <LayoutPicker />}
             {bare ? null : <SchemePicker />}
             {bare ? null : <StatusBarPicker />}
         </IdeProvider>
@@ -48,4 +52,10 @@ function SchemePicker() {
 function CodeColorPicker() {
     const [syntax, setSyntax] = useCodeColors();
     return <VariantSwitcher feature="pitwall-ui" items={schemes} activeId={syntax} onSelect={setSyntax} />;
+}
+
+/** How pages are built: Classic or Notion. The same choice as Settings, Appearance, Layout. */
+function LayoutPicker() {
+    const layout = useLayout();
+    return <VariantSwitcher feature="layout" items={layouts.map((item) => ({ id: item.id, name: item.label, note: item.note }))} activeId={layout} onSelect={(id) => setLayout(id === "notion" ? "notion" : "classic")} label="Layout" />;
 }

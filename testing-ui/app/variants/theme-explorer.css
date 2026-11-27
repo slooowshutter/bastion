@@ -12,3 +12,21 @@ html[data-pitwall-tab-fill="surface"] .dv-graphite .dv-groupview {
     --dv-activegroup-visiblepanel-tab-background-color: var(--surface);
     --dv-inactivegroup-visiblepanel-tab-background-color: var(--surface);
 }
+
+/* Notion's view tabs (shape "notion"): the tab in front has no fill, only a line in the text color, drawn on the line under the tabs. */
+html[data-pitwall-shape="notion"] .dv-graphite .dv-tab.dv-active-tab {
+    box-shadow: none !important;
+}
+html[data-pitwall-shape="notion"] .dv-graphite .dv-tabs-container:not(.dv-tabs-container-vertical) .dv-tab.dv-active-tab::after {
+    content: "";
+    position: absolute;
+    inset: auto 6px calc(-1 * var(--dv-tab-margin-block)) 6px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--theme-text);
+    outline: none;
+    pointer-events: none;
+}
+html[data-pitwall-shape="notion"] .dv-graphite .dv-groupview:not(.dv-active-group) .dv-tab.dv-active-tab::after {
+    background: var(--theme-soft);
+}

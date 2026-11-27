@@ -13,6 +13,8 @@ import { branchCost, claudeAccounts, fmt, lastSeen, spend, subsOf, type DashAgen
 import { setDashboardPage } from "../index";
 import { AgentMark, PageFrame } from "../kit";
 import { selectAgent, useClock, useDashboard } from "../state";
+import { useLayout } from "../../notion-layout/store";
+import { NotionOverview } from "../../notion-layout/home";
 
 const HOURS = 3 * 3_600_000;
 const periods = [
@@ -22,7 +24,12 @@ const periods = [
 /** One hue for the parts of a total: the accent, lighter for each smaller part. */
 const tints = [100, 76, 56, 40, 28, 19, 13];
 
+/** The Overview in the layout in front: Notion's page, or the Classic one below. */
 export function Page() {
+    return useLayout() === "notion" ? <NotionOverview /> : <ClassicOverview />;
+}
+
+function ClassicOverview() {
     const dash = useDashboard();
     const now = useClock();
     const [period, setPeriod] = useState<"today" | "week">("today");

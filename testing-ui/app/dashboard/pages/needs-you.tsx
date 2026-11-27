@@ -30,6 +30,8 @@ import { AgentMark, ToolMark, column } from "../kit";
 import { clockNow, selectAgent, useClock, useDashboard, type Dashboard } from "../state";
 import { clearedToday, defaults, failureOf, happens, projectOf, riviera, tasks, tests, tiedFight, type Cleared, type Decide, type Do, type Item, type Kind, type Link, type Option, type Picture, type Test } from "./needs-you.data";
 import "./needs-you.css";
+import { useLayout } from "../../notion-layout/store";
+import { NotionNeedsYou } from "../../notion-layout/needs-you";
 
 type Group = "stops" | "test" | "do" | "defaults";
 const groups: { id: Group; name: string }[] = [
@@ -54,7 +56,12 @@ const everything: Item[] = [...tests, tiedFight, riviera, ...tasks, ...defaults]
 const groupOf = (item: Item): Group => (item.kind === "test" ? "test" : item.kind === "do" ? "do" : "defaults");
 const firstSentence = (text: string) => text.match(/^[^?.]*[?.]/)?.[0] ?? text;
 
+/** The page in the layout in front: its Notion version, given the Classic one to show until it is built. */
 export function Page() {
+    return useLayout() === "notion" ? <NotionNeedsYou fallback={<ClassicPage />} /> : <ClassicPage />;
+}
+
+function ClassicPage() {
     const dash = useDashboard();
     const now = useClock(15_000);
     const reduced = useReducedMotion();
