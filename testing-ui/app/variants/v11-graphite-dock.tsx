@@ -115,6 +115,9 @@ type Layout = ReturnType<DockviewApi["toJSON"]>;
 // The Dashboard tab was called Home for a day, before Home became the whole window (v11-home-mode.ts).
 const renamed: Record<string, [string, string]> = { workspaces: ["Workspaces", "Sidebar"], dashboard: ["Home", "Dashboard"] };
 
+// A fixed theme keeps layouts of its own, without the Sidebar in the dock: the arrangement of the other themes waits for them.
+const layoutId = ({ fixed, workspaceId }: { fixed: boolean; workspaceId: string }) => (fixed ? `fixed.${workspaceId}` : workspaceId);
+
 function readLayout(workspaceId: string): Layout | null {
     // The key without a workspace is from before workspaces had their own layout; it was the first workspace's.
     const raw = localStorage.getItem(`${LAYOUT_KEY}.${workspaceId}`) ?? (workspaceId === activeWorkspaceId ? localStorage.getItem(LAYOUT_KEY) : null);
@@ -217,7 +220,8 @@ function allPanels(chats: Chat[], terminals: Terminal[]): PanelDef[] {
 }
 
 /** The first layout, and the one "Reset the layout" returns to: workspaces, chats, tools, terminals. */
-function buildDefault(dock: DockviewApi, chats: Chat[], terminals: Terminal[]) {
+/** `fixed`: the theme draws the Sidebar beside the dock, so the dock leaves it out. */
+function buildDefault(dock: DockviewApi, chats: Chat[], terminals: Terminal[], fixed = false) {
     const defs = new Map(allPanels(chats, terminals).map((def) => [def.id, def]));
     const add = (id: string, rest: { position?: { referencePanel: string; direction?: "left" | "right" | "below" }; initialWidth?: number; initialHeight?: number; inactive?: boolean }) => {
         const def = defs.get(id);
@@ -225,7 +229,7 @@ function buildDefault(dock: DockviewApi, chats: Chat[], terminals: Terminal[]) {
     };
     const first = `chat:${chats[0].id}`;
     chats.forEach((chat, index) => add(`chat:${chat.id}`, index === 0 ? {} : { position: { referencePanel: first }, inactive: true }));
-    add("workspaces", { position: { referencePanel: first, direction: "left" }, initialWidth: 272 });
+    if (!fixed) add("workspaces", { position: { referencePanel: first, direction: "left" }, initialWidth: 272 });
     add("changes", { position: { referencePanel: first, direction: "right" }, initialWidth: TOOLS_WIDTH });
     for (const id of ["files", "checks", "search", "settings"]) add(id, { position: { referencePanel: "changes" }, inactive: true });
     const firstTerminal = `term:${terminals[0]?.id}`;
@@ -1170,6 +1174,8 @@ function DockTab({ api, containerApi, params }: IDockviewPanelHeaderProps<PanelP
     const { chats, changes, checks, terminals } = useIde();
     const { tabCounts } = useLook();
     const { kind, id } = params;
+    // A fixed theme keeps the tools open: only what the owner opens (chats, terminals, files, pages) closes.
+    const closable = !useThemeLook().theme.fixed || !["changes", "files", "checks", "search", "settings"].includes(kind);
     const passed = checks.filter((check) => check.state === "passed").length;
     const chat = kind === "chat" ? chats.find((item) => item.id === id) : undefined;
     const terminal = kind === "terminal" ? terminals.find((item) => item.id === id) : undefined;
@@ -1182,7 +1188,7 @@ function DockTab({ api, containerApi, params }: IDockviewPanelHeaderProps<PanelP
             title={kind === "file" ? id : kind === "settings" ? "Settings of this project" : undefined}
             onDoubleClick={() => (containerApi.hasMaximizedGroup() ? containerApi.exitMaximizedGroup() : api.maximize())}
             onAuxClick={(event) => {
-                if (event.button === 1) api.close();
+                if (event.button === 1 && closable) api.close();
             }}
         >
             {kind === "file" && id ? <FileGlyph path={id} size={14} /> : null}
@@ -1201,7 +1207,7 @@ function DockTab({ api, containerApi, params }: IDockviewPanelHeaderProps<PanelP
             ) : null}
             {chat ? <StateMark state={chat.state} /> : null}
             {/* The gear keeps no room for a close button: a middle click closes it, the "+" brings it back. */}
-            {kind === "settings" ? null : <button type="button" aria-label={`Close ${chat?.title ?? api.title}`} title="Close" onClick={() => api.close()} onDoubleClick={(event) => event.stopPropagation()} className="dock-close -mr-1.5 size-5 items-center justify-center rounded-md text-[var(--mute)] transition-colors duration-150 hover:bg-white/[0.08] hover:text-[var(--text)]">
+            {kind === "settings" || !closable ? null : <button type="button" aria-label={`Close ${chat?.title ?? api.title}`} title="Close" onClick={() => api.close()} onDoubleClick={(event) => event.stopPropagation()} className="dock-close -mr-1.5 size-5 items-center justify-center rounded-md text-[var(--mute)] transition-colors duration-150 hover:bg-white/[0.08] hover:text-[var(--text)]">
                 <X size={13} strokeWidth={stroke} />
             </button>}
         </div>
@@ -1235,12 +1241,13 @@ const toolIcon = { workspaces: PanelLeft, changes: FileDiff, files: FolderTree, 
 /** After the tabs of every group: a "+" that starts a new chat here, opens any tool (or brings it forward), or opens a closed chat or terminal again. */
 function GroupActions({ containerApi, group }: IDockviewHeaderActionsProps) {
     const { chats, terminals, newChat } = useIde();
+    const { fixed } = useThemeLook().theme;
     const [menu, setMenu] = useState<{ anchor: DOMRect; tools: PanelDef[]; closed: PanelDef[] } | null>(null);
     const toggle = (event: React.MouseEvent<HTMLButtonElement>) => {
         if (menu) return setMenu(null);
         const defs = allPanels(chats, terminals);
         // The tools have no id of their own; chats and terminals do.
-        setMenu({ anchor: event.currentTarget.getBoundingClientRect(), tools: defs.filter((def) => !def.params.id), closed: defs.filter((def) => def.params.id && !containerApi.getPanel(def.id)) });
+        setMenu({ anchor: event.currentTarget.getBoundingClientRect(), tools: defs.filter((def) => !def.params.id && !(fixed && def.id === "workspaces")), closed: defs.filter((def) => def.params.id && !containerApi.getPanel(def.id)) });
     };
     return (
         <div className="flex h-full items-center pl-1">
@@ -1335,12 +1342,13 @@ function GroupActions({ containerApi, group }: IDockviewHeaderActionsProps) {
 /** What the window shows when every tab was closed: a way back. */
 function EmptyDock({ containerApi }: IWatermarkPanelProps) {
     const { chats, terminals } = useIde();
+    const { fixed } = useThemeLook().theme;
     return (
         <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
             <p className="text-[14px]" style={{ color: p.soft }}>
                 Every tab is closed.
             </p>
-            <button type="button" onClick={() => buildDefault(containerApi, chats, terminals)} className="h-8 rounded-[9px] px-3.5 text-[13px] font-medium transition-colors duration-150 hover:bg-white" style={{ background: p.text, color: p.ink }}>
+            <button type="button" onClick={() => buildDefault(containerApi, chats, terminals, fixed)} className="h-8 rounded-[9px] px-3.5 text-[13px] font-medium transition-colors duration-150 hover:bg-white" style={{ background: p.text, color: p.ink }}>
                 Open the usual layout
             </button>
         </div>
@@ -1410,8 +1418,11 @@ const components = {
 export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean }) {
     const { workspace, chats, chat, terminals, openFiles, activeFile, openKey, searchFocusKey, selectChat, closeFile } = useIde();
     const [dock, setDock] = useState<DockviewApi | null>(null);
-    const { split, gap } = useThemeLook();
+    const { split, gap, theme: { fixed = false } } = useThemeLook();
     const theme = useMemo(() => dockTheme(split, gap), [split, gap]);
+    // The Sidebar of a fixed theme, beside the dock, which ⌘B shows and hides.
+    const [sidebar, setSidebar] = useState(true);
+    const aside = fixed && sidebar;
     const home = useHomeMode();
     const stageRef = useRef<HTMLDivElement>(null);
     // Where Home goes: beside the Sidebar, on the side the owner put it; the whole window when the Sidebar is hidden.
@@ -1419,12 +1430,13 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
     // The docking library calls back outside React, so it reads the newest state from here.
     // `known` holds the chats that already had their tab once: a chat whose tab was closed must not come back by itself.
     // `workspaceId` is the workspace the tabs show now; it trails the state for a moment when the owner picks another one.
-    const latest = useRef({ workspaceId: workspace.id, chats, terminals, openFiles, chatId: chat.id, selectChat, closeFile, mounted: true, rebuilding: false, known: new Set(chats.map((item) => item.id)) });
+    const latest = useRef({ workspaceId: workspace.id, fixed, chats, terminals, openFiles, chatId: chat.id, selectChat, closeFile, mounted: true, rebuilding: false, known: new Set(chats.map((item) => item.id)) });
     Object.assign(latest.current, { chats, terminals, openFiles, chatId: chat.id, selectChat, closeFile });
 
     /** Makes the tabs match the state: a tab for each new chat and each open file, and none for what is gone. */
     const sync = useCallback((api: DockviewApi) => {
         const state = latest.current;
+        if (state.fixed) api.getPanel("workspaces")?.api.close();
         const home = () => (api.getPanel(`chat:${state.chatId}`) ?? api.panels.find((panel) => panel.id.startsWith("chat:")) ?? api.panels[0])?.group;
         for (const item of state.chats) {
             if (state.known.has(item.id)) continue;
@@ -1482,7 +1494,7 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
         const state = latest.current;
         let restored = false;
         try {
-            const saved = readLayout(state.workspaceId);
+            const saved = readLayout(layoutId(state));
             if (saved) {
                 api.fromJSON(saved);
                 restored = true;
@@ -1494,11 +1506,11 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
         }
         if (!restored) {
             api.clear();
-            buildDefault(api, state.chats, state.terminals);
+            buildDefault(api, state.chats, state.terminals, state.fixed);
         }
         sync(api);
         api.onDidLayoutChange(() => {
-            if (!state.rebuilding) writeLayout(state.workspaceId, api);
+            if (!state.rebuilding) writeLayout(layoutId(state), api);
         });
         api.onDidActivePanelChange(({ panel }) => {
             // The picker of the window follows the Data tab in front.
@@ -1530,9 +1542,9 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
         const state = latest.current;
         if (!dock || state.workspaceId === workspace.id) return;
         state.rebuilding = true;
-        writeLayout(state.workspaceId, dock);
+        writeLayout(layoutId(state), dock);
         state.workspaceId = workspace.id;
-        const saved = readLayout(workspace.id);
+        const saved = readLayout(layoutId(state));
         let restored = false;
         if (saved) {
             try {
@@ -1543,7 +1555,7 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
             } catch (error) {
                 console.warn("The saved layout of this workspace could not be read.", error);
                 dock.clear();
-                buildDefault(dock, state.chats, state.terminals);
+                buildDefault(dock, state.chats, state.terminals, state.fixed);
             }
         } else {
             swapIn(dock);
@@ -1552,8 +1564,35 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
         sync(dock);
         state.rebuilding = false;
         dock.getPanel(`chat:${state.chatId}`)?.api.setActive();
-        writeLayout(workspace.id, dock);
+        writeLayout(layoutId(state), dock);
     }, [dock, workspace.id, sync, swapIn, keepClosedFiles]);
+
+    // A fixed theme came in front, or went: the window takes that kind of theme's own layout. The open chats, files and terminals stay open.
+    useLayoutEffect(() => {
+        const state = latest.current;
+        if (!dock || state.fixed === fixed) return;
+        state.rebuilding = true;
+        writeLayout(layoutId(state), dock);
+        state.fixed = fixed;
+        const saved = readLayout(layoutId(state));
+        let restored = false;
+        if (saved) {
+            try {
+                dock.fromJSON(saved);
+                restored = true;
+            } catch (error) {
+                console.warn("The saved layout of this kind of theme could not be read, so the first layout is used.", error);
+            }
+        }
+        if (!restored) {
+            dock.clear();
+            buildDefault(dock, state.chats, state.terminals, state.fixed);
+        }
+        sync(dock);
+        state.rebuilding = false;
+        dock.getPanel(`chat:${state.chatId}`)?.api.setActive();
+        writeLayout(layoutId(state), dock);
+    }, [dock, fixed, sync]);
 
     useEffect(() => {
         if (dock) sync(dock);
@@ -1599,6 +1638,7 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
         const onKey = (event: KeyboardEvent) => {
             if (!(event.metaKey || event.ctrlKey) || event.shiftKey) return;
             if (event.code === "KeyB" && event.altKey) toggle(dock.getPanel("changes"));
+            else if (event.code === "KeyB" && fixed) setSidebar((shown) => !shown);
             else if (event.code === "KeyB") toggle(dock.getPanel("workspaces"));
             else if (event.code === "KeyJ") toggle(dock.panels.find((panel) => panel.id.startsWith("term:")));
             else return;
@@ -1606,18 +1646,18 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [dock]);
+    }, [dock, fixed]);
 
     const reset = () => {
         if (!dock) return;
         const state = latest.current;
         state.rebuilding = true;
         dock.clear();
-        buildDefault(dock, state.chats, state.terminals);
+        buildDefault(dock, state.chats, state.terminals, state.fixed);
         state.chats.forEach((item) => state.known.add(item.id));
         sync(dock);
         state.rebuilding = false;
-        writeLayout(state.workspaceId, dock);
+        writeLayout(layoutId(state), dock);
     };
 
     // A handle for the landing page, which shows this window in a frame and drives it: see app/landing.
@@ -1636,101 +1676,116 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
             style={{ ...cssVars, background: p.window, color: p.text }}
         >
             <style>{dockCss}</style>
-            <header className="relative flex h-11 shrink-0 items-center gap-3 pl-5 pr-3">
-                <Lights />
-                {/* The title and branch stop before the command center, so a long name never runs under it. */}
-                <div className="ml-3 flex min-w-0 items-center gap-3" style={{ maxWidth: "calc(50% - min(200px, 15vw) - 108px)" }}>
-                    {home ? (
-                        <h1 className="flex items-center gap-2 text-[14px] font-semibold tracking-[-0.01em]">
-                            <House size={15} strokeWidth={stroke} style={{ color: p.soft }} aria-hidden />
-                            Home
-                        </h1>
-                    ) : (
-                        <>
-                            <h1 className="min-w-0 shrink truncate text-[14px] font-semibold tracking-[-0.01em]">{workspace.title}</h1>
-                            <span className="flex min-w-0 shrink-[2] items-center gap-1.5 text-[12.5px]" style={{ color: p.mute }}>
-                                <GitBranch size={13} strokeWidth={stroke} className="shrink-0" />
-                                <span className="truncate">{workspace.branch}</span>
-                            </span>
-                        </>
-                    )}
-                </div>
-                {/* The command center, as in VS Code: the visible door to ⌘P. */}
-                <button
-                    type="button"
-                    onClick={() => openPalette()}
-                    data-demo="command-center"
-                    title="Go to a file, or type > for commands and settings"
-                    className="absolute left-1/2 top-1/2 flex h-7 w-[min(400px,30vw)] -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-lg bg-white/[0.045] pl-2.5 pr-1.5 text-[12.5px] text-[var(--mute)] transition-colors duration-150 hover:bg-white/[0.075] hover:text-[var(--soft)]"
-                >
-                    <Search size={13} strokeWidth={stroke} className="shrink-0" />
-                    <span className="min-w-0 flex-1 truncate text-left">Search files, commands and settings</span>
-                    <kbd className="flex h-5 items-center rounded-[5px] bg-white/[0.06] px-1.5 font-system text-[11.5px] text-[var(--soft)]">{"⌘"}P</kbd>
-                </button>
-                <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                    <IconButton label={home ? `Back to ${workspace.title}` : "Home"} onClick={() => setHomeMode(!home)} className={home ? "bg-[var(--press)] !text-[var(--text)]" : ""}>
-                        <House size={15} strokeWidth={stroke} />
-                    </IconButton>
-                    {/* The database button shows only when the engine found something, with the count (12.2). What belongs to a workspace hides on Home. */}
-                    {connections.length && !home ? (
+            <div className="flex min-h-0 flex-1">
+                {/* A fixed theme, as in Conductor: the Sidebar runs the full height of the window, under the window's buttons, and never moves. */}
+                {aside ? (
+                    <aside data-demo="fixed-sidebar" className="flex w-[272px] shrink-0 flex-col" style={{ background: p.frame, borderRight: `1px solid ${p.line}` }}>
+                        <div className="flex h-11 shrink-0 items-center pl-5">
+                            <Lights />
+                        </div>
+                        <div className="min-h-0 flex-1">
+                            <SidebarPanel />
+                        </div>
+                    </aside>
+                ) : null}
+                <div className="flex min-w-0 flex-1 flex-col">
+                    <header className="relative flex h-11 shrink-0 items-center gap-3 pl-5 pr-3">
+                        {aside ? null : <Lights />}
+                        {/* The title and branch stop before the command center, so a long name never runs under it. */}
+                        <div className={`flex min-w-0 items-center gap-3 ${aside ? "" : "ml-3"}`} style={{ maxWidth: `calc(50% - min(200px, 15vw) - ${aside ? 32 : 108}px)` }}>
+                            {home ? (
+                                <h1 className="flex items-center gap-2 text-[14px] font-semibold tracking-[-0.01em]">
+                                    <House size={15} strokeWidth={stroke} style={{ color: p.soft }} aria-hidden />
+                                    Home
+                                </h1>
+                            ) : (
+                                <>
+                                    <h1 className="min-w-0 shrink truncate text-[14px] font-semibold tracking-[-0.01em]">{workspace.title}</h1>
+                                    <span className="flex min-w-0 shrink-[2] items-center gap-1.5 text-[12.5px]" style={{ color: p.mute }}>
+                                        <GitBranch size={13} strokeWidth={stroke} className="shrink-0" />
+                                        <span className="truncate">{workspace.branch}</span>
+                                    </span>
+                                </>
+                            )}
+                        </div>
+                        {/* The command center, as in VS Code: the visible door to ⌘P. */}
                         <button
                             type="button"
-                            onClick={() => dock && openDataTab(dock, "home")}
-                            title={`Data: ${connections.length} connections found in this workspace`}
-                            aria-label={`Data, ${connections.length} connections`}
-                            className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-[var(--soft)] transition-colors duration-150 hover:bg-[var(--tint)] hover:text-[var(--text)]"
+                            onClick={() => openPalette()}
+                            data-demo="command-center"
+                            title="Go to a file, or type > for commands and settings"
+                            className="absolute left-1/2 top-1/2 flex h-7 w-[min(400px,30vw)] -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-lg bg-white/[0.045] pl-2.5 pr-1.5 text-[12.5px] text-[var(--mute)] transition-colors duration-150 hover:bg-white/[0.075] hover:text-[var(--soft)]"
                         >
-                            <Database size={14} strokeWidth={stroke} />
-                            <span className="tabular-nums">{connections.length}</span>
+                            <Search size={13} strokeWidth={stroke} className="shrink-0" />
+                            <span className="min-w-0 flex-1 truncate text-left">Search files, commands and settings</span>
+                            <kbd className="flex h-5 items-center rounded-[5px] bg-white/[0.06] px-1.5 font-system text-[11.5px] text-[var(--soft)]">{"⌘"}P</kbd>
                         </button>
-                    ) : null}
-                    {home ? null : (
-                        <>
-                            <button type="button" className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-[12.5px] transition-colors duration-150 hover:bg-white/[0.1]" style={{ color: p.text }}>
-                                <GitPullRequest size={14} strokeWidth={stroke} style={{ color: p.soft }} />
-                                {workspace.pr ? `PR #${workspace.pr}` : "Create PR"}
-                            </button>
-                            <IconButton label="Reset the layout" onClick={reset}>
-                                <RotateCcw size={14} strokeWidth={stroke} />
+                        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                            <IconButton label={home ? `Back to ${workspace.title}` : "Home"} onClick={() => setHomeMode(!home)} className={home ? "bg-[var(--press)] !text-[var(--text)]" : ""}>
+                                <House size={15} strokeWidth={stroke} />
                             </IconButton>
-                        </>
-                    )}
-                    <IconButton label="Settings (⌘,)" onClick={() => openSettings()}>
-                        <Settings size={15} strokeWidth={stroke} />
-                    </IconButton>
-                </span>
-            </header>
-            <div ref={stageRef} className="relative isolate min-h-0 flex-1">
-                {/* Apart, the panels keep the gap from the window's edges too; flush, they meet the title bar on a line. */}
-                <div className="absolute inset-0" style={split === "line" ? { borderTop: `1px solid ${p.line}` } : { padding: `0 ${gap}px ${gap}px` }}>
-                    <DockviewReact theme={theme} components={components} defaultTabComponent={DockTab} leftHeaderActionsComponent={GroupActions} watermarkComponent={EmptyDock} onReady={onReady} disableFloatingGroups />
-                </div>
-                {/* Home: everything beside the Sidebar. The workspace's tabs wait behind it, as they were. */}
-                {home ? (
-                    <div
-                        // Above the dock's sashes (z-index 100 and more), which would otherwise take clicks on Home. The stage is
-                        // isolated, so menus and dialogs of the window still open above Home.
-                        className="absolute z-[1000]"
-                        style={
-                            split === "line"
-                                ? { top: 1, bottom: 0, left: beside.left, right: beside.right }
-                                : { top: 0, bottom: gap, left: beside.left + gap, right: beside.right + gap }
-                        }
-                    >
-                        <div
-                            data-demo="home"
-                            data-surface="work"
-                            className="h-full overflow-hidden"
-                            style={{
-                                background: p.work,
-                                borderRadius: split === "line" ? 0 : "var(--theme-panel-radius, 14px)",
-                                boxShadow: split === "line" ? `inset 1px 0 0 ${p.line}` : "var(--theme-depth-panel, inset 0 0 0 1px rgba(255,255,255,0.045))",
-                            }}
-                        >
-                            <DashboardView />
+                            {/* The database button shows only when the engine found something, with the count (12.2). What belongs to a workspace hides on Home. */}
+                            {connections.length && !home ? (
+                                <button
+                                    type="button"
+                                    onClick={() => dock && openDataTab(dock, "home")}
+                                    title={`Data: ${connections.length} connections found in this workspace`}
+                                    aria-label={`Data, ${connections.length} connections`}
+                                    className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-[var(--soft)] transition-colors duration-150 hover:bg-[var(--tint)] hover:text-[var(--text)]"
+                                >
+                                    <Database size={14} strokeWidth={stroke} />
+                                    <span className="tabular-nums">{connections.length}</span>
+                                </button>
+                            ) : null}
+                            {home ? null : (
+                                <>
+                                    <button type="button" className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-[12.5px] transition-colors duration-150 hover:bg-white/[0.1]" style={{ color: p.text }}>
+                                        <GitPullRequest size={14} strokeWidth={stroke} style={{ color: p.soft }} />
+                                        {workspace.pr ? `PR #${workspace.pr}` : "Create PR"}
+                                    </button>
+                                    <IconButton label="Reset the layout" onClick={reset}>
+                                        <RotateCcw size={14} strokeWidth={stroke} />
+                                    </IconButton>
+                                </>
+                            )}
+                            <IconButton label="Settings (⌘,)" onClick={() => openSettings()}>
+                                <Settings size={15} strokeWidth={stroke} />
+                            </IconButton>
+                        </span>
+                    </header>
+                    <div ref={stageRef} className="relative isolate min-h-0 flex-1">
+                        {/* Apart, the panels keep the gap from the window's edges too; flush, they meet the title bar on a line. */}
+                        <div className="absolute inset-0" style={split === "line" ? { borderTop: `1px solid ${p.line}` } : { padding: `0 ${gap}px ${gap}px` }}>
+                            <DockviewReact theme={theme} components={components} defaultTabComponent={DockTab} leftHeaderActionsComponent={GroupActions} watermarkComponent={EmptyDock} onReady={onReady} disableFloatingGroups />
                         </div>
+                        {/* Home: everything beside the Sidebar. The workspace's tabs wait behind it, as they were. */}
+                        {home ? (
+                            <div
+                                // Above the dock's sashes (z-index 100 and more), which would otherwise take clicks on Home. The stage is
+                                // isolated, so menus and dialogs of the window still open above Home.
+                                className="absolute z-[1000]"
+                                style={
+                                    split === "line"
+                                        ? { top: 1, bottom: 0, left: beside.left, right: beside.right }
+                                        : { top: 0, bottom: gap, left: beside.left + gap, right: beside.right + gap }
+                                }
+                            >
+                                <div
+                                    data-demo="home"
+                                    data-surface="work"
+                                    className="h-full overflow-hidden"
+                                    style={{
+                                        background: p.work,
+                                        borderRadius: split === "line" ? 0 : "var(--theme-panel-radius, 14px)",
+                                        boxShadow: split === "line" ? `inset 1px 0 0 ${p.line}` : "var(--theme-depth-panel, inset 0 0 0 1px rgba(255,255,255,0.045))",
+                                    }}
+                                >
+                                    <DashboardView />
+                                </div>
+                            </div>
+                        ) : null}
                     </div>
-                ) : null}
+                </div>
             </div>
             {statusBar ? <StatusBar actions={{ focus: (id) => dock?.getPanel(id)?.api.setActive() }} /> : null}
             <PaletteLayer actions={{ reset, openData: (page) => dock && openDataTab(dock, page) }} />

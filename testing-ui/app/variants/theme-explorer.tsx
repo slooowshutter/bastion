@@ -19,6 +19,12 @@ export type Theme = {
     display: string;
     /** Set when the theme also changes the interface font of the app. */
     ui?: string;
+    /** The theme's own depth, out of 100, when it is not `DEPTH`. */
+    depth?: number;
+    /** Each panel is one flat block, tab bar and all, and chats and files sit darker than the rest: Depth sets how far apart. Nothing lifts. */
+    sunk?: boolean;
+    /** As in Conductor: the Sidebar runs the full height of the window and never moves, and the tools always stay open. The other tabs still move. */
+    fixed?: boolean;
 };
 
 // Every face is loaded in layout.tsx. A theme names one for headlines, so a change of theme changes the type too.
@@ -66,6 +72,8 @@ export const themes: Theme[] = [
     // Notion's own dark theme: its warm greys (the page darker than the sidebar around it), flush panels, quiet tabs, one blue.
     { id: "notion", name: "Notion", note: "Notion's warm greys, flush panels and quiet tabs with a line under the one in front.", shape: "notion", colors: ["#252525", "#191919", "#262626", "#d4d4d4", "#9b9b9b", "#2383e2"], display: "system" },
     { id: "affect", name: "Affect", note: "affectUI's near-black, soft 16 px cards, Inter and one blue.", shape: "affect", colors: ["#0c0c0d", "#141415", "#222225", "#ededed", "#a1a1a6", "#4d8dff"], display: "inter", ui: "inter" },
+    // No look at all, laid out as Conductor: plain greys, a fixed Sidebar, a darker center, flush panels with one line between them.
+    { id: "none", name: "None", note: "Plain greys as in Conductor: a fixed Sidebar, a darker center, tabs that still move.", shape: "notion", colors: ["#212121", "#161616", "#2c2c2c", "#e6e6e6", "#9d9d9d", "#d4d4d4"], display: "system", depth: 100, sunk: true, fixed: true },
 ];
 
 // The shape of a theme: its corners, its tabs, and how its panels meet. A flush tab draws a line on both of its sides,
@@ -98,6 +106,9 @@ const subscribe = (listener: () => void) => {
 let chosen: string | null = null;
 const readTheme = () => {
     if (chosen) return chosen;
+    // A link with ?theme=<id> opens the app in that theme, and keeps it.
+    const asked = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("theme");
+    if (asked && themes.some((theme) => theme.id === asked)) window.localStorage.setItem(STORAGE_KEY, asked);
     const saved = typeof window === "undefined" ? null : window.localStorage.getItem(STORAGE_KEY);
     chosen = saved && themes.some((theme) => theme.id === saved) ? saved : themes[0].id;
     return chosen;
@@ -184,7 +195,7 @@ export function lookOf(theme: Theme, custom: Custom = {}): ThemeLook {
     const shape = custom.shape ?? theme.shape;
     const base = shapes[shape];
     const colors = Object.fromEntries(colorKeys.map((key, index) => [key, custom.colors?.[key] ?? theme.colors[index]])) as Record<ColorKey, string>;
-    return { theme, shape, split: custom.split ?? base.split, gap: custom.gap ?? base.gap, radius: custom.radius ?? base.panel, colors, line: custom.line, tabLine: custom.tabLine ?? true, tabBar: custom.tabBar ?? base.bar, depth: custom.depth ?? DEPTH, custom };
+    return { theme, shape, split: custom.split ?? base.split, gap: custom.gap ?? base.gap, radius: custom.radius ?? base.panel, colors, line: custom.line, tabLine: custom.tabLine ?? true, tabBar: custom.tabBar ?? base.bar, depth: custom.depth ?? theme.depth ?? DEPTH, custom };
 }
 
 /** How much depth a theme has until the owner changes it, out of 100. */
@@ -202,10 +213,12 @@ export function surfacesOf(look: ThemeLook) {
     const [r, g, b] = channels(text);
     const light = (alpha: number) => `rgba(${r},${g},${b},${(alpha * d).toFixed(3)})`;
     const dark = (alpha: number) => `rgba(0,0,0,${(alpha * d).toFixed(3)})`;
+    const fillsTab = shapes[look.shape].active === "surface";
+    if (look.theme.sunk) return { frame: mix(back, sheet, d), fillsTab, work: sheet, panel: "inset 0 0 0 1px var(--theme-line)", card: "0 0 #0000" };
     return {
         frame: mix(back, sheet, 0.8 * d),
         /** The tab in front takes the color of its own panel (flush tabs). */
-        fillsTab: shapes[look.shape].active === "surface",
+        fillsTab,
         work: mix(raised, sheet, 0.22 * d),
         /** Panels apart float on the window: their outline, a lit top edge and a shadow under them. */
         panel: `inset 0 0 0 1px var(--theme-line), inset 0 1px 0 ${light(0.06)}, 0 1px 2px ${dark(0.45)}, 0 18px 40px -22px ${dark(0.9)}`,
@@ -344,6 +357,8 @@ export function ThemeExplorer({ hidden = false }: { hidden?: boolean }) {
         if (theme.ui) variables["--theme-font-ui"] = faces[theme.ui];
         root.dataset.pitwallTheme = theme.id;
         root.dataset.pitwallSplit = look.split;
+        if (theme.sunk) root.dataset.pitwallSunk = "";
+        else delete root.dataset.pitwallSunk;
         root.dataset.pitwallShape = look.shape;
         if (shape.active === "surface") root.dataset.pitwallTabFill = "surface";
         else delete root.dataset.pitwallTabFill;
@@ -351,6 +366,7 @@ export function ThemeExplorer({ hidden = false }: { hidden?: boolean }) {
         return () => {
             delete root.dataset.pitwallTheme;
             delete root.dataset.pitwallSplit;
+            delete root.dataset.pitwallSunk;
             delete root.dataset.pitwallShape;
             delete root.dataset.pitwallTabFill;
             Object.keys(variables).forEach((key) => root.style.removeProperty(key));

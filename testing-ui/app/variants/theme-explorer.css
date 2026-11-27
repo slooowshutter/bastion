@@ -30,3 +30,8 @@ html[data-pitwall-shape="notion"] .dv-graphite .dv-tabs-container:not(.dv-tabs-c
 html[data-pitwall-shape="notion"] .dv-graphite .dv-groupview:not(.dv-active-group) .dv-tab.dv-active-tab::after {
     background: var(--theme-soft);
 }
+
+/* A sunk theme makes each panel one block, as in Conductor: its tab bar takes the panel's own color, so the darker center reads from edge to edge. */
+html[data-pitwall-sunk] .dv-graphite .dv-groupview {
+    --dv-tabs-and-actions-container-background-color: var(--surface);
+}
