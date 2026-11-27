@@ -7738,6 +7738,29 @@ public nonisolated struct PWGitState: @unchecked Sendable {
     set {_uniqueStorage()._uncommitted = newValue}
   }
 
+  /// Part 21, card E2101 (CONTRACTS-21.md 3): the lines the workspace adds and
+  /// removes against the point where its branch left `origin/<base branch>`,
+  /// uncommitted changes included, as the Sidebar shows them ("+26 -2"). Unset
+  /// while the engine has not counted them, or when it cannot. Not sent on
+  /// protocol 1.
+  public var linesAdded: UInt32 {
+    get {_storage._linesAdded ?? 0}
+    set {_uniqueStorage()._linesAdded = newValue}
+  }
+  /// Returns true if `linesAdded` has been explicitly set.
+  public var hasLinesAdded: Bool {_storage._linesAdded != nil}
+  /// Clears the value of `linesAdded`. Subsequent reads from it will return its default value.
+  public mutating func clearLinesAdded() {_uniqueStorage()._linesAdded = nil}
+
+  public var linesRemoved: UInt32 {
+    get {_storage._linesRemoved ?? 0}
+    set {_uniqueStorage()._linesRemoved = newValue}
+  }
+  /// Returns true if `linesRemoved` has been explicitly set.
+  public var hasLinesRemoved: Bool {_storage._linesRemoved != nil}
+  /// Clears the value of `linesRemoved`. Subsequent reads from it will return its default value.
+  public mutating func clearLinesRemoved() {_uniqueStorage()._linesRemoved = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -14187,9 +14210,33 @@ public nonisolated struct PWWorkspaceProgress: Sendable {
   /// When the engine computed it, on the clock of the host.
   public var updatedMs: UInt64 = 0
 
+  /// Part 21, card E2101 (CONTRACTS-21.md 3): `GitState.lines_added` and
+  /// `lines_removed` of the workspace's last git state, so an app gets them for
+  /// every workspace, not only the one it shows. Unset as they are there.
+  public var linesAdded: UInt32 {
+    get {_linesAdded ?? 0}
+    set {_linesAdded = newValue}
+  }
+  /// Returns true if `linesAdded` has been explicitly set.
+  public var hasLinesAdded: Bool {self._linesAdded != nil}
+  /// Clears the value of `linesAdded`. Subsequent reads from it will return its default value.
+  public mutating func clearLinesAdded() {self._linesAdded = nil}
+
+  public var linesRemoved: UInt32 {
+    get {_linesRemoved ?? 0}
+    set {_linesRemoved = newValue}
+  }
+  /// Returns true if `linesRemoved` has been explicitly set.
+  public var hasLinesRemoved: Bool {self._linesRemoved != nil}
+  /// Clears the value of `linesRemoved`. Subsequent reads from it will return its default value.
+  public mutating func clearLinesRemoved() {self._linesRemoved = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _linesAdded: UInt32? = nil
+  fileprivate var _linesRemoved: UInt32? = nil
 }
 
 /// The owner's answer to a test item (CONTRACTS-17.md 7.4).
@@ -22849,7 +22896,7 @@ nonisolated extension PWCopyAgain: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GitState"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0\u{3}no_origin\0\u{3}pull_request\0\u{3}pr_error\0\u{1}unpushed\0\u{1}uncommitted\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0\u{3}no_origin\0\u{3}pull_request\0\u{3}pr_error\0\u{1}unpushed\0\u{1}uncommitted\0\u{3}lines_added\0\u{3}lines_removed\0")
 
   fileprivate class _StorageClass {
     var _branch: String = String()
@@ -22862,6 +22909,8 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     var _prError: String = String()
     var _unpushed: UInt32 = 0
     var _uncommitted: UInt32 = 0
+    var _linesAdded: UInt32? = nil
+    var _linesRemoved: UInt32? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -22882,6 +22931,8 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       _prError = source._prError
       _unpushed = source._unpushed
       _uncommitted = source._uncommitted
+      _linesAdded = source._linesAdded
+      _linesRemoved = source._linesRemoved
     }
   }
 
@@ -22910,6 +22961,8 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         case 8: try { try decoder.decodeSingularStringField(value: &_storage._prError) }()
         case 9: try { try decoder.decodeSingularUInt32Field(value: &_storage._unpushed) }()
         case 10: try { try decoder.decodeSingularUInt32Field(value: &_storage._uncommitted) }()
+        case 11: try { try decoder.decodeSingularUInt32Field(value: &_storage._linesAdded) }()
+        case 12: try { try decoder.decodeSingularUInt32Field(value: &_storage._linesRemoved) }()
         default: break
         }
       }
@@ -22952,6 +23005,12 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       if _storage._uncommitted != 0 {
         try visitor.visitSingularUInt32Field(value: _storage._uncommitted, fieldNumber: 10)
       }
+      try { if let v = _storage._linesAdded {
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 11)
+      } }()
+      try { if let v = _storage._linesRemoved {
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 12)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -22971,6 +23030,8 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         if _storage._prError != rhs_storage._prError {return false}
         if _storage._unpushed != rhs_storage._unpushed {return false}
         if _storage._uncommitted != rhs_storage._uncommitted {return false}
+        if _storage._linesAdded != rhs_storage._linesAdded {return false}
+        if _storage._linesRemoved != rhs_storage._linesRemoved {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -35301,7 +35362,7 @@ nonisolated extension PWTestItem: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension PWWorkspaceProgress: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".WorkspaceProgress"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}stage\0\u{3}waits_on\0\u{1}left\0\u{1}next\0\u{1}tests\0\u{3}idle_since_ms\0\u{3}updated_ms\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}stage\0\u{3}waits_on\0\u{1}left\0\u{1}next\0\u{1}tests\0\u{3}idle_since_ms\0\u{3}updated_ms\0\u{3}lines_added\0\u{3}lines_removed\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -35317,12 +35378,18 @@ nonisolated extension PWWorkspaceProgress: SwiftProtobuf.Message, SwiftProtobuf.
       case 6: try { try decoder.decodeRepeatedMessageField(value: &self.tests) }()
       case 7: try { try decoder.decodeSingularUInt64Field(value: &self.idleSinceMs) }()
       case 8: try { try decoder.decodeSingularUInt64Field(value: &self.updatedMs) }()
+      case 9: try { try decoder.decodeSingularUInt32Field(value: &self._linesAdded) }()
+      case 10: try { try decoder.decodeSingularUInt32Field(value: &self._linesRemoved) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.workspaceID.isEmpty {
       try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
     }
@@ -35347,6 +35414,12 @@ nonisolated extension PWWorkspaceProgress: SwiftProtobuf.Message, SwiftProtobuf.
     if self.updatedMs != 0 {
       try visitor.visitSingularUInt64Field(value: self.updatedMs, fieldNumber: 8)
     }
+    try { if let v = self._linesAdded {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 9)
+    } }()
+    try { if let v = self._linesRemoved {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 10)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -35359,6 +35432,8 @@ nonisolated extension PWWorkspaceProgress: SwiftProtobuf.Message, SwiftProtobuf.
     if lhs.tests != rhs.tests {return false}
     if lhs.idleSinceMs != rhs.idleSinceMs {return false}
     if lhs.updatedMs != rhs.updatedMs {return false}
+    if lhs._linesAdded != rhs._linesAdded {return false}
+    if lhs._linesRemoved != rhs._linesRemoved {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

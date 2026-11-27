@@ -35,7 +35,7 @@ final class AppearanceSettings: ObservableObject {
 
     /// A value of the page, by the web's id after "appearance.".
     enum Key: String, CaseIterable, Sendable {
-        case chatSize, tabCounts, motion
+        case chatSize, tabCounts, motion, layout
 
         var defaultsKey: String { "settings.appearance.\(rawValue)" }
     }
@@ -92,6 +92,21 @@ final class AppearanceSettings: ObservableObject {
         set { write(newValue.rawValue, .motion) }
     }
 
+    /// Part 21 (CONTRACTS-21.md 2.1). Posted by a change of `layout`, with the values as its object: the Sidebar and
+    /// the pages that have a Notion drawing draw again at once.
+    static let layoutDidChange = Notification.Name("pitwall.appearance.layoutDidChange")
+
+    /// Part 21. "Layout": how the pages are built, the web's `appearance.layout` (`notion-layout/store.ts`). Classic
+    /// at first. A saved value the app does not know reads as Classic.
+    var layout: PageLayout {
+        get { defaults.string(forKey: Key.layout.defaultsKey).flatMap(PageLayout.init(rawValue:)) ?? .classic }
+        set {
+            guard newValue != layout else { return }
+            write(newValue.rawValue, .layout)
+            NotificationCenter.default.post(name: Self.layoutDidChange, object: self)
+        }
+    }
+
     private func write(_ value: Any, _ key: Key) {
         objectWillChange.send()
         defaults.set(value, forKey: key.defaultsKey)
@@ -109,13 +124,20 @@ final class AppearanceSettings: ObservableObject {
 
 /// Card A944. "Restore the defaults" puts the web's values back; the docks lay their tabs out again.
 extension AppearanceSettings: SettingsStore {
-    var isChanged: Bool { chatSize != Self.defaultChatSize || !tabCounts || motion != .system }
+    var isChanged: Bool { chatSize != Self.defaultChatSize || !tabCounts || motion != .system || layout != .classic }
 
     func restore() {
+        if layout != .classic { layout = .classic }
         if chatSize != Self.defaultChatSize { chatSize = Self.defaultChatSize }
         if !tabCounts { tabCounts = true }
         if motion != .system { motion = .system }
     }
+}
+
+/// Part 21 (CONTRACTS-21.md 2.1). How a page is built: Classic (cards) or Notion (Notion's style, our pages:
+/// `design/notion-layout.md`). The raw value is the web's.
+enum PageLayout: String, CaseIterable, Sendable {
+    case classic, notion
 }
 
 /// One row of the page: the web's `Setting`, in its words and order.
