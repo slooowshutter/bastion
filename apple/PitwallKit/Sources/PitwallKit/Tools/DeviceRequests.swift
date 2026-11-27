@@ -116,7 +116,7 @@ public final class DeviceRequests {
     /// one host only (rule 3 of `receive`), so the ID alone is a key.
     private var running: [String: String] = [:]
     /// The wait of each card that shows, by request ID.
-    private var timers: [String: DispatchWorkItem] = [:]
+    private var timers: [String: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)] = [:]
 
     /// `wait`: how long a card waits for the owner, from the time it showed
     /// (`Limits.deviceApprovalWait`; a test a short one, 16.1). `clock`:
@@ -271,6 +271,9 @@ public final class DeviceRequests {
     ///   Then `.remove(id)`, `.run(request, decision)`.
     public func answer(requestID: String, decision: PWDeviceDecision) -> [DeviceAction] {
         guard let (id, card) = findCard(requestID) else { return [] }
+        if let timer = timers[requestID], ContinuousClock.now >= timer.deadline {
+            return noAnswer(requestID, hostRecord: id)
+        }
         let request = card.request
         switch decision {
         case .deny:
@@ -400,27 +403,32 @@ public final class DeviceRequests {
             lineCount: newLines + 1 - (request.command.hasSuffix("\n") ? 1 : 0), shownAt: clock(), offersAlways: offers, listFull: full)
         hosts[hostRecord.id, default: Host()].cards.append(card)
         let (requestID, id) = (request.requestID, hostRecord.id)
-        // Armed now on the main queue, not in a task that starts later: the
-        // wait counts from the time the card showed, also when the main
-        // thread is busy.
-        let timer = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated { self?.timedOut(requestID, hostRecord: id) }
+        // Capture the deadline while showing the card, even if the main actor is busy.
+        let deadline = ContinuousClock.now + .seconds(wait)
+        let task = Task(priority: .userInitiated) { [weak self] in
+            do {
+                if ContinuousClock.now < deadline { try await Task.sleep(until: deadline, clock: .continuous) }
+            } catch is CancellationError {
+                return
+            } catch {
+                NSLog("Pitwall: waiting for a device approval failed: \(error)")
+            }
+            guard !Task.isCancelled, let self else { return }
+            let actions = self.noAnswer(requestID, hostRecord: id)
+            self.onTimeout?(actions)
         }
-        timers[requestID] = timer
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: timer)
+        timers[requestID] = (deadline, task)
         return card
     }
 
-    private func timedOut(_ requestID: String, hostRecord: String) {
-        guard hosts[hostRecord]?.cards.contains(where: { $0.request.requestID == requestID }) == true else { return }
-        let actions = [removeCard(requestID, hostRecord: hostRecord), keep(requestID, hostRecord: hostRecord, decision: .noAnswer, result: nil)]
-        onTimeout?(actions)
+    private func noAnswer(_ requestID: String, hostRecord: String) -> [DeviceAction] {
+        [removeCard(requestID, hostRecord: hostRecord), keep(requestID, hostRecord: hostRecord, decision: .noAnswer, result: nil)]
     }
 
     /// Takes the card away and stops its wait.
     private func removeCard(_ requestID: String, hostRecord: String) -> DeviceAction {
         hosts[hostRecord]?.cards.removeAll { $0.request.requestID == requestID }
-        timers.removeValue(forKey: requestID)?.cancel()
+        timers.removeValue(forKey: requestID)?.task.cancel()
         return .remove(requestID)
     }
 

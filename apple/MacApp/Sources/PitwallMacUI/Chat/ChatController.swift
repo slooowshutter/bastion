@@ -421,9 +421,13 @@ public final class ChatController {
     /// state is newer than the record of the host list, and it knows if the
     /// last turn failed.
     public func dot(of chat: PWChat) -> AgentDot {
+        dot(of: chat, held: state(of: chat.chatID))
+    }
+
+    private func dot(of chat: PWChat, held state: ChatState?) -> AgentDot {
         var chat = chat
         var failed = false
-        if let state = state(of: chat.chatID) {
+        if let state {
             chat.state = state.sessionState
             chat.lastSeq = max(chat.lastSeq, state.lastSeq)
             chat.pendingApprovals = UInt32(clamping: state.approvals.count)
@@ -447,18 +451,27 @@ public final class ChatController {
     /// the chats of each in the order of their tabs. For the notifications,
     /// "Next Unread" and the count of the rail (CONTRACTS-6.md section 8).
     public func railDots() -> [ChatDotInfo] {
-        var out: [ChatDotInfo] = []
+        railChats().map(\.dot)
+    }
+
+    /// A moved copy remains available in the workspace list as a read-only archive.
+    /// Chat notifications and their counts follow the copy that still owns the chat.
+    static func liveChatRows(in work: WorkState) -> [WorkspaceRow] {
+        var active = WorkController.active(work)
+        active.workspaces.removeAll { $0.state == .moved }
+        return WorkspaceList.sections(active).flatMap(\.projects).flatMap(\.rows)
+    }
+
+    func railChats() -> [(hostID: String, dot: ChatDotInfo)] {
+        var out: [(hostID: String, dot: ChatDotInfo)] = []
         for host in currentHosts() {
-            // An archived workspace is not in the rail: its chats do not count.
-            let rows = WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows)
-            for row in rows {
+            for row in Self.liveChatRows(in: host.work) {
                 for chat in chats(ofWorkspace: row.id, onHost: host.chip.id) {
-                    // The tool of the oldest approval: known for the chats on the screen.
-                    let tool = slots[chat.chatID] != nil ? (state(of: chat.chatID)?.approvals.first?.request.toolName ?? "") : ""
-                    out.append(
-                        ChatDotInfo(
-                            id: chat.chatID, workspaceID: row.id, workspaceName: row.name, chatTitle: chat.title, dot: dot(of: chat),
-                            approvalTool: tool))
+                    let state = heldState(ofChat: chat.chatID, onHost: host.chip.id)
+                    let info = ChatDotInfo(
+                        id: chat.chatID, workspaceID: row.id, workspaceName: row.name, chatTitle: chat.title, dot: dot(of: chat, held: state),
+                        approvalTool: state?.approvals.first?.request.toolName ?? "")
+                    out.append((host.chip.id, info))
                 }
             }
         }
@@ -467,7 +480,7 @@ public final class ChatController {
 
     /// The host of a workspace, for a chat that a notification names.
     public func hostID(ofWorkspace workspaceID: String) -> String? {
-        currentHosts().first { $0.work.workspaces.contains { $0.workspaceID == workspaceID } }?.chip.id
+        currentHosts().first { $0.work.workspaces.contains { $0.workspaceID == workspaceID && $0.state != .moved } }?.chip.id
     }
 
     // MARK: - The shell

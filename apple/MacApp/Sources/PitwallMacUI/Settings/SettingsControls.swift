@@ -95,6 +95,35 @@ extension View {
     }
 }
 
+/// The label and description form one accessibility element. The trailing control keeps its own actions.
+struct SettingsControlRow<Control: View>: View {
+    let row: SettingsPage.Row
+    let tokens: StyleTokens
+    @ViewBuilder var control: () -> Control
+
+    var body: some View {
+        HStack(spacing: SettingsMetrics.rowSpacing) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(row.label)
+                    .foregroundStyle(Color(tokens.text))
+                    .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
+                if let description = row.description {
+                    Text(description)
+                        .foregroundStyle(Color(tokens.soft))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .text(tokens, SettingsMetrics.descriptionFont)
+                        .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
+                        .padding(.top, SettingsMetrics.descriptionGap)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            control()
+        }
+        .padding(.vertical, SettingsMetrics.rowPadding)
+    }
+}
+
 /// Two or three choices side by side (the web's `Segmented`): "Between panels".
 struct SegmentedControl: View {
     let choices: [ThemeChoice]

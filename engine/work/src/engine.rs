@@ -1786,15 +1786,22 @@ impl Engine {
         }
         let stored = Engine::is_stored(&body);
         let ttl = limits::COMMAND_RESULT_TTL.as_millis() as u64;
-        let stored_result = || {
+        let stored_result = async || -> Result<Option<pb::CommandResult>, EngineError> {
             if !stored {
-                return None;
+                return Ok(None);
             }
-            let bytes = self.store(|s| s.stored_result(&command_id, now_ms(), ttl)).ok()??;
-            pb::CommandResult::decode(bytes.as_slice()).ok()
+            let id = command_id.clone();
+            self.store_blocking(move |engine| engine.store(|s| s.stored_result(&id, now_ms(), ttl)))
+                .await?
+                .map(|bytes| {
+                    pb::CommandResult::decode(bytes.as_slice()).map_err(|error| EngineError::internal("a stored command result", error))
+                })
+                .transpose()
         };
-        if let Some(result) = stored_result() {
-            return result;
+        match stored_result().await {
+            Ok(Some(result)) => return result,
+            Ok(None) => {}
+            Err(error) => return answer(Err(error)),
         }
         // A command with the ID of one that runs now waits for that one.
         let (done, waiting) = {
@@ -1824,18 +1831,25 @@ impl Engine {
         // A run with this ID can have ended between the look at the stored
         // results and the look at the running commands. It stored its
         // result before it left `running`, so the result is there now.
-        let again = stored_result();
-        let ran = again.is_none();
-        let result = match again {
-            Some(result) => result,
-            None => answer(self.run(body, caller, &command_id).await),
+        let result = match stored_result().await {
+            Ok(Some(result)) => result,
+            Err(error) => answer(Err(error)),
+            Ok(None) => {
+                let result = answer(self.run(body, caller, &command_id).await);
+                if stored {
+                    let id = command_id.clone();
+                    let at_ms = now_ms();
+                    let bytes = result.encode_to_vec();
+                    if let Err(error) = self
+                        .store_blocking(move |engine| engine.store(|s| s.store_result_with_ttl(&id, at_ms, ttl, &bytes)))
+                        .await
+                    {
+                        tracing::error!(%error, "the result of a command could not be stored");
+                    }
+                }
+                result
+            }
         };
-        if ran
-            && stored
-            && let Err(error) = self.store(|s| s.store_result(&command_id, now_ms(), &result.encode_to_vec()))
-        {
-            tracing::error!(%error, "the result of a command could not be stored");
-        }
         if let Some(done) = done {
             let _ = done.send(Some(result.clone()));
         }
@@ -3074,6 +3088,34 @@ mod part8_tests {
             local,
             connection: 1,
         }
+    }
+
+    #[tokio::test]
+    async fn e18_a_command_after_expiry_executes_once_and_then_replays() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let (engine, _) = s8_engine(dir.path()).await;
+        let org = new_id();
+        let command = pb::Command {
+            command_id: new_id(),
+            body: Some(Body::CreateOrganization(pb::CreateOrganization {
+                organization_id: org.clone(),
+                name: "Review fixture".into(),
+            })),
+        };
+        let old = pb::CommandResult {
+            command_id: command.command_id.clone(),
+            result: None,
+        };
+        engine.store(|s| s.store_result(&command.command_id, 0, &old.encode_to_vec()))?;
+        let caller = caller("", true);
+        let created = engine.execute_command(command.clone(), &caller).await;
+        assert!(
+            matches!(&created.result, Some(Outcome::Organization(value)) if value.organization_id == org),
+            "{created:?}"
+        );
+        let replay = engine.execute_command(command, &caller).await;
+        assert_eq!(replay, created);
+        Ok(())
     }
 
     /// The text of the guard that refused `body` from `caller` with the

@@ -552,8 +552,10 @@ impl Registry {
                 return stored.result.clone();
             }
         }
-        if let Some(stored) = self.stored_in_store(&command_id).await {
-            return stored;
+        match self.stored_in_store(&command_id).await {
+            Ok(Some(stored)) => return stored,
+            Ok(None) => {}
+            Err(error) => return error_result(command_id, error),
         }
         let Some(body) = command.body else {
             return error_result(command_id, EngineError::invalid("the command has no body"));
@@ -1180,19 +1182,22 @@ impl Registry {
                 .collect();
             (rows, results)
         };
+        let ttl = self.inner.options.result_ttl.as_millis() as u64;
         let written = tokio::task::spawn_blocking(move || {
             let store = store
                 .lock()
                 .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
-            store.sync_terminals(&rows, &results)?;
+            store.sync_terminals_with_ttl(&rows, &results, ttl)?;
             Ok::<_, EngineError>(results)
         })
         .await;
         match written {
             Ok(Ok(results)) => {
                 let mut state = self.lock_state();
-                for (command_id, ..) in results {
-                    if let Some(stored) = state.results.get_mut(&command_id) {
+                for (command_id, at_ms, _) in results {
+                    if let Some(stored) = state.results.get_mut(&command_id)
+                        && stored.at_ms == at_ms
+                    {
                         stored.saved = true;
                     }
                 }
@@ -1203,29 +1208,25 @@ impl Registry {
     }
 
     /// A result that an engine before this one stored.
-    async fn stored_in_store(&self, command_id: &str) -> Option<pb::CommandResult> {
-        let store = self.inner.options.store.clone()?;
+    async fn stored_in_store(&self, command_id: &str) -> Result<Option<pb::CommandResult>, EngineError> {
+        let Some(store) = self.inner.options.store.clone() else {
+            return Ok(None);
+        };
         let ttl = self.inner.options.result_ttl.as_millis() as u64;
-        let command_id = command_id.to_string();
-        let read = tokio::task::spawn_blocking(move || {
+        let command_id = command_id.to_owned();
+        tokio::task::spawn_blocking(move || {
             let store = store
                 .lock()
                 .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
-            Ok::<_, EngineError>(store.stored_result(&command_id, now_ms(), ttl)?)
+            store
+                .stored_result(&command_id, now_ms(), ttl)?
+                .map(|bytes| {
+                    pb::CommandResult::decode(bytes.as_slice()).map_err(|error| EngineError::internal("a stored command result", error))
+                })
+                .transpose()
         })
-        .await;
-        match read {
-            Ok(Ok(Some(bytes))) => pb::CommandResult::decode(bytes.as_slice()).ok(),
-            Ok(Ok(None)) => None,
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "a stored command result cannot be read from the store");
-                None
-            }
-            Err(error) => {
-                tracing::warn!(%error, "the read of a stored command result did not run");
-                None
-            }
-        }
+        .await
+        .map_err(|error| EngineError::internal("the read of a stored command result", error))?
     }
 
     // ---------------------------------------------------------- the Keeper
@@ -2059,6 +2060,42 @@ mod tests {
         let next = Registry::load(with_store).await.expect("load again");
         assert_eq!(next.execute(command).await, answer);
         assert_eq!(next.lock_state().terminals.len(), 1, "only the one of before, with a new shell");
+        next.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn e10_reused_command_id_persists_its_new_result_through_restart() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store: SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open_in_memory(1).expect("store")));
+        let mut options = options(dir.path());
+        options.store = Some(store.clone());
+        options.result_ttl = limits::COMMAND_RESULT_TTL / 2;
+        let registry = Registry::load(options.clone()).await.expect("load");
+        let id = new_id();
+        let expired = now_ms() - options.result_ttl.as_millis() as u64 - 1;
+        store
+            .lock()
+            .expect("lock")
+            .store_result(&id, expired, &ok_done(id.clone()).encode_to_vec())
+            .expect("seed");
+
+        let fresh = registry
+            .execute(pb::Command {
+                command_id: id.clone(),
+                body: Some(Body::CloseTerminal(pb::CloseTerminal { terminal_id: new_id() })),
+            })
+            .await;
+        assert!(matches!(&fresh.result, Some(Outcome::Error(error)) if error.code == pb::ErrorCode::NotFound as i32));
+        registry.shutdown().await;
+
+        let next = Registry::load(options).await.expect("load again");
+        let replay = next
+            .execute(pb::Command {
+                command_id: id,
+                body: Some(Body::ListTerminals(pb::ListTerminals {})),
+            })
+            .await;
+        assert_eq!(replay, fresh);
         next.shutdown().await;
     }
 

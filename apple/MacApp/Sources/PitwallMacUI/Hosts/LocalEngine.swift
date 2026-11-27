@@ -371,11 +371,12 @@ public actor LocalEngine {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let capacity = MemoryLayout.size(ofValue: address.sun_path)
-        guard path.utf8.count < capacity else { return false }
+        let length = path.utf8.count
+        guard length < capacity else { return false }
         withUnsafeMutablePointer(to: &address.sun_path) { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: capacity) { chars in
                 path.withCString { source in
-                    for index in 0..<capacity { chars[index] = source[index] }
+                    chars.update(from: source, count: length + 1)
                 }
             }
         }

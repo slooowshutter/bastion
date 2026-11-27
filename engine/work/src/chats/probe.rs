@@ -15,7 +15,7 @@ use pitwall_agent::decode::AgentKind;
 use pitwall_core::limits::{PROBE_BACKOFF_FIRST, PROBE_BACKOFF_MAX, PROBE_MIN_INTERVAL, PROBE_WAIT};
 use pitwall_store::{LimitSampleRow, UsageRows};
 
-use super::{claude_program, config_dir};
+use super::{claude_program_async, config_dir};
 use crate::engine::{Engine, now_ms};
 
 /// The probes of each account, by the kind and the account
@@ -144,7 +144,7 @@ impl Engine {
     async fn run_probe(&self, account: &str) -> (u64, Vec<ProbeWindow>, String) {
         let ts_ms = now_ms();
         let folder = self.paths().state().join("probe");
-        let spec = match claude_program(self.paths()) {
+        let spec = match claude_program_async(self.paths()).await {
             Ok(program) => ProbeSpec {
                 program: vec![program],
                 folder: folder.clone(),

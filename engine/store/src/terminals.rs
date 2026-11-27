@@ -208,6 +208,11 @@ impl Store {
     /// `results` (`command_id`, `at_ms`, the bytes) as `store_result` does,
     /// in one transaction. A row that is the same already is not written.
     pub fn sync_terminals(&self, terminals: &[TerminalRow], results: &[(String, u64, Vec<u8>)]) -> Result<()> {
+        self.sync_terminals_with_ttl(terminals, results, u64::MAX)
+    }
+
+    /// Syncs the same snapshot, allowing a completed command to replace its expired result.
+    pub fn sync_terminals_with_ttl(&self, terminals: &[TerminalRow], results: &[(String, u64, Vec<u8>)], ttl_ms: u64) -> Result<()> {
         let transaction = self.conn().unchecked_transaction()?;
         let old = self.terminals()?;
         for terminal in terminals.iter().filter(|terminal| !old.contains(terminal)) {
@@ -220,7 +225,7 @@ impl Store {
             self.remove_terminal(&gone.terminal_id)?;
         }
         for (command_id, at_ms, result) in results {
-            self.store_result(command_id, *at_ms, result)?;
+            self.store_result_with_ttl(command_id, *at_ms, ttl_ms, result)?;
         }
         transaction.commit()?;
         Ok(())
@@ -254,6 +259,20 @@ impl Store {
         self.conn()
             .prepare_cached("INSERT OR IGNORE INTO command_result (command_id, at_ms, result) VALUES (?1, ?2, ?3)")?
             .execute(params![command_id, at_ms, result])?;
+        Ok(())
+    }
+
+    /// Records a completed execution, replacing only a result that had expired.
+    /// A stale snapshot or a second write within the same window keeps the first result.
+    pub fn store_result_with_ttl(&self, command_id: &str, at_ms: u64, ttl_ms: u64, result: &[u8]) -> Result<()> {
+        let cutoff = into_i64(at_ms.saturating_sub(ttl_ms), "cutoff")?;
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO command_result (command_id, at_ms, result) VALUES (?1, ?2, ?3)
+             ON CONFLICT(command_id) DO UPDATE SET at_ms = excluded.at_ms, result = excluded.result
+             WHERE command_result.at_ms < ?4",
+            )?
+            .execute(params![command_id, into_i64(at_ms, "at_ms")?, result, cutoff])?;
         Ok(())
     }
 
@@ -392,6 +411,23 @@ mod tests {
         // The same line for the prune: exactly the limit keeps it.
         assert_eq!(store.prune_results(1_500, 500).expect("prune at the limit"), 0);
         assert_eq!(store.prune_results(1_501, 500).expect("prune past the limit"), 1);
+    }
+
+    #[test]
+    fn e18_a_reused_result_id_replays_the_first_result_in_each_window() -> Result<()> {
+        let store = store();
+        let id = new_id();
+        let ttl = pitwall_core::limits::COMMAND_RESULT_TTL.as_millis() as u64;
+        store.store_result(&id, 0, b"original")?;
+        store.store_result_with_ttl(&id, ttl, ttl, b"duplicate")?;
+        assert_eq!(store.stored_result(&id, ttl, ttl)?.as_deref(), Some(b"original".as_slice()));
+        assert_eq!(store.stored_result(&id, ttl + 1, ttl)?, None);
+
+        store.store_result_with_ttl(&id, ttl + 1, ttl, b"new")?;
+        store.store_result_with_ttl(&id, 0, ttl, b"stale snapshot")?;
+        store.store_result_with_ttl(&id, ttl + 2, ttl, b"duplicate")?;
+        assert_eq!(store.stored_result(&id, ttl + 2, ttl)?.as_deref(), Some(b"new".as_slice()));
+        Ok(())
     }
 
     #[test]

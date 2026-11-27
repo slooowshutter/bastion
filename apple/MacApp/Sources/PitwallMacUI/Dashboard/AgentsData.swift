@@ -459,15 +459,6 @@ final class AgentsLink: ObservableObject {
         "\(agent.hostID)/\(agent.id)/\(requestID)"
     }
 
-    /// The state of `agent`'s chat that the app holds: a chat of the fixture, or a chat with a pane that shows that
-    /// very chat of that host (a chat with the same id on another host is another chat).
-    private func held(_ agent: DashboardAgent, in chat: ChatController) -> ChatState? {
-        if let sample = chat.sampleState(agent.id) { return sample }
-        guard let slot = chat.slots[agent.id], slot.chat == Self.shown(agent), let state = slot.model?.state, state.chat.chatID == agent.id
-        else { return nil }
-        return state
-    }
-
     /// What says that the block of a chat is still the one kept: its last event, its entries, its requests, and
     /// what the block is read with.
     // ponytail: a sample of the fixture (no events) that changes a call in place keeps the old block; the stream's
@@ -485,8 +476,8 @@ final class AgentsLink: ObservableObject {
     /// `armDelay` later, while it stays in front with these words.
     func detail(of agent: DashboardAgent, timeZone: TimeZone, locale: Locale) -> AgentsDetail {
         var detail = AgentsDetail(agent: agent, known: false, request: nil, steps: [], tools: [])
-        if let chat, let state = held(agent, in: chat) {
-            let moved = chat.movedReason(of: Self.shown(agent))
+        if let chat, let state = chat.heldState(ofChat: agent.id, onHost: agent.hostID) {
+            let moved = chat.answerUnavailableReason(in: Self.shown(agent))
             let stamp = Stamp(lastSeq: state.lastSeq, entries: state.entries.count, approvals: state.approvals, moved: moved, timeZone: timeZone, locale: locale)
             if let kept, kept.agent == Self.key("", of: agent), kept.stamp == stamp {
                 detail = AgentsDetail(agent: agent, known: true, request: kept.detail.request, steps: kept.detail.steps, tools: kept.detail.tools)
@@ -563,45 +554,27 @@ final class AgentsLink: ObservableObject {
         guard !sending.contains(key) else { return false }
         guard isArmed(drawn, of: agent) else { return refuse(key, "Not answered: it came into view just now. Click again in a moment.") }
         let shown = Self.shown(agent)
-        if let moved = chat.movedReason(of: shown) { return refuse(key, "Not answered: \(moved).") }
+        if let moved = chat.answerUnavailableReason(in: shown) { return refuse(key, "Not answered: \(moved).") }
         // The request as it waits now, read as the block reads it: all of it must be what was drawn, its whole
         // input, what is under it, its detail, its notes and its buttons.
-        guard var state = held(agent, in: chat), let live = state.approvals.first(where: { $0.id == drawn.requestID }) else {
+        guard var state = chat.heldState(ofChat: agent.id, onHost: agent.hostID), let live = state.approvals.first(where: { $0.id == drawn.requestID }) else {
             return refuse(key, "Not answered: it no longer waits.")
         }
         state.approvals = [live]
         guard AgentsData.detail(of: agent, state: state, moved: nil, timeZone: .gmt, locale: Locale(identifier: "en_US")).request == drawn
         else { return refuse(key, "Not answered: it changed. Read it again.") }
-        guard let connection = chat.connection(agent.hostID) else {
-            chat.fail("The answer was not sent", "no connection to this host", in: shown)
-            failed(key, "no connection to this host")
-            return false
+        let answer: ApprovalAnswer
+        switch button.answer {
+        case .decision(let option): answer = .decision(option)
+        case .choice(let choice): answer = choice
         }
+        guard chat.answer(drawn.requestID, with: answer, in: shown, done: { [weak self] error in
+            if let error { self?.failed(key, error) }
+        }) else { return false }
         sending.insert(key)
         failure = nil
         refusal = nil
         objectWillChange.send()
-        // As the chat's card sends it (`ChatController.answer(_:decision:in:)`, `answer(_:with:in:)`), through the
-        // host's queue of calls; the page learns when it fails.
-        let requestID = drawn.requestID
-        let chatID = agent.id
-        let answer = button.answer
-        let call = chat.enqueue(on: connection, ofHost: agent.hostID) { connection in
-            switch answer {
-            case .decision(let decision), .choice(.decision(let decision)):
-                try await connection.answerApproval(requestID, in: chatID, decision: decision)
-            case .choice(.choice(let id, let kind)):
-                try await connection.answerApproval(requestID, in: chatID, decision: kind, choiceID: id)
-            }
-        }
-        Task { [weak self, weak chat] in
-            do {
-                try await call.value
-            } catch {
-                chat?.fail("The answer was not sent", error, in: shown)
-                self?.failed(key, ChatController.text(of: error))
-            }
-        }
         return true
     }
 

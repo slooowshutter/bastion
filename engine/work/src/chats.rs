@@ -739,12 +739,26 @@ pub(crate) fn engine_settings(paths: &pitwall_core::Paths) -> Option<Value> {
 /// `state/settings.json`, else the first `claude` in the `PATH` of this
 /// process.
 pub fn claude_program(paths: &pitwall_core::Paths) -> Result<String, EngineError> {
-    let claude = pb::Agent {
+    entry_program(paths, &claude_entry())
+}
+
+/// Looks up the built-in Claude executable off the runtime.
+pub async fn claude_program_async(paths: &pitwall_core::Paths) -> Result<String, EngineError> {
+    entry_program_async(paths, &claude_entry()).await
+}
+
+fn claude_entry() -> pb::Agent {
+    pb::Agent {
         agent_id: AGENT.to_string(),
         command: vec![AGENT.to_string()],
         ..Default::default()
-    };
-    entry_program(paths, &claude)
+    }
+}
+
+/// Looks up the selected entry off the runtime for chats and inventory.
+pub(crate) async fn entry_program_async(paths: &pitwall_core::Paths, agent: &pb::Agent) -> Result<String, EngineError> {
+    let (paths, agent) = (paths.clone(), agent.clone());
+    crate::helpers::blocking(move || entry_program(&paths, &agent)).await
 }
 
 /// The program of the entry `agent` by the rule of every agent
@@ -1841,7 +1855,9 @@ impl Engine {
     async fn start_claude(&self, chat: &Arc<Chat>, st: &mut State, prep: ClaudePrep, token: u64) -> Result<(), Failed> {
         let ClaudePrep { agent, below } = prep;
         let tools = self.tool_start(&st.row).await.map_err(Failed::retry)?;
-        let program = entry_program(self.paths(), &agent).map_err(|error| claude_failed(error, true))?;
+        let program = entry_program_async(self.paths(), &agent)
+            .await
+            .map_err(|error| claude_failed(error, true))?;
         let mut spec = self.agent_spec(st, &tools, program).map_err(Failed::retry)?;
         let checked = match &st.start {
             Some(start) => tracing::info_span!(parent: start.step_span(), "claude_checked"),
@@ -4624,6 +4640,48 @@ mod start_stop_tests {
     use super::world::codex_world::{CodexWorld, notices};
     use super::world::write;
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e57_check_agent_and_chat_start_run_the_same_configured_claude() -> Result<(), Box<dyn std::error::Error>> {
+        use pitwall_protocol::pb::command::Body;
+        use std::os::unix::fs::PermissionsExt;
+
+        let world = CodexWorld::new("text", &[]).await;
+        let program = world.bin.join("review-claude");
+        let marker = world.bin.join("review-claude-started");
+        let script = r#"#!/bin/sh
+case "$1" in --version) echo '2.1.322'; exit 0 ;; esac
+case " $* " in *" --permission-prompt-tool "*) touch "${0%/*}/review-claude-started" ;; esac
+"#;
+        tokio::fs::write(&program, script).await?;
+        tokio::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).await?;
+        let config = world.w.top.join("root/state/settings.json");
+        tokio::fs::write(&config, json!({ "agent_paths": { "claude": program } }).to_string()).await?;
+        let status = world
+            .run(Body::CheckAgent(pb::CheckAgent {
+                agent_id: AGENT.into(),
+                account: String::new(),
+            }))
+            .await;
+        assert!(
+            matches!(status, Ok(pb::command_result::Result::AgentStatus(ref status)) if status.found && status.version == "2.1.322"),
+            "{status:?}"
+        );
+
+        // A conflicting legacy path must not divert the real chat launch.
+        tokio::fs::write(
+            config,
+            json!({ "agent_paths": { "claude": program }, "claude_path": world.bin.join("missing") }).to_string(),
+        )
+        .await?;
+        let chat = world.chat_of(AGENT, "").await.map_err(|error| error.message)?;
+        world.send(&chat.chat_id, "one").await;
+        world
+            .wait_listed(&chat.chat_id, "configured Claude executable was launched", |_| marker.exists())
+            .await;
+        world.w.engine.stop_agents().await;
+        Ok(())
+    }
 
     /// The flags of the replay agent of Codex (19.2).
     const FLAGS: [&str; 2] = ["--hub-ready", "--only-hub"];

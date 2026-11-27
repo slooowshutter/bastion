@@ -103,7 +103,7 @@ final class DashboardController {
             var agent = agent
             agent.children = agent.children.map(since)
             guard agent.status == .needsYou,
-                let held = NeedsYouItem.heldState(ShownChat(hostID: agent.hostID, workspaceID: agent.workspaceID, chatID: agent.id), in: chat),
+                let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID),
                 let approval = held.approvals.first, let entry = held.entries.last(where: { $0.id == approval.itemID }), entry.tsMs >= DashboardState.knownFrom
             else { return agent }
             agent.waitsSinceMs = entry.tsMs
@@ -123,27 +123,7 @@ final class DashboardController {
         let shown = ShownChat(hostID: item.agent.hostID, workspaceID: item.agent.workspaceID, chatID: item.agent.id)
         switch action {
         case .approval(let requestID, let answer):
-            if let moved = chat.movedReason(of: shown) { return done(moved) }
-            guard let connection = chat.connection(shown.hostID) else {
-                chat.fail("The answer was not sent", "no connection to this host", in: shown)
-                return done("no connection to this host")
-            }
-            let chatID = shown.chatID
-            let call = chat.enqueue(on: connection, ofHost: shown.hostID) { connection in
-                switch answer {
-                case .decision(let decision): try await connection.answerApproval(requestID, in: chatID, decision: decision)
-                case .choice(let id, let kind): try await connection.answerApproval(requestID, in: chatID, decision: kind, choiceID: id)
-                }
-            }
-            Task {
-                do {
-                    try await call.value
-                    done(nil)
-                } catch {
-                    chat.fail("The answer was not sent", error, in: shown)
-                    done(ChatController.text(of: error))
-                }
-            }
+            chat.answer(requestID, with: answer, in: shown, done: done)
         case .notice(let rowID, let notice):
             chat.run(notice, rowID: rowID, in: shown)
             done(nil)

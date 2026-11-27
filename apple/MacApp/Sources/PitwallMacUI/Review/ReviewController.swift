@@ -958,6 +958,7 @@ public final class ReviewController {
         // A click on "Reload" agrees to lose this text, not what comes after it (review finding 15).
         let typed = session.view.text
         return Task {
+            guard asked || self.canPoll(session, of: key) else { return }
             let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path) }
             guard self.editors[key] === session, session.step == mine else { return }
             switch result {
@@ -1140,6 +1141,10 @@ public final class ReviewController {
         }.map { ($0.key, $0.session.path) }
     }
 
+    private func canPoll(_ session: EditorSession, of key: Key) -> Bool {
+        self.key == key && editors[key] === session && isReady(key.hostID)
+    }
+
     /// The revision of the open file, every `FILE_POLL_INTERVAL` (3.5). The
     /// editor never replaces what the owner typed: it says "Changed on
     /// disk" (3.6).
@@ -1150,7 +1155,7 @@ public final class ReviewController {
     /// all at once at the reconnect. `reconnected` looks once (review
     /// finding 13).
     public func pollOpenFile() {
-        guard let key, sample == nil, isReady(key.hostID), let connection = connection(key.hostID) else { return }
+        guard let key, sample == nil, isReady(key.hostID) else { return }
         if let session = editors[key], let document = session.model.document, !document.revision.isEmpty, !session.model.isSaving,
             session.model.conflict == nil, !session.model.deleted, !session.isPolling
         {
@@ -1158,8 +1163,10 @@ public final class ReviewController {
             session.isPolling = true
             Task {
                 defer { session.isPolling = false }
+                // A host can disconnect between the timer firing and this task starting.
+                guard self.canPoll(session, of: key), let connection = self.connection(key.hostID) else { return }
                 let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0) }
-                guard self.editors[key] === session, session.model.document?.revision == document.revision, !session.model.isSaving else { return }
+                guard self.canPoll(session, of: key), session.model.document?.revision == document.revision, !session.model.isSaving else { return }
                 switch result {
                 case .success(let now):
                     guard now.revision != document.revision else { return }

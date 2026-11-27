@@ -140,34 +140,61 @@ extension ChatController {
     /// way. False: a guard refused, and nothing was sent.
     @discardableResult
     public func answer(_ requestID: String, with answer: ApprovalAnswer, ofChat chatID: String, onHost hostID: String) -> Bool {
-        let key = ChatKey(hostID: hostID, chatID: chatID)
+        let followed = follows.chats[ChatKey(hostID: hostID, chatID: chatID)]
+        guard let shown = slots[chatID].flatMap({ $0.chat.hostID == hostID ? $0.chat : nil }) ?? followed?.chat else { return false }
+        return self.answer(requestID, with: answer, in: shown, done: { _ in })
+    }
+
+    func answerUnavailableReason(in chat: ShownChat) -> String? {
+        movedReason(of: chat) ?? (isBehind(ofChat: chat.chatID, onHost: chat.hostID) ? "The chat is catching up" : nil)
+    }
+
+    /// The dashboard needs the host's reply before it marks a request as answered.
+    @discardableResult
+    func answer(_ requestID: String, with answer: ApprovalAnswer, in chat: ShownChat, done: @escaping @MainActor (String?) -> Void) -> Bool {
+        let key = ChatKey(hostID: chat.hostID, chatID: chat.chatID)
         let followed = follows.chats[key]
-        let inFront = slots[chatID].map { $0.chat.hostID == hostID } ?? false
-        guard let chat = inFront ? slots[chatID]?.chat : followed?.chat, let connection = connection(hostID),
-            inFront || followed?.connection === connection, !isBehind(ofChat: chatID, onHost: hostID),
-            let state = heldState(ofChat: chatID, onHost: hostID), let approval = state.approvals.first(where: { $0.id == requestID }),
-            movedReason(of: chat) == nil, Self.offeredAnswers(approval.request).contains(where: { $0.answer == answer && $0.isOn })
-        else { return false }
-        if inFront {
-            self.answer(requestID, with: answer, in: chat)
-            return true
+        if let reason = answerUnavailableReason(in: chat) {
+            done(reason)
+            return false
         }
-        // A followed chat has no pane for the error: it is kept for its page, and logged.
+        guard let connection = connection(chat.hostID) else {
+            let reason = "no connection to this host"
+            fail("The answer was not sent", reason, in: chat)
+            done(reason)
+            return false
+        }
+        let inFront = slots[chat.chatID]?.chat == chat
+        let sample = sampleState(chat.chatID) != nil
+        guard inFront || (followed?.chat == chat && followed?.connection === connection) || sample,
+            let held = heldState(ofChat: chat.chatID, onHost: chat.hostID),
+            let approval = held.approvals.first(where: { $0.id == requestID }),
+            Self.offeredAnswers(approval.request).contains(where: { $0.answer == answer && $0.isOn })
+        else {
+            done("The request changed. Read it again.")
+            return false
+        }
         followed?.lastError = nil
-        let call = enqueue(on: connection, ofHost: hostID) { connection in
+        let call = enqueue(on: connection, ofHost: chat.hostID) { connection in
             switch answer {
-            case .decision(let decision): try await connection.answerApproval(requestID, in: chatID, decision: decision)
-            case .choice(let id, let kind): try await connection.answerApproval(requestID, in: chatID, decision: kind, choiceID: id)
+            case .decision(let option): try await connection.answerApproval(requestID, in: chat.chatID, decision: option)
+            case .choice(let id, let kind): try await connection.answerApproval(requestID, in: chat.chatID, decision: kind, choiceID: id)
             }
         }
         Task {
             do {
                 try await call.value
+                done(nil)
             } catch {
                 let text = Self.text(of: error)
-                self.follows.chats[key]?.lastError = text
-                self.notice("The answer was not sent: \(text)")
-                self.changed()
+                if let followed, !inFront {
+                    if self.follows.chats[key] === followed { followed.lastError = text }
+                    self.notice("The answer was not sent: \(text)")
+                    self.changed()
+                } else {
+                    self.fail("The answer was not sent", text, in: chat)
+                }
+                done(text)
             }
         }
         return true
