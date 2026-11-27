@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::TOOL_TIMEOUT;
+use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 
-use crate::tools::{Tools, run};
+use crate::tools::{Tools, run, run_to_file};
 
 /// The environment of a tool run: pairs of a name and a value.
 pub type Env = [(String, String)];
@@ -316,29 +317,47 @@ pub async fn unpushed(tools: &Tools, worktree: &Path, branch: &str, base: &str, 
 /// that the config of the repository names: no file monitor and no hook,
 /// as the listings of `chats/project_config.rs`. A clean filter of
 /// `.gitattributes` can still run, as in the `git status` of `files.rs`.
-pub async fn uncommitted(tools: &Tools, worktree: &Path, env: &Env) -> Result<u32, EngineError> {
-    let outcome = run(
-        &tools.git,
-        &[
-            "-c",
-            "core.fsmonitor=",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--no-renames",
-        ],
-        worktree,
-        env,
-        TOOL_TIMEOUT,
-    )
-    .await?
-    .ok("git status")?;
-    let records = outcome.stdout.split('\0').filter(|record| !record.is_empty()).count();
-    Ok(u32::try_from(records).unwrap_or(u32::MAX))
+///
+/// The output goes to a new file in `tmp`, a folder that exists, removed in
+/// every case: `run` keeps only the last `TOOL_OUTPUT_MAX_BYTES`, so a
+/// worktree with thousands of changed files would be counted short.
+pub async fn uncommitted(tools: &Tools, worktree: &Path, env: &Env, tmp: &Path) -> Result<u32, EngineError> {
+    let out = tmp.join(format!("pitwall-status-{}", new_id()));
+    let counted = async {
+        run_to_file(
+            &tools.git,
+            &[
+                "-c",
+                "core.fsmonitor=",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--no-renames",
+            ],
+            worktree,
+            env,
+            TOOL_TIMEOUT,
+            &out,
+        )
+        .await?
+        .ok("git status")?;
+        let bytes = tokio::fs::read(&out)
+            .await
+            .map_err(|error| EngineError::internal("the output of git status", error))?;
+        // Each record ends with a NUL, and a path holds none.
+        Ok::<_, EngineError>(bytes.iter().filter(|byte| **byte == 0).count())
+    }
+    .await;
+    if let Err(error) = tokio::fs::remove_file(&out).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "the output file of git status could not be removed");
+    }
+    Ok(u32::try_from(counted?).unwrap_or(u32::MAX))
 }
 
 /// True when `git status --porcelain --ignored -- <path>` prints a line:
@@ -446,12 +465,13 @@ mod tests {
     async fn e44c_uncommitted_counts_each_changed_and_untracked_file() {
         let dir = tempfile::tempdir().expect("temp dir");
         let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        let tmp = tempfile::tempdir().expect("temp dir");
         repo(&main);
         std::fs::write(main.join("README.md"), "# test\n").expect("write");
         std::fs::write(main.join(".gitignore"), "build/\n").expect("write");
         git(&main, &["add", "README.md", ".gitignore"]);
         git(&main, &["commit", "-q", "-m", "first"]);
-        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("clean"), 0);
+        assert_eq!(uncommitted(&tools(), &main, &env(), tmp.path()).await.expect("clean"), 0);
 
         // One changed file, two untracked files in a new folder (each
         // counts), one with a newline in its name, and an ignored one.
@@ -461,7 +481,7 @@ mod tests {
         std::fs::write(main.join("new/b\nc.txt"), "b").expect("write");
         std::fs::create_dir_all(main.join("build")).expect("folder");
         std::fs::write(main.join("build/out.o"), "o").expect("write");
-        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("changed"), 3);
+        assert_eq!(uncommitted(&tools(), &main, &env(), tmp.path()).await.expect("changed"), 3);
 
         // A file monitor that the repository names never runs. The
         // control, a plain `git status`, shows that the plant works.
@@ -471,9 +491,35 @@ mod tests {
         std::fs::write(&monitor, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display())).expect("write");
         std::fs::set_permissions(&monitor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
         git(&main, &["config", "core.fsmonitor", monitor.to_str().expect("utf-8")]);
-        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("changed"), 3);
+        assert_eq!(uncommitted(&tools(), &main, &env(), tmp.path()).await.expect("changed"), 3);
         assert!(!marker.exists(), "the file monitor ran");
         git(&main, &["status"]);
         assert!(marker.exists(), "the control ran no file monitor: the plant does not work");
+        assert!(
+            std::fs::read_dir(tmp.path()).expect("tmp").next().is_none(),
+            "an output file was left"
+        );
+    }
+
+    /// An output longer than what `run` keeps is counted to its end.
+    #[tokio::test]
+    async fn e44c_uncommitted_counts_an_output_longer_than_a_tool_keeps() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        let tmp = tempfile::tempdir().expect("temp dir");
+        repo(&main);
+        // Each record is longer than its name: together they pass the limit.
+        let name = "x".repeat(100);
+        let many = pitwall_core::limits::TOOL_OUTPUT_MAX_BYTES / name.len() + 1;
+        std::fs::create_dir_all(main.join("many")).expect("folder");
+        for index in 0..many {
+            std::fs::write(main.join(format!("many/{index}-{name}")), "").expect("write");
+        }
+        let counted = uncommitted(&tools(), &main, &env(), tmp.path()).await.expect("counted");
+        assert_eq!(usize::try_from(counted).expect("fits"), many);
+        assert!(
+            std::fs::read_dir(tmp.path()).expect("tmp").next().is_none(),
+            "an output file was left"
+        );
     }
 }
