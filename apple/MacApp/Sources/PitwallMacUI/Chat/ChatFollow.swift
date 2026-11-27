@@ -48,6 +48,34 @@ struct FollowedHost {
     var ready: Bool
 }
 
+/// Why `ChatController.answer(_:with:ofChat:onHost:done:)` sent nothing.
+enum AnswerRefusal: Equatable {
+    /// No connection to the host.
+    case noConnection
+    /// The stream of the chat catches up: what is held may be old.
+    case catchingUp
+    /// The workspace moves or moved, in the chat's words.
+    case moved(String)
+    /// The request does not wait in what the app holds of the chat.
+    case notWaiting
+    /// The chat's card does not offer this answer, or has it off.
+    case notOffered
+
+    /// Why a page's answers are off while the stream of its chat catches up, on a line of its own.
+    static let catchingUpWords = "Catching up with its host"
+
+    /// In the words of a page, after "Not answered:" or "The answer was not sent:".
+    var words: String {
+        switch self {
+        case .noConnection: "no connection to this host"
+        case .catchingUp: "the chat is catching up with its host"
+        case .moved(let reason): reason
+        case .notWaiting: "it no longer waits"
+        case .notOffered: "its card does not offer this answer"
+        }
+    }
+}
+
 /// The chats followed in the background, in the order they were followed.
 @MainActor
 final class ChatFollows {
@@ -129,30 +157,41 @@ extension ChatController {
         return [(.decision(.allowOnce), true, !inputCut), (.decision(.deny), false, true)]
     }
 
-    /// Answers a request of a chat that this app holds, in front or
-    /// followed, by host and chat, with the guards of the chat's own card:
-    /// the host is connected, on the connection that watches the chat; its
-    /// stream is current (A966b); the request waits in the state held now;
-    /// the workspace neither moves nor moved (A945b); the answer is one that
-    /// the card offers, and is on ("Always" only where offered; nothing that
-    /// allows when the host cut the input). It sends exactly what the card
-    /// sends, in the order of the host's calls. True: the answer is on its
-    /// way. False: a guard refused, and nothing was sent.
+    /// Answers a request of a chat that this app holds, in front, followed
+    /// or a sample of the fixture mode, by host and chat, with the guards
+    /// of the chat's own card: the host is connected, on the connection
+    /// that watches the chat; its stream is current (A966b); the request
+    /// waits in the state held now; the workspace neither moves nor moved
+    /// (A945b); the answer is one that the card offers, and is on
+    /// ("Always" only where offered; nothing that allows when the host cut
+    /// the input). It sends exactly what the card sends, in the order of
+    /// the host's calls. True: the answer is on its way. False: a guard
+    /// refused, and nothing was sent.
     @discardableResult
     public func answer(_ requestID: String, with answer: ApprovalAnswer, ofChat chatID: String, onHost hostID: String) -> Bool {
+        self.answer(requestID, with: answer, ofChat: chatID, onHost: hostID) { _ in } == nil
+    }
+
+    /// The same, for a page that shows what became of the answer. Nil: it
+    /// is on its way, and `done` gets nil once the host took it, else the
+    /// error in the chat's words (said for the chat too, as for its own
+    /// card). Else why nothing was sent, and `done` is not called.
+    func answer(
+        _ requestID: String, with answer: ApprovalAnswer, ofChat chatID: String, onHost hostID: String, done: @escaping @MainActor (String?) -> Void
+    ) -> AnswerRefusal? {
         let key = ChatKey(hostID: hostID, chatID: chatID)
         let followed = follows.chats[key]
         let inFront = slots[chatID].map { $0.chat.hostID == hostID } ?? false
-        guard let chat = inFront ? slots[chatID]?.chat : followed?.chat, let connection = connection(hostID),
-            inFront || followed?.connection === connection, !isBehind(ofChat: chatID, onHost: hostID),
-            let state = heldState(ofChat: chatID, onHost: hostID), let approval = state.approvals.first(where: { $0.id == requestID }),
-            movedReason(of: chat) == nil, Self.offeredAnswers(approval.request).contains(where: { $0.answer == answer && $0.isOn })
-        else { return false }
-        if inFront {
-            self.answer(requestID, with: answer, in: chat)
-            return true
+        guard let chat = inFront ? slots[chatID]?.chat : followed?.chat ?? sampleChat(chatID, onHost: hostID) else { return .notWaiting }
+        guard let connection = connection(hostID) else { return .noConnection }
+        // A follow on a connection that was replaced is followed again on the new one, from a new reset.
+        if !inFront, let followed, followed.connection !== connection { return .catchingUp }
+        if isBehind(ofChat: chatID, onHost: hostID) { return .catchingUp }
+        guard let state = heldState(ofChat: chatID, onHost: hostID), let approval = state.approvals.first(where: { $0.id == requestID }) else {
+            return .notWaiting
         }
-        // A followed chat has no pane for the error: it is kept for its page, and logged.
+        if let moved = movedReason(of: chat) { return .moved(moved) }
+        guard Self.offeredAnswers(approval.request).contains(where: { $0.answer == answer && $0.isOn }) else { return .notOffered }
         followed?.lastError = nil
         let call = enqueue(on: connection, ofHost: hostID) { connection in
             switch answer {
@@ -163,14 +202,35 @@ extension ChatController {
         Task {
             do {
                 try await call.value
+                done(nil)
             } catch {
                 let text = Self.text(of: error)
-                self.follows.chats[key]?.lastError = text
-                self.notice("The answer was not sent: \(text)")
-                self.changed()
+                self.answerNotSent(text, ofChat: chatID, onHost: hostID)
+                done(text)
             }
         }
-        return true
+        return nil
+    }
+
+    /// Says that an answer to a chat was not sent: above its composer when
+    /// it has a pane; else kept for its page (a followed chat) and logged,
+    /// never on the pane of another chat.
+    func answerNotSent(_ text: String, ofChat chatID: String, onHost hostID: String) {
+        if let slot = slots[chatID], slot.chat.hostID == hostID {
+            fail("The answer was not sent", text, in: slot.chat)
+            return
+        }
+        follows.chats[ChatKey(hostID: hostID, chatID: chatID)]?.lastError = text
+        notice("The answer was not sent: \(text)")
+        changed()
+    }
+
+    /// A sample of the fixture mode as a chat of `hostID`: it stands for
+    /// the chat's stream, and its workspace is its record's.
+    private func sampleChat(_ chatID: String, onHost hostID: String) -> ShownChat? {
+        guard let sample = sampleState(chatID) else { return nil }
+        let record = hosts().first { $0.chip.id == hostID }?.work.chats.first { $0.chatID == chatID }
+        return ShownChat(hostID: hostID, workspaceID: record?.workspaceID ?? sample.chat.workspaceID, chatID: chatID)
     }
 
     // MARK: Following
@@ -238,7 +298,7 @@ extension ChatController {
             let work = WorkController.active(host.work)
             let workspaces = Dictionary(work.workspaces.map { ($0.workspaceID, $0) }, uniquingKeysWith: { first, _ in first })
             for record in work.chats where Self.waitsOnOwner(record) {
-                guard let workspace = workspaces[record.workspaceID], workspace.state != .moved, sampleState(record.chatID) == nil else { continue }
+                guard let workspace = workspaces[record.workspaceID], !WorkController.movedAway(workspace), sampleState(record.chatID) == nil else { continue }
                 waiting.append((ShownChat(hostID: host.chip.id, workspaceID: record.workspaceID, chatID: record.chatID), record.activeMs))
             }
         }
@@ -298,12 +358,14 @@ extension ChatController {
     }
 
     /// Card A966b. The stream of a chat, in front or followed, is behind or
-    /// current again. A followed chat draws once at each change: not at each
-    /// event of a replay, which comes while it is behind.
+    /// current again. The window draws once at each change, for a chat with
+    /// a pane too: the Dashboard's pages turn its answers off and on again
+    /// (A966). A followed chat draws nothing at each event of a replay,
+    /// which comes while it is behind.
     func noteCatchingUp(_ chatID: String, _ behind: Bool, from hostID: String) {
         let key = ChatKey(hostID: hostID, chatID: chatID)
         let changedNow = behind ? follows.behind.insert(key).inserted : follows.behind.remove(key) != nil
-        if changedNow, follows.chats[key] != nil { changed() }
+        if changedNow { changed() }
     }
 
     /// An event of the stream of a chat with no pane: one followed takes it.

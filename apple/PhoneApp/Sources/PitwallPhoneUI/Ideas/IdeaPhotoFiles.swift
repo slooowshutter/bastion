@@ -32,13 +32,13 @@ struct IdeaPhotoFiles: Sendable {
     /// Where the bytes of `photoID` are. Throws `invalidID` for an ID that
     /// is not a lower-case UUID ("../x", a slash, anything else).
     func file(_ photoID: String) throws -> URL {
-        guard PitwallID.isValid(photoID) else { throw IdeaPhotoFilesError.invalidID }
+        guard PitwallID.isLowerUUID(photoID) else { throw IdeaPhotoFilesError.invalidID }
         return url.appendingPathComponent("\(photoID).jpg")
     }
 
     /// False for an invalid ID too.
     func has(_ photoID: String) -> Bool {
-        guard PitwallID.isValid(photoID) else { return false }
+        guard PitwallID.isLowerUUID(photoID) else { return false }
         return FileManager.default.fileExists(atPath: url.appendingPathComponent("\(photoID).jpg").path)
     }
 

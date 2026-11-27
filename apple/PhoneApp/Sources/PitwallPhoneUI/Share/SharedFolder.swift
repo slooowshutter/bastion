@@ -123,7 +123,7 @@ public struct SharedInbox: Sendable {
 
     /// A UUID in lower case, as the host takes it (CONTRACTS-15.md 3).
     static func isPhotoID(_ photoID: String) -> Bool {
-        photoID.utf8.count == 36 && photoID == photoID.lowercased() && UUID(uuidString: photoID) != nil
+        PitwallID.isLowerUUID(photoID)
     }
 
     /// `shared-photos/`.

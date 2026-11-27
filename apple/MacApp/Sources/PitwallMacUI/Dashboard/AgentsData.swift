@@ -5,11 +5,11 @@ import PitwallKit
 // Card A964. What the Dashboard's page "Agents" shows of an agent, from what
 // the app knows: the tree of `DashboardState` (each lead and the chats it
 // started), and of the agent in front, what its chat's state holds when the
-// app holds it (a chat open in a tab, or a sample of the fixture): its waiting
-// request with the very buttons of the chat's card, its last tool calls, and
-// the tools those calls used. The app keeps no cost and no time of a turn, so
-// none is shown; nor the tools an agent has not used, as the app does not keep
-// an agent's list of tools.
+// app holds it (a chat open in a tab, followed in the background, or a sample
+// of the fixture): its waiting request with the very buttons of the chat's
+// card, its last tool calls, and the tools those calls used. The app keeps no
+// cost and no time of a turn, so none is shown; nor the tools an agent has not
+// used, as the app does not keep an agent's list of tools.
 
 /// What a button of the agent's request sends: the action of the same button of the chat's card.
 enum AgentsAnswer: Equatable, Sendable {
@@ -43,10 +43,10 @@ struct AgentsRequest: Equatable, Sendable {
     let denyNote: String?
     /// The card's notes: long runs of spaces, an input the host cut.
     let notes: [String]
-    /// The buttons of the chat's card, in its order; empty when the workspace moves (`movedReason`), or when the input
-    /// is too long for the page (`readOnly`).
+    /// The buttons of the chat's card, in its order; empty when the workspace moves (`movedReason`) or the chat's
+    /// stream catches up (`why`), or when the input is too long for the page (`readOnly`).
     let buttons: [AgentsRequestButton]
-    /// Why there is no button: the workspace moves or moved.
+    /// Why there is no button: the workspace moves or moved, or the chat's stream catches up.
     let why: String?
     /// When the request came, when the app knows it.
     let atMs: UInt64?
@@ -63,7 +63,7 @@ struct AgentsRequest: Equatable, Sendable {
     // text view that lays out lazily (as the chat's card) would lift it.
     static let mostShown = 20_000
 
-    /// The request of `row`, `moved` naming why its workspace's requests are not answered.
+    /// The request of `row`, `moved` naming why its requests are not answered now.
     @MainActor
     init(row: ApprovalRow, moved: String?, atMs: UInt64?) {
         let summary = ChatBlockViews.shownSummary(row.summary)
@@ -255,7 +255,7 @@ enum AgentsData {
     }
 
     /// What the app knows of `agent` from its chat's `state` (empty: the app does not hold it). `moved`: why its
-    /// workspace's requests are not answered (the chat's `movedReason`), else nil.
+    /// requests are not answered now (the chat's `movedReason`, or its stream that catches up), else nil.
     @MainActor
     static func detail(of agent: DashboardAgent, state: ChatState, moved: String?, timeZone: TimeZone, locale: Locale) -> AgentsDetail {
         guard state.chat.chatID == agent.id else { return AgentsDetail(agent: agent, known: false, request: nil, steps: [], tools: []) }
@@ -297,7 +297,8 @@ enum AgentsData {
 ///   a scroll, a move of the block, the page leaving the screen: each starts the delay again; so a double click
 ///   never answers what came under the pointer;
 /// - a request is known by its host, its chat and its id (an id such as Codex's "1:0" comes again in another chat),
-///   and read only from a chat of that host (`held`);
+///   and read only from a chat of that host (`ChatController.heldState`, a chat followed in the background too);
+/// - while the chat's stream catches up, its buttons are off, and the chat's guarded answer sends nothing (A966);
 /// - the one answered shows "Sending…" until its host resolves it, and takes no second answer; an answer that
 ///   fails says so on the block, and its request starts its delay again while on the screen;
 /// - the request is answered only while all of it is still what was drawn; a click refused says why;
@@ -459,13 +460,16 @@ final class AgentsLink: ObservableObject {
         "\(agent.hostID)/\(agent.id)/\(requestID)"
     }
 
-    /// The state of `agent`'s chat that the app holds: a chat of the fixture, or a chat with a pane that shows that
-    /// very chat of that host (a chat with the same id on another host is another chat).
+    /// The state of `agent`'s chat that the app holds, by host and chat (a chat with the same id on another host is
+    /// another chat): in a pane, followed in the background, or a sample of the fixture.
     private func held(_ agent: DashboardAgent, in chat: ChatController) -> ChatState? {
-        if let sample = chat.sampleState(agent.id) { return sample }
-        guard let slot = chat.slots[agent.id], slot.chat == Self.shown(agent), let state = slot.model?.state, state.chat.chatID == agent.id
-        else { return nil }
+        guard let state = chat.heldState(ofChat: agent.id, onHost: agent.hostID), state.chat.chatID == agent.id else { return nil }
         return state
+    }
+
+    /// Why the requests of `agent` are not answered now: its workspace moves or moved, or its stream catches up.
+    private func why(_ agent: DashboardAgent, in chat: ChatController) -> String? {
+        chat.movedReason(of: Self.shown(agent)) ?? (chat.isBehind(ofChat: agent.id, onHost: agent.hostID) ? AnswerRefusal.catchingUpWords : nil)
     }
 
     /// What says that the block of a chat is still the one kept: its last event, its entries, its requests, and
@@ -486,7 +490,7 @@ final class AgentsLink: ObservableObject {
     func detail(of agent: DashboardAgent, timeZone: TimeZone, locale: Locale) -> AgentsDetail {
         var detail = AgentsDetail(agent: agent, known: false, request: nil, steps: [], tools: [])
         if let chat, let state = held(agent, in: chat) {
-            let moved = chat.movedReason(of: Self.shown(agent))
+            let moved = why(agent, in: chat)
             let stamp = Stamp(lastSeq: state.lastSeq, entries: state.entries.count, approvals: state.approvals, moved: moved, timeZone: timeZone, locale: locale)
             if let kept, kept.agent == Self.key("", of: agent), kept.stamp == stamp {
                 detail = AgentsDetail(agent: agent, known: true, request: kept.detail.request, steps: kept.detail.steps, tools: kept.detail.tools)
@@ -555,15 +559,14 @@ final class AgentsLink: ObservableObject {
     /// A button of `drawn`, the request of `agent` as the block drew it, sent as the chat's card sends it, to that
     /// agent's chat only, in the order of its host's calls. Sent only while that request is in front with these very
     /// words since `armDelay`, still waits in its chat as drawn, has no answer on its way, while its workspace does
-    /// not move, and while the button is on. True when it was sent.
+    /// not move, its chat's stream is current, and while the button is on. True when it was sent.
     @discardableResult
     func answer(_ button: AgentsRequestButton, request drawn: AgentsRequest, of agent: DashboardAgent) -> Bool {
         guard let chat, button.enabled, drawn.buttons.contains(button) else { return false }
         let key = Self.key(drawn.requestID, of: agent)
         guard !sending.contains(key) else { return false }
         guard isArmed(drawn, of: agent) else { return refuse(key, "Not answered: it came into view just now. Click again in a moment.") }
-        let shown = Self.shown(agent)
-        if let moved = chat.movedReason(of: shown) { return refuse(key, "Not answered: \(moved).") }
+        if let moved = chat.movedReason(of: Self.shown(agent)) { return refuse(key, "Not answered: \(moved).") }
         // The request as it waits now, read as the block reads it: all of it must be what was drawn, its whole
         // input, what is under it, its detail, its notes and its buttons.
         guard var state = held(agent, in: chat), let live = state.approvals.first(where: { $0.id == drawn.requestID }) else {
@@ -572,36 +575,27 @@ final class AgentsLink: ObservableObject {
         state.approvals = [live]
         guard AgentsData.detail(of: agent, state: state, moved: nil, timeZone: .gmt, locale: Locale(identifier: "en_US")).request == drawn
         else { return refuse(key, "Not answered: it changed. Read it again.") }
-        guard let connection = chat.connection(agent.hostID) else {
-            chat.fail("The answer was not sent", "no connection to this host", in: shown)
-            failed(key, "no connection to this host")
+        // Through the chat's guarded answer (A966), as the chat's card sends it, in the host's queue of calls; the
+        // page learns when it fails, and the chat says it too.
+        let answer: ApprovalAnswer
+        switch button.answer {
+        case .decision(let decision): answer = .decision(decision)
+        case .choice(let choice): answer = choice
+        }
+        let refused = chat.answer(drawn.requestID, with: answer, ofChat: agent.id, onHost: agent.hostID) { [weak self] error in
+            if let error { self?.failed(key, error) }
+        }
+        if refused == .noConnection {
+            let words = AnswerRefusal.noConnection.words
+            chat.answerNotSent(words, ofChat: agent.id, onHost: agent.hostID)
+            failed(key, words)
             return false
         }
+        if let refused { return refuse(key, "Not answered: \(refused.words).") }
         sending.insert(key)
         failure = nil
         refusal = nil
         objectWillChange.send()
-        // As the chat's card sends it (`ChatController.answer(_:decision:in:)`, `answer(_:with:in:)`), through the
-        // host's queue of calls; the page learns when it fails.
-        let requestID = drawn.requestID
-        let chatID = agent.id
-        let answer = button.answer
-        let call = chat.enqueue(on: connection, ofHost: agent.hostID) { connection in
-            switch answer {
-            case .decision(let decision), .choice(.decision(let decision)):
-                try await connection.answerApproval(requestID, in: chatID, decision: decision)
-            case .choice(.choice(let id, let kind)):
-                try await connection.answerApproval(requestID, in: chatID, decision: kind, choiceID: id)
-            }
-        }
-        Task { [weak self, weak chat] in
-            do {
-                try await call.value
-            } catch {
-                chat?.fail("The answer was not sent", error, in: shown)
-                self?.failed(key, ChatController.text(of: error))
-            }
-        }
         return true
     }
 

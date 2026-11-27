@@ -196,22 +196,7 @@ private struct AppearanceRowView: View {
 
     var body: some View {
         let tokens = model.tokens
-        HStack(spacing: SettingsMetrics.rowSpacing) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(row.label)
-                    .foregroundStyle(Color(tokens.text))
-                    .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                if let description = row.description {
-                    Text(description)
-                        .foregroundStyle(Color(tokens.soft))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .text(tokens, SettingsMetrics.descriptionFont)
-                        .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
-                        .padding(.top, SettingsMetrics.descriptionGap)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
+        SettingsLabeledRow(label: row.label, description: row.description, tokens: tokens) {
             switch row.control {
             case .chatSize:
                 SegmentedControl(choices: AppearanceRow.chatSizes, value: AppearanceSettings.text(of: settings.chatSize), label: row.label, tokens: tokens) {
@@ -226,6 +211,5 @@ private struct AppearanceRowView: View {
                 }
             }
         }
-        .padding(.vertical, SettingsMetrics.rowPadding)
     }
 }

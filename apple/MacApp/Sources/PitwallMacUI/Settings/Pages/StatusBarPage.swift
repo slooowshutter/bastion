@@ -211,25 +211,7 @@ private struct StatusBarRowView: View {
     let tokens: StyleTokens
 
     var body: some View {
-        HStack(spacing: SettingsMetrics.rowSpacing) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(row.row.label)
-                    .foregroundStyle(Color(tokens.text))
-                    .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                if let description = row.row.description {
-                    Text(description)
-                        .foregroundStyle(Color(tokens.soft))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .text(tokens, SettingsMetrics.descriptionFont)
-                        .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
-                        .padding(.top, SettingsMetrics.descriptionGap)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            control
-        }
-        .padding(.vertical, SettingsMetrics.rowPadding)
+        SettingsLabeledRow(label: row.row.label, description: row.row.description, tokens: tokens) { control }
     }
 
     @ViewBuilder private var control: some View {

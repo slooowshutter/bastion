@@ -258,6 +258,23 @@ public final class WorkController: ObservableObject {
         return state
     }
 
+    /// CONTRACTS-8.md 7.11: after a move, the source and the target both
+    /// list the workspace and its chats under the same IDs, and the
+    /// source's copy is `MOVED`, read only. The live copy is the first, in
+    /// the order of the hosts, that did not move away: the Dashboard keeps
+    /// that one, and a link that names only the workspace opens it.
+    static func movedAway(_ workspace: PWWorkspace?) -> Bool {
+        workspace?.state == .moved
+    }
+
+    /// The host of the live copy of a workspace (`movedAway`); the first
+    /// host that lists it when every copy moved away; `nil` when none does.
+    static func liveHostID(ofWorkspace workspaceID: String, in hosts: [WorkHost]) -> String? {
+        let holders = hosts.filter { $0.work.workspaces.contains { $0.workspaceID == workspaceID } }
+        let live = holders.first { !movedAway($0.work.workspaces.first { $0.workspaceID == workspaceID }) }
+        return (live ?? holders.first)?.chip.id
+    }
+
     /// The model of the shell with the header of the selected workspace.
     public func decorate(_ model: ShellModel) -> ShellModel {
         var model = model

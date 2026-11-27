@@ -109,7 +109,7 @@ struct DashboardState: Equatable, Sendable {
             let host = hosts[index]
             guard let chat = host.work.chats.first(where: { $0.chatID == dot.id }) else { continue }
             let workspace = host.work.workspaces.first { $0.workspaceID == chat.workspaceID }
-            if workspace?.state == .moved { continue }
+            if WorkController.movedAway(workspace) { continue }
             keptIDs.insert(dot.id)
             kept.append((dot, host, chat, workspace))
         }

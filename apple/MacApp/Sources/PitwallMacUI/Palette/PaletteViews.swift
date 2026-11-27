@@ -496,12 +496,6 @@ final class PaletteListView: NSView {
         }
     }
 
-    /// The parts at the right of a row: the value, the keys, the check, the gear.
-    private struct Right {
-        var width: CGFloat = 0
-        var maxX: CGFloat = 0
-    }
-
     private func asideText(_ aside: PaletteItem.Aside, _ tokens: StyleTokens) -> NSAttributedString {
         let mute = Theme.Bar.mute(tokens)
         switch aside {

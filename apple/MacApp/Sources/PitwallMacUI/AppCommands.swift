@@ -250,6 +250,6 @@ extension AppModel {
             let panel = DockChatHost.panelID(target.chatID)
             if let group = dock.model.group(holding: panel), group.active != panel { dock.change { $0.add(panel, to: group.id) } }
         }
-        showChat(target.chatID, inWorkspace: workspaceID)
+        showChat(target.chatID, inWorkspace: workspaceID, onHost: selected.hostID)
     }
 }

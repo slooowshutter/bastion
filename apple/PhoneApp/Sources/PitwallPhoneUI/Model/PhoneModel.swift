@@ -1307,10 +1307,9 @@ extension PhoneModel {
     }
 
     /// A button of an approval card (card A716): `answer_approval` with
-    /// `decision`, and `choice_id` when `choiceID` is not empty. It builds
-    /// the `PWAnswerApproval` itself and sends it with `Connection.run`,
-    /// because `Connection.answerApproval` of PitwallKit takes no choice. An
-    /// error is logged with its cause.
+    /// `decision`, and `choice_id` when `choiceID` is not empty, through
+    /// `Connection.answerApproval` of PitwallKit. An error is logged with its
+    /// cause.
     ///
     /// One answer at a time for each approval: while `answersOnTheirWay`
     /// holds the key `(chatID, requestID)`, a call does nothing (a second
@@ -1345,20 +1344,13 @@ extension PhoneModel {
         answersMade += 1
         let number = answersMade
         answerNumbers[key] = number
-        var command = PWAnswerApproval()
-        command.chatID = chatID
-        command.requestID = requestID
-        command.decision = answer.decision
-        if !answer.choiceID.isEmpty { command.choiceID = answer.choiceID }
         return Task {
             var failure: String?
             do {
-                let result = try await connection.run(.answerApproval(command))
-                switch result.result {
-                case .done?: break
-                case .error(let error)?: failure = error.message
-                default: failure = "the host answered with a result of another kind"
-                }
+                try await connection.answerApproval(requestID, in: chatID, decision: answer.decision, choiceID: answer.choiceID)
+            } catch let error as CommandError {
+                // The host's own words, or Kit's for a result of another kind.
+                failure = error.message
             } catch {
                 failure = String(describing: error)
             }

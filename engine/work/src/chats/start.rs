@@ -832,6 +832,48 @@ mod tests {
         assert_ne!(auto, start(pb::ApprovalMode::Ask).digest());
     }
 
+    /// CONTRACTS-12.md 9.4 and 9.6 with CONTRACTS-5.md 5.8: the flags of a
+    /// Codex start in `AUTO`, as `codex_prepare` builds them. A server
+    /// turned off in Bastion that the config has gets its flag; one that
+    /// left the config gets none; one whose name a flag cannot hold refuses
+    /// the start.
+    #[test]
+    fn e1203_the_owner_servers_that_a_codex_start_turns_off() {
+        use pitwall_agent::codex::wire::{self, ArgsError, ChatArgs};
+        let start = ToolStart {
+            disallowed: Vec::new(),
+            agents_json: String::new(),
+            too_large: false,
+            offered: Vec::new(),
+            read_only: Vec::new(),
+            server_choices: [("alpha", true), ("gone", true), ("beta-2", false), ("a.b", true)]
+                .map(|(name, off)| (name.to_string(), off))
+                .to_vec(),
+            mode: pb::ApprovalMode::Auto,
+        };
+        let flags = |configured: &[&str]| {
+            let configured: Vec<String> = configured.iter().map(|name| name.to_string()).collect();
+            let owner_servers = start.servers_off(&configured);
+            let args = ChatArgs {
+                rest: &[],
+                owner_servers: &owner_servers,
+                tool: "/opt/pitwall/bin/pitwall",
+                root: "/opt/pitwall",
+                chat_id: "c",
+                profile: &[],
+                model_provider: "",
+            };
+            wire::chat_args_with_tools(&args, &[]).map(|argv| {
+                argv.into_iter()
+                    .filter(|arg| arg.starts_with("mcp_servers.") && arg.ends_with(".enabled=false"))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(flags(&["alpha", "beta-2"]), Ok(vec!["mcp_servers.alpha.enabled=false".to_string()]));
+        assert_eq!(flags(&["beta-2"]), Ok(Vec::new()), "a server that left the config is not named");
+        assert_eq!(flags(&["alpha", "a.b"]), Err(ArgsError::ServerName("a.b".to_string())));
+    }
+
     #[test]
     fn e37_the_check_of_a_journal_does_not_fail_for_a_record_that_comes_while_it_reads() {
         let temp = tempfile::tempdir().expect("temp dir");

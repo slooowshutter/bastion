@@ -365,26 +365,31 @@ public actor LocalEngine {
     /// A plain `socket`, `connect` and `close`: enough to know that the
     /// engine listens.
     private func socketReachable(_ path: String) -> Bool {
+        guard var address = Self.socketAddress(path) else { return false }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let capacity = MemoryLayout.size(ofValue: address.sun_path)
-        guard path.utf8.count < capacity else { return false }
-        withUnsafeMutablePointer(to: &address.sun_path) { pointer in
-            pointer.withMemoryRebound(to: CChar.self, capacity: capacity) { chars in
-                path.withCString { source in
-                    for index in 0..<capacity { chars[index] = source[index] }
-                }
-            }
-        }
         let result = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
                 connect(fd, socketAddress, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
         return result == 0
+    }
+
+    /// The address of the Unix socket at `path`. Nil when the path and its
+    /// terminator do not fit in `sun_path`.
+    ///
+    /// Only the bytes of the path are copied: a C string of a short path
+    /// has no bytes behind its terminator to read. The rest of `sun_path`
+    /// stays zero, and that zero ends the path.
+    static func socketAddress(_ path: String) -> sockaddr_un? {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+        return address
     }
 
     /// SIGTERM, then SIGKILL after `Limits.engineStopWait`, then the pipe to

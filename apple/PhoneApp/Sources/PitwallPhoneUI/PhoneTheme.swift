@@ -177,7 +177,6 @@ enum PhoneTheme {
         static let codeSide: CGFloat = 5
         static let codeVertical: CGFloat = 2
         static let codeRadius: CGFloat = 6
-        static let linkLineWidth: CGFloat = 1
         static let bulletIndent: CGFloat = 18
         static let itemGap: CGFloat = 8
         static let toolHeight: CGFloat = 36
@@ -190,7 +189,6 @@ enum PhoneTheme {
         static let endGap: CGFloat = 10
         /// The time under the owner's bubble.
         static let ownerHeadSize: CGFloat = 12
-        static let ownerHeadGap: CGFloat = 8
         static let ownerHeadToText: CGFloat = 6
         /// The owner's message: a bubble in `raised` at the right, as in the
         /// chat of the Mac.
@@ -357,7 +355,6 @@ enum PhoneTheme {
             0x30302e, 0xf0766b, 0x4ade80, 0xf0b545, 0x6ea8ff, 0xc39bf0, 0x62c8c8, 0xd5d3ce,
             0x7f7e79, 0xf79a91, 0x86efac, 0xf6cd7b, 0x9cc3ff, 0xd8bcf6, 0x8fe0e0, 0xedecea,
         ]
-        static let promptGreen: UInt32 = 0x4ade80
     }
 
     /// The tab bar of the two main screens (card A1001).

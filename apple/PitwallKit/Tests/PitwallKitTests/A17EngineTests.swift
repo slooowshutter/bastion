@@ -52,14 +52,23 @@ private struct NotInTime: Error {}
 /// Waits until `done`, at most `seconds`. The clients of a test work on the
 /// main actor while this sleeps.
 @MainActor
-private func eventually(_ what: String, seconds: Double = 30, _ done: () -> Bool) async throws {
+private func eventually(_ what: String, seconds: Double = 30, _ done: () async -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(seconds)
-    while !done() {
+    while !(await done()) {
         guard ContinuousClock.now < deadline else {
             Issue.record("not in \(seconds) seconds: \(what)")
             throw NotInTime()
         }
         try await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+/// Runs `body` on a thread of GCD and waits there, never on the main thread:
+/// a child process that is slow on a loaded Mac would hold every main-actor
+/// test of the run (a406's timer of 300 ms waited 3 s behind one).
+private func offMain<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global().async { continuation.resume(with: Result(catching: body)) }
     }
 }
 
@@ -181,8 +190,8 @@ private final class Rig {
         engine.standardError = FileHandle.nullDevice
         try engine.run()
         do {
-            try await eventually("the engine answers on its socket") { (try? self.run(["term", "list"]))?.status == 0 }
-            let opened = try run(["project", "open", folder.path])
+            try await eventually("the engine answers on its socket") { (try? await self.run(["term", "list"]))?.status == 0 }
+            let opened = try await run(["project", "open", folder.path])
             try #require(opened.status == 0, "project open: \(opened.output)")
         } catch {
             await stop()
@@ -199,29 +208,32 @@ private final class Rig {
     }
 
     /// Runs `pitwall --root <root>` with these arguments to its end.
-    private func run(_ arguments: [String]) throws -> (status: Int32, output: String) {
-        let process = Process()
-        process.executableURL = tool
-        process.arguments = ["--root", root.path] + arguments
-        process.environment = environment
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        process.waitUntilExit()
-        return (process.terminationStatus, text)
+    private func run(_ arguments: [String]) async throws -> (status: Int32, output: String) {
+        let (tool, arguments, environment) = (tool, ["--root", root.path] + arguments, environment)
+        return try await offMain {
+            let process = Process()
+            process.executableURL = tool
+            process.arguments = arguments
+            process.environment = environment
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = output
+            try process.run()
+            let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            process.waitUntilExit()
+            return (process.terminationStatus, text)
+        }
     }
 
     /// A new device with its own token, connected.
     func client() async throws -> Client {
         let deviceID = PitwallID.make()
-        let made = try run(["token", "new", "A17 device", "--device", deviceID])
+        let made = try await run(["token", "new", "A17 device", "--device", deviceID])
         // The second line of `pitwall token new`: "token <token>".
         let token = made.output.split(separator: "\n").dropFirst().first.flatMap { $0.hasPrefix("token ") ? String($0.dropFirst(6)) : nil }
         let client = Client(
             socket: root.appendingPathComponent("state/pitwalld.sock").path,
-            credentials: Credentials(deviceID: deviceID, token: try #require(token, "token new failed with status \(made.status)"), build: try engineBuild()))
+            credentials: Credentials(deviceID: deviceID, token: try #require(token, "token new failed with status \(made.status)"), build: try await engineBuild()))
         clients.append(client)
         await client.connection.start()
         try await eventually("the connection is ready") { client.states.last == .ready }
@@ -229,16 +241,19 @@ private final class Rig {
     }
 
     /// What `pitwalld --build` prints: a host takes only a client of its build.
-    private func engineBuild() throws -> String {
-        let process = Process()
-        process.executableURL = engine.executableURL
-        process.arguments = ["--build"]
-        let output = Pipe()
-        process.standardOutput = output
-        try process.run()
-        let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        process.waitUntilExit()
-        return text.trimmingCharacters(in: .newlines)
+    private func engineBuild() async throws -> String {
+        let daemon = engine.executableURL
+        return try await offMain {
+            let process = Process()
+            process.executableURL = daemon
+            process.arguments = ["--build"]
+            let output = Pipe()
+            process.standardOutput = output
+            try process.run()
+            let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            process.waitUntilExit()
+            return text.trimmingCharacters(in: .newlines)
+        }
     }
 
     func stop() async {
