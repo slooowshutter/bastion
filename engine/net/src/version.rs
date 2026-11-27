@@ -278,7 +278,6 @@ mod tests {
         assert_eq!(numbers.number(9, &Event::TerminalRemoved(pb::TerminalRemoved::default())), Some(9));
     }
 
-    /// `ring` is a dependency for the cards of part 7; this proves it builds.
     #[test]
     fn e44c_protocol_1_gets_no_uncommitted_and_no_conflicts() {
         let pull_request = pb::PullRequest {
@@ -315,6 +314,7 @@ mod tests {
         ));
     }
 
+    /// `ring` is a dependency for the cards of part 7; this proves it builds.
     #[test]
     fn e702_unit_ring_builds() {
         assert_eq!(ring::digest::digest(&ring::digest::SHA256, b"").as_ref().len(), 32);

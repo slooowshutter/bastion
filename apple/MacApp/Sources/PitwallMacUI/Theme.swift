@@ -934,7 +934,8 @@ public enum Theme {
         /// "Create PR" (1682): `h-7 gap-1.5 rounded-lg px-2.5
         /// text-[12.5px]` on `raised`, Lucide's `git-pull-request` of 14
         /// in `soft` before the words in `text`; under the pointer a
-        /// step lighter (`hover:bg-white/[0.1]`). "Push" is drawn alike.
+        /// step lighter (`hover:bg-white/[0.1]`). Card A28c: the action
+        /// button, at each of its steps, is drawn alike.
         public static let barHeight: CGFloat = 28
         public static let barRadius: CGFloat = 8
         public static let barPaddingX: CGFloat = 10

@@ -515,6 +515,9 @@ extension Fixture {
 
         sample.git.branch = "bern/standings-tie-break"
         sample.git.ahead = 2
+        // Card A28c: the three modified files of the Files drawer (and of
+        // the terminal's `git status`), so the header offers "Commit and push".
+        sample.git.uncommitted = 3
         var pullRequest = PWPullRequest()
         pullRequest.number = 412
         pullRequest.url = "https://github.com/fitfight/fitfight/pull/412"

@@ -83,7 +83,7 @@ final class DockWorkShell: WorkShell {
         archive.notice = { [weak work] text in work?.notice(text) }
         archive.otherSheetIsOpen = { [weak self, weak work] in
             let window = self?.dock?.window?.windowController as? DockWindowController
-            return work?.sheet != nil || window?.chat?.hasSheet == true || window?.review?.hasSheet == true
+            return work?.sheet != nil || window?.chat?.hasSheet == true
         }
         archive.showWorkspace = { [weak work] workspaceID, hostID in work?.show(workspaceID: workspaceID, onHost: hostID) }
         self.archive = archive

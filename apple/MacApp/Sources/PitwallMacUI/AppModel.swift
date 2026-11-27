@@ -273,15 +273,11 @@ public final class AppModel {
         review.notice = { [weak self] text in self?.noticeInChat(text) }
         review.ports = { [weak self] hostID in self?.hosts[hostID]?.ports ?? PortsState() }
         review.forwardTarget = { [weak self] hostID, workspaceID, port in self?.forwardTarget(hostID, workspaceID, port) }
-        review.chatTitles = { [weak self] in
-            guard let self, let selected = self.work.selected else { return [] }
-            // The newest chat first: its title is the title of the pull request.
-            return self.chat.chats(ofWorkspace: selected.workspace.workspaceID, onHost: selected.hostID)
-                .sorted { ($0.createdMs, $0.chatID) > ($1.createdMs, $1.chatID) }.map(\.title)
-        }
         review.sendPrompt = { [weak self] text, selection in
             _ = await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
         }
+        // Card A28c: "Archive" of the action button opens what the menu's "Archive Workspace…" opens.
+        review.archiveWorkspace = { [weak self] in self?.archive.open() }
         review.forwardProblem = { [weak self] hostID in self?.forwardProblem(hostID) }
         review.retryWorkspace = { [weak self] workspaceID in self?.work.send(WorkspaceBarAction.retry(workspaceID: workspaceID)) }
         // Card A949: the Settings window's Account page, with the organization of the workspace on the screen.
@@ -372,8 +368,9 @@ public final class AppModel {
 
     /// True while a sheet of another owner than `owner` is over the window.
     func anySheetOpen(except owner: SheetOwner? = nil) -> Bool {
+        // Card A28c: the review has no sheet of its own; it is an owner only to be held back by the others.
         let open: [SheetOwner: Bool] = [
-            .work: work.sheet != nil, .chat: chat.hasSheet, .review: review.hasSheet, .usage: usage.hasSheet,
+            .work: work.sheet != nil, .chat: chat.hasSheet, .usage: usage.hasSheet,
             .archive: archive.hasSheet, .pairing: pairing.hasSheet, .moves: moveSheetIsOpen,
         ]
         return open.contains { $0.key != owner && $0.value }

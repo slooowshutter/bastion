@@ -248,11 +248,6 @@ extension Fixture {
             NSLog("Pitwall: %@", text)
             chat?.showNotice(text)
         }
-        review.chatTitles = { [weak chat] in
-            guard let chat, let selection else { return [] }
-            return chat.chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
-                .sorted { ($0.createdMs, $0.chatID) > ($1.createdMs, $1.chatID) }.map(\.title)
-        }
         review.sendPrompt = { [weak chat] text, selection in
             _ = await chat?.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
         }
@@ -262,7 +257,7 @@ extension Fixture {
             work?.send(WorkspaceListAction.organizationSettings(organizationID: organizationID))
         }
         review.otherSheetIsOpen = { [weak chat, weak work] in chat?.hasSheet == true || work?.sheet != nil }
-        chat.otherSheetIsOpen = { [weak review, weak work] in review?.hasSheet == true || work?.sheet != nil }
+        chat.otherSheetIsOpen = { [weak work] in work?.sheet != nil }
         chat.openFile = { [weak host] path in host?.open(path) }
         chat.showFolder = { [weak review] path in review?.showFolder(path) }
         chat.turnEdited = { [weak review] hostID, workspaceID in review?.turnEdited(hostID: hostID, workspaceID: workspaceID) }

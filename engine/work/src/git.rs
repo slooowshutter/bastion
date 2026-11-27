@@ -311,7 +311,9 @@ pub async fn unpushed(tools: &Tools, worktree: &Path, branch: &str, base: &str, 
 /// as the listings of `chats/project_config.rs`. A clean filter of
 /// `.gitattributes` can still run, as in the `git status` of `files.rs`.
 pub async fn uncommitted(tools: &Tools, worktree: &Path, env: &Env) -> Result<u32, EngineError> {
-    let outcome = run(
+    // Whole: `run` keeps only the end of a long list, and a worktree with
+    // thousands of changed files would be counted short.
+    let (outcome, listed) = run_to_vec(
         &tools.git,
         &[
             "-c",
@@ -329,9 +331,10 @@ pub async fn uncommitted(tools: &Tools, worktree: &Path, env: &Env) -> Result<u3
         env,
         TOOL_TIMEOUT,
     )
-    .await?
-    .ok("git status")?;
-    let records = outcome.stdout.split('\0').filter(|record| !record.is_empty()).count();
+    .await?;
+    outcome.ok("git status")?;
+    // Each record ends with a NUL, and a path holds none.
+    let records = listed.iter().filter(|byte| **byte == 0).count();
     Ok(u32::try_from(records).unwrap_or(u32::MAX))
 }
 
@@ -469,5 +472,22 @@ mod tests {
         assert!(!marker.exists(), "the file monitor ran");
         git(&main, &["status"]);
         assert!(marker.exists(), "the control ran no file monitor: the plant does not work");
+    }
+
+    /// An output longer than what `run` keeps is counted to its end.
+    #[tokio::test]
+    async fn e44c_uncommitted_counts_an_output_longer_than_a_tool_keeps() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        repo(&main);
+        // Each record is longer than its name: together they pass the limit.
+        let name = "x".repeat(100);
+        let many = pitwall_core::limits::TOOL_OUTPUT_MAX_BYTES / name.len() + 1;
+        std::fs::create_dir_all(main.join("many")).expect("folder");
+        for index in 0..many {
+            std::fs::write(main.join(format!("many/{index}-{name}")), "").expect("write");
+        }
+        let counted = uncommitted(&tools(), &main, &env()).await.expect("counted");
+        assert_eq!(usize::try_from(counted).expect("fits"), many);
     }
 }
