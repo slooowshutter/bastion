@@ -53,6 +53,8 @@ enum NetworkMetrics {
     /// The small button of a row: the web's `Button` at 26 high.
     static let smallButtonHeight: CGFloat = 26
     static let footTop: CGFloat = 18
+    /// How often the page's "Tested … ago" is said again, in seconds.
+    static let clockStep: TimeInterval = 30
 }
 
 /// The page's names of its parts, for the window's tests and VoiceOver.
@@ -87,9 +89,15 @@ private struct NetworkHosts: View {
         let servers = machines.facts.filter { !$0.isLocal }
         VStack(alignment: .leading, spacing: 0) {
             if servers.isEmpty { NetworkEmpty(tokens: model.tokens) }
-            ForEach(servers, id: \.id) { host in
-                NetworkHostPart(
-                    feed: feed, hostID: host.id, name: host.name, isReady: host.connection == .ready, tokens: model.tokens, now: Date())
+            // "Tested 4 min ago" moves on while the page shows.
+            TimelineView(.periodic(from: .now, by: NetworkMetrics.clockStep)) { context in
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(servers, id: \.id) { host in
+                        NetworkHostPart(
+                            feed: feed, hostID: host.id, name: host.name, isReady: host.connection == .ready, tokens: model.tokens,
+                            now: context.date)
+                    }
+                }
             }
             if !servers.isEmpty { NetworkFoot(tokens: model.tokens) }
         }

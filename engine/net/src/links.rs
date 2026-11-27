@@ -201,6 +201,8 @@ impl Links {
                         tracing::warn!(%address, %error, "a speed test ended early");
                         notes.push(error.message);
                     }
+                    // A burst that timed out left its waiter; tests run one at a time, so none is another's.
+                    self.lock().waiting.retain(|_, (from, _)| *from != connection);
                 }
             }
         }

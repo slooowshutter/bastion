@@ -15070,7 +15070,9 @@ public nonisolated struct PWLinkTest: Sendable {
   /// not measured.
   public var appRttMs: UInt32 = 0
 
-  /// Why a part was not measured, in words for the owner. Empty: all was.
+  /// What went wrong, in words for the owner. Empty: nothing did. A device
+  /// with no app (`TailnetDevice.apps` empty) gets the ping only, and no
+  /// note: the list says why.
   public var note: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()

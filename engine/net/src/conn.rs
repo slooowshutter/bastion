@@ -392,8 +392,10 @@ async fn run<R: CarrierRx>(
     };
     // The command loop ends at once when it is gone, and then nothing waits.
     let _ = caller_tx.send((caller.clone(), version));
+    send(outbox, FromHost::Welcome(welcome(&host, version))).await?;
     // Part 20 (CONTRACTS-8.md 20.3): a device over the tailnet can have its
-    // link tested, with probes when its `hello` asked for them.
+    // link tested, with probes when its `hello` asked for them. After the
+    // `welcome`: a probe before it would break the handshake of the app.
     let _joined = match (via, start.peer.address) {
         (Via::Tailnet, Some(address)) => {
             let echoes = hello.echoes && version >= 2;
@@ -405,7 +407,6 @@ async fn run<R: CarrierRx>(
         }
         _ => None,
     };
-    send(outbox, FromHost::Welcome(welcome(&host, version))).await?;
     for subscribe in resume {
         subscribe_to(subscribe, &host, &caller, version, outbox, subscriptions).await?;
     }
