@@ -131,26 +131,11 @@ private func linkTest(_ address: String, down: UInt64) -> PWLinkTest {
     #expect(host.sent.count == 1, "it connected again: read again")
 }
 
-@Test func a2001_the_words_of_the_page() {
-    #expect(NetworkWords.speed(0) == nil)
-    #expect(NetworkWords.speed(850_000) == "850 kbit/s")
-    #expect(NetworkWords.speed(38_240_000) == "38.2 Mbit/s")
-    #expect(NetworkWords.speed(412_600_000) == "413 Mbit/s")
-    #expect(NetworkWords.speed(1_240_000_000) == "1.2 Gbit/s")
-    #expect(NetworkWords.ping(0) == nil)
-    #expect(NetworkWords.ping(8) == "8 ms")
-    #expect(NetworkWords.path(.direct, relay: "") == "Direct")
-    #expect(NetworkWords.path(.relay, relay: "par") == "Relay · par")
-    #expect(NetworkWords.path(.unspecified, relay: "") == nil)
-    let now = Date(timeIntervalSince1970: 1_795_600_000)
-    let ms = UInt64(now.timeIntervalSince1970 * 1000)
-    #expect(NetworkWords.tested(ms - 20_000, now: now) == "Tested just now")
-    #expect(NetworkWords.tested(ms - 4 * 60_000, now: now) == "Tested 4 min ago")
-    #expect(NetworkWords.tested(ms - 2 * 3_600_000, now: now) == "Tested 2 h ago")
-    #expect(NetworkWords.tested(ms - 86_400_000, now: now) == "Tested 1 day ago")
-    #expect(NetworkWords.glyph(os: "iOS") == .phone)
-    #expect(NetworkWords.glyph(os: "macOS") == .computer)
-    #expect(NetworkWords.glyph(os: "linux") == .server)
+@Test func a2001_each_kind_of_device_has_its_glyph() {
+    #expect(TailnetWords.kind(os: "iOS").glyph == .phone)
+    #expect(TailnetWords.kind(os: "macOS").glyph == .computer)
+    #expect(TailnetWords.kind(os: "linux").glyph == .server)
+    #expect(TailnetWords.kind(os: "plan9").glyph == .machine)
 }
 
 @MainActor

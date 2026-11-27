@@ -28,18 +28,19 @@ enum NetworkPageRows {
     static let rows = [
         SettingsPage.Row(
             id: test, label: "Test the speed", description: "Download, upload and ping from the server to each device",
-            keywords: "speed test tailscale tailnet bandwidth ping latency upload download network wifi relay direct derp iphone")
+            keywords: "speed test tailscale bandwidth ping latency upload download network wifi relay direct derp iphone")
     ]
 }
 
 /// The lengths of the page.
 enum NetworkMetrics {
     /// The columns at the right of a row, each with its words lined up at its right.
-    static let pathWidth: CGFloat = 96
-    static let pingWidth: CGFloat = 50
-    static let speedWidth: CGFloat = 84
-    static let actionWidth: CGFloat = 64
-    static let columnSpacing: CGFloat = 12
+    static let appWidth: CGFloat = 64
+    static let pathWidth: CGFloat = 92
+    static let pingWidth: CGFloat = 46
+    static let speedWidth: CGFloat = 80
+    static let actionWidth: CGFloat = 56
+    static let columnSpacing: CGFloat = 10
     /// The words over the columns: 11.5 in `mute`.
     static let columnFont: CGFloat = 11.5
     static let valueFont: CGFloat = 12.5
@@ -55,6 +56,11 @@ enum NetworkMetrics {
     static let footTop: CGFloat = 18
     /// How often the page's "Tested … ago" is said again, in seconds.
     static let clockStep: TimeInterval = 30
+    /// A row of one line: its glyph in a square of 28, the glyph 15.
+    static let glyphBox: CGFloat = 28
+    static let glyph: CGFloat = 15
+    static let glyphRadius: CGFloat = 8
+    static let rowPadding: CGFloat = 9
 }
 
 /// The page's names of its parts, for the window's tests and VoiceOver.
@@ -222,7 +228,9 @@ private struct NetworkColumns: View {
     var body: some View {
         HStack(spacing: NetworkMetrics.columnSpacing) {
             Text("Device").frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, MachinesMetrics.glyphBox + MachinesMetrics.rowSpacing)
+                .padding(.leading, NetworkMetrics.glyphBox + MachinesMetrics.rowSpacing)
+            Text("Bastion").frame(width: NetworkMetrics.appWidth, alignment: .leading)
+                .help("Whether the Bastion app is open on the device: the speed needs it")
             Text("Path").frame(width: NetworkMetrics.pathWidth, alignment: .leading)
                 .help("How Tailscale carries the packets between \(hostName) and the device")
             Text("Ping").frame(width: NetworkMetrics.pingWidth, alignment: .trailing)
@@ -254,73 +262,57 @@ struct NetworkDeviceRow: View {
     let test: () -> Void
 
     var body: some View {
-        let mute = MachinesMetrics.mute(tokens)
         let last = device.hasLast ? device.last : nil
-        // The last test's path is newer than the list's, unless it found none.
-        let path = last.map { $0.path == .unspecified ? (device.path, device.relay) : ($0.path, $0.relay) } ?? (device.path, device.relay)
-        HStack(alignment: .top, spacing: MachinesMetrics.rowSpacing) {
-            NetworkWords.glyph(os: device.os).view(size: MachinesMetrics.glyph, color: Color(tokens.soft))
-                .frame(width: MachinesMetrics.glyphBox, height: MachinesMetrics.glyphBox)
-                .background(RoundedRectangle(cornerRadius: MachinesMetrics.glyphBoxRadius).fill(tokens.pressShade))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                // The name on the line of the values; what runs there, and a problem, under them across the row.
-                HStack(alignment: .center, spacing: NetworkMetrics.columnSpacing) {
+        let path = TailnetWords.shownPath(device)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: NetworkMetrics.columnSpacing) {
+                HStack(spacing: MachinesMetrics.rowSpacing) {
+                    TailnetWords.kind(os: device.os).glyph.view(size: NetworkMetrics.glyph, color: Color(tokens.soft))
+                        .frame(width: NetworkMetrics.glyphBox, height: NetworkMetrics.glyphBox)
+                        .background(RoundedRectangle(cornerRadius: NetworkMetrics.glyphRadius).fill(tokens.pressShade))
+                        .accessibilityHidden(true)
                     Text(device.name)
                         .foregroundStyle(Color(tokens.text))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                        .help(device.name)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    NetworkPathChip(path: path.0, relay: path.1, online: device.online, tokens: tokens)
-                        .frame(width: NetworkMetrics.pathWidth, alignment: .leading)
-                    value(last.flatMap { NetworkWords.ping($0.pingMs) }, help: pingHelp(last))
-                        .frame(width: NetworkMetrics.pingWidth, alignment: .trailing)
-                    value(last.flatMap { NetworkWords.speed($0.downBps) }, help: "From \(hostName) to \(device.name)")
-                        .frame(width: NetworkMetrics.speedWidth, alignment: .trailing)
-                    value(last.flatMap { NetworkWords.speed($0.upBps) }, help: "From \(device.name) to \(hostName)")
-                        .frame(width: NetworkMetrics.speedWidth, alignment: .trailing)
-                    action
-                        .frame(width: NetworkMetrics.actionWidth, height: NetworkMetrics.smallButtonHeight, alignment: .trailing)
                 }
-                Text(detail(last))
-                    .foregroundStyle(mute)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // The system, the apps and the time of the last test: under the pointer, not on the row.
+                .help(about(last))
+                NetworkAppMark(device: device, tokens: tokens)
+                    .frame(width: NetworkMetrics.appWidth, alignment: .leading)
+                NetworkPathChip(path: path.path, relay: path.relay, online: device.online, tokens: tokens)
+                    .frame(width: NetworkMetrics.pathWidth, alignment: .leading)
+                value(last.flatMap { TailnetWords.ping($0.pingMs) }, help: pingHelp(last))
+                    .frame(width: NetworkMetrics.pingWidth, alignment: .trailing)
+                value(last.flatMap { TailnetWords.speed($0.downBps) }, help: "From \(hostName) to \(device.name)")
+                    .frame(width: NetworkMetrics.speedWidth, alignment: .trailing)
+                value(last.flatMap { TailnetWords.speed($0.upBps) }, help: "From \(device.name) to \(hostName)")
+                    .frame(width: NetworkMetrics.speedWidth, alignment: .trailing)
+                action
+                    .frame(width: NetworkMetrics.actionWidth, height: NetworkMetrics.smallButtonHeight, alignment: .trailing)
+            }
+            // Only a problem gets a line of its own.
+            if let note = failure ?? TailnetWords.note(device) {
+                Text(note)
+                    .foregroundStyle(failure != nil ? AgentsMetrics.red(tokens) : AgentsMetrics.amber(tokens))
+                    .fixedSize(horizontal: false, vertical: true)
                     .text(tokens, MachinesMetrics.detailFont, leading: MachinesMetrics.detailLeading)
-                if let note = failure ?? shownNote(last) {
-                    Text(note)
-                        .foregroundStyle(failure != nil ? AgentsMetrics.red(tokens) : AgentsMetrics.amber(tokens))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .text(tokens, MachinesMetrics.detailFont, leading: MachinesMetrics.detailLeading)
-                        .padding(.top, NetworkMetrics.noteTop)
-                }
+                    .padding(.top, NetworkMetrics.noteTop)
+                    .padding(.leading, NetworkMetrics.glyphBox + MachinesMetrics.rowSpacing)
             }
         }
-        .padding(.vertical, SettingsMetrics.rowPadding)
+        .padding(.vertical, NetworkMetrics.rowPadding)
         .opacity(device.online ? 1 : NetworkMetrics.offlineAlpha)
         .accessibilityElement(children: .contain)
     }
 
-    /// The last test's note, unless the row says it already: an offline device says so on its second line.
-    private func shownNote(_ last: PWLinkTest?) -> String? {
-        guard device.online, let note = last?.note, !note.isEmpty else { return nil }
-        return note
-    }
-
-    /// Its system, what runs on it, and when it was tested.
-    private func detail(_ last: PWLinkTest?) -> String {
-        var parts: [String] = device.os.isEmpty ? [] : [device.os]
-        if !device.online {
-            parts.append("Offline")
-        } else if device.apps.isEmpty {
-            parts.append("Bastion not open: ping only")
-        } else {
-            parts.append("Bastion open: \(device.apps.joined(separator: ", "))")
-        }
-        if let last, last.testedMs > 0 { parts.append(NetworkWords.tested(last.testedMs, now: now)) }
-        return parts.joined(separator: " · ")
+    /// "iOS · Marc's iPhone · Tested 4 min ago".
+    private func about(_ last: PWLinkTest?) -> String {
+        var parts = [device.os] + device.apps
+        if let last, last.testedMs > 0 { parts.append(TailnetWords.tested(last.testedMs, now: now)) }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private func pingHelp(_ last: PWLinkTest?) -> String {
@@ -342,11 +334,10 @@ struct NetworkDeviceRow: View {
     @ViewBuilder
     private var action: some View {
         if testing {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text("Testing").foregroundStyle(Color(tokens.soft)).lineLimit(1).text(tokens, NetworkMetrics.valueFont)
-            }
-            .accessibilityElement(children: .combine)
+            ProgressView()
+                .controlSize(.small)
+                .help("Testing")
+                .accessibilityLabel("Testing \(device.name)")
         } else if !device.online {
             // Nothing to test: no button, and its column keeps its room (a modified `EmptyView` takes none).
             Color.clear
@@ -361,6 +352,28 @@ struct NetworkDeviceRow: View {
     }
 }
 
+/// "Open" with a green dot when the Bastion app runs on the device, "Closed" with a hollow one, or "Offline".
+private struct NetworkAppMark: View {
+    let device: PWTailnetDevice
+    let tokens: StyleTokens
+
+    var body: some View {
+        let open = device.online && !device.apps.isEmpty
+        HStack(spacing: MachinesMetrics.stateSpacing) {
+            Circle()
+                .strokeBorder(open ? .clear : MachinesMetrics.mute(tokens), lineWidth: 1)
+                .background(Circle().fill(open ? Color(MachinesHealthMetrics.green) : .clear))
+                .frame(width: MachinesMetrics.stateDot, height: MachinesMetrics.stateDot)
+            Text(TailnetWords.app(device))
+                .foregroundStyle(open ? Color(tokens.soft) : MachinesMetrics.mute(tokens))
+                .lineLimit(1)
+                .text(tokens, NetworkMetrics.valueFont)
+        }
+        .help(open ? "Bastion is open: \(device.apps.joined(separator: ", "))" : device.online ? "Bastion is not open: the ping only" : "The device is offline")
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// "Direct" with a green dot, "Relay · par" with an amber one, or "—".
 private struct NetworkPathChip: View {
     let path: PWLinkPath
@@ -369,7 +382,7 @@ private struct NetworkPathChip: View {
     let tokens: StyleTokens
 
     var body: some View {
-        let words = online ? NetworkWords.path(path, relay: relay) : nil
+        let words = online ? TailnetWords.path(path, relay: relay) : nil
         HStack(spacing: MachinesMetrics.stateSpacing) {
             Circle()
                 .fill(dot)
@@ -379,7 +392,7 @@ private struct NetworkPathChip: View {
                 .lineLimit(1)
                 .text(tokens, NetworkMetrics.valueFont)
         }
-        .help(online ? NetworkWords.pathHelp(path, relay: relay) : "The device is offline")
+        .help(online ? TailnetWords.pathHelp(path, relay: relay) : "The device is offline")
         .accessibilityElement(children: .combine)
     }
 

@@ -1203,9 +1203,14 @@ Each of the three steps that does not end in `SPEED_WAY_TIMEOUT` ends the test w
 
 `Hello.echoes` (field 9): the client answers each `speed_probe` (`HostMessage` arm 24) at once with a `speed_echo` (`ClientMessage` arm 14) of the same `id`, whose `fill` holds `answer_bytes` zero bytes, never more than `SPEED_CHUNK_BYTES`. An older app closes its connection on a frame that it does not know, so the host sends probes only to a connection over the tailnet whose `hello` set `echoes`, on protocol 2. The host waits for the echo of the last probe of each burst only: the echoes of one connection come in order. An echo from another connection, or for a probe that nobody waits for, is dropped. The Rust client (`pitwall`, the moves) does not set `echoes`.
 
-### 20.4 In the Mac app
+### 20.4 In the apps
 
-Settings → Network, after Machines. For each server Mac (each host but this Mac's Local engine): "From charlot", how many devices are online, and "Test all" (every online device, one after the other; "Stop" drops the tests that wait). Then a row for each device: its glyph by its system, its name, its system with "Bastion open: Marc's iPhone" or "Bastion not open: ping only" or "Offline", when it was tested; its path ("Direct" with a green dot, "Relay · par" with an amber one), the ping, the download (from the server to the device), the upload, and "Test". A note of the test shows under the row in amber, a command that failed in red. The list is read when the page shows, when the host connects again, and after the last test of a run. The iPhone app answers probes; it has no page of its own yet.
+The order of the tests (`TailnetSpeed`: one at a time, "Test all" asks every online device in the list's order, "Stop" drops the tests that wait, the list is read again when a run ends) and the words of the numbers (`TailnetWords`) are PitwallKit's, shared by both apps.
+
+- **Mac, Settings → Network**, after Files and logs. For each server Mac (each host but this Mac's Local engine): "From charlot", how many devices are online, and "Test all" (or "Stop"). One line for each device: its glyph by its system, its name, Bastion "Open" (green dot) or "Closed" (hollow) or "Offline", the path ("Direct" with a green dot, "Relay · par" with an amber one), the ping, the download (from the server to the device), the upload, and "Test". The system, the apps and the time of the last test are under the pointer, not on the row. Only a problem gets a line under the row: a note of the test in amber, a command that failed in red.
+- **iPhone, the Network sheet**, from "Network speed" at the bottom of the Machines sheet. For each connected Mac: "From charlot" with "Test all" (or "Stop"); each device in two lines, its name, then Bastion open or closed, the path and the ping; the download and the upload one over the other at the right. A tap on a device tests it.
+
+The list is read when the page or the sheet shows, when a host connects again while it shows, and after the last test of a run. Both apps answer probes (20.3).
 
 ### 20.5 Limits
 
@@ -1221,4 +1226,4 @@ Rust in `engine/core/src/limits.rs`; the client's in `Limits.swift`.
 | `SPEED_PINGS` | 5 | `tailscale ping --c` |
 | `SPEED_PING_TIMEOUT` | 15 seconds | The whole run of `tailscale ping` |
 
-**Not built in part 20:** a test between two devices that are not the host, the speed of a device with no Bastion app open (nothing there answers), a page in the iPhone app, and results kept across a restart of the engine.
+**Not built in part 20:** a test between two devices that are not the host, the speed of a device with no Bastion app open (nothing there answers), and results kept across a restart of the engine.

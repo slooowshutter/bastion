@@ -10,27 +10,8 @@ import os
 
 private let networkLogger = Logger(subsystem: "pitwall", category: "settings.network")
 
-/// One server Mac's tailnet as the page holds it.
-struct NetworkHostState: Equatable {
-    var tailnet: PWTailnet?
-    /// Why the last read failed; nil: it did not.
-    var error: String?
-    var reading = false
-    /// The address whose test runs now.
-    var testing: String?
-    /// The addresses that wait for their test, in order ("Test all").
-    var queue: [String] = []
-    /// Why the last `test_link` of an address failed as a command (not the link: a test's own words are its note).
-    var failures: [String: String] = [:]
-
-    /// A test runs or waits.
-    var isTesting: Bool { testing != nil || !queue.isEmpty }
-
-    /// The device of `address` as the list has it.
-    func device(_ address: String) -> PWTailnetDevice? {
-        tailnet?.devices.first { $0.address == address }
-    }
-}
+/// One server Mac's tailnet as the page holds it (the kit's, shared with the iPhone).
+typealias NetworkHostState = TailnetSpeed
 
 @MainActor
 final class NetworkFeed: ObservableObject {
@@ -128,57 +109,41 @@ final class NetworkFeed: ObservableObject {
 
     /// Tests one device now, or after the test that runs.
     func test(_ hostID: String, address: String) {
-        let state = self.state(hostID)
-        guard state.testing != address, !state.queue.contains(address) else { return }
-        change(hostID) {
-            $0.queue.append(address)
-            $0.failures[address] = nil
-        }
+        change(hostID) { $0.ask(address) }
         next(hostID)
     }
 
     /// "Test all": every online device of the list, in its order.
     func testAll(_ hostID: String) {
-        let online = state(hostID).tailnet?.devices.filter(\.online).map(\.address) ?? []
-        for address in online { test(hostID, address: address) }
+        change(hostID) { $0.askAll() }
+        next(hostID)
     }
 
     /// The tests that wait are dropped; the one that runs on the host ends there and still shows.
     func stop(_ hostID: String) {
-        change(hostID) { $0.queue.removeAll() }
+        change(hostID) { $0.stop() }
     }
 
     private func next(_ hostID: String) {
-        guard state(hostID).testing == nil, let address = state(hostID).queue.first else { return }
-        change(hostID) {
-            $0.queue.removeFirst()
-            $0.testing = address
-        }
+        var state = self.state(hostID)
+        guard let address = state.next() else { return }
+        states[hostID] = state
         var ask = PWTestLink()
         ask.address = address
         send(hostID, .testLink(ask)) { [weak self] answer in
             guard let self, self.states[hostID] != nil else { return }
+            var test: PWLinkTest?
+            var failure: String?
             switch answer {
-            case .success(.linkTest(let test)): self.took(test, hostID: hostID)
-            case .success: self.change(hostID) { $0.failures[address] = DashboardCommandFailure.unexpected.text }
-            case .failure(let failure):
-                networkLogger.error("a link was not tested: \(failure.text, privacy: .public)")
-                self.change(hostID) { $0.failures[address] = failure.text }
+            case .success(.linkTest(let result)): test = result
+            case .success: failure = DashboardCommandFailure.unexpected.text
+            case .failure(let error):
+                networkLogger.error("a link was not tested: \(error.text, privacy: .public)")
+                failure = error.text
             }
-            self.change(hostID) { $0.testing = nil }
-            if self.state(hostID).queue.isEmpty {
-                // The apps and the paths of the list may have changed while the tests ran.
-                self.read(hostID)
-            } else {
-                self.next(hostID)
-            }
-        }
-    }
-
-    private func took(_ test: PWLinkTest, hostID: String) {
-        change(hostID) { state in
-            guard let index = state.tailnet?.devices.firstIndex(where: { $0.address == test.address }) else { return }
-            state.tailnet?.devices[index].last = test
+            var over = false
+            self.change(hostID) { over = $0.ended(address, test: test, failure: failure) }
+            if over { self.read(hostID) } else { self.next(hostID) }
         }
     }
 
@@ -189,64 +154,14 @@ final class NetworkFeed: ObservableObject {
     }
 }
 
-/// How the page says a speed, a time and a path.
-enum NetworkWords {
-    /// "245 Mbit/s", "38.2 Mbit/s", "1.2 Gbit/s", "850 kbit/s"; nil for 0 (not measured).
-    static func speed(_ bitsPerSecond: UInt64) -> String? {
-        guard bitsPerSecond > 0 else { return nil }
-        let mbit = Double(bitsPerSecond) / 1_000_000
-        if mbit >= 1000 { return String(format: "%.1f Gbit/s", mbit / 1000) }
-        if mbit >= 100 { return String(format: "%.0f Mbit/s", mbit) }
-        if mbit >= 1 { return String(format: "%.1f Mbit/s", mbit) }
-        return String(format: "%.0f kbit/s", max(1, mbit * 1000))
-    }
-
-    /// "8 ms"; nil for 0 (no pong).
-    static func ping(_ ms: UInt32) -> String? {
-        ms > 0 ? "\(ms) ms" : nil
-    }
-
-    /// "Direct", "Relay · par", or nil when the path is not known.
-    static func path(_ path: PWLinkPath, relay: String) -> String? {
-        switch path {
-        case .direct: "Direct"
-        case .relay: relay.isEmpty ? "Relay" : "Relay · \(relay)"
-        default: nil
-        }
-    }
-
-    /// What a path means, for its help tag.
-    static func pathHelp(_ path: PWLinkPath, relay: String) -> String {
-        switch path {
-        case .direct: "The packets go straight between the two devices."
-        case .relay:
-            relay == "peer relay"
-                ? "The packets go through another device of the tailnet: slower than direct."
-                : "The packets go through a relay server of Tailscale\(relay.isEmpty ? "" : " (\(relay))"): slower than direct."
-        default: "Tailscale does not know the path until something is sent. A test finds it."
-        }
-    }
-
-    /// "Tested just now", "Tested 4 min ago", "Tested 2 h ago", "Tested 3 days ago".
-    static func tested(_ ms: UInt64, now: Date) -> String {
-        let seconds = max(0, now.timeIntervalSince1970 - Double(ms) / 1000)
-        switch seconds {
-        case ..<60: return "Tested just now"
-        case ..<3600: return "Tested \(Int(seconds / 60)) min ago"
-        case ..<86_400: return "Tested \(Int(seconds / 3600)) h ago"
-        default:
-            let days = Int(seconds / 86_400)
-            return "Tested \(days) day\(days == 1 ? "" : "s") ago"
-        }
-    }
-
-    /// The device's kind of glyph from its OS as Tailscale says it.
-    static func glyph(os: String) -> NetworkGlyph {
-        switch os.lowercased() {
-        case "ios", "android": .phone
-        case "macos", "windows": .computer
-        case "linux", "freebsd", "openbsd": .server
-        default: .machine
+/// The Mac's glyph of a device of the tailnet.
+extension TailnetWords.Kind {
+    var glyph: NetworkGlyph {
+        switch self {
+        case .phone: .phone
+        case .computer: .computer
+        case .server: .server
+        case .other: .machine
         }
     }
 }
