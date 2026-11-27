@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use futures_util::FutureExt;
 use pitwall_core::{EngineError, limits};
+use pitwall_protocol::commands::Answerer;
 use pitwall_protocol::frame;
 use pitwall_protocol::ids::StreamName;
 use pitwall_protocol::message::{ClientFrame, decode_client, encode_host};
@@ -221,12 +222,24 @@ async fn command_loop(host: Host, caller: oneshot::Receiver<(Caller, u32)>, mut 
             send_result(&outbox, refused, version).await;
             continue;
         }
+        // Part 20 (CONTRACTS-8.md 20.1): only the connections know which
+        // device is connected from where. A test runs beside.
+        if matches!(command.body, Some(Body::ReadTailnet(_) | Body::TestLink(_))) {
+            let (links, devices, outbox, caller) = (host.devices.links().clone(), host.devices.clone(), outbox.clone(), caller.clone());
+            tokio::spawn(async move {
+                let result = links.execute(command, &caller, &devices).await;
+                send_result(&outbox, result, version).await;
+            });
+            continue;
+        }
         // The commands of an approver run here, before the upper engine
         // (CONTRACTS-7.md 8.1).
-        if matches!(
-            command.body,
-            Some(Body::BeginPairing(_) | Body::EndPairing(_) | Body::AnswerPair(_))
-        ) {
+        if command
+            .body
+            .as_ref()
+            .map(Body::rule)
+            .is_some_and(|rule| rule.answerer == Answerer::Connection)
+        {
             let command_id = command.command_id.clone();
             let result = match guarded(pair_answer::execute(command, &caller, &host.name, &host.devices, &host.registry)).await {
                 Ok(result) => result,
@@ -380,6 +393,20 @@ async fn run<R: CarrierRx>(
     // The command loop ends at once when it is gone, and then nothing waits.
     let _ = caller_tx.send((caller.clone(), version));
     send(outbox, FromHost::Welcome(welcome(&host, version))).await?;
+    // Part 20 (CONTRACTS-8.md 20.3): a device over the tailnet can have its
+    // link tested, with probes when its `hello` asked for them. After the
+    // `welcome`: a probe before it would break the handshake of the app.
+    let _joined = match (via, start.peer.address) {
+        (Via::Tailnet, Some(address)) => {
+            let echoes = hello.echoes && version >= 2;
+            Some(
+                host.devices
+                    .links()
+                    .join(caller.connection, address, &caller.device_id, echoes, outbox),
+            )
+        }
+        _ => None,
+    };
     for subscribe in resume {
         subscribe_to(subscribe, &host, &caller, version, outbox, subscriptions).await?;
     }
@@ -532,6 +559,8 @@ async fn serve_ready<R: CarrierRx>(
                         let _ = talk.mic.try_send(audio.pcm);
                     }
                 }
+                // Part 20 (CONTRACTS-8.md 20.3): to the test that waits for it.
+                Some(FromClient::SpeedEcho(echo)) => host.devices.links().echoed(caller.connection, echo.id),
                 None => return Err(bad_frame("a message with no body")),
             },
         }
@@ -586,7 +615,7 @@ async fn subscribe_to(
             talk: None,
         },
         StreamName::Git(id) => Subscription {
-            task: tokio::spawn(git_stream(host.registry.clone(), id, handle, outbox.clone())),
+            task: tokio::spawn(git_stream(host.registry.clone(), id, handle, version, outbox.clone())),
             session: None,
             talk: None,
         },
@@ -727,7 +756,7 @@ async fn host_stream(registry: Registry, handle: u16, version: u32, outbox: Outb
 
 /// The `git:` stream of one subscriber: the state of now, then each new
 /// state (CONTRACTS-2.md section 9).
-async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbox: Outbox) {
+async fn git_stream(registry: Registry, workspace_id: String, handle: u16, version: u32, outbox: Outbox) {
     let handle = u32::from(handle);
     let ended = |error: EngineError| {
         FromHost::StreamError(pb::StreamError {
@@ -748,7 +777,8 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbo
         }
     };
     let mut seq = 0;
-    let state = states.borrow_and_update().clone();
+    let mut state = states.borrow_and_update().clone();
+    version::rewrite_git_state(version, &mut state);
     let reset = pb::ResumeReset {
         handle,
         epoch: registry.epoch(),
@@ -760,7 +790,8 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbo
     }
     while states.changed().await.is_ok() {
         seq += 1;
-        let state = states.borrow_and_update().clone();
+        let mut state = states.borrow_and_update().clone();
+        version::rewrite_git_state(version, &mut state);
         let event = pb::GitEvent {
             handle,
             seq,

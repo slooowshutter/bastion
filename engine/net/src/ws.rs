@@ -87,8 +87,8 @@ impl<I: PeerIdentity> Shared<I> {
 /// `conn::serve`. Every address must pass `is_tailnet_address`: any other
 /// address, `0.0.0.0` and loopback included, is refused with
 /// `INVALID_ARGUMENT` before anything listens. `names` are the names of this
-/// host that a `Host` header may hold, each with the port. It returns when a
-/// listener fails.
+/// host that a `Host` header may hold, each with the port. It returns only
+/// when a listener panics.
 pub async fn listen<I: PeerIdentity>(addresses: &[SocketAddr], names: Vec<String>, identity: I, host: Host) -> Result<(), EngineError> {
     let listeners = bind(addresses).await?;
     Err(serve(listeners, names, identity, host).await)
@@ -117,7 +117,8 @@ pub async fn bind(addresses: &[SocketAddr]) -> Result<Vec<TcpListener>, EngineEr
 }
 
 /// The second half of `listen`: serves the listeners of `bind`. It returns
-/// the error of the first listener that fails.
+/// only when a listener panics: an accept that fails is logged, and the
+/// listener goes on (`next_connection`).
 pub async fn serve<I: PeerIdentity>(listeners: Vec<TcpListener>, names: Vec<String>, identity: I, host: Host) -> EngineError {
     // The addresses of a pairing and of a keyed handshake (CONTRACTS-7.md 3.1).
     let mut bound = Vec::new();
@@ -140,7 +141,7 @@ pub async fn serve<I: PeerIdentity>(listeners: Vec<TcpListener>, names: Vec<Stri
         tasks.spawn(run(listener, shared.clone()));
     }
     match tasks.join_next().await {
-        Some(Ok(Err(error))) => EngineError::internal("a WebSocket listener failed", error),
+        Some(Err(error)) => EngineError::internal("a WebSocket listener failed", error),
         _ => EngineError::internal("a WebSocket listener", "ended"),
     }
 }
@@ -169,15 +170,11 @@ pub async fn listen_on_loopback_port_for_tests<I: PeerIdentity>(identity: I, hos
         peers_must_be_tailnet: false,
         forwards: Default::default(),
     });
-    tokio::spawn(async move {
-        if let Err(error) = run(listener, shared).await {
-            tracing::error!(%error, "the test listener failed");
-        }
-    });
+    tokio::spawn(run(listener, shared));
     Ok(address)
 }
 
-async fn run<I: PeerIdentity>(listener: TcpListener, shared: Arc<Shared<I>>) -> std::io::Result<()> {
+async fn run<I: PeerIdentity>(listener: TcpListener, shared: Arc<Shared<I>>) {
     let app = axum::Router::new()
         .route(SOCKET_PATH, axum::routing::get(upgrade::<I>))
         // Check 1b with CONTRACTS-6.md 11.2: every other path is a 404.
@@ -190,7 +187,7 @@ async fn run<I: PeerIdentity>(listener: TcpListener, shared: Arc<Shared<I>>) -> 
     // that opens a connection and sends nothing would hold it for ever,
     // before any check has run.
     loop {
-        let (stream, peer) = listener.accept().await?;
+        let (stream, peer) = next_connection(|| listener.accept()).await;
         let app = app.clone();
         tokio::spawn(async move {
             let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
@@ -207,6 +204,22 @@ async fn run<I: PeerIdentity>(listener: TcpListener, shared: Arc<Shared<I>>) -> 
                 tracing::debug!(%peer, %error, "an HTTP connection ended with an error");
             }
         });
+    }
+}
+
+/// The next connection that `accept` takes. An accept that fails (no file
+/// handle left, a peer that went away before it was taken) is logged with
+/// its cause and tried again after `ACCEPT_RETRY_WAIT`: one such error must
+/// not stop the listener, and with it the engine and every agent.
+async fn next_connection<T, F: Future<Output = std::io::Result<T>>>(mut accept: impl FnMut() -> F) -> T {
+    loop {
+        match accept().await {
+            Ok(accepted) => return accepted,
+            Err(error) => {
+                tracing::warn!(%error, "the WebSocket listener did not take a connection");
+                tokio::time::sleep(limits::ACCEPT_RETRY_WAIT).await;
+            }
+        }
     }
 }
 
@@ -386,6 +399,13 @@ impl TailscaleIdentity {
     }
 }
 
+impl TailscaleIdentity {
+    /// The `tailscale` program that `load` found.
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+}
+
 impl PeerIdentity for TailscaleIdentity {
     async fn is_owner(&self, peer: SocketAddr) -> bool {
         // One answer of Tailscale counts for a short time, so a peer that
@@ -477,7 +497,7 @@ const WHOIS_KEPT: Duration = Duration::from_secs(30);
 /// How long a run of the `tailscale` program may take.
 const TAILSCALE_WAIT: Duration = Duration::from_secs(5);
 
-async fn json_of(program: &str, arguments: &[&str]) -> Result<serde_json::Value, EngineError> {
+pub(crate) async fn json_of(program: &str, arguments: &[&str]) -> Result<serde_json::Value, EngineError> {
     let run = tokio::process::Command::new(program)
         .args(arguments)
         .stdin(std::process::Stdio::null())
@@ -594,5 +614,35 @@ mod e715_tests {
         assert_eq!(identity.machine_name(peer).await, "x".repeat(limit));
         let (identity, peer) = with_entry(Instant::now(), "\u{2066}\u{FEFF}");
         assert_eq!(identity.machine_name(peer).await, "", "nothing left is empty, not `host`");
+    }
+}
+
+#[cfg(test)]
+mod fix_net_tests {
+    use std::time::Instant;
+
+    use rustix::io::Errno;
+
+    use super::*;
+
+    /// An accept that fails (no file handle left, a peer that went away)
+    /// is no end of the listener: it waits `ACCEPT_RETRY_WAIT` and takes
+    /// the next connection.
+    #[tokio::test]
+    async fn fix_net_an_accept_error_does_not_end_the_listener() {
+        let errors = [Errno::MFILE, Errno::CONNABORTED];
+        let mut calls = 0;
+        let started = Instant::now();
+        let accepted = next_connection(|| {
+            calls += 1;
+            let answer = match errors.get(calls - 1) {
+                Some(errno) => Err(std::io::Error::from(*errno)),
+                None => Ok(calls),
+            };
+            async { answer }
+        })
+        .await;
+        assert_eq!(accepted, 3, "the third accept is taken");
+        assert!(started.elapsed() >= limits::ACCEPT_RETRY_WAIT * 2, "a pause after each error");
     }
 }

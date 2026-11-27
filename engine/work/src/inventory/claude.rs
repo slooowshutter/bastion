@@ -26,7 +26,7 @@ use super::session::{Session, SessionKey, Slot};
 use super::{Flow, Found, Inventories, Target, keep, lock, row_name};
 use crate::agent_check::engine_env;
 use crate::chats::accounts::{account_folder, config_folder};
-use crate::chats::claude_program_async;
+use crate::chats::entry_program_async;
 use crate::engine::{Engine, failed, now_ms};
 
 type Live = OwnedMutexGuard<Option<Session>>;
@@ -396,7 +396,7 @@ impl Engine {
         }
         let verb = if on { "enable" } else { "disable" };
         let argv = [
-            claude_program_async(self.paths()).await?,
+            entry_program_async(self.paths(), &target.entry).await?,
             "plugin".to_string(),
             verb.to_string(),
             plugin.to_string(),
@@ -517,7 +517,7 @@ impl Engine {
     /// the workspace, the config folder of the account; no hub, no debug file.
     async fn inv_claude_spec(&self, target: &Target) -> Result<Spec, EngineError> {
         Ok(Spec {
-            program: vec![claude_program_async(self.paths()).await?],
+            program: vec![entry_program_async(self.paths(), &target.entry).await?],
             cwd: target.folder.clone(),
             env: target.env.clone(),
             config_dir: account_folder(&self.inner.options.home, "claude", &target.keys.account),
@@ -545,7 +545,9 @@ impl Engine {
     /// `claude plugin list --json`.
     async fn inv_claude_plugin_list(&self, target: &Target) -> Result<Vec<PluginRow>, String> {
         let argv = [
-            claude_program_async(self.paths()).await.map_err(|error| error.message)?,
+            entry_program_async(self.paths(), &target.entry)
+                .await
+                .map_err(|error| error.message)?,
             "plugin".to_string(),
             "list".to_string(),
             "--json".to_string(),
@@ -566,7 +568,9 @@ impl Engine {
         let deadline = Instant::now() + INVENTORY_WAIT;
         let mut listed = self.inv_claude_plugin_list(target).await?;
         listed.truncate(INVENTORY_ITEMS_MAX);
-        let program = claude_program_async(self.paths()).await.map_err(|error| error.message)?;
+        let program = entry_program_async(self.paths(), &target.entry)
+            .await
+            .map_err(|error| error.message)?;
         let env = self.inv_claude_env(target);
         let config = config_folder(&self.inner.options.home, &target.keys.account);
         let mut plugins = Vec::with_capacity(listed.len());

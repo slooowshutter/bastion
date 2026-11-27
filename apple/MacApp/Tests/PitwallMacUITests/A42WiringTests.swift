@@ -78,6 +78,9 @@ private func a42Answer(_ command: PWCommand, _ script: A42Script) -> PWCommandRe
     }
 }
 
+/// `list_models { agent_id }` that a shown chat sends once per connection.
+private let earlyList = "list_models agent"
+
 /// The short name of a command, for the order of what the host got.
 private func name(_ body: PWCommand.OneOf_Body?) -> String {
     switch body {
@@ -86,7 +89,8 @@ private func name(_ body: PWCommand.OneOf_Body?) -> String {
     case .retryChat?: "retry_chat"
     case .stopChat?: "stop_chat"
     case .updateChat?: "update_chat"
-    case .listModels?: "list_models"
+    // A shown chat may ask its agent's own list early (25 Nov 2026): that one is told apart, and left out of `sent()`.
+    case .listModels(let list)?: list.chatID.isEmpty ? earlyList : "list_models"
     case .readProjectConfig?: "read_project_config"
     case .allowProjectConfig?: "allow_project_config"
     case .removeNestedRepo?: "remove_nested_repo"
@@ -183,9 +187,9 @@ private final class A42Bench {
 
     func layout() { root.layoutSubtreeIfNeeded() }
 
-    /// The names of the commands that the host got, in order.
+    /// The names of the commands that the host got, in order, but the early ask of an agent's own list.
     func sent() async -> [String] {
-        await host.commands.map { name($0.body) }
+        await host.commands.map { name($0.body) }.filter { $0 != earlyList }
     }
 
     func commands<T>(_ pick: @escaping @Sendable (PWCommand.OneOf_Body) -> T?) async -> [T] {
@@ -389,7 +393,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         menu.delegate?.menuWillOpen?(menu)
         try await bench.waitFor("list_models")
         let asked = await bench.commands { if case .listModels(let list) = $0 { list } else { nil } }
-        #expect(asked.map(\.chatID) == [codexID])
+        #expect(asked.map(\.chatID).filter { !$0.isEmpty } == [codexID], "besides the early ask of Codex's own list")
         try await a35Until("the models show") { choiceItems(menu).map(\.id).contains("gpt-6-astra") }
 
         // A choice is `update_chat` with the model, and nothing more.
@@ -1144,7 +1148,7 @@ private struct A42AppTransport: Transport {
     let poster = A42Poster()
     app.notifier = Notifier(bundleIdentifier: "dev.pitwall.test", makePoster: { poster })
     app.dialer = { _ in A42AppDialer(host: server) }
-    func sent() async -> [String] { await server.commands.map { name($0.body) } }
+    func sent() async -> [String] { await server.commands.map { name($0.body) }.filter { $0 != earlyList } }
 
     do {
         try await app.addHost(record)

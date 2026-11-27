@@ -15,6 +15,8 @@ public enum ChatShellID {
     public static let notice = "chatPane.notice"
     /// The "x" of that line.
     public static let noticeClose = "chatPane.notice.close"
+    /// Card A1704b. The button "Connect again" of the line of a machine that does not answer.
+    public static let noticeConnectAgain = "chatPane.notice.connectAgain"
     /// The chat tabs with their rename field, in the center of the header.
     public static let header = "chatTabs"
     /// The field over a tab that renames its chat.
@@ -63,6 +65,83 @@ private final class ParentLinkButton: NSButton {
     @objc private func fire() { onClick?() }
 }
 
+/// Card A1704b (CONTRACTS-17.md 4.3 rule 3). The notice of a machine that
+/// does not answer (`AppModel.warnWhenUnreachable`), whose line has the
+/// button "Connect again": above the composer of the chat in front, or at
+/// the top of the Workspaces list when no chat was in front.
+struct UnansweredNotice: Equatable {
+    /// The machine, as the item "Connect again" of its host chip's menu names it.
+    var hostID: String
+    /// "<machine> does not answer (<cause>). Check that Tailscale is connected on both Macs."
+    var text: String
+    /// A connection attempt to the machine runs: the button says
+    /// "Connecting…" and takes no click ("Connect again" would do nothing
+    /// then); it says "Connect again" again when the attempt ends.
+    var connecting = false
+}
+
+/// Card A1704b. The button of an `UnansweredNotice`, as the second button
+/// under a notice of the chat (`Theme.Chat.noticeButton…`): "Connect again"
+/// in `text` on `raised`, on `hover` under the pointer; "Connecting…" in
+/// `mute`, off.
+@MainActor
+final class ConnectAgainButton: ShellButton {
+    static let title = "Connect again"
+    static let connectingTitle = "Connecting…"
+    private let titleFont = Theme.Font.ui(Theme.Chat.noticeButtonSize, .medium)
+    private var pointed = false
+
+    /// A connection attempt runs: "Connecting…", off.
+    var connecting = false {
+        didSet { if connecting != oldValue { applyColors() } }
+    }
+
+    init(id: String) {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(id)
+        layer?.cornerRadius = Theme.Chat.noticeButtonRadius
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("ConnectAgainButton is made in code") }
+
+    /// As wide as its longer title and its padding: never cut, and the same
+    /// in both states, so the text beside it does not wrap again at each
+    /// attempt.
+    var measuredWidth: CGFloat {
+        let widest = [Self.title, Self.connectingTitle].map { shellTextSize($0, font: titleFont).width }.max() ?? 0
+        return widest + 2 * Theme.Chat.noticeButtonPaddingX
+    }
+
+    /// Its title and the colors of `Theme.Color`, again: after a change of
+    /// the attempt, of the pointer, or of the theme.
+    func applyColors() {
+        let title = connecting ? Self.connectingTitle : Self.title
+        isEnabled = !connecting
+        layer?.backgroundColor = (pointed && !connecting ? Theme.Color.hover : Theme.Color.raised).cgColor
+        attributedTitle = NSAttributedString(
+            string: title, attributes: [.font: titleFont, .foregroundColor: connecting ? Theme.Color.mute : Theme.Color.text])
+        setAccessibilityLabel(title)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        pointed = true
+        applyColors()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        pointed = false
+        applyColors()
+    }
+}
+
 /// The middle pane of a workspace that shows a chat: the list from the top
 /// down to the composer, and the composer at the bottom.
 @MainActor
@@ -108,6 +187,102 @@ final class ChatPaneView: FlippedView {
         NSAttributedString(string: text, attributes: [.font: Theme.Font.ui(Theme.Chat.approvalDetailSize), .foregroundColor: Theme.Color.soft])
     }
 
+    // MARK: The stage (card A1711)
+
+    /// Card A1711 (CONTRACTS-17.md 9.2). The progress of the chat's
+    /// workspace (`WorkspaceStages.progress`): one line at the top of the
+    /// pane, "In review · 3 left · next: you test /signup", whose click
+    /// opens the rows of "left before merge". `nil`: no line, as before the
+    /// workspace's first progress, or for one that is archived.
+    var progress: PWWorkspaceProgress? {
+        didSet {
+            guard progress != oldValue else { return }
+            showStage()
+        }
+    }
+    /// The clock of the amber of an Idle workspace. A test gives its own.
+    var now: @MainActor () -> Date = { Date() }
+    /// Opens the link of a row of the popover.
+    var openLink: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+    let stageLine = StageLineButton()
+    private let stageFade = StageFadeView()
+    /// The rows under the line, while they are open.
+    private(set) var stagePopover: StagePopover?
+    /// The moment the line turns amber (an Idle workspace), when it is shown again.
+    private(set) var stageLateAt: Date?
+    private var stageTimer: Timer?
+
+    /// The line of `progress`, or none; open rows follow it, and close with
+    /// it or when the pane shows another workspace.
+    private func showStage() {
+        stageTimer?.invalidate()
+        stageTimer = nil
+        stageLateAt = nil
+        guard let progress, !WorkspaceStages.line(progress).isEmpty else {
+            closeStagePopover(animated: false)
+            stageLine.removeFromSuperview()
+            stageFade.removeFromSuperview()
+            needsLayout = true
+            return
+        }
+        let moment = now()
+        stageLine.show(progress, now: moment)
+        if stageLine.superview == nil {
+            addSubview(stageLine)
+            addSubview(stageFade, positioned: .above, relativeTo: list)
+        }
+        if let stagePopover {
+            if stagePopover.card.progress.workspaceID == progress.workspaceID {
+                stagePopover.update(progress, now: moment)
+            } else {
+                closeStagePopover(animated: false)
+            }
+        }
+        stageLateAt = WorkspaceStages.lateAt(progress, now: moment)
+        if let stageLateAt {
+            let timer = Timer(fire: stageLateAt, interval: 0, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.showStage() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            stageTimer = timer
+        }
+        needsLayout = true
+    }
+
+    /// A click on the line: its rows open under it, or close.
+    func toggleStagePopover(animated: Bool = true) {
+        if stagePopover != nil {
+            closeStagePopover(animated: animated)
+            return
+        }
+        guard let progress, stageLine.superview != nil else { return }
+        // Over the whole window, as a menu of the status bar; with no window (a test), over the pane's top view.
+        var root: NSView = self
+        while let parent = root.superview { root = parent }
+        let open = StagePopover(anchor: stageLine, progress: progress, now: now()) { [weak self] url in self?.openLink(url) }
+        open.onClose = { [weak self, weak open] in
+            guard let self, self.stagePopover === open else { return }
+            self.stagePopover = nil
+            self.stageLine.isOpen = false
+        }
+        stagePopover = open
+        stageLine.isOpen = true
+        layoutSubtreeIfNeeded()
+        open.show(in: window?.contentView ?? root, animated: animated)
+    }
+
+    func closeStagePopover(animated: Bool = true) {
+        stagePopover?.close(animated: animated)
+        stagePopover = nil
+        stageLine.isOpen = false
+    }
+
+    /// A pane that leaves its window takes its rows with it.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow !== window { closeStagePopover(animated: false) }
+    }
+
     /// A click on the head of a nested chat: the parent chat to open.
     var onOpenParent: (@MainActor (String) -> Void)?
     /// Card A924. A press of the mouse in the pane, on its list or on any
@@ -146,10 +321,36 @@ final class ChatPaneView: FlippedView {
             guard notice != oldValue else { return }
             noticeField.stringValue = notice ?? ""
             noticeField.toolTip = notice
-            noticeField.isHidden = notice == nil
-            noticeClose.isHidden = notice == nil
-            needsLayout = true
+            showNoticeParts()
         }
+    }
+
+    /// Card A1704b. The line is the notice of a machine that does not
+    /// answer: it has the button "Connect again" ("Connecting…" while an
+    /// attempt runs), and its text wraps, so what to check shows. `nil`: no
+    /// button.
+    var connectAgain: UnansweredNotice? {
+        didSet {
+            guard connectAgain != oldValue else { return }
+            connectButton.connecting = connectAgain?.connecting ?? false
+            showNoticeParts()
+        }
+    }
+    /// A click on "Connect again": the machine of the line.
+    var onConnectAgain: (@MainActor (String) -> Void)?
+    private let connectButton = ConnectAgainButton(id: ChatShellID.noticeConnectAgain)
+
+    /// The parts of the line that show: its text and its "x" with a notice,
+    /// and the button with the notice of a machine that does not answer.
+    /// Another notice keeps one line, cut at its end.
+    private func showNoticeParts() {
+        let button = notice != nil && connectAgain != nil
+        noticeField.isHidden = notice == nil
+        noticeClose.isHidden = notice == nil
+        connectButton.isHidden = !button
+        noticeField.maximumNumberOfLines = button ? 0 : 1
+        noticeField.lineBreakMode = button ? .byWordWrapping : .byTruncatingTail
+        needsLayout = true
     }
 
     init() {
@@ -169,10 +370,17 @@ final class ChatPaneView: FlippedView {
         noticeClose.onClick = { [weak self] in self?.onCloseNotice?() }
         noticeClose.isHidden = true
         addSubview(noticeClose)
+        connectButton.onClick = { [weak self] in
+            guard let self, let hostID = self.connectAgain?.hostID else { return }
+            self.onConnectAgain?(hostID)
+        }
+        connectButton.isHidden = true
+        addSubview(connectButton)
         parentButton.onClick = { [weak self] in
             guard let self, let parent = self.parent, parent.title != nil else { return }
             self.onOpenParent?(parent.chatID)
         }
+        stageLine.onClick = { [weak self] in self?.toggleStagePopover() }
 
         registerForDraggedTypes([.fileURL])
         list.onPress = { [weak self] in self?.onPress?() }
@@ -189,8 +397,12 @@ final class ChatPaneView: FlippedView {
         layer?.backgroundColor = Theme.Color.bg.cgColor
         noticeField.textColor = Theme.Color.del
         noticeClose.configure(symbol: "xmark", size: Theme.Chat.queueCancelIcon, color: Theme.Color.mute)
+        connectButton.applyColors()
         parentButton.contentTintColor = Theme.Color.soft
         parentButton.attributedTitle = parentTitle(parentButton.attributedTitle.string)
+        stageLine.applyColors()
+        stageFade.applyColors()
+        stagePopover?.applyColors()
         limitView?.applyColors()
         composer.applyColors()
         list.applyColors()
@@ -238,14 +450,33 @@ final class ChatPaneView: FlippedView {
             let left = ((width - boxWidth) / 2).rounded() + Theme.Chat.composerPaddingX
             let right = ((width + boxWidth) / 2).rounded() - Theme.Chat.composerPaddingX
             let closeSide: CGFloat = 20
-            let lineHeight = Theme.Chat.noticeLineHeight
-            let top = composer.frame.minY - Theme.Chat.queueBottom - lineHeight
-            let size = fittedSize(noticeField)
-            noticeField.frame = NSRect(
-                x: left, y: top + ((lineHeight - size.height) / 2).rounded(), width: max(0, min(size.width, right - closeSide - 8 - left)),
-                height: size.height)
-            noticeClose.frame = NSRect(x: noticeField.frame.maxX + 8, y: top, width: closeSide, height: closeSide)
-            listBottom = top - Theme.Chat.queueBottom
+            if connectAgain != nil {
+                // Card A1704b. The text wraps in the room before the button
+                // and the "x", which stand in the middle of its lines.
+                let gap = Theme.Chat.noticeButtonGap
+                let buttonWidth = connectButton.measuredWidth
+                let room = max(0, right - closeSide - gap - buttonWidth - gap - left)
+                let textWidth = min(fittedSize(noticeField).width, room)
+                let textHeight = ceil(noticeField.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: textWidth, height: 10_000)).height ?? 0)
+                let lineHeight = max(Theme.Chat.noticeLineHeight, Theme.Chat.noticeButtonHeight, textHeight)
+                let top = composer.frame.minY - Theme.Chat.queueBottom - lineHeight
+                noticeField.frame = NSRect(x: left, y: top + ((lineHeight - textHeight) / 2).rounded(), width: textWidth, height: textHeight)
+                connectButton.frame = NSRect(
+                    x: noticeField.frame.maxX + gap, y: top + ((lineHeight - Theme.Chat.noticeButtonHeight) / 2).rounded(), width: buttonWidth,
+                    height: Theme.Chat.noticeButtonHeight)
+                noticeClose.frame = NSRect(
+                    x: connectButton.frame.maxX + gap, y: top + ((lineHeight - closeSide) / 2).rounded(), width: closeSide, height: closeSide)
+                listBottom = top - Theme.Chat.queueBottom
+            } else {
+                let lineHeight = Theme.Chat.noticeLineHeight
+                let top = composer.frame.minY - Theme.Chat.queueBottom - lineHeight
+                let size = fittedSize(noticeField)
+                noticeField.frame = NSRect(
+                    x: left, y: top + ((lineHeight - size.height) / 2).rounded(), width: max(0, min(size.width, right - closeSide - 8 - left)),
+                    height: size.height)
+                noticeClose.frame = NSRect(x: noticeField.frame.maxX + 8, y: top, width: closeSide, height: closeSide)
+                listBottom = top - Theme.Chat.queueBottom
+            }
         }
         if let limitView {
             // As wide as the box of the composer.
@@ -257,13 +488,24 @@ final class ChatPaneView: FlippedView {
             listBottom = limitView.frame.minY - Theme.Chat.queueBottom
         }
         var listTop: CGFloat = 0
+        // In the column of the list, above its first row.
+        let column = min(Theme.Chat.columnWidth, width)
+        let left = ((width - column) / 2).rounded() + Theme.Chat.sidePadding
+        let inner = max(0, column - 2 * Theme.Chat.sidePadding)
+        if stageLine.superview != nil {
+            // Card A1711. The workspace's line first, its words where the head
+            // of a nested chat has its own; its wash under the pointer runs
+            // past them on each side.
+            let pad = Theme.Stage.linePaddingX
+            let lineWidth = min(inner + 2 * pad, stageLine.naturalWidth)
+            let top = Theme.Chat.gapBlock - ((Theme.Stage.lineHeight - Theme.Chat.approvalDetailHeight) / 2).rounded()
+            stageLine.frame = NSRect(x: left - pad, y: top, width: lineWidth, height: Theme.Stage.lineHeight)
+            listTop = top + Theme.Stage.lineHeight
+        }
         if parent != nil {
-            // In the column of the list, above its first row.
-            let column = min(Theme.Chat.columnWidth, width)
-            let left = ((width - column) / 2).rounded() + Theme.Chat.sidePadding
-            let inner = max(0, column - 2 * Theme.Chat.sidePadding)
+            let top = listTop == 0 ? Theme.Chat.gapBlock : listTop + Theme.Stage.lineGap
             parentButton.frame = NSRect(
-                x: left, y: Theme.Chat.gapBlock, width: min(inner, ceil(parentButton.fittingSize.width)), height: Theme.Chat.approvalDetailHeight)
+                x: left, y: top, width: min(inner, ceil(parentButton.fittingSize.width)), height: Theme.Chat.approvalDetailHeight)
             listTop = parentButton.frame.maxY
         }
         let frame = NSRect(x: 0, y: listTop, width: width, height: max(0, listBottom - listTop))
@@ -275,6 +517,15 @@ final class ChatPaneView: FlippedView {
             list.layoutSubtreeIfNeeded()
             if wasAtBottom { list.scrollToBottom() }
         }
+        if stageFade.superview != nil {
+            // Card A1711. Over the list's top, under the line; a new list goes under it too.
+            stageFade.frame = NSRect(x: 0, y: frame.minY, width: width, height: min(Theme.Stage.fade, frame.height))
+            if subviews.firstIndex(of: stageFade).map({ $0 < (subviews.firstIndex(of: list) ?? 0) }) == true {
+                addSubview(stageFade, positioned: .above, relativeTo: list)
+            }
+        }
+        // Card A1711. Open rows stay under their line when the pane moves or changes its size.
+        if let stagePopover, let root = stagePopover.superview { stagePopover.place(in: root.bounds) }
         applyOffScreen()
     }
 

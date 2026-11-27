@@ -460,6 +460,8 @@ fn change_arm(event: Option<&HostChange>) -> &'static str {
         Some(HostChange::ToolsChanged(_)) => "toolsChanged",
         Some(HostChange::PairOfferUpserted(_)) => "pairOfferUpserted",
         Some(HostChange::PairOfferEnded(_)) => "pairOfferEnded",
+        Some(HostChange::CommandSteps(_)) => "commandSteps",
+        Some(HostChange::WorkspaceProgressUpserted(_)) => "workspaceProgressUpserted",
         None => "",
     }
 }
@@ -485,6 +487,7 @@ fn event_arm(event: Option<&pb::AgentEvent>) -> &'static str {
         Some(pb::agent_event::Body::Raw(_)) => "raw",
         Some(pb::agent_event::Body::NestedRun(_)) => "nestedRun",
         Some(pb::agent_event::Body::StartSteps(_)) => "startSteps",
+        Some(pb::agent_event::Body::ApiRetry(_)) => "apiRetry",
         None => "",
     }
 }

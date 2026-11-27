@@ -829,6 +829,7 @@ fn token_hello(device_id: &str, token: &str) -> pb::Hello {
         session_id: new_id(),
         resume: Vec::new(),
         client_nonce: Vec::new(),
+        echoes: false,
     }
 }
 

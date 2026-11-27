@@ -81,10 +81,9 @@ public struct OrganizationForm: Equatable, Sendable {
         if OrganizationForm.hasControlCharacter(gitName) || OrganizationForm.hasControlCharacter(gitEmail) {
             return .failure(.gitIdentity)
         }
-        let agents = ["claude", "codex", "acp"]
         for (index, account) in organization.accounts.enumerated() {
             let accountName = account.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if accountName.isEmpty || !agents.contains(account.agent) {
+            if accountName.isEmpty || !AgentKinds.ids.contains(account.agent) {
                 return .failure(.account(index: index))
             }
         }

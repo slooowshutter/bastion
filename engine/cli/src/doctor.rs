@@ -351,7 +351,8 @@ fn chats(paths: &Paths) -> Check {
     }
 }
 
-/// The database opens, and its version is the one of this build.
+/// The database opens, and its version is the one of this build, or a
+/// newer one that this build uses as it is (CONTRACTS-2.md 2.1).
 fn store(paths: &Paths) -> Check {
     let path = paths.store();
     if !path.exists() {
@@ -360,9 +361,19 @@ fn store(paths: &Paths) -> Check {
             format!("no store at {}. Did an engine of part 2 ever run on this root?", path.display()),
         );
     }
-    match pitwall_store::Store::open_read_only(&path).and_then(|store| store.version()) {
-        Ok(version) if version == pitwall_store::SCHEMA_VERSION => check("store", true, format!("the store has version {version}")),
-        Ok(version) => failed(
+    let read = pitwall_store::Store::open_read_only(&path).and_then(|store| Ok((store.version()?, store.check_newer())));
+    match read {
+        Ok((version, _)) if version == pitwall_store::SCHEMA_VERSION => check("store", true, format!("the store has version {version}")),
+        Ok((version, Ok(()))) if version > pitwall_store::SCHEMA_VERSION => check(
+            "store",
+            true,
+            format!(
+                "the store has version {version}, from a newer build. Its changes after version {} only add: this build uses it as it is",
+                pitwall_store::SCHEMA_VERSION
+            ),
+        ),
+        Ok((_, Err(error))) => failed("store", error),
+        Ok((version, Ok(()))) => failed(
             "store",
             format!(
                 "the store has version {version}, and this build knows version {}",
@@ -1015,5 +1026,34 @@ mod tests {
         std::fs::set_permissions(paths.moves(), std::fs::Permissions::from_mode(0o700)).expect("mode");
         // As root nothing is refused; the store is missing then, which fails too.
         assert!(!result.ok, "{result:?}");
+    }
+
+    /// CONTRACTS-2.md 2.1: an older build on a store whose newer
+    /// migrations only add is green; one that does not only add is not. The
+    /// newer build is `sqlite3` writing its row and its `user_version`.
+    #[test]
+    fn e1902_the_store_check_of_an_older_build_on_a_newer_store() {
+        let (_dir, paths) = e810_root();
+        drop(pitwall_store::Store::open(&paths.store(), 1).expect("store"));
+        let next = pitwall_store::SCHEMA_VERSION + 1;
+        let newer = |additive: u8| {
+            let sql = format!(
+                "INSERT OR REPLACE INTO schema_migrations VALUES ({next}, '0099_later.sql', 'ab', {additive}, 'newer', 1); PRAGMA user_version = {next};"
+            );
+            let done = std::process::Command::new("/usr/bin/sqlite3")
+                .arg(paths.store())
+                .arg(sql)
+                .status()
+                .expect("sqlite3 runs");
+            assert!(done.success());
+        };
+        newer(1);
+        let found = store(&paths);
+        assert!(found.ok, "{found:?}");
+        assert!(found.detail.contains(&format!("version {next}, from a newer build")), "{found:?}");
+        newer(0);
+        let found = store(&paths);
+        assert!(!found.ok, "{found:?}");
+        assert!(found.detail.contains("(0099_later.sql) does not only add"), "{found:?}");
     }
 }

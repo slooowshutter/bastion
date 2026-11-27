@@ -22,6 +22,7 @@ let package = Package(
                 "PitwallKit",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
+            exclude: ["Settings/Vault/README.md"],
             resources: [.copy("Resources/Fixtures")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),

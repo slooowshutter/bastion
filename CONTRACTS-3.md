@@ -87,8 +87,9 @@ The table `chat` (section 9) and the message `Chat` of the schema.
 | `pending_approvals` | How many approvals wait |
 | `queued` | How many accepted prompts wait in the queue |
 | `created_ms`, `active_ms` | `active_ms` is the time of the newest record |
+| `retry` | To-do 24: the newest `api_retry` of the model request that the agent retries now, unset when it retries nothing (5.11) |
 
-The chats are a part of the `host` stream: `HostSnapshot.chats`, and the events `chat_upserted` and `chat_removed`. `chat_upserted` is sent when `state`, `title`, `model`, `effort`, `account`, `native_session_id`, `pending_approvals` or `queued` changes, and not for each event of the chat (`last_seq` and `active_ms` in it are those of that moment).
+The chats are a part of the `host` stream: `HostSnapshot.chats`, and the events `chat_upserted` and `chat_removed`. `chat_upserted` is sent when `state`, `title`, `model`, `effort`, `account`, `native_session_id`, `pending_approvals`, `queued` or `retry` changes, and not for each event of the chat (`last_seq` and `active_ms` in it are those of that moment).
 
 ### 3.2 The account of a chat
 
@@ -157,6 +158,7 @@ Every `AgentEvent` has: `seq`, `ts_ms` (the time of its record), `turn_id` (empt
 | `system` `init` | `session_started`: the session ID, the version, the model, the permission mode, the tools, the slash commands, the capabilities. Sent for each `init` frame: Claude prints one for each turn, and after a model change it carries the new model. No path of the frame is taken |
 | `system` `session_state_changed`, `system` `status` | None. The state of a chat comes from the notes and the frames of this table (6.1), not from these frames: the agent prints them only with a variable in its environment |
 | `system` `thinking_tokens` | Transient: `item_delta` on the reasoning item that streams, channel `REASONING`, with no text and `estimated_tokens`. None when no reasoning item streams |
+| `system` `api_retry` | To-do 24: `api_retry` with `attempt`, `max_retries`, `retry_delay_ms`, `error_status` (0 for `null`) and `error`, as they are; `message` empty (5.11) |
 | `system`, another subtype | `raw` |
 | `stream_event` `message_start` | None. The decoder keeps its message ID for the transient IDs |
 | `stream_event` `content_block_start` | Transient `item_started`: a `text` block is an `assistant_text` item, `thinking` is `reasoning`, `tool_use` is `tool_call` with the name and the status `PENDING` |
@@ -251,6 +253,30 @@ The skeleton of the cards found these open points. The tests and the doc comment
 
 12. From the builder of the decoder: the text of a `control_response` with `error` is the key `response.error` of the frame (no fixture has one). A model whose `modelUsage` leaves a key out keeps its last known total for that key as the base of the next difference.
 
+### 5.11 Retries (to-do 24, cards E1901 and A1901)
+
+The agent retries a model request that failed for a short-lived reason by itself, and says so for each try. The engine shows it and adds no retry loop of its own: a loop over the agent's loop multiplies the tries.
+
+1. **The event.** `api_retry` (`ApiRetry`, arm 29 of `AgentEvent`) is stored: PLAN.md section 4 keeps each retry. `attempt` is the try that comes next and `max_retries` the tries in all, 0 when the agent gave no count. `retry_delay_ms` is the wait before that try, 0 when not known. `error_status` is the HTTP status of the request that failed, 0 when the connection broke before an answer. `error` is the error as the agent gave it, for the detail of the line. `message` holds the agent's own words for the line, when it has some. `error` and `message` are cut at `EVENT_TEXT_MAX_BYTES`.
+2. **Claude.** One `api_retry` for each `system` `api_retry` frame (the row of 5.3). `error` is Claude's kind of error (`overloaded`, `rate_limit`, `authentication_failed`). Part 12 still makes each such frame a child of the step `first_reply` of a start (CONTRACTS-12.md 2.2).
+3. **Codex.** An `error` notification with `willRetry` true gives its `notice` (CONTRACTS-5.md 6.2), then an `api_retry`: `attempt` and `max_retries` from the first `<n>/<m>` of its text ("Reconnecting... 2/5"), else 0 and 0; `error_status` from `httpStatusCode` of its `codexErrorInfo`, else 0; `retry_delay_ms` 0; `error` its `additionalDetails`, else its text; `message` its text.
+4. **The end.** The next frame of the model ends the retry: an item event (also a transient one: the first text that streams), `turn_completed` or `session_exited`. No timer, in the engine or in the app. A turn that dies after the last try ends with an error, and the chat offers Retry, as before (7.4).
+5. **`Chat.retry`.** The newest stored `api_retry` of the chat, until the end of rule 4. The engine sends `chat_upserted` when it changes, also when a transient event ends it. It is never stored: after a restart of the engine it is unset.
+6. **`CLAUDE_CODE_MAX_RETRIES`.** A Claude process starts with `CLAUDE_CODE_MAX_RETRIES` = `CLAUDE_MAX_RETRIES` (15, the most that Claude Code takes), so a short outage costs no turn. When the engine's own environment sets it, that value is passed on: the owner chose it. It is the one `CLAUDE_CODE_*` variable of the engine that 6.2 does not remove.
+7. **The app.** The chat shows one line under its last message, in the color of a warning, while the newest try has `retry_delay_ms` at least `RETRY_SHOW_DELAY` or `attempt` at least `RETRY_SHOW_ATTEMPT`, so a retry that works in a second does not flash. "Retrying (3/10) · Anthropic is overloaded · next try in 8 s": the count when the agent gave one; the words of `message`, else of `error_status` (529 "Anthropic is overloaded", 429 "Too many requests", 500 to 599 "Anthropic's server error", 0 "Connection lost"); the seconds count down from `ts_ms` + `retry_delay_ms`. A click shows `error` and the time of each try. The chat keeps its `working` dot, with a small "retrying" mark. With `RETRY_BANNER_CHATS` or more chats retrying at once, one line at the top of the window: "Anthropic is having trouble · N chats are retrying", with a link to status.anthropic.com. No notification for a retry, and nothing in "needs you".
+8. **Protocol 1.** A connection of version 1 gets an `api_retry` as the `raw` event `system/api_retry` that it got before, with the same number.
+
+| Name | Value | For |
+|---|---|---|
+| `CLAUDE_MAX_RETRIES` | 15 | `CLAUDE_CODE_MAX_RETRIES` of a Claude process (rule 6). Engine only |
+| `RETRY_SHOW_DELAY` | 3 s | The app shows the line for a try with at least this wait (rule 7) |
+| `RETRY_SHOW_ATTEMPT` | 2 | The app shows the line from this try on, whatever the wait |
+| `RETRY_BANNER_CHATS` | 2 | Chats retrying at once from which the window shows its top line |
+| `CHAT_RETRY_TEXT_MAX_BYTES` | 512 | `error` and `message` of `Chat.retry` are cut to this, on a character boundary. The stored `api_retry` event keeps the whole text. Engine only |
+| `retryTickSlack` | 0.01 s | Client only: the countdown's timer fires this late, so the second it shows is the new one |
+
+`DECODER_VERSION` is 6 for Claude and 3 for Codex since this section.
+
 ## 6. Sessions (cards E36 and E37)
 
 ### 6.1 States
@@ -278,7 +304,7 @@ The two hub flags are those of section 16.3 (third version).
 - No `--replay-user-messages` (section 14, decision 4).
 - `--append-system-prompt`, `--effort` and `--resume` are documented flags that no fixture recorded. The first run of the real agent by the engine (`tests/chat/smoke-real.sh`, 12 Nov, `claude` 2.1.322 with the owner's own settings) passed with `--append-system-prompt`, `--model` and `--resume`: an answer, a tool question that the owner allowed, and the same session after a restart of the engine. `--effort` did not run yet. That run also showed three frame kinds that no fixture holds, from the owner's hooks and plugins: `system` `hook_started`, `hook_response` and `commands_changed`. They are `raw` events, as the last row of 5.3 says. The contract suite of P3.10 keeps checking.
 - `<claude>`: the value of `claude_path` in `state/settings.json`, else the first `claude` in the `PATH` of the engine.
-- The folder of the process is the folder of the workspace. Its environment is the environment of the engine plus the variables of the workspace (CONTRACTS-2.md 3.4 and 7), with two changes. Every variable of the engine whose name is `CLAUDECODE` or starts with `CLAUDE_CODE_` is removed: an engine that a developer started inside another agent must not pass that agent's settings on. `CLAUDE_CONFIG_DIR` is set or removed by section 3.2. stdin and stdout are pipes. stderr is a pipe that the engine reads into its log with the chat ID, at most `AGENT_STDERR_LINE_MAX` bytes of a line.
+- The folder of the process is the folder of the workspace. Its environment is the environment of the engine plus the variables of the workspace (CONTRACTS-2.md 3.4 and 7), with two changes. Every variable of the engine whose name is `CLAUDECODE` or starts with `CLAUDE_CODE_` is removed: an engine that a developer started inside another agent must not pass that agent's settings on. `CLAUDE_CODE_MAX_RETRIES` is set by 5.11 rule 6. `CLAUDE_CONFIG_DIR` is set or removed by section 3.2. stdin and stdout are pipes. stderr is a pipe that the engine reads into its log with the chat ID, at most `AGENT_STDERR_LINE_MAX` bytes of a line.
 - The process is the leader of its own process group.
 - At the start the engine writes `{"type":"control_request","request_id":"<id>","request":{"subtype":"initialize"}}` and waits for its `control_response`. The owner's `SessionStart` hooks run before that answer (the agent prints `system` `hook_started` and `hook_response` frames), and one can take long (test 13 on the 14, 12 Nov: more than 30 seconds under 20 starts). So the start fails when the agent was silent for `AGENT_INIT_WAIT` while no hook runs (a `hook_started` with no `hook_response` of the same `hook_id`), and in any case at `AGENT_INIT_MAX`. An answer with the subtype `error` fails it at once. A start that failed: the process is stopped (7.3).
 - A line of stdout longer than `JOURNAL_RECORD_MAX_BYTES` is dropped with a warning in the log, and the read goes on at the next line end.

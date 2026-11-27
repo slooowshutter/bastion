@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // Card A18. The rows of a chat: what the chat view draws, as plain values.
 // A view of the Mac app (cards A19 and A20) and, later, of the iPhone app
@@ -387,7 +388,7 @@ public struct TurnEndRow: Equatable, Sendable, Identifiable {
     /// The ID of the entry: `turn-<turn_id>`.
     public var id: String
     public var gapAbove: ChatGap
-    /// `AgentModels.name` of the model of the last `assistantText` item
+    /// `ModelChoices.name` of the model of the last `assistantText` item
     /// with the `turnID` of this entry that has a model. With none: of the
     /// model of the first entry of `usage` of the turn. With none: empty.
     public var model: String
@@ -474,20 +475,26 @@ public struct WorkingRow: Equatable, Sendable, Identifiable {
     /// `start-<start_id>` for the folded line of a start that ended.
     public var id: String
     public var gapAbove: ChatGap
-    /// "Starting Claude" in the state `starting`, "Working" in the state
-    /// `running`. Card A1201: with `start`, its `title`: the label of the
-    /// step that runs ("Connecting MCP servers"), or the folded line
+    /// "Starting <agent>" in the state `starting` (`ChatRows.make` says
+    /// which name), "Working" in the state `running`. Card A1201: with
+    /// `start`, its `title`: the label of the step that runs ("Connecting
+    /// MCP servers"), or the folded line
     /// ("Started in 52 s · slowest: startup hooks 32 s").
     public var text: String
     /// Card A1201. The steps of the start. `nil`: no steps (a Codex or ACP
     /// chat, an engine of an older part), the row of before.
     public var start: StartRow?
+    /// Card A1901. The retry of the agent, while its newest try shows
+    /// (`RetryLine.shows`): the row is the retry line in place of "Working"
+    /// (CONTRACTS-3.md 5.11). `nil`: no retry, or a row with `start`.
+    public var retry: RetryRow?
 
-    public init(id: String, gapAbove: ChatGap, text: String, start: StartRow? = nil) {
+    public init(id: String, gapAbove: ChatGap, text: String, start: StartRow? = nil, retry: RetryRow? = nil) {
         self.id = id
         self.gapAbove = gapAbove
         self.text = text
         self.start = start
+        self.retry = retry
     }
 }
 
@@ -553,8 +560,10 @@ public enum ChatRows {
     ///   start runs (`state.startSteps`, not `done`), whatever the state of
     ///   the chat (CONTRACTS-12.md 8.7: no blank chat while the engine
     ///   prepares). Then its `start` is `StartSteps.row(state.startSteps,
-    ///   eventTsMs: state.startStepsTsMs)` and its text the `title` of
-    ///   that.
+    ///   eventTsMs: state.startStepsTsMs)` with `head` the text of a start
+    ///   with no steps ("Starting <name>", below), and its text the `title`
+    ///   of that. Card A1901: with no start, its `retry` is `state.retry`
+    ///   when its newest try shows (`RetryLine.shows`).
     ///
     /// **The gap above a row** is the first of these that fits:
     /// 1. The first row: `.none`.
@@ -584,11 +593,22 @@ public enum ChatRows {
     /// comes before the first entry whose `tsMs` is above the `tsMs` of the
     /// event; with none, after the rows of every entry and before the
     /// approvals that no tool call holds. Its gap is the one of a notice.
-    public static func make(_ state: ChatState, nestedRuns: [PWAgentEvent], timeZone: TimeZone, locale: Locale) -> [ChatRow] {
-        let formatter = dateFormatter(timeZone: timeZone, locale: locale)
+    ///
+    /// `agents`: the agent list of the host. The `.working` row of the state
+    /// `starting` says "Starting <name>" with `AgentKinds.name(ofAgent:in:)`:
+    /// the `name` of the entry whose `agentID` is the agent of the chat (an
+    /// empty agent is "claude"); with no such entry, the name of the
+    /// built-in entry of that ID ("Claude Code", "Codex", "OpenCode"), else
+    /// the ID.
+    ///
+    /// A long chat that streams is not parsed again at each event: the blocks
+    /// of an item are kept with its text, and only an item whose text
+    /// changed is parsed again.
+    public static func make(_ state: ChatState, nestedRuns: [PWAgentEvent], timeZone: TimeZone, locale: Locale, agents: [PWAgent] = []) -> [ChatRow] {
         func formatTime(_ tsMs: UInt64) -> String {
-            formatter.string(from: Date(timeIntervalSince1970: Double(tsMs) / 1000))
+            time(tsMs, timeZone: timeZone, locale: locale)
         }
+        let lookups = Lookups(state.entries)
 
         var nested: [(tsMs: UInt64, row: NestedRunRow)] = []
         var nestedChats = Set<String>()
@@ -632,14 +652,6 @@ public enum ChatRows {
             }
         }
 
-        // A late assistant item can name the model of an already completed turn.
-        var modelByTurn: [String: String] = [:]
-        for entry in state.entries {
-            if case .item(let item) = entry.body, item.kind == .assistantText, !item.model.isEmpty {
-                modelByTurn[entry.turnID] = item.model
-            }
-        }
-        var restorePoint: UInt32?
         for entry in state.entries {
             placeNested(before: entry.tsMs)
             switch entry.body {
@@ -657,11 +669,10 @@ public enum ChatRows {
                     if item.synthetic {
                         rows.append(.notice(syntheticNotice(item)))
                     } else {
-                        rows.append(.user(userRow(item: item, restorePoint: restorePoint, time: formatTime(entry.tsMs))))
-                        restorePoint = nil
+                        rows.append(.user(userRow(item: item, restorePoint: lookups.restorePoints[entry.id], time: formatTime(entry.tsMs))))
                     }
                 case .assistantText:
-                    let blocks = ChatMarkdown.blocks(item.text)
+                    let blocks = parsed(item.text, key: item.itemID)
                     if !blocks.isEmpty {
                         flush()
                         for (k, block) in blocks.enumerated() {
@@ -683,9 +694,6 @@ public enum ChatRows {
                 row.subject = notice.subject
                 rows.append(.notice(row))
             case .checkpoint(let checkpoint):
-                if checkpoint.kind == .beforePrompt && !checkpoint.restored {
-                    restorePoint = checkpoint.n
-                }
                 if checkpoint.restored {
                     flush()
                     rows.append(.restored(RestoredRow(id: entry.id, gapAbove: .none, n: checkpoint.n, savedAs: checkpoint.savedAs, text: restoredText(checkpoint))))
@@ -693,8 +701,7 @@ public enum ChatRows {
             case .turn(let turn):
                 if let completed = turn.completed {
                     flush()
-                    let model = modelByTurn[entry.turnID] ?? turn.usage.first?.model ?? ""
-                    rows.append(.turnEnd(turnEndRow(entry: entry, model: model, completed: completed, time: formatTime(entry.tsMs))))
+                    rows.append(.turnEnd(turnEndRow(entry: entry, turn: turn, completed: completed, models: lookups.models, time: formatTime(entry.tsMs))))
                 }
             case .start(let steps):
                 flush()
@@ -714,7 +721,8 @@ public enum ChatRows {
         }
 
         let session = state.chat.state
-        if let live = state.startSteps.flatMap({ $0.done ? nil : StartSteps.row($0, eventTsMs: state.startStepsTsMs) }), !live.title.isEmpty {
+        if var live = state.startSteps.flatMap({ $0.done ? nil : StartSteps.row($0, eventTsMs: state.startStepsTsMs) }), !live.title.isEmpty {
+            live.head = starting(state.chat, agents: agents)
             rows.append(.working(WorkingRow(id: "working", gapAbove: .none, text: live.title, start: live)))
         } else if session == .starting || session == .running {
             let quiet = rows.last.map { row -> Bool in
@@ -725,7 +733,12 @@ public enum ChatRows {
                 }
             } ?? false
             if !quiet {
-                rows.append(.working(WorkingRow(id: "working", gapAbove: .none, text: session == .starting ? "Starting Claude" : "Working")))
+                let retry = state.retry.flatMap { RetryLine.shows($0.newest.retry) ? RetryLine.row($0, timeZone: timeZone, locale: locale) : nil }
+                rows.append(
+                    .working(
+                        WorkingRow(
+                            id: "working", gapAbove: .none, text: session == .starting ? starting(state.chat, agents: agents) : "Working",
+                            retry: retry)))
             }
         }
 
@@ -755,7 +768,17 @@ public enum ChatRows {
     /// shows it: the format `h:mm a` of a `DateFormatter` with this time
     /// zone and this locale. "2:21 PM".
     public static func time(_ tsMs: UInt64, timeZone: TimeZone, locale: Locale) -> String {
-        dateFormatter(timeZone: timeZone, locale: locale).string(from: Date(timeIntervalSince1970: Double(tsMs) / 1000))
+        let date = Date(timeIntervalSince1970: Double(tsMs) / 1000)
+        return formatters.withLock { formatters in
+            let key = FormatterKey(timeZone: timeZone, locale: locale)
+            if let formatter = formatters[key] { return formatter.string(from: date) }
+            let formatter = DateFormatter()
+            formatter.dateFormat = "h:mm a"
+            formatter.timeZone = timeZone
+            formatter.locale = locale
+            formatters[key] = formatter
+            return formatter.string(from: date)
+        }
     }
 
     /// How long a turn took. `s` is the whole seconds of `ms` (rounded
@@ -770,21 +793,69 @@ public enum ChatRows {
 
     // MARK: - The rows of one entry
 
-    private static func dateFormatter(timeZone: TimeZone, locale: Locale) -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "h:mm a"
-        formatter.timeZone = timeZone
-        formatter.locale = locale
-        return formatter
+    private struct FormatterKey: Hashable {
+        var timeZone: TimeZone
+        var locale: Locale
+    }
+
+    /// One formatter for each time zone and locale: making one costs more
+    /// than the rest of the rows. It formats under the lock.
+    private static let formatters = OSAllocatedUnfairLock(initialState: [FormatterKey: DateFormatter]())
+
+    /// The blocks of each item that was parsed, with the text they are of,
+    /// by the key of the item. One entry for each item: a text that grows
+    /// replaces its entry.
+    private static let parsedItems = OSAllocatedUnfairLock(initialState: [String: (text: String, blocks: [ChatTextBlock])]())
+
+    /// `ChatMarkdown.blocks(text)`, parsed again only when the text of `key`
+    /// changed since the last call.
+    private static func parsed(_ text: String, key: String) -> [ChatTextBlock] {
+        if let known = parsedItems.withLock({ $0[key] }), known.text == text { return known.blocks }
+        let blocks = ChatMarkdown.blocks(text)
+        parsedItems.withLock { cache in
+            if cache.count >= Limits.parsedChatItemsMax { cache.removeAll(keepingCapacity: true) }
+            cache[key] = (text, blocks)
+        }
+        return blocks
+    }
+
+    /// What some rows look up in the whole chat, found in one pass of the
+    /// entries, so that a long chat is not read again for each row.
+    private struct Lookups {
+        /// `UserRow.restorePoint` of each entry ID. For an ID that two
+        /// entries have, the one of the last.
+        var restorePoints: [String: UInt32] = [:]
+        /// The model of the last `assistantText` item of each turn ID that
+        /// has a model.
+        var models: [String: String] = [:]
+
+        init(_ entries: [ChatEntry]) {
+            var nearest: UInt32?
+            for entry in entries {
+                restorePoints[entry.id] = nearest
+                guard case .item(let item) = entry.body else {
+                    if case .checkpoint(let checkpoint) = entry.body, checkpoint.kind == .beforePrompt, !checkpoint.restored { nearest = checkpoint.n }
+                    continue
+                }
+                if item.kind == .userMessage && !item.synthetic { nearest = nil }
+                if item.kind == .assistantText && !item.model.isEmpty { models[entry.turnID] = item.model }
+            }
+        }
+    }
+
+    /// The text of the `.working` row of a chat that starts (`make`). An
+    /// empty agent is an engine before part 5: always Claude Code.
+    private static func starting(_ chat: PWChat, agents: [PWAgent]) -> String {
+        "Starting \(AgentKinds.name(ofAgent: chat.agent, in: agents))"
     }
 
     private static func userRow(item: PWItem, restorePoint: UInt32?, time: String) -> UserRow {
         var blocks: [ChatTextBlock] = []
         var attachments: [AttachmentChip] = []
-        for block in item.blocks {
+        for (index, block) in item.blocks.enumerated() {
             switch block.block {
             case .text(let text)?:
-                blocks.append(contentsOf: ChatMarkdown.blocks(text))
+                blocks.append(contentsOf: parsed(text, key: "\(item.itemID)/\(index)"))
             case .attachment(let attachment)?:
                 attachments.append(AttachmentChip(name: lastName(attachment.path), path: attachment.path, mediaType: attachment.mediaType))
             case nil:
@@ -840,7 +911,7 @@ public enum ChatRows {
         return NoticeRow(id: item.itemID, gapAbove: .none, level: .info, text: text)
     }
 
-    private static func turnEndRow(entry: ChatEntry, model: String, completed: PWTurnCompleted, time: String) -> TurnEndRow {
+    private static func turnEndRow(entry: ChatEntry, turn: ChatTurn, completed: PWTurnCompleted, models: [String: String], time: String) -> TurnEndRow {
         var isError = false
         let status: String?
         switch completed.status {
@@ -852,8 +923,7 @@ public enum ChatRows {
         default: status = nil
         }
         let duration = completed.hasDurationMs ? duration(completed.durationMs) : ""
-        let name = model.isEmpty ? "" : AgentModels.name(model)
-        return TurnEndRow(id: entry.id, gapAbove: .none, model: name, time: time, duration: duration, status: status, isError: isError)
+        return TurnEndRow(id: entry.id, gapAbove: .none, model: modelName(entry: entry, turn: turn, models: models), time: time, duration: duration, status: status, isError: isError)
     }
 
     /// The status of a failed turn (`TurnEndRow.status`): the word "Failed"
@@ -863,6 +933,12 @@ public enum ChatRows {
         let word = message.prefix { $0.isLetter }
         guard word.lowercased() == "failed" else { return "Failed: \(message)" }
         return "F" + message.dropFirst()
+    }
+
+    private static func modelName(entry: ChatEntry, turn: ChatTurn, models: [String: String]) -> String {
+        if let model = models[entry.turnID] { return ModelChoices.name(model) }
+        if let first = turn.usage.first, !first.model.isEmpty { return ModelChoices.name(first.model) }
+        return ""
     }
 
     private static func restoredText(_ checkpoint: PWCheckpointEvent) -> String {
@@ -1478,67 +1554,5 @@ public struct AgentChoice: Equatable, Sendable, Identifiable {
         self.id = id
         self.name = name
         self.note = note
-    }
-}
-
-/// The models and the efforts of Claude, by name. These are data of the
-/// app, not limits of the protocol, so they are here and not in `Limits`.
-public enum AgentModels {
-    /// The choices of the model picker for the agent `claude`, in order.
-    /// An alias lets the agent pick its newest model of that family.
-    public static let models: [AgentChoice] = [
-        AgentChoice(id: "", name: "Default", note: "The model of your Claude settings"),
-        AgentChoice(id: "fable", name: "Fable 5.2", note: "For the hardest work"),
-        AgentChoice(id: "opus", name: "Opus 5.5", note: "Deep work"),
-        AgentChoice(id: "sonnet", name: "Sonnet 5.5", note: "Everyday work"),
-        AgentChoice(id: "haiku", name: "Haiku 5.5", note: "Fast and light"),
-    ]
-
-    /// The choices of the effort picker, in order: the values of `claude --effort`.
-    public static let efforts: [AgentChoice] = [
-        AgentChoice(id: "", name: "Default", note: ""),
-        AgentChoice(id: "low", name: "Low", note: ""),
-        AgentChoice(id: "medium", name: "Medium", note: ""),
-        AgentChoice(id: "high", name: "High", note: ""),
-        AgentChoice(id: "xhigh", name: "Extra high", note: ""),
-        AgentChoice(id: "max", name: "Max", note: ""),
-    ]
-
-    /// The name of a model for the owner. The first of these that fits:
-    /// 1. An `id` of `models` (the empty text too): the name of that choice.
-    /// 2. The form `claude-<family>-<major>`, `claude-<family>-<major>-<minor>`,
-    ///    or one of the two with `-<date>` at its end. The parts are what
-    ///    is between the "-". The family is only letters. Major and minor
-    ///    are 1 or 2 digits each. The date is 8 digits. It gives the family
-    ///    with its first letter in upper case, a space, and
-    ///    "<major>.<minor>" or "<major>": `claude-opus-5-5` "Opus 5.5",
-    ///    `claude-haiku-4-5-20251001` "Haiku 4.5", `claude-sonnet-4-20250514`
-    ///    "Sonnet 4".
-    /// 3. Any other text: as it is.
-    public static func name(_ modelID: String) -> String {
-        if let choice = models.first(where: { $0.id == modelID }) { return choice.name }
-        let parts = modelID.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count >= 3, parts[0] == "claude" else { return modelID }
-        var core = parts
-        if core.count >= 4, let last = core.last, last.count == 8, last.allSatisfy(\.isNumber) {
-            core.removeLast()
-        }
-        guard core.count == 3 || core.count == 4 else { return modelID }
-        let family = core[1]
-        let major = core[2]
-        guard !family.isEmpty, family.allSatisfy(\.isLetter), (1...2).contains(major.count), major.allSatisfy(\.isNumber) else { return modelID }
-        var result = String(family.prefix(1)).uppercased() + String(family.dropFirst()) + " " + major
-        if core.count == 4 {
-            let minor = core[3]
-            guard (1...2).contains(minor.count), minor.allSatisfy(\.isNumber) else { return modelID }
-            result += "." + minor
-        }
-        return result
-    }
-
-    /// The name of an effort for the owner: the name of the choice of
-    /// `efforts` with this `id` (the empty text too). Any other text: as it is.
-    public static func effortName(_ effort: String) -> String {
-        efforts.first(where: { $0.id == effort })?.name ?? effort
     }
 }

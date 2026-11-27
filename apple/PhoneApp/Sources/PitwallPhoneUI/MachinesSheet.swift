@@ -5,6 +5,10 @@ import SwiftUI
 // a tap on the host pill of the workspaces opens every machine this phone
 // knows: each paired Mac with its state now, and this iPhone. A Mac that does
 // not answer shows its row of 5.3 with "Try again" under it.
+// Card A1702 (CONTRACTS-17.md 2.4 rule 3): a Mac whose engine is too old
+// for this phone (row 24) needs an update, which only its Mac can make: its
+// row says so, with the line of what to do and its "Try again", in place of
+// the row of 5.3 that would say the same once more.
 
 private typealias C = PhoneTheme.Color
 private typealias N = PhoneTheme.NewWorkspace
@@ -40,19 +44,28 @@ struct PhoneMachineRow: Identifiable, Equatable, Sendable {
         return host.state == .ready ? .connected : .connecting
     }
 
-    /// The Mac shows its row of 5.3 under it.
+    /// The Mac shows its row of 5.3 under it, or its line of an update.
     var isDown: Bool {
         if case .problem = link { return true }
         return false
     }
 
-    /// "Connected", "Connecting…" or "Not connected".
+    /// Card A1702. Its engine is older than this phone (row 24): an update that only its Mac can make.
+    var needsUpdate: Bool { link == .problem(.updateHost) }
+
+    /// "Connected", "Connecting…", "Not connected" or "Needs an update".
     var stateWord: String {
         switch link {
         case .connected: "Connected"
         case .connecting: "Connecting…"
+        case .problem(.updateHost): "Needs an update"
         case .problem: "Not connected"
         }
+    }
+
+    /// Card A1702. What to do for a Mac that needs an update, under its state; nil for any other.
+    var updateLine: String? {
+        needsUpdate ? "Update Bastion on \(machine.name) from your Mac." : nil
     }
 
     var stateColor: Color {
@@ -75,7 +88,7 @@ struct PhoneMachineRow: Identifiable, Equatable, Sendable {
 
     /// What VoiceOver reads for the row.
     var spoken: String {
-        [machine.name, stateWord, address, workLine].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        [machine.name, stateWord, address, workLine, updateLine].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
 
@@ -85,58 +98,47 @@ struct MachinesSheet: View {
     var actions = WorkspacesActions.none
 
     @Environment(\.dismiss) private var dismiss
+    /// Part 20: the Network sheet is open over this one.
+    @State private var showingNetwork = false
 
     var body: some View {
         VStack(spacing: 0) {
-            head
+            MachinesSheetHead { dismiss() }
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    WorkspaceGroupHead(title: "Macs", count: machines.count, first: true)
-                    ForEach(machines) { mac in
-                        MachineRowView(
-                            glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: mac.stateWord,
-                            stateColor: mac.stateColor, pulses: mac.link == .connecting, address: mac.address, workLine: mac.workLine
-                        )
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(mac.spoken)
-                        .accessibilityIdentifier("machines.row.\(mac.recordID)")
-                        if case .problem(let row) = mac.link {
-                            PairedHostRowView(
-                                row: PairedHostRow(recordID: mac.recordID, name: mac.machine.name, row: row), actions: actions, backdrop: C.surface)
-                        }
-                    }
-                    WorkspaceGroupHead(title: "Phones", count: 1, first: false)
-                    MachineRowView(
-                        glyph: "iphone", tint: C.soft, name: "This iPhone", stateWord: "Screen only", stateColor: C.mute, pulses: false, address: "",
-                        workLine: "Work runs on your Macs"
-                    )
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("This iPhone, screen only. Work runs on your Macs.")
-                    .accessibilityIdentifier("machines.thisPhone")
-                }
+                MachinesSheetList(machines: machines, actions: actions, openNetwork: { showingNetwork = true })
             }
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.surface.ignoresSafeArea())
-        // A Mac that does not answer adds its card: the half sheet would cut the list.
-        .presentationDetents(machines.contains(where: \.isDown) ? [.large] : [.medium, .large])
+        // Card A1903: each connected Mac's health, read as the sheet opens.
+        .task { actions.machineHealth?.readAll(machines) }
+        // A Mac that does not answer adds its card, and each Mac its health (card A1903): the half sheet would cut the list.
+        .presentationDetents(machines.contains(where: \.isDown) || actions.machineHealth != nil ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showingNetwork) {
+            if let network = actions.network { NetworkSheet(machines: machines, network: network) }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.machines")
     }
+}
 
-    private var head: some View {
+/// The title of the sheet and its "Done".
+struct MachinesSheetHead: View {
+    var done: () -> Void
+
+    var body: some View {
         HStack(spacing: 0) {
             Text("Machines")
                 .phoneFont(N.titleSize, .semibold)
                 .foregroundStyle(C.text)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: N.gap)
-            Button("Done") { dismiss() }
+            Button("Done", action: done)
                 .phoneFont(N.cancelSize, .medium)
                 .foregroundStyle(C.soft)
                 .frame(minHeight: PhoneTheme.Metric.tap)
@@ -149,8 +151,59 @@ struct MachinesSheet: View {
     }
 }
 
+/// The list of the sheet: the Macs, each with its row of 5.3 when it does not answer and its health (card A1903),
+/// then this iPhone. Its own view, so a picture draws it with no scroll view (card A1903).
+struct MachinesSheetList: View {
+    var machines: [PhoneMachineRow]
+    var actions: WorkspacesActions
+    /// Part 20: "Network speed", under the Macs; shown when `actions.network` is there.
+    var openNetwork: @MainActor () -> Void = {}
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            WorkspaceGroupHead(title: "Macs", count: machines.count, first: true)
+            ForEach(machines) { mac in
+                // Card A1903: a Mac gone while it restarts says so, not "Not connected".
+                let track = actions.machineHealth?.entry(mac.recordID).track
+                let restarting = track?.leftAt != nil && track?.backHealth == nil
+                MachineRowView(
+                    glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: restarting ? "Restarting…" : mac.stateWord,
+                    stateColor: restarting ? C.blue : mac.stateColor, pulses: restarting || mac.link == .connecting, address: mac.address,
+                    workLine: mac.workLine, note: mac.updateLine
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(mac.spoken)
+                .accessibilityIdentifier("machines.row.\(mac.recordID)")
+                // Card A1702: a Mac that needs an update can be tried again, in the place of the row of its problem.
+                // Card A1903: a Mac that went away while it restarts shows its restart, not "Can't reach".
+                if mac.needsUpdate {
+                    MachineTryAgain(recordID: mac.recordID) { actions.tryAgain(mac.recordID) }
+                } else if case .problem(let row) = mac.link, actions.machineHealth?.entry(mac.recordID).track.leftAt == nil {
+                    PairedHostRowView(
+                        row: PairedHostRow(recordID: mac.recordID, name: mac.machine.name, row: row), actions: actions, backdrop: C.surface)
+                }
+                if let health = actions.machineHealth {
+                    MachineHealthPanel(store: health, mac: mac)
+                }
+            }
+            if actions.network != nil, !machines.isEmpty {
+                NetworkEntryRow(tap: openNetwork)
+            }
+            WorkspaceGroupHead(title: "Phones", count: 1, first: false)
+            MachineRowView(
+                glyph: "iphone", tint: C.soft, name: "This iPhone", stateWord: "Screen only", stateColor: C.mute, pulses: false, address: "",
+                workLine: "Work runs on your Macs"
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("This iPhone, screen only. Work runs on your Macs.")
+            .accessibilityIdentifier("machines.thisPhone")
+        }
+    }
+}
+
 /// One machine: its glyph in a rounded square of its color, its name, its
-/// state with a dot, its address, and what runs on it.
+/// state with a dot, its address, and what runs on it. Card A1702: or what
+/// to do for it (`note`), a step brighter.
 private struct MachineRowView: View {
     var glyph: String
     var tint: Color
@@ -160,6 +213,7 @@ private struct MachineRowView: View {
     var pulses: Bool
     var address: String
     var workLine: String?
+    var note: String? = nil
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -185,8 +239,11 @@ private struct MachineRowView: View {
                     .lineLimit(1)
                 HStack(spacing: W.machineGap) {
                     PhoneDot(color: stateColor, size: W.machineDot, pulses: pulses)
+                    // Card A1702: the state stays on one line ("Needs an update" is the longest); the address gives way.
                     Text(stateWord)
                         .foregroundStyle(stateColor)
+                        .lineLimit(1)
+                        .layoutPriority(1)
                     if !address.isEmpty {
                         Text(verbatim: "· \(address)")
                             .foregroundStyle(C.mute)
@@ -201,12 +258,53 @@ private struct MachineRowView: View {
                         .foregroundStyle(C.mute)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let note {
+                    // The name of a host: shown as text, never read as Markdown (9.4).
+                    Text(verbatim: note)
+                        .phoneFont(W.detailSize)
+                        .foregroundStyle(C.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.vertical, W.rowVertical)
         .frame(maxWidth: .infinity, minHeight: W.rowMinHeight, alignment: .leading)
+    }
+}
+
+/// Card A1702. "Try again" of a Mac that needs an update, under its line and in line with its name: the first
+/// button of a row of 5.3 (`PairedHostRowView`), which calls `actions.tryAgain` as that one does, under the same
+/// identifier. A new try finds the Mac updated, or the same row again.
+private struct MachineTryAgain: View {
+    var recordID: String
+    var tap: @MainActor () -> Void
+
+    @Environment(\.dynamicTypeSize) private var setting
+
+    private typealias A = PhoneTheme.Approval
+
+    var body: some View {
+        let factor = PhoneTheme.factor(setting)
+        Button(action: tap) {
+            Text(PairingTexts.tryAgain)
+                .phoneFont(W.pillSize, .semibold)
+                .foregroundStyle(C.bg)
+                .lineLimit(1)
+                .padding(.horizontal, A.inside)
+                .phoneMinHeight(W.pillHeight * max(1, factor), text: W.pillSize)
+                .background(Capsule().fill(C.text))
+                .clipShape(Capsule())
+                .tapTarget(height: W.pillHeight)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(PairingTexts.tryAgain)
+        .accessibilityIdentifier("host-row.\(recordID).\(PairedHostRowView.identifier(PairingTexts.tryAgain))")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, PhoneTheme.Metric.side + (M.glyph * factor) + M.glyphGap)
+        .padding(.trailing, PhoneTheme.Metric.side)
+        .padding(.bottom, W.rowVertical)
     }
 }
 

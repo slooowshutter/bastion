@@ -731,7 +731,7 @@ async fn e44_push_branch_answers_with_the_open_pull_request_of_the_branch() {
         w.calls(),
         [
             "[pr][list][--repo][acme/app][--head][caracas][--state][open][--json][number,url,isDraft,isCrossRepository,headRefName]",
-            "[pr][view][12][--repo][acme/app][--json][statusCheckRollup]",
+            "[pr][view][12][--repo][acme/app][--json][statusCheckRollup,mergeable]",
         ]
     );
     // `gh` ran in the worktree, with the login that the engine gave.
@@ -801,6 +801,9 @@ async fn e44_create_pushes_the_branch_and_makes_the_pull_request() {
             checks_passed: 0,
             checks_failed: 0,
             checks_pending: 1,
+            conflicts: false,
+            review_decision: String::new(),
+            merge_state: String::new(),
         }
     );
     assert_eq!(branch_at(&w.origin, "caracas"), Some(head), "the branch was pushed first");
@@ -818,7 +821,7 @@ async fn e44_create_pushes_the_branch_and_makes_the_pull_request() {
     assert!(calls[1].ends_with("][--draft]"), "{}", calls[1]);
     assert_eq!(
         calls[2],
-        "[pr][view][7][--repo][acme/app][--json][number,url,state,isDraft,statusCheckRollup]"
+        "[pr][view][7][--repo][acme/app][--json][number,url,state,isDraft,statusCheckRollup,mergeable]"
     );
     // The body went through a private file, which is gone.
     assert_eq!(std::fs::read_to_string(w.gh.join("body")).expect("the body"), body);
@@ -1019,7 +1022,7 @@ async fn e44_a_round_reads_the_list_and_the_checks_of_the_watched_branches() {
             format!(
                 "[pr][list][--repo][acme/app][--state][all][--limit][{PR_LIST_MAX}][--json][number,url,state,isDraft,headRefName,isCrossRepository,updatedAt]"
             ),
-            "[pr][view][12][--repo][acme/app][--json][statusCheckRollup]".to_string(),
+            "[pr][view][12][--repo][acme/app][--json][statusCheckRollup,mergeable]".to_string(),
         ]
     );
     // `gh` ran in the main folder, with the login of the project.
@@ -1033,6 +1036,32 @@ async fn e44_a_round_reads_the_list_and_the_checks_of_the_watched_branches() {
     assert_eq!(
         round(&w.tools, &w.main, &w.env, REPO, &branches, &w.tmp).await.expect("a round"),
         HashMap::new()
+    );
+}
+
+/// CONTRACTS-6.md 5.6 rule 2: `mergeable` of the same `gh pr view` sets
+/// `conflicts` of an open PR, and only of an open one.
+#[tokio::test(flavor = "multi_thread")]
+async fn e44c_a_round_marks_an_open_pull_request_with_conflicts() {
+    let w = World::new();
+    let list = json!([listed(12, "caracas", "OPEN", "2026-11-12T10:00:00Z")]);
+    write(&w.gh.join("list.json"), &list.to_string());
+    write(&w.gh.join("view.json"), r#"{"statusCheckRollup":[],"mergeable":"CONFLICTING"}"#);
+    let branches = ["caracas".to_string()];
+    let found = round(&w.tools, &w.main, &w.env, REPO, &branches, &w.tmp).await.expect("a round");
+    assert!(found.get("caracas").is_some_and(|pr| pr.conflicts), "{found:?}");
+
+    write(&w.gh.join("view.json"), r#"{"statusCheckRollup":[],"mergeable":"UNKNOWN"}"#);
+    let found = round(&w.tools, &w.main, &w.env, REPO, &branches, &w.tmp).await.expect("a round");
+    assert!(found.get("caracas").is_some_and(|pr| !pr.conflicts), "{found:?}");
+
+    let list = json!([listed(12, "caracas", "MERGED", "2026-11-12T10:00:00Z")]);
+    write(&w.gh.join("list.json"), &list.to_string());
+    write(&w.gh.join("view.json"), r#"{"statusCheckRollup":[],"mergeable":"CONFLICTING"}"#);
+    let found = round(&w.tools, &w.main, &w.env, REPO, &branches, &w.tmp).await.expect("a round");
+    assert!(
+        found.get("caracas").is_some_and(|pr| !pr.conflicts),
+        "a merged PR has no conflicts: {found:?}"
     );
 }
 

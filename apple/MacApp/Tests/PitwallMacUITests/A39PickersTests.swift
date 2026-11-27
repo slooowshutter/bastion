@@ -148,16 +148,18 @@ private func itemView(_ menu: NSMenu?, holding id: String) -> NSView? {
     page.addSubview(composer)
     try shoot(page, size: NSSize(width: Theme.Metric.referenceSize.width, height: composer.preferredHeight), as: "a39-opencode.png")
 
-    // No `effort`: no effort picker. Claude Code without `model_list`: the picker of part 3.
+    // No `effort`: no effort picker. Claude Code without `model_list` (an older engine): the host's
+    // list all the same (the owner approved replacing the app's own list, 25 Nov 2026: the fixture's).
     bench.set { $0.capabilities = ["model_list"] }
     #expect(find(composer, ComposerID.effort) == nil || !isShown(composer, ComposerID.effort))
     bench.set {
         $0.capabilities = ["images", "effort", "deny_message", "account", "limits"]
+        $0.modelList = .loaded(AgentSamples.claudeModels)
         $0.modelID = "opus"
         $0.effort = "xhigh"
     }
-    #expect(choiceItems(menuOf(composer, ComposerID.model)).map(\.id) == AgentModels.models.map(\.id))
-    #expect(choiceItems(menuOf(composer, ComposerID.effort)).map(\.id) == AgentModels.efforts.map(\.id))
+    #expect(choiceItems(menuOf(composer, ComposerID.model)).map(\.id) == ["", "fable", "opus", "sonnet", "haiku"])
+    #expect(choiceItems(menuOf(composer, ComposerID.effort)).map(\.id) == ["", "low", "medium", "high", "xhigh", "max"])
 }
 
 @MainActor @Test func a39_aPictureGoesAsItsPathWithoutImages() throws {

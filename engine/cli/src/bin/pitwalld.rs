@@ -125,6 +125,10 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
     })?;
 
     let devices = DeviceStore::open(&paths.devices_file()).map_err(|e| e.message)?;
+    // Part 20 (CONTRACTS-8.md 20.1): the host reads its tailnet with the same program.
+    if let Some((_, _, identity, _)) = &tailnet {
+        devices.links().set_program(identity.program());
+    }
     make_cli_token(&paths, &devices)?;
     // The host key: loaded or made now, so a key file that does not parse
     // stops the engine at its start (CONTRACTS-7.md 3.1).
@@ -356,7 +360,7 @@ async fn accept_local(listener: LocalListener, host: Host) -> LocalListener {
             }
             Err(error) => {
                 tracing::warn!(%error, "the local socket did not take a connection");
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                tokio::time::sleep(limits::ACCEPT_RETRY_WAIT).await;
             }
         }
     }

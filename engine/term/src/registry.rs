@@ -363,6 +363,8 @@ struct Terminal {
 struct StoredResult {
     at_ms: u64,
     result: pb::CommandResult,
+    /// The store has it. A result is written there once.
+    saved: bool,
 }
 
 /// Everything that one lock guards.
@@ -419,7 +421,12 @@ impl Registry {
     /// an empty state.
     pub async fn load(options: RegistryOptions) -> Result<Registry, EngineError> {
         let (loaded, starts, host_id) = match &options.store {
-            Some(store) => load_from_store(store, &options)?,
+            Some(store) => {
+                let (store, paths, ttl) = (store.clone(), options.paths.clone(), options.result_ttl);
+                tokio::task::spawn_blocking(move || load_from_store(&store, &paths, ttl))
+                    .await
+                    .map_err(|error| EngineError::internal("the start of the store did not run", error))??
+            }
             None => {
                 let (loaded, existed) = read_state_file(&options.paths.state_file()).await?;
                 let starts = if existed { loaded.starts.saturating_add(1) } else { 1 };
@@ -445,6 +452,7 @@ impl Registry {
                         StoredResult {
                             at_ms: record.at_ms,
                             result,
+                            saved: true,
                         },
                     );
                 }
@@ -544,7 +552,7 @@ impl Registry {
                 return stored.result.clone();
             }
         }
-        match self.stored_in_store(&command_id) {
+        match self.stored_in_store(&command_id).await {
             Ok(Some(stored)) => return stored,
             Ok(None) => {}
             Err(error) => return error_result(command_id, error),
@@ -552,7 +560,7 @@ impl Registry {
         let Some(body) = command.body else {
             return error_result(command_id, EngineError::invalid("the command has no body"));
         };
-        let stored = matches!(&body, Body::OpenTerminal(_) | Body::CloseTerminal(_));
+        let stored = body.rule().registry_stored;
         let result = match body {
             Body::OpenTerminal(open) => self.open_terminal(command_id.clone(), open).await,
             Body::ResizeTerminal(resize) => self.resize_terminal(command_id.clone(), resize).await,
@@ -581,6 +589,7 @@ impl Registry {
                     StoredResult {
                         at_ms: now_ms(),
                         result: result.clone(),
+                        saved: false,
                     },
                 );
             }
@@ -660,7 +669,7 @@ impl Registry {
     /// the next start gives it a new shell.
     pub async fn shutdown(&self) {
         let _gate = self.inner.gate.lock().await;
-        let (sessions, data) = {
+        let (sessions, terminals) = {
             let mut state = self.lock_state();
             state.shutting_down = true;
             let sessions: Vec<(TerminalSession, bool)> = state
@@ -668,7 +677,7 @@ impl Registry {
                 .values()
                 .map(|terminal| (terminal.session.clone(), terminal.kept))
                 .collect();
-            (sessions, collect(&state))
+            (sessions, terminal_records(&state))
         };
         // With a Keeper that holds a terminal: no signal. The session stops
         // reading, logs what it read with the clean-stop marker, and the
@@ -692,7 +701,7 @@ impl Registry {
         while stops.join_next().await.is_some() {}
         // The state from before the stop: a terminal that ran then is
         // adopted at the next start, or gets a new process.
-        self.write(Some(data)).await;
+        self.write(Some(terminals)).await;
     }
 
     async fn open_terminal(&self, command_id: String, open: pb::OpenTerminal) -> pb::CommandResult {
@@ -1127,21 +1136,20 @@ impl Registry {
         self.write(None).await;
     }
 
-    /// Writes `data`, or the state of this moment when there is none: to the
-    /// store when the registry has one, else to the state file.
-    async fn write(&self, data: Option<StateFileData>) {
+    /// Writes `terminals`, or those of this moment when there are none, with
+    /// the stored results: to the store when the registry has one, else to
+    /// the state file.
+    async fn write(&self, terminals: Option<Vec<TerminalRecord>>) {
         let _writing = self.inner.write_lock.lock().await;
-        let data = data.unwrap_or_else(|| {
-            let state = self.lock_state();
-            collect(&state)
-        });
-        if let Some(store) = &self.inner.options.store {
-            let ttl = self.inner.options.result_ttl.as_millis() as u64;
-            if let Err(error) = write_to_store(store, &data, ttl) {
-                tracing::error!(%error, "the terminals cannot be written to the store");
-            }
+        if let Some(store) = self.inner.options.store.clone() {
+            self.write_to_store(store, terminals).await;
             return;
         }
+        let data = {
+            let state = self.lock_state();
+            let terminals = terminals.unwrap_or_else(|| terminal_records(&state));
+            collect(&state, terminals)
+        };
         let bytes = match serde_json::to_vec_pretty(&data) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -1159,21 +1167,66 @@ impl Registry {
         }
     }
 
+    /// Makes the store hold the terminals, and the results that it does not
+    /// have yet. On a blocking thread: SQLite waits for the disk.
+    async fn write_to_store(&self, store: SharedStore, terminals: Option<Vec<TerminalRecord>>) {
+        let (rows, results) = {
+            let state = self.lock_state();
+            let terminals = terminals.unwrap_or_else(|| terminal_records(&state));
+            let rows: Vec<TerminalRow> = terminals.iter().map(TerminalRecord::to_row).collect();
+            let results: Vec<(String, u64, Vec<u8>)> = state
+                .results
+                .iter()
+                .filter(|(_, stored)| !stored.saved)
+                .map(|(command_id, stored)| (command_id.clone(), stored.at_ms, stored.result.encode_to_vec()))
+                .collect();
+            (rows, results)
+        };
+        let ttl = self.inner.options.result_ttl.as_millis() as u64;
+        let written = tokio::task::spawn_blocking(move || {
+            let store = store
+                .lock()
+                .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
+            store.sync_terminals_with_ttl(&rows, &results, ttl)?;
+            Ok::<_, EngineError>(results)
+        })
+        .await;
+        match written {
+            Ok(Ok(results)) => {
+                let mut state = self.lock_state();
+                for (command_id, at_ms, _) in results {
+                    if let Some(stored) = state.results.get_mut(&command_id)
+                        && stored.at_ms == at_ms
+                    {
+                        stored.saved = true;
+                    }
+                }
+            }
+            Ok(Err(error)) => tracing::error!(%error, "the terminals cannot be written to the store"),
+            Err(error) => tracing::error!(%error, "the write of the terminals to the store did not run"),
+        }
+    }
+
     /// A result that an engine before this one stored.
-    fn stored_in_store(&self, command_id: &str) -> Result<Option<pb::CommandResult>, EngineError> {
-        let Some(store) = &self.inner.options.store else {
+    async fn stored_in_store(&self, command_id: &str) -> Result<Option<pb::CommandResult>, EngineError> {
+        let Some(store) = self.inner.options.store.clone() else {
             return Ok(None);
         };
         let ttl = self.inner.options.result_ttl.as_millis() as u64;
-        let bytes = store
-            .lock()
-            .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?
-            .stored_result(command_id, now_ms(), ttl)?;
-        bytes
-            .map(|bytes| {
-                pb::CommandResult::decode(bytes.as_slice()).map_err(|error| EngineError::internal("a stored command result", error))
-            })
-            .transpose()
+        let command_id = command_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let store = store
+                .lock()
+                .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
+            store
+                .stored_result(&command_id, now_ms(), ttl)?
+                .map(|bytes| {
+                    pb::CommandResult::decode(bytes.as_slice()).map_err(|error| EngineError::internal("a stored command result", error))
+                })
+                .transpose()
+        })
+        .await
+        .map_err(|error| EngineError::internal("the read of a stored command result", error))?
     }
 
     // ---------------------------------------------------------- the Keeper
@@ -1379,10 +1432,11 @@ async fn read_state_file(path: &Path) -> Result<(StateFileData, bool), EngineErr
 /// The start of an engine with a store (CONTRACTS-2.md section 2): moves the
 /// state file of part 1 into the store one time, counts the start, and
 /// gives the terminals of the store. The stored results stay in the store.
-fn load_from_store(store: &SharedStore, options: &RegistryOptions) -> Result<(StateFileData, u32, String), EngineError> {
+/// It reads and moves files: the caller runs it on a blocking thread.
+fn load_from_store(store: &SharedStore, paths: &Paths, result_ttl: Duration) -> Result<(StateFileData, u32, String), EngineError> {
     let poisoned = || EngineError::internal("the store", "its lock is poisoned");
     let store = store.lock().map_err(|_| poisoned())?;
-    let state_file = options.paths.state_file();
+    let state_file = paths.state_file();
     if store.engine_value("host_id")?.is_none() {
         match std::fs::read(&state_file) {
             Ok(raw) => {
@@ -1403,7 +1457,7 @@ fn load_from_store(store: &SharedStore, options: &RegistryOptions) -> Result<(St
                 if store.import_state(&data.host_id, u64::from(data.starts), &terminals, &results)? {
                     // From now on the store is the truth. The file stays
                     // under another name, and is never read again.
-                    std::fs::rename(&state_file, options.paths.state_file_moved())
+                    std::fs::rename(&state_file, paths.state_file_moved())
                         .map_err(|error| EngineError::internal("the state file could not be moved aside", error))?;
                     tracing::info!(terminals = terminals.len(), "the state file of part 1 moved into the store");
                 }
@@ -1421,8 +1475,7 @@ fn load_from_store(store: &SharedStore, options: &RegistryOptions) -> Result<(St
         }
     };
     let starts = u32::try_from(store.count_start()?).unwrap_or(u32::MAX);
-    let ttl = options.result_ttl.as_millis() as u64;
-    store.prune_results(now_ms(), ttl)?;
+    store.prune_results(now_ms(), result_ttl.as_millis() as u64)?;
     let terminals = store.terminals()?.into_iter().map(TerminalRecord::from_row).collect();
     let data = StateFileData {
         version: 1,
@@ -1432,29 +1485,6 @@ fn load_from_store(store: &SharedStore, options: &RegistryOptions) -> Result<(St
         results: Vec::new(),
     };
     Ok((data, starts, host_id))
-}
-
-/// Makes the store hold exactly the terminals of `data`, and its results.
-// ponytail: every write puts every terminal and every result again. Fine for
-// tens of terminals. Write only what changed if an engine ever holds thousands.
-fn write_to_store(store: &SharedStore, data: &StateFileData, ttl_ms: u64) -> Result<(), EngineError> {
-    let store = store
-        .lock()
-        .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
-    for record in &data.terminals {
-        store.put_terminal(&record.to_row())?;
-    }
-    for old in store.terminals()? {
-        if !data.terminals.iter().any(|record| record.terminal_id == old.terminal_id) {
-            store.remove_terminal(&old.terminal_id)?;
-        }
-    }
-    for record in &data.results {
-        if let Some(bytes) = b64_decode(&record.result) {
-            store.store_result_with_ttl(&record.command_id, record.at_ms, ttl_ms, &bytes)?;
-        }
-    }
-    Ok(())
 }
 
 /// The task of one terminal: the status changes of section 6.4.
@@ -1717,7 +1747,8 @@ struct ResultRecord {
     result: String,
 }
 
-fn collect(state: &State) -> StateFileData {
+/// The terminals of `state` as the state file and the store keep them.
+fn terminal_records(state: &State) -> Vec<TerminalRecord> {
     let mut terminals: Vec<TerminalRecord> = state
         .terminals
         .values()
@@ -1741,6 +1772,11 @@ fn collect(state: &State) -> StateFileData {
         })
         .collect();
     terminals.sort_by(|a, b| (a.created_ms, &a.terminal_id).cmp(&(b.created_ms, &b.terminal_id)));
+    terminals
+}
+
+/// The state file with `terminals`.
+fn collect(state: &State, terminals: Vec<TerminalRecord>) -> StateFileData {
     let results = state
         .results
         .iter()
@@ -1985,6 +2021,82 @@ mod tests {
         let subscribed = registry.subscribe_host();
         assert_eq!(registry.host_watchers(), base + 1);
         assert_eq!(snapshot, subscribed.snapshot, "the same snapshot");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e10_a_result_goes_to_the_store_once_and_answers_the_next_engine() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store: SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open_in_memory(1).expect("store")));
+        let mut with_store = options(dir.path());
+        with_store.store = Some(store.clone());
+        let registry = Registry::load(with_store.clone()).await.expect("load");
+        let command = pb::Command {
+            command_id: new_id(),
+            body: Some(Body::OpenTerminal(pb::OpenTerminal {
+                folder: String::new(),
+                cols: 80,
+                rows: 24,
+                ..Default::default()
+            })),
+        };
+        let answer = registry.execute(command.clone()).await;
+        assert!(matches!(answer.result, Some(Outcome::Terminal(_))), "{answer:?}");
+        assert!(
+            registry.lock_state().results[&command.command_id].saved,
+            "written with its terminal"
+        );
+        let bytes = store
+            .lock()
+            .expect("lock")
+            .stored_result(&command.command_id, now_ms(), 60_000)
+            .expect("read")
+            .expect("in the store");
+        assert_eq!(pb::CommandResult::decode(bytes.as_slice()).expect("parses"), answer);
+        assert_eq!(store.lock().expect("lock").terminals().expect("rows").len(), 1);
+        registry.shutdown().await;
+        drop(registry);
+
+        // The next engine answers the same command from the store, and makes no terminal for it.
+        let next = Registry::load(with_store).await.expect("load again");
+        assert_eq!(next.execute(command).await, answer);
+        assert_eq!(next.lock_state().terminals.len(), 1, "only the one of before, with a new shell");
+        next.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn e10_reused_command_id_persists_its_new_result_through_restart() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store: SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open_in_memory(1).expect("store")));
+        let mut options = options(dir.path());
+        options.store = Some(store.clone());
+        options.result_ttl = limits::COMMAND_RESULT_TTL / 2;
+        let registry = Registry::load(options.clone()).await.expect("load");
+        let id = new_id();
+        let expired = now_ms() - options.result_ttl.as_millis() as u64 - 1;
+        store
+            .lock()
+            .expect("lock")
+            .store_result(&id, expired, &ok_done(id.clone()).encode_to_vec())
+            .expect("seed");
+
+        let fresh = registry
+            .execute(pb::Command {
+                command_id: id.clone(),
+                body: Some(Body::CloseTerminal(pb::CloseTerminal { terminal_id: new_id() })),
+            })
+            .await;
+        assert!(matches!(&fresh.result, Some(Outcome::Error(error)) if error.code == pb::ErrorCode::NotFound as i32));
+        registry.shutdown().await;
+
+        let next = Registry::load(options).await.expect("load again");
+        let replay = next
+            .execute(pb::Command {
+                command_id: id,
+                body: Some(Body::ListTerminals(pb::ListTerminals {})),
+            })
+            .await;
+        assert_eq!(replay, fresh);
+        next.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

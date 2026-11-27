@@ -253,6 +253,17 @@ public final class PhoneModel {
     /// Only the live app supplies persistent preferences; fixtures stay in memory.
     var modelPreferences: UserDefaults?
     var defaultNewChatModel: NewChatModel?
+    /// The last model list of each agent on each host, by record: a chat
+    /// names its model ("Opus 5.5" for `opus`) without a request.
+    var modelLists = ModelLists()
+    /// The entries whose own list came on the connection of now, as
+    /// "<record>/<agent>": asked once each, until the record connects again.
+    @ObservationIgnored var modelListsAsked: Set<String> = []
+    /// The entries' own lists on their way, by the same key: a second ask waits for the first.
+    @ObservationIgnored var modelListsAsking: [String: Task<PWModelList, any Error>] = [:]
+    /// How many times each record became ready: an answer asked on an
+    /// earlier connection leaves the state of this one alone.
+    @ObservationIgnored var modelListsConnection: [String: Int] = [:]
 
     func saveDefaultModel(_ choice: NewChatModel) {
         defaultNewChatModel = choice
@@ -896,6 +907,12 @@ extension PhoneModel {
             Task { await self.sendPresence(on: connection) }
         }
         if state == .ready {
+            // Its engine may list other models now: they are asked again, and
+            // the old names stay until the answers replace them.
+            modelLists.markStale(host: recordID)
+            modelListsAsked = modelListsAsked.filter { !$0.hasPrefix("\(recordID)/") }
+            modelListsAsking = modelListsAsking.filter { !$0.key.hasPrefix("\(recordID)/") }
+            modelListsConnection[recordID, default: 0] += 1
             connectionReady?(recordID)
             ideasReady?(recordID)
         }
@@ -951,6 +968,8 @@ extension PhoneModel {
             modelLog.notice("an event of the host stream of \(recordID, privacy: .public) is missing")
         }
         WorkStore.reduce(&host.work, message)
+        // An entry added, edited or removed: its list is asked again.
+        if let agent = modelLists.apply(message, host: recordID) { modelListsAsked.remove("\(recordID)/\(agent)") }
         var gone = false
         if case .resumeReset(let reset)? = message.body, case .host? = reset.state {
             host.catchingUp = false
@@ -1223,6 +1242,7 @@ extension PhoneModel {
         // watch gives this screen its own `true` and reset (card A710).
         if notifyWatched.contains(PhoneNotifyWatch(recordID: recordID, chatID: chatID)) { link.queue.send(.unwatchChat(chatID)) }
         link.queue.send(.watchChat(chatID))
+        askModelListEarly(ofChat: chatID, on: recordID)
     }
 
     /// The chat screen closed: `.unwatchChat` through the queue, `chat` and
@@ -1267,9 +1287,16 @@ extension PhoneModel {
     }
 
     /// The stop button: `interrupt_chat { chat_id }` of the chat on screen.
-    /// An error is logged with its cause.
+    /// An error is logged with its cause. While the host of the chat is not
+    /// connected nothing is sent (the screen says so): `Connection.run` would
+    /// keep the command and send it at the reconnect, maybe much later, and
+    /// it would stop whatever turn runs then.
     public func interruptChat() {
         guard let chatID = chat?.chatID, let recordID = chatRecordID, let connection = links[recordID]?.connection else { return }
+        guard hosts.first(where: { $0.id == recordID })?.state == .ready else {
+            modelLog.notice("interrupt_chat not sent: the host of the chat is not connected")
+            return
+        }
         Task {
             do {
                 try await connection.interruptChat(chatID)

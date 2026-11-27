@@ -39,7 +39,7 @@ Every command is a command of the upper engine (CONTRACTS-2.md section 5). The c
 | `read_project_config { workspace_id, kind }` | `project_config` | no | yes | `NOT_FOUND`, `INVALID_ARGUMENT` (no kind) |
 | `allow_project_config { workspace_id, kind, digest }` | `done` | no | no | `NOT_FOUND`, `INVALID_ARGUMENT` (a digest that is not 64 hex characters), `FAILED_PRECONDITION` (the files have another digest now: the app reads them again); the device `cli`, "Use the app.": its token is readable by any process of the user, and an entry names the program that the engine starts, as an allowed config runs programs outside the sandbox (CONTRACTS-4.md section 2; lead decision at the merge of part 4, 15 Nov) |
 | `remove_nested_repo { workspace_id, path }` | `done` | no | yes | `NOT_FOUND` (the workspace; no such folder), `INVALID_ARGUMENT` (a path that leaves the workspace, or that is not a repository that 5.7 rule 8 reported), `FAILED_PRECONDITION` (a turn of a chat of that workspace runs) |
-| `list_models { chat_id }` | `models` | no | yes | `NOT_FOUND`, `FAILED_PRECONDITION` (a chat of kind `claude`; the agent gave no list: the message says why) |
+| `list_models { chat_id, agent_id }` | `models` | no | yes | `NOT_FOUND`, `FAILED_PRECONDITION` (the agent gave no list, or an ACP entry with no chat: the message says why). Changed 25 Nov 2026: a Claude chat gets the host's Claude list, and an empty `chat_id` lists the models of the entry `agent_id` |
 | `create_chat` | as before | | | gets `agent` (3.3) |
 | `update_chat` | as before | | | gets `new_session` (5.5) |
 | `answer_approval` | as before | | | gets `choice_id`, and the decision `DENY_AND_STOP` (section 9) |
@@ -112,7 +112,7 @@ The engine keeps a status for `AGENT_STATUS_FRESH` for each agent and account, s
 | Capability | The control | `claude` | `codex` | `acp`: from the start | `acp`: after a handshake |
 |---|---|---|---|---|---|
 | `images` | A picture goes to the agent as a picture, not only as its path | yes | yes | no | `agentCapabilities.promptCapabilities.image` is true |
-| `model_list` | The picker asks `list_models` | no (the app has its own list, part 3) | yes | yes | the session has a config option of the category `model` |
+| `model_list` | The picker asks `list_models` | yes (the host's list; until 25 Nov 2026 the app had its own) | yes | yes | the session has a config option of the category `model` |
 | `effort` | The effort picker | yes | yes | no | the session has a config option of the category `thought_level` now. It can come and go with the model |
 | `deny_message` | A deny can carry a text for the model | yes | no | no | no |
 | `account` | The account chip can change the account (CONTRACTS-6.md 9) | yes | yes, unless the entry has a model provider | no | no |
@@ -478,7 +478,7 @@ Stored unless the row says transient. A method marked (schema) is in no recordin
 | another agent request | `raw`, then `notice` (5.8) |
 | `thread/tokenUsage/updated` | `usage_updated` with `context_used` = `tokenUsage.last.inputTokens` and the model of the session, no turn amounts. The decoder adds `last` to the sums of the open turn (12.1) |
 | `account/rateLimits/updated` | `ratelimit_updated` with the source `event` (12.2) |
-| `error` (schema) | `notice` with `error.message`: the level `warning` when `willRetry` is true, else `error`. The decoder keeps `error.codexErrorInfo` of the open turn for the limit rule (12.4) |
+| `error` (schema) | `notice` with `error.message`: the level `warning` when `willRetry` is true, else `error`. The decoder keeps `error.codexErrorInfo` of the open turn for the limit rule (12.4). With `willRetry` true, then `api_retry` (CONTRACTS-3.md 5.11 rule 3, to-do 24) |
 | `turn/completed` | The end of a turn (6.3) |
 | any other | `raw` (4.4 rule 2) |
 
@@ -699,7 +699,7 @@ The session states are those of CONTRACTS-3.md 6.1 for every kind. One addition:
 
 ## 11. The model and the effort
 
-`list_models { chat_id }` gives `models { models, efforts, cut }`: each model with `id`, `name` and `is_default`; `efforts` are the efforts of the model that the chat has now (of the default model when `Chat.model` is empty). At most `MODEL_LIST_MAX` models and `MODEL_LIST_BYTES`, `cut` when more. A chat of kind `claude`: `FAILED_PRECONDITION` (it has no capability `model_list`).
+`list_models { chat_id }` gives `models { models, efforts, cut }`: each model with `id`, `name`, `is_default` and `note`; `efforts` are the efforts of the model that the chat has now (of the default model when `Chat.model` is empty). At most `MODEL_LIST_MAX` models and `MODEL_LIST_BYTES`, `cut` when more. A chat of kind `claude` (changed 25 Nov 2026): the host's own list, one row of the agent table of the engine, in this order: `""` "Default" (note "The model of your Claude settings", `is_default`), `fable` "Fable 5.2" ("For the hardest work"), `opus` "Opus 5.5" ("Deep work"), `sonnet` "Sonnet 5.5" ("Everyday work"), `haiku` "Haiku 5.5" ("Fast and light"); `efforts` `low`, `medium`, `high`, `xhigh`, `max` when the chat has `effort`, else none. Every Claude chat has `model_list`: one stored before without it gets it when the engine loads it. `list_models { agent_id }` with an empty `chat_id` gives the list of a new chat of that entry: Claude's as above (with the efforts), Codex's as 11.1 gives it for the account `a` and no model, and for an ACP entry `FAILED_PRECONDITION` "An ACP agent lists its models only inside a chat.". Both empty: `INVALID_ARGUMENT`; an entry that is not there: `NOT_FOUND`.
 
 ### 11.1 Codex
 

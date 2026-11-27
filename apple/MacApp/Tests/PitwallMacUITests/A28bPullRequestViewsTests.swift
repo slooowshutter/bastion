@@ -4,9 +4,10 @@ import Testing
 
 @testable import PitwallMacUI
 
-// Acceptance tests of card A28b: the pull request in the header, the push
-// with force, and the Checks drawer. The rules are in the doc comments of
-// `Review/PullRequestViews.swift`.
+// Acceptance tests of card A28b: the pull request in the header and the
+// Checks drawer. Card A28c (25 Nov 2026): one action button in place of
+// "Create PR", "Push" and the push with force. The rules are in the doc
+// comments of `Review/PullRequestViews.swift`.
 
 private typealias Look = Theme.Review
 
@@ -53,12 +54,11 @@ private final class BarBench {
 @MainActor @Test func a28b_theChipOfThePullRequest() throws {
     var model = PullRequestBarModel()
     model.pullRequest = referencePR
-    model.canCreate = true
     let bench = BarBench(model)
     let view = bench.view
     #expect(shownText(find(view, PullRequestBarID.chip)).contains("#412") && isOn(view, PullRequestBarID.chip))
     #expect(find(view, PullRequestBarID.chip)?.toolTip == "Pull request #412, open")
-    #expect(!isShown(view, PullRequestBarID.create) && !isShown(view, PullRequestBarID.push) && !isShown(view, PullRequestBarID.error))
+    #expect(!isShown(view, PullRequestBarID.action) && !isShown(view, PullRequestBarID.error))
     let chip = try #require(find(view, PullRequestBarID.chip)).frame
     // Card A921: the web's quiet chip, "PR #412" after the glyph of its state.
     #expect(abs(chip.height - Look.barHeight) <= 0.5 && abs(view.intrinsicContentSize.width - chip.width) <= 0.5 && abs(view.intrinsicContentSize.height - Look.barHeight) <= 0.5)
@@ -76,83 +76,78 @@ private final class BarBench {
     #expect(find(view, PullRequestBarID.chip)?.toolTip == "Pull request #412, draft")
 }
 
-@MainActor @Test func a28b_openPRAndPush() throws {
+/// Card A28c. The one action button: drawn as the web's "Create PR" beside
+/// the chip, its label and glyph by its step, its tooltip as given; off
+/// for "Merge" while a check runs and while its prompt is on its way.
+@MainActor @Test func a28b_theActionButton() throws {
     var model = PullRequestBarModel()
-    model.canCreate = true
-    model.unpushed = 2
+    model.action = .createPullRequest
+    model.isEnabled = true
+    model.tooltip = "Open a pull request of this branch into main with gh."
     let bench = BarBench(model)
     let view = bench.view
     #expect(!isShown(view, PullRequestBarID.chip))
-    #expect(shownText(find(view, PullRequestBarID.create)).contains("Create PR") && shownText(find(view, PullRequestBarID.push)).contains("Push"))
-    #expect(find(view, PullRequestBarID.push)?.toolTip == "2 commits are not on origin")
-    let create = try #require(find(view, PullRequestBarID.create)).frame
-    let push = try #require(find(view, PullRequestBarID.push)).frame
-    #expect(abs(push.minX - create.maxX - Look.barSpacing) <= 0.5 && abs(view.intrinsicContentSize.width - push.maxX) <= 0.5 && create.minX <= 0.5)
-    #expect(press(view, PullRequestBarID.create) && press(view, PullRequestBarID.push))
-    #expect(bench.seen.actions == [.createPullRequest, .push] && view.model == model)
+    #expect(shownText(find(view, PullRequestBarID.action)) == "Create PR" && isOn(view, PullRequestBarID.action))
+    #expect(find(view, PullRequestBarID.action)?.toolTip == "Open a pull request of this branch into main with gh.")
+    let button = try #require(find(view, PullRequestBarID.action)).frame
+    #expect(button.minX <= 0.5 && abs(view.intrinsicContentSize.width - button.maxX) <= 0.5 && abs(button.height - Look.barHeight) <= 0.5)
+    // The web's "Create PR": its glyph, its words, `barPaddingX` at each side.
+    let label = ("Create PR" as NSString).size(withAttributes: [.font: Theme.Font.ui(Look.barSize)]).width
+    #expect(abs(button.width - (label + Look.barGlyph + Look.barGap + 2 * Look.barPaddingX)) <= 2.5, "\(button)")
+    #expect(press(view, PullRequestBarID.action) && bench.seen.actions == [.run(.createPullRequest)] && view.model == model)
 
-    bench.set { $0.isPushing = true }
-    #expect(shownText(find(view, PullRequestBarID.push)).contains("Pushing…") && !isOn(view, PullRequestBarID.push))
+    // Beside the chip of an open pull request, `barSpacing` apart.
     bench.set {
-        $0.isPushing = false
-        $0.unpushed = 1
+        $0.pullRequest = referencePR
+        $0.action = .merge
+        $0.tooltip = "Merge pull request #412 with gh pr merge 412 --squash."
     }
-    #expect(find(view, PullRequestBarID.push)?.toolTip == "1 commit is not on origin")
+    let chip = try #require(find(view, PullRequestBarID.chip)).frame
+    let merge = try #require(find(view, PullRequestBarID.action)).frame
+    #expect(abs(merge.minX - chip.maxX - Look.barSpacing) <= 0.5 && abs(view.intrinsicContentSize.width - merge.maxX) <= 0.5)
+    #expect(abs(merge.midY - chip.midY) <= 0.5 && abs(merge.height - chip.height) <= 0.5, "one line: \(chip) \(merge)")
+    #expect(shownText(find(view, PullRequestBarID.action)) == "Merge")
 
-    // A merged pull request leaves room for a new one. An open one does not.
+    // Off: "Merge" while a check runs. Its words in `mute`, and a click sends nothing.
     bench.set {
-        $0.pullRequest = PullRequestInfo(number: 400, url: "https://github.com/acme/fitfight/pull/400", state: .merged)
-        $0.unpushed = 0
+        $0.isEnabled = false
+        $0.tooltip = WorkspaceAction.checksRunning
     }
-    #expect(isShown(view, PullRequestBarID.chip) && isShown(view, PullRequestBarID.create) && !isShown(view, PullRequestBarID.push))
-    bench.set { $0.canCreate = false }
-    #expect(!isShown(view, PullRequestBarID.create))
+    let off = try #require(find(view, PullRequestBarID.action) as? NSButton)
+    #expect(!isOn(view, PullRequestBarID.action) && off.toolTip == "Checks are still running")
+    #expect(close(off.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, Theme.Color.mute))
+    #expect(!press(view, PullRequestBarID.action) && bench.seen.actions.count == 1)
+    // Off too while its prompt is on its way, whatever `isEnabled` says.
+    bench.set {
+        $0.isEnabled = true
+        $0.isSending = true
+    }
+    #expect(!isOn(view, PullRequestBarID.action) && shownText(find(view, PullRequestBarID.action)) == "Merge")
+    bench.set { $0.isSending = false }
+    #expect(isOn(view, PullRequestBarID.action))
+    let on = try #require(find(view, PullRequestBarID.action) as? NSButton)
+    #expect(close(on.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, Theme.Color.text))
+
+    // Each step has its label.
+    for action in WorkspaceAction.allCases {
+        bench.set { $0.action = action }
+        #expect(shownText(find(view, PullRequestBarID.action)) == action.label, "\(action)")
+    }
 
     bench.set {
         $0.error = "GitHub did not answer"
-        $0.pullRequest = referencePR
+        $0.action = .fixChecks
     }
     #expect(isShown(view, PullRequestBarID.error) && find(view, PullRequestBarID.error)?.toolTip == "GitHub did not answer")
     let (page, size) = blackPage(view, size: NSSize(width: view.intrinsicContentSize.width, height: Look.barHeight), inset: 12)
     let png = try shoot(page, size: size, as: "a28b-bar.png")
     #expect(inkShare(of: png, background: Theme.Color.bg) > 0.05)
 
-    // Nothing to show: no width.
+    // No step: no button. Nothing to show: no width.
+    bench.set { $0.action = nil }
+    #expect(!isShown(view, PullRequestBarID.action) && isShown(view, PullRequestBarID.chip))
     bench.set { $0 = PullRequestBarModel() }
     #expect(view.intrinsicContentSize.width == 0 && findAll(view, prefix: "prbar.").allSatisfy { $0.isHidden })
-}
-
-@MainActor @Test func a28b_thePushWithForceAsksFirst() throws {
-    var model = ForcePushModel()
-    model.branch = "bern/standings-tie-break"
-    let sheet = ForcePushSheet(model: model)
-    let seen = Seen<ForcePushAction>()
-    sheet.onAction = { seen.actions.append($0) }
-    let window = host(sheet, size: ForcePushSheet.size)
-    _ = window
-    #expect(text(sheet, ForcePushID.heading) == "Push with force?" && text(sheet, ForcePushID.text) == ForcePushSheet.warning)
-    #expect(ForcePushSheet.warning.contains("replaces them with the commits of this branch"))
-    #expect(text(sheet, ForcePushID.branch) == "bern/standings-tie-break" && !isShown(sheet, ForcePushID.problem))
-    #expect(shownText(find(sheet, ForcePushID.push)).contains("Push with force") && isOn(sheet, ForcePushID.push) && isOn(sheet, ForcePushID.cancel))
-    let size = ForcePushSheet.size
-    let push = topFrame(try #require(find(sheet, ForcePushID.push)), in: sheet)
-    let cancel = topFrame(try #require(find(sheet, ForcePushID.cancel)), in: sheet)
-    #expect(abs(push.maxX - (size.width - Theme.Sheet.padding)) <= 0.5 && abs(push.maxY - (size.height - Theme.Sheet.padding)) <= 0.5)
-    #expect(abs(cancel.maxX - (push.minX - Theme.Sheet.buttonGap)) <= 0.5)
-    // The warning wraps inside the sheet and is not cut.
-    let warning = topFrame(try #require(find(sheet, ForcePushID.text)), in: sheet)
-    #expect(warning.height > 2 * Theme.Sheet.textLineHeight - 2 && warning.maxX <= size.width - Theme.Sheet.padding + 0.5 && warning.maxY < push.minY)
-    #expect(strays(sheet).isEmpty, "\(strays(sheet))")
-    let png = try shoot(sheet, size: size, as: "a28b-force.png")
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: push.minX + 4, y: push.midY)), Theme.Color.del), "the button that destroys")
-
-    #expect(press(sheet, ForcePushID.push) && press(sheet, ForcePushID.cancel) && seen.actions == [.forcePush, .cancel])
-    model.isPushing = true
-    model.error = "origin refused the push"
-    sheet.model = model
-    sheet.layoutSubtreeIfNeeded()
-    #expect(shownText(find(sheet, ForcePushID.push)).contains("Pushing…") && !isOn(sheet, ForcePushID.push) && isOn(sheet, ForcePushID.cancel))
-    #expect(text(sheet, ForcePushID.problem) == "origin refused the push" && textColor(sheet, ForcePushID.problem) == Theme.Color.del)
 }
 
 @Test func a28b_theModelOfTheChecks() {

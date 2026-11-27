@@ -102,6 +102,9 @@ public struct HostState: Equatable, Sendable {
     /// Part 7: the last `pair_offer_ended` of this stream since its last
     /// snapshot. `nil` after a snapshot.
     public var lastPairEnd: PWPairOfferEnded?
+    /// Part 17 (CONTRACTS-17.md 3): the latest steps of each long command
+    /// of this connection, by `command_id`. Emptied by a snapshot.
+    public var commandSteps: [String: PWCommandSteps]
 
     public init() {
         self.epoch = nil
@@ -109,6 +112,7 @@ public struct HostState: Equatable, Sendable {
         self.terminals = []
         self.pairOffer = nil
         self.lastPairEnd = nil
+        self.commandSteps = [:]
     }
 }
 
@@ -146,6 +150,7 @@ public enum HostStore {
             state.terminals = terminals
             state.pairOffer = host.snapshot.hasPairOffer ? host.snapshot.pairOffer : nil
             state.lastPairEnd = nil
+            state.commandSteps = [:]
             return .none
 
         case .hostEvent(let event):
@@ -195,10 +200,13 @@ public enum HostStore {
             state.lastPairEnd = ended
             // An end of an older offer leaves the one that lives now.
             if state.pairOffer?.offerID == ended.offerID { state.pairOffer = nil }
+        // Part 17: the live steps of a long command (CONTRACTS-17.md 3).
+        case .commandSteps(let steps):
+            state.commandSteps[steps.commandID] = steps
         // The events of part 2 and the chats of part 3 belong to `WorkStore`
         // (cards A10 and A17). They change no terminal.
         case .organizationUpserted, .gitLoginUpserted, .projectUpserted, .projectRemoved, .workspaceUpserted, .workspaceRemoved,
-             .chatUpserted, .chatRemoved, .none:
+             .chatUpserted, .chatRemoved, .workspaceProgressUpserted, .none:
             break
         // Part 6: the ports of a workspace (card A33). They change no terminal.
         case .workspacePorts:

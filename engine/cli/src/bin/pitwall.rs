@@ -116,7 +116,7 @@ enum Command {
         #[arg(long)]
         chat: String,
     },
-    /// Another machine, over SSH: its checks, the install of Bastion there, its removal. One JSON line
+    /// Another machine, over SSH: its checks, the install of Bastion there, the way back, its removal. One JSON line
     /// for each check or step. With --root, the root on that machine (a test option)
     Machine {
         #[command(subcommand)]
@@ -157,6 +157,16 @@ enum MachineCommand {
     /// Stops and removes the services of Bastion on a machine. The root stays.
     Remove {
         ssh_name: String,
+        #[command(flatten)]
+        test: MachineTestOptions,
+    },
+    /// Puts back the engine that the last update of a machine replaced, and starts it. One JSON line
+    /// for the step.
+    Back {
+        ssh_name: String,
+        /// Does not wait for the turns of chats that run there.
+        #[arg(long)]
+        now: bool,
         #[command(flatten)]
         test: MachineTestOptions,
     },
@@ -481,6 +491,7 @@ async fn machine(root: Option<PathBuf>, command: MachineCommand) -> ExitCode {
             pitwall_cli::machine_install::install(&args).await
         }
         MachineCommand::Remove { ssh_name, test } => pitwall_cli::machine_install::remove(&machine_args(ssh_name, test)).await,
+        MachineCommand::Back { ssh_name, now, test } => pitwall_cli::machine_install::back(&machine_args(ssh_name, test), now).await,
     }
 }
 
@@ -1006,7 +1017,10 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
             if !paths.store().exists() {
                 return Err(format!("no store at {}", paths.store().display()));
             }
-            let store = pitwall_store::Store::open(&paths.store(), 0).map_err(|error| error.to_string())?;
+            // An engine may have the store open: a tool of another build
+            // must not migrate it, nor put a backup in its place.
+            let store =
+                pitwall_store::Store::open_same_version(&paths.store()).map_err(|error| format!("{}: {error}", paths.store().display()))?;
             let chat_id = stored_chat(&store, chat)?;
             let events = pitwall_work::chats::rebuild_usage(&store, paths, &chat_id).map_err(|error| error.message)?;
             println!("the usage rows of {chat_id} were made again from {events} events");

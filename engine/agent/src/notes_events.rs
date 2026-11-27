@@ -10,45 +10,94 @@
 //! the same order for every kind. A decoder keeps its own state and lets
 //! this file read and change it through `NoteState`.
 
+use std::collections::BTreeMap;
+
 use pitwall_core::limits::{
     EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, EVENT_TEXT_MAX_BYTES, ITEM_BLOCKS_EVENT_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES,
     PROMPT_PREVIEW_MAX_BYTES, START_CHILD_TEXT_MAX_BYTES, START_CHILDREN_MAX, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES,
     TOOL_TITLE_MAX,
 };
+use pitwall_core::text::{self, shorten};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::decoder_core::{Events, item_completed, item_updated, notice, resolved, running_again, session_state};
 use crate::notes;
-
-type Events = Vec<pb::AgentEvent>;
 
 /// What `input_json` holds when the input is not sent (CONTRACTS-3.md 5.6).
 pub const CUT_INPUT: &str = "{\"cut\":true}";
 
+/// The open turn of a decoder, as the shared rows read it: its ID, and by
+/// ID its tool calls with no result and its pending approvals.
+pub struct OpenTurn<'a, C, A> {
+    pub turn_id: &'a str,
+    pub calls: &'a BTreeMap<String, C>,
+    pub approvals: &'a BTreeMap<String, A>,
+}
+
+/// What a decoder keeps of a pending approval.
+pub trait Pending {
+    /// A pending approval of the tool call `item_id` with no JSON `id` to
+    /// answer: an engine question (CONTRACTS-4.md section 9, `item_id`
+    /// empty), or a request of Claude, which the engine answers by its
+    /// request ID.
+    fn of_item(item_id: &str) -> Self;
+    /// The item ID of its tool call, empty for an engine question.
+    fn item_id(self) -> String;
+}
+
+/// Claude keeps the item ID alone.
+impl Pending for String {
+    fn of_item(item_id: &str) -> String {
+        item_id.to_string()
+    }
+
+    fn item_id(self) -> String {
+        self
+    }
+}
+
+/// A pending request of a JSON-RPC agent (Codex, ACP): its JSON `id`, kept
+/// to answer it (CONTRACTS-5.md 4.4 rule 4), null for an engine question,
+/// and the item ID of its tool call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentApproval {
+    pub id: Value,
+    pub item_id: String,
+}
+
+impl Pending for AgentApproval {
+    fn of_item(item_id: &str) -> AgentApproval {
+        AgentApproval {
+            id: Value::Null,
+            item_id: item_id.to_string(),
+        }
+    }
+
+    fn item_id(self) -> String {
+        self.item_id
+    }
+}
+
 /// What the rows of the notes read and change in the state of a decoder.
 pub trait NoteState {
-    /// The ID of the open turn. Empty with no open turn.
-    fn turn_id(&self) -> String;
-    /// A turn is open.
-    fn turn_open(&self) -> bool;
+    /// What the decoder keeps of a tool call with no result.
+    type Call;
+    /// What the decoder keeps of a pending approval.
+    type Approval: Pending;
+    /// The open turn, `None` with no open turn.
+    fn turn(&self) -> Option<OpenTurn<'_, Self::Call, Self::Approval>>;
+    /// The pending approvals of the open turn, to change. `None` with no
+    /// open turn.
+    fn approvals_mut(&mut self) -> Option<&mut BTreeMap<String, Self::Approval>>;
     /// A `turn` note opens this turn. It replaces an open turn with no
     /// `turn_completed`, and the chat waits at no limit any more.
     fn open_turn(&mut self, turn_id: &str, prompt_id: &str);
     /// A `process` note: no turn is open, and what a decoder counts for
     /// one process starts again.
     fn process_started(&mut self);
-    /// A request of the open turn waits for the owner. `item_id` is the item
-    /// of its tool call, empty for an engine question. With no open turn,
-    /// nothing changes.
-    fn add_approval(&mut self, request_id: &str, item_id: &str);
-    /// Takes a pending approval of the open turn out. The answer is the
-    /// item ID of its tool call; `None` when it was not pending.
-    fn take_approval(&mut self, request_id: &str) -> Option<String>;
-    /// The request IDs of the pending approvals of the open turn, in order.
-    fn approvals(&self) -> Vec<String>;
-    /// The item IDs of the tool calls of the open turn with no result, in order.
-    fn open_calls(&self) -> Vec<String>;
     /// The owner denied this tool call: its result is `DECLINED`.
     fn deny_call(&mut self, item_id: &str);
     /// The item of a tool call of the open turn with this status, from what
@@ -62,6 +111,41 @@ pub trait NoteState {
     /// An `exit` note ended the process, after its events were made: the
     /// open turn is the newest turn that ended, and no turn is open.
     fn process_ended(&mut self);
+
+    /// The ID of the open turn. Empty with no open turn.
+    fn turn_id(&self) -> String {
+        self.turn().map(|turn| turn.turn_id.to_string()).unwrap_or_default()
+    }
+
+    /// A turn is open.
+    fn turn_open(&self) -> bool {
+        self.turn().is_some()
+    }
+
+    /// A request of the open turn waits for the owner. `item_id` is the item
+    /// of its tool call, empty for an engine question. With no open turn,
+    /// nothing changes.
+    fn add_approval(&mut self, request_id: &str, item_id: &str) {
+        if let Some(approvals) = self.approvals_mut() {
+            approvals.insert(request_id.to_string(), Self::Approval::of_item(item_id));
+        }
+    }
+
+    /// Takes a pending approval of the open turn out. The answer is the
+    /// item ID of its tool call; `None` when it was not pending.
+    fn take_approval(&mut self, request_id: &str) -> Option<String> {
+        self.approvals_mut()?.remove(request_id).map(Pending::item_id)
+    }
+
+    /// The request IDs of the pending approvals of the open turn, in order.
+    fn approvals(&self) -> Vec<String> {
+        self.turn().map(|turn| turn.approvals.keys().cloned().collect()).unwrap_or_default()
+    }
+
+    /// The item IDs of the tool calls of the open turn with no result, in order.
+    fn open_calls(&self) -> Vec<String> {
+        self.turn().map(|turn| turn.calls.keys().cloned().collect()).unwrap_or_default()
+    }
 }
 
 /// The events of a note, in their order, each bounded by `bound`. `None`
@@ -142,22 +226,8 @@ fn note_turn(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Optio
                 cut: false,
             }),
         ),
-        make(
-            ts_ms,
-            &turn_id,
-            &format!("prompt-{prompt_id}"),
-            raw_ref,
-            Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-        ),
-        make(
-            ts_ms,
-            &turn_id,
-            "",
-            raw_ref,
-            Body::SessionState(pb::SessionStateChanged {
-                state: pb::SessionState::Running as i32,
-            }),
-        ),
+        item_completed(ts_ms, &turn_id, raw_ref, item),
+        session_state(ts_ms, &turn_id, raw_ref, pb::SessionState::Running),
     ]
 }
 
@@ -179,15 +249,7 @@ fn note_cancel(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<
 
 fn note_process(state: &mut impl NoteState, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
     state.process_started();
-    vec![make(
-        ts_ms,
-        "",
-        "",
-        raw_ref,
-        Body::SessionState(pb::SessionStateChanged {
-            state: pb::SessionState::Starting as i32,
-        }),
-    )]
+    vec![session_state(ts_ms, "", raw_ref, pb::SessionState::Starting)]
 }
 
 fn note_notice(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
@@ -209,26 +271,13 @@ fn note_account(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option
         "back" => format!("Back on account {to}: its limit reset"),
         _ => format!("Now on account {to}"),
     };
-    let notice = pb::Notice {
-        level: pb::NoticeLevel::Info as i32,
-        text,
-        ..Default::default()
-    };
-    vec![make(ts_ms, &state.turn_id(), "", raw_ref, Body::Notice(notice))]
+    vec![notice(ts_ms, &state.turn_id(), raw_ref, pb::NoticeLevel::Info, text)]
 }
 
 /// The chat waits at a limit of its account (CONTRACTS-6.md 9.2).
 fn note_limit_wait(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
     state.limit_wait(get_u64(obj, "resets_at_ms").unwrap_or(0));
-    vec![make(
-        ts_ms,
-        &state.turn_id(),
-        "",
-        raw_ref,
-        Body::SessionState(pb::SessionStateChanged {
-            state: pb::SessionState::LimitWait as i32,
-        }),
-    )]
+    vec![session_state(ts_ms, &state.turn_id(), raw_ref, pb::SessionState::LimitWait)]
 }
 
 /// An engine question (CONTRACTS-4.md 9 rule 2): no item, and the chat
@@ -262,15 +311,7 @@ fn note_hub_approval(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_re
     )];
     if state.turn_open() {
         state.add_approval(&request_id, "");
-        events.push(make(
-            ts_ms,
-            &turn_id,
-            "",
-            raw_ref,
-            Body::SessionState(pb::SessionStateChanged {
-                state: pb::SessionState::RequiresAction as i32,
-            }),
-        ));
+        events.push(session_state(ts_ms, &turn_id, raw_ref, pb::SessionState::RequiresAction));
     }
     events
 }
@@ -296,17 +337,7 @@ fn note_approval(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: O
     let outcome = notes::outcome_of(get_str(obj, "outcome"));
     let by = notes::by_of(get_str(obj, "by"));
     let turn_id = state.turn_id();
-    let mut events = vec![make(
-        ts_ms,
-        &turn_id,
-        "",
-        raw_ref,
-        Body::ApprovalResolved(pb::ApprovalResolved {
-            request_id: request_id.clone(),
-            outcome: outcome as i32,
-            by: by as i32,
-        }),
-    )];
+    let mut events = vec![resolved(ts_ms, &turn_id, raw_ref, request_id.clone(), outcome, by)];
     if let Some(item_id) = state.take_approval(&request_id) {
         // An engine question (CONTRACTS-4.md section 9) has no item.
         if matches!(outcome, pb::ApprovalOutcome::Deny) && !item_id.is_empty() {
@@ -314,25 +345,9 @@ fn note_approval(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: O
         }
         if matches!(outcome, pb::ApprovalOutcome::AllowOnce | pb::ApprovalOutcome::AllowSession) && !item_id.is_empty() {
             let item = state.call_item(&item_id, pb::ToolStatus::Running);
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                &item_id,
-                raw_ref,
-                Body::ItemUpdated(pb::ItemUpdated { item: Some(item) }),
-            ));
+            events.push(item_updated(ts_ms, &turn_id, raw_ref, item));
         }
-        if state.turn_open() && state.approvals().is_empty() {
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::SessionState(pb::SessionStateChanged {
-                    state: pb::SessionState::Running as i32,
-                }),
-            ));
-        }
+        events.extend(running_again(state, ts_ms, &turn_id, raw_ref));
     }
     events
 }
@@ -357,58 +372,16 @@ fn note_restore(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option
     vec![make(ts_ms, &state.turn_id(), "", raw_ref, Body::Checkpoint(checkpoint))]
 }
 
-/// A turn result cancels unfinished calls first, then the approvals still waiting on the agent.
-pub(crate) fn cancel_at_turn_end(state: &impl NoteState, turn_id: &str, ts_ms: u64, raw_ref: Option<pb::RecordRef>, events: &mut Events) {
-    for item_id in state.open_calls() {
-        let item = state.call_item(&item_id, pb::ToolStatus::Cancelled);
-        events.push(make(
-            ts_ms,
-            turn_id,
-            &item_id,
-            raw_ref,
-            Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-        ));
-    }
-    for request_id in state.approvals() {
-        events.push(make(
-            ts_ms,
-            turn_id,
-            "",
-            raw_ref,
-            Body::ApprovalResolved(pb::ApprovalResolved {
-                request_id,
-                outcome: pb::ApprovalOutcome::Cancelled as i32,
-                by: pb::ApprovalBy::Agent as i32,
-            }),
-        ));
-    }
-}
-
 fn note_exit(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
     let turn_id = state.turn_id();
     let mut events = Vec::new();
     for request_id in state.approvals() {
-        events.push(make(
-            ts_ms,
-            &turn_id,
-            "",
-            raw_ref,
-            Body::ApprovalResolved(pb::ApprovalResolved {
-                request_id,
-                outcome: pb::ApprovalOutcome::Expired as i32,
-                by: pb::ApprovalBy::ProcessEnd as i32,
-            }),
-        ));
+        let expired = pb::ApprovalOutcome::Expired;
+        events.push(resolved(ts_ms, &turn_id, raw_ref, request_id, expired, pb::ApprovalBy::ProcessEnd));
     }
     for item_id in state.open_calls() {
         let item = state.call_item(&item_id, pb::ToolStatus::Cancelled);
-        events.push(make(
-            ts_ms,
-            &turn_id,
-            &item_id,
-            raw_ref,
-            Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-        ));
+        events.push(item_completed(ts_ms, &turn_id, raw_ref, item));
     }
     if state.turn_open() {
         events.push(make(
@@ -437,21 +410,14 @@ fn note_exit(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Optio
             reason: get_str(obj, "reason").to_string(),
         }),
     ));
-    events.push(make(
-        ts_ms,
-        &turn_id,
-        "",
-        raw_ref,
-        Body::SessionState(pb::SessionStateChanged {
-            // A chat that waits at a limit still waits with no process: the
-            // owner's choice comes after the stop of a change of account,
-            // and after an idle stop (CONTRACTS-6.md 9.2).
-            state: match state.waits() {
-                true => pb::SessionState::LimitWait,
-                false => pb::SessionState::Exited,
-            } as i32,
-        }),
-    ));
+    // A chat that waits at a limit still waits with no process: the owner's
+    // choice comes after the stop of a change of account, and after an idle
+    // stop (CONTRACTS-6.md 9.2).
+    let after = match state.waits() {
+        true => pb::SessionState::LimitWait,
+        false => pb::SessionState::Exited,
+    };
+    events.push(session_state(ts_ms, &turn_id, raw_ref, after));
     state.process_ended();
     events
 }
@@ -510,14 +476,8 @@ pub(crate) fn input_json_of(input: &Value) -> (String, bool) {
 
 /// A cut text ends at a character border at or below `max` bytes.
 pub(crate) fn cut_text(text: &str, max: usize) -> (String, bool) {
-    if text.len() <= max {
-        return (text.to_string(), false);
-    }
-    let mut end = max;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_string(), true)
+    let head = text::head(text, max);
+    (head.to_string(), head.len() < text.len())
 }
 
 /// Each text block cut at `max` bytes, and true when one was cut. Other
@@ -538,20 +498,6 @@ fn cut_blocks(blocks: &[pb::PromptBlock], max: usize) -> (Vec<pb::PromptBlock>, 
         })
         .collect();
     (kept, cut)
-}
-
-/// Cuts a text at a character border at or below `max` bytes. True when
-/// it was longer.
-fn shorten(text: &mut String, max: usize) -> bool {
-    if text.len() <= max {
-        return false;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
-    true
 }
 
 /// An ID, a name, a model, a status or a path: `EVENT_NAME_MAX_BYTES`.
@@ -696,6 +642,10 @@ pub fn bound(event: &mut pb::AgentEvent) {
             bound_name(&mut exited.reason);
         }
         Some(Body::Raw(raw)) => bound_name(&mut raw.native_type),
+        Some(Body::ApiRetry(retry)) => {
+            shorten(&mut retry.error, EVENT_TEXT_MAX_BYTES);
+            shorten(&mut retry.message, EVENT_TEXT_MAX_BYTES);
+        }
         Some(Body::NestedRun(run)) => {
             bound_name(&mut run.chat_id);
             bound_name(&mut run.agent);

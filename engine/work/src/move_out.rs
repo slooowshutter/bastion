@@ -8,13 +8,12 @@
 //! runs each command as a task of its own (CONTRACTS-8.md 3.1). The package
 //! of step 4 is `move_package::make_package` (card E806b).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use pitwall_core::EngineError;
-use pitwall_core::limits::{CHECKPOINT_FILE_MAX_BYTES, MOVE_DISK_SPARE_BYTES, MOVE_PACK_ENTRIES_MAX, REBUILD_FOLDERS};
+use pitwall_core::limits::{CHECKPOINT_FILE_MAX_BYTES, MOVE_DISK_SPARE_BYTES, MOVE_PACK_ENTRIES_MAX, MOVE_PACKAGE_MAX_BYTES};
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::{ErrorCode, LostWhy, WorkspaceState, WorkspaceStep};
@@ -23,12 +22,12 @@ use pitwall_term::session::State as SessionState;
 use prost::Message;
 
 use crate::checkpoint::git_fed;
-use crate::copy::matches;
 use crate::engine::{Engine, MOVE_OUT, failed, now_ms};
+use crate::helpers::{blocking, hidden};
 use crate::lost::{self, Lost};
 use crate::move_chats_out::chats_out;
 use crate::move_out_end::FINISHED;
-use crate::move_package::{self, PackageRequest};
+use crate::move_package::{self, IGNORED_STATUS, PackageRequest, TOO_LARGE, rebuilt, worktree_entries};
 use crate::moves::tree_bytes;
 
 /// The texts of 7.3 that a client reads. The refusals of an archive keep
@@ -49,17 +48,6 @@ const LOOK_FAILED: &str = "git could not read the workspace. The log of the engi
 
 /// The unit of the `DISK` text.
 pub(crate) const GB: u64 = 1_000_000_000;
-
-/// The ignored files of a worktree as `worktree.pack` reads them (7.4).
-const IGNORED_STATUS: [&str; 7] = [
-    "--no-optional-locks",
-    "status",
-    "--porcelain=v2",
-    "-z",
-    "--ignored=matching",
-    "--untracked-files=normal",
-    "--no-renames",
-];
 
 /// Every untracked file of a worktree, one record each: git reads none of
 /// them.
@@ -82,18 +70,6 @@ struct Measured {
     new_session_chats: Vec<String>,
 }
 
-/// A git or disk error becomes `LOOK_FAILED`, with its cause in the log.
-/// Every other error says what the owner can do.
-fn hidden(error: EngineError) -> EngineError {
-    match error.code {
-        ErrorCode::ToolFailed | ErrorCode::Internal => {
-            tracing::error!(%error, "a look at a workspace for a move failed");
-            failed(error.code, LOOK_FAILED)
-        }
-        _ => error,
-    }
-}
-
 /// `DISK` when `free` bytes do not hold a package of `bytes` and
 /// `MOVE_DISK_SPARE_BYTES` (7.3). The text names what the host needs free.
 fn disk_refusal(bytes: u64, free: u64) -> Result<(), EngineError> {
@@ -107,6 +83,19 @@ fn disk_refusal(bytes: u64, free: u64) -> Result<(), EngineError> {
     ))
 }
 
+/// `LIMIT_EXCEEDED` `TOO_LARGE`, as the package would fail at step 4, when
+/// it would hold more than `MOVE_PACKAGE_MAX_BYTES`: `bytes` counts the
+/// files and the bundle, and a pack adds to them.
+fn limit_refusal(bytes: u64) -> Result<(), EngineError> {
+    if bytes <= MOVE_PACKAGE_MAX_BYTES {
+        return Ok(());
+    }
+    Err(failed(
+        ErrorCode::LimitExceeded,
+        format!("{TOO_LARGE}{} GB", MOVE_PACKAGE_MAX_BYTES >> 30),
+    ))
+}
+
 /// The free bytes of the volume of `path`, for this user.
 async fn free_bytes(path: &Path) -> Result<u64, EngineError> {
     let path = path.to_path_buf();
@@ -115,50 +104,6 @@ async fn free_bytes(path: &Path) -> Result<u64, EngineError> {
         .map_err(|error| EngineError::internal("the free space of the root", error))?
         .map(|stat| stat.f_bavail.saturating_mul(stat.f_frsize))
         .map_err(|error| EngineError::internal("the free space of the root", error))
-}
-
-/// True when a part of the path is a folder that a build makes again:
-/// never in a package (7.4).
-fn rebuilt(path: &str, settings: &pb::ProjectSettings) -> bool {
-    path.split('/')
-        .any(|part| REBUILD_FOLDERS.contains(&part) || settings.rebuildable.iter().any(|name| name == part))
-}
-
-/// Where the files of `worktree.pack` are (7.4): each file of the copy list
-/// that git ignores (`status`, as `IGNORED_STATUS` prints it), `.context/`,
-/// and the lost entries of the kinds `TOO_LARGE` and `CHANGED_BYTES`. A
-/// path below another one is left out: the pack holds it once.
-fn worktree_files(worktree: &Path, settings: &pb::ProjectSettings, status: &[u8], lost: &[Lost]) -> Vec<PathBuf> {
-    let mut found: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for record in status.split(|byte| *byte == 0) {
-        let Some(raw) = record.strip_prefix(b"! ") else { continue };
-        let Ok(path) = std::str::from_utf8(raw) else { continue };
-        if path.ends_with('/') || rebuilt(path, settings) || !settings.copy_list.iter().any(|pattern| matches(pattern, path)) {
-            continue;
-        }
-        let from = worktree.join(path);
-        if std::fs::symlink_metadata(&from).is_ok_and(|meta| meta.is_file()) {
-            found.insert(path.to_string(), from);
-        }
-    }
-    found.insert(".context".to_string(), worktree.join(".context"));
-    for entry in lost
-        .iter()
-        .filter(|entry| matches!(entry.why, LostWhy::TooLarge | LostWhy::ChangedBytes))
-    {
-        found.insert(entry.path.trim_end_matches('/').to_string(), worktree.join(entry.relative()));
-    }
-    let mut kept: BTreeSet<String> = BTreeSet::new();
-    let mut out = Vec::new();
-    // A path sorts after each of its parents.
-    for (path, from) in found {
-        if path.match_indices('/').any(|(at, _)| kept.contains(&path[..at])) {
-            continue;
-        }
-        kept.insert(path);
-        out.push(from);
-    }
-    out
 }
 
 /// One shared folder of the project (7.2): its files and their bytes, with
@@ -228,16 +173,16 @@ impl Engine {
     pub(crate) async fn preview_move(&self, ask: pb::PreviewMove) -> Result<pb::MovePreview, EngineError> {
         let (workspace, project) = self.archivable(&ask.workspace_id).await?;
         let id = workspace.workspace_id.clone();
-        let mut head = move_package::manifest_head(self, &id).await.map_err(hidden)?;
+        let mut head = move_package::manifest_head(self, &id).await.map_err(hidden(LOOK_FAILED))?;
         let measured = self
             .measure(&workspace, &project, !head.origin_url.is_empty())
             .await
-            .map_err(hidden)?;
+            .map_err(hidden(LOOK_FAILED))?;
         head.bytes = measured.bytes;
         let (main, entries) = (PathBuf::from(&project.main_path), project.settings.shared_folders.clone());
         let shared = tokio::task::spawn_blocking(move || entries.iter().map(|entry| shared_folder(&main, entry)).collect())
             .await
-            .map_err(|error| hidden(EngineError::internal("the shared folders of a move", error)))?;
+            .map_err(|error| hidden(LOOK_FAILED)(EngineError::internal("the shared folders of a move", error)))?;
         let stays: Vec<Lost> = measured
             .lost
             .into_iter()
@@ -261,7 +206,10 @@ impl Engine {
     /// the refusals of an archive (`archivable`); a chat with a queued prompt
     /// (`QUEUED`); less free space on the volume of the root than the
     /// `bytes` of a preview made now plus `MOVE_DISK_SPARE_BYTES`
-    /// (`FAILED_PRECONDITION` `DISK` …); an entry of `include_shared` that is
+    /// (`FAILED_PRECONDITION` `DISK` …); `bytes` above
+    /// `MOVE_PACKAGE_MAX_BYTES` (`LIMIT_EXCEEDED`, the text of step 4); a
+    /// name in the package that cannot travel (`FAILED_PRECONDITION`, as
+    /// step 4 refuses it); an entry of `include_shared` that is
     /// not a shared folder of the project (`INVALID_ARGUMENT` `NOT_SHARED`);
     /// `target_host_id` not a valid ID, or the host ID of this engine
     /// (`INVALID_ARGUMENT` `BAD_TARGET`). Right before step 1 the workspace
@@ -298,15 +246,14 @@ impl Engine {
         if !self.queued_chats_of(&id).is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, QUEUED));
         }
-        let free = free_bytes(self.paths().root()).await.map_err(hidden)?;
+        let free = free_bytes(self.paths().root()).await.map_err(hidden(LOOK_FAILED))?;
         // The files too large for a checkpoint travel in `worktree.pack`:
         // their size alone can refuse, before the lost list of the preview
         // reads the worktree (its `git ls-files --eol` reads every
         // untracked file whole).
-        disk_refusal(self.too_large_bytes(&workspace, &project).await.map_err(hidden)?, free)?;
-        let thin = !self.pb_project(&project).await.origin_url.is_empty();
-        let bytes = self.measure(&workspace, &project, thin).await.map_err(hidden)?.bytes;
-        disk_refusal(bytes, free)?;
+        let too_large = self.too_large_bytes(&workspace, &project).await.map_err(hidden(LOOK_FAILED))?;
+        disk_refusal(too_large, free)?;
+        limit_refusal(too_large)?;
         if ask
             .include_shared
             .iter()
@@ -314,6 +261,16 @@ impl Engine {
         {
             return Err(EngineError::invalid(NOT_SHARED));
         }
+        let thin = !self.pb_project(&project).await.origin_url.is_empty();
+        let bytes = self.measure(&workspace, &project, thin).await.map_err(hidden(LOOK_FAILED))?.bytes;
+        // `shared.pack` too, as step 4 makes it.
+        let (main, checked) = (PathBuf::from(&project.main_path), ask.include_shared.clone());
+        let shared = blocking(move || move_package::shared_bytes(&main, &checked))
+            .await
+            .map_err(hidden(LOOK_FAILED))?;
+        let bytes = bytes.saturating_add(shared);
+        disk_refusal(bytes, free)?;
+        limit_refusal(bytes)?;
         if !is_valid_id(&ask.target_host_id) || ask.target_host_id == self.registry().host_id() {
             return Err(EngineError::invalid(BAD_TARGET));
         }
@@ -324,7 +281,7 @@ impl Engine {
             tracing::warn!(move_id = %stale.move_id, workspace = %id, "an open move of a READY workspace is cancelled first");
             self.back_in_line(&stale.move_id, &id).await?;
         }
-        for stale in self.move_out_intents(&id)? {
+        for stale in self.open_intents_of(MOVE_OUT, &id)? {
             tracing::warn!(intent = %stale.intent_id, workspace = %id, "an open intent move_out of a READY workspace is closed first");
             self.store(|s| s.close_intent(&stale.intent_id, now_ms()))?;
         }
@@ -374,9 +331,7 @@ impl Engine {
         }) else {
             return Ok(None);
         };
-        pb::MoveManifest::decode(row.manifest.as_slice())
-            .map(Some)
-            .map_err(|error| EngineError::internal("the manifest of a move", error))
+        move_package::manifest_of(&row).map(Some)
     }
 
     /// Steps 1 to 5 of a prepare, with the intent at step 1. An error leaves
@@ -505,7 +460,7 @@ impl Engine {
         let finished = self
             .store(|s| s.move_row(move_id))?
             .is_some_and(|row| row.state == MoveRowState::Finished);
-        let intents = self.move_out_intents(workspace_id)?;
+        let intents = self.open_intents_of(MOVE_OUT, workspace_id)?;
         if finished || intents.iter().any(|intent| intent.step >= 6) {
             return Err(failed(ErrorCode::FailedPrecondition, FINISHED));
         }
@@ -546,15 +501,6 @@ impl Engine {
         Ok(workspace)
     }
 
-    /// The open intents `move_out` of a workspace.
-    fn move_out_intents(&self, workspace_id: &str) -> Result<Vec<pitwall_store::IntentRow>, EngineError> {
-        Ok(self
-            .store(|s| s.open_intents())?
-            .into_iter()
-            .filter(|intent| intent.kind == MOVE_OUT && intent.subject_id == workspace_id)
-            .collect())
-    }
-
     /// What the package of a workspace would hold now, without shared
     /// folders (7.2 `bytes`). `thin`: the bundle leaves out the objects of
     /// origin. Sizes come from the metadata; the lost list is the one of
@@ -571,8 +517,9 @@ impl Engine {
         let (settings, lost) = (project.settings.clone(), list.entries);
         tokio::task::spawn_blocking(move || {
             let out = chats_out(&paths, &home, &folder, &chats)?;
-            let files: u64 = worktree_files(&folder, &settings, &status, &lost)
+            let files: u64 = worktree_entries(&folder, &settings, &status, &lost)?
                 .iter()
+                .map(|entry| &entry.from)
                 .chain(out.entries.iter().map(|entry| &entry.from))
                 .map(|path| tree_bytes(path))
                 .sum();
@@ -924,6 +871,47 @@ mod tests {
         assert_eq!(text(5 * GB - 1), "this host needs 5 GB free to make the package");
     }
 
+    /// The lead's finding 5: a shared folder that a move takes is measured
+    /// at the prepare as `shared.pack` holds it, and a name in it that
+    /// cannot travel refuses before anything is stopped. The old prepare
+    /// measured none, made the move row, stopped the chats, and failed at
+    /// step 4.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_a_shared_name_that_cannot_travel_refuses_at_the_prepare() {
+        let w = EngineWorld::new("exit 1").await;
+        let project = w.project("alpha", r#"{"sharedFolders": ["data"]}"#).await;
+        write(&w.main("alpha").join("data/bad\u{1}name.txt"), "x");
+        let workspace = w.workspace(&project.project_id).await;
+        let id = workspace.workspace_id.clone();
+        let error = refused("move_out_prepare", prepare(&w, &id, &new_id(), &["data"], false).await);
+        assert_eq!(error.code, ErrorCode::FailedPrecondition as i32);
+        assert!(error.message.contains("cannot travel"), "{}", error.message);
+        let stored = w.stored_workspace(&id);
+        assert_eq!(stored.state, WorkspaceState::Ready as i32, "{stored:?}");
+        assert!(intents(&w).is_empty(), "{:?}", intents(&w));
+        assert!(move_rows(&w).is_empty(), "{:?}", move_rows(&w));
+        w.registry.shutdown().await;
+    }
+
+    /// `shared_bytes` counts the files of the shared folders, no link
+    /// followed, as `shared.pack` holds them.
+    #[test]
+    fn fix_agents_engine_the_shared_folders_of_a_move_are_measured() {
+        let top = tempfile::tempdir().expect("a folder");
+        let main = top.path().join("main");
+        std::fs::create_dir_all(main.join("data/deep")).expect("folders");
+        std::fs::write(main.join("data/a.txt"), "12345").expect("write");
+        std::fs::write(main.join("data/deep/b.txt"), "123").expect("write");
+        std::os::unix::fs::symlink("a.txt", main.join("data/link")).expect("a link");
+        // The pack of step 4: the 8 bytes of the files, the link's target,
+        // and the headers.
+        assert!(move_package::shared_bytes(&main, &["data".into()]).expect("measured") > 8 + 5);
+        assert_eq!(move_package::shared_bytes(&main, &[]).expect("nothing"), 0);
+        std::fs::create_dir_all(main.join("data/.GIT")).expect("a folder");
+        let error = move_package::shared_bytes(&main, &["data".into()]).expect_err("a .git part");
+        assert_eq!(error.code, ErrorCode::FailedPrecondition);
+    }
+
     /// A shared folder is walked with no link followed; one with a link on
     /// the way to it, or missing, holds nothing.
     #[test]
@@ -951,5 +939,33 @@ mod tests {
         );
         assert_eq!(shared_folder(&main, "missing").files, 0);
         assert_eq!(shared_folder(&main, "data/deep").bytes, 3);
+    }
+
+    /// Fix wave "work", item 2: the limit of step 4 refuses at the prepare,
+    /// above `MOVE_PACKAGE_MAX_BYTES` only.
+    #[test]
+    fn fix_work_the_limit_of_the_package_refuses_above_it_only() {
+        assert!(limit_refusal(MOVE_PACKAGE_MAX_BYTES).is_ok());
+        let error = limit_refusal(MOVE_PACKAGE_MAX_BYTES + 1).expect_err("above");
+        assert_eq!(error.code, ErrorCode::LimitExceeded);
+        assert_eq!(error.message, format!("{TOO_LARGE}{} GB", MOVE_PACKAGE_MAX_BYTES >> 30));
+    }
+
+    /// Fix wave "work", item 2: the measure of a prepare takes the entries
+    /// of `worktree.pack` as the package does, so a lost entry whose name is
+    /// not UTF-8 refuses before anything is stopped. The APFS of a Mac holds
+    /// no such name: the entry is made up, as git would print it on Linux.
+    #[test]
+    fn fix_work_a_lost_name_that_is_not_utf8_cannot_travel_at_the_measure() {
+        let dir = tempfile::tempdir().expect("temp");
+        let lost = [Lost {
+            raw: b"big-\xff.bin".to_vec(),
+            path: "big-\u{fffd}.bin".to_string(),
+            bytes: CHECKPOINT_FILE_MAX_BYTES + 1,
+            why: LostWhy::TooLarge,
+        }];
+        let error = worktree_entries(dir.path(), &pb::ProjectSettings::default(), b"", &lost).expect_err("refused");
+        assert_eq!(error.code, ErrorCode::FailedPrecondition);
+        assert!(error.message.contains("cannot travel"), "{}", error.message);
     }
 }

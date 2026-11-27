@@ -23,12 +23,13 @@ impl Store {
     /// Adds `feedback`, unless its chat already sent `FEEDBACK_PER_HOUR` in
     /// the 60 minutes before its `created_ms`: then nothing is stored and
     /// the answer is false (section 3). The count and the write are one
-    /// call, so two calls of one chat cannot both pass the count.
+    /// transaction, so two calls of one chat cannot both pass the count.
     /// `StoreError::Invalid` for a kind or a state `UNSPECIFIED`.
     pub fn add_feedback(&self, feedback: &pb::Feedback) -> Result<bool> {
         let kind = kind_name(feedback.kind())?;
         let state = state_name(feedback.state())?;
-        let sent: i64 = self.conn.query_row(
+        let tx = self.conn.unchecked_transaction()?;
+        let sent: i64 = tx.query_row(
             "SELECT COUNT(*) FROM feedback WHERE chat_id = ?1 AND created_ms > ?2",
             params![feedback.chat_id, feedback.created_ms.saturating_sub(HOUR_MS)],
             |row| row.get(0),
@@ -36,7 +37,7 @@ impl Store {
         if sent >= FEEDBACK_PER_HOUR as i64 {
             return Ok(false);
         }
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO feedback (feedback_id, kind, title, details, state, chat_id, workspace_id, project_id, agent, model, created_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
@@ -53,6 +54,7 @@ impl Store {
                 feedback.created_ms
             ],
         )?;
+        tx.commit()?;
         Ok(true)
     }
 

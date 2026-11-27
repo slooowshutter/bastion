@@ -475,4 +475,100 @@ public enum Limits {
     /// The most the app reads of one log file into its viewer, in bytes: the
     /// last 16 MiB of the size of the first answer (`LOG_VIEW_MAX_BYTES`).
     public static let logViewMaxBytes: UInt64 = 16_777_216
+
+    // Part 17 (CONTRACTS-17.md 1): the steps of long commands, and waits that say why.
+    /// At most one `command_steps` of a command in this time, in seconds (`COMMAND_STEPS_EVERY`).
+    public static let commandStepsEvery: TimeInterval = 0.25
+    /// `detail` of one `CommandStep`, in bytes (`COMMAND_STEP_DETAIL_MAX_BYTES`).
+    public static let commandStepDetailMaxBytes = 200
+    /// A wait with no answer yet adds how long and why after this time, in seconds (`SLOW_HINT_AFTER`).
+    public static let slowHintAfter: TimeInterval = 5
+
+    // Part 17, wave 2 (CONTRACTS-17.md 6.2): where each workspace is, and its tests.
+    /// At most one `workspace_progress_upserted` of a workspace in this time, in seconds (`PROGRESS_EVERY`).
+    public static let progressEvery: TimeInterval = 1
+    /// An Idle workspace shows amber after this time, in seconds (`IDLE_AMBER_AFTER`).
+    public static let idleAmberAfter: TimeInterval = 3_600
+    /// `.context/review.json`, in bytes (`REVIEW_FILE_MAX_BYTES`).
+    public static let reviewFileMaxBytes = 65_536
+    /// Test items read from one file (`TEST_ITEMS_MAX`).
+    public static let testItemsMax = 20
+    /// Each text of a test item, in bytes (`TEST_TEXT_MAX_BYTES`).
+    public static let testTextMaxBytes = 500
+    /// The owner's note with "Does not work", in bytes (`TEST_NOTE_MAX_BYTES`).
+    public static let testNoteMaxBytes = 4_000
+    /// "Later" hides a test item this long, in seconds (`TEST_LATER_FOR`).
+    public static let testLaterFor: TimeInterval = 43_200
+
+    // Fix wave, brief "kit" (25 Nov 2026).
+
+    /// Commands of one connection that wait for their result, sent or not
+    /// yet. The engine queues at most this many on a connection and closes
+    /// it at one more (`COMMAND_QUEUE` of `engine/net/src/conn.rs`).
+    public static let commandsWaitingMax = 256
+    /// Chat items whose parsed Markdown a cache keeps. Above it the cache
+    /// starts again: a longer chat parses some items again.
+    public static let parsedChatItemsMax = 2_000
+
+    // The Vault, bookmarks from X, Build it: CONTRACTS-18.md section 1. Each
+    // is also in `limits.rs`.
+    /// `name` of a key of the owner's in the Vault, in UTF-8 bytes (`VAULT_NAME_MAX_BYTES`).
+    public static let vaultNameMaxBytes = 64
+    /// `value` of any key of the Vault, in UTF-8 bytes (`VAULT_VALUE_MAX_BYTES`).
+    public static let vaultValueMaxBytes = 8_192
+    /// Keys of the owner's in the Vault, the built-in rows not counted (`VAULT_KEYS_MAX`).
+    public static let vaultKeysMax = 100
+    /// The loopback port of the Mac app during a sign-in to X (`X_LOGIN_PORT`).
+    /// The callback is `http://127.0.0.1:47615/x/callback`.
+    public static let xLoginPort: UInt16 = 47_615
+    /// A sign-in to X that was begun and not finished is forgotten after
+    /// this, in seconds (`X_LOGIN_WAIT`).
+    public static let xLoginWait: TimeInterval = 600
+    /// `max_results` of the first sync, when the host holds no post (`X_FIRST_PAGE`).
+    public static let xFirstPage = 100
+    /// The longest one sync runs, in seconds (`X_SYNC_WAIT`).
+    public static let xSyncWait: TimeInterval = 120
+    /// The JSON kept for one post, in bytes (`X_POST_JSON_MAX_BYTES`).
+    public static let xPostJSONMaxBytes = 262_144
+    /// The posts of one `list_x_posts` answer, their JSON counted, in bytes (`X_POST_LIST_BYTES`).
+    public static let xPostListBytes = 786_432
+    /// One downloaded photo or video, in bytes (512 MiB, `X_MEDIA_MAX_BYTES`).
+    public static let xMediaMaxBytes: UInt64 = 536_870_912
+    /// `data` of one `read_x_media` answer, in bytes (896 KiB, `X_MEDIA_CHUNK`).
+    public static let xMediaChunk = 917_504
+    /// `note` of `start_build`, in UTF-8 bytes (`BUILD_NOTE_MAX_BYTES`).
+    public static let buildNoteMaxBytes = 8_192
+    /// How long a Build it waits for its workspace to be ready, in seconds (`BUILD_READY_WAIT`).
+    public static let buildReadyWait: TimeInterval = 600
+    /// Asks in one `list_asks` answer, newest first (`ASKS_LIST_MAX`).
+    public static let asksListMax = 500
+
+    // Part 19 (CONTRACTS-8.md section 19): a server Mac that comes back by itself.
+
+    /// "When idle": the most a restart waits for the turns that run, in seconds (`MACHINE_TURN_WAIT`).
+    public static let machineTurnWait: TimeInterval = 600
+    /// Between two looks at a restart under way (it waits for turns, or macOS was asked), in seconds (`MACHINE_TURN_STEP`).
+    public static let machineTurnStep: TimeInterval = 5
+    /// The app says a Mac that restarts did not come back after this, in seconds (`RESTART_BACK_WAIT`).
+    public static let restartBackWait: TimeInterval = 600
+
+    // Part 20 (CONTRACTS-8.md section 20): the speed of the tailnet.
+
+    /// The most zero bytes that an app puts in one `speed_echo` (`SPEED_CHUNK_BYTES`).
+    public static let speedChunkBytes = 262_144
+
+    // To-do 24, the retries (CONTRACTS-3.md 5.11).
+
+    /// The retry line shows for a try whose wait is at least this, in
+    /// seconds (`RETRY_SHOW_DELAY`).
+    public static let retryShowDelay: TimeInterval = 3
+    /// The retry line shows from this try on, whatever the wait (`RETRY_SHOW_ATTEMPT`).
+    public static let retryShowAttempt: UInt32 = 2
+    /// Chats that show the retry line at once, from which the window shows
+    /// one line at its top (`RETRY_BANNER_CHATS`).
+    public static let retryBannerChats = 2
+    /// The countdown of the retry line wakes this long after its second
+    /// changes, in seconds (`RetryLine.nextTick`), so the text it reads then
+    /// is the new one. Client only.
+    public static let retryTickSlack: TimeInterval = 0.01
 }

@@ -22,9 +22,9 @@
 //! (the decoder already ended it at a turn end or a process end).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
-use pitwall_agent::hub::CallOutcome;
+use pitwall_agent::hub::{CallOutcome, MCP_TOOL_PREFIX};
 use pitwall_agent::journal::Source;
 use pitwall_agent::notes;
 use pitwall_agent::tools::{HubTool, HubToolKind};
@@ -85,7 +85,7 @@ impl Questions {
     /// A poisoned lock only means that another thread panicked while it
     /// held it; the map is still whole.
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Waiter>> {
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::helpers::lock(&self.waiting)
     }
 
     /// Takes the waiter of a question: true for the one that decides.
@@ -162,7 +162,7 @@ pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, argument
     };
     let note = notes::hub_approval(
         &request_id,
-        &format!("mcp__pitwall__{}", tool.hub_name),
+        &format!("{MCP_TOOL_PREFIX}{}", tool.hub_name),
         &title,
         &tool.description,
         arguments,

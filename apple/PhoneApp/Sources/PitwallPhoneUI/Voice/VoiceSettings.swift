@@ -178,6 +178,11 @@ final class VoiceSettingsStore {
                 voicesList = .failed(IdeasError.unexpected.description)
             }
         } catch {
+            // The sheet went: the command was dropped, as when the host is not ready.
+            if Task.isCancelled {
+                if voicesList == .loading { voicesList = .notLoaded }
+                return
+            }
             voiceLog.error("list_voices failed: \(VoiceLog.cause(error), privacy: .public)")
             voicesList = .failed(IdeasStore.reason(error, host: host.name()))
         }

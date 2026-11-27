@@ -16,6 +16,11 @@ import PitwallKit
 // are read with `read_idea_photo`, each once while the page lives, whatever
 // the selection is when its answer comes; one that fails stays failed until
 // Refresh, so a host that cannot give it is not asked again and again.
+// Card A1802 (CONTRACTS-18.md 6.2): the page lists the ideas and the posts
+// bookmarked on X together (`DashboardX`), newest first, each by when it came
+// (an idea when it was saved, a post when it was bookmarked), filtered by
+// kind (All, Ideas, X), by a folder of X, and by a search. One item is in
+// front, an idea or a post; a link opens either.
 
 /// One idea of the list.
 struct DashboardIdeaRow: Equatable, Identifiable {
@@ -48,6 +53,11 @@ struct DashboardIdeaRow: Equatable, Identifiable {
             }
         }
         return ""
+    }
+
+    /// Card A1802. The search finds an idea by its title, its body and its summary. `query` is folded already.
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || [idea.title, idea.body, idea.summary].contains { DashboardIdeas.folded($0).contains(query) }
     }
 
     /// A line without the marks of a list that the agent may write ("- ", "• ", "1. ").
@@ -184,6 +194,62 @@ struct DashboardIdeaSection: Equatable, Identifiable {
     let rows: [DashboardIdeaRow]
 }
 
+/// Card A1802. What the list shows: ideas, posts from X, or both.
+enum DashboardIdeasKind: String, CaseIterable, Sendable {
+    case all, ideas, x
+
+    var label: String {
+        switch self {
+        case .all: "All"
+        case .ideas: "Ideas"
+        case .x: "X"
+        }
+    }
+}
+
+/// Card A1802. A row of the list: an idea, or a post bookmarked on X.
+enum DashboardIdeasItem: Equatable, Identifiable {
+    case idea(DashboardIdeaRow)
+    case post(DashboardXRow)
+
+    enum ID: Hashable {
+        case idea(DashboardRowKey)
+        case post(DashboardRowKey)
+
+        var key: DashboardRowKey {
+            switch self {
+            case .idea(let key), .post(let key): key
+            }
+        }
+    }
+
+    var id: ID {
+        switch self {
+        case .idea(let row): .idea(row.id)
+        case .post(let row): .post(row.id)
+        }
+    }
+
+    /// When it came: an idea when it was saved, a post when it was bookmarked.
+    var ms: Int64 {
+        switch self {
+        case .idea(let row): row.idea.createdMs
+        case .post(let row): row.savedMs
+        }
+    }
+
+    /// Newest first; at the same moment, a post before an idea, posts by their order of X, ideas by their ID.
+    static func newer(_ a: DashboardIdeasItem, _ b: DashboardIdeasItem) -> Bool {
+        if a.ms != b.ms { return a.ms > b.ms }
+        switch (a, b) {
+        case (.post(let a), .post(let b)): return (a.post.seq, a.id.hostID) > (b.post.seq, b.id.hostID)
+        case (.idea(let a), .idea(let b)): return a.id.id > b.id.id
+        case (.post, .idea): return true
+        case (.idea, .post): return false
+        }
+    }
+}
+
 /// The Ideas page's data and its reads, kept with the Dashboard's model while it lives.
 @MainActor
 final class DashboardIdeas: ObservableObject {
@@ -203,6 +269,15 @@ final class DashboardIdeas: ObservableObject {
     private(set) var readNumber = 0
     /// Card A1102. The idea a link opened: the list shows its row once it holds it.
     @Published var reveal: DashboardRowKey?
+    /// Card A1802. The item the owner picked, an idea or a post; nil: the newest.
+    @Published private(set) var selection: DashboardIdeasItem.ID?
+    /// Card A1802. The post a link opened: the list shows its row once it holds it.
+    @Published var revealPost: DashboardRowKey?
+    /// Card A1802. What the list shows, and the words searched.
+    @Published private(set) var kind = DashboardIdeasKind.all {
+        didSet { readsAll() }
+    }
+    @Published private(set) var query = ""
 
     private weak var dashboard: DashboardModel?
     private static let kept = NSMapTable<DashboardModel, DashboardIdeas>.weakToStrongObjects()
@@ -220,6 +295,9 @@ final class DashboardIdeas: ObservableObject {
     }
 
     var commands: DashboardCommands? { dashboard.flatMap(DashboardCommands.of) }
+
+    /// Card A1802. The posts from X of the same page.
+    var x: DashboardX? { dashboard.map(DashboardX.of) }
 
     /// Every idea, newest first by when it was saved on the phone, then by its ID (as `list_ideas` orders them).
     var rows: [DashboardIdeaRow] {
@@ -265,6 +343,7 @@ final class DashboardIdeas: ObservableObject {
 
     /// The owner picks an idea: it comes in front, and a read made for another selection no longer counts.
     func pick(_ key: DashboardRowKey) {
+        selection = .idea(key)
         guard key != front?.id else { return }
         picked = key
         readNumber += 1
@@ -274,9 +353,99 @@ final class DashboardIdeas: ObservableObject {
     /// Card A1102. A link opens the idea `key` (an idea of a talk): it comes in front, also before the list holds it,
     /// and the list shows its row.
     func show(_ key: DashboardRowKey) {
+        showEverything(ideas: true)
         pick(key)
         picked = key
         reveal = key
+    }
+
+    // MARK: Card A1802: ideas and posts together
+
+    /// The owner picks a post: it comes in front.
+    func pickPost(_ key: DashboardRowKey) {
+        selection = .post(key)
+    }
+
+    /// A link opens the post `key` (an ask's): it comes in front once a list holds it, and the list shows its row.
+    func showPost(_ key: DashboardRowKey) {
+        showEverything(ideas: false)
+        pickPost(key)
+        revealPost = key
+    }
+
+    /// The filters let an item of a link show: no search, and the kind of the item; for an idea, no folder.
+    private func showEverything(ideas: Bool) {
+        if !query.isEmpty { search("") }
+        if kind == (ideas ? .x : .ideas) { kind = .all }
+        if ideas { x?.choose(folder: "") }
+    }
+
+    /// Shows ideas, posts, or both. Ideas are in no folder of X: they show again with every post.
+    func show(kind: DashboardIdeasKind) {
+        if kind != .x { x?.choose(folder: "") }
+        self.kind = kind
+    }
+
+    /// Shows the posts of one folder of X (empty: every post), which only posts are in.
+    func show(folder: String) {
+        if !folder.isEmpty { kind = .x }
+        x?.choose(folder: folder)
+    }
+
+    /// Searches the ideas and the posts. While words are searched, every older post is read, so none is left out.
+    func search(_ words: String) {
+        query = words
+        readsAll()
+    }
+
+    /// Every older post is read while words are searched in a list that shows posts.
+    private func readsAll() {
+        x?.readsAll = kind != .ideas && !Self.folded(query).isEmpty
+    }
+
+    /// True when the list shows posts: the older ones are read as its end comes in sight.
+    var showsPosts: Bool { kind != .ideas }
+
+    /// A text as the search compares it: no case, no accent, no spaces around.
+    nonisolated static func folded(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US"))
+    }
+
+    /// The list: the ideas and the posts that the filters keep, newest first. While posts show, what is older than a
+    /// post not read yet waits for it (`DashboardX.cutMs`); the ideas alone never wait.
+    var items: [DashboardIdeasItem] {
+        let words = Self.folded(query)
+        let folder = x?.folderID ?? ""
+        let ideas = kind == .x || !folder.isEmpty ? [] : rows.filter { $0.matches(words) }.map(DashboardIdeasItem.idea)
+        let posts = kind == .ideas ? [] : (x?.rows ?? []).filter { $0.matches(words) }.map(DashboardIdeasItem.post)
+        let all = (ideas + posts).sorted(by: DashboardIdeasItem.newer)
+        guard showsPosts, let cut = x?.cutMs else { return all }
+        return all.filter { $0.ms >= cut }
+    }
+
+    /// The item in front: the one picked while the list holds it, else the newest.
+    var frontItem: DashboardIdeasItem? {
+        let items = items
+        return items.first { $0.id == selection } ?? items.first
+    }
+
+    /// How many items each kind holds with the search and the folder: posts not read yet are counted while nothing
+    /// is searched.
+    func count(_ kind: DashboardIdeasKind) -> Int {
+        let words = Self.folded(query)
+        let folder = x?.folderID ?? ""
+        let ideas = folder.isEmpty ? rows.filter { $0.matches(words) }.count : 0
+        let posts = words.isEmpty ? (x?.total ?? 0) : (x?.rows ?? []).filter { $0.matches(words) }.count
+        switch kind {
+        case .all: return ideas + posts
+        case .ideas: return ideas
+        case .x: return posts
+        }
+    }
+
+    /// The list in its sections, as `sections` groups the ideas.
+    static func sections(_ items: [DashboardIdeasItem], now: Date, timeZone: TimeZone) -> [(title: String, items: [DashboardIdeasItem])] {
+        grouped(items, at: \.ms, now: now, timeZone: timeZone).map { ($0.title, $0.rows) }
     }
 
     /// Card A1102. The talk that `row` was said in opens on the Talks page (CONTRACTS-11.md 8.2). An idea typed, or

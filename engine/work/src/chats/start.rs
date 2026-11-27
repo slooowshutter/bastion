@@ -8,7 +8,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use pitwall_agent::decode::{AnyDecoder, decoder_version};
+use pitwall_agent::decode::{AnyDecoder, capability, decoder_version};
+use pitwall_agent::hub::MCP_TOOL_PREFIX;
 use pitwall_agent::journal::{self, Journal};
 use pitwall_agent::tools::Family;
 use pitwall_agent::{RecordRef, Source, notes};
@@ -96,7 +97,7 @@ impl ToolStart {
 
 /// The built-in list of a `session_started`, without the hub (10.3).
 pub(super) fn builtins_of(tools: &[String]) -> Vec<String> {
-    tools.iter().filter(|name| !name.starts_with("mcp__pitwall__")).cloned().collect()
+    tools.iter().filter(|name| !name.starts_with(MCP_TOOL_PREFIX)).cloned().collect()
 }
 
 /// The JSON of `--agents` (12.3): `model` and `tools` are left out when empty.
@@ -128,7 +129,7 @@ fn disallowed(organization: &HashMap<String, pb::ToolState>, workspace: &HashMap
         .filter(|key| workspace.get(*key).or_else(|| organization.get(*key)) == Some(&pb::ToolState::Off))
         .filter_map(|key| key.strip_prefix("builtin:claude:"))
         // A tool of the hub is never a built-in name (10.2 rule 4, 10.3).
-        .filter(|name| !name.starts_with("mcp__pitwall__"))
+        .filter(|name| !name.starts_with(MCP_TOOL_PREFIX))
         .map(str::to_string)
         .collect()
 }
@@ -369,8 +370,18 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         let preview = preview_of(&prompt.prompt_id, &blocks_at(&dir, at)?);
         queue.push(Queued { row: prompt, preview });
     }
-    let capabilities = store.chat_capabilities(&chat_id)?;
+    let mut capabilities = store.chat_capabilities(&chat_id)?;
     let kind = decoder.kind();
+    // A chat of a kind whose list the host holds (Claude since 25 Nov 2026)
+    // has `model_list`, also one stored before: the picker asks the host.
+    if !kind.spec().models.is_empty() && !capabilities.iter().any(|name| name == capability::MODEL_LIST) {
+        let at = capabilities
+            .iter()
+            .position(|name| name == capability::IMAGES)
+            .map_or(0, |images| images + 1);
+        capabilities.insert(at, capability::MODEL_LIST.to_string());
+        store.set_chat_capabilities(&chat_id, &capabilities)?;
+    }
     let mut state = State::new(row, journal, kind);
     state.had_process = had_process;
     state.model_provider = model_provider;

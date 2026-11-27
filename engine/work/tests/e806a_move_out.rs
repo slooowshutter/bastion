@@ -194,7 +194,9 @@ async fn e806a_preview_stays_and_sizes() {
         }]
     );
     assert!(seen.running_chats.is_empty(), "{:?}", seen.running_chats);
-    assert_eq!(seen.live_terminals, vec![terminal.terminal_id.clone()]);
+    // Part 17 (CONTRACTS-17.md 3.3): the workspace's own "Setup" terminal too.
+    assert_eq!(seen.live_terminals.len(), 2, "{:?}", seen.live_terminals);
+    assert!(seen.live_terminals.contains(&terminal.terminal_id));
     assert!(seen.queued_chats.is_empty());
     assert_eq!(
         seen.new_session_chats,

@@ -18,6 +18,7 @@ use tracing::Instrument;
 use super::{Chat, State};
 use crate::checkpoint::{self, Checked, Taken, WorktreeTree};
 use crate::engine::{Engine, failed, now_ms, workspace_folder};
+use crate::review::git_cause;
 use crate::tools::run;
 
 fn listed(row: CheckpointRow) -> pb::Checkpoint {
@@ -164,13 +165,22 @@ impl Engine {
     /// The checkpoint of a turn and its note in the chat (section 6.4,
     /// steps 2 and 5). A workspace of a plain folder has none, and gets no
     /// note. One that fails is a notice: the turn goes on.
+    ///
+    /// Before git, and before the wait for the line of the workspace, a
+    /// look at its folders (`look_before_git`): one that fails runs no git,
+    /// and the notice ends with its text (CONTRACTS-17.md 2.2 rule 2). A
+    /// git command that fails gives its cause to the notice (rule 3).
     pub(super) async fn checkpoint_note(&self, chat: &Chat, st: &mut State, kind: pb::CheckpointKind, turn_id: &str) {
+        // The worktree of a git project, for the cause of a failure.
+        let mut worktree = None;
         let taken = async {
             let workspace = self.workspace(&chat.workspace_id)?;
             let project = self.project(&workspace.project_id)?;
             if project.kind != pb::ProjectKind::Git {
                 return Ok(None);
             }
+            let folder = worktree.insert(workspace_folder(self.paths(), &project, &workspace));
+            self.look_before_git(folder, &project).await?;
             if kind == pb::CheckpointKind::TurnEnd {
                 return self.take_turn_end(&workspace, &project, turn_id, &chat.chat_id).await.map(Some);
             }
@@ -184,13 +194,25 @@ impl Engine {
                 }
             }
             Err(error) => {
-                // The message of git can hold a path of the host: it stays in the log.
+                // The log has the whole error. The notice has the text of a
+                // refusal of the engine (the look's among them), which holds
+                // no path of the host, or the cause that git gave, with its
+                // paths written short; else no cause.
                 tracing::warn!(%error, chat = %chat.chat_id, "a checkpoint failed");
                 let when = match kind {
                     pb::CheckpointKind::TurnEnd => "at the end of this turn",
                     _ => "before this prompt",
                 };
-                let text = format!("The checkpoint {when} could not be made. The log of the engine has the cause.");
+                let cause = match error.code {
+                    ErrorCode::FailedPrecondition => Some(error.message),
+                    _ => worktree
+                        .as_deref()
+                        .and_then(|folder| git_cause(&error, folder, &self.inner.options.home)),
+                };
+                let text = match cause {
+                    Some(cause) => format!("The checkpoint {when} could not be made: {cause}"),
+                    None => format!("The checkpoint {when} could not be made. The log of the engine has the cause."),
+                };
                 self.notice(chat, st, pb::NoticeLevel::Warning, &text);
             }
         }

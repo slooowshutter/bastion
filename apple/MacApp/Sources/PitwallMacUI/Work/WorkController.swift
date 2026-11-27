@@ -107,6 +107,14 @@ public final class WorkController: ObservableObject {
     /// click), and of a row of the list: part 8's items. `nil`: none.
     var hostMenu: @MainActor (_ hostID: String) -> NSMenu? = { _ in nil }
     var rowMenu: @MainActor (_ workspaceID: String, _ hostID: String) -> NSMenu? = { _, _ in nil }
+    /// Card A1703. True for a machine that is connected now: the machine field of "Add a project" lists those, and
+    /// the machine it was opened on. The app gives its connection states; with none given, every machine is.
+    var isConnected: @MainActor (_ hostID: String) -> Bool = { _ in true }
+    /// Card A1703. The latest steps of the long commands of a host (`HostState.commandSteps`, CONTRACTS-17.md 3.1):
+    /// the sheet shows a clone's. The app gives its `host` stream's; with none given, there are none.
+    var commandSteps: @MainActor (_ hostID: String) -> [String: PWCommandSteps] = { _ in [:] }
+    /// Card A1703. The clock of the steps' times. A test or a picture gives its own.
+    var now: @MainActor () -> Date = { Date() }
 
     /// The workspace that the window shows. `nil`: none, the window shows
     /// the terminals that belong to no workspace.
@@ -124,6 +132,16 @@ public final class WorkController: ObservableObject {
     /// Counts the sheets, so that an answer for a sheet that is closed
     /// changes nothing.
     private var sheetNumber = 0
+    /// Card A1703. "Log in" of "Add a project": the login whose terminal the owner uses, and the sheet to show again,
+    /// on its list, once the login works (CONTRACTS-17.md 4.2 rule 3).
+    private var waitingLogin: WaitingLogin?
+
+    private struct WaitingLogin {
+        var hostID: String
+        var loginID: String
+        var organizationID: String
+        var model: AddProjectModel
+    }
 
     private var bar: WorkspaceBarView?
     private var moveBarView: MoveBarView?
@@ -318,6 +336,8 @@ public final class WorkController: ObservableObject {
         let workspaces = work(of: currentHostID)?.workspaces ?? []
         view.list.moveStates = Dictionary(
             workspaces.filter(WorkspaceMoveRows.isReadOnly).map { ($0.workspaceID, $0.state) }, uniquingKeysWith: { first, _ in first })
+        // Card A1711. The chip of each workspace's stage.
+        view.list.progress = WorkspaceStages.shown(in: work(of: currentHostID))
         let hostID = currentHostID ?? ""
         view.showArchived(archivedRows(hostID)) { [weak self] action in self?.archivedAction(action, hostID) }
         shell.setPanel(view, width: WorkMetric.panelWidth)
@@ -329,7 +349,30 @@ public final class WorkController: ObservableObject {
         if case .addProject(var model) = sheet {
             model.organizations = state.organizations
             model.logins = state.gitLogins
+            model.machines = machineChoices(keeping: sheetHostID)
+            model.machineID = sheetHostID
+            // Card A1703. A login that starts to work is chosen by itself, and its repositories load at once.
+            var load = false
+            if !model.loginPicked, !model.loginWorks, model.clone == nil, model.added == nil {
+                let chosen = AddProjectModel.chosenLogin(organizationID: model.organizationID, organizations: model.organizations, logins: model.logins)
+                if !chosen.isEmpty, chosen != model.loginID {
+                    model.loginID = chosen
+                    model.repos = []
+                    model.selectedRepo = nil
+                    load = true
+                }
+            }
+            // The steps of the clone that runs, as the host sends them.
+            if var clone = model.clone, clone.isRunning, let steps = clone.match(commandSteps(sheetHostID)), steps != clone.steps {
+                clone.take(steps, now: now())
+                model.clone = clone
+            }
+            if load { beginRepos(&model) }
             sheet = .addProject(model)
+        }
+        // A login that the owner made in its terminal works now: the sheet comes back on its list. Not inside this draw.
+        if waitingLogin != nil {
+            Task { @MainActor [weak self] in self?.finishLogin() }
         }
         switch sheet {
         case nil:
@@ -342,8 +385,10 @@ public final class WorkController: ObservableObject {
                 if view.model != model { view.model = model }
             } else {
                 let view = AddProjectSheet(model: model)
+                view.now = { [weak self] in self?.now() ?? Date() }
                 view.onAction = { [weak self] action in self?.send(action) }
-                present(view, size: AddProjectSheet.size)
+                // Card A1703: in the dialogs' look, at its own size, in the middle.
+                present(view, size: AddProjectSheet.size, dialog: true)
             }
         case .discard:
             if !(overlay?.content is DiscardSheet) {
@@ -355,8 +400,8 @@ public final class WorkController: ObservableObject {
         }
     }
 
-    private func present(_ content: NSView, size: NSSize) {
-        let view = SheetOverlay(content: content, size: size)
+    private func present(_ content: NSView, size: NSSize, dialog: Bool = false) {
+        let view = dialog ? SheetOverlay(dialog: content, size: size) : SheetOverlay(content: content, size: size)
         view.onCancel = { [weak self] in self?.closeSheet() }
         overlay = view
         shell.setSheet(view)
@@ -455,6 +500,18 @@ public final class WorkController: ObservableObject {
     /// `nil` when the host refused: the notice says why.
     @discardableResult
     public func newWorkspace(projectID: String, onHost hostID: String) async -> String? {
+        switch await makeWorkspace(projectID: projectID, onHost: hostID) {
+        case .success(let workspaceID):
+            return workspaceID
+        case .failure(let failure):
+            notice(failure.message)
+            return nil
+        }
+    }
+
+    /// Makes a workspace in a project and selects it, as the "+" of the project does. The failure says why, with the
+    /// name of the host: "Home Mac did not make a workspace: …".
+    private func makeWorkspace(projectID: String, onHost hostID: String) async -> Result<String, CommandFailure> {
         var create = PWCreateWorkspace()
         create.projectID = projectID
         switch await run(.createWorkspace(create), onHost: hostID) {
@@ -463,13 +520,12 @@ public final class WorkController: ObservableObject {
             pickedHostID = hostID
             selectedHostID = hostID
             changed()
-            return workspace.workspaceID
+            return .success(workspace.workspaceID)
         case .success:
-            notice("\(name(of: hostID)) did not make a workspace: an answer with no workspace")
+            return .failure(CommandFailure(message: "\(name(of: hostID)) did not make a workspace: an answer with no workspace"))
         case .failure(let failure):
-            notice("\(name(of: hostID)) did not make a workspace: \(failure.message)")
+            return .failure(CommandFailure(message: "\(name(of: hostID)) did not make a workspace: \(failure.message)"))
         }
-        return nil
     }
 
     private func retry(_ workspaceID: String, onHost hostID: String) async {
@@ -507,26 +563,46 @@ public final class WorkController: ObservableObject {
         var model = AddProjectModel()
         model.organizations = state.organizations
         model.logins = state.gitLogins
+        model.machines = machineChoices(keeping: hostID)
+        model.machineID = hostID
         if let first = state.organizations.first {
             model.organizationID = first.organizationID
-            // The login of the organization, when the host still has it.
-            if state.gitLogins.contains(where: { $0.gitLoginID == first.gitLoginID }) {
-                model.loginID = first.gitLoginID
-            }
         }
+        // Card A1703. The organization's login when it works, else the first one of the machine that works.
+        model.loginID = AddProjectModel.chosenLogin(organizationID: model.organizationID, organizations: model.organizations, logins: model.logins)
         open(.addProject(model), onHost: hostID)
         // An empty token is the home folder of the host user.
         listFolder("")
+        // The repositories load at once, so "Clone from GitHub" shows them with no wait.
+        loadRepos()
     }
 
     public func send(_ action: AddProjectAction) {
         guard case .addProject = sheet else { return }
         switch action {
         case .setMode(let mode):
-            changeAdd { $0.mode = mode }
-            loadRepos()
+            changeAdd {
+                $0.mode = mode
+                // After a clone that failed, the ways bring the form back.
+                if $0.clone?.ended == true { $0.clone = nil }
+            }
+            if case .addProject(let model) = sheet, mode == .clone, model.repos.isEmpty, !model.reposLoading { loadRepos() }
         case .setOrganization(let id):
-            changeAdd { $0.organizationID = id }
+            var load = false
+            changeAdd {
+                $0.organizationID = id
+                if $0.clone?.ended == true { $0.clone = nil }
+                // The organization's own login, unless the owner picked one.
+                guard !$0.loginPicked else { return }
+                let chosen = AddProjectModel.chosenLogin(organizationID: id, organizations: $0.organizations, logins: $0.logins)
+                if chosen != $0.loginID {
+                    $0.loginID = chosen
+                    $0.repos = []
+                    $0.selectedRepo = nil
+                    load = true
+                }
+            }
+            if load { loadRepos() }
         case .listFolder(let token):
             listFolder(token)
         case .selectFolder(let token):
@@ -534,6 +610,7 @@ public final class WorkController: ObservableObject {
         case .setLogin(let id):
             changeAdd {
                 $0.loginID = id
+                $0.loginPicked = true
                 $0.repos = []
                 $0.selectedRepo = nil
             }
@@ -557,16 +634,61 @@ public final class WorkController: ObservableObject {
             confirm(request)
         case .cancel:
             closeSheet()
+        case .setMachine(let hostID):
+            switchMachine(to: hostID)
+        case .logIn:
+            logIn()
+        case .createWorkspace:
+            createFirstWorkspace()
         }
     }
 
     /// Changes the model of the sheet "Add a project", when sheet `number`
-    /// is still the one that is open.
-    private func changeAdd(sheet number: Int? = nil, _ change: (inout AddProjectModel) -> Void) {
-        guard number == nil || number == sheetNumber, case .addProject(var model) = sheet else { return }
+    /// is still the one that is open. False: it is not, and nothing changed.
+    @discardableResult
+    private func changeAdd(sheet number: Int? = nil, _ change: (inout AddProjectModel) -> Void) -> Bool {
+        guard number == nil || number == sheetNumber, case .addProject(var model) = sheet else { return false }
         change(&model)
         sheet = .addProject(model)
         changed()
+        return true
+    }
+
+    /// Card A1703. The machines of the field at the top of "Add a project": the connected ones, in the order of the
+    /// hosts, and `hostID` whatever its state.
+    private func machineChoices(keeping hostID: String) -> [HostChip] {
+        hosts().map(\.chip).filter { $0.id == hostID || isConnected($0.id) }
+    }
+
+    /// Card A1703. Another machine in the field (CONTRACTS-17.md 4.2 rule 1): its organizations and logins, the
+    /// login chosen again, its repositories and its home folder. An answer for the machine before changes nothing.
+    private func switchMachine(to hostID: String) {
+        guard case .addProject(var model) = sheet, hostID != sheetHostID, !model.busy, model.clone?.isRunning != true, model.added == nil,
+            model.machines.contains(where: { $0.id == hostID }), let state = work(of: hostID)
+        else { return }
+        sheetHostID = hostID
+        sheetNumber += 1
+        model.machineID = hostID
+        model.machines = machineChoices(keeping: hostID)
+        model.organizations = state.organizations
+        model.logins = state.gitLogins
+        // "Personal" has the same ID on every machine (CONTRACTS-2.md 2): the same organization stays chosen.
+        if !state.organizations.contains(where: { $0.organizationID == model.organizationID }) {
+            model.organizationID = state.organizations.first?.organizationID ?? ""
+        }
+        model.loginPicked = false
+        model.loginID = AddProjectModel.chosenLogin(organizationID: model.organizationID, organizations: model.organizations, logins: model.logins)
+        model.repos = []
+        model.selectedRepo = nil
+        model.reposError = nil
+        model.reposLoading = false
+        model.picker = FolderPickerState()
+        model.clone = nil
+        model.error = nil
+        sheet = .addProject(model)
+        changed()
+        listFolder("")
+        loadRepos()
     }
 
     private func listFolder(_ token: String) {
@@ -598,27 +720,38 @@ public final class WorkController: ObservableObject {
     /// Lists the repositories of the chosen login, for the way "Clone from
     /// GitHub". Without a login that is logged in there is nothing to ask.
     private func loadRepos() {
-        guard case .addProject(let model) = sheet, model.mode == .clone,
-            let login = model.logins.first(where: { $0.gitLoginID == model.loginID }), login.state == .loggedIn
-        else { return }
+        guard case .addProject(var model) = sheet, model.loginWorks else { return }
+        beginRepos(&model)
+        sheet = .addProject(model)
+        changed()
+    }
+
+    /// Card A1703. Asks for the repositories of `model`'s login and marks them on their way; the answer comes into
+    /// the sheet that is open then, when it is still this one and still wants them. It draws nothing itself, so the
+    /// drawing of the sheet can call it.
+    private func beginRepos(_ model: inout AddProjectModel) {
+        guard model.loginWorks else { return }
         let number = sheetNumber
         let hostID = sheetHostID
         var list = PWListRepos()
         list.gitLoginID = model.loginID
         list.owner = model.repoOwner
+        model.reposLoading = true
+        model.reposError = nil
         Task {
             let result = await self.run(.listRepos(list), onHost: hostID)
             self.changeAdd(sheet: number) { model in
                 // The owner picked another login or owner in between.
                 guard model.loginID == list.gitLoginID, model.repoOwner == list.owner else { return }
+                model.reposLoading = false
                 switch result {
                 case .success(.repos(let repos)):
                     model.repos = repos.repos
-                    model.error = nil
+                    model.reposError = nil
                 case .success:
-                    model.error = "The host sent no repository list."
+                    model.reposError = "\(self.name(of: hostID)) sent no repository list."
                 case .failure(let failure):
-                    model.error = failure.message
+                    model.reposError = "\(self.name(of: hostID)) did not list the repositories: \(failure.message)"
                 }
             }
         }
@@ -626,6 +759,10 @@ public final class WorkController: ObservableObject {
 
     private func confirm(_ request: AddProjectRequest) {
         let body: PWCommand.OneOf_Body
+        var clone: AddProjectClone?
+        let hostID = sheetHostID
+        // Part 17 (CONTRACTS-17.md 3.4): the command's ID is made here, so the clone's live steps match from the first.
+        let commandID = PitwallID.make()
         switch request {
         case .open(let folderToken, let organizationID):
             var open = PWOpenProject()
@@ -633,11 +770,14 @@ public final class WorkController: ObservableObject {
             open.organizationID = organizationID
             body = .openProject(open)
         case .clone(let gitLoginID, let repo, let organizationID):
-            var clone = PWCloneProject()
-            clone.gitLoginID = gitLoginID
-            clone.repo = repo
-            clone.organizationID = organizationID
-            body = .cloneProject(clone)
+            var command = PWCloneProject()
+            command.gitLoginID = gitLoginID
+            command.repo = repo
+            command.organizationID = organizationID
+            body = .cloneProject(command)
+            // Card A1703. Its steps are the ones that come after this (CONTRACTS-17.md 3.4).
+            clone = AddProjectClone(request: request, repo: repo, startedAt: now(), known: Set(commandSteps(hostID).keys))
+            clone?.commandID = commandID
         case .create(let name, let gitLoginID, let isPrivate, let organizationID):
             var create = PWCreateProject()
             create.name = name
@@ -647,27 +787,172 @@ public final class WorkController: ObservableObject {
             body = .createProject(create)
         }
         let number = sheetNumber
-        let hostID = sheetHostID
         changeAdd {
             $0.busy = true
             $0.error = nil
+            $0.clone = clone
         }
         Task {
-            switch await self.run(body, onHost: hostID) {
-            case .success(.project):
-                if number == self.sheetNumber { self.closeSheet() }
+            let (_, result) = await self.runWithID(body, onHost: hostID, id: commandID)
+            switch result {
+            case .success(.project(let project)):
+                guard number == self.sheetNumber else { return }
+                // "Open a folder" keeps its single answer: the sheet closes, the project is in the list.
+                guard case .open = request else {
+                    self.changeAdd(sheet: number) { model in
+                        model.busy = false
+                        model.added = AddedProject(projectID: project.projectID, name: project.name)
+                        self.endClone(&model, commandID: commandID, failure: nil, onHost: hostID)
+                    }
+                    return
+                }
+                self.closeSheet()
             case .success:
                 self.changeAdd(sheet: number) {
                     $0.busy = false
                     $0.error = "The host sent no project."
+                    self.endClone(&$0, commandID: commandID, failure: "The host sent no project.", onHost: hostID)
+                    if $0.clone != nil { $0.error = nil }
                 }
             case .failure(let failure):
                 self.changeAdd(sheet: number) {
                     $0.busy = false
                     $0.error = failure.message
+                    self.endClone(&$0, commandID: commandID, failure: failure.message, onHost: hostID)
+                    // A failed step holds the cause, in red under it (3.4 rule 2).
+                    if $0.clone != nil { $0.error = nil }
                 }
             }
         }
+    }
+
+    /// Card A1703. The clone answered: its steps are the host's last ones for its `command_id`, which the result
+    /// names; `failure` is its error.
+    private func endClone(_ model: inout AddProjectModel, commandID: String, failure: String?, onHost hostID: String) {
+        guard var clone = model.clone else { return }
+        if !commandID.isEmpty { clone.commandID = commandID }
+        if let steps = clone.match(commandSteps(hostID)) { clone.take(steps, now: now()) }
+        clone.failure = failure
+        clone.ended = true
+        model.clone = clone
+    }
+
+    /// Card A1703. "Create first workspace" (CONTRACTS-17.md 4.2 rule 4): a workspace as the "+" of the project
+    /// makes it, selected, and the sheet closes. A failure stays in the sheet.
+    private func createFirstWorkspace() {
+        guard case .addProject(let model) = sheet, let added = model.added, !added.creatingWorkspace else { return }
+        let number = sheetNumber
+        let hostID = sheetHostID
+        changeAdd {
+            $0.added?.creatingWorkspace = true
+            $0.error = nil
+        }
+        Task {
+            switch await self.makeWorkspace(projectID: added.projectID, onHost: hostID) {
+            case .success:
+                if number == self.sheetNumber { self.closeSheet() }
+            case .failure(let failure):
+                let shown = self.changeAdd(sheet: number) {
+                    $0.added?.creatingWorkspace = false
+                    $0.error = failure.message
+                }
+                // The sheet was closed while it ran: the cause still shows.
+                if !shown { self.notice(failure.message) }
+            }
+        }
+    }
+
+    /// Card A1703. "Log in" where no login works (CONTRACTS-17.md 4.2 rule 3): the terminal of a login of the
+    /// machine that waits for its owner, else a new login and its terminal "GitHub login" (CONTRACTS-2.md 7). The
+    /// sheet steps aside for the terminal; once the login works, it is the organization's and the sheet comes back
+    /// with its repositories.
+    private func logIn() {
+        guard case .addProject(let model) = sheet, !model.loggingIn else { return }
+        let hostID = sheetHostID
+        let number = sheetNumber
+        let logins = work(of: hostID)?.gitLogins ?? []
+        if let open = logins.first(where: { $0.state != .loggedIn && !$0.terminalID.isEmpty }) {
+            waitForLogin(open, model: model, onHost: hostID)
+            return
+        }
+        var create = PWCreateGitLogin()
+        create.name = Self.newLoginName(taken: logins.map(\.name))
+        changeAdd {
+            $0.loggingIn = true
+            $0.error = nil
+        }
+        Task {
+            let failure: String
+            switch await self.run(.createGitLogin(create), onHost: hostID) {
+            case .success(.gitLogin(let login)):
+                guard number == self.sheetNumber, case .addProject(var model) = self.sheet else { return }
+                model.loggingIn = false
+                self.waitForLogin(login, model: model, onHost: hostID)
+                return
+            case .success:
+                failure = "\(self.name(of: hostID)) did not open a login: an answer with no login."
+            case .failure(let error):
+                failure = "\(self.name(of: hostID)) did not open a login: \(error.message)"
+            }
+            let shown = self.changeAdd(sheet: number) {
+                $0.loggingIn = false
+                $0.error = failure
+            }
+            // The sheet was closed while it ran: the cause still shows.
+            if !shown { self.notice(failure) }
+        }
+    }
+
+    /// "GitHub", else "GitHub 2" to "GitHub 9": a name that no login of the machine has (CONTRACTS-2.md 3.1, a
+    /// name is unique without case).
+    nonisolated static func newLoginName(taken: [String]) -> String {
+        let names = Set(taken.map { $0.lowercased() })
+        return (["GitHub"] + (2...9).map { "GitHub \($0)" }).first { !names.contains($0.lowercased()) } ?? "GitHub \(taken.count + 1)"
+    }
+
+    /// The sheet steps aside and the login's terminal comes in front, as "New login" of the Account page shows it
+    /// (card A949): among the terminals of no workspace.
+    private func waitForLogin(_ login: PWGitLogin, model: AddProjectModel, onHost hostID: String) {
+        waitingLogin = WaitingLogin(hostID: hostID, loginID: login.gitLoginID, organizationID: model.organizationID, model: model)
+        sheet = nil
+        sheetNumber += 1
+        selectedWorkspaceID = nil
+        isListOpen = false
+        showTerminal(login.terminalID)
+        changed()
+    }
+
+    /// Card A1703. The login that "Log in" waits for works: it becomes the organization's login, and the sheet comes
+    /// back on "Clone from GitHub" with its repositories loading. With another sheet open, only the organization
+    /// changes: that sheet chooses the login by itself.
+    private func finishLogin() {
+        guard let waiting = waitingLogin, let state = work(of: waiting.hostID),
+            let login = state.gitLogins.first(where: { $0.gitLoginID == waiting.loginID }), login.state == .loggedIn
+        else { return }
+        waitingLogin = nil
+        if var organization = state.organizations.first(where: { $0.organizationID == waiting.organizationID }),
+            organization.gitLoginID != login.gitLoginID
+        {
+            organization.gitLoginID = login.gitLoginID
+            var update = PWUpdateOrganization()
+            update.organization = organization
+            let hostID = waiting.hostID
+            Task {
+                if case .failure(let failure) = await self.run(.updateOrganization(update), onHost: hostID) {
+                    self.notice("\(self.name(of: hostID)) did not make \(login.name) the login of \(organization.name): \(failure.message)")
+                }
+            }
+        }
+        guard sheet == nil, !chatSheetIsOpen() else { return }
+        var model = waiting.model
+        model.mode = .clone
+        model.loginID = login.gitLoginID
+        model.loginPicked = false
+        model.repos = []
+        model.selectedRepo = nil
+        model.error = nil
+        open(.addProject(model), onHost: waiting.hostID)
+        loadRepos()
     }
 
     /// For a try by a script: adds the folder at `path` as a project of a
@@ -727,7 +1012,7 @@ public final class WorkController: ObservableObject {
 
     /// A project as its host has it now, with the host's name and organizations.
     public func settingsHost(of ref: ProjectSettingsRef) -> (project: PWProject, hostName: String, organizations: [PWOrganization])? {
-        guard let host = hosts().first(where: { $0.chip.id == ref.hostID }),
+        guard let host = workHost(ref.hostID),
             let project = host.work.projects.first(where: { $0.projectID == ref.projectID })
         else { return nil }
         return (project, host.chip.name, host.work.organizations)
@@ -898,7 +1183,7 @@ public final class WorkController: ObservableObject {
 
     /// An organization as its host has it now, with the host's name and its GitHub logins.
     public func organizationHost(of ref: OrganizationRef) -> (organization: PWOrganization, hostName: String, logins: [PWGitLogin])? {
-        guard let host = hosts().first(where: { $0.chip.id == ref.hostID }),
+        guard let host = workHost(ref.hostID),
             let organization = host.work.organizations.first(where: { $0.organizationID == ref.organizationID })
         else { return nil }
         return (organization, host.chip.name, host.work.gitLogins)
@@ -1107,30 +1392,38 @@ public final class WorkController: ObservableObject {
     }
 
     private func work(of hostID: String?) -> WorkState? {
-        hosts().first { $0.chip.id == hostID }?.work
+        hostID.flatMap(work(ofHost:))
     }
 
     private func name(of hostID: String) -> String {
-        hosts().first { $0.chip.id == hostID }?.chip.name ?? "The host"
+        chip(ofHost: hostID)?.name ?? "The host"
     }
 
     /// Sends a command to a host and waits for its result.
     private func run(_ command: PWCommand.OneOf_Body, onHost hostID: String) async -> Result<PWCommandResult.OneOf_Result, CommandFailure> {
+        await runWithID(command, onHost: hostID).result
+    }
+
+    /// Card A1703. As `run`, with the `command_id` that the result names (empty when no result came): the steps of
+    /// the command have it (CONTRACTS-17.md 3.1).
+    private func runWithID(_ command: PWCommand.OneOf_Body, onHost hostID: String, id: String = PitwallID.make()) async -> (
+        commandID: String, result: Result<PWCommandResult.OneOf_Result, CommandFailure>
+    ) {
         guard let connection = connection(hostID) else {
-            return .failure(CommandFailure(message: "no connection to this host"))
+            return ("", .failure(CommandFailure(message: "no connection to this host")))
         }
         do {
-            let result = try await connection.run(command)
+            let result = try await connection.run(command, id: id)
             switch result.result {
             case .error(let error)?:
-                return .failure(CommandFailure(message: error.message))
-            case let result?:
-                return .success(result)
+                return (result.commandID, .failure(CommandFailure(message: error.message)))
+            case let answer?:
+                return (result.commandID, .success(answer))
             case nil:
-                return .failure(CommandFailure(message: "an answer with no result"))
+                return (result.commandID, .failure(CommandFailure(message: "an answer with no result")))
             }
         } catch {
-            return .failure(CommandFailure(message: "\(error)"))
+            return ("", .failure(CommandFailure(message: "\(error)")))
         }
     }
 }

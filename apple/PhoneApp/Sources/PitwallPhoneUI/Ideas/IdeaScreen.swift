@@ -4,7 +4,8 @@ import SwiftUI
 // then the transcript of its talk (`read_idea`). Card A1101 (CONTRACTS-11.md
 // 7.7): an idea said in a talk links to it, "From the talk of <date>". Card
 // A1501 (CONTRACTS-15.md 4.4): its photos and its link under the meta line,
-// "edited <when>", and Edit in the top bar.
+// "edited <when>", and Edit in the top bar. Card A1803 (CONTRACTS-18.md 7):
+// Build it in the top bar.
 
 private typealias C = PhoneTheme.Color
 private typealias H = PhoneTheme.Head
@@ -107,6 +108,8 @@ struct IdeaScreen: View {
     var openPhoto: @MainActor @Sendable (_ index: Int) -> Void = { _ in }
     /// A photo on screen that the phone does not have yet is read.
     var loadPhoto: @MainActor @Sendable (_ photoID: String) async -> Void = { _ in }
+    /// Card A1803: Build it opens its sheet; nil for an idea not on the host yet.
+    var build: (@MainActor @Sendable () -> Void)? = nil
 
     @Environment(\.openURL) private var openURL
 
@@ -129,6 +132,19 @@ struct IdeaScreen: View {
                 .accessibilityLabel("Back to the ideas")
                 .accessibilityIdentifier("back")
                 Spacer(minLength: 0)
+                if let build {
+                    Button { build() } label: {
+                        Image(systemName: "hammer")
+                            .phoneFont(H.terminalIcon, .medium)
+                            .foregroundStyle(C.soft)
+                            .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Metric.tap)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .accessibilityLabel("Build it")
+                    .accessibilityHint("Starts an agent on this idea in one of your projects")
+                    .accessibilityIdentifier("idea.build")
+                }
                 ShareLink(item: values.share) {
                     Image(systemName: "square.and.arrow.up")
                         .phoneFont(H.terminalIcon, .medium)

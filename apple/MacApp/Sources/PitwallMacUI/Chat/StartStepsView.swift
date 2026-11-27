@@ -6,7 +6,7 @@ import QuartzCore
 // 8): the `.working` row with a `start`. While the start runs, the head is
 // the step that runs with its time counting, and the six steps under it when
 // the owner opened them (the app's setting, `ChatSettings.opensStartSteps`);
-// open, the head is the whole start ("Starting Claude · 46 s"), quiet, and
+// open, the head is the whole start ("Starting Claude Code · 46 s"), quiet, and
 // the step that runs has the accent in the list under it.
 // Once it ended, the row is one folded line of the transcript, opened by a
 // click (`expanded` holds its ID). The look of GitHub Actions' steps, with
@@ -256,6 +256,8 @@ enum StartStepsView {
             let spinner = StartSpinner(frame: NSRect(x: 0, y: 0, width: Theme.Chat.startMark, height: Theme.Chat.startMark), color: Theme.Color.soft)
             place(spinner, x: 0, in: height)
             head.addSubview(spinner)
+            // The working row's own text: "Starting" and the agent's name.
+            let wholeStart = start.head.isEmpty ? start.title : start.head
             let title = label(wholeStart, font: titleFont, color: Theme.Color.soft, truncating: true)
             title.identifier = NSUserInterfaceItemIdentifier(StartStepsID.headTitle(start.key))
             fit(title, x: Theme.Chat.startLabelX, room: room, in: height)
@@ -302,9 +304,6 @@ enum StartStepsView {
         }
         return head
     }
-
-    /// The head of the open steps while the start runs: today's text of the working row.
-    private static let wholeStart = "Starting Claude"
 
     // MARK: - The cause
 
