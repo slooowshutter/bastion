@@ -17,6 +17,11 @@ private func chat(_ state: PWSessionState, lastSeq: UInt64 = 0, approvals: UInt3
     // The agent waits for the owner: before everything else.
     #expect(AgentDot.of(chat: chat(.requiresAction, lastSeq: 9), seenSeq: 9, lastTurnFailed: false) == .needsYou)
     #expect(AgentDot.of(chat: chat(.limitWait), seenSeq: 0, lastTurnFailed: true) == .needsYou)
+    // To-do 23: a chat that goes on by itself at the reset does not need the owner.
+    var goesOn = chat(.limitWait, lastSeq: 9)
+    goesOn.continuesAtMs = 1_794_500_000_000
+    #expect(AgentDot.of(chat: goesOn, seenSeq: 9, lastTurnFailed: true) == .error)
+    #expect(AgentDot.of(chat: goesOn, seenSeq: 9, lastTurnFailed: false) == .idle)
     #expect(AgentDot.of(chat: chat(.running, approvals: 1), seenSeq: 0, lastTurnFailed: false) == .needsYou)
     #expect(AgentDot.of(chat: chat(.idle, approvals: 2), seenSeq: 0, lastTurnFailed: true) == .needsYou)
 

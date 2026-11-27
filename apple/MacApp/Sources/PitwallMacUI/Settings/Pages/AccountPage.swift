@@ -143,7 +143,7 @@ struct AccountSource: Sendable {
 /// The rows of the Account page, in its order: what the window's search reads and the command bar lists
 /// ("Account: Git name").
 enum AccountRow: String, CaseIterable, Identifiable, Sendable {
-    case picker, name, gitName, gitEmail, accounts, addAccount, accountChange, login, newLogin, tools, subAgents
+    case picker, name, gitName, gitEmail, accounts, addAccount, accountChange, continueAtReset, login, newLogin, tools, subAgents
 
     var id: String {
         switch self {
@@ -154,6 +154,7 @@ enum AccountRow: String, CaseIterable, Identifiable, Sendable {
         case .accounts: OrganizationSettingsID.accounts
         case .addAccount: OrganizationSettingsID.addAccount
         case .accountChange: OrganizationSettingsID.accountChange
+        case .continueAtReset: OrganizationSettingsID.continueAtReset
         case .login: OrganizationSettingsID.login
         case .newLogin: OrganizationSettingsID.newLogin
         case .tools: OrganizationSettingsID.tools
@@ -170,6 +171,7 @@ enum AccountRow: String, CaseIterable, Identifiable, Sendable {
         case .accounts: "Accounts"
         case .addAccount: "Add an account"
         case .accountChange: "Change account at a limit"
+        case .continueAtReset: "Automatically restart after a limit"
         case .login: "GitHub login"
         case .newLogin: "New login"
         case .tools: "Tools"
@@ -186,6 +188,7 @@ enum AccountRow: String, CaseIterable, Identifiable, Sendable {
         case .accounts: "The agents’ accounts, in the order chats use them."
         case .addAccount: "A chat uses it once the accounts above it are at their limit."
         case .accountChange: "Automatic: a chat at a limit goes on with the next account that has room. Manual: it waits until you choose."
+        case .continueAtReset: "When every account is at its limit, a chat restarts by itself a minute after the limit resets, even a weekly one. Each chat can change it on its limit card. Off: it waits until you restart it."
         case .login: "Pull requests, reviews and checks of its projects come from it."
         case .newLogin: "Opens a terminal where you run gh auth login."
         case .tools: "What the agents of its chats may use, unless a workspace says otherwise."
@@ -202,6 +205,7 @@ enum AccountRow: String, CaseIterable, Identifiable, Sendable {
         case .accounts: "claude codex subscription order claude-lb"
         case .addAccount: "new account claude codex subscription"
         case .accountChange: "switch accounts limit rate automatic manual"
+        case .continueAtReset: "auto continue resume limit reset wait weekly five hour usage"
         case .login: "github gh pull request token"
         case .newLogin: "github gh auth login"
         case .tools: "mcp server permissions allow ask always"
@@ -330,6 +334,9 @@ struct AccountPageContent {
     }
 
     var accountChange: ChatAccounts.Change { ChatAccounts.Change(field: form?.organization.accountChange ?? "") }
+
+    /// To-do 23: on unless the organization says "off" (empty is on).
+    var continueAtReset: Bool { form?.organization.continueAtReset != "off" }
 
     /// The line under the title: why the rows are off. Nil: they are on.
     var problem: String? {
@@ -494,6 +501,7 @@ private struct AccountSections: View {
             }
             AccountAccounts(content: content, source: source, ref: ref, tokens: tokens, heading: true)
             AccountChangeRow(content: content, source: source, ref: ref, tokens: tokens)
+            ContinueAtResetRow(content: content, source: source, ref: ref, tokens: tokens)
             AccountGitHub(content: content, source: source, ref: ref, tokens: tokens, heading: true)
             AccountTools(content: content, source: source, ref: ref, tokens: tokens, heading: true)
             if source.openAgents != nil {
@@ -528,6 +536,8 @@ private struct AccountResults: View {
                         AccountAccounts(content: content, source: source, ref: ref, tokens: tokens, heading: false, only: row)
                     case .accountChange:
                         AccountChangeRow(content: content, source: source, ref: ref, tokens: tokens)
+                    case .continueAtReset:
+                        ContinueAtResetRow(content: content, source: source, ref: ref, tokens: tokens)
                     case .login, .newLogin:
                         AccountGitHub(content: content, source: source, ref: ref, tokens: tokens, heading: false, only: row)
                     case .tools:
@@ -1016,6 +1026,26 @@ struct AccountLimitRows: View {
         id: OrganizationSettingsID.autoSwitch, label: "Switch accounts at the limit",
         description: "When an account reaches its limit, its chats move on to the next account with room. Nothing is lost.",
         keywords: "rate limit change account automatic manual organization")
+}
+
+/// To-do 23 (CONTRACTS-6.md 9.4): "Automatically restart after a limit", a switch that sends the organization at once.
+private struct ContinueAtResetRow: View {
+    let content: AccountPageContent
+    let source: AccountSource
+    let ref: OrganizationRef
+    let tokens: StyleTokens
+
+    var body: some View {
+        let row = AccountRow.continueAtReset
+        AccountRowFrame(label: row.label, description: row.description, note: content.note(row.id), tokens: tokens) {
+            ProjectsSwitch(id: row.id, on: content.continueAtReset, label: row.label, enabled: content.connected) { now in
+                guard now != content.continueAtReset else { return }
+                source.change(row.id, of: ref) { $0.organization.continueAtReset = now ? "on" : "off" }
+            }
+            .frame(width: SettingsMetrics.switchWidth, height: SettingsMetrics.switchHeight)
+            .opacity(content.connected ? 1 : SettingsMetrics.offAlpha)
+        }
+    }
 }
 
 private struct AccountLimitRow: View {

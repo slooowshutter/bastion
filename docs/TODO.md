@@ -3037,6 +3037,8 @@ Sources: [Codex configuration reference](https://learn.chatgpt.com/docs/config-f
 
 ## 23. Continue by itself when a usage limit resets
 
+**Built on 25 Nov 2026** (CONTRACTS-6.md 9.4), for Claude Code and Codex: on by default for each organization, the switch "Automatically restart after a limit" in Settings → Account, and on the limit line of a chat the switch "Automatically restart at 3:41 PM" for that chat. Left out: "Longest wait", the limit line on the iPhone, and the `--settings` line of 23.2 point 10 (see 9.4).
+
 Asked by the owner on 12 Nov (note 53), in the owner's words:
 
 > Hello. Can you add a new feature inside the to-do.md so that whenever a user gets their usage limit for cloud or whatever the five-hour subscription, the weekly subscription, whatever, we put an automatic—maybe this could be a settings inside the app also—where the user can choose so that we put a cron job at the end of the limit so that the task goes on automatically.

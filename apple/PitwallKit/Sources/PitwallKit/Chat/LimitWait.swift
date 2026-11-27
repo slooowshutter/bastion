@@ -25,20 +25,45 @@ extension ChatAccounts {
         guard resetsAtMs > 0 else {
             return "Account \(account) is at its limit. The time of its reset is not known."
         }
-        let reset = Date(timeIntervalSince1970: Double(resetsAtMs) / 1000)
+        return "Account \(account) is at its limit. It resets at \(at(resetsAtMs, now: now, timeZone: timeZone, locale: locale))."
+    }
+
+    /// To-do 23: the words beside the switch of the limit line, "Go on by
+    /// itself at 3:41 PM" (the format of `limitText`). The time is
+    /// `continuesAtMs` when the engine armed the wait, else a minute after
+    /// `resetsAtMs` (`LIMIT_RESET_GRACE`, what a switch turned on arms).
+    /// With neither: "Automatically restart".
+    public static func goOnText(continuesAtMs: UInt64, resetsAtMs: UInt64, now: Date, timeZone: TimeZone, locale: Locale) -> String {
+        let time = continuesAtMs > 0 ? continuesAtMs : resetsAtMs > 0 ? resetsAtMs + 60_000 : 0
+        guard time > 0 else { return "Automatically restart" }
+        return "Automatically restart at \(at(time, now: now, timeZone: timeZone, locale: locale))"
+    }
+
+    /// "3:40 PM" on the day of `now`, else "Tue 3:40 PM".
+    private static func at(_ ms: UInt64, now: Date, timeZone: TimeZone, locale: Locale) -> String {
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        let time: String
-        if calendar.isDate(reset, inSameDayAs: now) {
-            time = ChatRows.time(resetsAtMs, timeZone: timeZone, locale: locale)
-        } else {
-            let formatter = DateFormatter()
-            formatter.dateFormat = "EEE h:mm a"
-            formatter.timeZone = timeZone
-            formatter.locale = locale
-            time = formatter.string(from: reset)
+        if calendar.isDate(date, inSameDayAs: now) {
+            return ChatRows.time(ms, timeZone: timeZone, locale: locale)
         }
-        return "Account \(account) is at its limit. It resets at \(time)."
+        let formatter = DateFormatter()
+        formatter.dateFormat = "EEE h:mm a"
+        formatter.timeZone = timeZone
+        formatter.locale = locale
+        return formatter.string(from: date)
+    }
+
+    /// To-do 23 (CONTRACTS-6.md 9.4): whether a chat that waits at a limit
+    /// goes on by itself after the reset. Its own choice (`Chat.continue_at_reset`,
+    /// "on" or "off") wins; empty follows `Organization.continue_at_reset`,
+    /// which is on unless it says "off".
+    public static func goesOn(chat: String, organization: String) -> Bool {
+        switch chat {
+        case "on": true
+        case "off": false
+        default: organization != "off"
+        }
     }
 
     /// The two values of `Organization.account_change` (CONTRACTS-6.md

@@ -62,8 +62,8 @@ use pitwall_core::EngineError;
 use pitwall_core::limits::{
     AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENT_REQUEST_WAIT, AGENT_STATUS_WAIT,
     AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHAT_RETRY_TEXT_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, CLAUDE_MAX_RETRIES, HUB_CALL_MAX,
-    HUB_READY_WAIT, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROBE_WAIT, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX,
-    PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT,
+    HUB_READY_WAIT, LIMIT_RESET_GRACE, LIMIT_RESET_SPACING, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROBE_WAIT, PROMPT_BLOCKS_MAX,
+    PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT,
 };
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
@@ -113,6 +113,11 @@ pub struct AgentWaits {
     /// `TOOL_TIMEOUT`: all the listings and looks of one check of 5.10 for
     /// Claude Code, of the places below the workspace folder (card E66c).
     pub listing: Duration,
+    /// `LIMIT_RESET_GRACE`: a chat that waits at a limit continues this
+    /// long after the reset (CONTRACTS-6.md 9.4).
+    pub reset_grace: Duration,
+    /// `LIMIT_RESET_SPACING`: between two chats that continue at one reset.
+    pub reset_spacing: Duration,
 }
 
 impl Default for AgentWaits {
@@ -126,6 +131,8 @@ impl Default for AgentWaits {
             probe: PROBE_WAIT,
             status: AGENT_STATUS_WAIT,
             listing: TOOL_TIMEOUT,
+            reset_grace: LIMIT_RESET_GRACE,
+            reset_spacing: LIMIT_RESET_SPACING,
         }
     }
 }
@@ -241,6 +248,9 @@ pub(crate) struct Chats {
     waits: Mutex<AgentWaits>,
     /// One part of an upload at a time (section 15).
     uploads: AsyncMutex<()>,
+    /// The moment, in ms, of the last chat that continued at a reset
+    /// (CONTRACTS-6.md 9.4): the next one waits `reset_spacing` after it.
+    reset_slot: Mutex<u64>,
     /// Where a test holds a start (`Engine::pause_point`).
     #[cfg(test)]
     pause: PauseHook,
@@ -352,6 +362,19 @@ pub(crate) struct State {
     // a chat that the owner put on a later account can go back once; read
     // the `by` of its newest `account` note at the load if that matters.
     owner_account: bool,
+    /// The continue at the reset of CONTRACTS-6.md 9.4: in ms, when the
+    /// engine continues the chat that waits at a limit. 0: it waits for
+    /// the owner.
+    continues_at: u64,
+    /// The wait that a timer of 9.4 belongs to: each wait gets the next
+    /// number, so the timer of an older wait does nothing.
+    wait_no: u64,
+    /// The chat's own choice of 9.4, from the switch of its limit line:
+    /// `on`, `off`, or empty (its organization's).
+    continue_choice: String,
+    /// Whether the engine continued this chat at a reset since its last
+    /// turn that ended without a limit. In memory only, as `limited`.
+    at_reset: AtReset,
     /// The prompt that the engine starts itself after a limit, before the
     /// queue (9.2): it is accepted and delivered at once, to the next
     /// process that is ready.
@@ -1034,6 +1057,18 @@ fn first_capabilities(agent: &pb::Agent, kind: AgentKind) -> Vec<String> {
         .collect()
 }
 
+/// CONTRACTS-6.md 9.4: what the engine did at a reset since the chat's last
+/// turn that ended without a limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum AtReset {
+    #[default]
+    No,
+    /// It continued the chat: a limit with no turn done stops 9.4.
+    Continued,
+    /// The limit came back: the chat waits for the owner.
+    Stopped,
+}
+
 impl State {
     fn chat(&self) -> pb::Chat {
         pb::Chat {
@@ -1057,6 +1092,11 @@ impl State {
             },
             capabilities: self.capabilities.clone(),
             parent_chat_id: self.parent_chat_id.clone(),
+            continues_at_ms: match self.session {
+                pb::SessionState::LimitWait => self.continues_at,
+                _ => 0,
+            },
+            continue_at_reset: self.continue_choice.clone(),
             retry: self.retry.clone(),
         }
     }
@@ -1478,6 +1518,7 @@ impl Engine {
                     // tried again at the next one (CONTRACTS-6.md 9.2).
                     if !limit {
                         st.limited.clear();
+                        st.at_reset = AtReset::No;
                     }
                     st.open.clear();
                 }
@@ -3385,6 +3426,22 @@ impl Engine {
                 self.begin_stop(&chat, &mut st, "stopped");
             }
         }
+        // To-do 23 (CONTRACTS-6.md 9.4): the switch of the limit line, for
+        // this chat. On: a wait arms again, also one that stopped by itself.
+        if let Some(on) = update.continue_at_reset {
+            let value = if on { "on" } else { "off" };
+            self.store(|s| s.set_chat_continue_at_reset(&chat.chat_id, value))?;
+            st.continue_choice = value.to_string();
+            st.wait_no += 1;
+            st.continues_at = 0;
+            if on {
+                st.at_reset = AtReset::No;
+                let busy = st.turn.is_some() || st.again.is_some() || st.again_accepted();
+                if st.limit_wait().is_some() && !busy {
+                    self.arm_reset(&chat, &mut st);
+                }
+            }
+        }
         self.store(|s| s.update_chat(&st.row))?;
         self.publish_chat(&mut st);
         Ok(st.chat())
@@ -3728,6 +3785,13 @@ impl Engine {
         st.want_start = false;
         st.codex.restart = false;
         st.acp.models_only = false;
+        // 9.4: a chat that the owner stopped does not go on by itself at a
+        // reset, also when the engine was continuing it; his retry does.
+        if st.limit_wait().is_some() || st.at_reset == AtReset::Continued {
+            st.at_reset = AtReset::Stopped;
+            st.wait_no += 1;
+            st.continues_at = 0;
+        }
         self.park_again(chat, st);
         st.acp.kill_side()
     }
@@ -3749,6 +3813,8 @@ impl Engine {
         // The owner asks again: a server that started against the rule
         // gets its one more start again (CONTRACTS-5.md 5.8 rule 5).
         st.codex.server_stops = 0;
+        // The owner continues: the next wait may continue by itself again.
+        st.at_reset = AtReset::No;
         // A chat in `LIMIT_WAIT`: the turn that ended at the limit starts
         // again, as the automatic change of account starts it
         // (CONTRACTS-6.md 9.2), under the account that the chat has now.
@@ -3969,6 +4035,165 @@ impl Engine {
         if let Err(error) = self.record(chat, st, Source::Engine, &notes::limit_wait(resets_at_ms)) {
             tracing::error!(%error, chat = %chat.chat_id, "the note of a wait at a limit could not be written");
         }
+        self.arm_reset(chat, st);
+    }
+
+    /// CONTRACTS-6.md 9.4 (to-do 23): a chat that waits at a limit
+    /// continues by itself when an account that it may use has room again,
+    /// `reset_grace` after its reset. With the automatic change (and an
+    /// account that the owner did not choose), every account of the order
+    /// counts, else only the chat's own. The timer is a task of the engine,
+    /// no cron job: a restart arms it again from the journal
+    /// (`arm_waits_at_start`). Not armed: the setting is off, no reset is
+    /// known, or the engine continued this chat at a reset and the limit
+    /// came back with no turn done in between, which says so in the chat.
+    fn arm_reset(&self, chat: &Chat, st: &mut State) {
+        st.wait_no += 1;
+        st.continues_at = 0;
+        match st.at_reset {
+            AtReset::Continued => {
+                st.at_reset = AtReset::Stopped;
+                let text = "The chat did not go on after the reset, so it waits for you. Continue by hand.";
+                self.notice(chat, st, pb::NoticeLevel::Warning, text);
+                return;
+            }
+            AtReset::Stopped => return,
+            AtReset::No => {}
+        }
+        if !self.continues_at_reset(&chat.workspace_id, st) {
+            return;
+        }
+        let kind = st.decoder.kind();
+        let now = now_ms();
+        let ahead = self
+            .reset_accounts(chat, st)
+            .iter()
+            .map(|account| accounts::ready_at(&self.fresh_limits(kind, account)))
+            .filter(|at| *at > now)
+            .min();
+        // No reset ahead, but the wait's own reset passed (the engine was
+        // down at that moment): its full sample no longer counts, so the
+        // chat goes on now, once.
+        let passed = st.limit_wait().filter(|at| *at != 0 && *at <= now);
+        let Some(reset) = ahead.or(passed) else {
+            return;
+        };
+        let grace = u64::try_from(self.agent_waits().reset_grace.as_millis()).unwrap_or(u64::MAX);
+        st.continues_at = reset.saturating_add(grace).max(now);
+        let (engine, chat_id, wait_no) = (self.clone(), chat.chat_id.clone(), st.wait_no);
+        tokio::spawn(async move { engine.continue_at_reset(chat_id, wait_no).await });
+    }
+
+    /// The accounts that a chat at a limit may go on with (9.4): every
+    /// account of its kind in the order with the automatic change and an
+    /// account that the owner did not choose, else none; and always its own.
+    fn reset_accounts(&self, chat: &Chat, st: &State) -> Vec<String> {
+        let mut accounts = match self.kind_accounts_of(&chat.workspace_id, st.decoder.kind()) {
+            Ok((accounts, true)) if !st.owner_account => accounts,
+            _ => Vec::new(),
+        };
+        if !accounts.contains(&st.row.account) {
+            accounts.push(st.row.account.clone());
+        }
+        accounts
+    }
+
+    /// Arms 9.4 for every chat that waits at a limit, at the start of the
+    /// engine. A reset that passed while the engine was down continues the
+    /// chat now, once.
+    pub(crate) async fn arm_waits_at_start(&self) {
+        for chat in self.all_chats() {
+            let mut st = chat.state.lock().await;
+            if st.limit_wait().is_some() {
+                self.arm_reset(&chat, &mut st);
+            }
+        }
+    }
+
+    /// The timer of 9.4. It reads the clock of the wall in steps of at
+    /// most a minute, so a host that slept or changed its clock continues
+    /// once when it wakes, never late by the time that it slept.
+    async fn continue_at_reset(self, chat_id: String, wait_no: u64) {
+        loop {
+            let Ok(chat) = self.chat(&chat_id) else { return };
+            let due = {
+                let st = chat.state.lock().await;
+                if st.wait_no != wait_no || st.continues_at == 0 {
+                    return;
+                }
+                st.continues_at
+            };
+            let now = now_ms();
+            if now >= due {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis((due - now).min(60_000))).await;
+        }
+        // Many chats at one reset: one after the other.
+        let spacing = u64::try_from(self.agent_waits().reset_spacing.as_millis()).unwrap_or(u64::MAX);
+        let after = match self.chats().reset_slot.lock() {
+            Ok(mut slot) => {
+                let now = now_ms();
+                let at = now.max(slot.saturating_add(spacing));
+                *slot = at;
+                at - now
+            }
+            Err(_) => 0,
+        };
+        tokio::time::sleep(Duration::from_millis(after)).await;
+        let Ok(chat) = self.chat(&chat_id) else { return };
+        let mut st = chat.state.lock().await;
+        let busy = st.turn.is_some() || st.again.is_some() || st.again_accepted();
+        if st.wait_no != wait_no || st.limit_wait().is_none() || busy {
+            return;
+        }
+        let archived = self
+            .workspace(&chat.workspace_id)
+            .and_then(|workspace| self.not_archived(&workspace));
+        if archived.is_err() || !self.continues_at_reset(&chat.workspace_id, &st) {
+            st.continues_at = 0;
+            self.publish_chat(&mut st);
+            return;
+        }
+        // Every account that reset can be tried again. The first of the
+        // order with room takes the chat; none: a newer sample says that
+        // the limit is still there, and the chat waits for its new reset.
+        st.limited.clear();
+        let kind = st.decoder.kind();
+        let Some(to) = self
+            .reset_accounts(&chat, &st)
+            .into_iter()
+            .find(|account| self.can_take(kind, account))
+        else {
+            self.wait_at_limit(&chat, &mut st);
+            self.publish_chat(&mut st);
+            return;
+        };
+        st.at_reset = AtReset::Continued;
+        st.continues_at = 0;
+        self.notice(
+            &chat,
+            &mut st,
+            pb::NoticeLevel::Info,
+            "The limit reset: this chat goes on by itself.",
+        );
+        st.again = Some(self.again_of(&chat, &st));
+        self.probe_limits(&st.row.agent, &st.row.account, "turn_start", &chat.chat_id, "");
+        if to != st.row.account {
+            st.next_account = Some((to, "back"));
+            // As a change by hand: now with no process, else at the end of
+            // the idle process, which takes the start with it.
+            if st.run.is_none() {
+                self.apply_account(&chat, &mut st);
+            } else {
+                self.begin_stop(&chat, &mut st, "stopped");
+                st.want_start = true;
+                self.publish_chat(&mut st);
+                return;
+            }
+        }
+        self.start_head(&chat, &mut st, true).await;
+        self.publish_chat(&mut st);
     }
 
     /// The prompt that the engine was to start again after a limit cannot
@@ -4017,7 +4242,8 @@ impl Engine {
         st.row.account = to;
         self.save_row(st);
         // A chat that waits shows the reset of the account that it has now.
-        if st.limit_wait().is_some() {
+        // Not for the start of the engine's prompt at a reset (9.4).
+        if st.limit_wait().is_some() && st.again.is_none() {
             self.wait_at_limit(chat, st);
         }
     }
@@ -4137,6 +4363,10 @@ impl State {
             next_account: None,
             limited: HashSet::new(),
             owner_account: false,
+            continues_at: 0,
+            continue_choice: String::new(),
+            wait_no: 0,
+            at_reset: AtReset::No,
             again: None,
             again_id: None,
             came_from: None,

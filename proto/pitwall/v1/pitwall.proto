@@ -860,6 +860,10 @@ message Organization {
   // Part 6: "automatic" (the default, also when empty) or "manual": the
   // change of account of a chat at a limit (CONTRACTS-6.md 9.2).
   string account_change = 8;
+  // To-do 23: "on" (the default, also when empty) or "off". On: a chat
+  // that waits at a limit continues by itself after the reset
+  // (CONTRACTS-6.md 9.4).
+  string continue_at_reset = 9;
 }
 
 // One login of one agent, for example the second Claude account. Part 2
@@ -1271,6 +1275,12 @@ message Chat {
   // Part 4: the chat whose `run_agent` call made this chat (CONTRACTS-4.md
   // section 13). Empty: a chat of the owner. Number 16 is part 5.
   string parent_chat_id = 17;
+  // To-do 23: in LIMIT_WAIT, when the engine continues the chat by itself
+  // (CONTRACTS-6.md 9.4). 0: it waits for the owner. Number 18 is part 14.
+  uint64 continues_at_ms = 19;
+  // To-do 23: this chat's own choice, "on" or "off", from the switch of
+  // its limit line. Empty: the choice of its organization.
+  string continue_at_reset = 20;
   // To-do 24: the newest try of a model request that the agent retries now
   // (CONTRACTS-3.md 5.11). Unset when it retries nothing. Number 18 is part
   // 14, 19 and 20 are to-do 23.
@@ -1753,6 +1763,9 @@ message UpdateChat {
   // Part 5: true forgets the session of the agent. The next process starts
   // a new one (CONTRACTS-5.md 5.5). Number 5 is part 6.
   optional bool new_session = 6;
+  // To-do 23 (CONTRACTS-6.md 9.4): the switch of the limit line, for this
+  // chat only. Number 7 is part 14.
+  optional bool continue_at_reset = 8;
 }
 
 message SendPrompt {

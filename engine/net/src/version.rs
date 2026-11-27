@@ -27,6 +27,9 @@
 //! gap. And part 18, the Vault, bookmarks from X, Build it and Asks
 //! (CONTRACTS-18.md, "Protocol rules"): commands 140 to 151, results 95 to
 //! 102.
+//! And the continue at a reset of to-do 23 (CONTRACTS-6.md 9.4):
+//! `Organization.continue_at_reset`, `Chat.continues_at_ms` and
+//! `Chat.continue_at_reset` are not sent.
 //!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
 //! `prost` drops an unknown field (CONTRACTS.md 13, decision 3), and keeps an
@@ -131,6 +134,8 @@ impl HostNumbers {
             snapshot.pair_offer = None;
             snapshot.workspaces.iter_mut().for_each(old_workspace);
             snapshot.workspace_progress.clear();
+            snapshot.organizations.iter_mut().for_each(old_organization);
+            snapshot.chats.iter_mut().for_each(old_chat);
         }
         HostNumbers { version, last: seq }
     }
@@ -156,10 +161,24 @@ impl HostNumbers {
 /// An event of the `host` stream as a connection of `version` gets it
 /// (CONTRACTS-8.md 3.3). Nothing changes on version 2.
 pub fn rewrite_host_event(version: u32, event: &mut Event) {
+    if version >= 2 {
+        return;
+    }
+    match event {
+        Event::WorkspaceUpserted(workspace) => old_workspace(workspace),
+        Event::OrganizationUpserted(organization) => old_organization(organization),
+        Event::ChatUpserted(chat) => old_chat(chat),
+        _ => {}
+    }
+}
+
+/// The reset of a `session:` stream as a connection of `version` gets it:
+/// its chat with no field of protocol 2. Nothing changes on version 2.
+pub fn rewrite_session_reset(version: u32, reset: &mut pb::SessionReset) {
     if version < 2
-        && let Event::WorkspaceUpserted(workspace) = event
+        && let Some(chat) = &mut reset.chat
     {
-        old_workspace(workspace);
+        old_chat(chat);
     }
 }
 
@@ -191,6 +210,8 @@ pub fn rewrite_result(version: u32, result: &mut pb::CommandResult) {
     }
     match &mut result.result {
         Some(Outcome::Workspace(workspace)) => old_workspace(workspace),
+        Some(Outcome::Organization(organization)) => old_organization(organization),
+        Some(Outcome::Chat(chat)) => old_chat(chat),
         Some(Outcome::Checkpoint(checkpoint)) => old_checkpoint(checkpoint),
         Some(Outcome::Checkpoints(list)) => list.checkpoints.iter_mut().for_each(old_checkpoint),
         Some(Outcome::Events(list)) => list.events.retain_mut(|event| rewrite_agent_event(version, event)),
@@ -248,6 +269,16 @@ fn old_workspace(workspace: &mut pb::Workspace) {
     workspace.move_id.clear();
 }
 
+/// To-do 23 (CONTRACTS-6.md 9.4): version 1 knows no continue at a reset.
+fn old_organization(organization: &mut pb::Organization) {
+    organization.continue_at_reset.clear();
+}
+
+fn old_chat(chat: &mut pb::Chat) {
+    chat.continues_at_ms = 0;
+    chat.continue_at_reset.clear();
+}
+
 fn old_checkpoint(checkpoint: &mut pb::Checkpoint) {
     checkpoint.kind = old_kind(checkpoint.kind);
 }
@@ -264,6 +295,46 @@ fn old_kind(kind: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t23_version_1_gets_no_continue_at_a_reset() {
+        let organization = pb::Organization {
+            continue_at_reset: "off".into(),
+            ..Default::default()
+        };
+        let chat = pb::Chat {
+            continues_at_ms: 7,
+            ..Default::default()
+        };
+        for (version, kept) in [(1, false), (2, true)] {
+            let mut event = Event::OrganizationUpserted(organization.clone());
+            rewrite_host_event(version, &mut event);
+            assert_eq!(event == Event::OrganizationUpserted(organization.clone()), kept, "{version}");
+            let mut event = Event::ChatUpserted(chat.clone());
+            rewrite_host_event(version, &mut event);
+            assert_eq!(event == Event::ChatUpserted(chat.clone()), kept, "{version}");
+            let mut result = pb::CommandResult {
+                result: Some(Outcome::Chat(chat.clone())),
+                ..Default::default()
+            };
+            rewrite_result(version, &mut result);
+            assert_eq!(result.result == Some(Outcome::Chat(chat.clone())), kept, "{version}");
+            let mut reset = pb::SessionReset {
+                chat: Some(chat.clone()),
+                ..Default::default()
+            };
+            rewrite_session_reset(version, &mut reset);
+            assert_eq!(reset.chat.as_ref().map(|chat| chat.continues_at_ms), Some(if kept { 7 } else { 0 }));
+            let mut snapshot = pb::HostSnapshot {
+                organizations: vec![organization.clone()],
+                chats: vec![chat.clone()],
+                ..Default::default()
+            };
+            HostNumbers::start(version, 0, &mut snapshot);
+            assert_eq!(snapshot.organizations[0].continue_at_reset.is_empty(), !kept);
+            assert_eq!(snapshot.chats[0].continues_at_ms == 7, kept);
+        }
+    }
 
     #[test]
     fn e702_unit_a_version_2_count_follows_the_engine() {

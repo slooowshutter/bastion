@@ -236,6 +236,11 @@ public struct LimitWaitModel: Equatable, Sendable {
     /// 7.12), and each "Continue on" is off with this reason as its
     /// tooltip. "Wait" stays as `isEnabled` says: it only hides the line.
     public var continueOffReason = ""
+    /// To-do 23: the switch "Automatically restart" (`LimitWaitID.goOn`): on when
+    /// the chat goes on by itself after the reset (`ChatAccounts.goesOn`).
+    public var goesOn = false
+    /// The words beside it: `ChatAccounts.goOnText(...)`.
+    public var goOnText = "Automatically restart"
 
     public init() {}
 }
@@ -246,12 +251,17 @@ public enum LimitWaitAction: Equatable, Sendable {
     case continueOn(account: String)
     /// "Wait": the owner of the view hides the line. Nothing starts by itself.
     case wait
+    /// To-do 23: the switch "Automatically restart" was pressed: `update_chat`
+    /// with `continue_at_reset` this value, for this chat.
+    case goOn(Bool)
 }
 
 public enum LimitWaitID {
     public static let text = "limit.text"
     public static func continueOn(_ account: String) -> String { "limit.continue.\(account)" }
     public static let wait = "limit.wait"
+    public static let goOn = "limit.goOn"
+    public static let goOnLabel = "limit.goOnLabel"
 }
 
 /// The line of a chat that waits at a limit. Its owner puts it just above
@@ -272,13 +282,20 @@ public enum LimitWaitID {
 ///    title in `bg`), then "Wait" (`LimitWaitID.wait`). Buttons that do
 ///    not fit in the width go on to a next row, 6 under.
 ///
-/// They send `.continueOn(account:)` and `.wait`. With `isEnabled` false
-/// none is enabled.
+/// 3. To-do 23: at the right of the last row of buttons, `goOnText`
+///    (`LimitWaitID.goOnLabel`, `mute`) and a switch (`LimitWaitID.goOn`)
+///    that shows `goesOn`, centered on the buttons' height. When they do not
+///    fit beside the buttons, they take a row of their own, 6 under.
+///
+/// They send `.continueOn(account:)`, `.wait` and `.goOn(_:)`. With
+/// `isEnabled` false none is enabled.
 @MainActor
 public final class LimitWaitView: NSView {
     private var storedModel = LimitWaitModel()
     private let text = NSTextField(wrappingLabelWithString: "")
     private var buttons: [NSButton] = []
+    private let goOnLabel = NSTextField(labelWithString: "Automatically restart")
+    private let goOnSwitch = ProjectsSwitchButton()
 
     /// A new value never sends an action. The view calls
     /// `invalidateIntrinsicContentSize()` when `preferredHeight` changes.
@@ -309,6 +326,15 @@ public final class LimitWaitView: NSView {
         text.maximumNumberOfLines = 0
         text.lineBreakMode = .byWordWrapping
         addSubview(text)
+        goOnLabel.identifier = NSUserInterfaceItemIdentifier(LimitWaitID.goOnLabel)
+        goOnLabel.font = Theme.Font.ui(Theme.Chat.noticeSize)
+        addSubview(goOnLabel)
+        goOnSwitch.identifier = NSUserInterfaceItemIdentifier(LimitWaitID.goOn)
+        goOnSwitch.setAccessibilityLabel("Automatically restart after the reset")
+        goOnSwitch.toolTip = "After the reset, this chat restarts by itself"
+        goOnSwitch.target = self
+        goOnSwitch.action = #selector(goOnPressed(_:))
+        addSubview(goOnSwitch)
         rebuild()
     }
 
@@ -324,7 +350,7 @@ public final class LimitWaitView: NSView {
     /// the rows of buttons times `buttonHeight` + 6 between two rows.
     public var preferredHeight: CGFloat {
         let lines = CGFloat(textLines(for: textWidth))
-        let rows = CGFloat(buttonRows(for: textWidth).count)
+        let rows = CGFloat(buttonRows(for: textWidth).count + (goOnOwnRow(for: textWidth) ? 1 : 0))
         return 2 + 10 + lines * Theme.Chat.noticeLineHeight + 8 + rows * Theme.Sheet.buttonHeight + max(0, rows - 1) * 6 + 10
     }
 
@@ -338,6 +364,7 @@ public final class LimitWaitView: NSView {
         let textHeight = lines * Theme.Chat.noticeLineHeight
         text.frame = NSRect(x: border + Theme.Chat.queueRowPaddingX, y: 10, width: textWidth, height: textHeight)
         var y: CGFloat = 10 + textHeight + 8
+        var lastY = y
         for row in buttonRows(for: textWidth) {
             var x = border + Theme.Chat.queueRowPaddingX
             for button in row {
@@ -345,8 +372,20 @@ public final class LimitWaitView: NSView {
                 button.frame = NSRect(x: x, y: y, width: width, height: Theme.Sheet.buttonHeight)
                 x += width + Theme.Sheet.buttonGap
             }
+            lastY = y
             y += Theme.Sheet.buttonHeight + 6
         }
+        // The switch, at the right of the last row of buttons, or of its own row.
+        let rowY = goOnOwnRow(for: textWidth) ? y : lastY
+        let right = border + Theme.Chat.queueRowPaddingX + textWidth
+        let switchX = right - SettingsMetrics.switchWidth
+        goOnSwitch.frame = NSRect(
+            x: switchX, y: rowY + (Theme.Sheet.buttonHeight - SettingsMetrics.switchHeight) / 2,
+            width: SettingsMetrics.switchWidth, height: SettingsMetrics.switchHeight)
+        let labelWidth = goOnLabelWidth
+        let labelHeight = ceil(goOnLabel.fittingSize.height)
+        goOnLabel.frame = NSRect(
+            x: switchX - goOnGap - labelWidth, y: rowY + (Theme.Sheet.buttonHeight - labelHeight) / 2, width: labelWidth, height: labelHeight)
     }
 
     /// Card A907. The colors of `Theme.Color` again, after a change of the
@@ -377,6 +416,11 @@ public final class LimitWaitView: NSView {
             string: storedModel.text,
             attributes: [.font: font, .foregroundColor: Theme.Color.body, .paragraphStyle: style]
         )
+        goOnLabel.stringValue = storedModel.goOnText
+        goOnLabel.textColor = Theme.Color.mute
+        goOnSwitch.isOn = storedModel.goesOn
+        goOnSwitch.isEnabled = storedModel.isEnabled
+        goOnSwitch.needsDisplay = true
         var entries = storedModel.otherAccounts.map { (LimitWaitID.continueOn($0), "Continue on account \($0)") }
         entries.append((LimitWaitID.wait, "Wait"))
         for (index, entry) in entries.enumerated() {
@@ -398,6 +442,21 @@ public final class LimitWaitView: NSView {
         button.target = self
         button.action = #selector(buttonPressed(_:))
         return button
+    }
+
+    private let goOnGap: CGFloat = 8
+
+    /// A label needs its `fittingSize`: its `intrinsicContentSize` is some points too narrow.
+    private var goOnLabelWidth: CGFloat { ceil(goOnLabel.fittingSize.width) }
+
+    /// The label and the switch, side by side.
+    private var goOnWidth: CGFloat { goOnLabelWidth + goOnGap + SettingsMetrics.switchWidth }
+
+    /// True when the switch does not fit at the right of the last row of buttons.
+    private func goOnOwnRow(for width: CGFloat) -> Bool {
+        guard let last = buttonRows(for: width).last else { return false }
+        let used = last.reduce(CGFloat(0)) { $0 + buttonWidth($1) } + CGFloat(last.count - 1) * Theme.Sheet.buttonGap
+        return used + 2 * Theme.Sheet.buttonGap + goOnWidth > width
     }
 
     private func buttonWidth(_ button: NSButton) -> CGFloat {
@@ -445,6 +504,10 @@ public final class LimitWaitView: NSView {
         layout.ensureLayout(for: container)
         let height = layout.usedRect(for: container).height
         return max(1, Int((height / Theme.Chat.noticeLineHeight).rounded()))
+    }
+
+    @objc private func goOnPressed(_ sender: ProjectsSwitchButton) {
+        onAction?(.goOn(!sender.isOn))
     }
 
     @objc private func buttonPressed(_ sender: NSButton) {

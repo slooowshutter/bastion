@@ -10,7 +10,7 @@ use pitwall_store::{SCHEMA_VERSION, Store, StoreError};
 use rusqlite::Connection;
 
 /// The files of `MIGRATIONS`, in its order (the order of the merges).
-const FILES: [(&str, &str); 16] = [
+const FILES: [(&str, &str); 17] = [
     ("0001_part2.sql", include_str!("../../migrations/0001_part2.sql")),
     ("0002_part3.sql", include_str!("../../migrations/0002_part3.sql")),
     ("0003_part6.sql", include_str!("../../migrations/0003_part6.sql")),
@@ -27,6 +27,10 @@ const FILES: [(&str, &str); 16] = [
     ("0013_part12_logs.sql", include_str!("../../migrations/0013_part12_logs.sql")),
     ("0025_part18.sql", include_str!("../../migrations/0025_part18.sql")),
     ("0021_part17.sql", include_str!("../../migrations/0021_part17.sql")),
+    (
+        "0016_continue_at_reset.sql",
+        include_str!("../../migrations/0016_continue_at_reset.sql"),
+    ),
 ];
 
 /// `shasum -a 256 engine/migrations/0001_part2.sql`: the file is frozen.
@@ -185,12 +189,13 @@ fn e1902_a_migration_that_fails_leaves_no_row() {
     let path = dir.path().join("pitwall.db");
     let last = FILES.len();
     old_database(&path, last - 1);
-    // The last file (part 17, merged after part 18) makes `test_answer`:
-    // here it is there already, so the file fails in its transaction.
+    // The last file (to-do 23, merged after part 17) adds the column
+    // `organization.continue_at_reset`: here it is there already, so the
+    // file fails in its transaction.
     Connection::open(&path)
         .expect("raw")
-        .execute_batch("CREATE TABLE test_answer (key TEXT);")
-        .expect("the table in the way");
+        .execute_batch("ALTER TABLE organization ADD COLUMN continue_at_reset TEXT;")
+        .expect("the column in the way");
 
     match Store::open(&path, 9_000) {
         Err(StoreError::Sql(_)) => {}

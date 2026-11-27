@@ -7037,6 +7037,11 @@ public nonisolated struct PWOrganization: Sendable {
   /// change of account of a chat at a limit (CONTRACTS-6.md 9.2).
   public var accountChange: String = String()
 
+  /// To-do 23: "on" (the default, also when empty) or "off". On: a chat
+  /// that waits at a limit continues by itself after the reset
+  /// (CONTRACTS-6.md 9.4).
+  public var continueAtReset: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -7890,6 +7895,20 @@ public nonisolated struct PWChat: @unchecked Sendable {
   public var parentChatID: String {
     get {_storage._parentChatID}
     set {_uniqueStorage()._parentChatID = newValue}
+  }
+
+  /// To-do 23: in LIMIT_WAIT, when the engine continues the chat by itself
+  /// (CONTRACTS-6.md 9.4). 0: it waits for the owner. Number 18 is part 14.
+  public var continuesAtMs: UInt64 {
+    get {_storage._continuesAtMs}
+    set {_uniqueStorage()._continuesAtMs = newValue}
+  }
+
+  /// To-do 23: this chat's own choice, "on" or "off", from the switch of
+  /// its limit line. Empty: the choice of its organization.
+  public var continueAtReset: String {
+    get {_storage._continueAtReset}
+    set {_uniqueStorage()._continueAtReset = newValue}
   }
 
   /// To-do 24: the newest try of a model request that the agent retries now
@@ -9090,6 +9109,17 @@ public nonisolated struct PWUpdateChat: Sendable {
   /// Clears the value of `newSession`. Subsequent reads from it will return its default value.
   public mutating func clearNewSession() {self._newSession = nil}
 
+  /// To-do 23 (CONTRACTS-6.md 9.4): the switch of the limit line, for this
+  /// chat only. Number 7 is part 14.
+  public var continueAtReset: Bool {
+    get {_continueAtReset ?? false}
+    set {_continueAtReset = newValue}
+  }
+  /// Returns true if `continueAtReset` has been explicitly set.
+  public var hasContinueAtReset: Bool {self._continueAtReset != nil}
+  /// Clears the value of `continueAtReset`. Subsequent reads from it will return its default value.
+  public mutating func clearContinueAtReset() {self._continueAtReset = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -9099,6 +9129,7 @@ public nonisolated struct PWUpdateChat: Sendable {
   fileprivate var _effort: String? = nil
   fileprivate var _account: String? = nil
   fileprivate var _newSession: Bool? = nil
+  fileprivate var _continueAtReset: Bool? = nil
 }
 
 public nonisolated struct PWSendPrompt: Sendable {
@@ -21600,7 +21631,7 @@ nonisolated extension PWRemoved: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension PWOrganization: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Organization"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}organization_id\0\u{1}name\0\u{3}git_login_id\0\u{3}git_name\0\u{3}git_email\0\u{1}accounts\0\u{3}created_ms\0\u{3}account_change\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}organization_id\0\u{1}name\0\u{3}git_login_id\0\u{3}git_name\0\u{3}git_email\0\u{1}accounts\0\u{3}created_ms\0\u{3}account_change\0\u{3}continue_at_reset\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -21616,6 +21647,7 @@ nonisolated extension PWOrganization: SwiftProtobuf.Message, SwiftProtobuf._Mess
       case 6: try { try decoder.decodeRepeatedMessageField(value: &self.accounts) }()
       case 7: try { try decoder.decodeSingularUInt64Field(value: &self.createdMs) }()
       case 8: try { try decoder.decodeSingularStringField(value: &self.accountChange) }()
+      case 9: try { try decoder.decodeSingularStringField(value: &self.continueAtReset) }()
       default: break
       }
     }
@@ -21646,6 +21678,9 @@ nonisolated extension PWOrganization: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if !self.accountChange.isEmpty {
       try visitor.visitSingularStringField(value: self.accountChange, fieldNumber: 8)
     }
+    if !self.continueAtReset.isEmpty {
+      try visitor.visitSingularStringField(value: self.continueAtReset, fieldNumber: 9)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -21658,6 +21693,7 @@ nonisolated extension PWOrganization: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if lhs.accounts != rhs.accounts {return false}
     if lhs.createdMs != rhs.createdMs {return false}
     if lhs.accountChange != rhs.accountChange {return false}
+    if lhs.continueAtReset != rhs.continueAtReset {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -23029,7 +23065,7 @@ nonisolated extension PWGitEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Chat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0\u{1}capabilities\0\u{3}parent_chat_id\0\u{2}\u{4}retry\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0\u{1}capabilities\0\u{3}parent_chat_id\0\u{4}\u{2}continues_at_ms\0\u{3}continue_at_reset\0\u{1}retry\0")
 
   fileprivate class _StorageClass {
     var _chatID: String = String()
@@ -23049,6 +23085,8 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
     var _resetsAtMs: UInt64 = 0
     var _capabilities: [String] = []
     var _parentChatID: String = String()
+    var _continuesAtMs: UInt64 = 0
+    var _continueAtReset: String = String()
     var _retry: PWApiRetry? = nil
 
       // This property is used as the initial default value for new instances of the type.
@@ -23077,6 +23115,8 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       _resetsAtMs = source._resetsAtMs
       _capabilities = source._capabilities
       _parentChatID = source._parentChatID
+      _continuesAtMs = source._continuesAtMs
+      _continueAtReset = source._continueAtReset
       _retry = source._retry
     }
   }
@@ -23113,6 +23153,8 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         case 15: try { try decoder.decodeSingularUInt64Field(value: &_storage._resetsAtMs) }()
         case 16: try { try decoder.decodeRepeatedStringField(value: &_storage._capabilities) }()
         case 17: try { try decoder.decodeSingularStringField(value: &_storage._parentChatID) }()
+        case 19: try { try decoder.decodeSingularUInt64Field(value: &_storage._continuesAtMs) }()
+        case 20: try { try decoder.decodeSingularStringField(value: &_storage._continueAtReset) }()
         case 21: try { try decoder.decodeSingularMessageField(value: &_storage._retry) }()
         default: break
         }
@@ -23177,6 +23219,12 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       if !_storage._parentChatID.isEmpty {
         try visitor.visitSingularStringField(value: _storage._parentChatID, fieldNumber: 17)
       }
+      if _storage._continuesAtMs != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._continuesAtMs, fieldNumber: 19)
+      }
+      if !_storage._continueAtReset.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._continueAtReset, fieldNumber: 20)
+      }
       try { if let v = _storage._retry {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
       } }()
@@ -23206,6 +23254,8 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         if _storage._resetsAtMs != rhs_storage._resetsAtMs {return false}
         if _storage._capabilities != rhs_storage._capabilities {return false}
         if _storage._parentChatID != rhs_storage._parentChatID {return false}
+        if _storage._continuesAtMs != rhs_storage._continuesAtMs {return false}
+        if _storage._continueAtReset != rhs_storage._continueAtReset {return false}
         if _storage._retry != rhs_storage._retry {return false}
         return true
       }
@@ -25231,7 +25281,7 @@ nonisolated extension PWCreateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UpdateChat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{1}account\0\u{3}new_session\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{1}account\0\u{3}new_session\0\u{4}\u{2}continue_at_reset\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -25245,6 +25295,7 @@ nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
       case 4: try { try decoder.decodeSingularStringField(value: &self._effort) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self._account) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self._newSession) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self._continueAtReset) }()
       default: break
       }
     }
@@ -25273,6 +25324,9 @@ nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
     try { if let v = self._newSession {
       try visitor.visitSingularBoolField(value: v, fieldNumber: 6)
     } }()
+    try { if let v = self._continueAtReset {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 8)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -25283,6 +25337,7 @@ nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if lhs._effort != rhs._effort {return false}
     if lhs._account != rhs._account {return false}
     if lhs._newSession != rhs._newSession {return false}
+    if lhs._continueAtReset != rhs._continueAtReset {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

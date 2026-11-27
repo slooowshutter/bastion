@@ -35,9 +35,11 @@ extension Connection {
     /// Only a value that is not `nil` changes.
     /// `account` (part 6): the name of an account of the organization, or
     /// "a" (CONTRACTS-6.md 9.1). `newSession` (part 5): true forgets the
-    /// session of the agent (CONTRACTS-5.md 5.5).
+    /// session of the agent (CONTRACTS-5.md 5.5). `continueAtReset` (to-do
+    /// 23): the switch of the limit line, for this chat (CONTRACTS-6.md 9.4).
     public func updateChat(
-        _ chatID: String, title: String? = nil, model: String? = nil, effort: String? = nil, account: String? = nil, newSession: Bool? = nil
+        _ chatID: String, title: String? = nil, model: String? = nil, effort: String? = nil, account: String? = nil, newSession: Bool? = nil,
+        continueAtReset: Bool? = nil
     ) async throws -> PWChat {
         var update = PWUpdateChat()
         update.chatID = chatID
@@ -46,6 +48,7 @@ extension Connection {
         if let effort { update.effort = effort }
         if let account { update.account = account }
         if let newSession { update.newSession = newSession }
+        if let continueAtReset { update.continueAtReset = continueAtReset }
         guard case .chat(let chat) = try await result(of: .updateChat(update)) else { throw Self.otherKind }
         return chat
     }

@@ -150,6 +150,13 @@ for line in sys.stdin:
             sys.stdout.flush()
             released()
             sys.exit(0)
+        if mode == "limit-reset" and os.path.exists(os.path.join(here, "limit")):
+            # To-do 23: the full window, with its reset, then the limit.
+            window = {"usedPercent": 100.0, "windowDurationMins": 300, "resetsAt": int(read("resets-at", "0"))}
+            emit({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "codex", "primary": window, "secondary": None, "rateLimitReachedType": "primary"}}})
+            error = {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}
+            emit({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": turn, "status": "failed", "error": error}}})
+            continue
         limited = os.path.join(here, "limited")
         if mode == "limit-once" and not os.path.exists(limited):
             with open(limited, "w") as f:

@@ -371,6 +371,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         queue.push(Queued { row: prompt, preview });
     }
     let mut capabilities = store.chat_capabilities(&chat_id)?;
+    let continue_choice = store.chat_continue_at_reset(&chat_id)?;
     let kind = decoder.kind();
     // A chat of a kind whose list the host holds (Claude since 25 Nov 2026)
     // has `model_list`, also one stored before: the picker asks the host.
@@ -386,6 +387,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     state.had_process = had_process;
     state.model_provider = model_provider;
     state.capabilities = capabilities;
+    state.continue_choice = continue_choice;
     state.decoder = decoder;
     state.turn_no = turn_no;
     state.queue = queue;
@@ -659,6 +661,8 @@ impl Engine {
             }
         }
         self.sweep_uploads().await;
+        // To-do 23 (CONTRACTS-6.md 9.4): the waits continue at their reset.
+        self.arm_waits_at_start().await;
         Ok(())
     }
 

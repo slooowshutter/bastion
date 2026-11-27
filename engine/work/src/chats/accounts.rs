@@ -181,8 +181,12 @@ pub(super) fn fresh_windows(samples: Vec<LimitSampleRow>, now_ms: u64) -> Vec<Li
             _ => *window = vec![sample],
         }
     }
+    // A full window whose reset passed says nothing, however fresh: the
+    // window is new (9.4).
+    let reset_passed = |sample: &LimitSampleRow| is_full(sample) && sample.resets_at_ms.is_some_and(|at| at != 0 && at <= now_ms);
     let counts = |sample: &LimitSampleRow| {
-        sample.ts_ms.saturating_add(fresh_ms) > now_ms || (is_full(sample) && sample.resets_at_ms.is_some_and(|at| at > now_ms))
+        !reset_passed(sample)
+            && (sample.ts_ms.saturating_add(fresh_ms) > now_ms || (is_full(sample) && sample.resets_at_ms.is_some_and(|at| at > now_ms)))
     };
     newest.into_values().flatten().filter(counts).collect()
 }
@@ -206,6 +210,18 @@ pub(super) fn earliest_reset(fresh: &[LimitSampleRow]) -> u64 {
         .filter(|sample| is_full(sample))
         .filter_map(|sample| sample.resets_at_ms.filter(|at| *at != 0))
         .min()
+        .unwrap_or(0)
+}
+
+/// When an account at its limit has room again (9.4): the latest known
+/// reset of its full windows, as every one of them must reset. 0: no full
+/// window with a known reset.
+pub(super) fn ready_at(fresh: &[LimitSampleRow]) -> u64 {
+    fresh
+        .iter()
+        .filter(|sample| is_full(sample))
+        .filter_map(|sample| sample.resets_at_ms.filter(|at| *at != 0))
+        .max()
         .unwrap_or(0)
 }
 
@@ -406,6 +422,23 @@ impl Engine {
         Ok((kind_accounts(&organization, kind.name()), automatic))
     }
 
+    /// A chat that waits at a limit continues by itself after the reset
+    /// (9.4): its own choice when it made one, else
+    /// `Organization.continue_at_reset` is not `off`. A store that does not
+    /// answer: on.
+    pub(super) fn continues_at_reset(&self, workspace_id: &str, st: &super::State) -> bool {
+        match st.continue_choice.as_str() {
+            "on" => return true,
+            "off" => return false,
+            _ => {}
+        }
+        let organization = self
+            .workspace(workspace_id)
+            .and_then(|workspace| self.project(&workspace.project_id))
+            .and_then(|project| self.store(|s| s.organization(&project.organization_id)));
+        !matches!(organization, Ok(Some(organization)) if organization.continue_at_reset == "off")
+    }
+
     /// An account of `kind` can take a chat at a limit (9.2): its fresh
     /// samples of that kind `qualify`, and it has a config folder. An
     /// account other than `a` with no config folder never logged in on
@@ -525,6 +558,21 @@ mod tests {
     }
 
     #[test]
+    fn t23_an_account_has_room_when_its_last_full_window_resets() {
+        let fresh = fresh_windows(
+            vec![
+                sample("five_hour", NOW, Some(100.0), "rejected", Some(NOW + 7_000)),
+                sample("seven_day", NOW, Some(100.0), "rejected", Some(NOW + 5_000)),
+                sample("seven_day_opus", NOW, Some(10.0), "allowed", Some(NOW + 9_000)),
+            ],
+            NOW,
+        );
+        assert_eq!(ready_at(&fresh), NOW + 7_000);
+        assert_eq!(ready_at(&[sample("five_hour", NOW, Some(100.0), "rejected", None)]), 0);
+        assert_eq!(ready_at(&[]), 0);
+    }
+
+    #[test]
     fn e46_a_full_window_counts_until_its_reset() {
         let fresh = |samples: Vec<LimitSampleRow>| fresh_windows(samples, NOW);
         let old = NOW - fresh_ms() * 2;
@@ -554,6 +602,21 @@ mod tests {
             sample("Current session", old + 1, Some(2.0), "ok", Some(NOW + 1)),
         ];
         assert!(qualifies(&fresh(newer)));
+        // A fresh full sample whose reset passed says nothing (9.4).
+        assert!(qualifies(&fresh(vec![sample(
+            "five_hour",
+            NOW - 1,
+            Some(100.0),
+            "rejected",
+            Some(NOW)
+        )])));
+        assert!(!qualifies(&fresh(vec![sample(
+            "five_hour",
+            NOW - 1,
+            Some(100.0),
+            "rejected",
+            Some(0)
+        )])));
         // The wait of a chat gets the reset of an old full window.
         assert_eq!(
             earliest_reset(&fresh(vec![sample("five_hour", old, Some(100.0), "rejected", Some(NOW + 9))])),

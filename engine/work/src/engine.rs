@@ -1541,6 +1541,9 @@ impl Engine {
         if !["", "automatic", "manual"].contains(&organization.account_change.as_str()) {
             return Err(EngineError::invalid("account_change is automatic or manual"));
         }
+        if !["", "on", "off"].contains(&organization.continue_at_reset.as_str()) {
+            return Err(EngineError::invalid("continue_at_reset is on or off"));
+        }
         // The text of the git config says if the identity is fine, before anything is stored.
         logins::gitconfig_text(&self.inner.options.home, &organization.git_name, &organization.git_email, None)?;
         self.store(|s| s.update_organization(&organization))?;

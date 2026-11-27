@@ -668,6 +668,15 @@ public final class ChatController {
 
     /// The names of the accounts that a chat can run under. Empty for an
     /// agent that has one account only.
+    /// The organization of the chat's workspace, as its host lists it. Nil
+    /// when the chat is not the selected workspace's.
+    private func organization(of chat: ShownChat) -> PWOrganization? {
+        guard let selection = selection(), selection.workspace.workspaceID == chat.workspaceID,
+            let work = hosts().first(where: { $0.chip.id == chat.hostID })?.work
+        else { return nil }
+        return work.organizations.first(where: { $0.organizationID == selection.project?.organizationID })
+    }
+
     private func accountNames(of chat: ShownChat, agent: String) -> [String] {
         // Card A42: a Codex chat changes its account too, among the Codex
         // accounts of its organization, unless its entry names a model
@@ -709,12 +718,17 @@ public final class ChatController {
         if limitsHidden[chat.chatID] == resets { return nil }
         var model = LimitWaitModel()
         model.text = ChatAccounts.limitText(account: limited, resetsAtMs: resets, now: now(), timeZone: timeZone, locale: locale)
+        // To-do 23: only the host's list follows `continues_at_ms` (the engine publishes the chat when it
+        // arms or drops the continue); the stream's copy is the one of its start.
+        model.goOnText = ChatAccounts.goOnText(
+            continuesAtMs: record.continuesAtMs, resetsAtMs: resets, now: now(), timeZone: timeZone, locale: locale)
         // Every account but the limited one: also the one the chat is on
         // now, when it was moved and its turn did not start ("try again").
         let all = names.contains(record.account) ? names : [record.account] + names
         model.otherAccounts = ChatAccounts.others(all, current: limited)
         model.isEnabled = isReady(chat.hostID) && !limitBusy.contains(chat.chatID)
         model.continueOffReason = movedReason(of: chat) ?? ""
+        model.goesOn = ChatAccounts.goesOn(chat: record.continueAtReset, organization: organization(of: chat)?.continueAtReset ?? "")
         return model
     }
 
@@ -1447,6 +1461,11 @@ public final class ChatController {
             // until the chat waits at another reset.
             limitsHidden[shown.chatID] = max(record(of: shown)?.resetsAtMs ?? 0, state(in: shown).chat.resetsAtMs)
             renderPane(slot)
+        case .goOn(let on):
+            // To-do 23: this chat only. The line shows the host's answer.
+            command(on ? "The chat will not go on by itself" : "The chat still goes on by itself", onHost: shown.hostID, in: shown) {
+                _ = try await $0.updateChat(shown.chatID, continueAtReset: on)
+            }
         case .continueOn(let account):
             guard !limitBusy.contains(shown.chatID), movedReason(of: shown) == nil else { return }
             guard let connection = connection(shown.hostID) else {

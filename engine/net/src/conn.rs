@@ -958,11 +958,14 @@ async fn session_stream(
             }
         };
         let first = match subscription.reset {
-            Some((reason, state)) => FromHost::ResumeReset(pb::ResumeReset {
+            Some((reason, mut state)) => FromHost::ResumeReset(pb::ResumeReset {
                 handle,
                 epoch: subscription.epoch,
                 reason: reason as i32,
-                state: Some(pb::resume_reset::State::Session(state)),
+                state: Some(pb::resume_reset::State::Session({
+                    version::rewrite_session_reset(version, &mut state);
+                    state
+                })),
             }),
             None => FromHost::ResumeCurrent(pb::ResumeCurrent { handle }),
         };
