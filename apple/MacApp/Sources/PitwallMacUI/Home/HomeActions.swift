@@ -1,13 +1,13 @@
 import AppKit
 
-// Part 21 (CONTRACTS-21.md 6.1), written by the lead. Home is a place, not a
+// Part 22 (CONTRACTS-22.md 6.1), written by the lead. Home is a place, not a
 // tab (testing-ui/app/variants/v11-home-mode.ts): while it is on, everything
-// right of the Sidebar is Home. The Sidebar (card A2105) asks for it and the
-// window (card A2106) shows it, through the responder chain, so neither file
+// right of the Sidebar is Home. The Sidebar (card A2205) asks for it and the
+// window (card A2206) shows it, through the responder chain, so neither file
 // knows the other: a view calls `tryToPerform(_:with:)` with one of these
 // selectors, which walks up to the window's controller.
 
-/// What a view asks of its window about Home. `DockWindowController` answers (card A2106).
+/// What a view asks of its window about Home. `DockWindowController` answers (card A2206).
 @MainActor
 @objc protocol HomeActions {
     /// Shows Home on Overview, or brings it forward on Overview.

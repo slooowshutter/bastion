@@ -7738,7 +7738,7 @@ public nonisolated struct PWGitState: @unchecked Sendable {
     set {_uniqueStorage()._uncommitted = newValue}
   }
 
-  /// Part 21, card E2101 (CONTRACTS-21.md 3): the lines the workspace adds and
+  /// Part 22, card E2201 (CONTRACTS-22.md 3): the lines the workspace adds and
   /// removes against the point where its branch left `origin/<base branch>`,
   /// uncommitted changes included, as the Sidebar shows them ("+26 -2"). Unset
   /// while the engine has not counted them, or when it cannot. Not sent on
@@ -14210,7 +14210,7 @@ public nonisolated struct PWWorkspaceProgress: Sendable {
   /// When the engine computed it, on the clock of the host.
   public var updatedMs: UInt64 = 0
 
-  /// Part 21, card E2101 (CONTRACTS-21.md 3): `GitState.lines_added` and
+  /// Part 22, card E2201 (CONTRACTS-22.md 3): `GitState.lines_added` and
   /// `lines_removed` of the workspace's last git state, so an app gets them for
   /// every workspace, not only the one it shows. Unset as they are there.
   public var linesAdded: UInt32 {

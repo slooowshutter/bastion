@@ -1,26 +1,26 @@
-# Pitwall: contract of part 21, the look of testing-ui on the Mac
+# Pitwall: contract of part 22, the look of testing-ui on the Mac
 
 **What it builds.** What the owner asked on 27 Nov (notes `notes/2026-11-27-owner-notes-home-sidebar.md`, hs-1 to hs-3): the Sidebar, Home and the Notion layout of testing-ui (PR #137 on main, #156 on develop) in the Mac app, and every look option of testing-ui as a setting of the Mac app: all the themes, the colors, the layout, and all twenty looks of the status bar ("the bottom bar").
 
-**The reference is testing-ui, file by file.** Every section names the web file it ports. The lead runs it at http://localhost:4361 (a clone has no `node_modules`; do not install). The pictures the lead took on 27 Nov, in the Notion theme and layout, are in `design/reference/part21/`: `web-workspace.png` (the Sidebar), `web-home.png` (Home, Overview), `web-settings-*.png` (Theme, Appearance, Status bar). The Mac app of the same day, for comparison: `mac-workspace.png`, `mac-dashboard.png`.
+**The reference is testing-ui, file by file.** Every section names the web file it ports. The lead runs it at http://localhost:4361 (a clone has no `node_modules`; do not install). The pictures the lead took on 27 Nov, in the Notion theme and layout, are in `design/reference/part22/`: `web-workspace.png` (the Sidebar), `web-home.png` (Home, Overview), `web-settings-*.png` (Theme, Appearance, Status bar). The Mac app of the same day, for comparison: `mac-workspace.png`, `mac-dashboard.png`.
 
 **Cards.**
 
 | Wave | Card | What | Writer |
 |---|---|---|---|
-| 1 | E2101 | The lines each workspace adds and removes (section 3) | Opus sub-agent |
-| 1 | A2101 | The Notion parts in SwiftUI (section 4) | Opus sub-agent |
-| 1 | A2102 | The Notion theme, its tabs, and the Layout row (section 2.1, 2.2) | Opus sub-agent |
-| 1 | A2103 | The status bar's looks, the first ten (section 2.3) | Opus sub-agent |
-| 1 | A2105 | The Sidebar (section 5) | Opus sub-agent |
-| 2 | A2104 | The status bar's looks, the last ten (section 2.3) | Opus sub-agent |
-| 2 | A2106 | Home: the place right of the Sidebar (section 6) | Opus sub-agent |
-| 2 | A2107 | Home's Overview in the Notion layout (section 7) | Opus sub-agent |
-| 2 | A2108 | Code colors (section 2.4) | Opus sub-agent |
+| 1 | E2201 | The lines each workspace adds and removes (section 3) | Opus sub-agent |
+| 1 | A2201 | The Notion parts in SwiftUI (section 4) | Opus sub-agent |
+| 1 | A2202 | The Notion theme, its tabs, and the Layout row (section 2.1, 2.2) | Opus sub-agent |
+| 1 | A2203 | The status bar's looks, the first ten (section 2.3) | Opus sub-agent |
+| 1 | A2205 | The Sidebar (section 5) | Opus sub-agent |
+| 2 | A2204 | The status bar's looks, the last ten (section 2.3) | Opus sub-agent |
+| 2 | A2206 | Home: the place right of the Sidebar (section 6) | Opus sub-agent |
+| 2 | A2207 | Home's Overview in the Notion layout (section 7) | Opus sub-agent |
+| 2 | A2208 | Code colors (section 2.4) | Opus sub-agent |
 
 No two cards of one wave change the same file. Wave 2 starts from the merge of wave 1.
 
-**The lead wrote** (a card does not change them): the two protocol blocks (section 3.1) and the generated Swift; `AppearanceSettings.layout`, `PageLayout` and `AppearanceSettings.layoutDidChange` in `Settings/Pages/AppearancePage.swift` (section 2.1; card A2102 adds the row on the page); `Home/HomeActions.swift` (section 6.1).
+**The lead wrote** (a card does not change them): the two protocol blocks (section 3.1) and the generated Swift; `AppearanceSettings.layout`, `PageLayout` and `AppearanceSettings.layoutDidChange` in `Settings/Pages/AppearancePage.swift` (section 2.1; card A2202 adds the row on the page); `Home/HomeActions.swift` (section 6.1).
 
 **Words.** Every text a person reads says Bastion, never Pitwall. The code keeps the name Pitwall.
 
@@ -30,35 +30,35 @@ No two cards of one wave change the same file. Wave 2 starts from the merge of w
 
 ## 1. Limits
 
-None new. A2105 and A2107 show what the app already holds; nothing new is polled.
+None new. A2205 and A2207 show what the app already holds; nothing new is polled.
 
 ## 2. Every look option in Settings
 
-### 2.1 Layout (lead, then A2102)
+### 2.1 Layout (lead, then A2202)
 
 1. **The value** (lead): `AppearanceSettings.layout: PageLayout` (`classic`, `notion`), saved under `settings.appearance.layout`, Classic at first, in "Restore the defaults". A change posts `AppearanceSettings.layoutDidChange`. Everything that draws differently in the Notion layout reads `AppearanceSettings.current.layout` and redraws on that notification.
-2. **The row** (A2102): Settings → Appearance, first row, the web's `appearance.layout` (`testing-ui/app/variants/v11-settings.ts` 209-219): "Layout", the description "How pages are built. Notion draws them in Notion's style: clean rows, tags, callouts and toggles, with few boxes.", a segmented control Classic | Notion, as `web-settings-appearance.png`. The search of Settings finds it ("layout", "notion", "classic").
+2. **The row** (A2202): Settings → Appearance, first row, the web's `appearance.layout` (`testing-ui/app/variants/v11-settings.ts` 209-219): "Layout", the description "How pages are built. Notion draws them in Notion's style: clean rows, tags, callouts and toggles, with few boxes.", a segmented control Classic | Notion, as `web-settings-appearance.png`. The search of Settings finds it ("layout", "notion", "classic").
 3. **What the Notion layout changes in this part:** the Sidebar (section 5) and Home's Overview (section 7). Every other page keeps its drawing, as on the web (`design/notion-layout.md`, "Pages built so far").
 4. **The Classic layout keeps today's list of workspaces** (card A11's, organizations and projects). On the web the new Sidebar shows in both layouts; on the Mac the old list stays in Classic because it is the tested one and holds what the new Sidebar moves elsewhere. The owner picks the Notion layout with any theme.
 
-### 2.2 The Notion theme and its tabs (A2102)
+### 2.2 The Notion theme and its tabs (A2202)
 
 1. **The theme** `notion`, as `testing-ui/app/variants/theme-explorer.tsx` 67: "Notion", "Notion's warm greys, flush panels and quiet tabs with a line in the text color under the one in front.", colors `#252525 #191919 #262626 #d4d4d4 #9b9b9b #2383e2`, shape `notion`, face `system`. `Themes.all` takes the web's order (…, terminal, notion, affect).
 2. **The shape** `TabShape.notion` with `ShapeSpec` "Notion", "Quiet tabs with a line in the text color under the one in front": panel radius 0, tab radius 6, tab margin block 6, inline 1, button radius 6, split line, gap 8, bar 40, no fill in front. Its edge is a new `TabEdge` case: a 2-point line in the theme's text color under the tab in front, in the quiet text color in a group that is not in front, and a soft pill (the `press` wash) under the pointer (`theme-explorer.css` 16-32). The Theme page's Tabs choice lists it; the window in small (`ThemePreview`) and the theme's swatch draw it.
 3. **The preset.** Picking the Notion theme (the grid, the command bar, `--theme notion`) also sets the layout to Notion, as the web's `setTheme` (`theme-explorer.tsx` 110). Picking any other theme keeps the layout.
 4. **The golden values.** `node scripts/gen-style-golden.mjs <typescript.js> > apple/PitwallKit/Tests/PitwallKitTests/A901StyleGolden.swift` again, so `A901`'s check covers the Notion theme. That regenerated file is the only test file of before that a card of this part changes.
 
-The six colors and every other Panels row (split, depth, gap, corners, lines, tab bar height, line under tabs) are on the Mac already (card A906); A2102 checks that each works with the Notion theme.
+The six colors and every other Panels row (split, depth, gap, corners, lines, tab bar height, line under tabs) are on the Mac already (card A906); A2202 checks that each works with the Notion theme.
 
-### 2.3 The status bar's twenty looks (A2103, A2104)
+### 2.3 The status bar's twenty looks (A2203, A2204)
 
-1. **The looks** are the web's (`testing-ui/app/variants/statusbar/catalog.ts` 78-99, one file each in that folder): classic, quiet, hairline, islands, powerline, meters, rings, tmux, chips, instrument (A2103); timing, glass, pulse, breadcrumb, sentence, icons, mood, menubar, unfold, well (A2104). Each with the web's name and note in `StatusBarCatalog.styles`, in the web's order.
+1. **The looks** are the web's (`testing-ui/app/variants/statusbar/catalog.ts` 78-99, one file each in that folder): classic, quiet, hairline, islands, powerline, meters, rings, tmux, chips, instrument (A2203); timing, glass, pulse, breadcrumb, sentence, icons, mood, menubar, unfold, well (A2204). Each with the web's name and note in `StatusBarCatalog.styles`, in the web's order.
 2. **One set of items, twenty looks.** Every look draws the same items the owner turned on, in the same order and on the same side; a click on an item opens its menu above it and a right click opens the bar's menu, in every look. Only how the bar and its items are drawn changes: height, background, separators, item shapes, words or icons, hover. A look that the web animates (pulse, unfold) follows the Motion setting: with less motion it stands still.
-3. **A2103 makes the bar draw by look** (today `StatusBarView` always draws Classic and never reads `settings.style`): one value per look, each in its own file under `StatusBar/Looks/`, that `StatusBarView` and `StatusBarItemView` ask how to draw. Classic stays exactly as it is now (its tests pass unchanged). A2103 leaves a list of looks in one file, `StatusBar/Looks/StatusBarLooks.swift`, that A2104 adds its ten to.
+3. **A2203 makes the bar draw by look** (today `StatusBarView` always draws Classic and never reads `settings.style`): one value per look, each in its own file under `StatusBar/Looks/`, that `StatusBarView` and `StatusBarItemView` ask how to draw. Classic stays exactly as it is now (its tests pass unchanged). A2203 leaves a list of looks in one file, `StatusBar/Looks/StatusBarLooks.swift`, that A2204 adds its ten to.
 4. **The page.** Settings → Status bar → Style lists all twenty, each with its note, and the bar in small at the top of the page shows the look picked (`web-settings-statusbar.png`). The window's bar changes at once.
 5. **The height.** A look taller or shorter than Classic changes the height of the bar in the window; the panels above make room.
 
-### 2.4 Code colors (A2108)
+### 2.4 Code colors (A2208)
 
 The web's group "Code colors" of the Theme page (`v11-settings.ts` 308-309, `testing-ui/app/shared/code-colors.ts`, `highlight.ts`): the choice of the 16 presets, then one color row per role of code that the web lets the owner change. The editor and the diff take the colors at once. They go with every theme, as on the web (`Customs.code`). "Restore the defaults" puts the first preset back.
 
@@ -67,7 +67,7 @@ The web's group "Code colors" of the Theme page (`v11-settings.ts` 308-309, `tes
 - **Light or dark.** The web draws the three cards and changes nothing: every theme is dark. Not on the Mac either.
 - **Interface font.** Inter and Geist are not bundled in the app (`docs/SWIFT-PORT.md` section 5). Waits for the fonts.
 
-## 3. The lines of each workspace (E2101)
+## 3. The lines of each workspace (E2201)
 
 ### 3.1 The protocol (written by the lead)
 
@@ -80,9 +80,9 @@ The web's group "Code colors" of the Theme page (`v11-settings.ts` 308-309, `tes
 3. **A count that fails** (no merge base, a git error) leaves both fields unset, logs the cause once per change as `uncommitted` does (`failed_look`), and the state still comes.
 4. **Progress:** `WorkspaceProgress.lines_added` and `lines_removed` copy the workspace's last git state (`GitWatch::latest`), so an app has them for every workspace.
 5. The diff output can be huge: read it through `tools::run_via_file` or a capped run, and sum line by line; never hold more than the tool's cap.
-6. Tests `e2101_`: a branch with commits and uncommitted changes gives the sum; a clean branch at its base gives 0 and 0 (set, not unset); a binary file counts nothing; no merge base leaves them unset; protocol 1 gets them cleared; the progress carries them.
+6. Tests `e2201_`: a branch with commits and uncommitted changes gives the sum; a clean branch at its base gives 0 and 0 (set, not unset); a binary file counts nothing; no merge base leaves them unset; protocol 1 gets them cleared; the progress carries them.
 
-## 4. The Notion parts (A2101)
+## 4. The Notion parts (A2201)
 
 `testing-ui/app/notion-layout/notion.tsx` and `design/notion-layout.md` ("The values", "Parts") in SwiftUI, in new files under `apple/MacApp/Sources/PitwallMacUI/Notion/`: `NotionPage` (the centered column, up to 1,120 wide, 4% side padding between 20 and 56), `NotionHeading` (with its count), `NotionTag`, `NotionStatus` (a dot, a spinner while it works), `NotionCallout` (icon, words, actions, tinted by tone), `NotionButton` (primary, secondary, ghost), `NotionCaret` and `NotionFold` (opens in place), `NotionSegmented`, `NotionFacts`, `NotionSpinner`, and `NotionTone` (default, gray, blue, green, orange, yellow, red, purple) with Notion's dark tag colors and their fixed meaning (green done, blue works, orange waits for you, red failed, yellow paused, purple a task to do).
 
@@ -92,7 +92,7 @@ The web's group "Code colors" of the Theme page (`v11-settings.ts` 308-309, `tes
 4. Every part has an accessibility label and is reached with the keyboard where it can be clicked.
 5. A sheet of every part in every tone, in the Notion theme and in Graphite, as pictures from a test.
 
-## 5. The Sidebar (A2105)
+## 5. The Sidebar (A2205)
 
 The web's `testing-ui/app/variants/v11-sidebar.tsx`, as `web-workspace.png`, shown in the dock's workspaces tab while the layout is Notion. In Classic the tab shows today's list (2.1 rule 4). The tab's title is "Sidebar" in the Notion layout and "Workspaces" in Classic.
 
@@ -117,9 +117,9 @@ No project has an icon yet (the engine finds none: `docs/TODO.md` 50.1 is not bu
 
 ### 5.3 Tests and pictures
 
-Tests `a2105_`: the groups from each stage; the counts; the lines' short form and their absence; the fold kept; Home and Needs you rows send their actions through the responder chain (a test responder catches them); a pick sends `leaveHome` then selects; the Classic layout still shows the old list (every `a11_`, `a914_` and `a1711_` test passes unchanged); the switch of layout redraws the tab at once. Pictures from the fixture in the Notion theme and in Graphite with the Notion layout, compared by the builder with `web-workspace.png`.
+Tests `a2205_`: the groups from each stage; the counts; the lines' short form and their absence; the fold kept; Home and Needs you rows send their actions through the responder chain (a test responder catches them); a pick sends `leaveHome` then selects; the Classic layout still shows the old list (every `a11_`, `a914_` and `a1711_` test passes unchanged); the switch of layout redraws the tab at once. Pictures from the fixture in the Notion theme and in Graphite with the Notion layout, compared by the builder with `web-workspace.png`.
 
-## 6. Home (A2106)
+## 6. Home (A2206)
 
 The web's `v11-home-mode.ts` and its use in `v11-graphite-dock.tsx` (1568-1586, 1675-1733), as `web-home.png`.
 
@@ -135,9 +135,9 @@ The web's `v11-home-mode.ts` and its use in `v11-graphite-dock.tsx` (1568-1586, 
 4. **The title bar while Home is on:** "Home" with the house glyph in place of the workspace's name and branch; the PR button, the commit button, the line counts and the host chip hide; the house button is lit.
 5. **The Dashboard tab stays,** for the owner who wants it as a tab; "Dashboard" in the "+" menu and the command bar still opens it.
 6. **The page row in the Notion layout** is the web's (`web-home.png`): quiet words, the page in front underlined in the text color, counts in tag pills; the "N running · N need you" pill at the right as today. In Classic, today's row.
-7. Tests `a2106_`: each way on and off; the overlay's frame beside the Sidebar on the left, on the right, and with no Sidebar; the title bar's items; the page shared with the tab; `cameForward` on show; nothing saved; the window's sheets still open over Home.
+7. Tests `a2206_`: each way on and off; the overlay's frame beside the Sidebar on the left, on the right, and with no Sidebar; the title bar's items; the page shared with the tab; `cameForward` on show; nothing saved; the window's sheets still open over Home.
 
-## 7. Home's Overview in the Notion layout (A2107)
+## 7. Home's Overview in the Notion layout (A2207)
 
 The web's `testing-ui/app/notion-layout/home.tsx`, as `web-home.png`, built from the parts of section 4. It is the Overview page while the layout is Notion; in Classic, today's Overview (card A955) is unchanged.
 
@@ -147,7 +147,7 @@ The web's `testing-ui/app/notion-layout/home.tsx`, as `web-home.png`, built from
 4. **Limits:** each account's 5-hour and week windows as two meters with their percentages, the account's name, organization and plan, from `UsageSummary`, loaded when the page shows. No dollars: the app keeps no cost of a turn (card A955).
 5. **Running:** the servers of each workspace, by project, from the ports the hosts report (`ListeningPort`: the port, the command, the host): a card per workspace with one row per port; the heading says how many on how many Macs. Browsers, containers, memory, who started a server, "Keep yours", "Left behind" and "Stop all" are left out: no host reports them yet (`docs/TODO.md` 41).
 6. **Two columns** from 1,000 wide (Needs you, then Workspaces and Limits side by side, on the left; Running on the right), one column under it, as the web.
-7. Tests `a2107_`: each block from a sample; the empty states ("Nothing needs you", no workspace, nothing runs); the answer rules of rule 2 (the same tests as A959's, on this page); the Classic layout keeps the old Overview. Pictures from the fixture in the Notion theme, compared by the builder with `web-home.png`.
+7. Tests `a2207_`: each block from a sample; the empty states ("Nothing needs you", no workspace, nothing runs); the answer rules of rule 2 (the same tests as A959's, on this page); the Classic layout keeps the old Overview. Pictures from the fixture in the Notion theme, compared by the builder with `web-home.png`.
 
 ## 8. Not in this part
 

@@ -1,6 +1,6 @@
 # Owner notes, the Sidebar, Home and the look settings in the Mac app, from 27 Nov 2026
 
-Word for word, as PLAN.md section 7 asks. Numbered hs-1, so that they do not collide with the notes of other workspaces. The contract is CONTRACTS-21.md.
+Word for word, as PLAN.md section 7 asks. Numbered hs-1, so that they do not collide with the notes of other workspaces. The contract is CONTRACTS-22.md.
 
 ## hs-1, 27 Nov 2026: is it built?
 

@@ -92,11 +92,11 @@ final class AppearanceSettings: ObservableObject {
         set { write(newValue.rawValue, .motion) }
     }
 
-    /// Part 21 (CONTRACTS-21.md 2.1). Posted by a change of `layout`, with the values as its object: the Sidebar and
+    /// Part 22 (CONTRACTS-22.md 2.1). Posted by a change of `layout`, with the values as its object: the Sidebar and
     /// the pages that have a Notion drawing draw again at once.
     static let layoutDidChange = Notification.Name("pitwall.appearance.layoutDidChange")
 
-    /// Part 21. "Layout": how the pages are built, the web's `appearance.layout` (`notion-layout/store.ts`). Classic
+    /// Part 22. "Layout": how the pages are built, the web's `appearance.layout` (`notion-layout/store.ts`). Classic
     /// at first. A saved value the app does not know reads as Classic.
     var layout: PageLayout {
         get { defaults.string(forKey: Key.layout.defaultsKey).flatMap(PageLayout.init(rawValue:)) ?? .classic }
@@ -134,7 +134,7 @@ extension AppearanceSettings: SettingsStore {
     }
 }
 
-/// Part 21 (CONTRACTS-21.md 2.1). How a page is built: Classic (cards) or Notion (Notion's style, our pages:
+/// Part 22 (CONTRACTS-22.md 2.1). How a page is built: Classic (cards) or Notion (Notion's style, our pages:
 /// `design/notion-layout.md`). The raw value is the web's.
 enum PageLayout: String, CaseIterable, Sendable {
     case classic, notion
