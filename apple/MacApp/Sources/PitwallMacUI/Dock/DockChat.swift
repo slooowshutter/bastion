@@ -97,7 +97,7 @@ final class DockChatHost: ChatHost {
         marks = [:]
         if let chat, let selection = chat.selection() {
             for record in chat.chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID) {
-                let dot = chat.dot(of: record)
+                let dot = chat.dot(of: record, onHost: selection.hostID)
                 if dot != .idle { marks[record.chatID] = dot }
             }
         }

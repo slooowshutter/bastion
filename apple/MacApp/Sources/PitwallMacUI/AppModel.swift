@@ -435,7 +435,7 @@ public final class AppModel {
     private func notify(_ dots: [ChatDotInfo]) {
         let active = appIsActive()
         let now = Date()
-        let screen = chat.chatsOnScreen
+        let screen = showsMovedSource ? [] : chat.chatsOnScreen
         let others = active ? Array(screen.dropFirst()) : []
         var current = dots.map { info -> ChatDotInfo in
             var info = info
@@ -452,16 +452,25 @@ public final class AppModel {
         notifiedDots = Dictionary(dots.map { ($0.id, $0.dot) }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// True while the window shows the read-only source of a move. The live
+    /// copy lists its chats under the same IDs (CONTRACTS-8.md 7.11), and
+    /// the notifications and "Next Unread" know a chat by its ID only: a
+    /// chat of the source on the screen would hide the live one from them.
+    private var showsMovedSource: Bool {
+        WorkController.movedAway(work.selected?.workspace)
+    }
+
     /// True when "Next Unread" has a chat to show (the menu item is on).
     public var hasNextUnread: Bool {
-        NextUnread.next(rail: chat.railDots(), currentChatID: chat.shown?.chatID) != nil
+        NextUnread.next(rail: chat.railDots(), currentChatID: showsMovedSource ? nil : chat.shown?.chatID) != nil
     }
 
     /// "Next Unread" (cmd-J): the next chat that needs the owner, then
     /// the unread ones, then the failed ones (CONTRACTS-6.md section 8).
     public func showNextUnread() {
         let rail = chat.railDots()
-        guard let next = NextUnread.next(rail: rail, currentChatID: chat.shown?.chatID), let info = rail.first(where: { $0.id == next }) else {
+        let current = showsMovedSource ? nil : chat.shown?.chatID
+        guard let next = NextUnread.next(rail: rail, currentChatID: current), let info = rail.first(where: { $0.id == next }) else {
             NSSound.beep()
             return
         }
