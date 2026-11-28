@@ -29,6 +29,7 @@ import PitwallMacUI
 //   PitwallApp --fixture --theme <id>          that theme in front for this run only, in defaults of their own that the run clears
 //   PitwallApp --fixture --settings            the Settings window alone (card A906). ⌘, opens it in the app and in every fixture
 //   PitwallApp --fixture --settings --screenshot out.png  draws the Settings window into a PNG and ends (with --size: at that size)
+//   PitwallApp --fixture --settings --network <case> --screenshot out.png  the Network page of part 20: tested, testing or fresh
 //   PitwallApp --fixture --palette <text>      the dock window with the command bar open on that text (card A922): "" finds a
 //                                              file, "scft" one by its letters, ">" lists the commands, ">theme" lists the
 //                                              theme rows, "@" the symbols of the open file. The sample's file is open first, behind
@@ -42,6 +43,8 @@ import PitwallMacUI
 //                                              looking, organization, moving, done or failed
 //   PitwallApp --fixture --add-machine [state] the dock window with "Add a machine" over it (card A926): start, ready (the default,
 //                                              a probe that passed), failing (checks that need you), installing or installed
+//   PitwallApp --fixture --newer-host          the dock window with Home Mac newer than this app (card A725): the banner
+//                                              under the title bar, and the approval's note of an option this build cannot show
 //   PitwallApp --fixture --moved-rows [sheet]  the dock window with a workspace that moves and one that moved in its list (card
 //                                              A926); old-copy opens "Remove the old copy…" of the moved one, old-copy-changed
 //                                              its second question
@@ -49,13 +52,24 @@ import PitwallMacUI
 //                                              first start (card A940): welcome (the default), machine, tools, ready, project
 //                                              or done. Help → Get Started opens the tab in the app
 //   PitwallApp --fixture --dashboard [page]    the dock window with the Dashboard's tab filling it (card A955), on that page:
-//                                              overview (the default), needs-you, agents, machines, tools, habits, usage or
-//                                              memory, at the fixture's moment. Shell → Dashboard, "+" and the command bar open
+//                                              overview (the default), needs-you, agents, machines, tools, habits, usage,
+//                                              memory, ideas, talks or feedback (cards A1002 and A1102: the ideas, talks and feedback of a host in
+//                                              memory), at the fixture's moment. Shell → Dashboard, "+" and the command bar open
 //                                              it in the app and in every fixture
+//   PitwallApp --fixture --env <path>          the dock window with that env file of the sample in front, in its `.env` view
+//                                              (card A1301): web/.env.local or web/.env.example. With --screenshot: drawn into the PNG
 //   PitwallApp --fixture --tour [step]         the one-minute tour on the sample (card A962), from that step: 1 to 6, or
 //                                              handoff (the default: the tab "Get started" closes into the chat, then step 1).
 //                                              With --screenshot: drawn into the PNG at the step's picture moment, and ends.
 //                                              Help → Play the Tour plays it in the app, on the sample, in place of the window
+//   PitwallApp --fixture --start-steps [state] the chat in front during the start of Claude (card A1201): prepare, collapsed (the
+//                                              default: the MCP servers connect), expanded (the same, its steps open),
+//                                              finished (the folded line), cause (a start slowed by its MCP servers, with
+//                                              "MCP servers…"), auth-error (a login that expired); "-open" after finished, cause
+//                                              or auth-error opens its folded line
+//   PitwallApp --fixture --retry [state]       "Review before merge" in front, its agent retrying at an overloaded Anthropic
+//                                              (card A1901): one (that chat only), many (the default: two more chats retry, and
+//                                              the window shows its line at the top), open (many, with the tries open)
 
 let arguments = CommandLine.arguments
 
@@ -374,6 +388,24 @@ MainActor.assumeIsolated {
         var playTourItem: MenuAction?
         if arguments.contains("--settings") {
             // The Settings window alone, card A906.
+            if let sample = value(after: "--machines-health"), let path = value(after: "--screenshot") {
+                // Card A1903. The Machines page with charlot's health in one of its states.
+                let custom = value(after: "--size") == nil ? nil : size
+                guard let png = try SettingsWindowController.machinesHealthPicture(style: style, sample: sample, size: custom) else {
+                    fail("--machines-health wants one of: \(MachineHealthSample.Case.allCases.map(\.rawValue).joined(separator: ", "))")
+                }
+                try png.write(to: URL(fileURLWithPath: path))
+                exit(0)
+            }
+            if let sample = value(after: "--network"), let path = value(after: "--screenshot") {
+                // Part 20. The Network page with charlot's tailnet in one of its states.
+                let custom = value(after: "--size") == nil ? nil : size
+                guard let png = try SettingsWindowController.networkPicture(style: style, sample: sample, size: custom) else {
+                    fail("--network wants one of: \(NetworkPictures.Case.allCases.map(\.rawValue).joined(separator: ", "))")
+                }
+                try png.write(to: URL(fileURLWithPath: path))
+                exit(0)
+            }
             if let path = value(after: "--screenshot") {
                 try SettingsWindowController.picture(style: style, size: value(after: "--size") == nil ? nil : size).write(to: URL(fileURLWithPath: path))
                 exit(0)
@@ -382,7 +414,7 @@ MainActor.assumeIsolated {
             kept = [controller]
         } else {
             // The window of Graphite Dock (v11), card A905; the only one since card A920.
-            let dock = try Fixture.dockWindow(style: style)
+            let dock = try Fixture.dockWindow(style: style, newerHost: arguments.contains("--newer-host"))
             if let text = value(after: "--palette") {
                 // Card A922. The sample's file is open, as after a click in Files, with the chat in front again: the
                 // bar has a file in front for `:` and `@`, and a recent file.
@@ -391,6 +423,13 @@ MainActor.assumeIsolated {
                     if let chat = dock.dock.model.panels.first(where: { $0.hasPrefix("chat:") }) { dock.dock.change { $0.activate(chat) } }
                 }
                 dock.openPalette(text, animated: value(after: "--screenshot") == nil)
+            }
+            if let path = value(after: "--env") {
+                // Card A1301. That env file of the sample in its tab, in front.
+                guard let review = dock.review, Fixture.reviewSample().files[path] != nil, EnvFile.isEnvFile(path) else {
+                    fail("--env: the sample has no env file \(path)")
+                }
+                review.openFile(path, line: nil)
             }
             if arguments.contains("--split-chats") {
                 // Card A924. "Review before merge" dragged beside "Tie-break rule".
@@ -401,10 +440,16 @@ MainActor.assumeIsolated {
                 dock.showSearch()
                 dock.search?.find(text)
             }
+            // Card A1201. The steps of a start in the chat in front.
+            if arguments.contains("--start-steps") { dock.showStartStepsSample(choice(after: "--start-steps")) }
+            // Card A1901. The agent retries: its line, the marks of the list, the line at the top.
+            if arguments.contains("--retry") { dock.showRetrySample(choice(after: "--retry")) }
             // Card A926. Part 8's screens on the dock window.
             if arguments.contains("--moved-rows") { dock.showMovedRowsSample(choice(after: "--moved-rows")) }
             if arguments.contains("--move-sheet") { dock.showMoveSample(choice(after: "--move-sheet")) }
             if arguments.contains("--add-machine") { dock.showAddMachineSample(choice(after: "--add-machine")) }
+            // Card A3101. The machine item's menu, open: every machine and its state.
+            if arguments.contains("--machines-menu") { dock.showMachinesMenu() }
             // Card A940. The onboarding's tab, alone in the window.
             if arguments.contains("--get-started") { dock.showGetStartedSample(choice(after: "--get-started")) }
             // Card A955. The Dashboard's tab, in every fixture window; with `--dashboard`, in front and alone.

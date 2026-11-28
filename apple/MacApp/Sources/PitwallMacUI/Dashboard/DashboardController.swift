@@ -56,7 +56,10 @@ final class DashboardController {
         owner.dock.openDashboard = { [weak self] group in self?.open(in: group) }
         owner.dock.onPlace.append { [weak self] in self?.placed() }
         owner.dock.onUse.append { [weak self] panel in
-            if panel == Self.panelID { self?.refresh() }
+            guard panel == Self.panelID else { return }
+            self?.refresh()
+            // Card A1002: a page that asks the hosts asks again each time it comes forward.
+            self?.model.cameForward()
         }
     }
 
@@ -92,7 +95,7 @@ final class DashboardController {
     static func read(work: WorkController?, chat: ChatController?, reader: NeedsYouReader = NeedsYouReader()) -> DashboardState {
         guard let chat else { return DashboardState() }
         let hosts = work?.hosts() ?? chat.hosts()
-        var state = DashboardState.make(hosts: hosts, dots: chat.railDots())
+        var state = DashboardState.make(hosts: hosts, dots: chat.railDots(), lists: chat.part5.agentLists)
         state.asks = NeedsYouItem.items(of: state, chat: chat, hosts: hosts, reader: reader)
         // Card A955c. Since when each agent waits, where the app holds its chat's state: the time of the tool call
         // that waits for the owner (its first approval's).
@@ -176,6 +179,7 @@ final class DashboardController {
             dock.open(panel, in: group ?? chats)
         }
         startTicking()
+        model.cameForward()
         dock.window?.contentView?.layoutSubtreeIfNeeded()
     }
 

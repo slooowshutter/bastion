@@ -17,6 +17,8 @@ struct WorkspacesScreen: View {
     /// The bars and rows under the head (card A708): none in the sample.
     var catchingUp = false
     var hostRows: [PairedHostRow] = []
+    /// Card A725. Under the rows of the hosts.
+    var newerHosts: [NewerHostBanner] = []
     var notificationsOff = false
     var actions = WorkspacesActions.none
     /// The record of each of `workspaces`, in order; empty for the sample.
@@ -29,9 +31,12 @@ struct WorkspacesScreen: View {
     var projects: [PhoneProject] = []
     /// Nil in the sample: "New workspace" only shows.
     var live = false
+    /// Card A3101. Every paired host; empty: the pill only shows.
+    var machines: [PhoneMachineRow] = []
 
     @State private var moved = false
     @State private var choosing = false
+    @State private var showingMachines = false
 
     /// The rows of a list of records: a workspace is known by its record and
     /// its ID, which two records may share.
@@ -45,21 +50,28 @@ struct WorkspacesScreen: View {
         zip(workspaces, recordIDs).map { Entry(recordID: $1, workspace: $0) }
     }
 
-    private func rowButton(_ row: PhoneWorkspace, recordID: String) -> some View {
-        Button {
+    /// Card A1713: the stage of each row of a record (`PhoneRoot.stages`).
+    @Environment(\.phoneStages) private var stages
+
+    private func rowButton(_ row: PhoneWorkspace, recordID: String, first: Bool, last: Bool) -> some View {
+        let stage = stages[PhoneStageChip.key(recordID: recordID, workspaceID: row.id)]
+        return Button {
             onOpen(row)
             if !recordID.isEmpty { actions.openOnRecord(recordID, row) }
         } label: {
-            WorkspaceRow(workspace: row, host: host)
+            WorkspaceRow(workspace: row, host: host, stage: stage)
         }
-        .buttonStyle(WorkspaceRowStyle())
-        .accessibilityLabel(row.spoken(host: host))
+        .buttonStyle(PhoneCardRowStyle(first: first, last: last, inset: W.rowDot + W.rowDotGap))
+        .accessibilityLabel(row.spoken(host: host, stage: stage))
         .accessibilityIdentifier(recordID.isEmpty ? "workspace.\(row.id)" : "workspace.\(recordID).\(row.id)")
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            WorkspacesHead(organization: organization, account: account, host: host, muted: hostMuted)
+            WorkspacesHead(
+                organization: organization, account: account, host: host, muted: hostMuted, machines: machines,
+                open: { showingMachines = true }
+            )
                 .overlay(alignment: .bottom) {
                     // Only while the list has moved under the head.
                     PhoneHairline().opacity(moved ? 1 : 0)
@@ -70,17 +82,22 @@ struct WorkspacesScreen: View {
                     // The rows scroll with the list, so that a large text size
                     // never takes the whole screen from the workspaces.
                     ForEach(hostRows) { PairedHostRowView(row: $0, actions: actions) }
+                    ForEach(newerHosts) { NewerHostBar(banner: $0, close: actions.closeNewer) }
                     if notificationsOff { NotificationsOffBar(actions: actions) }
                     if workspaces.isEmpty && !catchingUp && hostRows.isEmpty { EmptyWorkspaces() }
                     if recordIDs.isEmpty {
                         let groups = PhoneWorkspaceOrder.groups(workspaces)
                         ForEach(Array(groups.enumerated()), id: \.element.group) { index, entry in
                             WorkspaceGroupHead(title: entry.group.title, count: entry.rows.count, first: index == 0)
-                            ForEach(entry.rows) { row in rowButton(row, recordID: "") }
+                            ForEach(Array(entry.rows.enumerated()), id: \.element.id) { place, row in
+                                rowButton(row, recordID: "", first: place == 0, last: place == entry.rows.count - 1)
+                            }
                         }
                     } else {
                         Color.clear.frame(height: W.groupTopFirst)
-                        ForEach(entries) { entry in rowButton(entry.workspace, recordID: entry.recordID) }
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { place, entry in
+                            rowButton(entry.workspace, recordID: entry.recordID, first: place == 0, last: place == entries.count - 1)
+                        }
                     }
                 }
                 .background(
@@ -100,7 +117,13 @@ struct WorkspacesScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
         .sheet(isPresented: $choosing) {
-            NewWorkspaceSheet(projects: projects, hostAway: !hostRows.isEmpty, make: { [actions] in try await actions.makeWorkspace($0) })
+            NewWorkspaceSheet(
+                projects: projects, hostsAway: hostRows.map(\.name), hosts: machines.map(\.machine.name),
+                make: { [actions] in try await actions.makeWorkspace($0) })
+        }
+        .background {
+            // A second sheet on its own view: one view with two sheets shows only one.
+            Color.clear.sheet(isPresented: $showingMachines) { MachinesSheet(machines: machines, actions: actions) }
         }
         .phoneKeepsSwipeBack()
         .accessibilityElement(children: .contain)
@@ -122,9 +145,9 @@ extension WorkspacesScreen {
     init(values: WorkspacesValues, actions: WorkspacesActions) {
         self.init(
             organization: values.organization, account: values.account, host: values.host, workspaces: values.workspaces,
-            onOpen: { actions.open($0) }, catchingUp: values.catchingUp, hostRows: values.hostRows,
+            onOpen: { actions.open($0) }, catchingUp: values.catchingUp, hostRows: values.hostRows, newerHosts: values.newerHosts,
             notificationsOff: values.notificationsOff, actions: actions, recordIDs: values.recordIDs, hostMuted: values.hostMuted,
-            projects: values.projects, live: true)
+            projects: values.projects, live: true, machines: values.machines)
     }
 }
 
@@ -174,7 +197,7 @@ private struct NewWorkspaceFoot: View {
     }
 }
 
-private struct ListOffsetKey: PreferenceKey {
+struct ListOffsetKey: PreferenceKey {
     static let space = "workspaces.list"
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
@@ -187,6 +210,8 @@ private struct WorkspacesHead: View {
     var account: String?
     var host: PhoneMachine
     var muted = false
+    var machines: [PhoneMachineRow] = []
+    var open: () -> Void = {}
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -195,7 +220,7 @@ private struct WorkspacesHead: View {
         let factor = PhoneTheme.factor(setting)
         HStack(spacing: 0) {
             RoundedRectangle(cornerRadius: W.orgRadius * factor, style: .continuous)
-                .fill(C.text)
+                .fill(C.accent)
                 .frame(width: W.orgSquare * factor, height: W.orgSquare * factor)
                 .overlay {
                     Text(String(organization.prefix(1)))
@@ -219,24 +244,53 @@ private struct WorkspacesHead: View {
             }
             .padding(.leading, W.orgGap)
             Spacer(minLength: W.orgGap)
-            HostPill(machine: host, muted: muted)
+            if machines.isEmpty {
+                HostPill(machine: host, muted: muted)
+            } else {
+                Button(action: open) {
+                    HostPill(
+                        machine: host, muted: muted, connecting: machines.first?.link == .connecting, others: machines.count - 1, opens: true)
+                }
+                .buttonStyle(PhonePlainStyle())
+                .tapTarget(height: W.pillHeight)
+                .accessibilityLabel(HostPill.spoken(machines))
+                .accessibilityHint("Shows your machines")
+                .accessibilityIdentifier("workspaces.hostPill")
+            }
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
         .frame(minHeight: W.headHeight)
     }
 }
 
-private struct HostPill: View {
+struct HostPill: View {
     var machine: PhoneMachine
     var muted = false
+    /// Card A3101: the host dials now; its dot pulses.
+    var connecting = false
+    /// The other paired hosts: "+1" after the name.
+    var others = 0
+    /// A tap opens the machines sheet: a chevron says so.
+    var opens = false
 
     var body: some View {
         HStack(spacing: W.pillGap) {
-            PhoneDot(color: muted ? C.mute : machine.color, size: PhoneTheme.Metric.hostDot)
+            PhoneDot(color: muted ? C.mute : machine.color, size: PhoneTheme.Metric.hostDot, pulses: connecting && !muted)
             Text(machine.name)
                 .phoneFont(W.pillSize, .medium)
                 .foregroundStyle(C.text)
                 .lineLimit(1)
+            if others > 0 {
+                Text("+\(others)")
+                    .phoneFont(W.pillSize, .medium)
+                    .foregroundStyle(C.mute)
+            }
+            if opens {
+                Image(systemName: "chevron.down")
+                    .phoneFont(PhoneTheme.Machines.pillChevron, .bold)
+                    .foregroundStyle(C.mute)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.horizontal, W.pillSide)
         .phoneMinHeight(W.pillHeight, text: W.pillSize)
@@ -245,14 +299,25 @@ private struct HostPill: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Host \(machine.name)")
     }
+
+    /// "Host Home Mac, connected, and 1 more machine".
+    static func spoken(_ machines: [PhoneMachineRow]) -> String {
+        guard let first = machines.first else { return "" }
+        let more = machines.count - 1
+        let tail = more == 0 ? "" : more == 1 ? ", and 1 more machine" : ", and \(more) more machines"
+        return "Host \(first.machine.name), \(first.stateWord.lowercased())\(tail)"
+    }
 }
 
 // MARK: Groups and rows
 
-private struct WorkspaceGroupHead: View {
+struct WorkspaceGroupHead: View {
     var title: String
     var count: Int
     var first: Bool
+    /// Over a card of rows: in line with the content of the card. False
+    /// over rows with no card (a sheet), in line with their text.
+    var overCard = true
 
     var body: some View {
         HStack {
@@ -264,7 +329,8 @@ private struct WorkspaceGroupHead: View {
                 .phoneFont(W.groupSize)
                 .foregroundStyle(C.faint)
         }
-        .padding(.horizontal, PhoneTheme.Metric.side)
+        // In line with the content of the card under it.
+        .padding(.horizontal, PhoneTheme.Metric.side + (overCard ? PhoneTheme.Metric.cardInside : 0))
         .padding(.top, first ? W.groupTopFirst : W.groupTop)
         .padding(.bottom, W.groupBottom)
         .accessibilityElement(children: .combine)
@@ -273,7 +339,7 @@ private struct WorkspaceGroupHead: View {
 }
 
 /// The wash under the finger: `hover`, radius 12, 8 from each side.
-private struct WorkspaceRowStyle: ButtonStyle {
+struct WorkspaceRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .padding(.horizontal, PhoneTheme.Metric.side - W.washInset)
@@ -289,6 +355,8 @@ private struct WorkspaceRowStyle: ButtonStyle {
 private struct WorkspaceRow: View {
     var workspace: PhoneWorkspace
     var host: PhoneMachine
+    /// Card A1713: the chip after the name, once the host sent the progress.
+    var stage: PhoneStageChip?
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -323,6 +391,8 @@ private struct WorkspaceRow: View {
                         .foregroundStyle(nameColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    // The name gives way first: the chip is never cut.
+                    if let stage { StageChipView(chip: stage) }
                     Spacer(minLength: 0)
                     Text(workspace.age)
                         .phoneFont(W.ageSize)
@@ -353,9 +423,11 @@ private struct WorkspaceRow: View {
 
 extension PhoneWorkspace {
     /// What VoiceOver says for the row: the state first, then the counts as
-    /// words.
-    func spoken(host: PhoneMachine) -> String {
-        var parts = [state.spoken, name, detail, age]
+    /// words. Card A1713: the stage after the name.
+    func spoken(host: PhoneMachine, stage: PhoneStageChip? = nil) -> String {
+        var parts = [state.spoken, name]
+        if let stage { parts.append(stage.spoken) }
+        parts += [detail, age]
         if machine != host { parts.append(machine.name) }
         if added > 0 || removed > 0 { parts.append(PhoneFormat.spokenCounts(added: added, removed: removed)) }
         return parts.joined(separator: ", ")
@@ -389,6 +461,103 @@ private struct Counts: View {
             .phoneFont(W.countsSize, mono: true)
             .lineLimit(1)
             .fixedSize()
+    }
+}
+
+// MARK: The stage of a row (card A1713, CONTRACTS-17.md 11.1)
+
+extension PhoneTheme {
+    /// The chip of the stage after the name of a row.
+    enum Stage {
+        static let size: CGFloat = 11
+        static let side: CGFloat = 6
+        static let height: CGFloat = 18
+        static let radius: CGFloat = 5
+        /// The color of the word under it.
+        static let wash: Double = 0.14
+    }
+}
+
+/// The stage of a workspace as its row shows it (CONTRACTS-17.md 9.1, which
+/// the phone follows): the word in the tertiary text, the accent for "Ready
+/// to merge", amber for a workspace that nobody moved for
+/// `IDLE_AMBER_AFTER`.
+struct PhoneStageChip: Equatable, Sendable {
+    enum Tone: Equatable, Sendable {
+        case plain, ready, idle
+    }
+
+    var word: String
+    var tone: Tone
+
+    /// What VoiceOver says: "In review", or "Ready for PR, idle".
+    var spoken: String { tone == .idle ? "\(word), idle" : word }
+
+    /// The key of a row in `phoneStages`.
+    static func key(recordID: String, workspaceID: String) -> String { recordID + "/" + workspaceID }
+
+    /// The chip of `progress` at `now`, or nil for a stage this build does
+    /// not know (an engine newer than the app).
+    static func of(_ progress: PWWorkspaceProgress, now: Date) -> PhoneStageChip? {
+        guard let word = word(progress.stage) else { return nil }
+        let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
+        let idleMs = progress.waitsOn == .idle && progress.idleSinceMs > 0 && nowMs > progress.idleSinceMs ? nowMs - progress.idleSinceMs : 0
+        if Double(idleMs) / 1000 >= Limits.idleAmberAfter { return PhoneStageChip(word: word, tone: .idle) }
+        return PhoneStageChip(word: word, tone: progress.stage == .readyToMerge ? .ready : .plain)
+    }
+
+    /// The names of the stages (`docs/TODO.md` 35.2).
+    static func word(_ stage: PWWorkspaceStage) -> String? {
+        switch stage {
+        case .idea: "Idea"
+        case .building: "Building"
+        case .readyForPr: "Ready for PR"
+        case .inReview: "In review"
+        case .readyToMerge: "Ready to merge"
+        case .merged: "Merged"
+        case .closed: "Closed"
+        case .unspecified, .UNRECOGNIZED: nil
+        }
+    }
+}
+
+private struct PhoneStagesKey: EnvironmentKey {
+    static let defaultValue: [String: PhoneStageChip] = [:]
+}
+
+extension EnvironmentValues {
+    /// Card A1713. The chip of each row of the live list, by
+    /// `PhoneStageChip.key`; a row with none shows no chip.
+    var phoneStages: [String: PhoneStageChip] {
+        get { self[PhoneStagesKey.self] }
+        set { self[PhoneStagesKey.self] = newValue }
+    }
+}
+
+struct StageChipView: View {
+    var chip: PhoneStageChip
+
+    private typealias S = PhoneTheme.Stage
+
+    private var color: Color {
+        switch chip.tone {
+        case .plain: C.mute
+        case .ready: C.accent
+        case .idle: C.amber
+        }
+    }
+
+    var body: some View {
+        Text(chip.word)
+            .phoneFont(S.size, .medium)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .padding(.horizontal, S.side)
+            .phoneMinHeight(S.height, text: S.size)
+            .background(RoundedRectangle(cornerRadius: S.radius, style: .continuous).fill(color.opacity(S.wash)))
+            .fixedSize()
+            // The label of the row says the stage.
+            .accessibilityHidden(true)
     }
 }
 

@@ -49,11 +49,19 @@ final class DockWorkShell: WorkShell {
         guard let list = (view.list as? WorkPanelView)?.list else { return }
         let dots = agentDots()
         if list.agentDots != dots { list.agentDots = dots }
+        // Card A1901: the workspaces whose agent retries a request.
+        let retrying = retryingWorkspaces()
+        if list.retrying != retrying { list.retrying = retrying }
+    }
+
+    private func retryingWorkspaces() -> Set<String> {
+        guard let work, let hostID = work.currentHostID, let chat = (dock?.window?.windowController as? DockWindowController)?.chat else { return [] }
+        return chat.retryingWorkspaces(onHost: hostID)
     }
 
     private func agentDots() -> [String: AgentDot] {
         guard let work, let hostID = work.currentHostID, let chat = (dock?.window?.windowController as? DockWindowController)?.chat,
-            let state = work.hosts().first(where: { $0.chip.id == hostID })?.work
+            let state = work.work(ofHost: hostID)
         else { return [:] }
         var dots: [String: AgentDot] = [:]
         for workspace in state.workspaces where workspace.state == .ready && !chat.chats(ofWorkspace: workspace.workspaceID, onHost: hostID).isEmpty {
@@ -75,7 +83,7 @@ final class DockWorkShell: WorkShell {
         archive.notice = { [weak work] text in work?.notice(text) }
         archive.otherSheetIsOpen = { [weak self, weak work] in
             let window = self?.dock?.window?.windowController as? DockWindowController
-            return work?.sheet != nil || window?.chat?.hasSheet == true || window?.review?.hasSheet == true
+            return work?.sheet != nil || window?.chat?.hasSheet == true
         }
         archive.showWorkspace = { [weak work] workspaceID, hostID in work?.show(workspaceID: workspaceID, onHost: hostID) }
         self.archive = archive

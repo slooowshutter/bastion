@@ -11,6 +11,14 @@ public enum DashboardPageID: String, CaseIterable, Sendable {
     case overview
     case needsYou = "needs-you"
     case agents, machines, tools, habits, usage, memory
+    /// Card A1002 (CONTRACTS-10.md 7): the owner's ideas, and the agents' feedback. The web has no such pages: they
+    /// come after its eight (`more`).
+    case ideas, feedback
+    /// Card A1102 (CONTRACTS-11.md 8): every talk with the voice agent, after Ideas.
+    case talks
+    /// Card A1802 (CONTRACTS-18.md 6.4): every Build it, from a post of X or an idea, and what it became. Last, after
+    /// Feedback.
+    case asks
 }
 
 /// One page: its title in the page list and the command bar, and what it draws.
@@ -42,10 +50,18 @@ struct DashboardPage: Identifiable, Sendable {
         self.view = { model in AnyView(DashboardBuildingPage(model: model, id: id, title: title, glyph: glyph, words: words)) }
     }
 
-    /// Every page, in the web's order.
+    /// Every page of the web, in its order.
     static let all: [DashboardPage] = [.overview, .needsYou, .agents, .machines, .tools, .habits, .usage, .memory]
 
+    /// Card A1002. The pages the web does not have (CONTRACTS-10.md 7): after its eight. Card A1102: Talks after Ideas
+    /// (CONTRACTS-11.md 8).
+    /// Card A1802: Asks last (CONTRACTS-18.md 6.4).
+    static let more: [DashboardPage] = [.ideas, .talks, .feedback, .asks]
+
+    /// Every page that the page list and the command bar show: the web's, then the others.
+    static let listed: [DashboardPage] = all + more
+
     static func of(_ id: DashboardPageID) -> DashboardPage {
-        all.first { $0.id == id } ?? .overview
+        listed.first { $0.id == id } ?? .overview
     }
 }

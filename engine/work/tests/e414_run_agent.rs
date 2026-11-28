@@ -332,7 +332,11 @@ async fn e414_unknown_agent() {
     let n = Nest::new(true).await;
     let before = n.chat_count();
     let (text, is_error) = reply_text(run_agent(&n.w, &mcp(), &n.parent, json!(1), task("nope", "answer:x")).await);
-    assert_eq!((text.as_str(), is_error), ("No agent nope. Agents: claude.", true));
+    // The registry of the host (CONTRACTS-4.md 13.1, changed 25 Nov 2026).
+    let agents: Vec<String> = n.w.stored(|s| s.agents()).into_iter().map(|agent| agent.agent_id).collect();
+    assert!(agents.iter().any(|id| id == "codex"), "{agents:?}");
+    let listed = format!("No agent nope. Agents: {}.", agents.join(", "));
+    assert_eq!((text.as_str(), is_error), (listed.as_str(), true));
     assert_eq!(n.chat_count(), before);
     n.w.stop().await;
 }

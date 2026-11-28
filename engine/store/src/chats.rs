@@ -85,7 +85,8 @@ pub struct CheckpointRow {
 
 /// The capabilities of a chat of kind `claude`, in the order of the table of
 /// CONTRACTS-5.md 3.6. A chat row of part 3 gets them (section 21 rule 3).
-pub const CLAUDE_CAPABILITIES: [&str; 5] = ["images", "effort", "deny_message", "account", "limits"];
+/// `model_list` since 25 Nov 2026: the host holds Claude's model list.
+pub const CLAUDE_CAPABILITIES: [&str; 6] = ["images", "model_list", "effort", "deny_message", "account", "limits"];
 
 /// A list of texts as the JSON text of its column.
 pub(crate) fn list_text(list: &[String]) -> String {
@@ -261,24 +262,14 @@ impl Store {
     pub fn chats(&self) -> Result<Vec<ChatRow>> {
         let sql = format!("SELECT {CHAT_COLUMNS} FROM chat ORDER BY created_ms, chat_id");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(chat_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then([], chat_of)?.collect()
     }
 
     /// The chats of one workspace, in the same order.
     pub fn chats_of(&self, workspace_id: &str) -> Result<Vec<ChatRow>> {
         let sql = format!("SELECT {CHAT_COLUMNS} FROM chat WHERE workspace_id = ?1 ORDER BY created_ms, chat_id");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(params![workspace_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(chat_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then(params![workspace_id], chat_of)?.collect()
     }
 
     pub fn chat(&self, chat_id: &str) -> Result<Option<ChatRow>> {
@@ -320,10 +311,14 @@ impl Store {
     /// Replaces every column except the ID, the workspace, the agent and
     /// `created_ms`. `NotFound` for no such chat.
     pub fn update_chat(&self, chat: &ChatRow) -> Result<()> {
-        let changed = self.conn().execute(
-            "UPDATE chat SET account = ?1, title = ?2, model = ?3, effort = ?4, native_session_id = ?5, \
-             last_seq = ?6, cuts = ?7, active_ms = ?8 WHERE chat_id = ?9",
-            params![
+        // Cached: it runs at every change of the state of a chat.
+        let changed = self
+            .conn()
+            .prepare_cached(
+                "UPDATE chat SET account = ?1, title = ?2, model = ?3, effort = ?4, native_session_id = ?5, \
+                 last_seq = ?6, cuts = ?7, active_ms = ?8 WHERE chat_id = ?9",
+            )?
+            .execute(params![
                 chat.account,
                 chat.title,
                 chat.model,
@@ -333,8 +328,7 @@ impl Store {
                 i64::from(chat.cuts),
                 i64_of(chat.active_ms, "active_ms")?,
                 chat.chat_id,
-            ],
-        )?;
+            ])?;
         if changed == 0 {
             return Err(StoreError::NotFound(chat.chat_id.clone()));
         }
@@ -353,6 +347,31 @@ impl Store {
         list_of(&text.ok_or_else(|| StoreError::NotFound(chat_id.to_string()))?, "capabilities")
     }
 
+    /// To-do 23: the chat's own choice of the continue at a reset: `on`,
+    /// `off`, or empty (its organization's). `NotFound` for no such chat.
+    // ponytail: a column of its own, not in `ChatRow` (49 places build one);
+    // a move to another host does not take it, and the chat follows its
+    // organization there.
+    pub fn chat_continue_at_reset(&self, chat_id: &str) -> Result<String> {
+        self.conn()
+            .query_row("SELECT continue_at_reset FROM chat WHERE chat_id = ?1", params![chat_id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(chat_id.to_string()))
+    }
+
+    /// Sets that choice. `NotFound` for no such chat.
+    pub fn set_chat_continue_at_reset(&self, chat_id: &str, value: &str) -> Result<()> {
+        let changed = self
+            .conn()
+            .execute("UPDATE chat SET continue_at_reset = ?1 WHERE chat_id = ?2", params![value, chat_id])?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(chat_id.to_string()));
+        }
+        Ok(())
+    }
+
     /// Replaces the capabilities of a chat. `NotFound` for no such chat.
     pub fn set_chat_capabilities(&self, chat_id: &str, capabilities: &[String]) -> Result<()> {
         let changed = self.conn().execute(
@@ -369,20 +388,20 @@ impl Store {
     /// no such chat.
     pub fn insert_chat_turn(&self, turn: &ChatTurnRow) -> Result<()> {
         self.conn()
-            .execute(
+            .prepare_cached(
                 "INSERT INTO chat_turn (chat_id, turn_no, turn_id, first_seq, segment, \"offset\", \
                  decoder_version, decoder_state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    turn.chat_id,
-                    i64::from(turn.turn_no),
-                    turn.turn_id,
-                    i64_of(turn.first_seq, "first_seq")?,
-                    i64::from(turn.segment),
-                    i64_of(turn.offset, "offset")?,
-                    i64::from(turn.decoder_version),
-                    turn.decoder_state,
-                ],
-            )
+            )?
+            .execute(params![
+                turn.chat_id,
+                i64::from(turn.turn_no),
+                turn.turn_id,
+                i64_of(turn.first_seq, "first_seq")?,
+                i64::from(turn.segment),
+                i64_of(turn.offset, "offset")?,
+                i64::from(turn.decoder_version),
+                turn.decoder_state,
+            ])
             .map_err(|error| write_error(error, &format!("turn {} of chat {}", turn.turn_no, turn.chat_id), &turn.chat_id))?;
         Ok(())
     }
@@ -405,12 +424,8 @@ impl Store {
     pub fn chat_turns(&self, chat_id: &str, first: u32, last: u32) -> Result<Vec<ChatTurnRow>> {
         let sql = format!("SELECT {TURN_COLUMNS} FROM chat_turn WHERE chat_id = ?1 AND turn_no BETWEEN ?2 AND ?3 ORDER BY turn_no");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(params![chat_id, i64::from(first), i64::from(last)])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(turn_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then(params![chat_id, i64::from(first), i64::from(last)], turn_of)?
+            .collect()
     }
 
     /// The turn of a chat that holds the event `seq`: the one with the
@@ -445,18 +460,18 @@ impl Store {
     /// such chat. `Corrupt` for the state `Unspecified`.
     pub fn insert_chat_prompt(&self, prompt: &ChatPromptRow) -> Result<()> {
         self.conn()
-            .execute(
+            .prepare_cached(
                 "INSERT INTO chat_prompt (chat_id, prompt_id, state, segment, \"offset\", accepted_ms) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    prompt.chat_id,
-                    prompt.prompt_id,
-                    prompt_state_text(prompt.state)?,
-                    i64::from(prompt.segment),
-                    i64_of(prompt.offset, "offset")?,
-                    i64_of(prompt.accepted_ms, "accepted_ms")?,
-                ],
-            )
+            )?
+            .execute(params![
+                prompt.chat_id,
+                prompt.prompt_id,
+                prompt_state_text(prompt.state)?,
+                i64::from(prompt.segment),
+                i64_of(prompt.offset, "offset")?,
+                i64_of(prompt.accepted_ms, "accepted_ms")?,
+            ])
             .map_err(|error| {
                 write_error(
                     error,
@@ -469,10 +484,10 @@ impl Store {
 
     /// `NotFound` for no such prompt. `Corrupt` for the state `Unspecified`.
     pub fn set_chat_prompt_state(&self, chat_id: &str, prompt_id: &str, state: pb::PromptState) -> Result<()> {
-        let changed = self.conn().execute(
-            "UPDATE chat_prompt SET state = ?3 WHERE chat_id = ?1 AND prompt_id = ?2",
-            params![chat_id, prompt_id, prompt_state_text(state)?],
-        )?;
+        let changed = self
+            .conn()
+            .prepare_cached("UPDATE chat_prompt SET state = ?3 WHERE chat_id = ?1 AND prompt_id = ?2")?
+            .execute(params![chat_id, prompt_id, prompt_state_text(state)?])?;
         if changed == 0 {
             return Err(StoreError::NotFound(format!("prompt {prompt_id} of chat {chat_id}")));
         }
@@ -497,12 +512,7 @@ impl Store {
              ORDER BY segment, \"offset\""
         );
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(params![chat_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(prompt_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then(params![chat_id], prompt_of)?.collect()
     }
 
     /// Removes the prompts of a chat, of every state, whose `prompt` note is
@@ -599,12 +609,7 @@ impl Store {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let sql = format!("SELECT {CHECKPOINT_COLUMNS} FROM checkpoint WHERE workspace_id = ?1 ORDER BY n DESC LIMIT ?2");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(params![workspace_id, limit])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(checkpoint_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then(params![workspace_id, limit], checkpoint_of)?.collect()
     }
 }
 

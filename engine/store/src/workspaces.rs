@@ -134,12 +134,7 @@ impl Store {
     pub fn workspaces(&self) -> Result<Vec<pb::Workspace>> {
         let sql = format!("SELECT {WORKSPACE_COLUMNS} FROM workspace ORDER BY created_ms, workspace_id");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(workspace_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then([], workspace_of)?.collect()
     }
 
     pub fn workspace(&self, workspace_id: &str) -> Result<Option<pb::Workspace>> {
@@ -156,12 +151,7 @@ impl Store {
     pub fn workspaces_of(&self, project_id: &str) -> Result<Vec<pb::Workspace>> {
         let sql = format!("SELECT {WORKSPACE_COLUMNS} FROM workspace WHERE project_id = ?1 ORDER BY created_ms, workspace_id");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(params![project_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(workspace_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then(params![project_id], workspace_of)?.collect()
     }
 
     /// How many workspaces have this state.
@@ -306,15 +296,14 @@ impl Store {
             return Ok(base);
         }
 
-        let mut taken: BTreeSet<u32> = BTreeSet::new();
-        {
+        let taken: BTreeSet<u32> = {
             let mut stmt = tx.prepare("SELECT port_base FROM workspace WHERE port_base != 0 AND state NOT IN (?1, ?2)")?;
-            let mut rows = stmt.query(params![pb::WorkspaceState::Archived as i32, pb::WorkspaceState::Moved as i32])?;
-            while let Some(row) = rows.next()? {
-                let base: i64 = row.get(0)?;
-                taken.insert(u32_of(base, "port_base")?);
-            }
-        }
+            stmt.query_and_then(
+                params![pb::WorkspaceState::Archived as i32, pb::WorkspaceState::Moved as i32],
+                |row| u32_of(row.get(0)?, "port_base"),
+            )?
+            .collect::<Result<_>>()?
+        };
 
         let mut base = start;
         loop {
@@ -536,12 +525,7 @@ impl Store {
             "SELECT intent_id, kind, subject_id, step, created_ms, done_ms FROM intent \
              WHERE done_ms IS NULL ORDER BY created_ms, intent_id",
         )?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(intent_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then([], intent_of)?.collect()
     }
 }
 

@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use pitwall_cli::frames::{Direction, frame_to_json};
-use pitwall_cli::{attach, doctor, pair, tool};
+use pitwall_cli::{attach, doctor, pair, tool, voice};
 use pitwall_core::Paths;
 use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
 use pitwall_protocol::ids::new_id;
@@ -53,6 +53,11 @@ enum Command {
     Push {
         #[command(subcommand)]
         command: PushCommand,
+    },
+    /// The ElevenLabs key and agent of the voice agent of the phone.
+    Voice {
+        #[command(subcommand)]
+        command: VoiceCommand,
     },
     /// The terminals of the engine.
     Term {
@@ -100,12 +105,18 @@ enum Command {
     },
     /// The newest sample of each limit window of each account. Needs no running engine
     Limits,
+    /// The last starts of the chats of this host, the slowest first: chat, start time, total, slowest step, MCP counts
+    Starts {
+        /// How many of the newest starts.
+        #[arg(long, default_value_t = 20)]
+        last: u32,
+    },
     /// The tool hub for an agent: carries JSON-RPC lines between stdin, stdout and the engine
     Mcp {
         #[arg(long)]
         chat: String,
     },
-    /// Another machine, over SSH: its checks, the install of Bastion there, its removal. One JSON line
+    /// Another machine, over SSH: its checks, the install of Bastion there, the way back, its removal. One JSON line
     /// for each check or step. With --root, the root on that machine (a test option)
     Machine {
         #[command(subcommand)]
@@ -146,6 +157,16 @@ enum MachineCommand {
     /// Stops and removes the services of Bastion on a machine. The root stays.
     Remove {
         ssh_name: String,
+        #[command(flatten)]
+        test: MachineTestOptions,
+    },
+    /// Puts back the engine that the last update of a machine replaced, and starts it. One JSON line
+    /// for the step.
+    Back {
+        ssh_name: String,
+        /// Does not wait for the turns of chats that run there.
+        #[arg(long)]
+        now: bool,
         #[command(flatten)]
         test: MachineTestOptions,
     },
@@ -209,8 +230,10 @@ enum ChatCommand {
     Interrupt { chat: String },
     /// Stops the agent process of a chat. Its queue stays.
     Stop { chat: String },
-    /// Prints the records that the engine has no rule for. Needs no running engine.
+    /// Prints the records that the engine has no rule for, each with its time. Needs no running engine.
     Raw { chat: String },
+    /// Prints the starts of a chat, oldest first: start time, each step's seconds, total, MCP counts, outcome.
+    Timings { chat: String },
     /// Removes the usage rows of a chat and makes them again from its journal.
     RebuildUsage { chat: String },
 }
@@ -334,6 +357,19 @@ enum PushCommand {
 }
 
 #[derive(Subcommand)]
+enum VoiceCommand {
+    /// Gives the engine the ElevenLabs API key, read from stdin, and the agent: voice is on.
+    Key {
+        /// The ID of the ElevenLabs agent that the phone talks to.
+        #[arg(long)]
+        agent: String,
+    },
+    /// Removes the ElevenLabs key: voice is off. Refused once a key is set (an
+    /// agent can run this tool): then delete state/voice.json on the host.
+    Off,
+}
+
+#[derive(Subcommand)]
 enum TermCommand {
     /// Lists the terminals.
     List,
@@ -398,6 +434,7 @@ async fn run() -> ExitCode {
         Command::Token { command } => token(&paths, command),
         Command::Pair { command } => pair_command(&paths, command).await,
         Command::Push { command } => push_command(&paths, command).await,
+        Command::Voice { command } => voice_command(&paths, command).await,
         Command::Term { command } => term(&paths, command).await,
         Command::Project { command } => project(&paths, command).await,
         Command::Workspace { command } => workspace(&paths, command).await,
@@ -412,6 +449,7 @@ async fn run() -> ExitCode {
             listen,
         } => forward(workspace, port, host, device, &token_file, listen).await,
         Command::Limits => limits(&paths),
+        Command::Starts { last } => starts(&paths, last).await,
         Command::Mcp { chat } => mcp(&paths, &chat).await,
     };
     match result {
@@ -453,6 +491,7 @@ async fn machine(root: Option<PathBuf>, command: MachineCommand) -> ExitCode {
             pitwall_cli::machine_install::install(&args).await
         }
         MachineCommand::Remove { ssh_name, test } => pitwall_cli::machine_install::remove(&machine_args(ssh_name, test)).await,
+        MachineCommand::Back { ssh_name, now, test } => pitwall_cli::machine_install::back(&machine_args(ssh_name, test), now).await,
     }
 }
 
@@ -646,6 +685,25 @@ async fn push_command(paths: &Paths, command: PushCommand) -> Result<(), String>
     match command {
         PushCommand::Key { file, team, key_id } => pair::push_key(&mut client, &file, &team, key_id.as_deref()).await,
         PushCommand::Off => pair::push_off(&mut client).await,
+    }
+}
+
+/// `pitwall voice` (CONTRACTS-10.md section 4), on the local socket. The
+/// key is read before the connection, so the question on a terminal comes
+/// first.
+async fn voice_command(paths: &Paths, command: VoiceCommand) -> Result<(), String> {
+    match command {
+        VoiceCommand::Key { agent } => {
+            let key = tokio::task::spawn_blocking(voice::key_from_stdin)
+                .await
+                .map_err(|error| format!("stdin: {error}"))??;
+            let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+            voice::voice_key(&mut client, &agent, key).await
+        }
+        VoiceCommand::Off => {
+            let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+            voice::voice_off(&mut client).await
+        }
     }
 }
 
@@ -892,6 +950,38 @@ async fn workspace(paths: &Paths, command: WorkspaceCommand) -> Result<(), Strin
     Ok(())
 }
 
+/// The TZif file of the local zone of this host, for the times that the
+/// tool prints; `None` (the times are UTC) when it cannot be read.
+fn local_zone() -> Option<Vec<u8>> {
+    std::fs::read("/etc/localtime").ok()
+}
+
+/// `pitwall starts` (CONTRACTS-12.md section 6): the newest `last` starts
+/// of the host (at most `CHAT_STARTS_LIST_MAX`), the slowest first.
+async fn starts(paths: &Paths, last: u32) -> Result<(), String> {
+    use pb::command::Body;
+    use pb::command_result::Result as Outcome;
+    let most = pitwall_core::limits::CHAT_STARTS_LIST_MAX;
+    if last == 0 || last as usize > most {
+        return Err(format!("--last is 1 to {most}"));
+    }
+    let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+    let body = Body::ListChatStarts(pb::ListChatStarts {
+        chat_id: String::new(),
+        limit: last,
+    });
+    let list = match tool::command(&mut client, body).await? {
+        Outcome::ChatStarts(list) => list,
+        other => return Err(format!("the engine answered {other:?}")),
+    };
+    let zone = local_zone();
+    for line in tool::starts_lines(&list.starts, |ms| pitwall_work::chats::local_time(ms, zone.as_deref())) {
+        println!("{line}");
+    }
+    client.close().await;
+    Ok(())
+}
+
 /// The chat of the store whose ID starts with `start`, for the commands
 /// that read the files of the root with no engine.
 fn stored_chat(store: &pitwall_store::Store, start: &str) -> Result<String, String> {
@@ -908,10 +998,12 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
         ChatCommand::Raw { chat } => {
             let store = pitwall_store::Store::open_read_only(&paths.store()).map_err(|error| error.to_string())?;
             let chat_id = stored_chat(&store, chat)?;
+            let zone = local_zone();
             for record in pitwall_work::chats::raw_records(paths, &chat_id).map_err(|error| error.message)? {
                 println!(
-                    "{:>6}  {}  {}:{}  {}",
+                    "{:>6}  {}  {}  {}:{}  {}",
                     record.seq,
+                    pitwall_work::chats::local_time(record.ts_ms, zone.as_deref()),
                     record.native_type,
                     record.segment,
                     record.offset,
@@ -925,7 +1017,10 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
             if !paths.store().exists() {
                 return Err(format!("no store at {}", paths.store().display()));
             }
-            let store = pitwall_store::Store::open(&paths.store(), 0).map_err(|error| error.to_string())?;
+            // An engine may have the store open: a tool of another build
+            // must not migrate it, nor put a backup in its place.
+            let store =
+                pitwall_store::Store::open_same_version(&paths.store()).map_err(|error| format!("{}: {error}", paths.store().display()))?;
             let chat_id = stored_chat(&store, chat)?;
             let events = pitwall_work::chats::rebuild_usage(&store, paths, &chat_id).map_err(|error| error.message)?;
             println!("the usage rows of {chat_id} were made again from {events} events");
@@ -1001,6 +1096,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 effort: None,
                 account: None,
                 new_session: None,
+                continue_at_reset: None,
             });
             tool::command(&mut client, body).await?;
         }
@@ -1036,6 +1132,20 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
         }
         ChatCommand::Stop { chat } => {
             tool::command(&mut client, Body::StopChat(pb::StopChat { chat_id: find(&chat)? })).await?;
+        }
+        ChatCommand::Timings { chat } => {
+            let body = Body::ListChatStarts(pb::ListChatStarts {
+                chat_id: find(&chat)?,
+                limit: 0,
+            });
+            let list = match tool::command(&mut client, body).await? {
+                Outcome::ChatStarts(list) => list,
+                other => return Err(format!("the engine answered {other:?}")),
+            };
+            let zone = local_zone();
+            for line in tool::timings_lines(&list.starts, |ms| pitwall_work::chats::local_time(ms, zone.as_deref())) {
+                println!("{line}");
+            }
         }
         ChatCommand::Raw { .. } | ChatCommand::RebuildUsage { .. } => {}
     }

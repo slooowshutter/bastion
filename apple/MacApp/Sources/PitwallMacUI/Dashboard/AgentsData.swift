@@ -67,15 +67,12 @@ struct AgentsRequest: Equatable, Sendable {
     @MainActor
     init(row: ApprovalRow, moved: String?, atMs: UInt64?) {
         let summary = ChatBlockViews.shownSummary(row.summary)
-        var notes: [String] = []
-        if summary.hasHiddenSpace { notes.append("This command holds long runs of spaces.") }
-        if summary.inputCut { notes.append("The host cut this input: it is too long to show whole.") }
         let size = summary.box.count + (summary.body?.count ?? 0) + (summary.detail?.count ?? 0)
         requestID = row.requestID
         self.summary = summary
         server = row.engineQuestion.flatMap { $0.server.isEmpty ? nil : $0.server }
         denyNote = row.denyNote
-        self.notes = notes
+        notes = ChatBlockViews.notes(of: summary)
         readOnly = size > Self.mostShown
         buttons = moved == nil && !readOnly ? Self.buttons(of: row) : []
         why = moved

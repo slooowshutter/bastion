@@ -67,6 +67,42 @@ struct PhoneHairline: View {
     }
 }
 
+// MARK: Cards of rows
+
+/// Graphite's soft inset panel, cut into its rows so that a lazy list stays
+/// lazy: `surface`, the top corners round on the first row and the bottom
+/// ones on the last, a hairline between two rows from `inset` points into the
+/// content, and `hover` under the finger. The card keeps `side` from the
+/// edges of the screen.
+struct PhoneCardRowStyle: ButtonStyle {
+    var first: Bool
+    var last: Bool
+    /// Where the line above the row starts, from the left of its content:
+    /// under the text, past a dot.
+    var inset: CGFloat = 0
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.phoneCardRow(first: first, last: last, inset: inset, pressed: configuration.isPressed)
+    }
+}
+
+extension View {
+    /// A row of a card (`PhoneCardRowStyle`), for a row that is not a button.
+    func phoneCardRow(first: Bool, last: Bool, inset: CGFloat = 0, pressed: Bool = false) -> some View {
+        let radius = Metric.cardRadius
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: first ? radius : 0, bottomLeadingRadius: last ? radius : 0,
+            bottomTrailingRadius: last ? radius : 0, topTrailingRadius: first ? radius : 0, style: .continuous)
+        return padding(.horizontal, Metric.cardInside)
+            .background(shape.fill(pressed ? PhoneTheme.Color.hover : PhoneTheme.Color.surface))
+            .overlay(alignment: .top) {
+                if !first { PhoneHairline().padding(.leading, Metric.cardInside + inset) }
+            }
+            .contentShape(Rectangle())
+            .padding(.horizontal, Metric.side)
+    }
+}
+
 // MARK: Row of tabs
 
 /// A row of tabs that scrolls sideways. When the tabs are wider than the
@@ -310,6 +346,12 @@ struct WorkspacesValues: Equatable, Sendable {
     /// connected now, in the order of the records, then by name. Empty for
     /// the sample and while no host is connected.
     var projects: [PhoneProject] = []
+    /// Card A725. The banner of each host that is newer than this app, in
+    /// the order of the records, under the rows of 5.3.
+    var newerHosts: [NewerHostBanner] = []
+    /// Card A3101. Every paired host, in the order of the records, for the
+    /// pill and the machines sheet that it opens.
+    var machines: [PhoneMachineRow] = []
 
     /// The sample of card A701, as the pictures show it.
     static let sample = WorkspacesValues(
@@ -319,7 +361,8 @@ struct WorkspacesValues: Equatable, Sendable {
 }
 
 /// What the workspaces screen does (card A708). Each closure is wired by
-/// `PhoneRoot` to `PhoneModel` or to the stack. The host pill only shows.
+/// `PhoneRoot` to `PhoneModel` or to the stack. The host pill opens the
+/// machines sheet (card A3101), whose rows use `tryAgain` and `pairAgain`.
 struct WorkspacesActions: Sendable {
     /// A tap on a row: the chat of that workspace opens.
     var open: @MainActor @Sendable (PhoneWorkspace) -> Void
@@ -338,6 +381,15 @@ struct WorkspacesActions: Sendable {
     /// record, then the screen of the new workspace opens. Throws a
     /// `PhoneCreateError`: the sheet stays open and says why.
     var makeWorkspace: @MainActor @Sendable (_ project: PhoneProject) async throws -> Void = { _ in }
+    /// Card A725. The close button of the banner of a newer host:
+    /// `PhoneModel.closeNewerBanner(recordID)`.
+    var closeNewer: @MainActor @Sendable (_ recordID: String) -> Void = { _ in }
+    /// Card A1903. The health of each paired Mac, under its row of the
+    /// Machines sheet, and its restart. Nil: the sheet shows none.
+    var machineHealth: PhoneMachineHealth?
+    /// Part 20. The tailnet of each paired Mac, and its tests: "Network speed" of the Machines sheet. Nil: no
+    /// such row.
+    var network: PhoneNetwork?
 
     /// Actions that do nothing: the pictures.
     static let none = WorkspacesActions(open: { _ in }, tryAgain: { _ in }, pairAgain: { _ in }, openSettings: {})
@@ -362,6 +414,17 @@ struct PairedHostRow: Equatable, Sendable, Identifiable {
     var name: String
     var row: HostRow
     var id: String { recordID }
+}
+
+/// Card A725. The banner of a host that sent what this build does not know
+/// (CONTRACTS-7.md 2.6). `name` is the name of the record by the name rule
+/// (`NewerHosts.shownName`): the one part of the text that is not fixed.
+struct NewerHostBanner: Equatable, Sendable, Identifiable {
+    var recordID: String
+    var name: String
+    var id: String { recordID }
+
+    var text: String { "Bastion on \(name) is newer than this app. Update this phone to see everything." }
 }
 
 /// What the chat screen shows (card A722, `ChatScreen.init(values:actions:)`):
@@ -400,6 +463,16 @@ struct ChatValues: Equatable, Sendable {
     /// `effort`; empty: the default): the check mark of each menu.
     var modelID = ""
     var effortID = ""
+    /// Card A725. The banner of the host of this chat when it is newer than
+    /// this app, at the top of the chat.
+    var newerHost: NewerHostBanner? = nil
+    /// Card A1901. The retry line above the composer while the agent retries
+    /// a request and its newest try shows (`RetryLine.shows`), or nil.
+    var retry: RetryRow? = nil
+    /// The connection to the host of this chat is ready. False: Stop sends
+    /// nothing and says so. A stop that waited for the connection would end
+    /// whatever turn runs when it comes back, maybe one started on the Mac.
+    var connected = true
 
     /// The sample of card A701, as the pictures show it.
     static let sample = ChatValues(
@@ -440,6 +513,10 @@ struct ChatActions: Sendable {
     /// A pick of a menu: `update_chat` with the model or the effort
     /// (`PhoneModel.pick`). Throws a `PhoneCreateError`.
     var pick: @MainActor @Sendable (_ chatID: String, _ model: String?, _ effort: String?) async throws -> Void = { _, _, _ in }
+    /// Choosing another agent always creates a fresh conversation.
+    var startModelChat: @MainActor @Sendable (NewChatModel) async throws -> Void = { _ in }
+    var defaultModel: @MainActor @Sendable () -> NewChatModel? = { nil }
+    var saveDefaultModel: @MainActor @Sendable (NewChatModel) -> Void = { _ in }
 
     /// Actions that do nothing: the pictures.
     static let none = ChatActions(
@@ -582,6 +659,62 @@ struct NotificationsOffBar: View {
     }
 }
 
+/// Card A725. The banner of a host that is newer than this app: a raised
+/// panel as a row of 5.3, with the sign of "update" and a close button. It
+/// blocks nothing: the screen under it works as before.
+struct NewerHostBar: View {
+    var banner: NewerHostBanner
+    var close: @MainActor @Sendable (_ recordID: String) -> Void
+
+    @Environment(\.dynamicTypeSize) private var setting
+
+    private typealias A = PhoneTheme.Approval
+    private typealias W = PhoneTheme.Workspaces
+
+    var body: some View {
+        HStack(alignment: .top, spacing: W.rowDotGap) {
+            Image(systemName: "arrow.down.circle")
+                .phoneFont(A.icon)
+                .foregroundStyle(PhoneTheme.Color.blue)
+                .frame(width: A.icon * PhoneTheme.factor(setting), height: W.nameLine * PhoneTheme.factor(setting))
+                .accessibilityHidden(true)
+            // The name is the text of a host: shown as text, never read as Markdown (9.4).
+            Text(verbatim: banner.text)
+                .phoneFont(W.detailSize)
+                .foregroundStyle(PhoneTheme.Color.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("newer-host.\(banner.recordID).text")
+            Button { close(banner.recordID) } label: {
+                Image(systemName: "xmark")
+                    .phoneFont(W.detailSize, .semibold)
+                    .foregroundStyle(PhoneTheme.Color.mute)
+                    .frame(height: W.nameLine * PhoneTheme.factor(setting))
+                    .tapTarget()
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityLabel("Close")
+            .accessibilityIdentifier("newer-host.\(banner.recordID).close")
+        }
+        .padding(.leading, A.inside)
+        .padding(.vertical, A.inside)
+        .padding(.trailing, A.inside / 2)
+        .background(
+            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
+                .fill(PhoneTheme.Color.raised)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
+                .strokeBorder(PhoneTheme.Color.line, lineWidth: PhoneTheme.Metric.hairline)
+        )
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .padding(.vertical, A.detailTop)
+        .background(PhoneTheme.Color.bg)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("newer-host.\(banner.recordID)")
+    }
+}
+
 /// One row of 5.3 on a paired host (card A708): a raised panel with a thin
 /// line, the sign of its row (the same signs as the pairing screens give the
 /// same rows), the text of `PairingTexts.hostText(row.row, name: row.name)`
@@ -592,6 +725,8 @@ struct NotificationsOffBar: View {
 struct PairedHostRowView: View {
     var row: PairedHostRow
     var actions: WorkspacesActions
+    /// What is around the panel: the screen's `bg`, or a sheet's `surface`.
+    var backdrop = PhoneTheme.Color.bg
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -645,7 +780,7 @@ struct PairedHostRowView: View {
         )
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.vertical, A.detailTop)
-        .background(PhoneTheme.Color.bg)
+        .background(backdrop)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("host-row.\(row.recordID)")
     }

@@ -13,6 +13,8 @@ import SwiftUI
 // editor's actions; "MCP servers", the sheet's list and actions. The web's
 // "Stop an idle agent after" is left out: the engine stops an idle agent
 // after a fixed time (`AGENT_IDLE_STOP`), which no setting changes.
+// Card A1202: "MCP servers" became "What each agent loads" (CONTRACTS-12.md
+// 9.7, `AgentLoadsPage.swift`), with Bastion's list as its first group.
 
 extension SettingsPage {
     static let agents = SettingsPage(
@@ -29,6 +31,8 @@ enum AgentsPageRows {
     static let addAgent = "agents.addAgent"
     static let addSubAgent = "agents.addSubAgent"
     static let addServer = "agents.addServer"
+    /// Card A1202: the section "What each agent loads".
+    static let loads = "agents.loads"
 
     static func agent(_ id: String) -> String { "agents.agent.\(id)" }
     static func subAgent(_ id: String) -> String { "agents.subagent.\(id)" }
@@ -51,8 +55,15 @@ enum AgentsPageRows {
         }
         return agents + [SettingsPage.Row(id: addAgent, label: "Add an agent", keywords: "new agent acp codex opencode registry")]
             + subagents + [SettingsPage.Row(id: addSubAgent, label: "Add a sub-agent", keywords: "new sub-agent subagent prompt")]
+            + [
+                SettingsPage.Row(
+                    id: loads, label: "What each agent loads", description: AgentsPageRows.loadsNote,
+                    keywords: "mcp servers plugins skills hooks claude.ai connectors synced sign in turn off give to every agent")
+            ]
             + servers + [SettingsPage.Row(id: addServer, label: "Add an MCP server", keywords: "new mcp server tools stdio http")]
     }
+
+    static let loadsNote = "The MCP servers, plugins, skills and hooks of each agent, for each account and project."
 }
 
 /// The page: the host picker, then the three sections.
@@ -187,16 +198,26 @@ private struct AgentsSections: View {
             if facts.subAgents != nil {
                 SubAgentsSection(tokens: tokens, feed: feed, state: feed.subAgents, found: found)
             }
-            ServersSection(tokens: tokens, facts: facts, state: feed.servers, found: found)
-                .background(alignment: .top) {
-                    if found == nil { AgentsAnchorView(anchor: feed.serversAnchor).frame(height: 1) }
+            if found == nil {
+                // Card A1202: Bastion's servers are the first group of what each agent loads.
+                AgentLoadsSection(tokens: tokens, loads: feed.loads, bastionCount: feed.servers.rows.count) {
+                    ServersSection(tokens: tokens, facts: facts, state: feed.servers, found: nil)
                 }
+                .background(alignment: .top) { AgentsAnchorView(anchor: feed.serversAnchor).frame(height: 1) }
+                .onAppear { feed.loads.appeared() }
+                .onDisappear { feed.loads.disappeared() }
+            } else {
+                if found?.contains(AgentsPageRows.loads) == true {
+                    AgentsFormRow(label: "What each agent loads", note: AgentsPageRows.loadsNote, tokens: tokens) { EmptyView() }
+                }
+                ServersSection(tokens: tokens, facts: facts, state: feed.servers, found: found)
+            }
         }
     }
 }
 
 /// A section's heading with its quiet aside, as the web's `Heading`.
-private struct AgentsHeading: View {
+struct AgentsHeading: View {
     let title: String
     let aside: String
     let tokens: StyleTokens
@@ -473,6 +494,8 @@ private struct SubAgentRow: View {
 
 // MARK: - MCP servers
 
+/// Bastion's own servers. Card A1202: the first group of "What each agent loads" ("Bastion", given to every agent),
+/// its list and actions unchanged.
 private struct ServersSection: View {
     let tokens: StyleTokens
     let facts: AgentsPageFacts
@@ -485,7 +508,9 @@ private struct ServersSection: View {
         if !rows.isEmpty || addShown {
             VStack(alignment: .leading, spacing: 0) {
                 if found == nil {
-                    AgentsHeading(title: "MCP servers", aside: "\(state.rows.count) on \(facts.hostName)", tokens: tokens)
+                    AgentLoadsGroupHeader(title: "Bastion", note: "Given to every agent", tokens: tokens) {
+                        Text("\(state.rows.count) on \(facts.hostName)").foregroundStyle(AgentsMetrics.mute(tokens)).text(tokens, SettingsMetrics.noteFont)
+                    }
                     if state.rows.isEmpty, state.form == nil {
                         Text("No MCP server on \(facts.hostName) yet.").foregroundStyle(AgentsMetrics.mute(tokens)).text(tokens, SettingsMetrics.descriptionFont)
                             .padding(.vertical, AgentsMetrics.formRowPadding)
@@ -550,7 +575,7 @@ private struct ServerRow: View {
                         Text(row.stateText).foregroundStyle(Color(tokens.soft)).fixedSize().text(tokens, SettingsMetrics.descriptionFont)
                         // The text of a login state is its error too: one line is enough.
                         if !row.error.isEmpty, row.error != row.stateText {
-                            Text(row.error).foregroundStyle(Color(AgentsMetrics.red)).lineLimit(2).text(tokens, SettingsMetrics.descriptionFont)
+                            Text(row.error).foregroundStyle(AgentsMetrics.red(tokens)).lineLimit(2).text(tokens, SettingsMetrics.descriptionFont)
                         }
                     }
                     .padding(.leading, AgentsMetrics.dot + AgentsMetrics.dotSpacing)

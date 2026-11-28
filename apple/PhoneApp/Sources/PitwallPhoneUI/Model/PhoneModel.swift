@@ -250,6 +250,38 @@ actor ResizeLanes {
 @MainActor
 @Observable
 public final class PhoneModel {
+    /// Only the live app supplies persistent preferences; fixtures stay in memory.
+    var modelPreferences: UserDefaults?
+    var defaultNewChatModel: NewChatModel?
+    /// The last model list of each agent on each host, by record: a chat
+    /// names its model ("Opus 5.5" for `opus`) without a request.
+    var modelLists = ModelLists()
+    /// The entries whose own list came on the connection of now, as
+    /// "<record>/<agent>": asked once each, until the record connects again.
+    @ObservationIgnored var modelListsAsked: Set<String> = []
+    /// The entries' own lists on their way, by the same key: a second ask waits for the first.
+    @ObservationIgnored var modelListsAsking: [String: Task<PWModelList, any Error>] = [:]
+    /// How many times each record became ready: an answer asked on an
+    /// earlier connection leaves the state of this one alone.
+    @ObservationIgnored var modelListsConnection: [String: Int] = [:]
+
+    func saveDefaultModel(_ choice: NewChatModel) {
+        defaultNewChatModel = choice
+        modelPreferences?.set(choice.id, forKey: "chat.defaultModel")
+        modelPreferences?.set(choice.name, forKey: "chat.defaultModelName")
+        modelPreferences?.set(choice.agentName, forKey: "chat.defaultAgentName")
+    }
+
+    func loadModelPreferences(_ preferences: UserDefaults) {
+        modelPreferences = preferences
+        guard let value = preferences.string(forKey: "chat.defaultModel") else { return }
+        let selection = NewChatModel.selection(value)
+        defaultNewChatModel = NewChatModel(
+            agent: selection.agent, model: selection.model,
+            name: preferences.string(forKey: "chat.defaultModelName") ?? selection.model,
+            agentName: preferences.string(forKey: "chat.defaultAgentName") ?? selection.agent)
+    }
+
     /// One for each record of `records`, in the order of the file, after
     /// `start()`. Empty before.
     public private(set) var hosts: [PhoneHost] = []
@@ -339,6 +371,11 @@ public final class PhoneModel {
     /// The terminal on screen, from `watchTerminal` until `unwatchTerminal`.
     private(set) var terminal: PhoneTerminalModel?
 
+    /// Card A725. The hosts that sent something this build does not know
+    /// (CONTRACTS-7.md 2.6): each shows the banner "Bastion on <host> is newer
+    /// than this app." until the owner closes it (`closeNewerBanner`).
+    public private(set) var newerHosts: NewerHosts
+
     /// The presence that `setActive` set last (7.4, card A721). When a
     /// connection becomes `ready` while it is active, the event reader of
     /// this card calls `sendPresence(on:)` for that connection: a presence
@@ -408,6 +445,14 @@ public final class PhoneModel {
     /// becomes `ready`, as `sendPresence` is, so push tells each new connection
     /// by its own event and not by a state that a pass may miss.
     @ObservationIgnored var connectionReady: (@MainActor (_ recordID: String) -> Void)?
+    /// Card A1001 (CONTRACTS-10.md 5.2): called with the record each time
+    /// its connection becomes `ready`, after `connectionReady`. The ideas of
+    /// the pending file go out at each connection.
+    @ObservationIgnored var ideasReady: (@MainActor (_ recordID: String) -> Void)?
+    /// Card A1501 (CONTRACTS-15.md 4.7): called with every record each time
+    /// the records are read or one is added, so the share extension dials
+    /// the same host (`SharedHosts`).
+    @ObservationIgnored var recordsChanged: (@MainActor (_ records: [HostRecord]) -> Void)?
     /// The chats that the notifications subscribed (`watchForNotification`),
     /// by record: the chat on screen does not unwatch them, and a watch of
     /// the screen subscribes them again so that it gets its own reset.
@@ -429,13 +474,15 @@ public final class PhoneModel {
     ///   each pairing.
     /// - `makeTerminalSurface`: the terminal object of each watched terminal
     ///   (the SwiftTerm surface of card A717; tests give a recorder).
+    /// - `defaults`: where the closed banners of newer hosts are kept (A725).
     init(
         records: HostRecordFile, pairing: PairingFile, keys: any DeviceKeys, life: any PhoneLife, names: any DeviceName,
         colorFor: @escaping @Sendable ([HostRecord]) -> String, build: String,
         makeDialer: @escaping @Sendable (URL) -> any TransportDialer = { WebSocketDialer(url: $0) },
         hasTailnet: @escaping @Sendable () -> Bool = TailnetCheck.hasTailnetAddress, timing: ConnectionTiming = .standard,
         pairingTiming: PairingTiming = .standard,
-        makeTerminalSurface: @escaping @MainActor () -> any PhoneTerminalSink = PhoneTerminalModel.makeSurface
+        makeTerminalSurface: @escaping @MainActor () -> any PhoneTerminalSink = PhoneTerminalModel.makeSurface,
+        defaults: UserDefaults = .standard
     ) {
         self.records = records
         self.pairingFile = pairing
@@ -444,6 +491,7 @@ public final class PhoneModel {
         self.names = names
         self.colorFor = colorFor
         self.build = build
+        self.newerHosts = NewerHosts(build: build, defaults: defaults)
         self.makeDialer = makeDialer
         self.hasTailnet = hasTailnet
         self.timing = timing
@@ -489,6 +537,7 @@ extension PhoneModel {
             modelLog.error("the host records cannot be read: \(String(describing: error), privacy: .public)")
         }
         hosts = list.map { PhoneHost(record: $0, state: .disconnected, row: nil, host: HostState(), work: WorkState(), catchingUp: false) }
+        recordsChanged?(list)
         takeUpPairing()
         for record in list {
             // A connection that an action of a notification made before the
@@ -746,6 +795,7 @@ extension PhoneModel {
         } else {
             hosts.append(fresh)
         }
+        recordsChanged?(hosts.map(\.record))
         connect(record, start: true)
         // The chat and the terminal on screen follow the new connection.
         if chatRecordID == record.id, let chatID = chat?.chatID { watchChat(chatID, on: record.id) }
@@ -856,7 +906,16 @@ extension PhoneModel {
         if state == .ready, presence.active {
             Task { await self.sendPresence(on: connection) }
         }
-        if state == .ready { connectionReady?(recordID) }
+        if state == .ready {
+            // Its engine may list other models now: they are asked again, and
+            // the old names stay until the answers replace them.
+            modelLists.markStale(host: recordID)
+            modelListsAsked = modelListsAsked.filter { !$0.hasPrefix("\(recordID)/") }
+            modelListsAsking = modelListsAsking.filter { !$0.key.hasPrefix("\(recordID)/") }
+            modelListsConnection[recordID, default: 0] += 1
+            connectionReady?(recordID)
+            ideasReady?(recordID)
+        }
         notifyChanged?()
     }
 
@@ -870,6 +929,7 @@ extension PhoneModel {
         case .welcome:
             break
         case .host(let message):
+            noticeNewer(message, recordID: recordID)
             folded(message, recordID: recordID)
             if onTerminal { terminal?.receive(message) }
         case .terminalStreamFailed(let terminalID, let code, let message):
@@ -878,6 +938,25 @@ extension PhoneModel {
         case .terminalReset, .terminalOutput, .terminalCatchingUp, .terminalClosed, .notice:
             if onTerminal { terminal?.receive(event) }
         }
+    }
+
+    /// Card A725. Shows the banner of a newer host when `message` holds
+    /// what this build does not know. The model changes only then, so the
+    /// screens do not draw again for each event.
+    private func noticeNewer(_ message: PWHostMessage, recordID: String) {
+        var banners = newerHosts
+        if banners.received(message, from: recordID) { newerHosts = banners }
+    }
+
+    private func noticeNewer(_ event: ChatEvent, recordID: String) {
+        var banners = newerHosts
+        if banners.received(event, from: recordID) { newerHosts = banners }
+    }
+
+    /// Card A725. The owner closed the banner of `recordID`: not shown again
+    /// for this build of the app.
+    func closeNewerBanner(_ recordID: String) {
+        newerHosts.close(recordID)
     }
 
     /// One message of the `host` stream of a record.
@@ -889,6 +968,8 @@ extension PhoneModel {
             modelLog.notice("an event of the host stream of \(recordID, privacy: .public) is missing")
         }
         WorkStore.reduce(&host.work, message)
+        // An entry added, edited or removed: its list is asked again.
+        if let agent = modelLists.apply(message, host: recordID) { modelListsAsked.remove("\(recordID)/\(agent)") }
         var gone = false
         if case .resumeReset(let reset)? = message.body, case .host? = reset.state {
             host.catchingUp = false
@@ -939,6 +1020,7 @@ extension PhoneModel {
     /// screen is watched, and only events of its own watch count.
     private func received(_ event: ChatEvent, recordID: String, connection: Connection) {
         guard current(connection, recordID) else { return }
+        noticeNewer(event, recordID: recordID)
         notifyChatEvent?(recordID, event)
         guard chatRecordID == recordID, let chat else { return }
         let chatID = chat.chatID
@@ -1160,6 +1242,7 @@ extension PhoneModel {
         // watch gives this screen its own `true` and reset (card A710).
         if notifyWatched.contains(PhoneNotifyWatch(recordID: recordID, chatID: chatID)) { link.queue.send(.unwatchChat(chatID)) }
         link.queue.send(.watchChat(chatID))
+        askModelListEarly(ofChat: chatID, on: recordID)
     }
 
     /// The chat screen closed: `.unwatchChat` through the queue, `chat` and
@@ -1204,9 +1287,16 @@ extension PhoneModel {
     }
 
     /// The stop button: `interrupt_chat { chat_id }` of the chat on screen.
-    /// An error is logged with its cause.
+    /// An error is logged with its cause. While the host of the chat is not
+    /// connected nothing is sent (the screen says so): `Connection.run` would
+    /// keep the command and send it at the reconnect, maybe much later, and
+    /// it would stop whatever turn runs then.
     public func interruptChat() {
         guard let chatID = chat?.chatID, let recordID = chatRecordID, let connection = links[recordID]?.connection else { return }
+        guard hosts.first(where: { $0.id == recordID })?.state == .ready else {
+            modelLog.notice("interrupt_chat not sent: the host of the chat is not connected")
+            return
+        }
         Task {
             do {
                 try await connection.interruptChat(chatID)

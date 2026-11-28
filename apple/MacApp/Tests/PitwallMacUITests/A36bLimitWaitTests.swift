@@ -91,3 +91,67 @@ private let boxWidth = Theme.Chat.composerMaxWidth
     try window.shot("a36b-setting-graphite.png", at: OrganizationSettingsID.accountChange)
     await rig.stop()
 }
+
+/// To-do 23: "Automatically restart after a limit" is a switch of the Account page, on for an empty value, which sends "off".
+@MainActor @Test func t23_continueAfterAResetIsASwitchOfTheOrganization() async throws {
+    var organization = a949Work()
+    organization.continueAtReset = ""
+    let rig = A949Rig(organizations: [organization])
+    let host = try await rig.connect()
+    let window = try A949Window(source: rig.source)
+    defer { window.finish() }
+    #expect(AccountRow.continueAtReset.label == "Automatically restart after a limit")
+    let button = try #require(find(try window.root, OrganizationSettingsID.continueAtReset) as? ProjectsSwitchButton)
+    #expect(button.isOn && button.isEnabled, "empty is on")
+    button.performClick(nil)
+    try await waitUntil("update_organization", seconds: 30) { await A949Rig.updates(host).count == 1 }
+    let update = try #require(await A949Rig.updates(host).first)
+    #expect(update.organization.continueAtReset == "off")
+    // The switch shows the host's value.
+    rig.apply(update)
+    _ = try window.shot("t23-continue-after-reset-graphite.png", at: OrganizationSettingsID.continueAtReset)
+    #expect(!button.isOn)
+    await rig.stop()
+}
+
+/// To-do 23: the switch "Automatically restart at 3:41 PM" sits at the right of the buttons; in a narrow pane it takes a
+/// row of its own, and nothing is cut or overlaps.
+@MainActor @Test func t23_theCardSaysWhenTheChatGoesOnAndHasItsSwitch() throws {
+    var model = LimitWaitModel()
+    model.text = "Account a is at its limit. It resets at 3:40 PM."
+    model.otherAccounts = ["b"]
+    model.goesOn = true
+    model.goOnText = "Automatically restart at 3:41 PM"
+    for (width, ownRow) in [(boxWidth, false), (340, true)] {
+        let view = LimitWaitView(model: model)
+        let seen = Seen<LimitWaitAction>()
+        view.onAction = { seen.actions.append($0) }
+        view.frame.size = NSSize(width: width, height: 10)
+        let window = host(view, size: NSSize(width: width, height: view.preferredHeight))
+        _ = window
+        #expect(text(view, LimitWaitID.text) == model.text)
+        #expect(strays(view).isEmpty && cutLabels(view).isEmpty, "\(width): \(cutLabels(view))")
+        let toggle = try #require(find(view, LimitWaitID.goOn) as? ProjectsSwitchButton)
+        let label = try #require(find(view, LimitWaitID.goOnLabel) as? NSTextField)
+        #expect(label.stringValue == "Automatically restart at 3:41 PM")
+        let wait = topFrame(try #require(find(view, LimitWaitID.wait)), in: view)
+        let switchFrame = topFrame(toggle, in: view)
+        #expect(toggle.isOn && toggle.isEnabled)
+        #expect(abs(switchFrame.maxX - (width - 1 - Theme.Chat.queueRowPaddingX)) <= 1, "at the right")
+        #expect(topFrame(label, in: view).maxX <= switchFrame.minX && (switchFrame.minY > wait.maxY) == ownRow, "\(width)")
+        #expect(!topFrame(label, in: view).intersects(wait))
+        toggle.performClick(nil)
+        #expect(seen.actions == [.goOn(false)])
+        let (page, size) = blackPage(view, size: NSSize(width: width, height: view.preferredHeight), inset: 12)
+        _ = try shoot(page, size: size, as: "t23-limit-\(Int(width)).png")
+    }
+    // Off, and not connected: the switch shows off and cannot be pressed.
+    model.goesOn = false
+    model.isEnabled = false
+    let view = LimitWaitView(model: model)
+    view.frame.size = NSSize(width: boxWidth, height: 10)
+    let window = host(view, size: NSSize(width: boxWidth, height: view.preferredHeight))
+    _ = window
+    let toggle = try #require(find(view, LimitWaitID.goOn) as? ProjectsSwitchButton)
+    #expect(!toggle.isOn && !toggle.isEnabled)
+}

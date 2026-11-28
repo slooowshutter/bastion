@@ -7,39 +7,57 @@ import UIKit
 import AppKit
 #endif
 
-/// The look of the phone app as numbers: design 15, "Focus", on a phone
-/// (card A701, `design/reference/SHEET.md`). A view takes every color, size
-/// and font from here and writes no number of its own.
+/// The look of the phone app as numbers. The sizes come from design 15,
+/// "Focus", on a phone (card A701, `design/reference/SHEET.md`); the colors
+/// and the soft panels are those of the Graphite theme of the Mac app
+/// (`Themes.swift`, id "graphite", at its default depth), since the owner
+/// asked for the phone to look like it (24 Nov 2026). A view takes every
+/// color, size and font from here and writes no number of its own.
 enum PhoneTheme {
-    // MARK: Colors (SHEET.md "Colors")
+    // MARK: Colors (the Graphite theme)
 
     enum Color {
-        static let bg = hex(0x000000)
-        static let surface = hex(0x0b0b0c)
-        static let raised = hex(0x131314)
-        static let hover = hex(0x19191b)
-        /// White at 8 percent.
-        static let line = SwiftUI.Color.white.opacity(0.08)
-        /// White at 14 percent.
-        static let lineStrong = SwiftUI.Color.white.opacity(0.14)
-        static let text = hex(0xf4f4f5)
-        static let body = hex(0xd0d0d4)
-        static let soft = hex(0xa0a0a6)
-        static let mute = hex(0x6c6c73)
-        static let faint = hex(0x3f3f45)
+        /// The Graphite theme of the Mac app: each color that it holds is
+        /// read from it, the others are the phone's own.
+        private static let graphite = (Themes.named("graphite") ?? Themes.all[0]).colors
+
+        /// Graphite's `window`: the screen, behind everything.
+        static let bg = rgb(graphite.window)
+        /// Graphite's `work` at depth 70: cards, the composer, sheets.
+        static let surface = hex(0x232322)
+        /// Graphite's `raised`: pills, the tab in front, the owner's bubble.
+        static let raised = rgb(graphite.raised)
+        /// Under the finger, and the key that is on.
+        static let hover = hex(0x3a3a37)
+        /// Graphite's `text` at 9 percent, as the Mac draws its lines.
+        static let line = text.opacity(0.09)
+        /// The same at 14 percent.
+        static let lineStrong = text.opacity(0.14)
+        static let text = rgb(graphite.text)
+        static let body = hex(0xd5d3ce)
+        static let soft = rgb(graphite.soft)
+        static let mute = hex(0x7f7e79)
+        static let faint = hex(0x53524e)
+        /// Graphite's sand: the one warm mark of the theme (the Mac's status
+        /// bar). On the phone: the square of a head, the tab in front of the
+        /// tab bar and the Talk button.
+        static let accent = rgb(graphite.accent)
         static let add = hex(0x74d39a)
         static let del = hex(0xf0766b)
         static let amber = hex(0xf0b545)
         static let orange = hex(0xf5894d)
         static let blue = hex(0x6ea8ff)
         /// The placeholder of the composer.
-        static let placeholder = hex(0x55555b)
-        /// Inline code in the text of the agent: white at 9 percent.
-        static let codeWash = SwiftUI.Color.white.opacity(0.09)
-        /// The line under a file link: white at 35 percent.
-        static let linkLine = SwiftUI.Color.white.opacity(0.35)
-        /// The border of the approval card: `orange` at 50 percent.
-        static let approvalBorder = orange.opacity(0.5)
+        static let placeholder = hex(0x6b6a66)
+        /// Inline code in the text of the agent: `text` at 9 percent.
+        static let codeWash = text.opacity(0.09)
+        /// The line under a file link: `text` at 35 percent.
+        static let linkLine = text.opacity(0.35)
+        /// The border of the approval card: `orange` at 45 percent.
+        static let approvalBorder = orange.opacity(0.45)
+        /// The fill of the approval card: `orange` at 7 percent over
+        /// `surface`, the warm card of the Mac.
+        static let approvalFill = hex(0x322a25)
     }
 
     /// The color of a machine (SHEET.md, "Machines").
@@ -73,6 +91,10 @@ enum PhoneTheme {
         static let pressed: Double = 0.6
         /// The side of the field that takes the keyboard and that nobody sees.
         static let unseen: CGFloat = 1
+        /// Graphite's soft panel (`ShapeSpec` `soft`): the corner of a card
+        /// of rows, and the space inside it at each side.
+        static let cardRadius: CGFloat = 14
+        static let cardInside: CGFloat = 14
     }
 
     enum Head {
@@ -103,7 +125,7 @@ enum PhoneTheme {
         static let pillSize: CGFloat = 13
         static let groupTop: CGFloat = 28
         static let groupTopFirst: CGFloat = 12
-        static let groupBottom: CGFloat = 6
+        static let groupBottom: CGFloat = 8
         static let groupSize: CGFloat = 12.5
         static let rowMinHeight: CGFloat = 62
         static let rowVertical: CGFloat = 11
@@ -133,7 +155,8 @@ enum PhoneTheme {
         /// Over and under a tab, so that the row is as high as `tabsHeight`
         /// and grows with the tab.
         static let tabsVertical: CGFloat = (tabsHeight - tabHeight) / 2
-        static let tabRadius: CGFloat = 16
+        /// Graphite's soft tab: a rounded box, not a pill.
+        static let tabRadius: CGFloat = 9
         static let tabSide: CGFloat = 14
         static let tabSize: CGFloat = 13.5
         static let tabDotGap: CGFloat = 8
@@ -165,14 +188,40 @@ enum PhoneTheme {
         static let toolStatusGap: CGFloat = 4
         static let endSize: CGFloat = 12.5
         static let endGap: CGFloat = 10
-        static let ownerHeadSize: CGFloat = 12.5
+        /// The time under the owner's bubble.
+        static let ownerHeadSize: CGFloat = 12
         static let ownerHeadGap: CGFloat = 8
         static let ownerHeadToText: CGFloat = 6
-        static let ownerSize: CGFloat = 18
-        static let ownerLine: CGFloat = 26
+        /// The owner's message: a bubble in `raised` at the right, as in the
+        /// chat of the Mac.
+        static let ownerSize: CGFloat = 16
+        static let ownerLine: CGFloat = 23
+        static let bubbleRadius: CGFloat = 18
+        static let bubbleSide: CGFloat = 14
+        static let bubbleVertical: CGFloat = 10
+        /// The bubble never comes closer than this to the left edge.
+        static let bubbleLead: CGFloat = 48
         static let fade: CGFloat = 24
         /// The list fades into `bg` this far under the tab row.
         static let fadeTop: CGFloat = 16
+    }
+
+    /// Card A1901. The retry line of a chat, above the composer
+    /// (`RetryLineBar`): the line in `amber`, and the tries that a tap opens.
+    enum Retry {
+        static let size: CGFloat = 13.5
+        static let line: CGFloat = 19
+        static let icon: CGFloat = 12
+        static let gap: CGFloat = 8
+        static let chevron: CGFloat = 10
+        static let vertical: CGFloat = 8
+        /// The rest of the line after the count: `amber`, a step quieter.
+        static let quiet: Double = 0.78
+        static let rowSize: CGFloat = 12.5
+        static let rowTop: CGFloat = 6
+        static let rowGap: CGFloat = 4
+        static let timeWidth: CGFloat = 78
+        static let titleWidth: CGFloat = 88
     }
 
     /// The screen of a workspace with no chat yet (`WorkspaceStartScreen`).
@@ -211,6 +260,19 @@ enum PhoneTheme {
         static let icon: CGFloat = 16
         static let iconWidth: CGFloat = 22
         static let chevron: CGFloat = 13
+    }
+
+    /// Card A3101: the rows of the machines sheet.
+    enum Machines {
+        static let glyph: CGFloat = 40
+        static let glyphRadius: CGFloat = 10
+        static let glyphIcon: CGFloat = 17
+        static let glyphGap: CGFloat = 12
+        /// The color of the machine under its glyph, and on its edge.
+        static let glyphWash: Double = 0.14
+        static let glyphEdge: Double = 0.28
+        /// The chevron of the host pill, that says it opens.
+        static let pillChevron: CGFloat = 9
     }
 
     enum Approval {
@@ -289,13 +351,87 @@ enum PhoneTheme {
         static let keySide: CGFloat = 6
         static let keySize: CGFloat = 13
         static let keyboardIcon: CGFloat = 15
-        /// The 16 ANSI colors, tuned to sit with design 15: no pure primary.
+        /// The 16 ANSI colors, tuned to sit with Graphite: no pure primary.
         /// Green is the green of the prompt.
         static let ansi: [UInt32] = [
-            0x26262a, 0xf0766b, 0x4ade80, 0xf0b545, 0x6ea8ff, 0xc39bf0, 0x62c8c8, 0xd0d0d4,
-            0x6c6c73, 0xf79a91, 0x86efac, 0xf6cd7b, 0x9cc3ff, 0xd8bcf6, 0x8fe0e0, 0xf4f4f5,
+            0x30302e, 0xf0766b, 0x4ade80, 0xf0b545, 0x6ea8ff, 0xc39bf0, 0x62c8c8, 0xd5d3ce,
+            0x7f7e79, 0xf79a91, 0x86efac, 0xf6cd7b, 0x9cc3ff, 0xd8bcf6, 0x8fe0e0, 0xedecea,
         ]
         static let promptGreen: UInt32 = 0x4ade80
+    }
+
+    /// The tab bar of the two main screens (card A1001).
+    enum TabBar {
+        static let height: CGFloat = 50
+        static let icon: CGFloat = 19
+        static let labelSize: CGFloat = 10.5
+        static let iconToLabel: CGFloat = 4
+        /// The dot of a talk that runs, on the Ideas tab while another tab shows.
+        static let talkDot: CGFloat = 7
+        static let talkDotOffset: CGFloat = 4
+    }
+
+    /// The Ideas tab and an idea (card A1001).
+    enum Ideas {
+        static let headIcon: CGFloat = 16
+        static let talkTop: CGFloat = 8
+        static let talkHeight: CGFloat = 64
+        static let talkRadius: CGFloat = 18
+        static let talkIcon: CGFloat = 19
+        static let talkSize: CGFloat = 18
+        static let talkGap: CGFloat = 10
+        static let liveSide: CGFloat = 18
+        static let liveDot: CGFloat = 10
+        static let liveDotGap: CGFloat = 12
+        static let liveSize: CGFloat = 17
+        static let stopHeight: CGFloat = 40
+        static let stopSide: CGFloat = 20
+        static let stopSize: CGFloat = 15
+        static let linesTop: CGFloat = 14
+        static let lineGap: CGFloat = 10
+        static let whoSize: CGFloat = 12
+        static let whoGap: CGFloat = 2
+        static let saidSize: CGFloat = 15
+        static let saidLine: CGFloat = 21
+        static let saidMaxLines = 2
+        static let noteTop: CGFloat = 10
+        static let noteSize: CGFloat = 13.5
+        static let fieldTop: CGFloat = 16
+        static let fieldHeight: CGFloat = 48
+        static let fieldRadius: CGFloat = 14
+        static let fieldSize: CGFloat = 16
+        static let fieldSide: CGFloat = 16
+        static let fieldButtonSide: CGFloat = 9
+        static let saveButton: CGFloat = 30
+        static let saveIcon: CGFloat = 13
+        static let listTop: CGFloat = 12
+        static let pendingSize: CGFloat = 12
+        // The tab with no idea yet: how a talk goes, in three lines.
+        static let stepsTop: CGFloat = 32
+        static let stepsGap: CGFloat = 20
+        static let stepBox: CGFloat = 36
+        static let stepRadius: CGFloat = 10
+        static let stepIcon: CGFloat = 16
+        static let stepGap: CGFloat = 14
+        static let stepSize: CGFloat = 14.5
+        static let stepLine: CGFloat = 20
+        // An idea.
+        static let titleTop: CGFloat = 8
+        static let titleSize: CGFloat = 24
+        static let titleLine: CGFloat = 30
+        static let metaTop: CGFloat = 8
+        static let metaSize: CGFloat = 12.5
+        static let metaGap: CGFloat = 6
+        static let bodyTop: CGFloat = 20
+        static let bodySize: CGFloat = 16
+        static let bodyLine: CGFloat = 25
+        static let sectionTop: CGFloat = 30
+        static let sectionHeadSize: CGFloat = 12.5
+        static let sectionHeadGap: CGFloat = 10
+        static let turnGap: CGFloat = 16
+        static let turnSize: CGFloat = 15.5
+        static let turnLine: CGFloat = 23
+        static let bottom: CGFloat = 32
     }
 
     // MARK: Text size (Dynamic Type)
@@ -368,6 +504,11 @@ enum PhoneTheme {
     }
 
     private static func hex(_ value: UInt32) -> SwiftUI.Color { SwiftUI.Color(hex: value) }
+
+    /// A color of a theme of PitwallKit.
+    private static func rgb(_ color: RGB) -> SwiftUI.Color {
+        hex(UInt32(color.red) << 16 | UInt32(color.green) << 8 | UInt32(color.blue))
+    }
 }
 
 /// The font of `size` points at the standard setting, scaled by the Dynamic

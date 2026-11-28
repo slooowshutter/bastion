@@ -2,7 +2,8 @@
 //! the decoder that turns its records into events, and the fold that turns
 //! events into usage rows (CONTRACTS-3.md sections 2, 4, 5 and 9).
 //!
-//! `notes.rs`, `notes_events.rs`, `decode.rs` and this file are the lead's.
+//! `notes.rs`, `notes_events.rs`, `decode.rs`, `decoder_core.rs` (what the
+//! three decoders share) and this file are the lead's.
 //! Each other file belongs to one card, named in its head: `journal.rs`
 //! (E33), `claude/decode.rs` (E34), `usage.rs` (E35), `hub.rs` (E40),
 //! `claude/usage_text.rs` (E41), `rpc.rs` (E50), `codex/decode.rs` (E51),
@@ -21,6 +22,7 @@ pub mod acp;
 pub mod claude;
 pub mod codex;
 pub mod decode;
+mod decoder_core;
 pub mod hub;
 pub mod journal;
 pub mod mcp_client;

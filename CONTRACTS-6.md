@@ -136,7 +136,7 @@ The app's sheet fills the title with the title of the newest chat of the workspa
 `GitState` gets `pull_request` (unset when the branch has none), `pr_error`, and `unpushed`: the count of commits of the branch that `origin/<branch>` does not have (`git rev-list --count origin/<branch>..HEAD`; with no such ref, the count of `<base>..HEAD`), computed with `behind` and `ahead` (CONTRACTS-2.md section 9).
 
 1. **The list**: for each project with at least one watched `git:` stream, when the last ask is older than `PR_INTERVAL`, and then every `PR_INTERVAL` while one is watched: `gh pr list --repo R --state all --limit PR_LIST_MAX --json number,url,state,isDraft,headRefName,isCrossRepository,updatedAt`, written to a file (`run_to_file`: the output can be large). PRs with `isCrossRepository` true are dropped. For each branch: an open PR counts first; with none, the newest by `updatedAt`.
-2. **The checks**: for each watched workspace whose branch has a PR, in the same round: `gh pr view <number> --repo R --json statusCheckRollup`, also to a file. An entry `CheckRun` (`name`, `workflowName`, `status`, `conclusion`, `detailsUrl`, `startedAt`) or `StatusContext` (`context`, `state`, `targetUrl`, `startedAt`).
+2. **The checks**: for each watched workspace whose branch has a PR, in the same round: `gh pr view <number> --repo R --json statusCheckRollup,mergeable`, also to a file (`mergeable`: 5.6 rule 2). An entry `CheckRun` (`name`, `workflowName`, `status`, `conclusion`, `detailsUrl`, `startedAt`) or `StatusContext` (`context`, `state`, `targetUrl`, `startedAt`).
 3. **The name of a check**: `<workflowName> / <name>` for a check run with a workflow name, else `name`; `context` for a status. Two entries with the same name: the one with the newest `startedAt` counts.
 4. **The state of a check**: a `CheckRun` whose `status` is not `COMPLETED` is `PENDING`; a completed one by its `conclusion`: `SUCCESS` and `NEUTRAL` `PASSED`, `SKIPPED` `SKIPPED`, `CANCELLED` `CANCELLED`, `FAILURE`, `TIMED_OUT`, `ACTION_REQUIRED`, `STARTUP_FAILURE` and `STALE` `FAILED`, any other `FAILED`. A `StatusContext` by its `state`: `SUCCESS` `PASSED`, `PENDING` and `EXPECTED` `PENDING`, `FAILURE` and `ERROR` `FAILED`.
 5. **The PR**: `number`, `url`, `state` (`OPEN`, `DRAFT` for an open PR with `isDraft`, `MERGED`, `CLOSED`), `checks` sorted by name and cut at `CHECKS_MAX`, and `checks_passed`, `checks_failed`, `checks_pending`, counted before the cut (`SKIPPED` and `CANCELLED` are in no count).
@@ -146,6 +146,43 @@ The app's sheet fills the title with the title of the newest chat of the workspa
 ### 5.5 In the app (card A28)
 
 The header shows the PR as a chip `#<number>` in the color of its state (open `add`, draft `soft`, merged `blue`, closed `mute`); a click opens the URL. The Checks drawer (`v15-drawer-checks.png`) lists the checks with their state; a click opens the check's URL. A button "Push" in the workspace header when `unpushed` is above 0. When a push answers `FAILED_PRECONDITION` (origin moved), the app offers "Push with force" with a confirmation that says that the commits of origin that this branch does not have are replaced.
+
+**Replaced on 25 Nov 2026 (5.6).** In the Mac app, "Create PR", "Push", "Push with force" and the sheet of 5.3 are gone: one action button sends each step to the agent. The chip and the Checks drawer stay. The commands `push_branch` and `create_pull_request` stay in the protocol.
+
+### 5.6 One action button, through the agent (cards E44c, A28c)
+
+Decided by the owner on 25 Nov 2026 (`notes/2026-11-25-owner-notes-pr-buttons.md`): every step from a commit to the merge is a prompt to the agent, as in Conductor, so it shows in the chat. GitHub is asked every 30 seconds.
+
+**Engine (E44c).**
+
+1. `PR_INTERVAL` is 30 seconds (it was 60).
+2. `PullRequest.conflicts`: true when `mergeable` is `CONFLICTING` in the `gh pr view` of 5.4 rule 2, and the PR is open or a draft. `MERGEABLE`, `UNKNOWN` (GitHub has not computed it yet), no value, or a merged or closed PR: false. The read-back of 5.2 and 5.3 asks for `mergeable` too, with the same rule.
+3. `GitState.uncommitted`: the count of records of `git --no-optional-locks status --porcelain=v1 -z --untracked-files=all --no-renames` in the worktree, computed with `unpushed`. The same files as `FileListing.uncommitted` of the app (3.2).
+4. Protocol 1 gets neither field (CONTRACTS-7.md 2.4): `version.rs` clears them in the `git:` stream and in the `pull_request` result.
+
+**App (A28c).** The header shows the chip of 5.5 and at most one action button (`prbar.action`), in the look of "Create PR" (`Theme.Review`, card A916). It shows only when the project has a GitHub origin and its organization a GitHub login (5.1), and the host is connected (`isReady`). Its action is the first row that holds:
+
+| # | When | Label | A click |
+|---|---|---|---|
+| 1 | The PR is merged | Archive | Opens the archive sheet of the workspace, as the menu "Archive Workspace…" does. No prompt |
+| 2 | `uncommitted` above 0 | Commit and push | Prompt 1 |
+| 3 | `unpushed` above 0 | Push | Prompt 2 |
+| 4 | No PR, or a closed one, and `ahead` above 0 | Create PR | Prompt 3 |
+| 5 | An open or draft PR with `conflicts` | Resolve conflicts | Prompt 4 |
+| 6 | An open or draft PR with `checks_failed` above 0 | Fix checks | Prompt 5 |
+| 7 | An open or draft PR with `checks_pending` above 0 | Merge, off, with the tooltip "Checks are still running" | Nothing |
+| 8 | An open or draft PR | Merge | Prompt 6 |
+
+No row holds: no button. The prompt goes to the chat on the screen, or to a new chat when the workspace has none, exactly as "Rebase" (section 6): the same `sendPrompt`, so a checkpoint comes first and a prompt sent while a turn runs waits in the queue (CONTRACTS-3.md 7.4). One at a time for a workspace: the button is off while its prompt is on its way. The tooltip of an enabled button is the first sentence of its prompt. `<base>` is the base branch of the project (`main` when empty), `<number>` the number of the PR, No text from GitHub goes into a prompt: the name of a check is anyone's who can push a workflow, so the agent lists the failed checks itself.
+
+1. `Commit every change in this workspace with a short message that says what changed, then push this branch to origin. If origin has commits that this branch does not have: when they are only this branch's commits from before a rebase, push with --force-with-lease --force-if-includes; else merge them in first, then push. If a hook fails, fix the cause and try again. Never use --no-verify or a plain --force.`
+2. `Push this branch to origin. If origin has commits that this branch does not have: when they are only this branch's commits from before a rebase, push with --force-with-lease --force-if-includes; else merge them in first, then push. Never use --no-verify or a plain --force.`
+3. `Open a pull request of this branch into <base> with gh. First commit and push anything that is left. Give it a short title, and a body that says what changed and how it was tested. Then tell me its number.`
+4. `Pull request #<number> has conflicts with <base>. Fetch, merge origin/<base> into this branch, and resolve every conflict so that the work of both sides stays. Run the tests, then commit and push. Do not rebase: the branch is already on GitHub.`
+5. `Checks failed on pull request #<number>. List them with gh pr checks <number>, read the logs of the failed ones with gh, fix the cause, run the tests, then commit and push.`
+6. `Merge pull request #<number> with gh pr merge <number> --squash. If it is a draft, mark it ready first with gh pr ready. If GitHub refuses, tell me why and change nothing else.`
+
+"Rebase" (section 6) stays as it is, beside the button. It does not push, so a branch that it rewrote still has its old commits on origin, and the next step is "Commit and push" or "Push". Prompts 1 and 2 then push with a lease, as "Push with force" of 5.2 did: a merge would bring the old copies of the commits back into the PR (review of 26 Nov 2026). `--force-if-includes` refuses when origin got a commit that this branch never saw, also after the engine's own fetch moved `origin/<branch>`.
 
 ## 6. Behind, and the rebase button (card A29)
 
@@ -226,7 +263,7 @@ App only. A macOS notification (`UNUserNotificationCenter`) when a chat changes 
 
 `update_chat` gets `account`: the **name** of an account of the organization for `claude` (`AgentAccount.name`, as CONTRACTS-3.md 3.2), or `a`. Another name: `NOT_FOUND`. The change takes effect at a turn boundary: an idle process is stopped now (`stopped`), one in a turn at its end. Before the next start of a process the engine:
 
-1. Writes the note `account` (`from`, `to`, `by`: `user` or `limit`) into the journal. It gives the event `notice` with the text `Now on account <to>`.
+1. Writes the note `account` (`from`, `to`, `by`: `user`, `limit`, or `back` of 9.3) into the journal. It gives the event `notice` with the text `Now on account <to>` (for `back`: `Back on account <to>: its limit reset`).
 2. Copies the transcript: the file `<config of from>/projects/<encoded folder>/<native_session_id>.jsonl` (the encoded folder: the absolute folder of the workspace with every character that is not an ASCII letter or digit replaced by `-`, as Claude names it) to the same path in the config folder of `to`, as a new file and a rename over the old one, **always** (an older copy of a turn made before would be missing the newer turns), except when both paths resolve to the same file (the owner's own link of `projects`, as on the 16). The folder `<native_session_id>/` beside it (the agent's files of that session) is copied the same way when it exists.
 3. Starts the process under the config folder of `to` with `--resume` (CONTRACTS-3.md 6.2).
 
@@ -237,6 +274,28 @@ App only. A macOS notification (`UNUserNotificationCenter`) when a chat changes 
 When a turn ends with `limit`, and the organization's `account_change` is `automatic` (a new field of `Organization`, default `automatic`), the engine looks for the next account of the organization for `claude`, in its order, after the current one and then from the first (wrapping around once, never the current one). An account is tried at most once until a turn of the chat ends without `limit` (the count is in memory and in the `account` notes: it survives no restart, and that is accepted). An account qualifies when, for each standard window (10.2), its newest sample newer than `LIMIT_SAMPLE_FRESH` (any source) has no percent of 100 or more and a status that is not `rejected` or `limited` (an unknown percent counts as below 100: decision 25); an account with no such sample at all qualifies too. With one: the change of 9.1 (`by` `limit`), then the engine **starts the turn itself** (a fourth moment of start, added to CONTRACTS-3.md 7.4): with the blocks of the same prompt when the turn made no item of the agent, else with the text `Continue.` as a new prompt that it accepts and delivers at once (the work of the turn is in the transcript; the agent must not do it twice). With none, or with `account_change` `manual`: the note `limit_wait` (`resets_at_ms`: the earliest reset of a full window of the current account, or 0 when not known) gives the state `LIMIT_WAIT` (CONTRACTS-3.md 6.1) and `Chat.resets_at_ms`. The queue waits; the owner chooses in the app (card A36): "Continue on account <x>" (any other account: `update_chat` with `account`, then `retry_chat`; for a chat in `LIMIT_WAIT`, `retry_chat` starts the turn as the automatic change does: the same blocks, or `Continue.`), or wait (at the reset the app shows the chat as idle again; nothing starts by itself, as CONTRACTS-3.md 7.4 says for every start).
 
 This changes ARCHITECTURE.md section 21 ("samples never choose an account"): the samples choose among the accounts here, by the owner's decision of sequential failover (decision 9).
+
+### 9.3 A full account waits for its reset, and the first account comes back (added 23 Nov 2026, the owner's ask of `docs/TODO.md` section 96)
+
+The owner puts the account whose usage comes back soonest (the one with a 5-hour window) first, and a reserve after it. Three rules, all for the kinds of the limit rule (CONTRACTS-5.md 12.4):
+
+1. **A full window counts until its reset.** In the rule of 9.2, the newest sample of a standard window counts when it is newer than `LIMIT_SAMPLE_FRESH`, **or** when it is full (as 9.2 says) and its `resets_at_ms` is after now. So no chat tries an account before the reset that its own limit gave, and nothing polls: at the reset the sample stops counting, and the account qualifies again. A newer sample of the window (a probe that sees room) wins, as before. The reset of `limit_wait` comes from the same samples.
+2. **A new chat** with no account named (`create_chat` with `account` empty) gets the first account of the order of its kind that qualifies by its samples (its config folder is not checked here, as before), or the first account when none does. A name given by the client is kept.
+3. **Back to the first account.** When a prompt starts a new process for a chat (no process lives), with `account_change` `automatic`, the engine looks at the accounts **before** the chat's account in the order: the first one that qualifies at a limit (9.2: samples and config folder) and that this chat did not hit a limit on since its last turn with no limit goes first. The change of 9.1 runs before the start, with `by` `back`. Never for a chat whose account the owner chose (`update_chat` with `account`, or `create_chat` with a name; in memory, as the count of 9.2), never while the chat waits (`LIMIT_WAIT`), and never for the prompt of the engine after a limit or the first turn on a new account. A process lives up to `AGENT_IDLE_STOP` (1 hour) after its last turn, as long as the prompt cache of Claude Code on a subscription (its transcripts write only `ephemeral_1h` tokens, seen on 23 Nov): so the change mostly comes when that cache is gone, and costs none.
+
+Not in this version: a state "Full until 15:40" on each account row of Settings → Account (the page shows the 5-hour share of each account already), and a move of a chat whose process still lives.
+
+### 9.4 A chat that waits continues by itself after the reset (added 25 Nov 2026, the owner's ask of `docs/TODO.md` section 23)
+
+1. **The setting.** `Organization.continue_at_reset`: `on` (the default, also when empty) or `off`; another value is `INVALID_ARGUMENT`. Stored as given (migration `0016_continue_at_reset.sql`). The Mac shows it as the switch "Automatically restart after a limit" on Settings → Account, under "Change account at a limit". **A chat's own choice wins:** `update_chat` with `continue_at_reset` true or false stores `on` or `off` for that chat (the column `chat.continue_at_reset`, empty: its organization's), and `Chat.continue_at_reset` sends it. Off drops the continue of the wait now; on arms the wait again, also one that rule 5 stopped. A move to another host does not take the chat's choice.
+2. **Armed at each `limit_wait`.** When the note `limit_wait` is written (9.2), and at the start of the engine for every chat that waits, the engine looks at the accounts the chat may use: every account of its kind in the order with `account_change` `automatic` and an account that the owner did not choose, else only the chat's own. For each, the latest known reset of its full windows (all of them must reset); the earliest of those that is ahead is the reset of the wait. With none ahead, a reset of the note `limit_wait` that has passed (the engine was down at that moment) is the reset: the chat goes on now, once. `Chat.continues_at_ms` is that reset plus `LIMIT_RESET_GRACE` (60 s), only in `LIMIT_WAIT`; 0 when the setting is off, no reset is known, or rule 5 stopped it. No cron job: a task of the engine reads the wall clock in steps of at most a minute, so a host that slept continues once when it wakes.
+3. **The continue.** At `continues_at_ms`, chats of one reset go one after the other, `LIMIT_RESET_SPACING` (30 s) apart. Nothing happens when the wait is no longer the same one (a newer `limit_wait`, a turn, the owner's retry), the workspace is archived, or the setting went off. The accounts on which the chat hit a limit are forgotten; the first account of the list of rule 2 that qualifies (9.2) takes the chat, with the note `account` `by` `back` when it is another one (9.1, also with a process that still lives). None qualifies: a newer sample says the limit is still there, and the chat waits again for its new reset. Then the notice `The limit reset: this chat goes on by itself.` and the start of 9.2: the same blocks when the turn made no item, else `Continue.`, then the queue.
+4. **A full window whose reset passed** says nothing in the rule of 9.2, however fresh its sample: the window is new.
+5. **It stops by itself.** When a chat that the engine continued at a reset waits at a limit again before a turn ends without one, it is not armed again: the notice (warning) `The chat did not go on after the reset, so it waits for you. Continue by hand.`, and `continues_at_ms` 0. A stop of the owner (`stop_chat`, an archive) of a chat that waits, or that the engine was continuing, does the same with no notice. A turn without a limit, or the owner's `retry_chat`, allows the next continue. In memory only, as `limited`.
+6. **Protocol.** The three fields are of protocol 2: a connection of version 1 gets neither (`engine/net/src/version.rs`, as part 8's fields).
+7. **The app.** At the right of the buttons of the waiting chat's line, the switch "Automatically restart at <time>" (the format of `It resets at`; the time is `continues_at_ms`, else a minute after `resets_at_ms`, else none), which shows the chat's choice (else its organization's) and changes it for this chat. The dot of such a chat is not "needs you": it does not need the owner. **Codex** goes through the same rules: its reset comes from `account/rateLimits/updated`. The iPhone has no limit line yet.
+
+Not in this version: the setting "Longest wait" of TODO.md 23.3 (the owner asked for the weekly window, so every wait counts), and `autoContinueAtUsageLimit` off through `--settings`: Claude Code's own wait is for an interactive session, and a chat in stream mode ends its turn at the limit (9.2), so no chat continues twice. To check at the first real limit (TODO.md 23.5).
 
 ## 10. The usage dashboard (cards E47, A32)
 
@@ -319,7 +378,7 @@ The Rust names go to `engine/core/src/limits.rs`, the ones the app needs to `Lim
 | `PUSH_TIMEOUT` | 300 seconds | A push, with its hooks |
 | `PR_TITLE_MAX` | 256 characters | |
 | `PR_BODY_MAX_BYTES` | 65,536 | |
-| `PR_INTERVAL` | 60 seconds | Between two asks of the PRs of a project |
+| `PR_INTERVAL` | 30 seconds | Between two asks of the PRs of a project (60 until 25 Nov 2026, 5.6) |
 | `PR_LIST_MAX` | 200 | PRs of one ask |
 | `CHECKS_MAX` | 100 | Checks of one PR in the `git:` stream |
 | `LOST_LIST_MAX` | 1,000 | Entries of `lost` |

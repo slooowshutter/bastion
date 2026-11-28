@@ -35,6 +35,11 @@ message ClientMessage {
     // The device ends its own request while it waits for the answer of the
     // owner (CONTRACTS-7.md 4.4).
     PairCancel pair_cancel = 12;
+    // Part 11 (CONTRACTS-11.md 3.1). Protocol 2 only. The mic of a talk.
+    TalkAudio talk_audio = 13;
+    // Part 20 (CONTRACTS-8.md 20.3). Protocol 2 only. The answer to
+    // `speed_probe`.
+    SpeedEcho speed_echo = 14;
   }
 }
 
@@ -64,6 +69,12 @@ message HostMessage {
     PairPending pair_pending = 21;
     // The end of a pairing. The host closes the connection after it.
     PairResult pair_result = 22;
+    // Part 11 (CONTRACTS-11.md 3.1). Protocol 2 only. One event of a
+    // `talk:` stream.
+    TalkEvent talk_event = 23;
+    // Part 20 (CONTRACTS-8.md 20.3). Protocol 2 only. Sent only to a client
+    // whose `hello` set `echoes`.
+    SpeedProbe speed_probe = 24;
   }
 }
 
@@ -92,6 +103,10 @@ message Hello {
   // `token` and `resume` are then empty, and the host answers
   // `key_challenge` (CONTRACTS-7.md section 3).
   bytes client_nonce = 8;
+  // Part 20 (CONTRACTS-8.md 20.3). The client answers each `speed_probe`
+  // with a `speed_echo`. False: the host never sends it one, because an
+  // older app closes its connection on a frame that it does not know.
+  bool echoes = 9;
 }
 
 message Welcome {
@@ -241,6 +256,9 @@ message ResumeReset {
     SessionReset session = 7;
     // Part 4: for the `device` stream (CONTRACTS-4.md section 14).
     DeviceReset device = 8;
+    // Part 11: for a `talk:<talk_id>` stream (CONTRACTS-11.md 3.2). Protocol 2
+    // only.
+    TalkReset talk = 9;
   }
 }
 
@@ -291,6 +309,9 @@ message HostSnapshot {
   // Part 7: the pairing offer that lives, if any (CONTRACTS-7.md 4.5). Never
   // sent on a connection of protocol 1.
   PairOfferInfo pair_offer = 20;
+  // Part 17 (CONTRACTS-17.md 6.1, 7.6): the progress of every workspace that
+  // is not archived. Empty on a connection of protocol 1.
+  repeated WorkspaceProgress workspace_progress = 21;
 }
 
 // One change of the `host` stream. `seq` grows by 1.
@@ -329,7 +350,36 @@ message HostEvent {
     PairOfferInfo pair_offer_upserted = 30;
     // The offer ended, with the reason.
     PairOfferEnded pair_offer_ended = 31;
+    // Part 17 (CONTRACTS-17.md 3). The live steps of a command that takes
+    // long, such as `clone_project`. Not kept in the snapshot or the
+    // history. Never sent on a connection of protocol 1.
+    CommandSteps command_steps = 32;
+    // Part 17 (CONTRACTS-17.md 7.6): where a workspace is. Never sent on a
+    // connection of protocol 1.
+    WorkspaceProgress workspace_progress_upserted = 33;
   }
+}
+
+// The live steps of one command that takes long (CONTRACTS-17.md 3). Each
+// event holds the whole list, not a change.
+message CommandSteps {
+  // The `command_id` of the command that these steps belong to.
+  string command_id = 1;
+  // In their order. Every step of the command, PENDING until it starts.
+  repeated CommandStep steps = 2;
+  // The command ended: its `CommandResult` follows or came.
+  bool done = 3;
+}
+
+message CommandStep {
+  // A fixed ID among the steps of its command (CONTRACTS-17.md 3.1).
+  string id = 1;
+  StartStepState state = 2;
+  // One line for the owner, for example "Receiving objects 42% (1,204/2,866)".
+  // Empty while PENDING. When FAILED: the cause.
+  string detail = 3;
+  // Set when DONE or FAILED.
+  optional uint64 duration_ms = 4;
 }
 
 message TerminalRemoved {
@@ -484,6 +534,82 @@ message Command {
     // Search (CONTRACTS-9.md section 1). Protocol 2 only. Answers
     // `search_results`.
     SearchFiles search_files = 98;
+    // Part 10 (CONTRACTS-10.md): ideas, the voice agent, agent feedback.
+    SaveIdea save_idea = 99;
+    ListIdeas list_ideas = 100;
+    ListFeedback list_feedback = 101;
+    UpdateFeedback update_feedback = 102;
+    SetVoiceKey set_voice_key = 103;
+    StartVoice start_voice = 104;
+    ReadIdea read_idea = 105;
+    // Part 11 (CONTRACTS-11.md section 5): talks and voice settings.
+    // Protocol 2 only.
+    ListTalks list_talks = 106;
+    ReadTalk read_talk = 107;
+    ReadVoiceSettings read_voice_settings = 108;
+    SetVoiceSettings set_voice_settings = 109;
+    ListVoices list_voices = 110;
+    // Part 13 (CONTRACTS-13.md section 3): the database browser, read only.
+    // Protocol 2 only. Refused from the device `cli`.
+    // Answers `data_connections`.
+    ListDataConnections list_data_connections = 121;
+    // Answers `data_schema`.
+    ReadDataSchema read_data_schema = 122;
+    // Answers `data_structure`.
+    ReadDataStructure read_data_structure = 123;
+    // `read_data_rows`, `run_data_query` and `read_data_cell` answer
+    // `data_result`.
+    ReadDataRows read_data_rows = 124;
+    RunDataQuery run_data_query = 125;
+    ReadDataCell read_data_cell = 126;
+    // Answers `done`.
+    StopDataRun stop_data_run = 127;
+    // Part 15 (CONTRACTS-15.md section 3). Protocol 2 only. 111 to 120 are
+    // held by part 12, in another workspace.
+    PutIdeaPhoto put_idea_photo = 128;
+    ReadIdeaPhoto read_idea_photo = 129;
+    // Part 12 (CONTRACTS-12.md). Protocol 2 only.
+    ListChatStarts list_chat_starts = 111;
+    // Part 12, waves 2 and 3 (CONTRACTS-12.md sections 9 and 10). Protocol 2 only.
+    ListAgentInventory list_agent_inventory = 112;
+    AgentInventoryAction agent_inventory_action = 113;
+    FinishAgentSignIn finish_agent_sign_in = 114;
+    ListApprovalModes list_approval_modes = 115;
+    SetApprovalMode set_approval_mode = 116;
+    ListLogFiles list_log_files = 117;
+    LogFileAction log_file_action = 118;
+    SetLogSettings set_log_settings = 119;
+    ReadLogFile read_log_file = 120;
+    // Part 17 (CONTRACTS-17.md 7.4): answered with `done`. Protocol 2 only.
+    AnswerTestItem answer_test_item = 160;
+    // Part 18 (CONTRACTS-18.md). Protocol 2 only. 161 to 169 are left to
+    // parts of other workspaces.
+    ListVault list_vault = 170;
+    SetVaultKey set_vault_key = 171;
+    RemoveVaultKey remove_vault_key = 172;
+    BeginXLogin begin_x_login = 173;
+    FinishXLogin finish_x_login = 174;
+    SignOutX sign_out_x = 175;
+    ReadXAccount read_x_account = 176;
+    SyncX sync_x = 177;
+    ListXPosts list_x_posts = 178;
+    ReadXMedia read_x_media = 179;
+    StartBuild start_build = 180;
+    ListAsks list_asks = 181;
+    // Part 19 (CONTRACTS-8.md section 19): a server Mac that comes back by
+    // itself. Protocol 2 only. 190 to 194 are part 19's. `read_machine_health`
+    // and `set_keep_awake` answer `machine_health`; `restart_machine` and
+    // `cancel_restart` answer `machine_restart`. All but `read_machine_health`
+    // are refused from the device `cli`.
+    ReadMachineHealth read_machine_health = 190;
+    SetKeepAwake set_keep_awake = 191;
+    RestartMachine restart_machine = 192;
+    CancelRestart cancel_restart = 193;
+    // Part 20 (CONTRACTS-8.md section 20): the speed between the host and
+    // each device of its tailnet. Protocol 2 only. 200 to 204 are part 20's.
+    // `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
+    ReadTailnet read_tailnet = 200;
+    TestLink test_link = 201;
   }
 }
 
@@ -574,6 +700,59 @@ message CommandResult {
     // Search (CONTRACTS-9.md section 1). Protocol 2 only.
     // For search_files.
     SearchResults search_results = 65;
+    // Part 10 (CONTRACTS-10.md).
+    Idea idea = 66;
+    IdeaList ideas = 67;
+    FeedbackList feedback_list = 68;
+    Feedback feedback = 69;
+    VoiceSession voice_session = 70;
+    // Part 11 (CONTRACTS-11.md section 5).
+    TalkList talks = 71;
+    Talk talk = 72;
+    VoiceSettings voice_settings = 73;
+    VoiceList voices = 74;
+    // Part 13 (CONTRACTS-13.md section 3). Protocol 2 only.
+    // For list_data_connections.
+    DataConnectionList data_connections = 81;
+    // For read_data_schema.
+    DataSchema data_schema = 82;
+    // For read_data_structure.
+    DataStructure data_structure = 83;
+    // For read_data_rows, run_data_query and read_data_cell.
+    DataResult data_result = 84;
+    // Part 15 (CONTRACTS-15.md section 3). 75 to 80 are held by part 12,
+    // in another workspace.
+    // For put_idea_photo.
+    IdeaPhoto idea_photo = 85;
+    // For read_idea_photo.
+    IdeaPhotoData idea_photo_data = 86;
+    // Part 12 (CONTRACTS-12.md).
+    ChatStarts chat_starts = 75;
+    AgentInventory agent_inventory = 76;
+    AgentSignIn agent_sign_in = 77;
+    ApprovalModes approval_modes = 78;
+    LogFiles log_files = 79;
+    LogChunk log_chunk = 80;
+    // Part 18 (CONTRACTS-18.md). 87 to 109 are left to parts of other
+    // workspaces.
+    Vault vault = 110;
+    XLogin x_login = 111;
+    XAccount x_account = 112;
+    XSync x_sync = 113;
+    XPosts x_posts = 114;
+    XMediaChunk x_media_chunk = 115;
+    Ask ask = 116;
+    Asks asks = 117;
+    // Part 19 (CONTRACTS-8.md section 19). 125 to 129 are part 19's.
+    // For read_machine_health and set_keep_awake.
+    MachineHealth machine_health = 125;
+    // For restart_machine and cancel_restart.
+    MachineRestart machine_restart = 126;
+    // Part 20 (CONTRACTS-8.md section 20). 130 to 134 are part 20's.
+    // For read_tailnet.
+    Tailnet tailnet = 130;
+    // For test_link.
+    LinkTest link_test = 131;
   }
 }
 
@@ -681,6 +860,10 @@ message Organization {
   // Part 6: "automatic" (the default, also when empty) or "manual": the
   // change of account of a chat at a limit (CONTRACTS-6.md 9.2).
   string account_change = 8;
+  // To-do 23: "on" (the default, also when empty) or "off". On: a chat
+  // that waits at a limit continues by itself after the reset
+  // (CONTRACTS-6.md 9.4).
+  string continue_at_reset = 9;
 }
 
 // One login of one agent, for example the second Claude account. Part 2
@@ -1025,6 +1208,9 @@ message GitState {
   string pr_error = 8;
   // Commits of the branch that `origin/<branch>` does not have.
   uint32 unpushed = 9;
+  // Card E44c: files of the worktree that git names as changed, untracked
+  // ones included (CONTRACTS-6.md 5.6). Not sent on protocol 1.
+  uint32 uncommitted = 10;
 }
 
 // The next `git_event` has `seq + 1`.
@@ -1089,6 +1275,16 @@ message Chat {
   // Part 4: the chat whose `run_agent` call made this chat (CONTRACTS-4.md
   // section 13). Empty: a chat of the owner. Number 16 is part 5.
   string parent_chat_id = 17;
+  // To-do 23: in LIMIT_WAIT, when the engine continues the chat by itself
+  // (CONTRACTS-6.md 9.4). 0: it waits for the owner. Number 18 is part 14.
+  uint64 continues_at_ms = 19;
+  // To-do 23: this chat's own choice, "on" or "off", from the switch of
+  // its limit line. Empty: the choice of its organization.
+  string continue_at_reset = 20;
+  // To-do 24: the newest try of a model request that the agent retries now
+  // (CONTRACTS-3.md 5.11). Unset when it retries nothing. Number 18 is part
+  // 14, 19 and 20 are to-do 23.
+  ApiRetry retry = 21;
 }
 
 // The place of a record in the journal of its chat.
@@ -1470,6 +1666,28 @@ message RawEvent {
   string native_type = 1;
 }
 
+// To-do 24: one try of a model request that the agent retries by itself
+// (CONTRACTS-3.md 5.11). Stored. The next frame of the model ends the retry:
+// an item event, `turn_completed` or `session_exited`. Protocol 2 only.
+message ApiRetry {
+  // The try that comes next, from 1. 0: the agent gave no count.
+  uint32 attempt = 1;
+  // The tries that the agent makes in all. 0: not known.
+  uint32 max_retries = 2;
+  // The wait before that try. 0: not known (Codex does not say).
+  uint64 retry_delay_ms = 3;
+  // The HTTP status of the request that failed. 0: none, the connection
+  // broke before an answer.
+  uint32 error_status = 4;
+  // The error as the agent gave it: Claude's kind ("overloaded",
+  // "rate_limit"), or Codex's details. For the detail of the line.
+  string error = 5;
+  // The words of the agent for the line, when it has some: the text of a
+  // Codex `error` notification ("Reconnecting... 2/5"). Empty for Claude:
+  // the app makes its words from `error_status`.
+  string message = 6;
+}
+
 // One event of a chat (CONTRACTS-3.md section 5).
 message AgentEvent {
   // From 1, with no gap, for a stored event. 0: a transient event.
@@ -1499,6 +1717,12 @@ message AgentEvent {
     RawEvent raw = 26;
     // Part 4: this chat started a nested chat with `run_agent`.
     NestedRun nested_run = 27;
+    // Part 12: the steps of a start (CONTRACTS-12.md section 2). Transient
+    // while the start runs, stored once when it ends. Protocol 2 only.
+    StartSteps start_steps = 28;
+    // To-do 24: the agent retries a model request (CONTRACTS-3.md 5.11).
+    // Stored. Protocol 2 only.
+    ApiRetry api_retry = 29;
   }
 }
 
@@ -1539,6 +1763,9 @@ message UpdateChat {
   // Part 5: true forgets the session of the agent. The next process starts
   // a new one (CONTRACTS-5.md 5.5). Number 5 is part 6.
   optional bool new_session = 6;
+  // To-do 23 (CONTRACTS-6.md 9.4): the switch of the limit line, for this
+  // chat only. Number 7 is part 14.
+  optional bool continue_at_reset = 8;
 }
 
 message SendPrompt {
@@ -1798,6 +2025,17 @@ message PullRequest {
   uint32 checks_passed = 5;
   uint32 checks_failed = 6;
   uint32 checks_pending = 7;
+  // Card E44c: GitHub says the open PR cannot merge because of conflicts
+  // with its base (`mergeable` is `CONFLICTING`, CONTRACTS-6.md 5.6). Not
+  // sent on protocol 1.
+  bool conflicts = 9;
+  // Part 17 (CONTRACTS-17.md 8.2): GitHub's `reviewDecision` ("APPROVED",
+  // "CHANGES_REQUESTED", "REVIEW_REQUIRED") or empty when no review is
+  // required. Not sent on protocol 1.
+  string review_decision = 20;
+  // Part 17: GitHub's `mergeStateStatus`, for example "BEHIND", "CLEAN",
+  // "BLOCKED", or empty. Not sent on protocol 1.
+  string merge_state = 21;
 }
 
 message PreviewArchive {
@@ -2074,6 +2312,11 @@ message OpenAgentLogin {
 
 message ListModels {
   string chat_id = 1;
+  // Only read when `chat_id` is empty: the models of this agent entry for
+  // a chat not started yet (the new-chat picker, the default of Settings).
+  // The host holds every list, Claude's too, so a new model needs no app
+  // update (25 Nov 2026).
+  string agent_id = 2;
 }
 
 message ModelChoice {
@@ -2081,6 +2324,8 @@ message ModelChoice {
   string id = 1;
   string name = 2;
   bool is_default = 3;
+  // One short line under the name in the picker ("Deep work"). Empty: none.
+  string note = 4;
 }
 
 message ModelList {
@@ -2261,6 +2506,12 @@ message SetMcpSecret {
   string slot = 2;
   // At most SECRET_MAX_BYTES. Empty: the secret is removed.
   string value = 3;
+  // Where the secret goes, as the client showed it: the server's `url` for
+  // "header" and "oauth", its `command[0]` for an "env:" slot. When set and
+  // the server no longer matches (another device changed it meanwhile), the
+  // host refuses with FAILED_PRECONDITION, so a secret meant for one site
+  // never reaches another. Empty (an older client): not checked.
+  string seen_target = 4;
 }
 
 // Starts an OAuth login of a server (CONTRACTS-4.md 8.2). The result is `mcp_login`.
@@ -3078,4 +3329,1555 @@ message SearchRange {
   uint32 start = 1;
   // Not included.
   uint32 end = 2;
+}
+
+// ==================================================================== part 10
+// Ideas, the voice agent and agent feedback (CONTRACTS-10.md).
+
+// Saves one idea. Saving the same `idea_id` again changes nothing and
+// answers the idea as stored, so a device can retry after a lost answer.
+// Part 15: unless `edited_ms` is above the stored one, which saves an edit
+// (CONTRACTS-15.md 2.2).
+message SaveIdea {
+  // Made by the device: a UUID, lower case.
+  string idea_id = 1;
+  // One line.
+  string title = 2;
+  // The points, in the owner's words.
+  string body = 3;
+  // The agent's summary. May be empty.
+  string summary = 4;
+  // The whole talk, one "Owner: …" or "Agent: …" line for each turn. May be
+  // empty.
+  string transcript = 5;
+  // "voice" or "typed".
+  string source = 6;
+  // When the device saved it, in milliseconds since 1970.
+  int64 created_ms = 7;
+  // Part 15 (CONTRACTS-15.md 2.2). 0 for an idea never changed; else when
+  // the owner last changed it on a device, in milliseconds since 1970.
+  int64 edited_ms = 8;
+  // Part 15. An `http` or `https` link that the idea is about, or empty.
+  string url = 9;
+  // Part 15. The photos of the idea, in their order. Each was sent first
+  // with `put_idea_photo`.
+  repeated string photo_ids = 10;
+}
+
+// The ideas, newest first, each with an empty `transcript` (CONTRACTS-10.md
+// 2.2).
+message ListIdeas {}
+
+// One idea with its transcript. The answer is `idea`.
+message ReadIdea {
+  string idea_id = 1;
+}
+
+message Idea {
+  string idea_id = 1;
+  string title = 2;
+  string body = 3;
+  string summary = 4;
+  string transcript = 5;
+  string source = 6;
+  int64 created_ms = 7;
+  // The device that saved it.
+  string device_id = 8;
+  // Part 11: the talk it was said in (CONTRACTS-11.md 2.2). Empty for a
+  // typed idea and for an idea of version 1.
+  string talk_id = 9;
+  // Part 15 (CONTRACTS-15.md 2.2). 0 for an idea never changed.
+  int64 edited_ms = 10;
+  // Part 15. A link, or empty.
+  string url = 11;
+  // Part 15. The photos, in their order, with no bytes.
+  repeated IdeaPhoto photos = 12;
+}
+
+message IdeaList {
+  // Newest first, by `created_ms`.
+  repeated Idea ideas = 1;
+}
+
+enum FeedbackKind {
+  FEEDBACK_KIND_UNSPECIFIED = 0;
+  // A tool the agent needed and did not have.
+  FEEDBACK_KIND_MISSING_TOOL = 1;
+  // A screen, a tool or a flow that got in its way.
+  FEEDBACK_KIND_BAD_DESIGN = 2;
+  // Something failed.
+  FEEDBACK_KIND_ERROR = 3;
+}
+
+enum FeedbackState {
+  FEEDBACK_STATE_UNSPECIFIED = 0;
+  FEEDBACK_STATE_NEW = 1;
+  // The owner took it: it becomes a to-do or a card.
+  FEEDBACK_STATE_ACCEPTED = 2;
+  FEEDBACK_STATE_DROPPED = 3;
+}
+
+// One feedback, sent by an agent with the hub tool `send_feedback`.
+message Feedback {
+  string feedback_id = 1;
+  FeedbackKind kind = 2;
+  string title = 3;
+  string details = 4;
+  FeedbackState state = 5;
+  // The chat of the agent that sent it.
+  string chat_id = 6;
+  // Empty for a chat with no workspace.
+  string workspace_id = 7;
+  string project_id = 8;
+  // The agent of the chat, as in `Chat.agent`.
+  string agent = 9;
+  // The model of the chat when it sent it. May be empty.
+  string model = 10;
+  int64 created_ms = 11;
+}
+
+// Every feedback, newest first.
+message ListFeedback {}
+
+message FeedbackList {
+  // Newest first, by `created_ms`.
+  repeated Feedback feedback = 1;
+}
+
+// The owner moves one feedback to a state. The answer is the feedback.
+message UpdateFeedback {
+  string feedback_id = 1;
+  // Not UNSPECIFIED.
+  FeedbackState state = 2;
+}
+
+// The ElevenLabs key and agent of this engine. Kept on the host, never sent
+// to a device. An empty `api_key` turns voice off and removes both.
+message SetVoiceKey {
+  // Never logged, never in a reply.
+  string api_key = 1;
+  // The ElevenLabs agent that the app talks to.
+  string agent_id = 2;
+}
+
+// Starts one talk with the voice agent: the engine asks ElevenLabs for a
+// signed address of the agent and answers it. With no key: NOT_FOUND.
+message StartVoice {}
+
+message VoiceSession {
+  // The signed `wss://` address that the app opens as it is. Short-lived.
+  string signed_url = 1;
+}
+
+// ==================================================================== part 11
+// The voice agent, version 2: the host runs the talk (CONTRACTS-11.md).
+
+// The mic of a talk, on the handle of its `talk:` subscription: PCM 16 kHz,
+// 16 bit little endian, mono. The phone sends 100 ms at a time.
+message TalkAudio {
+  uint32 handle = 1;
+  bytes pcm = 2;
+}
+
+// The answer to a `talk:` subscribe once ElevenLabs answered: the part runs.
+message TalkReset {
+  string talk_id = 1;
+  string conversation_id = 2;
+  // 1 for a new talk, then 2, 3… for each resume.
+  uint32 part = 3;
+}
+
+// One event of a `talk:` stream.
+message TalkEvent {
+  uint32 handle = 1;
+  oneof event {
+    // The agent's speech, PCM 16 kHz, 16 bit little endian, mono.
+    bytes audio = 2;
+    // A new line, or a line that ElevenLabs corrected (the same seq).
+    TalkLine line = 3;
+    // The owner spoke over the agent: stop playing at once.
+    TalkInterruption interruption = 4;
+    // The agent saved an idea (no transcript).
+    Idea idea_saved = 5;
+    // The last event of the part. Nothing more comes on the handle.
+    TalkEnded ended = 6;
+  }
+}
+
+message TalkInterruption {}
+
+message TalkLine {
+  // From 1, on across the parts of a talk.
+  uint32 seq = 1;
+  // "owner" or "agent".
+  string who = 2;
+  string text = 3;
+  int64 at_ms = 4;
+  uint32 part = 5;
+}
+
+enum TalkEndReason {
+  // The part runs.
+  TALK_END_REASON_UNSPECIFIED = 0;
+  // Stop on the phone (unsubscribe).
+  TALK_END_REASON_STOPPED = 1;
+  // The agent ended it (end_call, its silence or time limit).
+  TALK_END_REASON_AGENT = 2;
+  // The connection of the phone ended, or no audio for TALK_NO_AUDIO_END.
+  TALK_END_REASON_PHONE_LOST = 3;
+  TALK_END_REASON_ELEVENLABS_LOST = 4;
+  // Another talk started or resumed on this host.
+  TALK_END_REASON_REPLACED = 5;
+  TALK_END_REASON_ENGINE_STOPPED = 6;
+  TALK_END_REASON_FAILED = 7;
+}
+
+message TalkEnded {
+  TalkEndReason reason = 1;
+  // One line for the owner when reason is FAILED or ELEVENLABS_LOST.
+  string message = 2;
+}
+
+// The talks, newest first by the start of their last part.
+message ListTalks {}
+
+// One whole talk. The answer is `talk`.
+message ReadTalk {
+  string talk_id = 1;
+}
+
+message Talk {
+  string talk_id = 1;
+  // The device that started it.
+  string device_id = 2;
+  int64 started_ms = 3;
+  // ElevenLabs' title of the first part; empty until then.
+  string title = 4;
+  // The first line of the owner, cut to TALK_FIRST_LINE_MAX_BYTES.
+  string first_line = 5;
+  uint32 idea_count = 6;
+  // The time talked: the sum of the lengths of the parts (a part that runs
+  // counts until now).
+  int64 length_ms = 7;
+  // read_talk: every part. list_talks: the last part only.
+  repeated TalkPart parts = 8;
+  // read_talk only, in seq order.
+  repeated TalkLine lines = 9;
+  // read_talk only, oldest first, each with an empty transcript.
+  repeated Idea ideas = 10;
+}
+
+message TalkPart {
+  uint32 part = 1;
+  string conversation_id = 2;
+  string device_id = 3;
+  int64 started_ms = 4;
+  // 0 while it runs.
+  int64 ended_ms = 5;
+  TalkEndReason end_reason = 6;
+  // From ElevenLabs after the end; empty until then.
+  string summary = 7;
+}
+
+message TalkList {
+  repeated Talk talks = 1;
+}
+
+// The voice settings of this host. The answer is `voice_settings`.
+message ReadVoiceSettings {}
+
+// Replaces the voice settings of this host. The answer is `voice_settings`.
+message SetVoiceSettings {
+  // "keep", "little", "more" or "most".
+  string music = 1;
+  string voice_id = 2;
+  string voice_name = 3;
+}
+
+message VoiceSettings {
+  // How far the phone lowers other apps' audio while someone speaks:
+  // "keep", "little", "more" or "most".
+  string music = 1;
+  // The ElevenLabs voice of the agent.
+  string voice_id = 2;
+  string voice_name = 3;
+  // False: nothing stored yet, these are the defaults.
+  bool stored = 4;
+}
+
+// The voices of the ElevenLabs account of this host's key.
+message ListVoices {}
+
+message Voice {
+  string voice_id = 1;
+  string name = 2;
+  string description = 3;
+  // A public MP3 that plays with no key. May be empty.
+  string preview_url = 4;
+}
+
+message VoiceList {
+  repeated Voice voices = 1;
+}
+
+// ==================================================================== part 15
+// Ideas on the iPhone, version 2 (CONTRACTS-15.md): photos of an idea.
+
+// One photo of an idea, sent before the `save_idea` that lists it. Sending
+// the same `photo_id` again changes nothing. The answer is `idea_photo`.
+message PutIdeaPhoto {
+  // Made by the device: a UUID, lower case.
+  string photo_id = 1;
+  // The idea that will list it. It need not be stored yet.
+  string idea_id = 2;
+  // "image/jpeg".
+  string media_type = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  // At most IDEA_PHOTO_MAX_BYTES.
+  bytes data = 6;
+}
+
+// One photo, with no bytes.
+message IdeaPhoto {
+  string photo_id = 1;
+  string media_type = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  // The size of `data`.
+  uint32 bytes = 5;
+}
+
+// The bytes of one photo. The answer is `idea_photo_data`.
+message ReadIdeaPhoto {
+  string photo_id = 1;
+}
+
+message IdeaPhotoData {
+  string photo_id = 1;
+  string media_type = 2;
+  bytes data = 3;
+}
+
+// ==================================================================== part 13
+// The database browser: the Postgres databases and SQLite files that the
+// engine finds in a workspace, read only (CONTRACTS-13.md). Every message
+// here exists in protocol 2 only: none travels on a connection of protocol 1
+// (CONTRACTS-13.md section 9).
+
+// The databases of a workspace, by the finder (CONTRACTS-13.md section 2,
+// 3.2). It reads files on the host and opens no database. Its answer, with
+// the passwords, stays in the engine for the workspace. The result is
+// `data_connections`.
+message ListDataConnections {
+  string workspace_id = 1;
+}
+
+// The namespaces, tables, views and columns of one connection
+// (CONTRACTS-13.md 3.5). The result is `data_schema`.
+message ReadDataSchema {
+  string workspace_id = 1;
+  // A `DataConnection.connection_id` of the last `data_connections`.
+  string connection_id = 2;
+  // True: read the schema again. False: a kept schema answers with no query.
+  bool refresh = 3;
+}
+
+// Everything about one table or view of the kept schema (CONTRACTS-13.md
+// 3.6). The result is `data_structure`.
+message ReadDataStructure {
+  string workspace_id = 1;
+  string connection_id = 2;
+  // As in `DataNamespace.name`.
+  string namespace = 3;
+  // As in `DataObject.name`.
+  string name = 4;
+}
+
+// One page of a table or view (CONTRACTS-13.md 3.7). The result is
+// `data_result`, with at most DATA_PAGE_ROWS rows.
+message ReadDataRows {
+  string workspace_id = 1;
+  string connection_id = 2;
+  // Made by the client: a UUID in lower case. `stop_data_run` stops the run
+  // by it.
+  string run_id = 3;
+  string namespace = 4;
+  string name = 5;
+  // A column of the object, to sort by. Empty: the primary key's order.
+  string sort_column = 6;
+  // With `sort_column`: descending.
+  bool descending = 7;
+  // At most DATA_FILTERS_MAX, joined by AND.
+  repeated DataFilter filters = 8;
+  // Rows to skip: the next page asks `offset` + DATA_PAGE_ROWS.
+  uint64 offset = 9;
+}
+
+// One console statement (CONTRACTS-13.md 3.8). The result is `data_result`,
+// with at most DATA_QUERY_ROWS_MAX rows.
+message RunDataQuery {
+  string workspace_id = 1;
+  string connection_id = 2;
+  // Made by the client: a UUID in lower case.
+  string run_id = 3;
+  // 1 to DATA_SQL_MAX_BYTES bytes after trimming, no NUL. Run read only.
+  string sql = 4;
+}
+
+// The full value of one cell, cut at DATA_CELL_FULL_MAX_BYTES
+// (CONTRACTS-13.md 3.9). The object needs a primary key. The result is
+// `data_result`: one column, one row (none when the row is gone).
+message ReadDataCell {
+  string workspace_id = 1;
+  string connection_id = 2;
+  // Made by the client: a UUID in lower case.
+  string run_id = 3;
+  string namespace = 4;
+  string name = 5;
+  // The column of the cell.
+  string column = 6;
+  // The text of each primary key column of the row, in key order.
+  repeated string key = 7;
+}
+
+// Stops the run `run_id` of `read_data_rows`, `run_data_query` or
+// `read_data_cell` (CONTRACTS-13.md 3.10). Answers `done` at once, also for
+// an unknown or ended run; the run answers on its own, with the statement
+// error.
+message StopDataRun {
+  string run_id = 1;
+}
+
+enum DataKind {
+  DATA_KIND_UNSPECIFIED = 0;
+  DATA_KIND_POSTGRES = 1;
+  DATA_KIND_SQLITE = 2;
+}
+
+// Where the data lives (CONTRACTS-13.md 2.6). Every tag is read only in
+// part 13.
+enum DataTag {
+  DATA_TAG_UNSPECIFIED = 0;
+  // `localhost`, `127.0.0.1`, `::1`, a Unix socket folder, and every SQLite
+  // file.
+  DATA_TAG_LOCAL = 1;
+  // Any other host.
+  DATA_TAG_REMOTE = 2;
+  // The path or the key of a source holds "prod", with no regard to case.
+  // The app draws a red frame around the Data tab.
+  DATA_TAG_PRODUCTION = 3;
+}
+
+enum DataObjectKind {
+  DATA_OBJECT_KIND_UNSPECIFIED = 0;
+  // A table; a partitioned table of Postgres too.
+  DATA_OBJECT_KIND_TABLE = 1;
+  DATA_OBJECT_KIND_VIEW = 2;
+  DATA_OBJECT_KIND_MATERIALIZED_VIEW = 3;
+  DATA_OBJECT_KIND_FOREIGN_TABLE = 4;
+}
+
+// The operator of a `DataFilter` (CONTRACTS-13.md 3.7 rule 3).
+enum DataFilterOp {
+  DATA_FILTER_OP_UNSPECIFIED = 0;
+  DATA_FILTER_OP_EQUAL = 1;
+  DATA_FILTER_OP_NOT_EQUAL = 2;
+  DATA_FILTER_OP_LESS = 3;
+  DATA_FILTER_OP_GREATER = 4;
+  // The value is in the column's text, with no regard to case.
+  DATA_FILTER_OP_CONTAINS = 5;
+  // The column's text starts with the value.
+  DATA_FILTER_OP_STARTS_WITH = 6;
+  // `value` is not read.
+  DATA_FILTER_OP_IS_NULL = 7;
+  // `value` is not read.
+  DATA_FILTER_OP_NOT_NULL = 8;
+}
+
+message DataConnectionList {
+  // Postgres connections in the walk order of their first source, then
+  // SQLite files in path order. At most DATA_CONNECTIONS_MAX.
+  repeated DataConnection connections = 1;
+  // True: the finder found more than DATA_CONNECTIONS_MAX.
+  bool cut = 2;
+}
+
+// One database that the finder found (CONTRACTS-13.md 2.7). Never a
+// password, a query string or any other value of an env file.
+message DataConnection {
+  // The first 16 hex digits of a SHA-256 of what names the database: the same
+  // database gets the same ID in every run.
+  string connection_id = 1;
+  DataKind kind = 2;
+  // The database's name; for SQLite, the file's name.
+  string name = 3;
+  // `postgres://<user>:••••@<host>:<port>/<database>` with no query string
+  // (no `:••••` when there is no password, a Unix socket folder in brackets
+  // as the host); for SQLite, its path relative to the workspace.
+  string address = 4;
+  DataTag tag = 5;
+  // Every file and key where it was found, in walk order.
+  repeated DataSource sources = 6;
+}
+
+message DataSource {
+  // Relative to the folder of the workspace, with "/" between parts.
+  string path = 1;
+  // The key of the env file. Empty for a SQLite file and
+  // `supabase/config.toml`.
+  string key = 2;
+}
+
+message DataSchema {
+  // `PostgreSQL <server_version>` or `SQLite <sqlite_version()>`.
+  string server = 1;
+  // Postgres: every namespace but the system ones, `public` first, then by
+  // name. SQLite: one namespace, `main`.
+  repeated DataNamespace namespaces = 2;
+  // True: the engine stopped at DATA_SCHEMA_OBJECTS_MAX objects or
+  // DATA_RESULT_BYTES (CONTRACTS-13.md 3.5).
+  bool cut = 3;
+}
+
+message DataNamespace {
+  string name = 1;
+  // Tables, views, materialized views and foreign tables, by name. A
+  // partition of Postgres is left out; its parent stays.
+  repeated DataObject objects = 2;
+  // Postgres only.
+  repeated DataEnum enums = 3;
+}
+
+message DataObject {
+  string name = 1;
+  DataObjectKind kind = 2;
+  // True when `row_estimate` holds the server's estimate (Postgres
+  // `reltuples`); false when the table was never analyzed, and for SQLite.
+  bool has_estimate = 3;
+  // Never a `count`.
+  uint64 row_estimate = 4;
+  string comment = 5;
+  // In the table's order.
+  repeated DataColumn columns = 6;
+}
+
+message DataColumn {
+  string name = 1;
+  // Postgres: `format_type`. SQLite: the declared type as written, may be
+  // empty.
+  string type = 2;
+  bool nullable = 3;
+  // The default as SQL text. Empty: none.
+  string default_value = 4;
+  // The column's position in the primary key, from 1. 0: not in it.
+  uint32 key_position = 5;
+  string comment = 6;
+}
+
+// An enum type of Postgres, which a column's type can be.
+message DataEnum {
+  string name = 1;
+  // In their order.
+  repeated string labels = 2;
+}
+
+// Everything about one table or view (CONTRACTS-13.md 3.6).
+message DataStructure {
+  // As in the schema, with its columns.
+  DataObject object = 1;
+  // Postgres: the constraint's name. SQLite: empty.
+  string primary_key_name = 2;
+  // The foreign keys from this table.
+  repeated DataForeignKey keys_out = 3;
+  // The foreign keys to this table, from any table.
+  repeated DataForeignKey keys_in = 4;
+  repeated DataIndex indexes = 5;
+  // Postgres only: name and `pg_get_constraintdef`.
+  repeated DataNamedText checks = 6;
+  // Name and definition.
+  repeated DataNamedText triggers = 7;
+  // Postgres: row level security is on (`relrowsecurity`). SQLite: false.
+  bool row_security = 8;
+  // Postgres: it holds for the table's owner too (`relforcerowsecurity`).
+  bool row_security_forced = 9;
+  // Postgres only.
+  repeated DataPolicy policies = 10;
+  // True when the three sizes are set: Postgres tables and materialized
+  // views.
+  bool has_size = 11;
+  // In bytes: `pg_total_relation_size`.
+  uint64 total_bytes = 12;
+  // In bytes: `pg_relation_size`.
+  uint64 table_bytes = 13;
+  // In bytes: `pg_indexes_size`.
+  uint64 index_bytes = 14;
+  // Postgres: a view's `pg_get_viewdef`. SQLite: the `CREATE` statement.
+  string definition = 15;
+}
+
+message DataForeignKey {
+  string name = 1;
+  string from_namespace = 2;
+  string from_name = 3;
+  repeated string from_columns = 4;
+  string to_namespace = 5;
+  string to_name = 6;
+  // In the order of `from_columns`.
+  repeated string to_columns = 7;
+  // As SQL words: `CASCADE`, `NO ACTION`…
+  string on_update = 8;
+  string on_delete = 9;
+}
+
+message DataIndex {
+  string name = 1;
+  // Postgres: `pg_get_indexdef`. SQLite: the `sql` of `sqlite_schema`, empty
+  // for an automatic index.
+  string definition = 2;
+  bool unique = 3;
+  // The index of the primary key.
+  bool primary = 4;
+}
+
+// A check or a trigger: its name and its SQL.
+message DataNamedText {
+  string name = 1;
+  string definition = 2;
+}
+
+// A row level security policy of Postgres.
+message DataPolicy {
+  string name = 1;
+  // False: restrictive.
+  bool permissive = 2;
+  // The command that it covers.
+  string command = 3;
+  repeated string roles = 4;
+  // The `USING` expression. Empty: none.
+  string using = 5;
+  // The `WITH CHECK` expression. Empty: none.
+  string with_check = 6;
+}
+
+// One filter of `read_data_rows` (CONTRACTS-13.md 3.7 rule 3).
+message DataFilter {
+  // A column of the object.
+  string column = 1;
+  // Not UNSPECIFIED.
+  DataFilterOp op = 2;
+  // At most DATA_FILTER_VALUE_MAX_BYTES, no NUL. Not read for IS_NULL and
+  // NOT_NULL.
+  string value = 3;
+}
+
+// The answer of `read_data_rows`, `run_data_query` and `read_data_cell`
+// (CONTRACTS-13.md 3.7 to 3.9, 3.11).
+message DataResult {
+  repeated DataResultColumn columns = 1;
+  // Each with one cell for each column, in order.
+  repeated DataRow rows = 2;
+  // True: more rows follow (a next page, or a console result cut at its
+  // cap).
+  bool more = 3;
+  // The time that the run took, in milliseconds.
+  uint32 elapsed_ms = 4;
+  // The command tag of the last statement (`SELECT 200`, `EXPLAIN`).
+  string tag = 5;
+  // Set when the statement failed. A failed statement is not an error of
+  // the command.
+  DataQueryError error = 6;
+  // A note for the owner, as "Only the first result is shown." Empty: none.
+  string notice = 7;
+}
+
+message DataResultColumn {
+  string name = 1;
+  // From the schema, or the declared type that SQLite knows. Empty for a
+  // Postgres console result: the simple protocol gives no type.
+  string type = 2;
+}
+
+message DataRow {
+  repeated DataCell cells = 1;
+}
+
+// One value (CONTRACTS-13.md 3.11): the server's text form.
+message DataCell {
+  // Cut at a character boundary to DATA_CELL_MAX_BYTES
+  // (DATA_CELL_FULL_MAX_BYTES for `read_data_cell`). Empty for NULL.
+  string text = 1;
+  // NULL: so an empty string and NULL differ.
+  bool is_null = 2;
+  // `text` is cut: the value is longer.
+  bool cut = 3;
+  // The full length of the value, in bytes.
+  uint64 bytes = 4;
+}
+
+// A statement that failed (CONTRACTS-13.md 3.11).
+message DataQueryError {
+  string message = 1;
+  // Postgres's detail. Empty: none.
+  string detail = 2;
+  // Postgres's hint. Empty: none.
+  string hint = 3;
+  // 1-based character in the statement. 0: none.
+  uint32 position = 4;
+  // Postgres: the SQLSTATE. SQLite: its extended result code.
+  string code = 5;
+}
+
+// ==================================================================== part 12
+// The start of a chat, step by step (CONTRACTS-12.md).
+
+enum StartStepState {
+  START_STEP_STATE_UNSPECIFIED = 0;
+  START_STEP_STATE_PENDING = 1;
+  START_STEP_STATE_RUNNING = 2;
+  START_STEP_STATE_DONE = 3;
+  START_STEP_STATE_FAILED = 4;
+}
+
+// A hook, an MCP server or a retry of one step (CONTRACTS-12.md 2.2, 2.4).
+message StartStepChild {
+  // A hook: its plugin ("stripe"). A server: its name. A retry:
+  // "Retry <attempt> of <max_retries>". At most START_CHILD_TEXT_MAX_BYTES.
+  string name = 1;
+  // A hook: "ok" or "failed". A server: "connected", "needs_auth", "failed",
+  // "pending" or another status of `system/init`. A retry: "retry".
+  string status = 2;
+  optional uint64 duration_ms = 3;
+  // A failed server: its error code ("ENOENT"). A retry: "401
+  // authentication_failed". Never a URL, a header, a path or free text.
+  string detail = 4;
+}
+
+message StartStep {
+  // "prepare", "spawn", "hooks", "checkpoint", "mcp" or "first_reply".
+  string id = 1;
+  StartStepState state = 2;
+  // From `StartSteps.started_ms` to the start of this step. 0 while PENDING.
+  uint64 offset_ms = 3;
+  // Set when DONE or FAILED.
+  optional uint64 duration_ms = 4;
+  // "spawn": the agent version once known. Else empty.
+  string detail = 5;
+  // At most START_CHILDREN_MAX.
+  repeated StartStepChild children = 6;
+}
+
+message StartSteps {
+  // UUID v4 in lower case, the same in every event of one start.
+  string start_id = 1;
+  // Wall clock when the start began, milliseconds since 1970 UTC.
+  uint64 started_ms = 2;
+  // Always the six steps, in the order of CONTRACTS-12.md 2.2.
+  repeated StartStep steps = 3;
+  // The start ended: the first output came, or it failed or was stopped.
+  bool done = 4;
+  // Set when `done`.
+  optional uint64 total_ms = 5;
+  // The `mcp_servers` of `system/init` by status. 0 until it came.
+  uint32 mcp_connected = 6;
+  uint32 mcp_needs_auth = 7;
+  uint32 mcp_failed = 8;
+  uint32 mcp_other = 9;
+}
+
+// The starts of one chat, or of every chat of the host (CONTRACTS-12.md 4.2).
+message ListChatStarts {
+  // Empty: every chat of the host.
+  string chat_id = 1;
+  // 0 or above CHAT_STARTS_LIST_MAX: CHAT_STARTS_LIST_MAX.
+  uint32 limit = 2;
+}
+
+message ChatStart {
+  string chat_id = 1;
+  string workspace_id = 2;
+  string account = 3;
+  string agent = 4;
+  string agent_version = 5;
+  string host = 6;
+  // "ok", "failed" or "stopped".
+  string outcome = 7;
+  // The final steps, `done` true.
+  StartSteps steps = 8;
+}
+
+message ChatStarts {
+  // Newest first, by `steps.started_ms`.
+  repeated ChatStart starts = 1;
+}
+
+// ------------------------------------------------- part 12, waves 2 and 3
+// What each agent loads (CONTRACTS-12.md 9.1 to 9.4).
+
+message ListAgentInventory {
+  // An agent entry ID. Empty: "claude".
+  string agent = 1;
+  // Empty: the first account of the organization for that agent.
+  string account = 2;
+  string organization_id = 3;
+  // Empty: the home folder of the host user. Else that workspace's folder.
+  string workspace_id = 4;
+  // False: the last inventory of the same keys when younger than
+  // INVENTORY_FRESH.
+  bool refresh = 5;
+}
+
+message AgentServer {
+  // As the agent names it.
+  string name = 1;
+  // "connected", "needs_auth", "failed", "pending", "disabled", "off" (turned
+  // off in Bastion), "configured" (Codex, OpenCode), or another status.
+  string status = 2;
+  // Every place it was found: "user", "project", "local", "plugin",
+  // "claudeai", "codex", "opencode".
+  repeated string sources = 3;
+  // Every plugin ID that ships it.
+  repeated string plugins = 4;
+  // "stdio", "http", "sse", "claudeai-proxy", or another.
+  string transport = 5;
+  // The host of its URL. Never the path, the query or a header.
+  string url_host = 6;
+  // A failed server: the code of its error ("ENOENT"). Never free text.
+  string error_code = 7;
+  uint32 tool_count = 8;
+  // The owner turned it off in Bastion (9.4).
+  bool off = 9;
+  // Bastion's own list has a server of the same name, or URL host and path.
+  bool in_bastion = 10;
+  // "Give to every agent" can copy it.
+  bool copyable = 11;
+}
+
+message AgentPlugin {
+  // "<name>@<marketplace>".
+  string id = 1;
+  string version = 2;
+  bool enabled = 3;
+  // Copied from the claude.ai organization of the account.
+  bool synced = 4;
+  // "user", "project", "local".
+  string scope = 5;
+  repeated string skills = 6;
+  // Hook events: "SessionStart", "PostToolUse", …
+  repeated string hooks = 7;
+  repeated string servers = 8;
+  uint32 agents = 9;
+}
+
+message AgentSkill {
+  string name = 1;
+  // "user", "project", "plugin:<id>".
+  string source = 2;
+  // Relative: "~/.claude/skills/<name>" or "<workspace>/.claude/skills/<name>".
+  string folder = 3;
+}
+
+message AgentHook {
+  // "SessionStart", …
+  string event = 1;
+  // "plugin:<id>", "user" (the account's settings.json) or "project".
+  string source = 2;
+}
+
+message AgentInventory {
+  string agent = 1;
+  string account = 2;
+  string workspace_id = 3;
+  // When the engine read it, milliseconds since 1970 UTC.
+  uint64 read_ms = 4;
+  string agent_version = 5;
+  repeated AgentServer servers = 6;
+  repeated AgentPlugin plugins = 7;
+  repeated AgentSkill skills = 8;
+  repeated AgentHook hooks = 9;
+  // Empty, or a fixed text: what could not be read.
+  string error = 10;
+}
+
+message AgentInventoryAction {
+  string agent = 1;
+  string account = 2;
+  string organization_id = 3;
+  string workspace_id = 4;
+  oneof action {
+    // A server name.
+    string server_off = 10;
+    string server_on = 11;
+    string reconnect = 12;
+    string sign_in = 13;
+    string sign_out = 14;
+    string give_to_every_agent = 15;
+    // A plugin ID.
+    string plugin_off = 16;
+    string plugin_on = 17;
+  }
+  // sign_in: the port of the app's catcher on 127.0.0.1 of the Mac in front.
+  uint32 redirect_port = 20;
+}
+
+message AgentSignIn {
+  // UUID v4, made by the host.
+  string flow_id = 1;
+  // The page that the app opens in the browser.
+  string authorize_url = 2;
+  // After this time (host clock) `finish_agent_sign_in` is refused.
+  uint64 expires_ms = 3;
+  // The redirect is not to the app's catcher: the app asks the owner to
+  // paste the address of the page that did not load.
+  bool paste = 4;
+}
+
+message FinishAgentSignIn {
+  string flow_id = 1;
+  // The whole address the browser was sent to.
+  string callback_url = 2;
+}
+
+// The approval mode of each agent (CONTRACTS-12.md 9.6).
+
+enum ApprovalMode {
+  APPROVAL_MODE_UNSPECIFIED = 0;
+  // The agent runs commands, edits and tools without asking. The default.
+  APPROVAL_MODE_AUTO = 1;
+  // Bastion shows a card before each one.
+  APPROVAL_MODE_ASK = 2;
+}
+
+message AgentApprovalMode {
+  // An agent entry ID.
+  string agent = 1;
+  ApprovalMode mode = 2;
+}
+
+message ListApprovalModes {}
+
+message SetApprovalMode {
+  string agent = 1;
+  // Not UNSPECIFIED.
+  ApprovalMode mode = 2;
+}
+
+message ApprovalModes {
+  repeated AgentApprovalMode modes = 1;
+}
+
+// The logs (CONTRACTS-12.md section 10).
+
+message LogFile {
+  // The kind and the path under the root: stable across calls.
+  string id = 1;
+  // "engine_log", "engine_err", "engine_out", "keeper_log", "keeper_err",
+  // "keeper_out", "claude_debug", "terminal_log", "chat_journal", "database".
+  string kind = 2;
+  // Absolute, on the host.
+  string path = 3;
+  uint64 size = 4;
+  uint64 modified_ms = 5;
+  // Written in the last LOG_WRITING_WINDOW.
+  bool writing = 6;
+  // How many files the entry groups.
+  uint32 files = 7;
+  // A chat's entry: its chat.
+  string chat_id = 8;
+  bool deletable = 9;
+  bool clearable = 10;
+}
+
+message LogRetention {
+  string kind = 1;
+  // 0: no limit.
+  uint32 keep_days = 2;
+  uint32 keep_mb = 3;
+}
+
+message LogFiles {
+  repeated LogFile files = 1;
+  uint64 total_bytes = 2;
+  // Free space of the disk of the root.
+  uint64 disk_free_bytes = 3;
+  // "error", "warn", "info", "debug" or "trace".
+  string level = 4;
+  repeated LogRetention retention = 5;
+}
+
+message ListLogFiles {}
+
+message LogFileAction {
+  string id = 1;
+  // True: emptied in place. False: deleted.
+  bool clear = 2;
+}
+
+message SetLogSettings {
+  optional string level = 1;
+  repeated LogRetention retention = 2;
+}
+
+message ReadLogFile {
+  string id = 1;
+  uint64 offset = 2;
+}
+
+message LogChunk {
+  string id = 1;
+  uint64 offset = 2;
+  // At most LOG_READ_MAX_BYTES. A claude_debug file comes redacted.
+  bytes data = 3;
+  // The size of the file now.
+  uint64 size = 4;
+}
+
+// ------------------------------------------------- part 17: daily use, wave 2
+
+// Where a workspace is in its life (CONTRACTS-17.md 7.3, docs/TODO.md 35.2).
+enum WorkspaceStage {
+  WORKSPACE_STAGE_UNSPECIFIED = 0;
+  WORKSPACE_STAGE_IDEA = 1;
+  WORKSPACE_STAGE_BUILDING = 2;
+  WORKSPACE_STAGE_READY_FOR_PR = 3;
+  WORKSPACE_STAGE_IN_REVIEW = 4;
+  WORKSPACE_STAGE_READY_TO_MERGE = 5;
+  WORKSPACE_STAGE_MERGED = 6;
+  WORKSPACE_STAGE_CLOSED = 7;
+}
+
+// Who has the ball (CONTRACTS-17.md 7.3).
+enum WaitsOn {
+  WAITS_ON_UNSPECIFIED = 0;
+  WAITS_ON_WORKING = 1;
+  WAITS_ON_YOU = 2;
+  WAITS_ON_GITHUB = 3;
+  WAITS_ON_STOPPED = 4;
+  WAITS_ON_IDLE = 5;
+  WAITS_ON_NOBODY = 6;
+}
+
+enum LeftState {
+  LEFT_STATE_UNSPECIFIED = 0;
+  LEFT_STATE_DONE = 1;
+  LEFT_STATE_NOT_DONE = 2;
+  // Not known: never shown as done. `text` says why.
+  LEFT_STATE_UNKNOWN = 3;
+}
+
+enum LeftWho {
+  LEFT_WHO_UNSPECIFIED = 0;
+  LEFT_WHO_AGENT = 1;
+  LEFT_WHO_YOU = 2;
+  LEFT_WHO_GITHUB = 3;
+}
+
+enum TestAnswer {
+  TEST_ANSWER_UNSPECIFIED = 0;
+  TEST_ANSWER_OPEN = 1;
+  TEST_ANSWER_WORKS = 2;
+  TEST_ANSWER_DOES_NOT_WORK = 3;
+  TEST_ANSWER_LATER = 4;
+}
+
+// One row of "left before merge" (CONTRACTS-17.md 7.2).
+message LeftRow {
+  // "agent_done", "committed", "questions", "pr_open", "ci", "preview",
+  // "tested", "reviews", "up_to_date" or "merge".
+  string id = 1;
+  LeftState state = 2;
+  // Who does it when not done. Unspecified when done.
+  LeftWho who = 3;
+  // One line for the owner, for example "2 checks fail: lint, test".
+  string text = 4;
+  // An https address of the row (the PR, a check, the preview), or empty.
+  string url = 5;
+}
+
+// One thing that the owner should test, from `.context/review.json`
+// (CONTRACTS-17.md 7.4).
+message TestItem {
+  string id = 1;
+  string title = 2;
+  // A full http(s) address, or a path that starts with "/" on the
+  // workspace's dev server.
+  string url = 3;
+  repeated string steps = 4;
+  string expect = 5;
+  TestAnswer answer = 6;
+  // The owner's note with DOES_NOT_WORK.
+  string note = 7;
+  uint64 answered_ms = 8;
+  // With LATER: hidden from "Needs you" until then.
+  uint64 later_until_ms = 9;
+}
+
+// Where a workspace is, who it waits on, and what is left before merge
+// (CONTRACTS-17.md 7).
+message WorkspaceProgress {
+  string workspace_id = 1;
+  WorkspaceStage stage = 2;
+  WaitsOn waits_on = 3;
+  // Only the rows that apply to this workspace, in the order of 7.2.
+  repeated LeftRow left = 4;
+  // "next: ..." for the owner, or empty when nothing is left.
+  string next = 5;
+  repeated TestItem tests = 6;
+  // With WAITS_ON_IDLE: since when nobody has the ball. Else 0.
+  uint64 idle_since_ms = 7;
+  // When the engine computed it, on the clock of the host.
+  uint64 updated_ms = 8;
+}
+
+// The owner's answer to a test item (CONTRACTS-17.md 7.4).
+message AnswerTestItem {
+  string workspace_id = 1;
+  string item_id = 2;
+  // WORKS, DOES_NOT_WORK or LATER. OPEN takes the answer back.
+  TestAnswer answer = 3;
+  // With DOES_NOT_WORK: what the owner saw.
+  string note = 4;
+}
+
+// ==================================================================== part 18
+// The Vault, bookmarks from X, Build it and Asks (CONTRACTS-18.md). Every
+// message here exists in protocol 2 only.
+
+// The keys of the Vault (CONTRACTS-18.md section 2). Answers `vault`.
+message ListVault {}
+
+// Approver only. `key_id` "x_client_id" or "elevenlabs" sets that row and
+// ignores `name`; empty adds a key of the owner's named `name`; the UUID of a
+// stored key replaces its value (and its name when one is sent).
+message SetVaultKey {
+  string key_id = 1;
+  string name = 2;
+  string value = 3;
+}
+
+// Approver only. Clears a built-in row, or removes a key of the owner's.
+message RemoveVaultKey {
+  string key_id = 1;
+}
+
+// One row of the Vault. Its value never leaves the host.
+message VaultKey {
+  string key_id = 1;
+  string name = 2;
+  // What it is for: "Bookmarks from X", "Talk, the voice agent", "Added by you".
+  string use = 3;
+  // "sk_••••7c1e", empty when not set (CONTRACTS-18.md 2.2).
+  string masked = 4;
+  // 0 when not set.
+  int64 set_ms = 5;
+  bool builtin = 6;
+}
+
+message Vault {
+  repeated VaultKey keys = 1;
+}
+
+// Approver only. Begins a sign-in to X (CONTRACTS-18.md 3.2). Answers
+// `x_login`.
+message BeginXLogin {
+  // X_LOGIN_PORT, the loopback port of the Mac app.
+  uint32 redirect_port = 1;
+}
+
+message XLogin {
+  string authorize_url = 1;
+  // http://127.0.0.1:47615/x/callback
+  string redirect_uri = 2;
+}
+
+// Approver only. The code and state of X's redirect. Answers `x_account`.
+message FinishXLogin {
+  string code = 1;
+  string state = 2;
+}
+
+// Approver only. Forgets the token; the posts stay. Answers `x_account`.
+message SignOutX {}
+
+// Answers `x_account`.
+message ReadXAccount {}
+
+message XAccount {
+  bool client_id_set = 1;
+  bool signed_in = 2;
+  string user_id = 3;
+  string username = 4;
+  string name = 5;
+  string profile_image_url = 6;
+  bool verified = 7;
+  int64 last_sync_ms = 8;
+  uint32 last_sync_new = 9;
+  uint32 last_sync_reads = 10;
+  // Empty when fine: "Sign in to X again.", "X asks to wait until 14:05.",
+  // "X could not be reached."
+  string problem = 11;
+  uint32 post_count = 12;
+}
+
+// Reads the new bookmarks, one at a time (CONTRACTS-18.md 4.1). Answers
+// `x_sync`.
+message SyncX {}
+
+message XSync {
+  uint32 new_posts = 1;
+  // The posts X returned, the probe that stopped the sync included.
+  uint32 reads = 2;
+  XAccount account = 3;
+}
+
+// Answers `x_posts` (CONTRACTS-18.md 4.6).
+message ListXPosts {
+  // 0: from the newest.
+  int64 before_seq = 1;
+  // Empty: every post.
+  string folder_id = 2;
+}
+
+message XFolder {
+  string folder_id = 1;
+  string name = 2;
+  uint32 count = 3;
+}
+
+message XMedia {
+  string media_key = 1;
+  // "waiting", "stored", "too_large", "failed"
+  string state = 2;
+  uint64 bytes = 3;
+}
+
+message XPost {
+  string post_id = 1;
+  // {"data": …, "includes": …} as X sent it (CONTRACTS-18.md 4.2).
+  string json = 2;
+  int64 saved_ms = 3;
+  int64 seq = 4;
+  repeated string folder_ids = 5;
+  repeated XMedia media = 6;
+}
+
+message XPosts {
+  repeated XPost posts = 1;
+  repeated XFolder folders = 2;
+  bool more = 3;
+  XAccount account = 4;
+}
+
+// Answers `x_media_chunk` (CONTRACTS-18.md 4.5).
+message ReadXMedia {
+  string media_key = 1;
+  uint64 offset = 2;
+  // The preview picture of a video.
+  bool preview = 3;
+}
+
+message XMediaChunk {
+  string media_key = 1;
+  uint64 offset = 2;
+  uint64 total_bytes = 3;
+  string media_type = 4;
+  bytes data = 5;
+}
+
+// Build it (CONTRACTS-18.md 5.1). Answers `ask` at once.
+message StartBuild {
+  // A UUID in lower case, chosen by the device. A retry gets the stored ask.
+  string ask_id = 1;
+  oneof source {
+    string idea_id = 2;
+    string x_post_id = 3;
+  }
+  string project_id = 4;
+  // As `CreateChat`: empty takes its defaults.
+  string agent = 5;
+  string model = 6;
+  string effort = 7;
+  string note = 8;
+}
+
+message Ask {
+  string ask_id = 1;
+  // "x_post" or "idea"
+  string door = 2;
+  string source_id = 3;
+  string source_title = 4;
+  string project_id = 5;
+  string agent = 6;
+  string model = 7;
+  string note = 8;
+  string device_id = 9;
+  string device_name = 10;
+  int64 created_ms = 11;
+  // "starting", "started", "failed"
+  string state = 12;
+  string problem = 13;
+  string workspace_id = 14;
+  string chat_id = 15;
+}
+
+// Answers `asks`, newest first (CONTRACTS-18.md 5.4).
+message ListAsks {}
+
+message Asks {
+  repeated Ask asks = 1;
+}
+
+// ==================================================================== part 19
+// A server Mac that comes back by itself (CONTRACTS-8.md section 19;
+// docs/TODO.md 79 and the row "Keep this Mac awake" of section 2).
+
+// The health of the engine's own machine. Changes nothing.
+message ReadMachineHealth {}
+
+enum KeepAwake {
+  // Read as KEEP_AWAKE_WHILE_WORK_RUNS, the default.
+  KEEP_AWAKE_UNSPECIFIED = 0;
+  // The Mac sleeps when macOS decides.
+  KEEP_AWAKE_OFF = 1;
+  // Awake while a chat runs a turn or a terminal runs a command.
+  KEEP_AWAKE_WHILE_WORK_RUNS = 2;
+  // Awake all the time.
+  KEEP_AWAKE_ALWAYS = 3;
+}
+
+message SetKeepAwake {
+  KeepAwake keep_awake = 1;
+}
+
+message RestartMachine {
+  // False: when idle, the turns that run end first (at most
+  // MACHINE_TURN_WAIT). True: now; the turns that run stop with the Mac.
+  bool now = 1;
+}
+
+// Stops a restart that waits for turns. A restart that macOS was asked for
+// cannot be stopped.
+message CancelRestart {}
+
+enum HealthLevel {
+  HEALTH_LEVEL_UNSPECIFIED = 0;
+  HEALTH_LEVEL_OK = 1;
+  // Not wrong yet: a start near its limit, a disk that fills.
+  HEALTH_LEVEL_WARNING = 2;
+  // Wrong now: a stuck process of the system, a disk almost full, memory
+  // under pressure.
+  HEALTH_LEVEL_PROBLEM = 3;
+}
+
+// One thing wrong with a machine, in words, with its fix.
+message HealthLine {
+  // "hot_process", "disk", "memory" or "agent_start".
+  string kind = 1;
+  HealthLevel level = 2;
+  // "fseventsd has used all of one CPU for 3 hours."
+  string text = 3;
+  // "Restart this Mac." Empty: nothing to do.
+  string fix = 4;
+}
+
+enum ComeBackState {
+  COME_BACK_STATE_UNSPECIFIED = 0;
+  COME_BACK_STATE_ON = 1;
+  COME_BACK_STATE_OFF = 2;
+  // This Mac has no such setting: a MacBook has no start after a power failure.
+  COME_BACK_STATE_NOT_OFFERED = 3;
+  // The engine could not read it. `value` says why.
+  COME_BACK_STATE_UNKNOWN = 4;
+}
+
+// One setting of macOS that brings a Mac back by itself after a power cut,
+// a restart for an update or a crash (docs/TODO.md 79.3). Read with no
+// password.
+message ComeBackSetting {
+  // "auto_login", "filevault", "power_restart" or "sleep".
+  string id = 1;
+  ComeBackState state = 2;
+  // "Log in by itself".
+  string title = 3;
+  // "On, as marc", "Off", "Not offered on a MacBook"…
+  string value = 4;
+  // Why it matters, in one line.
+  string why = 5;
+  // What it costs, in plain words. Empty: nothing.
+  string cost = 6;
+  // Where the owner changes it, as steps: "System Settings → Users & Groups
+  // → Automatically log in as". Empty: nothing to change.
+  string where = 7;
+  // The page of System Settings that the app on that Mac opens. Empty: none.
+  string settings_url = 8;
+  // The setting does not stop the Mac from coming back by itself.
+  bool good = 9;
+}
+
+// The newest start of one account of an agent since the machine started
+// (the table `chat_start`).
+message AccountStart {
+  // "claude", "codex"…
+  string agent = 1;
+  // "a", "b"…
+  string account = 2;
+  // "ok", "failed" or "stopped".
+  string outcome = 3;
+  uint64 total_ms = 4;
+  uint64 started_ms = 5;
+}
+
+enum RestartState {
+  // No restart was asked since the engine started.
+  RESTART_STATE_UNSPECIFIED = 0;
+  // Waits for the turns that run.
+  RESTART_STATE_WAITING = 1;
+  // macOS was asked to restart: the engine stops soon.
+  RESTART_STATE_SENT = 2;
+  // The ask failed, or macOS did not restart: `text` says why.
+  RESTART_STATE_FAILED = 3;
+  // The owner stopped a restart that waited.
+  RESTART_STATE_CANCELLED = 4;
+}
+
+message MachineRestart {
+  RestartState state = 1;
+  // When the owner asked, engine clock, ms since 1970 UTC.
+  uint64 asked_ms = 2;
+  // SENT: when macOS was asked.
+  uint64 sent_ms = 3;
+  bool now = 4;
+  // WAITING: the turns that still run.
+  uint32 turns = 5;
+  // FAILED: why, and what to do, in words.
+  string text = 6;
+}
+
+message MachineHealth {
+  // "macos" or "linux", as `Welcome.os`.
+  string os = 1;
+  // The engine's clock now, ms since 1970 UTC.
+  uint64 now_ms = 2;
+  // When the machine started, ms since 1970 UTC. 0: not known.
+  uint64 boot_ms = 3;
+  // The disk of the engine's root.
+  uint64 disk_free_bytes = 4;
+  uint64 disk_total_bytes = 5;
+  // Free memory in percent, as `memory_pressure` says it. Not set: not known.
+  optional uint32 memory_free_percent = 6;
+  // What is wrong, problems first, each with its fix. Empty: nothing.
+  repeated HealthLine lines = 7;
+  // Each account of an agent that started since the machine started.
+  repeated AccountStart accounts = 8;
+  // macOS only; empty on Linux. In the order of docs/TODO.md 79.3.
+  repeated ComeBackSetting come_back = 9;
+  KeepAwake keep_awake = 10;
+  // The engine holds the Mac awake now (`caffeinate -i` runs).
+  bool awake_held = 11;
+  MachineRestart restart = 12;
+  // Empty: "Restart this Mac" is offered. Else why not, and the fix.
+  string restart_refused = 13;
+  string restart_fix = 14;
+}
+
+// ---------------------------------------------------------------- part 20: the speed of the tailnet
+
+// The devices of the host's tailnet, as `tailscale status` says them, each
+// with its last test. Changes nothing (CONTRACTS-8.md 20.1).
+message ReadTailnet {}
+
+// Tests the link between the host and one device of its tailnet: the ping
+// of Tailscale, then the speed both ways over the connection of a Bastion
+// app of that device (CONTRACTS-8.md 20.2).
+message TestLink {
+  // A tailnet address of the device: `TailnetDevice.address`.
+  string address = 1;
+}
+
+// How the packets between the host and a device travel.
+enum LinkPath {
+  // Not known: the device is offline, idle, or did not answer.
+  LINK_PATH_UNSPECIFIED = 0;
+  // Straight between the two, with no server in the middle.
+  LINK_PATH_DIRECT = 1;
+  // Through a relay server of Tailscale (DERP), or a peer relay.
+  LINK_PATH_RELAY = 2;
+}
+
+// The answer of `read_tailnet`.
+message Tailnet {
+  // This host, as Tailscale names it: the first label of its DNS name.
+  string host = 1;
+  // Every other device of the tailnet: online first, then by name.
+  repeated TailnetDevice devices = 2;
+}
+
+// One device of the tailnet, as this host sees it.
+message TailnetDevice {
+  // The first label of its Tailscale DNS name, for example "iphone181".
+  string name = 1;
+  // As Tailscale says it: "macOS", "iOS", "linux", "windows", "android".
+  string os = 2;
+  // Its first tailnet address, IPv4 when it has one. `test_link` takes it.
+  string address = 3;
+  bool online = 4;
+  // From `tailscale status`: DIRECT when Tailscale has a direct address for
+  // it now, RELAY when they talk through a relay now, else UNSPECIFIED.
+  LinkPath path = 5;
+  // For RELAY: the region of the relay, for example "par", or "peer relay".
+  string relay = 6;
+  // The Bastion apps connected to this host from this device now, each by
+  // its device name ("Marc's iPhone"). Empty: none.
+  repeated string apps = 7;
+  // One of those apps answers probes: `test_link` measures the speed.
+  // False: `test_link` gives the ping only.
+  bool testable = 8;
+  // The last `test_link` of this device since the engine started. Unset:
+  // none.
+  LinkTest last = 9;
+}
+
+// The result of one `test_link`.
+message LinkTest {
+  // As `TestLink.address`.
+  string address = 1;
+  // When the test ended, host clock, ms since 1970 UTC.
+  uint64 tested_ms = 2;
+  // The round trip of `tailscale ping` on the path it found. 0: no pong.
+  uint32 ping_ms = 3;
+  // The path of the last pong.
+  LinkPath path = 4;
+  // As `TailnetDevice.relay`.
+  string relay = 5;
+  // From the host to the device (the device downloads), in bits per
+  // second. 0: not measured.
+  uint64 down_bps = 6;
+  // From the device to the host (the device uploads), in bits per second.
+  // 0: not measured.
+  uint64 up_bps = 7;
+  // The round trip of an empty probe over the app's connection, in ms. 0:
+  // not measured.
+  uint32 app_rtt_ms = 8;
+  // What went wrong, in words for the owner. Empty: nothing did. A device
+  // with no app (`TailnetDevice.apps` empty) gets the ping only, and no
+  // note: the list says why.
+  string note = 9;
+}
+
+// From the host: the client answers at once with a `speed_echo` of the same
+// `id` (CONTRACTS-8.md 20.3).
+message SpeedProbe {
+  uint32 id = 1;
+  // The echo carries this many zero bytes in `fill`: 0 to SPEED_CHUNK_BYTES.
+  uint32 answer_bytes = 2;
+  // 0 to SPEED_CHUNK_BYTES zero bytes, which the client drops.
+  bytes fill = 3;
+}
+
+// From the client: the answer to a `speed_probe`.
+message SpeedEcho {
+  // The `id` of the probe.
+  uint32 id = 1;
+  // `answer_bytes` zero bytes.
+  bytes fill = 2;
 }

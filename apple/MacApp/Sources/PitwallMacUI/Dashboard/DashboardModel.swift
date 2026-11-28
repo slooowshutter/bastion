@@ -78,6 +78,9 @@ final class DashboardModel: ObservableObject {
     var registeredApp: @MainActor () -> AppModel? = { SettingsWindowController.app }
     /// Grows each time the app is registered: the pages that waited for it read it then.
     @Published private(set) var appGeneration = 0
+    /// Card A1002. Grows each time the tab comes forward (its tab clicked, or opened on a page): the pages that ask the
+    /// hosts (Ideas, Feedback) ask again.
+    @Published private(set) var forward = 0
 
     init(style: StyleModel, defaults: UserDefaults = SettingsDefaults.app()) {
         self.style = style
@@ -95,6 +98,11 @@ final class DashboardModel: ObservableObject {
     /// Card A974. The app is there now: the pages that showed "Not connected yet" read it.
     func appRegistered() {
         appGeneration += 1
+    }
+
+    /// Card A1002. The tab came forward.
+    func cameForward() {
+        forward += 1
     }
 
     @objc private func styleChanged(_ note: Notification) {

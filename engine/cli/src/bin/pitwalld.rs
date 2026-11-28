@@ -125,6 +125,10 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
     })?;
 
     let devices = DeviceStore::open(&paths.devices_file()).map_err(|e| e.message)?;
+    // Part 20 (CONTRACTS-8.md 20.1): the host reads its tailnet with the same program.
+    if let Some((_, _, identity, _)) = &tailnet {
+        devices.links().set_program(identity.program());
+    }
     make_cli_token(&paths, &devices)?;
     // The host key: loaded or made now, so a key file that does not parse
     // stops the engine at its start (CONTRACTS-7.md 3.1).
@@ -356,7 +360,7 @@ async fn accept_local(listener: LocalListener, host: Host) -> LocalListener {
             }
             Err(error) => {
                 tracing::warn!(%error, "the local socket did not take a connection");
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                tokio::time::sleep(limits::ACCEPT_RETRY_WAIT).await;
             }
         }
     }
@@ -403,12 +407,21 @@ fn open_log(path: &Path) -> Result<File, String> {
 
 fn start_log_to(file: File) -> Result<(), String> {
     let filter = tracing_subscriber::EnvFilter::try_from_env("PITWALL_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
+    // The writer comes before the filter: the reload layer is typed with it.
+    let builder = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_writer(Mutex::new(file))
-        .try_init()
-        .map_err(|error| format!("the log: {error}"))
+        .with_env_filter(filter)
+        .with_filter_reloading();
+    let handle = builder.reload_handle();
+    builder.try_init().map_err(|error| format!("the log: {error}"))?;
+    // The level that the app sets applies at once (CONTRACTS-12.md 10.2).
+    pitwall_core::log_level::install(Box::new(move |level| {
+        handle
+            .reload(tracing_subscriber::EnvFilter::new(level))
+            .map_err(|error| pitwall_core::EngineError::internal("the log level", error))
+    }))
+    .map_err(|error| error.message)
 }
 
 /// Makes `state/cli.token` when the file is missing or its token is not the

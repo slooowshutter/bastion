@@ -118,7 +118,7 @@ struct SegmentedControl: View {
                         .background {
                             if on {
                                 RoundedRectangle(cornerRadius: SettingsMetrics.segmentItemRadius)
-                                    .fill(Color(SettingsMetrics.white, alpha: SettingsMetrics.segmentOnAlpha))
+                                    .fill(Color(tokens.text, alpha: SettingsMetrics.segmentOnAlpha))
                                     .shadow(
                                         color: Color(SettingsMetrics.black, alpha: SettingsMetrics.segmentShadowAlpha), radius: SettingsMetrics.knobShadowBlur / 2,
                                         y: SettingsMetrics.shadowY)
@@ -177,7 +177,7 @@ struct StepSlider: View {
         let thumb = SettingsMetrics.sliderThumb
         HStack(spacing: SettingsMetrics.sliderSpacing) {
             ZStack(alignment: .leading) {
-                Capsule().fill(Color(SettingsMetrics.white, alpha: SettingsMetrics.sliderRestAlpha))
+                Capsule().fill(Color(tokens.text, alpha: SettingsMetrics.sliderRestAlpha))
                     .frame(width: width, height: SettingsMetrics.sliderTrack)
                 Capsule().fill(Color(SettingsMetrics.blue))
                     .frame(width: share * width, height: SettingsMetrics.sliderTrack)
@@ -271,7 +271,7 @@ struct MenuField: View {
             .padding(.leading, SettingsMetrics.menuLeading)
             .padding(.trailing, SettingsMetrics.menuTrailing)
             .frame(minWidth: SettingsMetrics.menuWidth, minHeight: SettingsMetrics.menuHeight, maxHeight: SettingsMetrics.menuHeight)
-            .background(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius).fill(Color(SettingsMetrics.white, alpha: SettingsMetrics.menuAlpha)))
+            .background(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius).fill(Color(tokens.text, alpha: SettingsMetrics.menuAlpha)))
             .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius))
         }
         .menuStyle(.button)
@@ -366,6 +366,12 @@ enum SettingsGlyph {
     case search, swatchBook, rotateCcw, chevronsUpDown
     /// The glyphs of the other sections (card A931), drawn in `SettingsGlyphs.swift`.
     case user, gauge, palette, panelBottom, messageSquare, code, squareTerminal, bell, shieldCheck, folderGit, bot, laptop, keyboard
+    /// Card A1204. The page "Files and logs".
+    case fileText
+    /// Card A1801. The page "Vault" (CONTRACTS-18.md 6.1).
+    case key
+    /// Part 20. The page "Network" (CONTRACTS-8.md 20.4).
+    case wifi
 
     /// The glyph in a square of `size`, stroked in `color`.
     func view(size: CGFloat, color: Color) -> some View {
@@ -403,7 +409,7 @@ enum SettingsGlyph {
                 path.addLine(to: at(3, 8))
                 path.addLine(to: at(8, 8))
             case .user, .gauge, .palette, .panelBottom, .messageSquare, .code, .squareTerminal, .bell, .shieldCheck, .folderGit, .bot,
-                .laptop, .keyboard:
+                .laptop, .keyboard, .fileText, .key, .wifi:
                 var pen = SettingsPen(rect: rect)
                 glyph.drawSection(&pen)
                 path = pen.path

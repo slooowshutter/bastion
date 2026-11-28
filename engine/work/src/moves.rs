@@ -204,22 +204,14 @@ fn copy_over(src: &Path, from: &std::fs::Metadata, dest: &Path, conflict: Confli
         let mut part = dest.file_name().unwrap_or_default().to_os_string();
         part.push(format!(".pitwall-part-{:032x}", rand::random::<u128>()));
         let part = dest.with_file_name(part);
-        let written = (|| -> std::io::Result<()> {
-            let mut reader = std::fs::File::open(src)?;
-            let mut file = std::fs::File::options().write(true).create_new(true).open(&part)?;
-            std::io::copy(&mut reader, &mut file)?;
-            file.set_permissions(from.permissions())?;
-            file.set_modified(from.modified()?)?;
-            file.sync_all()?;
-            std::fs::rename(&part, dest)
-        })();
-        if let Err(error) = written {
-            // Only when this call made it: a name that was taken is not ours.
-            if error.kind() != ErrorKind::AlreadyExists {
-                let _ = std::fs::remove_file(&part);
-            }
-            return Err(io("copy", src)(error));
-        }
+        let written = std::fs::File::open(src).and_then(|mut reader| {
+            crate::helpers::write_via(&part, dest, 0o600, |file| {
+                std::io::copy(&mut reader, file)?;
+                file.set_permissions(from.permissions())?;
+                file.set_modified(from.modified()?)
+            })
+        });
+        written.map_err(io("copy", src))?;
     } else {
         // A socket or a pipe holds no bytes to keep.
         tracing::info!(path = %src.display(), "a special file is not kept: it has no content");

@@ -6,6 +6,7 @@
 // The panel keeps the id "workspaces" (the landing page and the onboarding tour point at it); only its title says Sidebar.
 
 import { useState, useSyncExternalStore } from "react";
+import { motion, useReducedMotion } from "framer-motion";
 import {
     AudioLines,
     Blend,
@@ -63,6 +64,13 @@ const p = {
     red: "#E5857B",
 };
 const stroke = 1.75;
+// The hover of a sidebar row, after X's developer console, three times as strong. The label shrinks to 97% (95% while pressed) toward its own
+// last visible letter: the first letters move most, each next one less, the last one not at all. The box is as wide as
+// the text (never wider than the row allows), so a short title is anchored at its end, not at the end of the row.
+// X's icon grows to 104% (96% while pressed); the project's icon, with the agent's mark on its corner, grows the same.
+// Badges and counts are outside the label and never move. Off when the Mac asks for less motion.
+const hoverShrink = "inline-block max-w-full align-top origin-right transition-transform duration-150 ease-out motion-safe:group-hover:scale-[0.97] motion-safe:group-active:scale-[0.95]";
+const hoverGrow = "transition-transform duration-200 ease-out motion-safe:group-hover:scale-[1.04] motion-safe:group-active:scale-[0.96]";
 
 /** The glyphs a project can wear, by name. It stands in for the images found in the project's files (TODO 50.1). */
 export const iconGlyphs: Record<string, LucideIcon> = {
@@ -196,6 +204,12 @@ export function SidebarPanel() {
         setHomeMode(true);
     };
     const [folded, setFolded] = useState(foldedGroups);
+    // One hover background for the whole list, as in X's developer console: it slides from row to row,
+    // and fades in on the row where the pointer arrives instead of flying in from the last one.
+    const [hover, setHover] = useState({ top: 0, height: 0, on: false, jump: true });
+    const reduce = useReducedMotion();
+    const hoverRow = (row: HTMLElement) => setHover((h) => ({ top: row.offsetTop, height: row.offsetHeight, on: true, jump: !h.on }));
+    const leave = () => setHover((h) => (h.on ? { ...h, on: false } : h));
     const waiting = workspaces.filter((item) => agentOf(item.id) === "needs-you").length;
     const org = organizations.find((item) => item.id === workspace.org) ?? organizations[0];
     const fold = (id: string) =>
@@ -237,13 +251,21 @@ export function SidebarPanel() {
                     </NavRow>
                 </div>
             </div>
-            <nav className="mt-3 min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Workspaces" data-demo="workspaces">
+            <nav className="relative mt-3 min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Workspaces" data-demo="workspaces" onPointerLeave={leave}>
+                <motion.div
+                    aria-hidden
+                    className="pointer-events-none absolute inset-x-2 top-0 rounded-lg"
+                    style={{ background: p.tint }}
+                    initial={false}
+                    animate={{ y: hover.top, height: hover.height, opacity: hover.on ? 1 : 0 }}
+                    transition={{ ...(hover.jump || reduce ? { duration: 0 } : { type: "spring", bounce: 0, duration: 0.25 }), opacity: { duration: reduce ? 0 : 0.15, ease: [0.2, 0, 0, 1] } }}
+                />
                 {statusGroups.map((group) => {
                     const rows = workspaces.filter((item) => item.status === group.id);
                     const open = !folded.has(group.id);
                     return (
                         <section key={group.id} className="mt-3 first:mt-0">
-                            <button type="button" onClick={() => fold(group.id)} aria-expanded={open} className="group flex h-[26px] w-full items-center gap-1.5 rounded-md px-2 text-left text-[12px] font-medium transition-colors duration-150 hover:bg-[var(--tint)]" style={{ color: p.mute }}>
+                            <button type="button" onClick={() => fold(group.id)} onPointerEnter={leave} aria-expanded={open} className="group relative flex h-[26px] w-full items-center gap-1.5 rounded-md px-2 text-left text-[12px] font-medium transition-colors duration-150 hover:bg-[var(--tint)]" style={{ color: p.mute }}>
                                 {group.label}
                                 <span className="tabular-nums" style={{ color: p.faint }}>
                                     {rows.length}
@@ -255,7 +277,7 @@ export function SidebarPanel() {
                                     {rows.map((row) => {
                                         const current = row.id === workspace.id;
                                         // With Home in front, the workspace keeps a lighter mark: its tabs are still the ones open.
-                                        const fill = current ? (homeShown ? "bg-[var(--tint)]" : "bg-[var(--press)]") : "hover:bg-[var(--tint)]";
+                                        const fill = current ? (homeShown ? "bg-[var(--tint)]" : "bg-[var(--press)]") : "";
                                         return (
                                             <button
                                                 key={row.id}
@@ -264,14 +286,17 @@ export function SidebarPanel() {
                                                     selectWorkspace(row.id);
                                                     setHomeMode(false);
                                                 }}
+                                                onPointerEnter={(event) => hoverRow(event.currentTarget)}
                                                 data-demo={`ws-${row.id}`}
                                                 aria-current={current ? "true" : undefined}
                                                 title={`${row.title}, ${row.branch}${row.host !== "home" ? `, on ${hosts[row.host].name}` : ""}`}
-                                                className={`flex h-[30px] w-full items-center gap-2 rounded-lg px-2 text-left transition-colors duration-150 ${fill}`}
+                                                className={`group relative flex h-[30px] w-full items-center gap-2 rounded-lg px-2 text-left transition-colors duration-150 active:bg-[var(--press)] ${fill}`}
                                             >
-                                                <ProjectIcon repo={row.repo} state={agentOf(row.id)} />
-                                                <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium" style={{ color: current ? p.text : p.soft }}>
-                                                    {row.title}
+                                                <span className={`flex shrink-0 ${hoverGrow}`}>
+                                                    <ProjectIcon repo={row.repo} state={agentOf(row.id)} />
+                                                </span>
+                                                <span className={`min-w-0 flex-1 text-[13.5px] font-medium transition-colors duration-150 ${current ? "text-[var(--text)]" : "text-[var(--soft)] group-hover:text-[var(--text)]"}`}>
+                                                    <span className={`truncate ${hoverShrink}`}>{row.title}</span>
                                                 </span>
                                                 {row.host !== "home" ? <MacInitial host={row.host} /> : null}
                                                 <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums" style={{ color: p.faint }}>
@@ -291,12 +316,12 @@ export function SidebarPanel() {
                 })}
             </nav>
             <div className="shrink-0 px-2 pb-2">
-                <button type="button" title={`${org.account}, 5-hour window`} className="flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left transition-colors duration-150 hover:bg-[var(--tint)]">
-                    <span className="flex size-[22px] shrink-0 items-center justify-center rounded-[6px] text-[11.5px] font-semibold" style={{ background: p.press, color: p.text }}>
+                <button type="button" title={`${org.account}, 5-hour window`} className="group flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left transition-colors duration-150 hover:bg-[var(--tint)] active:bg-[var(--press)]">
+                    <span className={`flex size-[22px] shrink-0 items-center justify-center rounded-[6px] text-[11.5px] font-semibold ${hoverGrow}`} style={{ background: p.press, color: p.text }}>
                         {org.initial}
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium" style={{ color: p.soft }}>
-                        {org.name}
+                    <span className="min-w-0 flex-1 text-[13.5px] font-medium text-[var(--soft)] transition-colors duration-150 group-hover:text-[var(--text)]">
+                        <span className={`truncate ${hoverShrink}`}>{org.name}</span>
                     </span>
                     <span className="text-[12px] tabular-nums" style={{ color: p.mute }}>
                         {org.usage}% used

@@ -229,7 +229,7 @@ final class DialogParagraph: NSTextField {
 /// right, and the line under them.
 @MainActor
 final class DialogHeader: FlippedView {
-    let titleField = DialogText.label("", size: Theme.Dialog.titleSize, weight: .medium, color: Theme.Color.text)
+    let titleField = DialogText.label("", size: SettingsMetrics.titleFont, weight: .medium, color: Theme.Color.text)
     let closeButton = DialogCloseButton()
     private let line = shellLine()
 
@@ -255,7 +255,7 @@ final class DialogHeader: FlippedView {
         let title = fittedSize(titleField)
         titleField.frame = NSRect(
             x: pad, y: ((bounds.height - title.height) / 2).rounded(), width: max(0, closeButton.frame.minX - 8 - pad), height: title.height)
-        line.frame = NSRect(x: 0, y: bounds.height - Theme.Dialog.line, width: bounds.width, height: Theme.Dialog.line)
+        line.frame = NSRect(x: 0, y: bounds.height - SettingsMetrics.line, width: bounds.width, height: SettingsMetrics.line)
     }
 }
 
@@ -331,7 +331,7 @@ final class DialogButton: HoverControl {
 
     /// The width of a button with this title.
     static func width(of title: String, style: Style = .normal) -> CGFloat {
-        shellTextSize(title, font: font(style)).width + 2 * Theme.Dialog.buttonPadding
+        shellTextSize(title, font: font(style)).width + 2 * SettingsMetrics.buttonPadding
     }
 
     private static func font(_ style: Style) -> NSFont {
@@ -342,11 +342,11 @@ final class DialogButton: HoverControl {
         self.title = title
         self.style = style
         isEnabled = enabled
-        alphaValue = enabled ? 1 : Theme.Dialog.offAlpha
+        alphaValue = enabled ? 1 : SettingsMetrics.offAlpha
         let color: NSColor
         switch style {
         case .normal: color = Theme.Color.text
-        case .main: color = Theme.Dialog.light.color()
+        case .main: color = SettingsMetrics.white.color()
         case .destructive: color = Theme.Dialog.ground
         }
         attributedTitle = NSAttributedString(string: title, attributes: [.font: Self.font(style), .foregroundColor: color])
@@ -359,13 +359,13 @@ final class DialogButton: HoverControl {
         case .normal:
             fill = Theme.Dialog.white(isHovered ? Theme.Dialog.buttonHoverAlpha : Theme.Dialog.buttonAlpha)
         case .main:
-            let blue = Theme.Dialog.blue.color()
-            fill = isHovered ? Theme.mix(Theme.Dialog.light.color(), blue, Theme.Dialog.mainHoverShare) : blue
+            let blue = SettingsMetrics.blue.color()
+            fill = isHovered ? Theme.mix(SettingsMetrics.white.color(), blue, Theme.Dialog.mainHoverShare) : blue
         case .destructive:
-            fill = isHovered ? Theme.mix(Theme.Dialog.light.color(), Theme.Color.del, Theme.Dialog.mainHoverShare) : Theme.Color.del
+            fill = isHovered ? Theme.mix(SettingsMetrics.white.color(), Theme.Color.del, Theme.Dialog.mainHoverShare) : Theme.Color.del
         }
         fill.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: Theme.Dialog.buttonRadius, yRadius: Theme.Dialog.buttonRadius).fill()
+        NSBezierPath(roundedRect: bounds, xRadius: SettingsMetrics.buttonRadius, yRadius: SettingsMetrics.buttonRadius).fill()
         super.draw(dirtyRect)
     }
 }
@@ -409,7 +409,7 @@ final class DialogField: FlippedView {
         let radius = Theme.Dialog.fieldRadius
         Theme.Color.hoverWash.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
-        Depth.band(of: bounds, radius: radius, inset: 1, color: focused ? Theme.Dialog.white(Theme.Dialog.focusAlpha) : Theme.Color.line)
+        Depth.band(of: bounds, radius: radius, inset: 1, color: focused ? Theme.Dialog.white(SettingsMetrics.focusAlpha) : Theme.Color.line)
     }
 
     override func layout() {
@@ -460,27 +460,27 @@ final class DialogSwitch: NSButton {
     override var isFlipped: Bool { true }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: Theme.Dialog.switchWidth, height: Theme.Dialog.switchHeight)
+        NSSize(width: SettingsMetrics.switchWidth, height: SettingsMetrics.switchHeight)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let on = state == .on
         let track = NSRect(
-            x: 0, y: ((bounds.height - Theme.Dialog.switchHeight) / 2).rounded(), width: Theme.Dialog.switchWidth,
-            height: Theme.Dialog.switchHeight)
+            x: 0, y: ((bounds.height - SettingsMetrics.switchHeight) / 2).rounded(), width: SettingsMetrics.switchWidth,
+            height: SettingsMetrics.switchHeight)
         NSGraphicsContext.saveGraphicsState()
         if !isEnabled { NSGraphicsContext.current?.cgContext.setAlpha(Theme.Dialog.switchDisabledAlpha) }
-        (on ? Theme.Dialog.blue.color() : Theme.Dialog.white(Theme.Dialog.switchOffAlpha)).setFill()
+        (on ? SettingsMetrics.blue.color() : Theme.Dialog.white(SettingsMetrics.switchOffAlpha)).setFill()
         NSBezierPath(roundedRect: track, xRadius: track.height / 2, yRadius: track.height / 2).fill()
-        let knob = Theme.Dialog.switchKnob
-        let inset = Theme.Dialog.switchInset
+        let knob = SettingsMetrics.switchKnob
+        let inset = SettingsMetrics.switchInset
         let x = on ? track.maxX - inset - knob : track.minX + inset
         let shadow = NSShadow()
-        shadow.shadowColor = Theme.Dialog.dark.color(Theme.Dialog.switchShadowAlpha)
+        shadow.shadowColor = SettingsMetrics.black.color(SettingsMetrics.switchShadowAlpha)
         shadow.shadowBlurRadius = SettingsMetrics.knobShadowBlur
         shadow.shadowOffset = NSSize(width: 0, height: -SettingsMetrics.shadowY)
         shadow.set()
-        Theme.Dialog.light.color().setFill()
+        SettingsMetrics.white.color().setFill()
         NSBezierPath(ovalIn: NSRect(x: x, y: track.minY + inset, width: knob, height: knob)).fill()
         NSGraphicsContext.restoreGraphicsState()
     }
@@ -506,13 +506,13 @@ class DialogMenu: NSPopUpButton {
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        let radius = Theme.Dialog.menuRadius
+        let radius = SettingsMetrics.menuRadius
         NSGraphicsContext.saveGraphicsState()
-        if !isEnabled { NSGraphicsContext.current?.cgContext.setAlpha(Theme.Dialog.offAlpha) }
-        Theme.Dialog.white(Theme.Dialog.menuAlpha).setFill()
+        if !isEnabled { NSGraphicsContext.current?.cgContext.setAlpha(SettingsMetrics.offAlpha) }
+        Theme.Dialog.white(SettingsMetrics.menuAlpha).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
-        let glyph = Theme.Dialog.menuGlyph
-        let glyphBox = NSRect(x: bounds.maxX - Theme.Dialog.menuTrailing - glyph, y: (bounds.height - glyph) / 2, width: glyph, height: glyph)
+        let glyph = SettingsMetrics.menuGlyph
+        let glyphBox = NSRect(x: bounds.maxX - SettingsMetrics.menuTrailing - glyph, y: (bounds.height - glyph) / 2, width: glyph, height: glyph)
         DialogGlyph.chevronsUpDown.draw(in: glyphBox, size: glyph, color: Theme.Color.soft)
         let item = selectedItem
         let chosen = item?.representedObject != nil
@@ -520,9 +520,9 @@ class DialogMenu: NSPopUpButton {
             string: item?.title ?? "",
             attributes: [.font: DialogText.font(Theme.Dialog.fieldSize), .foregroundColor: chosen ? Theme.Color.text : Theme.Color.soft])
         let size = title.size()
-        let room = glyphBox.minX - Theme.Dialog.menuLeading - 8
+        let room = glyphBox.minX - SettingsMetrics.menuLeading - 8
         title.draw(
-            with: NSRect(x: Theme.Dialog.menuLeading, y: ((bounds.height - size.height) / 2).rounded(), width: max(0, room), height: size.height),
+            with: NSRect(x: SettingsMetrics.menuLeading, y: ((bounds.height - size.height) / 2).rounded(), width: max(0, room), height: size.height),
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         NSGraphicsContext.restoreGraphicsState()
     }
@@ -563,7 +563,7 @@ final class DialogBar: NSView {
         let share = max(CGFloat(min(1, fraction)), Theme.Dialog.barLeast)
         NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY, width: max(track.height, track.width * share), height: track.height), xRadius: radius, yRadius: radius)
             .addClip()
-        Theme.Dialog.blue.color().setFill()
+        SettingsMetrics.blue.color().setFill()
         track.fill()
     }
 }
@@ -726,7 +726,7 @@ final class DialogCommandBox: FlippedView {
     }
 
     private func commandWidth(_ width: CGFloat) -> CGFloat {
-        let copy = copyButton.map { $0.width + Theme.Dialog.buttonGap } ?? 0
+        let copy = copyButton.map { $0.width + SettingsMetrics.buttonSpacing } ?? 0
         return max(0, width - 2 * Theme.Chat.approvalBoxPaddingX - promptWidth - copy)
     }
 
@@ -783,7 +783,7 @@ final class DialogCopyButton: HoverControl {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        Theme.Dialog.white(isHovered ? Theme.Dialog.buttonHoverAlpha : Theme.Dialog.menuAlpha).setFill()
+        Theme.Dialog.white(isHovered ? Theme.Dialog.buttonHoverAlpha : SettingsMetrics.menuAlpha).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: Theme.Dialog.copyRadius, yRadius: Theme.Dialog.copyRadius).fill()
         super.draw(dirtyRect)
     }
@@ -798,9 +798,9 @@ enum DialogGround {
         bounds.fill()
         guard let footLine else { return }
         Theme.Color.line.setFill()
-        NSRect(x: 0, y: footLine, width: bounds.width, height: Theme.Dialog.line).fill()
+        NSRect(x: 0, y: footLine, width: bounds.width, height: SettingsMetrics.line).fill()
     }
 
     /// The height of the buttons' row at the foot, with its spaces.
-    static var foot: CGFloat { Theme.Dialog.footTop + Theme.Dialog.buttonHeight + Theme.Dialog.footBottom }
+    static var foot: CGFloat { Theme.Dialog.footTop + SettingsMetrics.buttonHeight + SettingsMetrics.pageInset }
 }

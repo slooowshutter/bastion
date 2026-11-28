@@ -24,6 +24,13 @@ extension DockWindowController {
     /// "Add a machine" over the window. `state`: "start", "ready" (a probe
     /// that passed, the default), "failing" (checks that need the owner,
     /// each command with its "Copy"), "installing" or "installed".
+    /// Card A3101 (`--machines-menu`): the menu of the machine item of the
+    /// status bar, open, as a click opens it.
+    public func showMachinesMenu() {
+        root.layoutSubtreeIfNeeded()
+        root.statusBar?.openMenu(of: .host, animated: false)
+    }
+
     public func showAddMachineSample(_ state: String?) {
         let view = AddMachineSheet(model: DockPartEightSample.addMachine(state ?? "ready"))
         view.onAction = { [weak self] action in

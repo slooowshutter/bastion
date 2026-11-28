@@ -233,6 +233,8 @@ public enum KeyedHandshake {
         hello.hello.build = credentials.build
         hello.hello.sessionID = sessionID
         hello.hello.clientNonce = clientNonce
+        // Part 20 (CONTRACTS-8.md 20.3): this client answers `speed_probe`.
+        hello.hello.echoes = true
         try Task.checkCancellation()
         try await transport.send(try FrameCodec.encode(hello))
 

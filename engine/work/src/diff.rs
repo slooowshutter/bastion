@@ -14,7 +14,9 @@
 //!
 //! **Errors hold nothing that git printed** (CONTRACTS-6.md section 2): a
 //! git command that fails is `TOOL_FAILED` with `DIFF_FAILED`, exactly, and
-//! what git printed goes to the log with `tracing::warn!`.
+//! what git printed goes to the log with `tracing::warn!`. The engine calls
+//! `workspace_diff`, which gives the error of git as it is: the engine
+//! tells the app its cause (CONTRACTS-17.md 2.2 rule 3, `review.rs`).
 
 use std::path::Path;
 
@@ -28,7 +30,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::checkpoint::WorktreeTree;
 use crate::git::Env;
-use crate::tools::{Tools, run, run_to_file};
+use crate::tools::{ToolRun, Tools, run, run_to_file, run_via_file};
 
 /// The message of `TOOL_FAILED` when a git command of a diff failed.
 pub const DIFF_FAILED: &str = "git could not make the diff";
@@ -40,6 +42,26 @@ fn diff_failed(cause: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::ToolFailed, DIFF_FAILED)
 }
 
+/// An error of the functions that give the error of git as it is, as the
+/// public ones give it: a failure of git or of the engine is
+/// `diff_failed`, a refusal stays as it is.
+fn hidden(error: EngineError) -> EngineError {
+    match error.code {
+        ErrorCode::ToolFailed | ErrorCode::Internal => diff_failed(error),
+        _ => error,
+    }
+}
+
+/// A git command that ended with a status that is not 0, as `ToolRun::ok`
+/// writes it, with all that git printed on stderr: the log keeps it whole.
+fn git_failed(what: &str, outcome: &ToolRun) -> EngineError {
+    let status = outcome.status.map_or("signal".to_string(), |status| status.to_string());
+    EngineError::new(
+        ErrorCode::ToolFailed,
+        format!("{what} failed with status {status}: {}", outcome.stderr.trim()),
+    )
+}
+
 /// The `FAILED_PRECONDITION` of 4.1 rule 2, 3 and 4.
 fn no_common(name: &str) -> EngineError {
     EngineError::new(
@@ -49,14 +71,13 @@ fn no_common(name: &str) -> EngineError {
 }
 
 /// The local base branch: its name and `refs/heads/<base>`, or the error of
-/// 4.1 rule 2 when that ref is not there.
+/// 4.1 rule 2 when that ref is not there. The error of git as it is.
 async fn local_base(place: Place<'_>) -> Result<(String, String), EngineError> {
     let name = place.base_branch.to_string();
     let full_ref = format!("refs/heads/{}", place.base_branch);
-    match crate::git::commit_of(place.tools, place.worktree, &full_ref, place.env).await {
-        Ok(Some(_)) => Ok((name, full_ref)),
-        Ok(None) => Err(no_common(&name)),
-        Err(error) => Err(diff_failed(error)),
+    match crate::git::commit_of(place.tools, place.worktree, &full_ref, place.env).await? {
+        Some(_) => Ok((name, full_ref)),
+        None => Err(no_common(&name)),
     }
 }
 
@@ -108,25 +129,30 @@ pub struct Base {
 /// 5. Any other failure of git: `TOOL_FAILED` with `DIFF_FAILED`. That is
 ///    so for every `Err` of `commit_of`, `run` and `run_to_file` in this
 ///    file, and for an output file that cannot be read: their messages
-///    hold what git printed or a path of the host. Never pass one on with
-///    `?`: log it, and answer `DIFF_FAILED`.
+///    hold what git printed or a path of the host. Never pass one on to a
+///    client: log it, and answer `DIFF_FAILED` (`hidden`).
 pub async fn base_of(place: Place<'_>) -> Result<Base, EngineError> {
+    base(place).await.map_err(hidden)
+}
+
+/// `base_of`, with the error of git as it is.
+async fn base(place: Place<'_>) -> Result<Base, EngineError> {
     let (name, full_ref) = if place.has_origin {
         let origin_ref = format!("refs/remotes/origin/{}", place.base_branch);
-        match crate::git::commit_of(place.tools, place.worktree, &origin_ref, place.env).await {
-            Ok(Some(_)) => (format!("origin/{}", place.base_branch), origin_ref),
-            Ok(None) => local_base(place).await?,
-            Err(error) => return Err(diff_failed(error)),
+        match crate::git::commit_of(place.tools, place.worktree, &origin_ref, place.env).await? {
+            Some(_) => (format!("origin/{}", place.base_branch), origin_ref),
+            None => local_base(place).await?,
         }
     } else {
         local_base(place).await?
     };
     // Git ends with status 128 for a `HEAD` with no commit, not 1: look at
     // `HEAD` before the merge base.
-    match crate::git::commit_of(place.tools, place.worktree, "HEAD", place.env).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return Err(no_common(&name)),
-        Err(error) => return Err(diff_failed(error)),
+    if crate::git::commit_of(place.tools, place.worktree, "HEAD", place.env)
+        .await?
+        .is_none()
+    {
+        return Err(no_common(&name));
     }
     let outcome = run(
         &place.tools.git,
@@ -135,21 +161,14 @@ pub async fn base_of(place: Place<'_>) -> Result<Base, EngineError> {
         place.env,
         TOOL_TIMEOUT,
     )
-    .await;
-    let outcome = match outcome {
-        Ok(outcome) => outcome,
-        Err(error) => return Err(diff_failed(error)),
-    };
+    .await?;
     match outcome.status {
         Some(0) => Ok(Base {
             name,
             merge_base: outcome.stdout.trim().to_string(),
         }),
         Some(1) => Err(no_common(&name)),
-        _ => Err(diff_failed(format!(
-            "git merge-base ended with status {:?}: {}",
-            outcome.status, outcome.stderr
-        ))),
+        _ => Err(git_failed("git merge-base", &outcome)),
     }
 }
 
@@ -340,7 +359,8 @@ fn digits_u32(text: &[u8]) -> Option<u32> {
 /// `tree` is the worktree tree of now (the caller made it).
 ///
 /// 1. `base_of(place)`: its error is returned.
-/// 2. In `place.worktree`, with `run_to_file` (the output can be long) and
+/// 2. In `place.worktree`, with `run_via_file` (the output can be long, with
+///    no limit) and
 ///    `TOOL_TIMEOUT`:
 ///    `git -c core.quotePath=false diff --raw --numstat -z -M --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <merge base> <tree.tree_id>`.
 /// 3. `parse_raw_numstat` of the output gives the files. They are sorted by
@@ -360,8 +380,15 @@ fn digits_u32(text: &[u8]) -> Option<u32> {
 ///
 /// A workspace with no change gives no file, 0 and 0, and `cut` false.
 pub async fn diff_workspace(place: Place<'_>, tree: &WorktreeTree) -> Result<pb::WorkspaceDiff, EngineError> {
-    let base = base_of(place).await?;
-    let out = place.tmp.join(format!("pitwall-diff-{}", new_id()));
+    workspace_diff(place, tree).await.map_err(hidden)
+}
+
+/// `diff_workspace`, with the error of git as it is: a git command that
+/// ended with a status that is not 0 is `TOOL_FAILED` with
+/// "<what> failed with status <n>: <all of its stderr>", as `ToolRun::ok`
+/// writes it. For the engine, which tells the app the cause.
+pub(crate) async fn workspace_diff(place: Place<'_>, tree: &WorktreeTree) -> Result<pb::WorkspaceDiff, EngineError> {
+    let base = base(place).await?;
     let args = [
         "-c",
         "core.quotePath=false",
@@ -377,24 +404,11 @@ pub async fn diff_workspace(place: Place<'_>, tree: &WorktreeTree) -> Result<pb:
         &base.merge_base,
         &tree.tree_id,
     ];
-    let result = run_to_file(&place.tools.git, &args, place.worktree, place.env, TOOL_TIMEOUT, &out).await;
-    let read = tokio::fs::read(&out).await;
-    let _ = tokio::fs::remove_file(&out).await;
-
-    let outcome = match result {
-        Ok(outcome) => outcome,
-        Err(error) => return Err(diff_failed(error)),
-    };
+    let out = place.tmp.join(format!("pitwall-diff-{}", new_id()));
+    let (outcome, bytes) = run_via_file(&place.tools.git, &args, place.worktree, place.env, TOOL_TIMEOUT, &out).await?;
     if !outcome.success() {
-        return Err(diff_failed(format!(
-            "git diff ended with status {:?}: {}",
-            outcome.status, outcome.stderr
-        )));
+        return Err(git_failed("git diff", &outcome));
     }
-    let bytes = match read {
-        Ok(bytes) => bytes,
-        Err(error) => return Err(diff_failed(error)),
-    };
 
     let mut entries = parse_raw_numstat(&bytes);
     entries.sort_by(|left, right| left.path.as_bytes().cmp(right.path.as_bytes()));
@@ -487,9 +501,15 @@ pub async fn diff_file(place: Place<'_>, tree_id: &str, path: &str, old_path: &s
         args.push(old_path);
     }
     args.push(path);
+    // To a file, of which only the head is read: the diff of one file can
+    // be far longer than anything kept in memory.
     let result = run_to_file(&place.tools.git, &args, place.worktree, place.env, TOOL_TIMEOUT, &out).await;
     let read = read_head(&out).await;
-    let _ = tokio::fs::remove_file(&out).await;
+    if let Err(error) = tokio::fs::remove_file(&out).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "the output file of a diff could not be removed");
+    }
 
     let outcome = match result {
         Ok(outcome) => outcome,
@@ -558,11 +578,7 @@ fn cut_text(mut text: String) -> (String, bool) {
     match head.iter().rposition(|byte| *byte == b'\n') {
         Some(at) => text.truncate(at + 1),
         None => {
-            let mut at = DIFF_FILE_MAX_BYTES;
-            while at > 0 && !text.is_char_boundary(at) {
-                at -= 1;
-            }
-            text.truncate(at);
+            pitwall_core::text::shorten(&mut text, DIFF_FILE_MAX_BYTES);
         }
     }
     (text, true)

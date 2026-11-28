@@ -706,6 +706,15 @@ fn follow_chat(engine: &Engine, chat_id: &str, tx: &mpsc::Sender<SessionMessage>
     follower.abort_handle()
 }
 
+/// Follows `chat_id`, unless a follower of it runs. One that ended (its
+/// `watch_session` failed, or the events of its chat closed) is replaced,
+/// so a later event of the chat follows it again and its pushes go on.
+fn follow(followers: &mut HashMap<String, AbortHandle>, engine: &Engine, chat_id: &str, tx: &mpsc::Sender<SessionMessage>) {
+    if !followers.get(chat_id).is_some_and(|follower| !follower.is_finished()) {
+        followers.insert(chat_id.to_string(), follow_chat(engine, chat_id, tx));
+    }
+}
+
 /// The sender of the engine, seen by `deliver`, that remembers whether
 /// Apple took a push of this notification (the sender answered `Sent`).
 /// A notification that no device was shown, for any reason (a device shows
@@ -951,8 +960,9 @@ async fn push_task(engine: Engine, urls: ApnsUrls, curl: PathBuf) -> Result<(), 
 /// start the gap, 7.1 rule 3).
 /// `watching` is true while the subscription to the `host` stream is held.
 /// `clock` gives every `now` and the wait for the end of a gap. A follower
-/// of a chat that is removed ends. It returns only when the `host` stream
-/// closes.
+/// of a chat that is removed ends; one that ended by itself starts again at
+/// the next event of its chat (`follow`). It returns only when the `host`
+/// stream closes.
 async fn watch<C, D, F>(engine: &Engine, watching: &AtomicBool, clock: &C, deliver: D)
 where
     C: Clock,
@@ -965,9 +975,7 @@ where
     let (session_tx, mut session_rx) = mpsc::channel::<SessionMessage>(SESSION_SUBSCRIBER_QUEUE);
     let mut followers: HashMap<String, AbortHandle> = HashMap::new();
     for chat in &host.snapshot.chats {
-        if !followers.contains_key(&chat.chat_id) {
-            followers.insert(chat.chat_id.clone(), follow_chat(engine, &chat.chat_id, &session_tx));
-        }
+        follow(&mut followers, engine, &chat.chat_id, &session_tx);
     }
     let mut host_events = host.events;
     let mut deliveries: JoinSet<Delivered> = JoinSet::new();
@@ -977,9 +985,7 @@ where
             received = host_events.recv() => match received {
                 Ok((_seq, event)) => {
                     match &event {
-                        Event::ChatUpserted(chat) if !followers.contains_key(&chat.chat_id) => {
-                            followers.insert(chat.chat_id.clone(), follow_chat(engine, &chat.chat_id, &session_tx));
-                        }
+                        Event::ChatUpserted(chat) => follow(&mut followers, engine, &chat.chat_id, &session_tx),
                         Event::ChatRemoved(removed) => {
                             if let Some(follower) = followers.remove(&removed.id) {
                                 follower.abort();
@@ -1003,9 +1009,7 @@ where
                         keep
                     });
                     for chat in &again.snapshot.chats {
-                        if !followers.contains_key(&chat.chat_id) {
-                            followers.insert(chat.chat_id.clone(), follow_chat(engine, &chat.chat_id, &session_tx));
-                        }
+                        follow(&mut followers, engine, &chat.chat_id, &session_tx);
                     }
                     let at = clock.now();
                     for notification in dots.resync(&again.snapshot, at) {
@@ -1035,17 +1039,9 @@ where
             Some(joined) = deliveries.join_next(), if !deliveries.is_empty() => match joined {
                 Ok((_, _, true)) => {}
                 Ok((chat_id, at, false)) => dots.not_shown(&chat_id, at),
+                // Logged with its cause there; nobody waits for an answer.
                 Err(error) => {
-                    let cause = match error.try_into_panic() {
-                        Ok(panic) => panic
-                            .downcast_ref::<String>()
-                            .cloned()
-                            .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
-                            .unwrap_or_else(|| "a panic".to_string()),
-                        Err(error) => error.to_string(),
-                    };
-                    tracing::error!(cause, "a task of push ended early");
-                    engine.inner.options.store.clear_poison();
+                    engine.task_panicked("a delivery of push", error);
                 }
             },
         }
@@ -2129,6 +2125,27 @@ mod tests {
             Some(note("d", "oslo", NotifyKind::NeedsYou, "", ""))
         );
         watched.task.abort();
+    }
+
+    /// A follower whose `watch_session` failed ends; the next event of its
+    /// chat follows the chat again, so its pushes do not stop for good.
+    #[tokio::test]
+    async fn fix_net_a_failed_follower_is_started_again() {
+        let (_dir, engine) = test_engine().await;
+        let (tx, _rx) = mpsc::channel(1);
+        let mut followers = HashMap::new();
+        // The engine has no chat `c`: its `watch_session` fails.
+        follow(&mut followers, &engine, "c", &tx);
+        let first = followers["c"].id();
+        for _ in 0..500 {
+            if followers["c"].is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(followers["c"].is_finished(), "the follower ended");
+        follow(&mut followers, &engine, "c", &tx);
+        assert_ne!(followers["c"].id(), first, "a new follower");
     }
 
     // ------------------------------------------------------------- the model

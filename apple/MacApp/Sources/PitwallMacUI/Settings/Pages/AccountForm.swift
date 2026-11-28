@@ -81,10 +81,9 @@ public struct OrganizationForm: Equatable, Sendable {
         if OrganizationForm.hasControlCharacter(gitName) || OrganizationForm.hasControlCharacter(gitEmail) {
             return .failure(.gitIdentity)
         }
-        let agents = ["claude", "codex", "acp"]
         for (index, account) in organization.accounts.enumerated() {
             let accountName = account.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if accountName.isEmpty || !agents.contains(account.agent) {
+            if accountName.isEmpty || !AgentKinds.ids.contains(account.agent) {
                 return .failure(.account(index: index))
             }
         }
@@ -143,6 +142,8 @@ public enum OrganizationSettingsID {
     public static let newAccountName = "organization.newAccountName"
     public static let addAccount = "organization.addAccount"
     public static let accountChange = "organization.accountChange"
+    /// To-do 23: "Automatically restart after a limit", `Organization.continue_at_reset`.
+    public static let continueAtReset = "organization.continueAtReset"
     public static let github = "organization.github"
     public static let login = "organization.login"
     public static let checkLogin = "organization.checkLogin"

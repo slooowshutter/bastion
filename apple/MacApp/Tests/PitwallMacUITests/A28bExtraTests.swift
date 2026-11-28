@@ -6,8 +6,8 @@ import Testing
 
 // Extra tests of card A28b, beyond the acceptance tests in
 // `A28bPullRequestViewsTests.swift`: the chip of a closed pull request, a
-// push that is running with nothing to push, a long name of a check, and a
-// long list of checks.
+// prompt on its way with no step to show (card A28c), a long name of a
+// check, and a long list of checks.
 
 private typealias Look = Theme.Review
 
@@ -17,13 +17,15 @@ private func hosted(_ view: NSView, _ size: NSSize) {
 }
 
 /// The chip of a closed pull request says so, and "Create PR" (design 15's
-/// "Open PR") shows beside it: a closed pull request leaves room for a new
-/// one. Card A921: the web's chip writes "PR #7" in `soft`; the state's
-/// color is its glyph's (`PullRequestBarView.color(for:)`).
+/// "Open PR", card A28c's action button) shows beside it: a closed pull
+/// request leaves room for a new one. Card A921: the web's chip writes
+/// "PR #7" in `soft`; the state's color is its glyph's
+/// (`PullRequestBarView.color(for:)`).
 @MainActor @Test func a28b_aClosedPullRequestIsMuteAndShowsOpenPR() throws {
     var model = PullRequestBarModel()
     model.pullRequest = PullRequestInfo(number: 7, url: "https://github.com/acme/fitfight/pull/7", state: .closed)
-    model.canCreate = true
+    model.action = .createPullRequest
+    model.isEnabled = true
     let view = PullRequestBarView(model: model)
     hosted(view, NSSize(width: max(1, view.intrinsicContentSize.width), height: Look.barHeight))
 
@@ -32,22 +34,23 @@ private func hosted(_ view: NSView, _ size: NSSize) {
     #expect(close(color, Theme.Color.soft) && chip.toolTip == "Pull request #7, closed", "the chip of a closed pull request says so")
     #expect(shownText(chip).contains("#7"))
 
-    #expect(isShown(view, PullRequestBarID.create) && shownText(find(view, PullRequestBarID.create)).contains("Create PR"))
-    let create = topFrame(try #require(find(view, PullRequestBarID.create)), in: view)
+    #expect(isShown(view, PullRequestBarID.action) && shownText(find(view, PullRequestBarID.action)).contains("Create PR"))
+    let create = topFrame(try #require(find(view, PullRequestBarID.action)), in: view)
     let chipFrame = topFrame(chip, in: view)
     #expect(create.minX >= chipFrame.maxX, "Open PR shows beside the chip, not over it")
 }
 
-/// With nothing to push, a push that is running shows no "Push".
+/// With no step to take, a prompt that is on its way shows no button
+/// (card A28c: the button in place of "Push").
 @MainActor @Test func a28b_aPushWithNothingToPushShowsNoButton() throws {
     var model = PullRequestBarModel()
-    model.unpushed = 0
-    model.isPushing = true
+    model.action = nil
+    model.isSending = true
     let view = PullRequestBarView(model: model)
     hosted(view, NSSize(width: 1, height: Look.barHeight))
 
-    #expect(!isShown(view, PullRequestBarID.push), "no unpushed commit: no Push, also while a push runs")
-    #expect(find(view, PullRequestBarID.push)?.isHidden == true)
+    #expect(!isShown(view, PullRequestBarID.action), "no step: no button, also while a prompt is on its way")
+    #expect(find(view, PullRequestBarID.action)?.isHidden == true)
 }
 
 /// A name of a check that is too long is cut with "…"; the word of its

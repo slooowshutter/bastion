@@ -1,0 +1,22 @@
+caveman
+  Description: Talk like caveman. Cut ~75% tokens. Keep all technical accuracy.
+  Source: caveman@caveman
+
+Component inventory
+  Skills (3)  caveman, caveman-commit, caveman-review
+  Agents (0)
+  Hooks (2)  SessionStart, UserPromptSubmit  (harness-only — no model context cost)
+  MCP servers (0)
+  LSP servers (0)
+
+Projected token cost
+  Always-on:   ~415 tok   added to every session
+
+Per-component (rounded)
+  component       always-on  on-invoke
+  caveman-review       ~130       ~920
+  caveman              ~150      ~1.2k
+  caveman-commit       ~140       ~820
+
+  On-invoke cost is paid each time a skill or agent fires.
+  Token counts are estimates and may differ from actual usage.

@@ -1,0 +1,1009 @@
+import PitwallKit
+import SwiftUI
+
+// Card A1001 (CONTRACTS-10.md 5.1, 5.3). The Ideas tab: the Talk button with
+// the last two lines of the talk under it, the field "Type an idea", then
+// every idea, newest first. Card A1101 (CONTRACTS-11.md 7.2 to 7.7): the end
+// of a talk with Resume, a Talk that waits for its host, the row of the
+// voice settings, and the switch Ideas | Talks. Card A1501 (CONTRACTS-15.md
+// 4.1, 4.5): the button that opens the editor beside the field, and a row
+// with the first photo of its idea, or the mark and site of its link. Card
+// A1803 (CONTRACTS-18.md 7): the posts bookmarked on X in the same list, the
+// filter All · Ideas · X with the folders, the line of the sync, Build it
+// from a long press, and the Asks page.
+
+private typealias C = PhoneTheme.Color
+private typealias W = PhoneTheme.Workspaces
+private typealias I = PhoneTheme.Ideas
+private typealias T = PhoneTheme.Talks
+private typealias X = PhoneTheme.X
+
+/// One row of the list.
+struct IdeaRow: Identifiable, Equatable, Sendable {
+    var id: String
+    var title: String
+    /// The first line of the summary, else of the body; may be empty.
+    var line: String
+    /// "now", "12m", "3h", "2d".
+    var age: String
+    /// Still in the pending file: "Not sent yet".
+    var pending: Bool
+    /// "Voice", "Typed" or "Shared": the second line of an idea with no
+    /// summary and no body.
+    var source: String
+    /// Card A1501: the first photo, as a square at the right of the row.
+    var thumb: IdeaPhotoTile? = nil
+    /// The site of the link of an idea with no photo: "x.com".
+    var site: String? = nil
+    /// How many photos the idea has.
+    var photoCount = 0
+    /// What Share sends: `IdeaShare.text` of the idea.
+    var share = ""
+    /// Card A1803: when it was made, for its place among the posts.
+    var createdMs: Int64 = 0
+}
+
+/// The rows of one day or span, under its head.
+struct IdeaSection: Identifiable, Equatable, Sendable {
+    var title: String
+    var rows: [IdeaRow]
+    var id: String { title }
+}
+
+/// The talk, as the Ideas tab shows it.
+struct IdeasTalkValues: Equatable, Sendable {
+    var phase: VoiceTalkPhase
+    /// The whole transcript of the talk on screen, or of the last one.
+    var lines: [String]
+    var end: VoiceTalkEnd?
+    /// The title of a resumed talk, on the panel while it runs.
+    var title: String? = nil
+    /// The end line is followed by Resume (7.2).
+    var resumable = false
+    /// The name of the ideas host, for the end lines.
+    var host = ""
+    /// "Talk needs charlot. …" while the ideas host is not ready: the Talk
+    /// button is dimmed and does nothing (7.3).
+    var unavailable: String? = nil
+
+    static let idle = IdeasTalkValues(phase: .idle, lines: [], end: nil)
+
+    var available: Bool { unavailable == nil }
+
+    /// The last two lines, as "who" and "what was said" (5.3).
+    var lastTwo: [(who: String, said: String, owner: Bool)] {
+        lines.suffix(2).map(IdeasScreen.turn)
+    }
+}
+
+/// Where the list of the host stands, in one line above the rows; nil when
+/// the list is there.
+enum IdeasNote: Equatable, Sendable {
+    case notConnected(host: String)
+    case loading
+    case failed(String)
+
+    var text: String { text(.ideas) }
+
+    /// The line for the list of `page`.
+    func text(_ page: IdeasPage) -> String {
+        text(of: page.rawValue)
+    }
+
+    /// The line for a list of `what`: "ideas", "talks", "asks", "posts".
+    func text(of what: String) -> String {
+        switch self {
+        case .notConnected(let host): return "\(what.prefix(1).uppercased() + what.dropFirst()) kept on \(host.isEmpty ? "your Mac" : host) show here when it is connected."
+        case .loading: return "Loading your \(what)…"
+        case .failed(let reason): return "Your \(what) could not be loaded. \(reason)"
+        }
+    }
+
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+}
+
+/// The row under the Talk button that shows the voice settings and opens
+/// the Voice sheet (7.6).
+struct IdeasVoiceValues: Equatable, Sendable {
+    var voiceName: String
+    var music: MusicDuck
+
+    static let standard = IdeasVoiceValues(voiceName: PhoneVoiceSettings.defaults.voiceName, music: PhoneVoiceSettings.defaults.music)
+
+    /// "Voice: Emma · music lower it more".
+    var text: String { "Voice: \(voiceName) · music \(music.inLine)" }
+}
+
+/// What the Ideas tab shows.
+struct IdeasValues: Equatable, Sendable {
+    /// The Mac that keeps the ideas, in the pill.
+    var host: PhoneMachine
+    var hostMuted: Bool
+    var sections: [IdeaSection]
+    var note: IdeasNote?
+    var talk: IdeasTalkValues
+    /// Card A1101: the row of the voice settings.
+    var voice = IdeasVoiceValues.standard
+    /// The talks of the host, newest first by their last part.
+    var talks: [TalkSection] = []
+    var talksNote: IdeasNote? = nil
+    /// The host is not ready and the lists are the last ones read: "Not up
+    /// to date" in the head (7.3).
+    var stale = false
+    /// The page shown first (the pictures; the app keeps the owner's).
+    var page = IdeasPage.ideas
+
+    // Card A1803 (CONTRACTS-18.md 7).
+    /// The posts of X listed so far, the newest bookmark first.
+    var posts: [XPostRow] = []
+    /// The host holds older posts than the last one listed.
+    var morePosts = false
+    /// Why the last page of older posts did not come.
+    var moreFailure: String? = nil
+    var folders: [PhoneXFolder] = []
+    /// The posts that the host keeps, listed or not.
+    var postCount = 0
+    var xLine: XSyncLine? = nil
+    /// Where the list of the posts stands; nil when it is there.
+    var postsNote: IdeasNote? = nil
+    var asks: [AskSection] = []
+    var asksNote: IdeasNote? = nil
+    /// The host does not know Build it and Asks.
+    var asksOlderHost = false
+    /// What Build it offers on the ideas host.
+    var build = BuildItChoices.none
+    /// Grows each time a link asks for the Asks page.
+    var asksRequest = 0
+    /// The filter and the folder shown first (the pictures).
+    var filter = IdeasFilter.all
+    var folder: String? = nil
+
+    var count: Int { sections.reduce(0) { $0 + $1.rows.count } }
+    var askCount: Int { asks.reduce(0) { $0 + $1.rows.count } }
+    var talkCount: Int { talks.reduce(0) { $0 + $1.rows.count } }
+    var pendingCount: Int { sections.reduce(0) { $0 + $1.rows.filter(\.pending).count } }
+
+    /// The line under "Ideas": "14 ideas · 9 posts · 1 not sent yet".
+    var summary: String {
+        let posts = max(postCount, self.posts.count)
+        guard count > 0 || posts > 0 else { return "No ideas yet" }
+        var parts: [String] = []
+        if count > 0 { parts.append(count == 1 ? "1 idea" : "\(count) ideas") }
+        if posts > 0 { parts.append(posts == 1 ? "1 post" : "\(posts) posts") }
+        if pendingCount > 0 { parts.append("\(pendingCount) not sent yet") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The line under "Ideas" on the Asks page: "5 asks · 1 starting".
+    var asksSummary: String {
+        let starting = asks.reduce(0) { $0 + $1.rows.filter { $0.state == .starting }.count }
+        switch askCount {
+        case 0: return "No asks yet"
+        case 1: return starting > 0 ? "1 ask · starting" : "1 ask"
+        default: return "\(askCount) asks" + (starting > 0 ? " · \(starting) starting" : "")
+        }
+    }
+
+    /// The line under "Ideas" on the Talks page: "6 talks".
+    var talksSummary: String {
+        switch talkCount {
+        case 0: "No talks yet"
+        case 1: "1 talk"
+        default: "\(talkCount) talks"
+        }
+    }
+
+    nonisolated static let notUpToDate = "Not up to date"
+
+    /// The line under "Ideas" for `page`. While the lists are not up to
+    /// date, the count alone: the rows still say which idea waits.
+    func headSummary(_ page: IdeasPage) -> String {
+        guard stale else { return page == .ideas ? summary : page == .talks ? talksSummary : asksSummary }
+        switch page {
+        case .ideas: return count == 0 ? summary : count == 1 ? "1 idea" : "\(count) ideas"
+        case .talks: return talksSummary
+        case .asks: return asksSummary
+        }
+    }
+}
+
+/// What the Ideas tab does.
+struct IdeasActions: Sendable {
+    var talk: @MainActor @Sendable () -> Void
+    var stop: @MainActor @Sendable () -> Void
+    /// Return in the field: the idea is saved (`source` `typed`); false when
+    /// the text holds nothing, and the field keeps it.
+    var save: @MainActor @Sendable (String) -> Bool
+    var open: @MainActor @Sendable (_ ideaID: String) -> Void
+    /// Pull to refresh, and "Try again" of a list that failed.
+    var refresh: @MainActor @Sendable () async -> Void
+    /// Resume after the end line: the talk that just ended goes on (7.2).
+    var resume: @MainActor @Sendable () -> Void = {}
+    /// A row of the Talks list opens its talk.
+    var openTalk: @MainActor @Sendable (_ talkID: String) -> Void = { _ in }
+    /// The row of the voice settings opens the Voice sheet.
+    var voice: @MainActor @Sendable () -> Void = {}
+    /// Card A1501: the button beside the field opens the editor with the
+    /// text of the field as the title (4.1).
+    var compose: @MainActor @Sendable (String) -> Void = { _ in }
+    /// The first photo of a row on screen that the phone does not have yet.
+    var loadPhoto: @MainActor @Sendable (_ photoID: String) async -> Void = { _ in }
+    /// Card A1803: a post's row opens its screen.
+    var openPost: @MainActor @Sendable (_ postID: String) -> Void = { _ in }
+    /// A picture of a post's row on screen (its author, its first photo or
+    /// still) that the phone does not have yet.
+    var loadPicture: @MainActor @Sendable (_ id: String) async -> Void = { _ in }
+    /// The end of the list shows while the host holds older posts.
+    var morePosts: @MainActor @Sendable () async -> Void = {}
+    /// The Asks page comes forward: its list is read again.
+    var refreshAsks: @MainActor @Sendable () async -> Void = {}
+    /// A started ask opens its workspace.
+    var openAsk: @MainActor @Sendable (_ askID: String) -> Void = { _ in }
+    /// Start of Build it: `start_build` with the ask's ID (CONTRACTS-18.md 5.1).
+    var startBuild: @MainActor @Sendable (_ request: BuildRequest, _ askID: String) async throws -> Void = { _, _ in }
+
+    static let none = IdeasActions(talk: {}, stop: {}, save: { _ in false }, open: { _ in }, refresh: {})
+}
+
+struct IdeasScreen: View {
+    var values: IdeasValues
+    var actions: IdeasActions = .none
+    /// What the field holds at first: the pictures.
+    var draft = ""
+
+    @State private var moved = false
+    @State private var page: IdeasPage
+    @State private var filter: IdeasFilter
+    @State private var folder: String?
+    /// The Build it sheet, from a long press on a row.
+    @State private var building: BuildItSource?
+    /// "Started in <project>", for a while after a Build it.
+    @State private var started: BuildStartedNote?
+    @Environment(\.openURL) private var openURL
+
+    init(values: IdeasValues, actions: IdeasActions = .none, draft: String = "") {
+        self.values = values
+        self.actions = actions
+        self.draft = draft
+        _page = State(initialValue: values.page)
+        _filter = State(initialValue: values.filter)
+        _folder = State(initialValue: values.folder)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            IdeasHead(values: values, summary: values.headSummary(page))
+                .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    TalkPanel(talk: values.talk, voice: values.voice, actions: actions)
+                        .padding(.horizontal, PhoneTheme.Metric.side)
+                        .padding(.top, I.talkTop)
+                    IdeasPageSwitch(page: $page)
+                        .padding(.horizontal, PhoneTheme.Metric.side)
+                        .padding(.top, T.switchTop)
+                    switch page {
+                    case .ideas:
+                        IdeaField(draft: draft, save: actions.save, compose: actions.compose)
+                            .padding(.horizontal, PhoneTheme.Metric.side)
+                            .padding(.top, T.fieldTop)
+                        IdeasFilterRow(filter: $filter, folder: $folder, folders: values.folders)
+                            .padding(.horizontal, PhoneTheme.Metric.side)
+                            .padding(.top, X.filterTop)
+                        if filter != .ideas, let line = values.xLine {
+                            XSyncLineView(line: line)
+                                .padding(.horizontal, PhoneTheme.Metric.side + 2)
+                                .padding(.top, X.lineTop)
+                        }
+                        list
+                            .padding(.top, I.listTop - W.groupTopFirst / 2)
+                    case .talks:
+                        TalksPage(sections: values.talks, note: values.talksNote, open: actions.openTalk, refresh: actions.refresh)
+                            .padding(.top, I.listTop - W.groupTopFirst / 2)
+                    case .asks:
+                        AsksScreen(
+                            sections: values.asks, note: values.asksNote, olderHost: values.asksOlderHost, open: actions.openAsk,
+                            refresh: actions.refresh
+                        )
+                        .padding(.top, I.listTop - W.groupTopFirst / 2)
+                    }
+                }
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: ListOffsetKey.self, value: proxy.frame(in: .named(Self.space)).minY)
+                    }
+                )
+            }
+            .contentMargins(.bottom, W.listBottom, for: .scrollContent)
+            .scrollDismissesKeyboard(.interactively)
+            .coordinateSpace(name: Self.space)
+            .onPreferenceChange(ListOffsetKey.self) { moved = $0 < -PhoneTheme.Metric.moved }
+            .refreshable { await actions.refresh() }
+            .overlay(alignment: .bottom) {
+                if let started {
+                    BuildStartedBanner(project: started.project, showAsks: { [$page, $started] in
+                        $page.wrappedValue = .asks
+                        $started.wrappedValue = nil
+                    })
+                    .padding(.horizontal, PhoneTheme.Metric.side)
+                    .padding(.bottom, X.bannerBottom)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(C.bg.ignoresSafeArea())
+        .onChange(of: page) { _, shown in
+            if shown == .asks { Task { await actions.refreshAsks() } }
+        }
+        .onChange(of: values.asksRequest) { _, _ in page = .asks }
+        .sheet(item: $building) { source in
+            BuildItSheet(
+                source: source, choices: values.build,
+                start: { [values, actions, $started] request, askID in
+                    try await actions.startBuild(request, askID)
+                    let project = values.build.projects.first { $0.id == request.projectID }?.name ?? ""
+                    BuildStartedNote.show(BuildStartedNote(askID: askID, project: project), in: $started)
+                })
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("screen.ideas")
+    }
+
+    private static let space = "ideas.list"
+
+    /// The line above a row starts under its text, past the badge.
+    private static let badgeInset = X.avatar + X.avatarGap
+
+    /// The line above the list: the ideas' note, else the posts' when only
+    /// posts show or when they failed.
+    private var listNote: (text: String, failed: Bool)? {
+        if filter != .x, let note = values.note { return (note.text(.ideas), note.isFailure) }
+        if filter != .ideas, let note = values.postsNote, filter == .x || note.isFailure { return (note.text(of: "posts"), note.isFailure) }
+        return nil
+    }
+
+    @ViewBuilder private var list: some View {
+        let feed = Self.feed(sections: values.sections, posts: values.posts, filter: filter, folder: folder, morePosts: values.morePosts)
+        if let note = listNote {
+            IdeasNoteLine(text: note.text, failed: note.failed, refresh: actions.refresh)
+        }
+        if feed.isEmpty, listNote == nil, !(values.morePosts && filter != .ideas) {
+            if filter == .x {
+                Text(folder == nil ? Self.noPosts : Self.noPostsInFolder)
+                    .phoneFont(I.stepSize, lineHeight: I.stepLine)
+                    .foregroundStyle(C.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, PhoneTheme.Metric.side)
+                    .padding(.top, W.groupTopFirst)
+                    .accessibilityIdentifier("ideas.noPosts")
+            } else {
+                EmptyIdeas()
+            }
+        }
+        // Lazy: the photo of a row is read only once the row comes on screen (4.5).
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(feed.enumerated()), id: \.element.id) { index, section in
+                WorkspaceGroupHead(title: section.title, count: section.items.count, first: index == 0)
+                ForEach(Array(section.items.enumerated()), id: \.element.id) { place, item in
+                    row(item, first: place == 0, last: place == section.items.count - 1)
+                }
+            }
+            if values.morePosts, filter != .ideas {
+                MorePostsRow(failure: values.moreFailure, load: actions.morePosts)
+                    .task(id: values.posts.count) { await actions.morePosts() }
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ item: IdeasItem, first: Bool, last: Bool) -> some View {
+        switch item {
+        case .idea(let row):
+            Button { actions.open(row.id) } label: { IdeaRowView(row: row, load: actions.loadPhoto) }
+                .buttonStyle(PhoneCardRowStyle(first: first, last: last, inset: Self.badgeInset))
+                .contextMenu {
+                    buildButton(.idea(id: row.id, title: row.title))
+                    if !row.share.isEmpty {
+                        ShareLink(item: row.share) { Label("Share", systemImage: "square.and.arrow.up") }
+                    }
+                }
+                .accessibilityLabel(Self.spoken(row))
+                .accessibilityIdentifier("idea.\(row.id)")
+        case .post(let row):
+            Button { actions.openPost(row.id) } label: { XPostRowView(row: row, load: actions.loadPicture) }
+                .buttonStyle(PhoneCardRowStyle(first: first, last: last, inset: Self.badgeInset))
+                .contextMenu {
+                    buildButton(Self.source(row))
+                    Button { XOpen.onX(row.link, openURL: openURL) } label: { Label("Open on X", systemImage: "arrow.up.right") }
+                    ShareLink(item: row.link) { Label("Share", systemImage: "square.and.arrow.up") }
+                }
+                .accessibilityLabel(XPostRowView.spoken(row))
+                .accessibilityHint("Opens the post")
+                .accessibilityIdentifier("post.\(row.id)")
+        }
+    }
+
+    private func buildButton(_ source: BuildItSource) -> some View {
+        Button { building = source } label: { Label("Build it", systemImage: "hammer") }
+    }
+
+    static let noPosts = "Posts you bookmark on X show here, newest first, with their photos and videos."
+    static let noPostsInFolder = "No post of this folder is on your Mac yet."
+
+    /// What Build it shows of a post's row.
+    nonisolated static func source(_ row: XPostRow) -> BuildItSource {
+        .post(
+            id: row.id, name: row.name, username: row.username, verified: row.verified,
+            line: row.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "", avatar: row.avatar)
+    }
+
+    /// The ideas and the posts of `filter` in one list, newest first, by
+    /// day: the posts keep the host's order and go between the ideas by when
+    /// they were saved. While the host holds older posts, an idea older than
+    /// the last post listed waits for them.
+    nonisolated static func feed(
+        sections: [IdeaSection], posts: [XPostRow], filter: IdeasFilter, folder: String?, morePosts: Bool
+    ) -> [IdeasItemSection] {
+        let oldest = morePosts && filter == .all ? posts.last?.savedMs : nil
+        let ideas = filter == .x ? [] : sections.flatMap { section in section.rows.map { (section.title, $0) } }
+            .filter { oldest == nil || $0.1.createdMs >= oldest ?? 0 }
+        let shown = filter == .ideas ? [] : posts.filter { folder == nil || $0.folderIDs.contains(folder ?? "") }
+        var items: [(title: String, item: IdeasItem)] = []
+        var (idea, post) = (0, 0)
+        while idea < ideas.count || post < shown.count {
+            if post < shown.count, idea == ideas.count || shown[post].savedMs > ideas[idea].1.createdMs {
+                items.append((shown[post].section, .post(shown[post])))
+                post += 1
+            } else {
+                items.append((ideas[idea].0, .idea(ideas[idea].1)))
+                idea += 1
+            }
+        }
+        var sections: [IdeasItemSection] = []
+        for (title, item) in items {
+            if sections.last?.title == title {
+                sections[sections.count - 1].items.append(item)
+            } else {
+                sections.append(IdeasItemSection(title: title, items: [item], place: sections.count))
+            }
+        }
+        return sections
+    }
+
+    nonisolated static func spoken(_ row: IdeaRow) -> String {
+        let photos = row.photoCount == 0 ? "" : row.photoCount == 1 ? "1 photo" : "\(row.photoCount) photos"
+        return [row.title, row.line, row.site.map { "link to \($0)" } ?? "", photos, row.age, row.pending ? IdeaRowView.pendingText : ""]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /// One line of a transcript as who said it and what: "Owner: …" is the
+    /// owner, "Agent: …" the voice agent (Bastion).
+    nonisolated static func turn(_ line: String) -> (who: String, said: String, owner: Bool) {
+        if line.hasPrefix("Owner: ") { return ("You", String(line.dropFirst(7)), true) }
+        if line.hasPrefix("Agent: ") { return ("Bastion", String(line.dropFirst(7)), false) }
+        return ("", line, false)
+    }
+}
+
+// MARK: Head
+
+private struct IdeasHead: View {
+    var values: IdeasValues
+    /// The count of the page on screen.
+    var summary: String
+
+    @Environment(\.dynamicTypeSize) private var setting
+
+    var body: some View {
+        let factor = PhoneTheme.factor(setting)
+        HStack(spacing: 0) {
+            RoundedRectangle(cornerRadius: W.orgRadius * factor, style: .continuous)
+                .fill(C.accent)
+                .frame(width: W.orgSquare * factor, height: W.orgSquare * factor)
+                .overlay {
+                    Image(systemName: "lightbulb.fill")
+                        .phoneFont(I.headIcon, .semibold)
+                        .foregroundStyle(C.bg)
+                }
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Ideas")
+                    .phoneFont(W.orgNameSize, .semibold)
+                    .foregroundStyle(C.text)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                head
+                    .phoneFont(W.orgMetaSize)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ideas.summary")
+            }
+            .padding(.leading, W.orgGap)
+            Spacer(minLength: W.orgGap)
+            HostPill(machine: values.host, muted: values.hostMuted)
+        }
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .frame(minHeight: W.headHeight)
+    }
+
+    /// The count, and "Not up to date" while the lists are the last ones read.
+    private var head: Text {
+        let count = Text(summary).foregroundColor(C.mute)
+        guard values.stale else { return count }
+        return count + Text(" · ").foregroundColor(C.faint) + Text(IdeasValues.notUpToDate).foregroundColor(C.amber)
+    }
+}
+
+// MARK: Talk
+
+private struct TalkPanel: View {
+    var talk: IdeasTalkValues
+    var voice: IdeasVoiceValues
+    var actions: IdeasActions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if talk.phase == .idle {
+                talkButton
+            } else {
+                livePanel
+            }
+            if let unavailable = talk.unavailable, talk.phase == .idle {
+                Text(verbatim: unavailable)
+                    .phoneFont(I.noteSize)
+                    .foregroundStyle(C.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, I.noteTop)
+                    .accessibilityIdentifier("talk.unavailable")
+            }
+            if !talk.lines.isEmpty {
+                VStack(alignment: .leading, spacing: I.lineGap) {
+                    ForEach(Array(talk.lastTwo.enumerated()), id: \.offset) { _, turn in
+                        TalkLine(who: turn.who, said: turn.said, owner: turn.owner, live: talk.phase != .idle)
+                    }
+                }
+                .padding(.top, I.linesTop)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("talk.lines")
+            }
+            if let end = talk.end, talk.phase == .idle {
+                endLine(end)
+                    .padding(.top, I.noteTop)
+            }
+            VoiceRow(voice: voice, open: actions.voice)
+                .padding(.top, I.noteTop)
+        }
+    }
+
+    private var talkButton: some View {
+        Button { actions.talk() } label: {
+            HStack(spacing: I.talkGap) {
+                Image(systemName: "waveform")
+                    .phoneFont(I.talkIcon, .semibold)
+                Text("Talk")
+                    .phoneFont(I.talkSize, .semibold)
+            }
+            .foregroundStyle(C.bg)
+            .frame(maxWidth: .infinity)
+            .phoneMinHeight(I.talkHeight, text: I.talkSize)
+            .background(RoundedRectangle(cornerRadius: I.talkRadius, style: .continuous).fill(C.accent))
+            .contentShape(RoundedRectangle(cornerRadius: I.talkRadius, style: .continuous))
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(!talk.available)
+        .opacity(talk.available ? 1 : T.dimmed)
+        .accessibilityLabel("Talk")
+        .accessibilityHint(talk.unavailable ?? "Starts a talk with your voice agent")
+        .accessibilityIdentifier("talk.start")
+    }
+
+    private var livePanel: some View {
+        let connecting = talk.phase == .connecting
+        return HStack(spacing: 0) {
+            PhoneDot(color: connecting ? C.amber : C.add, size: I.liveDot, pulses: true)
+                .padding(.trailing, I.liveDotGap)
+            VStack(alignment: .leading, spacing: I.whoGap) {
+                Text(connecting ? "Connecting…" : "Talking")
+                    .phoneFont(I.liveSize, .semibold)
+                    .foregroundStyle(C.text)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("talk.state")
+                if let title = talk.title {
+                    Text(verbatim: title)
+                        .phoneFont(T.liveTitleSize)
+                        .foregroundStyle(C.soft)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityIdentifier("talk.title")
+                }
+            }
+            Spacer(minLength: I.talkGap)
+            Button { actions.stop() } label: {
+                Text("Stop")
+                    .phoneFont(I.stopSize, .semibold)
+                    .foregroundStyle(C.bg)
+                    .padding(.horizontal, I.stopSide)
+                    .phoneMinHeight(I.stopHeight, text: I.stopSize)
+                    .background(Capsule().fill(C.text))
+                    .tapTarget(height: I.stopHeight)
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityLabel("Stop the talk")
+            .accessibilityIdentifier("talk.stop")
+        }
+        .padding(.leading, I.liveSide)
+        .padding(.trailing, (I.talkHeight - I.stopHeight) / 2)
+        .frame(maxWidth: .infinity)
+        .phoneMinHeight(I.talkHeight, text: I.liveSize)
+        .background(RoundedRectangle(cornerRadius: I.talkRadius, style: .continuous).fill(C.raised))
+        .overlay(
+            RoundedRectangle(cornerRadius: I.talkRadius, style: .continuous)
+                .strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
+        .accessibilityElement(children: .contain)
+    }
+
+    /// How the talk ended, then Resume when it can go on (7.2).
+    private func endLine(_ end: VoiceTalkEnd) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: I.talkGap) {
+                endText(end)
+                if talk.resumable { resumeButton }
+            }
+            VStack(alignment: .leading, spacing: I.noteTop) {
+                endText(end)
+                if talk.resumable { resumeButton }
+            }
+        }
+    }
+
+    private func endText(_ end: VoiceTalkEnd) -> some View {
+        Text(verbatim: end.text(host: talk.host))
+            .phoneFont(I.noteSize)
+            .foregroundStyle(end.isError ? C.del : C.mute)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("talk.end")
+    }
+
+    private var resumeButton: some View {
+        Button { actions.resume() } label: {
+            HStack(spacing: I.whoGap * 3) {
+                Image(systemName: "arrow.clockwise")
+                    .phoneFont(T.resumeIcon, .semibold)
+                    .accessibilityHidden(true)
+                Text("Resume")
+                    .phoneFont(I.noteSize, .semibold)
+            }
+            .foregroundStyle(C.text)
+            .padding(.horizontal, T.resumeSide)
+            .phoneMinHeight(T.resumeHeight, text: I.noteSize)
+            .background {
+                Capsule().fill(C.raised)
+                Capsule().strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline)
+            }
+            .clipShape(Capsule())
+            .fixedSize()
+            .tapTarget(height: T.resumeHeight)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(!talk.available)
+        .opacity(talk.available ? 1 : T.dimmed)
+        .accessibilityLabel("Resume the talk")
+        .accessibilityHint(talk.unavailable ?? "Takes up the talk that just ended")
+        .accessibilityIdentifier("talk.resume")
+    }
+}
+
+/// The voice settings in one line; a tap opens the Voice sheet (7.6).
+private struct VoiceRow: View {
+    var voice: IdeasVoiceValues
+    var open: @MainActor @Sendable () -> Void
+
+    var body: some View {
+        Button { open() } label: {
+            HStack(spacing: I.talkGap / 2) {
+                Image(systemName: "person.wave.2")
+                    .phoneFont(T.voiceIcon)
+                    .accessibilityHidden(true)
+                // Two lines at the large text sizes rather than a cut.
+                Text(verbatim: voice.text)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.right")
+                    .phoneFont(T.chevron, .semibold)
+                    .foregroundStyle(C.faint)
+                    .accessibilityHidden(true)
+            }
+            .phoneFont(I.noteSize)
+            .foregroundStyle(C.mute)
+            .contentShape(Rectangle())
+            .tapTarget(height: I.stopHeight)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel("Voice and music")
+        .accessibilityValue("\(voice.voiceName), your music: \(voice.music.title)")
+        .accessibilityHint("Opens the voice settings")
+        .accessibilityIdentifier("talk.voice")
+    }
+}
+
+private struct TalkLine: View {
+    var who: String
+    var said: String
+    var owner: Bool
+    /// The talk runs: the lines are bright; after it they are quieter.
+    var live: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: I.whoGap) {
+            if !who.isEmpty {
+                Text(who)
+                    .phoneFont(I.whoSize, .medium)
+                    .foregroundStyle(C.mute)
+            }
+            // What was said is text of a talk: shown as it is, never read as Markdown.
+            Text(verbatim: said)
+                .phoneFont(I.saidSize, owner ? .medium : .regular, lineHeight: I.saidLine)
+                .foregroundStyle(live ? (owner ? C.text : C.body) : C.soft)
+                .lineLimit(I.saidMaxLines)
+                .truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: The field
+
+private struct IdeaField: View {
+    var save: @MainActor @Sendable (String) -> Bool
+    /// Card A1501: the editor, with the text of the field as the title.
+    var compose: @MainActor @Sendable (String) -> Void
+
+    @State private var text: String
+    @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var setting
+
+    init(draft: String, save: @escaping @MainActor @Sendable (String) -> Bool, compose: @escaping @MainActor @Sendable (String) -> Void) {
+        self.save = save
+        self.compose = compose
+        _text = State(initialValue: draft)
+    }
+
+    private var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private func submit() {
+        guard save(text) else { return }
+        text = ""
+    }
+
+    var body: some View {
+        let side = I.saveButton * PhoneTheme.factor(setting)
+        HStack(spacing: 0) {
+            ZStack(alignment: .leading) {
+                if text.isEmpty {
+                    Text(Self.placeholder)
+                        .phoneFont(I.fieldSize)
+                        .foregroundStyle(C.placeholder)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                }
+                TextField("", text: $text)
+                    .textFieldStyle(.plain)
+                    .phoneFont(I.fieldSize)
+                    .foregroundStyle(C.text)
+                    .tint(C.text)
+                    .focused($focused)
+                    .submitLabel(.done)
+                    .onSubmit(submit)
+                    .accessibilityLabel(Self.placeholder)
+                    .accessibilityIdentifier("ideas.field")
+            }
+            .padding(.leading, I.fieldSide)
+            // The whole editor: a title, details and photos. The text moves into it.
+            Button {
+                let moved = text
+                text = ""
+                focused = false
+                compose(moved)
+            } label: {
+                Image(systemName: "square.and.pencil")
+                    .phoneFont(PhoneTheme.Editor.composeIcon, .medium)
+                    .foregroundStyle(C.soft)
+                    .frame(width: side, height: side)
+                    .tapTarget(width: side, height: side)
+            }
+            .buttonStyle(PhonePlainStyle())
+            .padding(.leading, I.fieldButtonSide)
+            .padding(.trailing, empty ? I.fieldButtonSide : 0)
+            .accessibilityLabel("Write an idea")
+            .accessibilityHint("Opens the editor, with a title, details and photos")
+            .accessibilityIdentifier("ideas.compose")
+            if !empty {
+                Button(action: submit) {
+                    Image(systemName: "arrow.up")
+                        .phoneFont(I.saveIcon, .semibold)
+                        .foregroundStyle(C.bg)
+                        .frame(width: side, height: side)
+                        .background(Circle().fill(C.text))
+                        .tapTarget(width: side, height: side)
+                }
+                .buttonStyle(PhonePlainStyle())
+                .padding(.horizontal, I.fieldButtonSide)
+                .accessibilityLabel("Save the idea")
+                .accessibilityIdentifier("ideas.save")
+            }
+        }
+        .phoneMinHeight(I.fieldHeight, text: I.fieldSize)
+        .background(RoundedRectangle(cornerRadius: I.fieldRadius, style: .continuous).fill(C.surface))
+        .overlay(
+            RoundedRectangle(cornerRadius: I.fieldRadius, style: .continuous)
+                .strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
+        .contentShape(Rectangle())
+        .onTapGesture { focused = true }
+    }
+
+    static let placeholder = "Type an idea"
+}
+
+// MARK: The list
+
+/// The tab before the first idea: how a talk goes, in three lines.
+private struct EmptyIdeas: View {
+    static let steps: [(symbol: String, text: String)] = [
+        ("figure.walk", "Talk while you walk. Your music keeps playing, and the phone can lock."),
+        ("bubble.left.and.text.bubble.right", "Bastion asks one sharp question at a time, pushes back, and saves each idea by itself."),
+        ("macbook.and.iphone", "Every idea is kept on your Mac, with its transcript. Read it here or there."),
+    ]
+
+    @Environment(\.dynamicTypeSize) private var setting
+
+    var body: some View {
+        let box = I.stepBox * PhoneTheme.factor(setting)
+        VStack(alignment: .leading, spacing: I.stepsGap) {
+            ForEach(Array(Self.steps.enumerated()), id: \.offset) { _, step in
+                HStack(alignment: .center, spacing: I.stepGap) {
+                    Image(systemName: step.symbol)
+                        .phoneFont(I.stepIcon, .medium)
+                        .foregroundStyle(C.soft)
+                        .frame(width: box, height: box)
+                        .background(RoundedRectangle(cornerRadius: I.stepRadius, style: .continuous).fill(C.raised))
+                        .accessibilityHidden(true)
+                    Text(step.text)
+                        .phoneFont(I.stepSize, lineHeight: I.stepLine)
+                        .foregroundStyle(C.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .padding(.top, I.stepsTop)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("ideas.empty")
+    }
+}
+
+struct IdeaRowView: View {
+    var row: IdeaRow
+    /// Card A1501: reads the first photo when the row comes on screen.
+    var load: @MainActor @Sendable (_ photoID: String) async -> Void = { _ in }
+
+    nonisolated static let pendingText = "Not sent yet"
+
+    var body: some View {
+        HStack(alignment: .center, spacing: PhoneTheme.Editor.thumbGap) {
+            // Card A1803: the bulb, as a post has its author's photo.
+            IdeaBadge()
+            lines
+            if let thumb = row.thumb {
+                IdeaPhotoSquare(tile: thumb, side: PhoneTheme.Editor.thumb, radius: PhoneTheme.Editor.thumbRadius)
+                    .task(id: thumb.id) {
+                        if thumb.picture == nil { await load(thumb.id) }
+                    }
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, W.rowVertical)
+        .frame(maxWidth: .infinity, minHeight: W.rowMinHeight, alignment: .leading)
+    }
+
+    private var lines: some View {
+        VStack(alignment: .leading, spacing: W.rowLineGap) {
+            HStack(alignment: .firstTextBaseline, spacing: W.detailGap) {
+                Text(verbatim: row.title)
+                    .phoneFont(W.nameSize, .medium)
+                    .foregroundStyle(C.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                Text(row.age)
+                    .phoneFont(W.ageSize)
+                    .foregroundStyle(C.mute)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            HStack(alignment: .firstTextBaseline, spacing: W.detailGap) {
+                // An idea of one line says where it came from, so every row has two lines.
+                secondLine
+                    .phoneFont(W.detailSize)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                if row.pending {
+                    Text(Self.pendingText)
+                        .phoneFont(I.pendingSize, .medium)
+                        .foregroundStyle(C.amber)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .accessibilityIdentifier("idea.\(row.id).pending")
+                }
+            }
+        }
+    }
+
+    /// The first line of the idea, else its source; with the mark and site
+    /// of its link first, for an idea with a link and no photo.
+    private var secondLine: Text {
+        let said = row.line.isEmpty
+            ? Text(verbatim: row.source).foregroundColor(C.mute) : Text(verbatim: row.line).foregroundColor(C.soft)
+        guard let site = row.site else { return said }
+        let link = Text(Image(systemName: "link")).foregroundColor(C.mute) + Text(verbatim: " \(site)").foregroundColor(C.mute)
+        return row.line.isEmpty ? link : link + Text("  ·  ").foregroundColor(C.faint) + said
+    }
+}
+
+// MARK: The values from the store
+
+extension IdeasScreen {
+    /// The sections of the list: Today, Yesterday, Previous 7 days and
+    /// Earlier, each newest first, with the age of each idea at `now`.
+    /// `tile` gives the first photo of an idea as the phone has it (card
+    /// A1501): the root fills it from the cache, a picture from the sample.
+    nonisolated static func sections(
+        _ ideas: [PhoneIdea], pending: Set<String>, now: Date, calendar: Calendar = .current,
+        tile: (PhoneIdeaPhoto) -> IdeaPhotoTile = { IdeaPhotoTile(id: $0.photoID, width: $0.width, height: $0.height) }
+    ) -> [IdeaSection] {
+        var sections: [IdeaSection] = []
+        for idea in ideas.sorted(by: IdeasStore.newestFirst) {
+            let title = sectionTitle(idea.created, now: now, calendar: calendar)
+            let row = IdeaRow(
+                id: idea.ideaID, title: idea.title, line: idea.firstLine,
+                age: PhoneFormat.age(seconds: max(0, Int(now.timeIntervalSince(idea.created)))), pending: pending.contains(idea.ideaID),
+                source: IdeaValues.sourceName(idea.source), thumb: idea.photos.first.map(tile),
+                site: idea.photos.isEmpty ? IdeaLinkValues.of(idea.url)?.site : nil, photoCount: idea.photos.count,
+                share: IdeaShare.text(title: idea.title, body: idea.body, summary: idea.summary, url: idea.url), createdMs: idea.createdMs)
+            if sections.last?.title == title {
+                sections[sections.count - 1].rows.append(row)
+            } else {
+                sections.append(IdeaSection(title: title, rows: [row]))
+            }
+        }
+        return sections
+    }
+
+    nonisolated static func sectionTitle(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let today = calendar.startOfDay(for: now)
+        let day = calendar.startOfDay(for: date)
+        let days = calendar.dateComponents([.day], from: day, to: today).day ?? 0
+        switch days {
+        case ..<1: return "Today"
+        case 1: return "Yesterday"
+        case ..<8: return "Previous 7 days"
+        default: return "Earlier"
+        }
+    }
+
+    /// The note above the list: none once the list came; else why it did not.
+    nonisolated static func note(list: IdeasListState, hostReady: Bool, hostName: String) -> IdeasNote? {
+        switch list {
+        case .loaded: return nil
+        case .loading: return .loading
+        case .failed(let reason): return .failed(reason)
+        case .notLoaded: return hostReady ? .loading : .notConnected(host: hostName)
+        }
+    }
+}

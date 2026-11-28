@@ -276,6 +276,17 @@ impl P4World {
         self.exec(&app(), body).await
     }
 
+    /// Sets the approval mode of an agent entry to `ASK` (CONTRACTS-12.md
+    /// 9.6), as the app: for a test of the behavior of that mode, which
+    /// was the only one before card E1203 (the default is `AUTO`).
+    pub async fn ask_mode(&self, agent: &str) {
+        let set = Body::SetApprovalMode(pb::SetApprovalMode {
+            agent: agent.to_string(),
+            mode: pb::ApprovalMode::Ask as i32,
+        });
+        assert!(matches!(self.run(set).await, Ok(Outcome::ApprovalModes(_))), "set_approval_mode");
+    }
+
     /// The error of a command that must be refused.
     pub async fn refused(&self, caller: &Caller, body: Body) -> pb::Error {
         self.exec(caller, body).await.expect_err("the command is refused")
@@ -508,6 +519,7 @@ impl P4World {
             server_id: server_id.to_string(),
             slot: slot.to_string(),
             value: value.to_string(),
+            seen_target: String::new(),
         });
         match self.run(set).await {
             Ok(Outcome::Done(_)) => {}

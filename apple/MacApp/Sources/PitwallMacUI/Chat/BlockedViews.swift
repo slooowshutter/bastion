@@ -123,8 +123,8 @@ public final class ProjectConfigSheet: NSView {
         "Some files are left out: the answer would be too large.", font: Theme.Font.ui(Theme.Sheet.metaSize), color: Theme.Color.amber)
     private let tooLargeField = blockedWrapLabel(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.amber)
     private let problemField = shellLabel("", font: Theme.Font.ui(Theme.Sheet.problemSize), color: Theme.Color.del)
-    private let allowButton = BlockedSheetButton()
-    private let cancelButton = BlockedSheetButton()
+    private let allowButton = SheetFootButton()
+    private let cancelButton = SheetFootButton()
 
     private var blocks: [ConfigBlockView] = []
     private var separators: [NSView] = []
@@ -501,12 +501,12 @@ public final class CheckpointCheckSheet: NSView {
     private let headingField = shellLabel("", font: Theme.Font.ui(Theme.Sheet.titleSize, .semibold), color: Theme.Color.text)
     private let textField = blockedWrapLabel(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.body)
     private let problemField = shellLabel("", font: Theme.Font.ui(Theme.Sheet.problemSize), color: Theme.Color.del)
-    private let checkButton = BlockedSheetButton()
-    private let noCheckButton = BlockedSheetButton()
-    private let chooseButton = BlockedSheetButton()
-    private let cancelButton = BlockedSheetButton()
+    private let checkButton = SheetFootButton()
+    private let noCheckButton = SheetFootButton()
+    private let chooseButton = SheetFootButton()
+    private let cancelButton = SheetFootButton()
     /// The buttons that the state shows, from the right.
-    private var shownButtons: [BlockedSheetButton] = []
+    private var shownButtons: [SheetFootButton] = []
 
     /// What the view shows. A new value never sends an action.
     public var model: CheckpointCheckModel {
@@ -569,7 +569,7 @@ public final class CheckpointCheckSheet: NSView {
         let heading: String
         let text: String
         // The buttons that the state shows, from the right; the first is the main one.
-        var buttons: [BlockedSheetButton]
+        var buttons: [SheetFootButton]
         if storedModel.isConfirmingNoCheck {
             heading = "Restore without the check?"
             text = NoticeActions.noCheckConfirmation
@@ -739,69 +739,6 @@ private func blockedLine() -> NSView {
     return view
 }
 
-/// A button of a sheet: the main one has `text` behind and its word in
-/// `bg`; one that destroys has `del` behind and its word in `bg`; else
-/// `raised` behind and `text` (`mute` when off). A press calls `onPress`.
-@MainActor
-private final class BlockedSheetButton: NSButton {
-    enum Style { case main, destructive, normal }
-
-    var onPress: (@MainActor () -> Void)?
-    /// The click count of the mouse-down of the press that runs now; 1 for
-    /// a press by a key or by accessibility, which has no mouse-down.
-    private(set) var pressClickCount = 1
-
-    init() {
-        super.init(frame: .zero)
-        isBordered = false
-        setButtonType(.momentaryChange)
-        focusRingType = .none
-        wantsLayer = true
-        layer?.cornerRadius = Theme.Sheet.buttonRadius
-        target = self
-        action = #selector(fire)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("BlockedSheetButton is made in code")
-    }
-
-    override var isFlipped: Bool { true }
-
-    func show(title: String, style: Style, enabled: Bool) {
-        self.title = title
-        isEnabled = enabled
-        let background: NSColor
-        let foreground: NSColor
-        switch style {
-        case .main:
-            background = enabled ? Theme.Color.text : Theme.Color.raised
-            foreground = enabled ? Theme.Color.bg : Theme.Color.mute
-        case .destructive:
-            background = enabled ? Theme.Color.del : Theme.Color.raised
-            foreground = enabled ? Theme.Color.bg : Theme.Color.mute
-        case .normal:
-            background = Theme.Color.raised
-            foreground = enabled ? Theme.Color.text : Theme.Color.mute
-        }
-        layer?.backgroundColor = background.cgColor
-        attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium), .foregroundColor: foreground,
-        ])
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        // The button tracks the click and sends its action in here.
-        pressClickCount = event.clickCount
-        defer { pressClickCount = 1 }
-        super.mouseDown(with: event)
-    }
-
-    @objc private func fire() {
-        onPress?()
-    }
-}
 
 // MARK: - Card A945b: what a workspace that moves or moved holds
 

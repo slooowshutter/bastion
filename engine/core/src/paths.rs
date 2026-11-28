@@ -13,6 +13,8 @@
 //!     terminals/<terminalID>/  the byte log of one terminal: `meta` and `*.seg`
 //!     pitwall.db               the store of part 2 (CONTRACTS-2.md section 11 has the rest)
 //!     chats/<chatID>/          the journal of one chat: `*.seg` (CONTRACTS-3.md section 2)
+//!     voice.json               the ElevenLabs key and agent (CONTRACTS-10.md section 4)
+//!     vault.json               the other keys of the Vault (CONTRACTS-18.md 2.1)
 //!   w/<workspaceID>/           the worktree of one workspace
 //! ```
 
@@ -163,6 +165,30 @@ impl Paths {
     pub fn service_file(&self) -> PathBuf {
         self.state().join("service.json")
     }
+
+    // Part 10 (CONTRACTS-10.md section 4).
+
+    /// `state/voice.json`, mode 0600: the ElevenLabs key and agent of this
+    /// engine (`set_voice_key`). No file: voice is off.
+    pub fn voice_file(&self) -> PathBuf {
+        self.state().join("voice.json")
+    }
+
+    // Part 18 (CONTRACTS-18.md 2.1).
+
+    /// `state/vault.json`, mode 0600: the keys of the Vault but the
+    /// ElevenLabs one, which stays in `voice_file`.
+    pub fn vault_file(&self) -> PathBuf {
+        self.state().join("vault.json")
+    }
+
+    // Part 19 (CONTRACTS-8.md section 19).
+
+    /// `state/machine.json`: the settings of this machine that the engine
+    /// writes (`set_keep_awake`). No file: the defaults.
+    pub fn machine_file(&self) -> PathBuf {
+        self.state().join("machine.json")
+    }
 }
 
 #[cfg(test)]
@@ -174,5 +200,12 @@ mod tests {
         let paths = Paths::new("/opt/pitwall");
         assert_eq!(paths.chats(), Path::new("/opt/pitwall/state/chats"));
         assert_eq!(paths.chat("abc"), Path::new("/opt/pitwall/state/chats/abc"));
+    }
+
+    #[test]
+    fn e1803_the_vault_file_is_beside_the_voice_file() {
+        let paths = Paths::new("/opt/pitwall");
+        assert_eq!(paths.vault_file(), Path::new("/opt/pitwall/state/vault.json"));
+        assert_eq!(paths.vault_file().parent(), paths.voice_file().parent());
     }
 }

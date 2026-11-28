@@ -170,7 +170,7 @@ final class DashboardToolsSource: ObservableObject {
     static func sample(work: WorkController, chat: ChatController) -> DashboardToolsSource {
         let home = Fixture.workHostID
         let tools = (try? Fixture.chatTools()) ?? PWChatTools()
-        let organization = work.hosts().first { $0.chip.id == home }?.work.organizations.first?.organizationID ?? ""
+        let organization = work.work(ofHost: home)?.organizations.first?.organizationID ?? ""
         return DashboardToolsSource(
             hosts: { [weak work] in work?.hosts() ?? [] },
             statuses: { [weak chat] hostID in chat?.part5.statuses[hostID] ?? [:] },

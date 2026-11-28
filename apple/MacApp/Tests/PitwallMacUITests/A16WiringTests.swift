@@ -247,10 +247,13 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
 
     // New Terminal (design 15's "+", cmd-T) opens a terminal in the
     // workspace: no menu, and the environment of the workspace.
-    #expect(rig.model.tabs.isEmpty)
+    // CONTRACTS-17.md 3.3 and 4.3 rule 4: the engine's "Setup" terminal of the new workspace is its one tab already.
+    let setup = try #require(rig.model.tabs.first { $0.title == "Setup" }?.id, "the tabs are \(rig.model.tabs)")
+    #expect(rig.model.tabs.map(\.id) == [setup])
     rig.app.addTab()
+    // CONTRACTS-17.md 3.3: the new terminal is the second tab, after Setup, and the one in front.
     try await eventually("the tab of the terminal in the workspace is live") {
-        rig.model.tabs.count == 1 && rig.model.tabs[0].status == .live
+        rig.model.tabs.count == 2 && rig.model.tabs[1].id == rig.model.selectedTabID && rig.model.tabs[1].status == .live
     }
     let terminalID = try #require(rig.model.selectedTabID)
     let surface = try #require(rig.app.surface(of: terminalID))
@@ -266,7 +269,8 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     let plain = try await rig.app.newTerminal(onHost: hostID, folder: "/tmp")
     try await eventually("the tab of the plain terminal") { rig.model.tabs.map(\.id) == [plain] }
     rig.work.railClick(row.id)
-    #expect(rig.model.tabs.map(\.id) == [terminalID] && rig.model.selectedTabID == terminalID)
+    // CONTRACTS-17.md 3.3: the workspace's Setup tab is there too, and the terminal of the test is still in front.
+    #expect(rig.model.tabs.map(\.id) == [setup, terminalID] && rig.model.selectedTabID == terminalID)
 
     await rig.stop()
 }
@@ -404,9 +408,10 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     #expect(barText.hasPrefix("Failed at linking shared folders"), "the bar says \(barText)")
 
     // "Try again" runs the steps again. The folder is still tracked.
-    rig.seen[row.id] = []
+    // CONTRACTS-17.md 3.3, 4.3 rule 4: the open Setup tab renders the window before the retry's first event; seen starts at failed.
+    rig.seen[row.id] = [.failed]
     #expect(press(rig.root, WorkspaceBarID.retry))
-    try await eventually("the workspace was set up again and failed again") { rig.seen[row.id] == [.settingUp, .failed] }
+    try await eventually("the workspace was set up again and failed again") { rig.seen[row.id] == [.failed, .settingUp, .failed] }
 
     // "Discard" asks first, inside the window. "Cancel" removes nothing.
     #expect(press(rig.root, WorkspaceBarID.discard))
@@ -495,7 +500,10 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     let row = try #require(rig.rows.first)
     #expect(rig.projects.map(\.name) == ["repo"] && row.status == .ready)
     #expect(rig.model.title == row.name && rig.work.selectedWorkspaceID == row.id)
-    try await eventually("the terminal of the workspace has its tab") { rig.model.tabs.count == 1 }
+    // CONTRACTS-17.md 3.3 and 4.3 rule 4: the workspace's Setup tab first, then the terminal of the try, in front.
+    try await eventually("the Setup terminal and the terminal of the workspace have their tabs") {
+        rig.model.tabs.count == 2 && rig.model.tabs[0].title == "Setup" && rig.model.selectedTabID == rig.model.tabs[1].id
+    }
 
     // A folder that does not exist: the error names it.
     await #expect(throws: AppError.self) {

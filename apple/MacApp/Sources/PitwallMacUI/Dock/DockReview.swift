@@ -34,9 +34,10 @@ final class DockReviewHost: ReviewHost {
     private weak var dock: DockView?
     private weak var root: DockRootView?
     private weak var review: ReviewController?
-    private var sheet: NSView?
     /// The editor on the screen and the path of its file: its tab is `file:<path>`.
     private var cover: (view: NSView, path: String)?
+    /// Card A1301. The `.env` view of the open file's tab, around its editor, when the file is an env file.
+    private var envTab: EnvTab?
     /// The drawers whose tab was in front at the last placing of the groups.
     private var front: [DrawerKind] = []
     /// Every body that a drawer showed and that lives still: each takes
@@ -155,8 +156,6 @@ final class DockReviewHost: ReviewHost {
 
     // MARK: ReviewHost
 
-    var window: NSWindow? { dock?.window }
-
     func setHeaderRight(_ view: NSView?, width: CGFloat) {
         root?.setHeaderRight(view, width: width)
     }
@@ -222,20 +221,23 @@ final class DockReviewHost: ReviewHost {
         // An editor that waited with another workspace may have the colors of a theme before.
         (view as? EditorView)?.applyColors()
         cover = (view, path)
-        var panel = DockPanel(id: Self.filePanelID(path), title: (path as NSString).lastPathComponent, isWork: true, view: view)
+        var panel = DockPanel(id: Self.filePanelID(path), title: (path as NSString).lastPathComponent, isWork: true, view: tabView(view, path: path))
         panel.glyph = .file
         dock.open(panel, in: group ?? home())
         onShowFile?(path)
     }
 
-    func setSheet(_ view: NSView?) {
-        guard sheet !== view else { return }
-        sheet?.removeFromSuperview()
-        sheet = view
-        guard let view, let content = window?.contentView else { return }
-        view.frame = content.bounds
-        view.autoresizingMask = [.width, .height]
-        content.addSubview(view)
+    /// Card A1301. What a file's tab shows: an env file (`EnvFile.isEnvFile`) its `.env` view around the editor,
+    /// which shows the editor alone for a binary file; every other file its editor.
+    private func tabView(_ view: NSView, path: String) -> NSView {
+        guard let editor = view as? EditorView, EnvFile.isEnvFile(path) else {
+            envTab = nil
+            return view
+        }
+        if let envTab, envTab.editor === editor, envTab.path == path { return envTab }
+        let tab = EnvTab(editor: editor, path: path, review: review)
+        envTab = tab
+        return tab
     }
 }
 

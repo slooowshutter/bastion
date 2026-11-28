@@ -15,32 +15,53 @@ private let createLog = Logger(subsystem: "dev.pitwall.phone", category: "create
 struct PhoneCreateError: Error, Equatable, Sendable {
     var message: String
 
-    static let notConnected = PhoneCreateError(message: "your Mac is not connected")
+    static let notConnected = notConnected("")
+
+    /// The host `host` (its record's name) is not connected; "your Mac" with no name.
+    static func notConnected(_ host: String) -> PhoneCreateError {
+        PhoneCreateError(message: "\(hostName(host)) is not connected")
+    }
 
     /// The host's own words for a refusal (`CommandError.message`, written for
-    /// people); a lost connection or an answer of another kind gets one line.
-    static func of(_ error: any Error) -> PhoneCreateError {
+    /// people); a lost connection or an answer of another kind gets one line,
+    /// which names the host (`host`, its record's name; "your Mac" with none).
+    static func of(_ error: any Error, host: String = "") -> PhoneCreateError {
         if let made = error as? PhoneCreateError { return made }
         if let refused = error as? CommandError, !refused.message.isEmpty { return PhoneCreateError(message: refused.message) }
-        return PhoneCreateError(message: "your Mac did not answer")
+        return PhoneCreateError(message: "\(hostName(host)) did not answer")
     }
+
+    /// The host as a line names it: its record's name. A host can be Linux,
+    /// so only a host with no name reads "your Mac".
+    static func hostName(_ name: String) -> String { name.isEmpty ? "your Mac" : name }
 }
 
 extension PhoneModel {
+    /// The record `recordID` is not connected: the error names its host.
+    func notConnected(_ recordID: String) -> PhoneCreateError {
+        .notConnected(hosts.first { $0.id == recordID }?.record.name ?? "")
+    }
+
+    /// `PhoneCreateError.of(error)`, naming the host of the record `recordID`.
+    func failure(_ error: any Error, on recordID: String) -> PhoneCreateError {
+        .of(error, host: hosts.first { $0.id == recordID }?.record.name ?? "")
+    }
+
     /// "+" of the chat tabs: `create_chat` in `workspaceID` on `recordID`, then
-    /// that chat is watched (on screen). The agent is the one of the newest chat
-    /// of the workspace, as the Mac's "+" does (CONTRACTS-5.md 18.1); none, the
-    /// host's default. Throws a `PhoneCreateError`.
-    func newChat(inWorkspace workspaceID: String, on recordID: String) async throws {
-        guard let connection = connection(ofRecord: recordID) else { throw PhoneCreateError.notConnected }
+    /// that chat is watched (on screen). Uses an explicit model, then the saved
+    /// default, then the workspace's latest agent (CONTRACTS-5.md 18.1).
+    /// No history is copied. Throws a `PhoneCreateError`.
+    func newChat(inWorkspace workspaceID: String, on recordID: String, choosing choice: NewChatModel? = nil) async throws {
+        guard let connection = connection(ofRecord: recordID) else { throw notConnected(recordID) }
         let chats = hosts.first { $0.id == recordID }?.work.chats(ofWorkspace: workspaceID) ?? []
-        let agent = chats.max { $0.createdMs < $1.createdMs }?.agent ?? ""
+        let selected = choice ?? defaultNewChatModel
+        let agent = selected?.agent ?? chats.max { $0.createdMs < $1.createdMs }?.agent ?? ""
         do {
-            let chat = try await connection.createChat(workspaceID: workspaceID, agent: agent)
+            let chat = try await connection.createChat(workspaceID: workspaceID, model: selected?.model ?? "", agent: agent)
             watchChat(chat.chatID, on: recordID)
         } catch {
             createLog.error("create_chat failed: \(String(describing: error), privacy: .public)")
-            throw PhoneCreateError.of(error)
+            throw failure(error, on: recordID)
         }
     }
 
@@ -48,7 +69,7 @@ extension PhoneModel {
     /// host names it and sets it up in steps; it is `CREATING` until `READY`.
     /// Returns its ID. Throws a `PhoneCreateError`.
     func newWorkspace(projectID: String, on recordID: String) async throws -> String {
-        guard let connection = connection(ofRecord: recordID) else { throw PhoneCreateError.notConnected }
+        guard let connection = connection(ofRecord: recordID) else { throw notConnected(recordID) }
         var create = PWCreateWorkspace()
         create.projectID = projectID
         do {
@@ -61,7 +82,7 @@ extension PhoneModel {
             }
         } catch {
             createLog.error("create_workspace failed: \(String(describing: error), privacy: .public)")
-            throw PhoneCreateError.of(error)
+            throw failure(error, on: recordID)
         }
     }
 

@@ -150,6 +150,13 @@ for line in sys.stdin:
             sys.stdout.flush()
             released()
             sys.exit(0)
+        if mode == "limit-reset" and os.path.exists(os.path.join(here, "limit")):
+            # To-do 23: the full window, with its reset, then the limit.
+            window = {"usedPercent": 100.0, "windowDurationMins": 300, "resetsAt": int(read("resets-at", "0"))}
+            emit({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "codex", "primary": window, "secondary": None, "rateLimitReachedType": "primary"}}})
+            error = {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}
+            emit({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": turn, "status": "failed", "error": error}}})
+            continue
         limited = os.path.join(here, "limited")
         if mode == "limit-once" and not os.path.exists(limited):
             with open(limited, "w") as f:
@@ -365,6 +372,17 @@ impl CodexWorld {
 
     pub async fn run(&self, body: Body) -> Result<Outcome, pb::Error> {
         self.w.run(body).await
+    }
+
+    /// Sets the approval mode of an agent entry to `ASK` (CONTRACTS-12.md
+    /// 9.6), as the app: for a test of the behavior of that mode, which
+    /// was the only one before card E1203 (the default is `AUTO`).
+    pub async fn ask_mode(&self, agent: &str) {
+        let set = Body::SetApprovalMode(pb::SetApprovalMode {
+            agent: agent.to_string(),
+            mode: pb::ApprovalMode::Ask as i32,
+        });
+        assert!(matches!(self.run(set).await, Ok(Outcome::ApprovalModes(_))), "set_approval_mode");
     }
 
     pub async fn answer(&self, chat_id: &str, request_id: &str, decision: pb::ApprovalOption) {

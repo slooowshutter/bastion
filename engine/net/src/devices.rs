@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::keys::HostKey;
+use crate::links::Links;
 use crate::pairing::PairBook;
 
 /// The device of the tool `pitwall` (CONTRACTS.md section 9.1). It works on
@@ -156,6 +157,9 @@ pub struct DeviceStore {
     file: PathBuf,
     host_key: Arc<OnceLock<HostKey>>,
     pair_book: Arc<PairBook>,
+    /// Part 20 (CONTRACTS-8.md 20.3): the connections over the tailnet and
+    /// the tests of their links.
+    links: Arc<Links>,
 }
 
 impl DeviceStore {
@@ -167,6 +171,7 @@ impl DeviceStore {
             file: file.to_path_buf(),
             host_key: Arc::new(OnceLock::new()),
             pair_book: Arc::new(PairBook::new()),
+            links: Arc::default(),
         };
         store.read()?;
         Ok(store)
@@ -190,6 +195,11 @@ impl DeviceStore {
     #[doc(hidden)]
     pub fn pair_book(&self) -> &PairBook {
         &self.pair_book
+    }
+
+    /// The tailnet links of this engine (part 20, CONTRACTS-8.md section 20).
+    pub fn links(&self) -> &Arc<Links> {
+        &self.links
     }
 
     /// Every device of the file, in the order of the file (for `pitwall

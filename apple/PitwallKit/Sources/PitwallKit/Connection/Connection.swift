@@ -183,6 +183,42 @@ public enum DeviceStreamEvent: Sendable {
     case ended(code: PWErrorCode, message: String)
 }
 
+/// What the `talk:` stream of one talk tells (card A1101, CONTRACTS-11.md
+/// 3.1). After `failed`, `lost` or the event `ended`, nothing more comes and
+/// the stream of the talk ends.
+public enum TalkStreamEvent: Sendable {
+    /// `resume_reset` with `TalkReset`: the part runs.
+    case reset(PWTalkReset)
+    /// One `TalkEvent` of the part, in order: the agent's audio, a line, an
+    /// interruption, an idea saved, or `ended`, the last one.
+    case event(PWTalkEvent.OneOf_Event)
+    /// The host ended the stream before the reset (`stream_error`): the part
+    /// did not start. `message` is for people.
+    case failed(code: PWErrorCode, message: String)
+    /// The connection ended while the talk ran, or was not ready when the
+    /// talk was asked. A talk is never subscribed again by itself: a resume
+    /// is always the owner's tap.
+    case lost
+}
+
+/// One talk on a connection (`Connection.talk`): its events, the mic and Stop.
+public struct TalkLink: Sendable {
+    /// Every event of the talk, in order. One reader.
+    public let events: AsyncStream<TalkStreamEvent>
+    /// One `talk_audio` with this PCM on the handle of the talk. It never
+    /// waits, so the audio thread calls it; a piece for a talk that ended is
+    /// dropped.
+    public let send: @Sendable (Data) -> Void
+    /// Stop: the stream is unsubscribed and `events` ends.
+    public let stop: @Sendable () -> Void
+
+    public init(events: AsyncStream<TalkStreamEvent>, send: @escaping @Sendable (Data) -> Void, stop: @escaping @Sendable () -> Void) {
+        self.events = events
+        self.send = send
+        self.stop = stop
+    }
+}
+
 public struct ConnectionTiming: Sendable {
     public var pingInterval: TimeInterval
     public var handshakeTimeout: TimeInterval
@@ -217,6 +253,10 @@ public enum ConnectionError: Error, Equatable {
     case handshakeTimeout
     /// The first frame of the host was not `welcome` or `reject`.
     case badHandshake
+    /// `Limits.commandsWaitingMax` commands wait for their result already:
+    /// one more would make the host close the connection. Nothing of the
+    /// command was sent or kept.
+    case tooManyCommands
 }
 
 /// One connection to one host. It connects again by itself.
@@ -259,6 +299,16 @@ public actor Connection {
         /// After a reset: the `last_seq` of its chat, the end of the replay
         /// that follows it. The chat is current when the cursor reaches it.
         var replayEnd: UInt64?
+    }
+
+    /// One talk that the app runs on this connection (card A1101).
+    private struct TalkWatch {
+        /// Its place among the talks of this connection object: a handle is
+        /// used again on the next connection, the number never.
+        var number: Int
+        var emit: AsyncStream<TalkStreamEvent>.Continuation
+        /// The pieces of the mic, from the audio thread to the task that sends them.
+        var mic: AsyncStream<Data>.Continuation
     }
 
     private struct PendingCommand {
@@ -356,6 +406,14 @@ public actor Connection {
     private var gitHandles: [UInt16: String] = [:]
     private var hostHandle: UInt16?
     private var hostSeq: SeqCursor?
+    /// The pieces of the mic that may wait for this actor: 2 seconds of
+    /// 100 ms. Older ones are dropped: late speech is worse than a gap, as
+    /// for the agent's audio (CONTRACTS-11.md 3.4). The number is the lead's
+    /// (review of card A1101); the contract has none for the phone.
+    private static let micWaiting = 20
+    /// The talks that run, by the handle of their `talk:` stream.
+    private var talks: [UInt16: TalkWatch] = [:]
+    private var talksMade = 0
     private var commands: [String: PendingCommand] = [:]
     private var commandsMade: UInt64 = 0
 
@@ -490,21 +548,41 @@ public actor Connection {
     /// Sends a command and waits for its result. It keeps the command ID
     /// over a reconnect, so the host runs it one time. A command whose frame
     /// would pass `Limits.maxMessageFrame` throws `FrameError.tooLarge` at
-    /// once, and nothing of it is sent or kept.
-    public func run(_ command: PWCommand.OneOf_Body) async throws -> PWCommandResult {
-        let id = PitwallID.make()
+    /// once, and nothing of it is sent or kept. With
+    /// `Limits.commandsWaitingMax` commands waiting already it throws
+    /// `ConnectionError.tooManyCommands` at once, the same way. A caller that
+    /// is cancelled gets `CancellationError`, and its command is dropped: it
+    /// is not sent again after a reconnect. `id` is the command's
+    /// `command_id`: a caller that follows the command's live steps (part 17,
+    /// `HostState.commandSteps`) makes it first.
+    public func run(_ command: PWCommand.OneOf_Body, id: String = PitwallID.make()) async throws -> PWCommandResult {
         var message = PWClientMessage()
         message.command.commandID = id
         message.command.body = command
         // Made before the command waits: a frame that cannot leave gets no
         // result, so a waiter for it would wait until `stop`.
         let frame = try FrameCodec.encode(message)
+        // The engine closes a connection that has one more waiting, and the
+        // burst of `becomeReady` would then close every new connection too.
+        guard commands.count < Limits.commandsWaitingMax else { throw ConnectionError.tooManyCommands }
         commandsMade += 1
         let number = commandsMade
-        return try await withCheckedThrowingContinuation { waiter in
-            commands[id] = PendingCommand(number: number, frame: frame, waiter: waiter)
-            if state == .ready { sendCommand(id) }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { waiter in
+                // Cancelled before it could wait: nothing is kept.
+                guard !Task.isCancelled else { return waiter.resume(throwing: CancellationError()) }
+                commands[id] = PendingCommand(number: number, frame: frame, waiter: waiter)
+                if state == .ready { sendCommand(id) }
+            }
+        } onCancel: {
+            Task { await self.dropCommand(id) }
         }
+    }
+
+    /// The caller of a command was cancelled: it waits no more, and the
+    /// command is not sent again. A result that comes later is dropped.
+    private func dropCommand(_ id: String) {
+        commands.removeValue(forKey: id)?.waiter.resume(throwing: CancellationError())
     }
 
     /// Follows the output of a terminal, and resumes it after each reconnect.
@@ -561,6 +639,38 @@ public actor Connection {
         guard watches[terminalID] != nil else { return }
         watches[terminalID]?.input.enqueue(bytes, now: Self.now())
         flushInput(terminalID)
+    }
+
+    /// Card A1101 (CONTRACTS-11.md 3.1). One part of a talk: subscribes
+    /// `talk:<talkID>` with no position on a new handle. A new ID starts a
+    /// talk, the ID of a past talk resumes it. The reset and each
+    /// `TalkEvent` of that handle go to `events`; `stream_error` gives
+    /// `failed`, the end of the connection `lost`. The talk is never put back
+    /// at the next connection. On a connection that is not ready, `events`
+    /// gives `lost` at once and nothing is sent.
+    public func talk(_ talkID: String) -> TalkLink {
+        let (events, emit) = AsyncStream<TalkStreamEvent>.makeStream()
+        let (pieces, mic) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(Self.micWaiting))
+        guard state == .ready, let handle = takeHandle() else {
+            emit.yield(.lost)
+            emit.finish()
+            mic.finish()
+            return TalkLink(events: events, send: { _ in }, stop: {})
+        }
+        talksMade += 1
+        let number = talksMade
+        // The mic comes from the audio thread, which must never wait for this actor.
+        Task { [weak self] in
+            for await pcm in pieces { await self?.sendTalkAudio(pcm, handle: handle, number: number) }
+        }
+        talks[handle] = TalkWatch(number: number, emit: emit, mic: mic)
+        var message = PWClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = StreamName.talk(talkID).name
+        send(message)
+        return TalkLink(
+            events: events, send: { mic.yield($0) },
+            stop: { [weak self] in Task { await self?.stopTalk(handle: handle, number: number) } })
     }
 
     // MARK: - The life of one connection
@@ -724,6 +834,8 @@ public actor Connection {
         message.hello.deviceID = credentials.deviceID
         message.hello.token = credentials.token
         message.hello.sessionID = sessionID
+        // Part 20 (CONTRACTS-8.md 20.3): this client answers `speed_probe`.
+        message.hello.echoes = true
         let hello = try FrameCodec.encode(message)
 
         // The first result counts: the answer, an error of the transport, or the end of the time.
@@ -821,6 +933,8 @@ public actor Connection {
         for terminalID in watches.keys.sorted() { subscribe(terminalID) }
         for chatID in chats.keys.sorted() { subscribeChat(chatID) }
         for workspaceID in gits.keys.sorted() { subscribeGit(workspaceID) }
+        // At most `Limits.commandsWaitingMax`: `run` keeps no more, so the
+        // host never gets more than its queue holds.
         for (id, _) in commands.sorted(by: { $0.value.number < $1.value.number }) { sendCommand(id) }
         syncDevice()
     }
@@ -854,6 +968,8 @@ public actor Connection {
         if deviceHandle != nil { emitDevice.yield(.disconnected) }
         deviceHandle = nil
         deviceHave = nil
+        // A talk ends with its connection (CONTRACTS-11.md 3.5): Resume is the owner's tap.
+        for handle in talks.keys.sorted() { endTalk(handle, with: .lost) }
         let ended = transport
         transport = nil
         return ended
@@ -1108,9 +1224,44 @@ public actor Connection {
         sendUnsubscribe(handle)
     }
 
+    // MARK: - The talk (card A1101)
+
+    /// One piece of the mic of the talk `number`, while it still runs on this connection.
+    private func sendTalkAudio(_ pcm: Data, handle: UInt16, number: Int) {
+        guard state == .ready, talks[handle]?.number == number, !pcm.isEmpty else { return }
+        var message = PWClientMessage()
+        message.talkAudio.handle = UInt32(handle)
+        message.talkAudio.pcm = pcm
+        send(message)
+    }
+
+    /// Stop of the talk `number`: its stream is unsubscribed, when it still runs.
+    private func stopTalk(handle: UInt16, number: Int) {
+        guard talks[handle]?.number == number else { return }
+        endTalk(handle, with: nil)
+        sendUnsubscribe(handle)
+    }
+
+    /// The talk of `handle` ends: `last` is its last event, and its streams end.
+    private func endTalk(_ handle: UInt16, with last: TalkStreamEvent?) {
+        guard let watch = talks.removeValue(forKey: handle) else { return }
+        if let last { watch.emit.yield(last) }
+        watch.emit.finish()
+        watch.mic.finish()
+    }
+
     private func sendCommand(_ id: String) {
         guard let pending = commands[id] else { return }
         send(pending.frame)
+    }
+
+    /// Part 20 (CONTRACTS-8.md 20.3): the host times these to measure the link. At once, and never more than
+    /// `speedChunkBytes`, whatever the host asks.
+    private func echo(_ probe: PWSpeedProbe) {
+        var message = PWClientMessage()
+        message.speedEcho.id = probe.id
+        message.speedEcho.fill = Data(count: min(Int(probe.answerBytes), Limits.speedChunkBytes))
+        send(message)
     }
 
     private func sendPing() {
@@ -1265,6 +1416,9 @@ public actor Connection {
             case .device(let device)?:
                 guard let handle = deviceHandle, UInt32(handle) == reset.handle else { return }
                 emitDevice.yield(.reset(pending: device.pending, hostOffset: hostOffset))
+            case .talk(let talk)?:
+                guard let handle = UInt16(exactly: reset.handle), let watch = talks[handle] else { return }
+                watch.emit.yield(.reset(talk))
             case nil:
                 break
             }
@@ -1309,7 +1463,20 @@ public actor Connection {
             // A handle that is not the current one is a stream that the tool turned off.
             guard let handle = deviceHandle, UInt32(handle) == event.handle else { return }
             emitDevice.yield(.event(event))
+        case .talkEvent(let message):
+            // A handle that is not a talk that runs is a talk that the phone stopped.
+            guard let handle = UInt16(exactly: message.handle), let watch = talks[handle], let event = message.event else { return }
+            if case .ended = event {
+                endTalk(handle, with: .event(event))
+            } else {
+                watch.emit.yield(.event(event))
+            }
         case .streamError(let error):
+            if let handle = UInt16(exactly: error.handle), talks[handle] != nil {
+                // A notice that does not end the stream is for input: a talk has none to fix.
+                if error.ended { endTalk(handle, with: .failed(code: error.error.code, message: error.error.message)) }
+                return
+            }
             if let handle = deviceHandle, UInt32(handle) == error.handle {
                 guard error.ended else { return }
                 deviceHandle = nil
@@ -1341,6 +1508,8 @@ public actor Connection {
             } else {
                 streamFailed(terminalID, error.error)
             }
+        case .speedProbe(let probe):
+            echo(probe)
         case .goodbye:
             closeTransport()
         case .welcome, .reject, nil:

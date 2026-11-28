@@ -115,7 +115,7 @@ actor A923Host {
                 self.reply(to: command, on: link)
             }
             return
-        case .unsubscribe, .keyProof, .pairRequest, .pairCancel, nil:
+        case .unsubscribe, .keyProof, .pairRequest, .pairCancel, .talkAudio, .speedEcho, nil:
             return
         }
         if let frame = try? FrameCodec.encode(reply) { push(link, frame) }

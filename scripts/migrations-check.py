@@ -37,7 +37,7 @@ class UseError(Exception):
 
 
 def clean(sql):
-    """The SQL without comments; strings become '', quoted names become qq."""
+    """The SQL without comments; strings become '', quoted names ("x", `x`, [x]) become qq."""
     out = []
     i, n = 0, len(sql)
     while i < n:
@@ -62,6 +62,10 @@ def clean(sql):
                 i += 1
             i += 1
             out.append("''" if c == "'" else " qq ")
+        elif c == "[":  # a name in brackets, as SQLite takes from MS Access: no quote inside
+            end = sql.find("]", i + 1)
+            i = n if end < 0 else end + 1
+            out.append(" qq ")
         else:
             out.append(c)
             i += 1
@@ -171,10 +175,15 @@ BAD = [
     "ALTER TABLE `chat` DROP COLUMN title;",
     "ALTER TABLE main.chat DROP COLUMN title;",
     'ALTER TABLE main."chat" DROP COLUMN title;',
+    "ALTER TABLE [chat] DROP COLUMN title;",
+    "ALTER TABLE main.[chat] DROP COLUMN title;",
+    "ALTER TABLE [main].[chat] DROP COLUMN [title];",
     "ALTER TABLE chat RENAME TO conversation;",
     "alter table chat rename to conversation;",
     "ALTER TABLE chat\n  RENAME\n  TO conversation;",
     'ALTER TABLE "chat" RENAME TO "conversation";',
+    "ALTER TABLE [chat] RENAME TO [conversation];",
+    "ALTER TABLE `chat` RENAME COLUMN `title` TO `name`;",
     "ALTER TABLE chat RENAME COLUMN title TO name;",
     "alter table chat rename title to name;",
     "ALTER TABLE chat RENAME COLUMN \"title\" TO 'name';",
@@ -198,6 +207,8 @@ GOOD = [
     "INSERT INTO a VALUES ('it''s; DROP TABLE chat; ok');",
     'CREATE TABLE a ("DROP TABLE x" TEXT);',
     "CREATE TABLE a (`ALTER TABLE x RENAME TO y` TEXT);",
+    "CREATE TABLE a ([DROP TABLE x] TEXT, [ALTER TABLE y DROP z] TEXT);",
+    "ALTER TABLE [a] ADD COLUMN [rename] TEXT;",
     "CREATE TABLE dropped_table (rename TEXT, drop_x TEXT);",
     "ALTER TABLE a ADD COLUMN rename_to TEXT; -- ALTER TABLE a RENAME TO b",
 ]

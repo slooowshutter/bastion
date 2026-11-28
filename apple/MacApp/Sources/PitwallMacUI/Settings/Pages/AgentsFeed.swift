@@ -97,6 +97,8 @@ final class AgentsFeed: ObservableObject {
     /// is open with what was typed. One for the page, so its window's close reaches them (card A948b).
     let servers: McpServersState
     let subAgents: SubAgentsState
+    /// Card A1202. What each agent loads, for the host the page shows.
+    let loads: AgentLoadsState
     /// Grows at each "MCP servers…" of a host's menu: the page scrolls to the servers.
     @Published private(set) var serversFocus = 0
     /// The last `serversFocus` that the page scrolled for.
@@ -133,19 +135,12 @@ final class AgentsFeed: ObservableObject {
         // The states send through the feed, once it is made (below).
         servers = McpServersState(model: facts.servers) { _ in }
         subAgents = SubAgentsState(model: facts.subAgents ?? SubAgentsModel(organizationID: "")) { _ in }
-        // After the app's other followers, as they chain theirs.
-        let previous = app.onChange
-        app.onChange = { [weak self] in
-            previous?()
-            self?.refresh()
-        }
-        let before = app.chat.part5.agentsPageChanged
-        app.chat.part5.agentsPageChanged = { [weak self] in
-            before?()
-            self?.refresh()
-        }
+        loads = AgentLoadsState(app: app)
+        app.followChanges { [weak self] in self?.refresh() }
+        app.chat.part5.agentsPageChanged.append { [weak self] in self?.refresh() }
         servers.sender = { [weak self] in self?.send($0) }
         subAgents.sender = { [weak self] in self?.send($0) }
+        loads.follow(hostID: facts.hostID)
     }
 
     /// Reads the app again; the page draws again only when what it shows changed.
@@ -160,6 +155,7 @@ final class AgentsFeed: ObservableObject {
         if now != facts { facts = now }
         servers.take(now.servers)
         subAgents.take(now.subAgents ?? SubAgentsModel(organizationID: ""))
+        loads.follow(hostID: now.hostID)
         if app.serversFocus != serversFocus { serversFocus = app.serversFocus }
     }
 
@@ -173,7 +169,7 @@ final class AgentsFeed: ObservableObject {
         guard let hostID = chosen ?? app.work.currentHostID.flatMap({ known.contains($0) ? $0 : nil }) ?? machines.first?.id else { return facts }
         facts.hostID = hostID
         facts.installed = app.chat.agentsSection(onHost: hostID)
-        let work = app.work.hosts().first { $0.chip.id == hostID }?.work
+        let work = app.work.work(ofHost: hostID)
         facts.organizations = (work?.organizations ?? []).map { AgentsPageFacts.Organization(id: $0.organizationID, name: $0.name) }
         facts.subAgents = app.subAgentsModel(onHost: hostID)
         facts.servers = app.serversModel(onHost: hostID)
@@ -360,6 +356,8 @@ final class AgentsFeed: ObservableObject {
     func windowWillClose() {
         commitTypedCommands()
         servers.discard()
+        // Card A1202: a sign-in stops, and the address pasted for it goes.
+        loads.windowWillClose()
         if facts.servers.form != nil { send(McpServersAction.cancel) }
         if facts.subAgents?.form != nil { send(SubAgentsAction.cancel) }
         if facts.installed.form != nil { send(AgentEditAction.cancel) }

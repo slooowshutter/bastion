@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use pitwall_core::{EngineError, Paths, limits};
 use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
+use pitwall_protocol::commands::Answerer;
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -20,7 +21,7 @@ use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_protocol::pb::host_event::Event;
 use pitwall_store::{GitLoginRow, IntentRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
-use pitwall_term::registry::{Caller, DeviceSubscription, OpenSpec, Registry, RestartPlace, Upper};
+use pitwall_term::registry::{Caller, DeviceSubscription, OpenSpec, Registry, RestartPlace, TalkEvents, TalkInput, Upper};
 use pitwall_term::session::State as SessionState;
 use prost::Message;
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -161,6 +162,17 @@ pub(crate) struct Inner {
     /// to the `host` stream. That task is no client: `host_clients` leaves
     /// it out, so `ports::watch` does not scan the ports for it.
     pub(crate) push_watches_host: std::sync::atomic::AtomicBool,
+    /// Part 11: the part of a talk that runs on this host, and where talks
+    /// reach ElevenLabs (CONTRACTS-11.md section 3, `talk.rs`).
+    pub(crate) talks: crate::talk::Talks,
+    /// Part 13: the finder's answers, the runs in progress and the sessions
+    /// of the database browser (CONTRACTS-13.md 3.2, 3.3, 3.10).
+    pub(crate) data: crate::data::Data,
+    /// Part 17: the progress of each workspace and its loop (CONTRACTS-17.md 7.6).
+    pub(crate) progress: crate::progress::ProgressWatch,
+    /// Part 19: the health of this machine, "Keep this Mac awake" and its
+    /// restart (CONTRACTS-8.md section 19, `machine.rs`).
+    pub(crate) machine: crate::machine::Machine,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -245,7 +257,7 @@ struct Ending {
 
 impl Drop for Ending {
     fn drop(&mut self) {
-        let mut looks = self.table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut looks = crate::helpers::lock(self.table);
         looks.threads = looks.threads.saturating_sub(1);
         if looks.by_folder.get(&self.folder).is_some_and(|look| look.id == self.id) {
             looks.by_folder.remove(&self.folder);
@@ -262,7 +274,7 @@ async fn look_at_folder(
     look: impl FnOnce() -> std::io::Result<()> + Send + 'static,
 ) -> Result<(), EngineError> {
     let (Look { until, mut answer, .. }, ending) = {
-        let mut looks = table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut looks = crate::helpers::lock(table);
         let now = tokio::time::Instant::now();
         let joined = looks.by_folder.get(folder).filter(|waiting| {
             // macOS can keep a read blocked after the owner allowed pitwalld:
@@ -457,17 +469,13 @@ pub(crate) fn organization_env(paths: &Paths, organization_id: &str, git_login_i
     env
 }
 
-/// The registry of agents for `run_agent` (CONTRACTS-4.md 13.1): id and
-/// name. Before part 5 only `claude`; part 5 gives its registry here.
-fn agents() -> Vec<(String, String)> {
-    vec![("claude".to_string(), "Claude Code".to_string())]
-}
-
 fn done(_: ()) -> Outcome {
     Outcome::Done(pb::Done {})
 }
 
-fn upsert<T: Clone>(list: &mut Vec<T>, item: &T, same: impl Fn(&T) -> bool) {
+/// Puts `item` in the place of the first entry of `list` that is `same`, or
+/// last when none is.
+pub(crate) fn upsert<T: Clone>(list: &mut Vec<T>, item: &T, same: impl Fn(&T) -> bool) {
     match list.iter_mut().find(|old| same(old)) {
         Some(old) => *old = item.clone(),
         None => list.push(item.clone()),
@@ -520,6 +528,10 @@ impl Engine {
                 push: crate::push_rows::PushState::default(),
                 apns: std::sync::OnceLock::new(),
                 push_watches_host: std::sync::atomic::AtomicBool::new(false),
+                talks: Default::default(),
+                data: Default::default(),
+                progress: Default::default(),
+                machine: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -556,6 +568,11 @@ impl Engine {
         for orphan in engine.orphans()? {
             tracing::warn!(%orphan, "an orphan of a workspace. Nothing is deleted");
         }
+        // The login "GitHub on this machine" (CONTRACTS-17.md 4.1), before
+        // the git config of the organizations that get it.
+        if let Err(error) = engine.host_login().await {
+            tracing::warn!(%error, "the GitHub login of this machine could not be offered");
+        }
         // 3. The git config of every organization.
         for organization in engine.store(|s| s.organizations())? {
             if let Err(error) = engine.write_gitconfig(&organization) {
@@ -570,6 +587,10 @@ impl Engine {
         // Part 7 (CONTRACTS-7.md 12.2): the push rows of a device that is
         // revoked or gone. Card E707b writes it; until then it does nothing.
         engine.forget_push_of_revoked().await;
+        // Part 11 (CONTRACTS-11.md 2.1, 3.6): a part of a talk that ran
+        // when the engine stopped ends now; the parts of the last day with
+        // no summary are asked again, beside the start.
+        engine.talks_at_start()?;
         // 4. The part of the `host` snapshot that the upper engine owns.
         engine.publish_everything().await?;
         engine.publish_agents()?;
@@ -596,6 +617,13 @@ impl Engine {
         }
         // Part 6: the ports of the workspaces, while a client watches.
         tokio::spawn(crate::ports::watch(Arc::downgrade(&engine.inner)));
+        crate::git_stream::watch_every_workspace(&engine);
+        // Part 12 (CONTRACTS-12.md 10.2, 10.3), card E1204: the kept log level, and the retention of the logs.
+        crate::logs::start(&engine);
+        // Part 17 (CONTRACTS-17.md 7.6), card E1712: the progress of every workspace, beside the engine.
+        crate::progress::start(&engine);
+        // Part 19 (CONTRACTS-8.md 19.4), card E1903: "Keep this Mac awake" and the samples of the hot rule.
+        crate::machine::start(&engine);
         // The terminal of a login that lived through the restart, or got a
         // new shell: its end is still the sign to ask `gh` again.
         for row in engine.store(|s| s.terminals())? {
@@ -638,9 +666,11 @@ impl Engine {
         self.inner
             .tool_memory
             .get_or_try_init(|| async {
-                let memory = self.store(ToolMemory::load)?;
-                memory.set_agents(agents());
-                Ok(memory)
+                self.store(|s| {
+                    let memory = ToolMemory::load(s)?;
+                    memory.set_agents(crate::agents::run_agent_names(&s.agents()?));
+                    Ok(memory)
+                })
             })
             .await
     }
@@ -662,6 +692,21 @@ impl Engine {
             .lock()
             .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
         Ok(call(&store)?)
+    }
+
+    /// A store call that can take long, on a blocking thread: the wait for
+    /// the store lock and the query hold no async thread of the engine. A
+    /// panic of the call clears the poison of the store lock
+    /// (`task_panicked`), so later store calls still work.
+    pub(crate) async fn store_blocking<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&Engine) -> Result<T, EngineError> + Send + 'static,
+    ) -> Result<T, EngineError> {
+        let engine = self.clone();
+        match tokio::task::spawn_blocking(move || call(&engine)).await {
+            Ok(result) => result,
+            Err(error) => Err(self.task_panicked("a long store call", error)),
+        }
     }
 
     pub(crate) fn project(&self, project_id: &str) -> Result<ProjectRow, EngineError> {
@@ -702,10 +747,8 @@ impl Engine {
 
     /// The projects folder of this host (CONTRACTS-2.md 5.1).
     pub(crate) fn projects_folder(&self) -> PathBuf {
-        let named = std::fs::read(self.paths().settings_file())
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-            .and_then(|settings| settings["projects_folder"].as_str().map(PathBuf::from));
+        let named =
+            crate::chats::engine_settings(self.paths()).and_then(|settings| settings["projects_folder"].as_str().map(PathBuf::from));
         if let Some(named) = named {
             return named;
         }
@@ -931,8 +974,14 @@ impl Engine {
             upsert(&mut snapshot.workspaces, workspace, |old| {
                 old.workspace_id == workspace.workspace_id
             });
+            // Part 17 (CONTRACTS-17.md 7.6): an archived workspace has no progress.
+            if !crate::progress::has_progress_state(workspace) {
+                snapshot.workspace_progress.retain(|old| old.workspace_id != workspace.workspace_id);
+            }
             Some(Event::WorkspaceUpserted(workspace.clone()))
         });
+        // Part 17 (CONTRACTS-17.md 7.6): its `workspace_progress` follows.
+        self.inner.progress.changed(&workspace.workspace_id);
     }
 
     fn publish_organization(&self, organization: &pb::Organization) {
@@ -957,33 +1006,17 @@ impl Engine {
     /// app changes the tools"; 14.5 rule 1), and of part 8 (CONTRACTS-8.md
     /// 3.2). `execute_command` runs them before `run`, so before the arm of
     /// the command. `approver` is `DeviceStore::is_approver` of the caller,
-    /// read before (`is_approver`) for a command of a move only.
-    /// The texts are fixed: no field of the command goes into them.
+    /// read before (`is_approver`) for a command of a move only. The
+    /// commands that the device `cli` may not send are the rows `app_only`
+    /// of `Body::rule`. The texts are fixed: no field of the command goes
+    /// into them.
     fn guard(&self, body: &Body, caller: &Caller, approver: bool) -> Result<(), EngineError> {
         let cli = caller.device_id == CLI_DEVICE_ID;
+        let rule = body.rule();
         let refused = |text: &str| Err(EngineError::new(ErrorCode::FailedPrecondition, text));
         match body {
-            // `pitwall chat allow` speaks as the device `cli`, and an agent on the host can run it.
-            Body::UpsertMcpServer(_)
-            | Body::RemoveMcpServer(_)
-            | Body::SetMcpSecret(_)
-            | Body::BeginMcpLogin(_)
-            | Body::FinishMcpLogin(_)
-            | Body::ReconnectMcpServer(_)
-            | Body::SetToolState(_)
-            | Body::UpsertSubagent(_)
-            | Body::RemoveSubagent(_)
-            // Part 5, by the same rule: an agent entry names the program that
-            // the engine starts, and an allowed project config runs programs
-            // outside the sandbox (CONTRACTS-5.md 3.1, 5.10; lead decision at
-            // the merge of part 4).
-            | Body::UpsertAgent(_)
-            | Body::RemoveAgent(_)
-            | Body::AllowProjectConfig(_)
-                if cli =>
-            {
-                refused("Use the app.")
-            }
+            // An agent on the host speaks as `cli`.
+            _ if cli && rule.app_only => refused("Use the app."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
             // A device is a Mac in front of the owner that reaches the host over the tailnet.
             Body::RegisterDevice(_) | Body::UnregisterDevice(_) | Body::AnswerDeviceRun(_) if caller.local || cli => {
@@ -993,10 +1026,16 @@ impl Engine {
             Body::RunDeviceCommand(_) if self.inner.role == EngineRole::Host || !caller.local || cli => {
                 refused("only the app runs a device command, on the local socket of its Local engine")
             }
-            // Part 8: a move is the Mac app's. An agent on the host can speak as `cli`.
-            _ if needs_approver(body) && cli => refused("Use the app."),
+            // Part 18 (CONTRACTS-18.md, "The approver rule"): the keys of the
+            // Vault and the sign-in to X are the Mac app's; a phone lists and
+            // syncs, never sets a key.
+            Body::SetVaultKey(_) | Body::RemoveVaultKey(_) | Body::BeginXLogin(_) | Body::FinishXLogin(_) | Body::SignOutX(_)
+                if !approver =>
+            {
+                refused("Do this from Bastion on a Mac.")
+            }
             // A keyed device, or any device when the file cannot be read.
-            _ if needs_approver(body) && !approver => refused("Move a workspace from a Mac."),
+            _ if rule.needs_approver && !approver => refused("Move a workspace from a Mac."),
             _ => Ok(()),
         }
     }
@@ -1021,7 +1060,7 @@ impl Engine {
         }
     }
 
-    async fn run(&self, body: Body, caller: &Caller) -> Result<Outcome, EngineError> {
+    async fn run(&self, body: Body, caller: &Caller, command_id: &str) -> Result<Outcome, EngineError> {
         let local = caller.local;
         match body {
             Body::ListFolder(list) => {
@@ -1049,23 +1088,7 @@ impl Engine {
                 .await?;
                 Ok(Outcome::Repos(pb::RepoList { repos }))
             }
-            Body::CloneProject(clone) => {
-                let mut env = self.logged_in_env(&clone.git_login_id).await?;
-                env.extend(organization_env(
-                    self.paths(),
-                    &self.organization_or_first(&clone.organization_id)?,
-                    "",
-                ));
-                let row = add_clone::clone_project(
-                    &self.add_context()?,
-                    &env,
-                    &clone.repo,
-                    &self.checked_projects_folder().await?,
-                    &clone.organization_id,
-                )
-                .await?;
-                self.added(&row).await
-            }
+            Body::CloneProject(clone) => self.clone_project(command_id, clone).await,
             Body::CreateProject(create) => {
                 let login_env = if create.git_login_id.is_empty() {
                     None
@@ -1143,8 +1166,14 @@ impl Engine {
             Body::DiffFile(ask) => self.diff_file(ask).await.map(Outcome::FileDiff),
             Body::PushBranch(push) => self.push_branch(push).await,
             Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
-            Body::UsageQuery(query) => self.store(|s| s.usage_query(&query)).map(Outcome::UsageReport),
-            Body::LimitHistory(query) => self.store(|s| s.limit_history(&query)).map(Outcome::LimitSamples),
+            Body::UsageQuery(query) => self
+                .store_blocking(move |engine| engine.store(|s| s.usage_query(&query)))
+                .await
+                .map(Outcome::UsageReport),
+            Body::LimitHistory(query) => self
+                .store_blocking(move |engine| engine.store(|s| s.limit_history(&query)))
+                .await
+                .map(Outcome::LimitSamples),
             // Card E45: `archive.rs`.
             Body::PreviewArchive(ask) => self.preview_archive(ask).await.map(Outcome::ArchivePreview),
             Body::ArchiveWorkspace(ask) => self.archive_workspace(ask).await.map(Outcome::Workspace),
@@ -1185,59 +1214,83 @@ impl Engine {
             // card: `move_out.rs` (E806a), `move_out_end.rs` (E806c),
             // `move_in.rs` (E808a), `move_in_write.rs` (E808b),
             // `move_finish.rs` (E809a).
-            Body::PreviewMove(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.preview_move(ask).await })
-                    .await
-                    .map(Outcome::MovePreview)
-            }
-            Body::MoveOutPrepare(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_out_prepare(ask).await })
-                    .await
-                    .map(Outcome::MoveManifest)
-            }
-            Body::MoveRead(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_read(ask).await })
-                    .await
-                    .map(Outcome::MoveChunk)
-            }
-            Body::MoveOutFinish(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_out_finish(ask).await })
-                    .await
-                    .map(Outcome::Workspace)
-            }
-            Body::MoveCancel(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_cancel(ask).await }).await.map(done)
-            }
-            Body::MoveInBegin(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_in_begin(ask).await })
-                    .await
-                    .map(Outcome::MoveInStatus)
-            }
-            Body::MoveWrite(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_write(ask).await })
-                    .await
-                    .map(Outcome::MoveWritten)
-            }
-            Body::MoveInFinish(ask) => {
-                let engine = self.clone();
-                self.move_task(async move { engine.move_in_finish(ask).await })
-                    .await
-                    .map(Outcome::Workspace)
-            }
+            Body::PreviewMove(_)
+            | Body::MoveOutPrepare(_)
+            | Body::MoveRead(_)
+            | Body::MoveOutFinish(_)
+            | Body::MoveCancel(_)
+            | Body::MoveInBegin(_)
+            | Body::MoveWrite(_)
+            | Body::MoveInFinish(_) => self.move_task(body).await,
             // Search (CONTRACTS-9.md section 1).
             Body::SearchFiles(search) => self.search_files(search).await.map(Outcome::SearchResults),
+            // Part 10 (CONTRACTS-10.md 2.2), card E1001: `ideas.rs` and `voice.rs`.
+            Body::SaveIdea(save) => self.save_idea(save, caller).map(Outcome::Idea),
+            Body::ListIdeas(_) => self.store_blocking(Engine::list_ideas).await.map(Outcome::Ideas),
+            Body::ReadIdea(read) => self.read_idea(&read.idea_id).map(Outcome::Idea),
+            Body::PutIdeaPhoto(put) => self.put_idea_photo(put, caller).map(Outcome::IdeaPhoto),
+            Body::ReadIdeaPhoto(read) => self.read_idea_photo(&read.photo_id).map(Outcome::IdeaPhotoData),
+            Body::ListFeedback(_) => self.list_feedback().map(Outcome::FeedbackList),
+            Body::UpdateFeedback(update) => self.update_feedback(update).map(Outcome::Feedback),
+            Body::SetVoiceKey(set) => self.set_voice_key(set, caller).await.map(done),
+            Body::StartVoice(_) => self.start_voice().await.map(Outcome::VoiceSession),
+            // Part 11 (CONTRACTS-11.md section 5), card E1101: `talk.rs` and `voice.rs`.
+            Body::ListTalks(_) => self.store_blocking(Engine::list_talks).await.map(Outcome::Talks),
+            Body::ReadTalk(read) => self.read_talk(&read.talk_id).map(Outcome::Talk),
+            Body::ReadVoiceSettings(_) => self.voice_settings().map(Outcome::VoiceSettings),
+            Body::SetVoiceSettings(set) => self.set_voice_settings(set).map(Outcome::VoiceSettings),
+            Body::ListVoices(_) => self.list_voices().await.map(Outcome::Voices),
+            // Part 13 (CONTRACTS-13.md section 3), card E1301: `data/`.
+            Body::ListDataConnections(list) => self.list_data_connections(list).await.map(Outcome::DataConnections),
+            Body::ReadDataSchema(read) => self.read_data_schema(read).await.map(Outcome::DataSchema),
+            Body::ReadDataStructure(read) => self.read_data_structure(read).await.map(Outcome::DataStructure),
+            Body::ReadDataRows(read) => self.read_data_rows(read).await.map(Outcome::DataResult),
+            Body::RunDataQuery(query) => self.run_data_query(query).await.map(Outcome::DataResult),
+            Body::ReadDataCell(read) => self.read_data_cell(read).await.map(Outcome::DataResult),
+            Body::StopDataRun(stop) => self.stop_data_run(stop).map(done),
+            // Part 12 (CONTRACTS-12.md 4.2), card E1201: `starts.rs`.
+            Body::ListChatStarts(list) => self.list_chat_starts(&list).map(Outcome::ChatStarts),
+            // Part 12, wave 2 (CONTRACTS-12.md 9.2, 9.3), card E1202: `inventory.rs`.
+            Body::ListAgentInventory(list) => self.list_agent_inventory(list).await.map(Outcome::AgentInventory),
+            Body::AgentInventoryAction(action) => self.agent_inventory_action(action).await,
+            Body::FinishAgentSignIn(finish) => self.finish_agent_sign_in(finish).await.map(Outcome::AgentInventory),
+            // Part 12, wave 2 (CONTRACTS-12.md 9.6), card E1203: `approval_modes.rs`.
+            Body::ListApprovalModes(_) => self.list_approval_modes().map(Outcome::ApprovalModes),
+            Body::SetApprovalMode(set) => self.set_approval_mode(set).await.map(Outcome::ApprovalModes),
+            // Part 12, wave 3 (CONTRACTS-12.md 10.2), card E1204: `logs.rs`.
+            Body::ListLogFiles(_) => self.list_log_files().await.map(Outcome::LogFiles),
+            Body::LogFileAction(action) => self.log_file_action(action).await.map(Outcome::LogFiles),
+            Body::SetLogSettings(set) => self.set_log_settings(set).await.map(Outcome::LogFiles),
+            Body::ReadLogFile(read) => self.read_log_file(read).await.map(Outcome::LogChunk),
+            // Part 17, wave 2 (CONTRACTS-17.md 7.4), card E1712: `progress.rs`.
+            Body::AnswerTestItem(answer) => self.answer_test_item(&answer).await.map(|()| Outcome::Done(pb::Done {})),
+            // Part 18 (CONTRACTS-18.md section 2), card E1803: `vault.rs`.
+            Body::ListVault(_) => self.list_vault().await.map(Outcome::Vault),
+            Body::SetVaultKey(set) => self.set_vault_key(set).await.map(Outcome::Vault),
+            Body::RemoveVaultKey(remove) => self.remove_vault_key(remove).await.map(Outcome::Vault),
+            // Part 18 (CONTRACTS-18.md sections 3 and 4), card E1801: `x.rs`.
+            Body::BeginXLogin(begin) => self.begin_x_login(begin).await.map(Outcome::XLogin),
+            Body::FinishXLogin(finish) => self.finish_x_login(finish).await.map(Outcome::XAccount),
+            Body::SignOutX(_) => self.sign_out_x().await.map(Outcome::XAccount),
+            Body::ReadXAccount(_) => self.read_x_account().await.map(Outcome::XAccount),
+            Body::SyncX(_) => self.sync_x().await.map(Outcome::XSync),
+            Body::ListXPosts(list) => self.list_x_posts(list).await.map(Outcome::XPosts),
+            Body::ReadXMedia(read) => self.read_x_media(read).await.map(Outcome::XMediaChunk),
+            // Part 18 (CONTRACTS-18.md section 5), card E1802: `builds.rs`.
+            Body::StartBuild(start) => self.start_build(start, caller).await.map(Outcome::Ask),
+            Body::ListAsks(_) => self.list_asks().await.map(Outcome::Asks),
+            // Part 19 (CONTRACTS-8.md section 19), card E1903: `machine.rs`.
+            Body::ReadMachineHealth(_) => self.read_machine_health().await.map(Outcome::MachineHealth),
+            Body::SetKeepAwake(set) => self.set_keep_awake(set).await.map(Outcome::MachineHealth),
+            Body::RestartMachine(ask) => self.restart_machine(ask).await.map(Outcome::MachineRestart),
+            Body::CancelRestart(_) => Ok(Outcome::MachineRestart(self.cancel_restart())),
             // The connection layer answers these before the upper engine (8.1).
-            Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
-                "a command",
-                format!("{} is answered by the connection, not by this engine", body_name(&body)),
-            )),
+            Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) | Body::ReadTailnet(_) | Body::TestLink(_) => {
+                Err(EngineError::internal(
+                    "a command",
+                    format!("{} is answered by the connection, not by this engine", body_name(&body)),
+                ))
+            }
             // The name only: a field of a command can hold a secret.
             other => Err(EngineError::internal(
                 "a command",
@@ -1299,6 +1352,46 @@ impl Engine {
             ));
         }
         Ok(logins::login_env(&folder))
+    }
+
+    /// `clone_project` with its steps on the `host` stream (CONTRACTS-17.md
+    /// 3.2): `check` from the start (the login, the projects folder), then
+    /// `clone` and `open`. The steps change no snapshot.
+    async fn clone_project(&self, command_id: &str, clone: pb::CloneProject) -> Result<Outcome, EngineError> {
+        let registry = self.registry().clone();
+        let steps = add_clone::Steps::begin(
+            command_id,
+            &add_clone::CLONE_STEPS,
+            &self.inner.options.home,
+            Arc::new(move |steps| registry.publish(|_| Some(Event::CommandSteps(steps)))),
+        );
+        // `/opt/pitwall/state/…` is a path of the host too.
+        let root = self.paths().root();
+        steps.hide(root, "the engine folder");
+        if let Ok(resolved) = tokio::fs::canonicalize(root).await {
+            steps.hide(&resolved, "the engine folder");
+        }
+        let result = async {
+            let mut env = self.logged_in_env(&clone.git_login_id).await?;
+            env.extend(organization_env(
+                self.paths(),
+                &self.organization_or_first(&clone.organization_id)?,
+                "",
+            ));
+            let row = add_clone::clone_with_steps(
+                &self.add_context()?,
+                &env,
+                &clone.repo,
+                &self.checked_projects_folder().await?,
+                &clone.organization_id,
+                Some(&steps),
+            )
+            .await?;
+            self.added(&row).await
+        }
+        .await;
+        steps.end(&result);
+        result
     }
 
     /// After a project was added: its event, and the workspace of a plain folder.
@@ -1385,6 +1478,8 @@ impl Engine {
             })?;
             self.registry().publish(|snapshot| {
                 snapshot.workspaces.retain(|old| old.workspace_id != workspace.workspace_id);
+                // Part 17 (CONTRACTS-17.md 6.1): its progress goes with it.
+                snapshot.workspace_progress.retain(|old| old.workspace_id != workspace.workspace_id);
                 Some(Event::WorkspaceRemoved(pb::Removed {
                     id: workspace.workspace_id.clone(),
                 }))
@@ -1437,7 +1532,7 @@ impl Engine {
         organization.name = check_name("an organization", &organization.name)?;
         for account in &organization.accounts {
             check_name("an account", &account.name)?;
-            if !is_valid_id(&account.account_id) || !["claude", "codex", "acp"].contains(&account.agent.as_str()) {
+            if !is_valid_id(&account.account_id) || pitwall_agent::decode::AgentKind::from_name(&account.agent).is_none() {
                 return Err(EngineError::invalid(
                     "an account has a UUID as its ID, and its agent is claude, codex or acp",
                 ));
@@ -1445,6 +1540,9 @@ impl Engine {
         }
         if !["", "automatic", "manual"].contains(&organization.account_change.as_str()) {
             return Err(EngineError::invalid("account_change is automatic or manual"));
+        }
+        if !["", "on", "off"].contains(&organization.continue_at_reset.as_str()) {
+            return Err(EngineError::invalid("continue_at_reset is on or off"));
         }
         // The text of the git config says if the identity is fine, before anything is stored.
         logins::gitconfig_text(&self.inner.options.home, &organization.git_name, &organization.git_email, None)?;
@@ -1455,6 +1553,48 @@ impl Engine {
         self.write_gitconfig(&organization)?;
         self.publish_organization(&organization);
         Ok(organization)
+    }
+
+    /// The login "GitHub on this machine" (CONTRACTS-17.md 4.1): the host
+    /// user's own `gh`, so a login that the machine has needs no new one.
+    /// When `~/.config/gh` is a folder, its folder in `state/gh/` is a link
+    /// to it and its row is there, and every organization with no login
+    /// gets it, with its event. Made at each start; never removed.
+    async fn host_login(&self) -> Result<(), EngineError> {
+        let own = self.inner.options.home.join(".config/gh");
+        if !logins::link_host_login(&own, &self.paths().gh_login(logins::HOST_LOGIN_ID)).await? {
+            return Ok(());
+        }
+        if self.store(|s| s.git_login(logins::HOST_LOGIN_ID))?.is_none() {
+            // A name is unique in any case of its letters (`NOCASE`): a
+            // login of the owner can have this one already.
+            let taken: Vec<String> = self.store(|s| s.git_logins())?.into_iter().map(|row| row.name).collect();
+            let free = |name: &String| !taken.iter().any(|old| old.eq_ignore_ascii_case(name));
+            let name = std::iter::once(logins::HOST_LOGIN_NAME.to_string())
+                .chain((2..).map(|number| format!("{} ({number})", logins::HOST_LOGIN_NAME)))
+                .find(free)
+                .unwrap_or_else(|| logins::HOST_LOGIN_NAME.to_string());
+            self.store(|s| {
+                s.insert_git_login(&GitLoginRow {
+                    git_login_id: logins::HOST_LOGIN_ID.to_string(),
+                    name,
+                    created_ms: now_ms(),
+                })
+            })?;
+        }
+        for mut organization in self.store(|s| s.organizations())? {
+            if !organization.git_login_id.is_empty() {
+                continue;
+            }
+            organization.git_login_id = logins::HOST_LOGIN_ID.to_string();
+            match self.store(|s| s.update_organization(&organization)) {
+                Ok(()) => self.publish_organization(&organization),
+                Err(error) => {
+                    tracing::warn!(%error, organization = %organization.name, "an organization did not get the GitHub login of this machine")
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn create_git_login(&self, name: &str) -> Result<pb::GitLogin, EngineError> {
@@ -1621,38 +1761,7 @@ impl Engine {
 
     /// The commands whose result is stored for 7 days (section 5).
     fn is_stored(body: &Body) -> bool {
-        matches!(
-            body,
-            Body::OpenProject(_)
-                | Body::CloneProject(_)
-                | Body::CreateProject(_)
-                | Body::RemoveProject(_)
-                | Body::CreateWorkspace(_)
-                | Body::RetryWorkspace(_)
-                | Body::DiscardWorkspace(_)
-                | Body::CopyAgain(_)
-                | Body::CreateOrganization(_)
-                | Body::CreateGitLogin(_)
-                | Body::OpenTerminal(_)
-                | Body::CreateChat(_)
-                | Body::RestoreCheckpoint(_)
-                // Part 6 (the table of CONTRACTS-6.md section 2).
-                | Body::WriteFile(_)
-                | Body::PushBranch(_)
-                | Body::CreatePullRequest(_)
-                | Body::ArchiveWorkspace(_)
-                | Body::RestoreWorkspace(_)
-                | Body::DeleteWorkspace(_)
-                // Part 5 (the table of CONTRACTS-5.md section 2).
-                | Body::OpenAgentLogin(_)
-                // Part 4 (the table of CONTRACTS-4.md section 2).
-                | Body::FinishMcpLogin(_)
-                | Body::RunDeviceCommand(_)
-                // Part 8 (the table of CONTRACTS-8.md 3.1).
-                | Body::MoveOutPrepare(_)
-                | Body::MoveOutFinish(_)
-                | Body::MoveInFinish(_)
-        )
+        body.rule().stored
     }
 
     async fn execute_command(&self, command: pb::Command, caller: &Caller) -> pb::CommandResult {
@@ -1673,7 +1782,7 @@ impl Engine {
         };
         // Before the guard, off the async threads: it reads `devices.json`
         // (CONTRACTS-8.md 3.2).
-        let approver = needs_approver(&body) && self.is_approver(caller).await;
+        let approver = body.rule().needs_approver && self.is_approver(caller).await;
         // Before the stored results too: a result of the app never goes to a caller that the guard refuses.
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
@@ -1722,7 +1831,7 @@ impl Engine {
         let ran = again.is_none();
         let result = match again {
             Some(result) => result,
-            None => answer(self.run(body, caller).await),
+            None => answer(self.run(body, caller, &command_id).await),
         };
         if ran
             && stored
@@ -1742,70 +1851,11 @@ impl Engine {
 
 impl Upper for Engine {
     fn takes(&self, command: &pb::Command, _local: bool) -> bool {
-        !matches!(
-            command.body,
-            Some(Body::ResizeTerminal(_)) | Some(Body::CloseTerminal(_)) | Some(Body::ListTerminals(_)) | None
-        )
+        command.body.as_ref().is_some_and(|body| body.rule().answerer != Answerer::Registry)
     }
 
     fn beside(&self, command: &pb::Command) -> bool {
-        matches!(
-            command.body,
-            Some(Body::ListRepos(_))
-                | Some(Body::CloneProject(_))
-                | Some(Body::CreateProject(_))
-                | Some(Body::CheckGitLogin(_))
-                | Some(Body::CopyAgain(_))
-                | Some(Body::DiscardWorkspace(_))
-                | Some(Body::RestoreCheckpoint(_))
-                // A process that does not listen takes seconds to stop.
-                | Some(Body::StopChat(_))
-                // Part 6 (the table of CONTRACTS-6.md section 2): git and
-                // `gh` take their time, and a big query of the usage too.
-                | Some(Body::ListFiles(_))
-                | Some(Body::DiffWorkspace(_))
-                | Some(Body::DiffFile(_))
-                | Some(Body::PushBranch(_))
-                | Some(Body::CreatePullRequest(_))
-                | Some(Body::UsageQuery(_))
-                | Some(Body::LimitHistory(_))
-                // An archive waits for the agents to stop, and moves files.
-                | Some(Body::PreviewArchive(_))
-                | Some(Body::ArchiveWorkspace(_))
-                | Some(Body::RestoreWorkspace(_))
-                | Some(Body::DeleteWorkspace(_))
-                // Part 5 (the table of CONTRACTS-5.md section 2): a program
-                // of an agent, the files of a workspace, git, a side process.
-                | Some(Body::CheckAgent(_))
-                | Some(Body::ReadProjectConfig(_))
-                | Some(Body::RemoveNestedRepo(_))
-                | Some(Body::ListModels(_))
-                // Part 4 (the "yes" rows of CONTRACTS-4.md section 2): a
-                // call of the hub can wait many minutes, a login asks a
-                // server, a device command runs.
-                | Some(Body::HubCall(_))
-                | Some(Body::RemoveMcpServer(_))
-                | Some(Body::BeginMcpLogin(_))
-                | Some(Body::FinishMcpLogin(_))
-                | Some(Body::ReconnectMcpServer(_))
-                | Some(Body::ListChatTools(_))
-                | Some(Body::ReadSubagent(_))
-                | Some(Body::RunDeviceCommand(_))
-                // Part 8 (the table of CONTRACTS-8.md 3.1): a move stops
-                // agents, packs and unpacks files, and runs git; a chunk is
-                // a disk read or an `fsync`.
-                | Some(Body::PreviewMove(_))
-                | Some(Body::MoveOutPrepare(_))
-                | Some(Body::MoveRead(_))
-                | Some(Body::MoveOutFinish(_))
-                | Some(Body::MoveCancel(_))
-                | Some(Body::MoveInBegin(_))
-                | Some(Body::MoveWrite(_))
-                | Some(Body::MoveInFinish(_))
-                // Search (CONTRACTS-9.md section 1): git or a walk of the
-                // folder, up to `SEARCH_TIMEOUT`.
-                | Some(Body::SearchFiles(_))
-        )
+        command.body.as_ref().is_some_and(|body| body.rule().beside)
     }
 
     fn execute(&self, command: pb::Command, local: bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = pb::CommandResult> + Send>> {
@@ -1831,6 +1881,10 @@ impl Upper for Engine {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DeviceSubscription, EngineError>> + Send>> {
         let (engine, caller) = (self.clone(), caller.clone());
         Box::pin(async move { engine.watch_device(&caller).await })
+    }
+
+    fn talk(&self, caller: &Caller, talk_id: String, input: TalkInput) -> TalkEvents {
+        Engine::talk(self, &caller.device_id, talk_id, input)
     }
 
     fn connection_closed(&self, caller: &Caller) {
@@ -1881,21 +1935,6 @@ impl Upper for Engine {
     }
 }
 
-/// The commands of a move that only an approver that is not `cli` sends:
-/// every command of CONTRACTS-8.md 3.1 but `preview_move` (3.2).
-fn needs_approver(body: &Body) -> bool {
-    matches!(
-        body,
-        Body::MoveOutPrepare(_)
-            | Body::MoveRead(_)
-            | Body::MoveOutFinish(_)
-            | Body::MoveCancel(_)
-            | Body::MoveInBegin(_)
-            | Body::MoveWrite(_)
-            | Body::MoveInFinish(_)
-    )
-}
-
 /// The kinds of the intents of a move (CONTRACTS-8.md 7.3, 7.8, 10.1).
 pub(crate) const MOVE_OUT: &str = "move_out";
 pub(crate) const MOVE_IN: &str = "move_in";
@@ -1910,93 +1949,7 @@ fn is_move_intent(kind: &str) -> bool {
 /// of the command (CONTRACTS-4.md 21.2: the value of `set_mcp_secret` is a
 /// secret).
 fn body_name(body: &Body) -> &'static str {
-    match body {
-        Body::OpenTerminal(_) => "open_terminal",
-        Body::ResizeTerminal(_) => "resize_terminal",
-        Body::CloseTerminal(_) => "close_terminal",
-        Body::ListTerminals(_) => "list_terminals",
-        Body::ListFolder(_) => "list_folder",
-        Body::OpenProject(_) => "open_project",
-        Body::ListRepos(_) => "list_repos",
-        Body::CloneProject(_) => "clone_project",
-        Body::CreateProject(_) => "create_project",
-        Body::UpdateProject(_) => "update_project",
-        Body::RemoveProject(_) => "remove_project",
-        Body::CreateWorkspace(_) => "create_workspace",
-        Body::RetryWorkspace(_) => "retry_workspace",
-        Body::DiscardWorkspace(_) => "discard_workspace",
-        Body::CopyAgain(_) => "copy_again",
-        Body::CreateOrganization(_) => "create_organization",
-        Body::UpdateOrganization(_) => "update_organization",
-        Body::CreateGitLogin(_) => "create_git_login",
-        Body::CheckGitLogin(_) => "check_git_login",
-        Body::CreateChat(_) => "create_chat",
-        Body::UpdateChat(_) => "update_chat",
-        Body::SendPrompt(_) => "send_prompt",
-        Body::CancelPrompt(_) => "cancel_prompt",
-        Body::InterruptChat(_) => "interrupt_chat",
-        Body::AnswerApproval(_) => "answer_approval",
-        Body::StopChat(_) => "stop_chat",
-        Body::RetryChat(_) => "retry_chat",
-        Body::ReadEvents(_) => "read_events",
-        Body::ListCheckpoints(_) => "list_checkpoints",
-        Body::RestoreCheckpoint(_) => "restore_checkpoint",
-        Body::UploadAttachment(_) => "upload_attachment",
-        Body::HubCall(_) => "hub_call",
-        Body::ListFiles(_) => "list_files",
-        Body::ReadFile(_) => "read_file",
-        Body::WriteFile(_) => "write_file",
-        Body::DiffWorkspace(_) => "diff_workspace",
-        Body::DiffFile(_) => "diff_file",
-        Body::CreatePullRequest(_) => "create_pull_request",
-        Body::PreviewArchive(_) => "preview_archive",
-        Body::ArchiveWorkspace(_) => "archive_workspace",
-        Body::RestoreWorkspace(_) => "restore_workspace",
-        Body::DeleteWorkspace(_) => "delete_workspace",
-        Body::UsageQuery(_) => "usage_query",
-        Body::LimitHistory(_) => "limit_history",
-        Body::PushBranch(_) => "push_branch",
-        Body::UpsertAgent(_) => "upsert_agent",
-        Body::RemoveAgent(_) => "remove_agent",
-        Body::CheckAgent(_) => "check_agent",
-        Body::OpenAgentLogin(_) => "open_agent_login",
-        Body::ListModels(_) => "list_models",
-        Body::AllowProjectConfig(_) => "allow_project_config",
-        Body::RemoveNestedRepo(_) => "remove_nested_repo",
-        Body::ReadProjectConfig(_) => "read_project_config",
-        Body::UpsertMcpServer(_) => "upsert_mcp_server",
-        Body::RemoveMcpServer(_) => "remove_mcp_server",
-        Body::SetMcpSecret(_) => "set_mcp_secret",
-        Body::BeginMcpLogin(_) => "begin_mcp_login",
-        Body::FinishMcpLogin(_) => "finish_mcp_login",
-        Body::ReconnectMcpServer(_) => "reconnect_mcp_server",
-        Body::ListChatTools(_) => "list_chat_tools",
-        Body::SetToolState(_) => "set_tool_state",
-        Body::UpsertSubagent(_) => "upsert_subagent",
-        Body::RemoveSubagent(_) => "remove_subagent",
-        Body::ReadSubagent(_) => "read_subagent",
-        Body::RegisterDevice(_) => "register_device",
-        Body::UnregisterDevice(_) => "unregister_device",
-        Body::AnswerDeviceRun(_) => "answer_device_run",
-        Body::RunDeviceCommand(_) => "run_device_command",
-        Body::AnswerPair(_) => "answer_pair",
-        Body::RegisterPush(_) => "register_push",
-        Body::RemovePush(_) => "remove_push",
-        Body::SetPresence(_) => "set_presence",
-        Body::SetPushKey(_) => "set_push_key",
-        Body::BeginPairing(_) => "begin_pairing",
-        Body::EndPairing(_) => "end_pairing",
-        // Part 8 (CONTRACTS-8.md 3.1).
-        Body::PreviewMove(_) => "preview_move",
-        Body::MoveOutPrepare(_) => "move_out_prepare",
-        Body::MoveRead(_) => "move_read",
-        Body::MoveOutFinish(_) => "move_out_finish",
-        Body::MoveCancel(_) => "move_cancel",
-        Body::MoveInBegin(_) => "move_in_begin",
-        Body::MoveWrite(_) => "move_write",
-        Body::MoveInFinish(_) => "move_in_finish",
-        Body::SearchFiles(_) => "search_files",
-    }
+    body.rule().name
 }
 
 impl Engine {
@@ -2008,7 +1961,7 @@ impl Engine {
     /// What a panic does to the store lock: the lock is a std `Mutex`, so a
     /// panic while the card's code holds it poisons it, and every store call
     /// of the engine would then answer `INTERNAL` "its lock is poisoned"
-    /// until a restart. So `push_panicked` clears the poison. The store is
+    /// until a restart. So `task_panicked` clears the poison. The store is
     /// sound again: a rusqlite transaction rolls back when it is dropped
     /// while unwinding, and a single statement is atomic. Between the panic
     /// and the clear, another command can still get that `INTERNAL`. The
@@ -2018,14 +1971,15 @@ impl Engine {
         let (engine, caller) = (self.clone(), caller.clone());
         match tokio::task::spawn_blocking(move || engine.push_command_now(body, &caller)).await {
             Ok(result) => result,
-            Err(error) => Err(self.push_panicked("a command of push", error)),
+            Err(error) => Err(self.task_panicked("a command of push", error)),
         }
     }
 
-    /// The end of a blocking task of push that panicked or was cancelled:
-    /// one log line with the cause, the store lock cleared of its poison
-    /// (see `push_command`), and the error to answer.
-    fn push_panicked(&self, what: &str, error: tokio::task::JoinError) -> EngineError {
+    /// The end of a task that panicked or was cancelled (a command of push
+    /// or of a move, a long store call): one log line with the cause, the
+    /// store lock cleared of its poison (see `push_command`), and the error
+    /// to answer.
+    pub(crate) fn task_panicked(&self, what: &str, error: tokio::task::JoinError) -> EngineError {
         let cause = match error.try_into_panic() {
             Ok(panic) => panic
                 .downcast_ref::<String>()
@@ -2034,7 +1988,7 @@ impl Engine {
                 .unwrap_or_else(|| "a panic".to_string()),
             Err(error) => error.to_string(),
         };
-        tracing::error!(what, cause, "a task of push ended early");
+        tracing::error!(what, cause, "a task ended early");
         self.inner.options.store.clear_poison();
         EngineError::internal("this command failed", cause)
     }
@@ -2087,7 +2041,7 @@ impl Engine {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::error!(%error, "the push rows of revoked devices could not be removed"),
             Err(error) => {
-                let error = self.push_panicked("the push rows of revoked devices", error);
+                let error = self.task_panicked("the push rows of revoked devices", error);
                 tracing::error!(%error, "the push rows of revoked devices could not be removed");
             }
         }
@@ -2125,7 +2079,7 @@ impl Engine {
         match task.await {
             Ok(answer) => answer,
             Err(error) => {
-                let error = self.move_panicked("the start rule of a move", error);
+                let error = self.task_panicked("the start rule of a move", error);
                 tracing::error!(%error, kind, step, "a move that did not finish stays as it is");
                 None
             }
@@ -2148,32 +2102,30 @@ impl Engine {
     /// the task (a body of a card that is not built yet, or a fault) answers
     /// this one command with `INTERNAL` and its cause, and the connection
     /// serves on.
-    async fn move_task<T: Send + 'static>(
-        &self,
-        work: impl std::future::Future<Output = Result<T, EngineError>> + Send + 'static,
-    ) -> Result<T, EngineError> {
-        match tokio::spawn(work).await {
+    async fn move_task(&self, body: Body) -> Result<Outcome, EngineError> {
+        let engine = self.clone();
+        match tokio::spawn(async move { engine.move_command(body).await }).await {
             Ok(result) => result,
-            Err(error) => Err(self.move_panicked("a command of a move", error)),
+            Err(error) => Err(self.task_panicked("a command of a move", error)),
         }
     }
 
-    /// The end of a task of a move that panicked or was cancelled: one log
-    /// line with the cause, the store lock cleared of its poison (as
-    /// `push_panicked`, whose reasons hold here too), and the error to
-    /// answer.
-    fn move_panicked(&self, what: &str, error: tokio::task::JoinError) -> EngineError {
-        let cause = match error.try_into_panic() {
-            Ok(panic) => panic
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
-                .unwrap_or_else(|| "a panic".to_string()),
-            Err(error) => error.to_string(),
-        };
-        tracing::error!(what, cause, "a task of a move ended early");
-        self.inner.options.store.clear_poison();
-        EngineError::internal("this command failed", cause)
+    /// The arms of `move_task`, in its task.
+    async fn move_command(&self, body: Body) -> Result<Outcome, EngineError> {
+        match body {
+            Body::PreviewMove(ask) => self.preview_move(ask).await.map(Outcome::MovePreview),
+            Body::MoveOutPrepare(ask) => self.move_out_prepare(ask).await.map(Outcome::MoveManifest),
+            Body::MoveRead(ask) => self.move_read(ask).await.map(Outcome::MoveChunk),
+            Body::MoveOutFinish(ask) => self.move_out_finish(ask).await.map(Outcome::Workspace),
+            Body::MoveCancel(ask) => self.move_cancel(ask).await.map(done),
+            Body::MoveInBegin(ask) => self.move_in_begin(ask).await.map(Outcome::MoveInStatus),
+            Body::MoveWrite(ask) => self.move_write(ask).await.map(Outcome::MoveWritten),
+            Body::MoveInFinish(ask) => self.move_in_finish(ask).await.map(Outcome::Workspace),
+            other => Err(EngineError::internal(
+                "a command",
+                format!("{} is not a command of a move", body_name(&other)),
+            )),
+        }
     }
 
     /// `move_cancel` (CONTRACTS-8.md 7.9) goes to the side of the move on
@@ -2287,16 +2239,11 @@ mod a978_tests {
     }
 
     fn newest(table: &Mutex<Looks>, folder: &Path) -> Option<Look> {
-        table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .by_folder
-            .get(folder)
-            .cloned()
+        crate::helpers::lock(table).by_folder.get(folder).cloned()
     }
 
     fn threads(table: &Mutex<Looks>) -> usize {
-        table.lock().unwrap_or_else(std::sync::PoisonError::into_inner).threads
+        crate::helpers::lock(table).threads
     }
 
     /// Waits until the thread of `look` has returned and its `Ending` has
@@ -3050,9 +2997,25 @@ mod part7_tests {
         .await
         .expect_err("it panicked");
         assert!(store.is_poisoned());
-        let error = engine.push_panicked("a test", panicked);
+        let error = engine.task_panicked("a test", panicked);
         assert_eq!(error.code, ErrorCode::Internal);
         assert!(error.message.contains("a fault while the store lock is held"), "{}", error.message);
+        assert!(!store.is_poisoned());
+        engine.store(|s| s.chats()).expect("the store serves");
+    }
+
+    /// A long store call that panics while it holds the store lock leaves
+    /// the store serving the rest of the engine.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_a_panic_of_a_long_store_call_clears_the_store_lock() {
+        let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
+        let (engine, _paths, store) = s7d_engine(dir.path()).await;
+        let error = engine
+            .store_blocking(|engine| engine.store(|_| -> Result<(), StoreError> { panic!("a fault in a store call") }))
+            .await
+            .expect_err("it panicked");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(error.message.contains("a fault in a store call"), "{}", error.message);
         assert!(!store.is_poisoned());
         engine.store(|s| s.chats()).expect("the store serves");
     }

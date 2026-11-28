@@ -13,27 +13,133 @@ use pitwall_core::limits::{
     CHAT_TOOLS_MAX_BYTES, DEVICE_RUN_DEFAULT_TIMEOUT, DEVICE_RUN_MAX_TIMEOUT, HUB_DESCRIPTION_MAX_BYTES, HUB_NAME_MAX, HUB_TOOLS_MAX,
     MCP_TOOL_SCHEMA_MAX_BYTES, SUBAGENT_MODEL_MAX_BYTES, TOOL_DESCRIPTION_SHOW_BYTES, TOOL_KEY_MAX_BYTES,
 };
+use pitwall_core::text;
 use pitwall_protocol::pb;
 use pitwall_store::McpToolRow;
 use prost::Message;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::decode::AgentKind;
+use crate::hub::{MCP_TOOL_PREFIX, OPENCODE_TOOL_PREFIX};
+
 /// The count of hex characters of the hash in a cut hub name (5.1 step 3).
 const HASH_HEX: usize = 8;
 
-/// 10.3, the fixed list of Codex.
-const CODEX_BUILTINS: &[&str] = &[
-    "shell",
-    "apply_patch",
-    "web_search",
-    "view_image",
-    "image_generation",
-    "browser_use",
-    "computer_use",
-    "sleep_tool",
-    "tool_suggest",
+/// One built-in tool of a family (10.3, 10.5): its name, its kind in the
+/// events, and the `-c` flags (key and TOML value) that turn it off, in the
+/// order of 10.5. Only Codex has such flags: Claude and OpenCode turn a
+/// tool off by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltinTool {
+    pub name: &'static str,
+    pub kind: pb::ToolKind,
+    pub off: &'static [(&'static str, &'static str)],
+}
+
+/// A tool with no flag of its own.
+const fn tool(name: &'static str, kind: pb::ToolKind) -> BuiltinTool {
+    BuiltinTool { name, kind, off: &[] }
+}
+
+/// The tools of Claude whose kind the decoder knows by name; a name that
+/// starts with `mcp__` is `MCP`, any other `OTHER`. Not its list of 10.3:
+/// Claude reports that itself.
+const CLAUDE_TOOLS: &[BuiltinTool] = &[
+    tool("Read", pb::ToolKind::Read),
+    tool("NotebookRead", pb::ToolKind::Read),
+    tool("Write", pb::ToolKind::Edit),
+    tool("Edit", pb::ToolKind::Edit),
+    tool("MultiEdit", pb::ToolKind::Edit),
+    tool("NotebookEdit", pb::ToolKind::Edit),
+    tool("Glob", pb::ToolKind::Search),
+    tool("Grep", pb::ToolKind::Search),
+    tool("ToolSearch", pb::ToolKind::Search),
+    tool("Bash", pb::ToolKind::Execute),
+    tool("BashOutput", pb::ToolKind::Execute),
+    tool("KillShell", pb::ToolKind::Execute),
+    tool("WebFetch", pb::ToolKind::Fetch),
+    tool("WebSearch", pb::ToolKind::Fetch),
+    tool("Task", pb::ToolKind::Agent),
+    tool("Agent", pb::ToolKind::Agent),
+    tool("AskUserQuestion", pb::ToolKind::Question),
+    tool("ExitPlanMode", pb::ToolKind::PlanExit),
 ];
+
+/// A `-c` value that turns a feature off.
+const OFF: &str = "false";
+
+/// 10.3, the fixed list of Codex, with the flags of 10.5. The decoder
+/// names a command `shell` and a file change `apply_patch`.
+const CODEX_TOOLS: [BuiltinTool; 9] = [
+    BuiltinTool {
+        name: "shell",
+        kind: pb::ToolKind::Execute,
+        // `unified_exec` gives the model a second command tool, `exec_command`.
+        off: &[("features.shell_tool", OFF), ("features.unified_exec", OFF)],
+    },
+    // No flag turns it off, and it is locked (10.2 rule 4).
+    tool("apply_patch", pb::ToolKind::Edit),
+    BuiltinTool {
+        name: "web_search",
+        kind: pb::ToolKind::Fetch,
+        off: &[("web_search", "\"disabled\"")],
+    },
+    BuiltinTool {
+        name: "view_image",
+        kind: pb::ToolKind::Read,
+        off: &[("features.view_image", OFF)],
+    },
+    BuiltinTool {
+        name: "image_generation",
+        kind: pb::ToolKind::Other,
+        off: &[("features.image_generation", OFF)],
+    },
+    BuiltinTool {
+        name: "browser_use",
+        kind: pb::ToolKind::Other,
+        off: &[
+            ("features.browser_use", OFF),
+            ("features.browser_use_external", OFF),
+            ("features.browser_use_full_cdp_access", OFF),
+            ("features.in_app_browser", OFF),
+        ],
+    },
+    BuiltinTool {
+        name: "computer_use",
+        kind: pb::ToolKind::Other,
+        off: &[("features.computer_use", OFF)],
+    },
+    BuiltinTool {
+        name: "sleep_tool",
+        kind: pb::ToolKind::Other,
+        off: &[("features.sleep_tool", OFF)],
+    },
+    BuiltinTool {
+        name: "tool_suggest",
+        kind: pb::ToolKind::Other,
+        off: &[("features.tool_suggest", OFF)],
+    },
+];
+
+/// The tool of a Codex command (`commandExecution`).
+pub const CODEX_SHELL: &BuiltinTool = &CODEX_TOOLS[0];
+/// The tool of a Codex file change (`fileChange`).
+pub const CODEX_APPLY_PATCH: &BuiltinTool = &CODEX_TOOLS[1];
+
+/// The names of `CODEX_TOOLS`, in their order.
+const CODEX_BUILTINS: [&str; 9] = names(CODEX_TOOLS);
+
+/// The names of a list of tools.
+const fn names<const N: usize>(tools: [BuiltinTool; N]) -> [&'static str; N] {
+    let mut names = [""; N];
+    let mut place = 0;
+    while place < N {
+        names[place] = tools[place].name;
+        place += 1;
+    }
+    names
+}
 
 /// 10.3, the fixed list of OpenCode.
 const OPENCODE_BUILTINS: &[&str] = &[
@@ -74,15 +180,14 @@ pub enum Family {
     OpenCode,
 }
 
+/// Every family.
+const FAMILIES: [Family; 3] = [Family::Claude, Family::Codex, Family::OpenCode];
+
 impl Family {
     /// `claude` → Claude; `codex` → Codex; `acp` with the flavor `opencode` → OpenCode; else None.
+    /// The row of the kind in `decode::AGENTS` says it.
     pub fn of(kind: &str, flavor: &str) -> Option<Family> {
-        match kind {
-            "claude" => Some(Family::Claude),
-            "codex" => Some(Family::Codex),
-            "acp" if flavor == "opencode" => Some(Family::OpenCode),
-            _ => None,
-        }
+        AgentKind::from_name(kind)?.family(flavor)
     }
 
     /// "claude", "codex", "opencode".
@@ -94,12 +199,52 @@ impl Family {
         }
     }
 
+    /// The family of a name of `name`. `None` for any other text.
+    pub fn from_name(name: &str) -> Option<Family> {
+        FAMILIES.into_iter().find(|family| family.name() == name)
+    }
+
+    /// The names of the agent's own sub-agents: a sub-agent of the owner
+    /// may not take one (CONTRACTS-4.md 12.1). Empty for Codex.
+    pub fn builtin_agents(self) -> &'static [&'static str] {
+        match self {
+            Family::Claude => &["claude", "explore", "general-purpose", "plan", "statusline-setup", "web-fetch"],
+            Family::Codex => &[],
+            Family::OpenCode => &crate::acp::wire::BUILT_IN_AGENTS,
+        }
+    }
+
     /// The fixed lists of 10.3 (Codex, OpenCode). Empty for Claude.
     pub fn builtins(self) -> &'static [&'static str] {
         match self {
             Family::Claude => &[],
-            Family::Codex => CODEX_BUILTINS,
+            Family::Codex => &CODEX_BUILTINS,
             Family::OpenCode => OPENCODE_BUILTINS,
+        }
+    }
+
+    /// The tools of the family whose kind (and for Codex, flags) the engine
+    /// knows by name. None for OpenCode: an ACP frame gives the kind of
+    /// each call, and OpenCode turns a tool off by its name.
+    pub fn tools(self) -> &'static [BuiltinTool] {
+        match self {
+            Family::Claude => CLAUDE_TOOLS,
+            Family::Codex => &CODEX_TOOLS,
+            Family::OpenCode => &[],
+        }
+    }
+
+    /// The tool of this name in `tools`.
+    pub fn tool(self, name: &str) -> Option<&'static BuiltinTool> {
+        self.tools().iter().find(|tool| tool.name == name)
+    }
+
+    /// What the agent calls a hub tool: `mcp__pitwall__<hub>` for Claude and
+    /// Codex, `pitwall_<hub>` for OpenCode (10.4 rule 2).
+    pub fn hub_tool_name(self, hub: &str) -> String {
+        match self {
+            Family::OpenCode => format!("{OPENCODE_TOOL_PREFIX}{hub}"),
+            Family::Claude | Family::Codex => format!("{MCP_TOOL_PREFIX}{hub}"),
         }
     }
 }
@@ -174,12 +319,7 @@ pub fn parse_key(key: &str) -> Option<ToolKey> {
     }
     if let Some(rest) = key.strip_prefix("builtin:") {
         let (family, name) = rest.split_once(':')?;
-        let family = match family {
-            "claude" => Family::Claude,
-            "codex" => Family::Codex,
-            "opencode" => Family::OpenCode,
-            _ => return None,
-        };
+        let family = Family::from_name(family)?;
         if !valid_name(name) {
             return None;
         }
@@ -256,6 +396,8 @@ pub enum HubToolKind {
     WorkspaceInfo,
     RunAgent,
     DeviceRun,
+    /// Part 10 (CONTRACTS-10.md section 3): `hub::send_feedback_tool`.
+    SendFeedback,
     /// A tool of an outside server: its server name, and the tool name as the server gave it.
     Outside {
         server: String,
@@ -305,7 +447,7 @@ pub fn chat_tools(input: &ChatToolsInput) -> pb::ChatTools {
         let mut plain: Vec<String> = Vec::new();
         let mut mcp: Vec<(String, String)> = Vec::new();
         for name in list {
-            if name.starts_with("mcp__pitwall__") || !valid_name(name) {
+            if name.starts_with(MCP_TOOL_PREFIX) || !valid_name(name) {
                 continue;
             }
             if name.starts_with("mcp__") {
@@ -328,7 +470,7 @@ pub fn chat_tools(input: &ChatToolsInput) -> pb::ChatTools {
             let Some(ToolKey::Builtin { family: key_family, name }) = parse_key(key) else {
                 continue;
             };
-            if key_family != family || known.contains(name.as_str()) || name.starts_with("mcp__pitwall__") {
+            if key_family != family || known.contains(name.as_str()) || name.starts_with(MCP_TOOL_PREFIX) {
                 continue;
             }
             if name.starts_with("mcp__") {
@@ -513,7 +655,7 @@ pub fn offered_hub_tools(input: &ChatToolsInput) -> Vec<HubTool> {
             let whole = format!("[{}] {}", server.name, tool_row.description);
             tools.push(HubTool {
                 hub_name: hub.clone(),
-                description: cut_bytes(&whole, HUB_DESCRIPTION_MAX_BYTES).to_string(),
+                description: text::head(&whole, HUB_DESCRIPTION_MAX_BYTES).to_string(),
                 input_schema: if schema_ok { value } else { Value::Null },
                 kind: HubToolKind::Outside {
                     server: server.name.clone(),
@@ -564,18 +706,6 @@ fn hash8(tool: &str) -> String {
     out
 }
 
-/// The longest prefix of `text` of at most `max` bytes that ends at a character border.
-fn cut_bytes(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 /// 10.1: a name of `A-Z`, `a-z`, `0-9`, `_` and `-`, 1 or more characters.
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -590,13 +720,10 @@ fn mcp_server_of(name: &str) -> String {
     }
 }
 
-/// What the agent calls a hub tool: `mcp__pitwall__<hub>` for Claude and
-/// Codex, `pitwall_<hub>` for OpenCode (10.4 rule 2).
+/// What the agent calls a hub tool (`Family::hub_tool_name`); a chat with
+/// no family uses the name of Claude and Codex.
 fn tool_name(family: Option<Family>, hub: &str) -> String {
-    match family {
-        Some(Family::OpenCode) => format!("pitwall_{hub}"),
-        _ => format!("mcp__pitwall__{hub}"),
-    }
+    family.unwrap_or(Family::Claude).hub_tool_name(hub)
 }
 
 /// 10.2: the row of the workspace, else the row of the organization, else `ON`.
@@ -738,7 +865,7 @@ fn builtin_row(input: &ChatToolsInput, family: Family, name: &str, origin: pb::T
         description: String::new(),
         state: state as i32,
         scope: scope as i32,
-        locked: key == "builtin:codex:apply_patch",
+        locked: family == Family::Codex && name == CODEX_APPLY_PATCH.name,
         asks: false,
         offered: true,
         why: String::new(),
@@ -765,7 +892,7 @@ fn engine_entry(
         name: tool_name(family, hub),
         origin: pb::ToolOrigin::Engine as i32,
         server: String::new(),
-        description: cut_bytes(description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
+        description: text::head(description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
         state: state as i32,
         scope: scope as i32,
         locked,
@@ -809,7 +936,7 @@ fn outside_entry(input: &ChatToolsInput, server: &ServerFacts, tool_row: &McpToo
             name: tool_row.tool.clone(),
             origin: pb::ToolOrigin::Outside as i32,
             server: server.name.clone(),
-            description: cut_bytes(&tool_row.description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
+            description: text::head(&tool_row.description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
             state: pb::ToolState::On as i32,
             scope: pb::ToolScope::Default as i32,
             locked: true,
@@ -832,7 +959,7 @@ fn outside_entry(input: &ChatToolsInput, server: &ServerFacts, tool_row: &McpToo
         name: tool_name(input.family, hub),
         origin: pb::ToolOrigin::Outside as i32,
         server: server.name.clone(),
-        description: cut_bytes(&tool_row.description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
+        description: text::head(&tool_row.description, TOOL_DESCRIPTION_SHOW_BYTES).to_string(),
         state: state as i32,
         scope: scope as i32,
         locked: false,
@@ -1013,5 +1140,62 @@ mod tests {
         assert!(parse_key(&key).is_some());
         let past = format!("{key}a");
         assert_eq!(parse_key(&past), None);
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+    use pb::ToolKind::{Agent, Edit, Execute, Fetch, PlanExit, Question, Read, Search};
+
+    #[test]
+    fn agent_the_kinds_of_the_tools_of_claude_by_name() {
+        let kinds = [
+            ("Read", Read),
+            ("NotebookRead", Read),
+            ("Write", Edit),
+            ("Edit", Edit),
+            ("MultiEdit", Edit),
+            ("NotebookEdit", Edit),
+            ("Glob", Search),
+            ("Grep", Search),
+            ("ToolSearch", Search),
+            ("Bash", Execute),
+            ("BashOutput", Execute),
+            ("KillShell", Execute),
+            ("WebFetch", Fetch),
+            ("WebSearch", Fetch),
+            ("Task", Agent),
+            ("Agent", Agent),
+            ("AskUserQuestion", Question),
+            ("ExitPlanMode", PlanExit),
+        ];
+        for (name, kind) in kinds {
+            assert_eq!(Family::Claude.tool(name).map(|tool| tool.kind), Some(kind), "{name}");
+        }
+        assert_eq!(Family::Claude.tools().len(), kinds.len());
+        assert!(Family::Claude.tool("mcp__x__y").is_none());
+        assert!(Family::Claude.builtins().is_empty(), "Claude reports its own list");
+    }
+
+    #[test]
+    fn agent_the_tools_of_codex_are_its_fixed_list() {
+        let names: Vec<&str> = Family::Codex.tools().iter().map(|tool| tool.name).collect();
+        assert_eq!(Family::Codex.builtins(), names);
+        assert_eq!((CODEX_SHELL.name, CODEX_SHELL.kind), ("shell", Execute));
+        assert_eq!((CODEX_APPLY_PATCH.name, CODEX_APPLY_PATCH.kind), ("apply_patch", Edit));
+        assert!(CODEX_APPLY_PATCH.off.is_empty(), "nothing turns it off");
+        assert!(Family::OpenCode.tools().is_empty());
+    }
+
+    #[test]
+    fn agent_a_family_by_its_name_and_the_names_of_its_hub_tools() {
+        for family in FAMILIES {
+            assert_eq!(Family::from_name(family.name()), Some(family));
+        }
+        assert_eq!(Family::from_name("acp"), None);
+        assert_eq!(Family::Claude.hub_tool_name("x"), "mcp__pitwall__x");
+        assert_eq!(Family::Codex.hub_tool_name("x"), "mcp__pitwall__x");
+        assert_eq!(Family::OpenCode.hub_tool_name("x"), "pitwall_x");
     }
 }

@@ -341,7 +341,7 @@ extension PaletteController {
         // Card A955. The Dashboard's tab, on the page it keeps, or on each page.
         if owner.dashboard != nil {
             list.append(PaletteCommand(id: "dashboard.open", title: "Dashboard: Open") { [weak owner] in owner?.openDashboard() })
-            for page in DashboardPage.all {
+            for page in DashboardPage.listed {
                 list.append(
                     PaletteCommand(id: "dashboard.\(page.id.rawValue)", title: "Dashboard: \(page.title)") { [weak owner] in
                         owner?.openDashboard(page: page.id)

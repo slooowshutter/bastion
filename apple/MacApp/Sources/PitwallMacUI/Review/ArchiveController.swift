@@ -116,7 +116,7 @@ public final class ArchiveController {
             sheet?.error = "No connection to this host. Close this, and try again when it is connected."
             return
         }
-        let work = hosts().first { $0.chip.id == target.hostID }?.work
+        let work = work(ofHost: target.hostID)
         Task {
             do {
                 let preview = try await connection.previewArchive(workspaceID: target.workspaceID)
@@ -197,9 +197,7 @@ public final class ArchiveController {
     /// to move, or moved, after the sheet opened (CONTRACTS-8.md 7.12), in
     /// the words of `WorkspaceHeader.movedReason`. `nil`: neither.
     private func movedReason(_ target: Target) -> String? {
-        let work = hosts().first { $0.chip.id == target.hostID }?.work
-        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == target.workspaceID }) else { return nil }
-        return WorkspaceHeader.movedReason(workspace, nameOfHostID: nameOfHostID)
+        movedReason(ofWorkspace: target.workspaceID, onHost: target.hostID)
     }
 
     private func close() {
@@ -235,7 +233,7 @@ public final class ArchiveController {
     /// The rows of the group "Archived" of a host: its archived
     /// workspaces, the newest archive first.
     public func rows(ofHost hostID: String) -> [ArchivedRow] {
-        guard let work = hosts().first(where: { $0.chip.id == hostID })?.work else { return [] }
+        guard let work = work(ofHost: hostID) else { return [] }
         return work.workspaces.filter(WorkController.isArchived)
             .sorted { ($0.archivedMs, $0.workspaceID) > ($1.archivedMs, $1.workspaceID) }
             .map { workspace in
@@ -265,8 +263,7 @@ public final class ArchiveController {
             restore(workspaceID, onHost: hostID)
         case .delete(let workspaceID):
             guard !hasSheet, !otherSheetIsOpen(), !deleting.contains(workspaceID), !restoring.contains(workspaceID) else { return }
-            let work = hosts().first { $0.chip.id == hostID }?.work
-            guard let workspace = work?.workspaces.first(where: { $0.workspaceID == workspaceID }) else { return }
+            guard let workspace = work(ofHost: hostID)?.workspaces.first(where: { $0.workspaceID == workspaceID }) else { return }
             var model = DeleteWorkspaceModel()
             model.workspaceName = workspace.name
             deleteSheet = model

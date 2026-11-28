@@ -10,8 +10,10 @@ private typealias W = PhoneTheme.Workspaces
 
 struct NewWorkspaceSheet: View {
     var projects: [PhoneProject]
-    /// A host shows a row of 5.3 (not connected): said when no project shows.
-    var hostAway: Bool
+    /// The names of the hosts that show a row of 5.3 (not connected): said when no project shows.
+    var hostsAway: [String]
+    /// The names of every paired host.
+    var hosts: [String]
     /// `create_workspace`, then the new workspace opens; throws a `PhoneCreateError`.
     var make: @MainActor @Sendable (PhoneProject) async throws -> Void
 
@@ -28,7 +30,7 @@ struct NewWorkspaceSheet: View {
             head
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(projects.isEmpty ? emptyText : "Pick a project. Your Mac makes a new branch and folder for it, then a chat starts.")
+                    Text(projects.isEmpty ? emptyText : "Pick a project. \(maker) makes a new branch and folder for it, then a chat starts.")
                         .phoneFont(W.detailSize, lineHeight: N.lineHeight)
                         .foregroundStyle(C.mute)
                         .fixedSize(horizontal: false, vertical: true)
@@ -61,10 +63,26 @@ struct NewWorkspaceSheet: View {
         .accessibilityIdentifier("sheet.newWorkspace")
     }
 
+    /// The host that makes the workspace: its name when every project is of one host.
+    private var maker: String {
+        let names = Set(projects.map(\.machine.name))
+        guard names.count == 1, let name = names.first, !name.isEmpty else { return "Its machine" }
+        return name
+    }
+
     private var emptyText: String {
-        hostAway
-            ? "Your Mac is not connected right now. Projects show here once it is."
-            : "No project to start from yet. Add a project on your Mac, then come back."
+        if !hostsAway.isEmpty {
+            let one = hostsAway.count == 1
+            return "\(Self.names(hostsAway)) \(one ? "is" : "are") not connected right now. Projects show here once \(one ? "it is" : "one is")."
+        }
+        return "No project to start from yet. Add a project on \(Self.names(hosts)), then come back."
+    }
+
+    /// "charlot", "charlot and Home Mac", "A, B and C"; "your Mac" with no name.
+    static func names(_ names: [String]) -> String {
+        let named = names.filter { !$0.isEmpty }
+        guard let last = named.last else { return ChatScreen.hostName("") }
+        return named.count == 1 ? last : named.dropLast().joined(separator: ", ") + " and " + last
     }
 
     private var head: some View {
@@ -145,8 +163,8 @@ struct NewWorkspaceSheet: View {
     }
 }
 
-/// The wash under the finger, as the rows of the list.
-private struct NewWorkspaceRowStyle: ButtonStyle {
+/// The wash under the finger, as the rows of the list. Also the rows of `PhoneChatSettings`.
+struct NewWorkspaceRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(

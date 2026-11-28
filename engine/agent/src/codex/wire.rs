@@ -18,11 +18,16 @@
 //!
 //! Pure: no I/O, no clock, no log. Nothing here panics.
 
+use crate::hub::SERVER_NAME;
 use crate::rpc::{self, Dialect};
 use crate::tools::Family;
 use pitwall_core::limits::HUB_CALL_MAX;
 use pitwall_protocol::pb;
 use serde_json::{Value, json};
+
+/// The name of the permission profile of a chat (5.7). The same word as
+/// the hub, and its own name.
+const PROFILE: &str = "pitwall";
 
 /// The compact JSON text of a value, with U+007F (DEL) written as
 /// `\u007f`: `serde_json` escapes a `"`, a `\` and the control characters
@@ -102,6 +107,31 @@ pub enum ApprovalKind {
     /// `mcpServer/elicitation/request` with `_meta.codex_approval_kind`
     /// `mcp_tool_call`.
     McpTool,
+}
+
+/// The kind of an approval request of the agent (9.2), from its method and
+/// its params: `item/commandExecution/requestApproval`,
+/// `item/fileChange/requestApproval`, and `mcpServer/elicitation/request`
+/// with the `mode` `form` and `_meta.codex_approval_kind` `mcp_tool_call`
+/// (5.8). `None` for every other request: one of "the others" of 5.8,
+/// also an elicitation of another mode with that `_meta`.
+pub fn approval_kind(request: &Value) -> Option<ApprovalKind> {
+    let params = request.get("params").unwrap_or(&Value::Null);
+    match request.get("method").and_then(Value::as_str)? {
+        "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
+        "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
+        "mcpServer/elicitation/request"
+            if params.get("mode").and_then(Value::as_str) == Some("form")
+                && params
+                    .get("_meta")
+                    .and_then(|meta| meta.get("codex_approval_kind"))
+                    .and_then(Value::as_str)
+                    == Some("mcp_tool_call") =>
+        {
+            Some(ApprovalKind::McpTool)
+        }
+        _ => None,
+    }
 }
 
 /// One block of the `input` of `turn/start` (5.3).
@@ -208,45 +238,22 @@ pub fn tool_flags(off: &[String]) -> Vec<String> {
     let mut result = Vec::new();
     push_flag(
         &mut result,
-        "mcp_servers.pitwall.tool_timeout_sec",
+        &format!("mcp_servers.{SERVER_NAME}.tool_timeout_sec"),
         &json_text(&json!(HUB_CALL_MAX.as_secs())),
     );
-    for tool in Family::Codex.builtins().iter().filter(|tool| off.iter().any(|name| name == *tool)) {
-        for (key, value) in off_flags(tool) {
-            push_flag(&mut result, key, &json_text(&value));
+    // The flags of each tool are in the table of the tools of Codex.
+    for tool in Family::Codex.tools().iter().filter(|tool| off.iter().any(|name| name == tool.name)) {
+        for (key, value) in tool.off {
+            push_flag(&mut result, key, value);
         }
     }
     result
 }
 
-/// The `-c` keys and values that turn off one built-in tool of Codex
-/// (CONTRACTS-4.md 10.5), in the order of 10.5. None for `apply_patch`: no
-/// flag turns it off, and it is locked (10.2 rule 4).
-fn off_flags(tool: &str) -> Vec<(&'static str, Value)> {
-    let off = |keys: &[&'static str]| -> Vec<(&'static str, Value)> { keys.iter().map(|key| (*key, json!(false))).collect() };
-    match tool {
-        // `unified_exec` gives the model a second command tool, `exec_command`.
-        "shell" => off(&["features.shell_tool", "features.unified_exec"]),
-        "web_search" => vec![("web_search", json!("disabled"))],
-        "view_image" => off(&["features.view_image"]),
-        "image_generation" => off(&["features.image_generation"]),
-        "browser_use" => off(&[
-            "features.browser_use",
-            "features.browser_use_external",
-            "features.browser_use_full_cdp_access",
-            "features.in_app_browser",
-        ]),
-        "computer_use" => off(&["features.computer_use"]),
-        "sleep_tool" => off(&["features.sleep_tool"]),
-        "tool_suggest" => off(&["features.tool_suggest"]),
-        _ => Vec::new(),
-    }
-}
-
 /// The arguments of `chat_args`, with `part4` (whole `-c` pairs) after
 /// entry 8.
 fn build_chat_args(args: &ChatArgs<'_>, part4: &[String]) -> Result<Vec<String>, ArgsError> {
-    if args.owner_servers.iter().any(|name| name == "pitwall") {
+    if args.owner_servers.iter().any(|name| name == SERVER_NAME) {
         return Err(ArgsError::HubName);
     }
     if let Some(bad) = args.owner_servers.iter().find(|name| !server_name_ok(name)) {
@@ -261,16 +268,20 @@ fn build_chat_args(args: &ChatArgs<'_>, part4: &[String]) -> Result<Vec<String>,
     for name in args.owner_servers {
         push_flag(&mut result, &format!("mcp_servers.{name}.enabled"), "false");
     }
-    push_flag(&mut result, "mcp_servers.pitwall.command", &json_string(args.tool));
+    push_flag(&mut result, &format!("mcp_servers.{SERVER_NAME}.command"), &json_string(args.tool));
     push_flag(
         &mut result,
-        "mcp_servers.pitwall.args",
+        &format!("mcp_servers.{SERVER_NAME}.args"),
         &json_text(&json!(["--root", args.root, "mcp", "--chat", args.chat_id])),
     );
     result.extend_from_slice(part4);
-    push_flag(&mut result, "permissions.pitwall.filesystem", &filesystem_table(args.profile));
-    push_flag(&mut result, "permissions.pitwall.network.enabled", "false");
-    push_flag(&mut result, "default_permissions", &json_string("pitwall"));
+    push_flag(
+        &mut result,
+        &format!("permissions.{PROFILE}.filesystem"),
+        &filesystem_table(args.profile),
+    );
+    push_flag(&mut result, &format!("permissions.{PROFILE}.network.enabled"), "false");
+    push_flag(&mut result, "default_permissions", &json_string(PROFILE));
     if !args.model_provider.is_empty() {
         push_flag(&mut result, "model_provider", &json_string(args.model_provider));
     }
@@ -309,14 +320,20 @@ pub fn initialized() -> Vec<u8> {
     rpc::notification(Dialect::Bare, "initialized", None)
 }
 
-/// `thread/start` (5.2 step 3): `params` = `cwd`, `model` (only when
-/// `model` is not empty), `approvalPolicy` `"on-request"`,
-/// `developerInstructions`. Never `sandbox`, `baseInstructions` or
-/// `ephemeral`.
+/// `thread/start` (5.2 step 3) of the mode `ASK`: `thread_start_with_mode`
+/// with `ApprovalMode::Ask`.
 pub fn thread_start(id: u64, cwd: &str, model: &str, developer_instructions: &str) -> Vec<u8> {
+    thread_start_with_mode(id, cwd, model, developer_instructions, pb::ApprovalMode::Ask)
+}
+
+/// `thread/start` (5.2 step 3): `params` = `cwd`, `model` (only when
+/// `model` is not empty), `approvalPolicy` of the mode (`approval_policy`,
+/// CONTRACTS-12.md 9.6), `developerInstructions`. Never `sandbox`,
+/// `baseInstructions` or `ephemeral`.
+pub fn thread_start_with_mode(id: u64, cwd: &str, model: &str, developer_instructions: &str, mode: pb::ApprovalMode) -> Vec<u8> {
     let mut params = json!({
         "cwd": cwd,
-        "approvalPolicy": "on-request",
+        "approvalPolicy": approval_policy(mode),
         "developerInstructions": developer_instructions,
     });
     if !model.is_empty() {
@@ -325,21 +342,44 @@ pub fn thread_start(id: u64, cwd: &str, model: &str, developer_instructions: &st
     rpc::request(Dialect::Bare, id, "thread/start", Some(params))
 }
 
-/// `thread/resume` (5.5): `params` = `threadId`, `excludeTurns` true,
-/// `cwd`, `model` (only when not empty), `approvalPolicy` `"on-request"`,
-/// `developerInstructions`.
+/// `thread/resume` (5.5) of the mode `ASK`: `thread_resume_with_mode` with
+/// `ApprovalMode::Ask`.
 pub fn thread_resume(id: u64, thread_id: &str, cwd: &str, model: &str, developer_instructions: &str) -> Vec<u8> {
+    thread_resume_with_mode(id, thread_id, cwd, model, developer_instructions, pb::ApprovalMode::Ask)
+}
+
+/// `thread/resume` (5.5): `params` = `threadId`, `excludeTurns` true,
+/// `cwd`, `model` (only when not empty), `approvalPolicy` of the mode
+/// (`approval_policy`), `developerInstructions`.
+pub fn thread_resume_with_mode(
+    id: u64,
+    thread_id: &str,
+    cwd: &str,
+    model: &str,
+    developer_instructions: &str,
+    mode: pb::ApprovalMode,
+) -> Vec<u8> {
     let mut params = json!({
         "threadId": thread_id,
         "excludeTurns": true,
         "cwd": cwd,
-        "approvalPolicy": "on-request",
+        "approvalPolicy": approval_policy(mode),
         "developerInstructions": developer_instructions,
     });
     if !model.is_empty() {
         params["model"] = json!(model);
     }
     rpc::request(Dialect::Bare, id, "thread/resume", Some(params))
+}
+
+/// The `approvalPolicy` of a mode (CONTRACTS-12.md 9.6): `"never"` for
+/// `AUTO`, `"on-request"` for `ASK`. The engine never starts a process in
+/// `UNSPECIFIED`; should one come here, Codex asks.
+pub fn approval_policy(mode: pb::ApprovalMode) -> &'static str {
+    match mode {
+        pb::ApprovalMode::Auto => "never",
+        pb::ApprovalMode::Ask | pb::ApprovalMode::Unspecified => "on-request",
+    }
 }
 
 /// `turn/start` (5.3): `params` = `threadId`, `input` (the blocks of

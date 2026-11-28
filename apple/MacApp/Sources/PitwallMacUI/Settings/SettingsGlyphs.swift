@@ -232,6 +232,48 @@ extension SettingsGlyph {
             pen.move(7, 16)
             pen.line(17, 16)
             pen.rect(2, 4, 20, 16, radius: 2)
+        case .fileText:
+            // Card A1204. The page, its folded corner, and three lines of text.
+            pen.move(6, 22)
+            pen.arc(2, sweep: true, 4, 20)
+            pen.line(4, 4)
+            pen.arc(2, sweep: true, 6, 2)
+            pen.line(14, 2)
+            pen.arc(2.4, sweep: true, 15.704, 2.706)
+            pen.line(19.292, 6.294)
+            pen.arc(2.4, sweep: true, 20, 8)
+            pen.line(20, 20)
+            pen.arc(2, sweep: true, 18, 22)
+            pen.close()
+            pen.move(14, 2)
+            pen.line(14, 7)
+            pen.arc(1, sweep: false, 15, 8)
+            pen.line(20, 8)
+            for (x1, y): (CGFloat, CGFloat) in [(10, 9), (16, 13), (16, 17)] {
+                pen.move(x1, y)
+                pen.line(8, y)
+            }
+        case .key:
+            // Card A1801. Lucide's `key`: the bit, the shaft, and the ring.
+            pen.move(15.5, 7.5)
+            pen.line(17.8, 9.8)
+            pen.arc(1, sweep: false, 19.2, 9.8)
+            pen.line(21.3, 7.7)
+            pen.arc(1, sweep: false, 21.3, 6.3)
+            pen.line(19, 4)
+            pen.move(21, 2)
+            pen.line(11.4, 11.6)
+            pen.circle(7.5, 15.5, 5.5)
+        case .wifi:
+            // Part 20. Lucide's `wifi`: three arcs and the dot under them.
+            pen.move(2, 8.82)
+            pen.arc(15, sweep: true, 22, 8.82)
+            pen.move(5, 12.859)
+            pen.arc(10, sweep: true, 19, 12.859)
+            pen.move(8.5, 16.429)
+            pen.arc(5, sweep: true, 15.5, 16.429)
+            pen.move(12, 20)
+            pen.line(12.01, 20)
         case .search, .swatchBook, .rotateCcw, .chevronsUpDown:
             // Drawn with the window's own glyphs, in `SettingsControls.swift`.
             break

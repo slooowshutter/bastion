@@ -38,12 +38,21 @@ struct ChatScreen: View {
     /// The chat was just made on the screen before (a workspace with no chat):
     /// the composer takes the keyboard when it opens.
     var focusOnOpen = false
+    /// Card A1901. The retry line of the sample, for its picture; a chat of
+    /// a host takes `values.retry`. `retryNow` is the clock of its countdown,
+    /// and `retryOpen` shows its tries.
+    var retry: RetryRow? = nil
+    var retryNow: @Sendable () -> Date = { Date() }
+    var retryOpen = false
 
     var body: some View {
         VStack(spacing: 0) {
             ChatHead(workspace: workspace, onBack: onBack, onTerminal: onTerminal)
             if let row = live?.values.hostRow {
                 HostRowSlot { PairedHostRowView(row: row, actions: hostActions) }
+            }
+            if let banner = live?.values.newerHost {
+                HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
             }
             ChatTabs(
                 tabs: tabs, select: selectTab, add: addChat, adding: making,
@@ -53,6 +62,9 @@ struct ChatScreen: View {
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                 .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
+            if let retry = live.map(\.values.retry) ?? retry {
+                RetryLineBar(retry: retry, now: retryNow, open: retryOpen)
+            }
             if live?.values.catchingUp == true { CatchingUpBar() }
             Composer(model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats)
         }
@@ -116,9 +128,15 @@ private struct HostRowSlot: Layout {
 // MARK: The chat of a host (card A722)
 
 extension ChatScreen {
+    /// The host as a line names it (`PhoneCreateError.hostName`).
+    static func hostName(_ name: String) -> String { PhoneCreateError.hostName(name) }
+
     /// The line under the field when a send did not reach the host (the
-    /// lead's words).
-    static let sendFailedLine = "Your message did not reach your Mac. Try again."
+    /// lead's words), for a host with no name.
+    static let sendFailedLine = sendFailedLine(host: "")
+
+    /// The line under the field when a send did not reach the host `host`.
+    static func sendFailedLine(host: String) -> String { "Your message did not reach \(hostName(host)). Try again." }
 
     /// The line under the tabs when "+" made no chat: the host's reason.
     static func newChatFailedLine(_ reason: String) -> String {
@@ -129,6 +147,14 @@ extension ChatScreen {
     static func pickFailedLine(model: Bool, _ reason: String) -> String {
         "The \(model ? "model" : "effort") was not changed: \(reason)."
     }
+
+    /// The line in the composer when Stop was tapped while the host is not
+    /// connected (`ChatValues.connected`): nothing was sent. For a host with
+    /// no name.
+    static let stopFailedLine = stopFailedLine(host: "")
+
+    /// The line in the composer when Stop was tapped while the host `host` is not connected.
+    static func stopFailedLine(host: String) -> String { "The turn was not stopped: \(PhoneCreateError.notConnected(host).message)." }
 
     /// The chat of a host (9.1, 9.3): the same views as the sample, from
     /// `values`, with `actions`. `CatchingUpBar` (card A708) shows above the
@@ -185,10 +211,10 @@ extension ChatScreen {
         return true
     }
 
-    /// The stop button: calls `actions.stop()` once when `values.running`,
-    /// else nothing.
+    /// The stop button: calls `actions.stop()` once when `values.running`
+    /// and `values.connected`, else nothing.
     static func stop(values: ChatValues, actions: ChatActions) {
-        if values.running { actions.stop() }
+        if values.running && values.connected { actions.stop() }
     }
 
     /// A tap on a tab: that chat, unless it is on screen already.
@@ -214,6 +240,7 @@ struct ChatComposer {
     private var failed: Set<String> = []
     private var sending: Set<String> = []
     private var stopAsked: Set<String> = []
+    private var stopFailed: Set<String> = []
 
     /// An empty composer, or one that holds `text` for `chat` (and shows the
     /// line of a failed send): the pictures.
@@ -226,6 +253,8 @@ struct ChatComposer {
     func showsError(chat: String) -> Bool { failed.contains(chat) }
     func isSending(chat: String) -> Bool { sending.contains(chat) }
     func stopWasAsked(chat: String) -> Bool { stopAsked.contains(chat) }
+    /// Stop was tapped while the host was not connected: `stopFailedLine` shows.
+    func showsStopError(chat: String) -> Bool { stopFailed.contains(chat) }
 
     /// The field of `chat` was edited: the line of its failed send goes.
     mutating func edit(_ text: String, chat: String) {
@@ -261,9 +290,15 @@ struct ChatComposer {
     }
 
     /// A tap on Stop: one interrupt, and no other until the state of the
-    /// chat changes (`stateChanged`).
+    /// chat changes (`stateChanged`). With the host not connected nothing is
+    /// sent, the line of `showsStopError` shows, and Stop stays on.
     mutating func stop(chat: String, values: ChatValues, actions: ChatActions) {
         guard values.running, !stopAsked.contains(chat) else { return }
+        guard values.connected else {
+            stopFailed.insert(chat)
+            return
+        }
+        stopFailed.remove(chat)
         stopAsked.insert(chat)
         ChatScreen.stop(values: values, actions: actions)
     }
@@ -271,6 +306,13 @@ struct ChatComposer {
     /// The state of `chat` changed: Stop may ask again.
     mutating func stateChanged(chat: String) {
         stopAsked.remove(chat)
+        stopFailed.remove(chat)
+    }
+
+    /// The host of `chat` is connected again: the line of a stop that could
+    /// not leave goes.
+    mutating func connected(chat: String) {
+        stopFailed.remove(chat)
     }
 }
 
@@ -486,7 +528,7 @@ private struct ChatTabs: View {
         }
         .padding(.horizontal, K.tabSide)
         .phoneMinHeight(K.tabHeight, text: K.tabSize)
-        .background(Capsule().fill(tab.selected ? C.raised : .clear))
+        .background(RoundedRectangle(cornerRadius: K.tabRadius, style: .continuous).fill(tab.selected ? C.raised : .clear))
     }
 }
 
@@ -764,19 +806,23 @@ private struct OwnerMessage: View {
     var text: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: K.ownerHeadToText) {
-            HStack(spacing: K.ownerHeadGap) {
-                Text("You").foregroundStyle(C.mute)
-                Text(time).foregroundStyle(C.faint)
-            }
-            .phoneFont(K.ownerHeadSize)
+        // A bubble at the right that hugs a short message, the time under it.
+        VStack(alignment: .trailing, spacing: K.ownerHeadToText) {
             Text(text)
-                .phoneFont(K.ownerSize, .medium, lineHeight: K.ownerLine)
+                .phoneFont(K.ownerSize, lineHeight: K.ownerLine)
                 .foregroundStyle(C.text)
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, K.bubbleSide)
+                .padding(.vertical, K.bubbleVertical)
+                .background(RoundedRectangle(cornerRadius: K.bubbleRadius, style: .continuous).fill(C.raised))
+            Text(time)
+                .phoneFont(K.ownerHeadSize)
+                .foregroundStyle(C.faint)
         }
-        .accessibilityElement(children: .combine)
+        .padding(.leading, K.bubbleLead)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "You, \(time), \(text)"))
     }
 }
 
@@ -804,7 +850,7 @@ private struct ApprovalCard: View {
         }
         .padding(A.inside)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: A.radius, style: .continuous).fill(C.surface))
+        .background(RoundedRectangle(cornerRadius: A.radius, style: .continuous).fill(C.approvalFill))
         .overlay(
             RoundedRectangle(cornerRadius: A.radius, style: .continuous)
                 .strokeBorder(C.approvalBorder, lineWidth: A.border)
@@ -950,6 +996,9 @@ private struct Composer: View {
     @State private var pickedEffort: String?
     /// Why the last pick did not reach the host.
     @State private var pickFailure: String?
+    @State private var startingChat = false
+    @State private var showingSettings = false
+    @State private var preferredModel: NewChatModel?
     @Environment(\.dynamicTypeSize) private var setting
     private typealias Z = PhoneTheme.Composer
 
@@ -966,7 +1015,7 @@ private struct Composer: View {
     private var empty: Bool { text.isEmpty }
     private var canSend: Bool {
         guard let live else { return false }
-        return composer.canSend(chat: chat, values: live.values)
+        return !startingChat && composer.canSend(chat: chat, values: live.values)
     }
     private var factor: CGFloat { PhoneTheme.factor(setting) }
 
@@ -995,13 +1044,23 @@ private struct Composer: View {
                 .padding(.horizontal, Z.textSide)
                 .padding(.top, Z.textTop)
             if composer.showsError(chat: chat) {
-                Text(ChatScreen.sendFailedLine)
+                Text(ChatScreen.sendFailedLine(host: live?.values.workspace.machine.name ?? ""))
                     .phoneFont(A.detailSize)
                     .foregroundStyle(C.del)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Z.textSide)
                     .padding(.top, A.detailTop)
                     .accessibilityIdentifier("composer.error")
+            }
+            if composer.showsStopError(chat: chat) {
+                Text(ChatScreen.stopFailedLine(host: live?.values.workspace.machine.name ?? ""))
+                    .phoneFont(A.detailSize)
+                    .foregroundStyle(C.del)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Z.textSide)
+                    .padding(.top, A.detailTop)
+                    .accessibilityIdentifier("composer.stopError")
             }
             if let pickFailure {
                 Text(pickFailure)
@@ -1021,20 +1080,41 @@ private struct Composer: View {
         .padding(.bottom, Z.bottom)
         // Stop may ask again when the state of the chat changes.
         .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
+        .onChange(of: live?.values.connected) { if live?.values.connected == true { composer.connected(chat: chat) } }
         .onChange(of: focusRequests) { focused = true }
         // The host's efforts are those of the model the chat has now: asked again when it changes.
         .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }
         .onChange(of: chat) { pickFailure = nil }
+        .sheet(isPresented: $showingSettings) {
+            PhoneChatSettings(choices: choices?.newChatModels ?? [], selected: $preferredModel,
+                              save: { live?.actions.saveDefaultModel($0) }, done: { showingSettings = false })
+        }
     }
 
     private func loadChoices() async {
         guard let live else { return }
+        let requestedChat = live.values.chatID
         choices = nil
         choicesFailure = nil
         do {
-            choices = try await live.actions.choices(live.values.chatID)
+            let loaded = try await live.actions.choices(requestedChat)
+            guard !Task.isCancelled, chat == requestedChat else { return }
+            choices = loaded
         } catch {
+            // Another chat, or the screen went: the command was dropped, no failure to show.
+            if Task.isCancelled { return }
             choicesFailure = PhoneCreateError.of(error).message
+        }
+    }
+
+    private func startChat(_ choice: NewChatModel) {
+        guard let live, !startingChat else { return }
+        startingChat = true
+        pickFailure = nil
+        Task {
+            do { try await live.actions.startModelChat(choice) }
+            catch { pickFailure = ChatScreen.newChatFailedLine(PhoneCreateError.of(error).message) }
+            startingChat = false
         }
     }
 
@@ -1056,7 +1136,7 @@ private struct Composer: View {
         }
     }
 
-    /// The name on a menu: the pick on its way, else what the chat has.
+    /// Resolve both a pending pick and the current ID through the agent's names.
     private func shown(_ picked: String?, in list: [PhoneChoice]?, else current: String) -> String {
         guard let picked else { return current }
         return list?.first { $0.id == picked }?.name ?? current
@@ -1091,12 +1171,12 @@ private struct Composer: View {
         let send = Z.send * factor
         return HStack(spacing: 0) {
             menu(
-                shown(pickedModel, in: choices?.models, else: model), name: "Model", weight: .medium, color: C.text,
+                shown(pickedModel ?? live?.values.modelID, in: choices?.models, else: model), name: "Model", weight: .medium, color: C.text,
                 list: choices?.models, selected: pickedModel ?? live?.values.modelID ?? ""
             ) { pick(model: $0) }
             // The effort gives way first when the row is too narrow.
             menu(
-                shown(pickedEffort, in: choices?.efforts, else: effort), name: "Effort", weight: .regular, color: C.soft, shrinks: true,
+                shown(pickedEffort ?? live?.values.effortID, in: choices?.efforts, else: effort), name: "Effort", weight: .regular, color: C.soft, shrinks: true,
                 list: choices?.efforts, selected: pickedEffort ?? live?.values.effortID ?? ""
             ) { pick(effort: $0) }
             .layoutPriority(-1)
@@ -1165,7 +1245,7 @@ private struct Composer: View {
         _ title: String, name: String, weight: Font.Weight, color: Color, shrinks: Bool = false, list: [PhoneChoice]?, selected: String,
         pick: @escaping (String) -> Void
     ) -> some View {
-        if live == nil || list?.isEmpty == true {
+        if live == nil || (list?.isEmpty == true && name != "Model") {
             menuLabel(title, weight: weight, color: color, shrinks: shrinks)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: name + ", " + title))
@@ -1181,6 +1261,29 @@ private struct Composer: View {
                     Button("Try again") { Task { await loadChoices() } }
                 } else {
                     Text("Loading…")
+                }
+                if name == "Model", let choices {
+                    // Another agent's model starts a fresh chat; this chat keeps its agent.
+                    ForEach(NewChatModel.byAgent(choices.newChatModels.filter { $0.agent != choices.currentAgent }), id: \.first?.agent) { group in
+                        Section("New \(group.first?.agentName ?? "") chat") {
+                            ForEach(group) { choice in
+                                Button(choice.name) { startChat(choice) }
+                                    .disabled(startingChat || live.map { ChatScreen.isWaiting($0.values) } == true)
+                                    .accessibilityIdentifier("composer.newChat.\(choice.id)")
+                            }
+                        }
+                    }
+                    ForEach(choices.notices, id: \.self) { Text($0) }
+                    if !choices.notices.isEmpty { Button("Try again") { Task { await loadChoices() } } }
+                    Section {
+                        Button {
+                            preferredModel = live?.actions.defaultModel()
+                            showingSettings = true
+                        } label: {
+                            Label("Default model…", systemImage: "slider.horizontal.3")
+                        }
+                        .accessibilityIdentifier("composer.defaultModel")
+                    }
                 }
             } label: {
                 menuLabel(title, weight: weight, color: color, shrinks: shrinks)

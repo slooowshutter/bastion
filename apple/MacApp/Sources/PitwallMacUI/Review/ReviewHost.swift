@@ -5,7 +5,7 @@ import AppKit
 // dock (`DockReviewHost`, a tab for each kind, several in front at once).
 
 /// The window of the review: the state of the workspace in its header, the
-/// bodies of its drawers, the editor and the sheets.
+/// bodies of its drawers and the editor.
 @MainActor
 public protocol ReviewHost: AnyObject {
     /// Shows the state of the workspace (the counts, the pull request,
@@ -24,8 +24,4 @@ public protocol ReviewHost: AnyObject {
     /// Shows the editor of the file at `path` in the place of the chat.
     /// `nil` removes it.
     func setCover(_ view: NSView?, path: String?)
-    /// Puts a sheet of the review over the whole window. `nil` removes it.
-    func setSheet(_ view: NSView?)
-    /// The window, for the sheets.
-    var window: NSWindow? { get }
 }

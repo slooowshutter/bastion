@@ -858,8 +858,9 @@ private func run(_ rig: Rig, _ proxy: CutProxy, seed: UInt64, started: Continuou
     #expect(counts.resumeCurrent >= cuts / 4, "resume_current: \(counts.resumeCurrent)")
     #expect(b.resets >= 3 && (counts.resets[.tooFarBehind] ?? 0) >= 2, "one reset for each outage: \(b.resets), \(counts.resets)")
     #expect(sent >= 2 * Limits.sessionReplayTurns)
-    // Each turn: the prompt, the tool call, the text and the end.
-    #expect(stateA.entries.count == 4 * sent, "\(stateA.entries.count) rows for \(sent) turns")
+    // Each turn: the prompt, the tool call, the text and the end; and one row for each start of the agent (part 12).
+    let starts = stateA.entries.filter { if case .start = $0.body { true } else { false } }.count
+    #expect(starts >= 1 && stateA.entries.count == 4 * sent + starts, "\(stateA.entries.count) rows for \(sent) turns and \(starts) starts")
     #expect(a.grew >= 6 * sent && b.grew >= sent, "deltas that reached the rows: A \(a.grew), B \(b.grew)")
     #expect(a.startedAgain == 0 && b.startedAgain >= cuts / 100, "items that B met again in their middle: \(b.startedAgain)")
     #expect(compared >= 20 && comparedWith.queue >= 5, "compared in the run: \(compared), \(comparedWith)")

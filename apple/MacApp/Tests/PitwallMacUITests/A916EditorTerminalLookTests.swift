@@ -213,13 +213,14 @@ private func ink(_ png: Data, rows: Range<CGFloat>, width: CGFloat) throws -> Do
     let parts = try #require(find(scene.root, ReviewID.header))
     let bar = try #require(find(parts, ReviewID.part("pr")) as? PullRequestBarView)
     var seen: [PullRequestBarAction] = []
-    // Recorded only: the real action would open a browser or a sheet.
+    // Recorded only: the real action would open a browser or send a prompt.
     bar.onAction = { seen.append($0) }
 
     // The sample's pull request: "PR #412" in `soft`, quiet, 28 high, its
-    // tooltip and its click as before.
+    // tooltip and its click as before. Card A28c: its three files that are
+    // not committed make the action button "Commit and push", beside it.
     let chip = try #require(find(bar, PullRequestBarID.chip) as? NSButton)
-    #expect(isShown(bar, PullRequestBarID.chip) && !isShown(bar, PullRequestBarID.create))
+    #expect(isShown(bar, PullRequestBarID.chip) && text(bar, PullRequestBarID.action) == "Commit and push")
     #expect(chip.attributedTitle.string == "PR #412")
     #expect(close(chip.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, Theme.Color.soft))
     #expect(chip.toolTip == "Pull request #412, open")
@@ -233,20 +234,23 @@ private func ink(_ png: Data, rows: Range<CGFloat>, width: CGFloat) throws -> Do
     #expect(press(bar, PullRequestBarID.chip))
     #expect(seen == [.openURL("https://github.com/fitfight/fitfight/pull/412")])
 
-    // The branch loses its pull request: the web's "Create PR" on `raised`.
+    // The branch loses its pull request, its files committed and pushed:
+    // the web's "Create PR" on `raised` (card A28c's action button).
     var git = try #require(review.git)
     git.clearPullRequest()
+    git.uncommitted = 0
+    git.unpushed = 0
     review.receive(.state(workspaceID: Fixture.chatWorkspaceID, git), from: Fixture.workHostID)
     scene.root.layoutSubtreeIfNeeded()
-    #expect(!isShown(bar, PullRequestBarID.chip) && isShown(bar, PullRequestBarID.create))
-    let create = try #require(find(bar, PullRequestBarID.create) as? NSButton)
+    #expect(!isShown(bar, PullRequestBarID.chip) && isShown(bar, PullRequestBarID.action))
+    let create = try #require(find(bar, PullRequestBarID.action) as? NSButton)
     #expect(create.attributedTitle.string == "Create PR")
     #expect(topFrame(create, in: scene.root).height == look.barHeight)
     png = try scene.png()
     try png.write(to: shotsDir.appendingPathComponent("a916-title-create-graphite.png"))
     #expect(close(try color(scene, in: png, of: create, at: CGPoint(x: 2, y: create.bounds.midY)), graphite.raised.color()))
-    #expect(press(bar, PullRequestBarID.create))
-    #expect(seen.last == .createPullRequest)
+    #expect(press(bar, PullRequestBarID.action))
+    #expect(seen.last == .run(.createPullRequest))
 
     // The host chip, quiet, beside it; and both take Clay's colors.
     scene.controller.root.setHost(HostChip(id: "home", name: "Home Mac", shortName: "Home", colorHex: "#4ade80"))

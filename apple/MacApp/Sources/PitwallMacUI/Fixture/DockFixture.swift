@@ -29,11 +29,18 @@ extension Fixture {
     /// files with no host (card A923). It reads and saves no layout until
     /// `keepLayout(in:)`.
     @MainActor
-    public static func dockWindow(style: StyleModel) throws -> DockWindowController {
+    /// Card A725. `newerHost`: Home Mac is newer than this app
+    /// (`--newer-host`): its banner under the title bar, and the approval
+    /// of the first chat with an option that this build does not know.
+    public static func dockWindow(style: StyleModel, newerHost: Bool = false) throws -> DockWindowController {
         let chips = try shellModel().hosts
         let hosts = Dictionary(chips.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let sample = chatWorkState()
-        let states = chatStates()
+        var states = chatStates()
+        if newerHost, var first = states[chatIDs[0]] {
+            for index in first.approvals.indices { first.approvals[index].request.options.append(.UNRECOGNIZED(9)) }
+            states[chatIDs[0]] = first
+        }
         let workspace = sample.workspaces.first { $0.workspaceID == chatWorkspaceID }
 
         let workShell = DockWorkShell()
@@ -98,6 +105,21 @@ extension Fixture {
         search.openLine = { [weak review] path, line in review?.openFile(path, line: line) }
         search.follow()
         window.statusBar = StatusBarSample(items: statusBarItems { [weak reviewHost] kind in reviewHost?.show(kind) })
+        if newerHost {
+            window.root.setNewerHost(AppModel.newerText(hosts[workHostID] ?? workHostID)) { [weak root = window.root] in
+                root?.setNewerHost(nil) {}
+            }
+        }
+        // Card A1701: `--quiet-waits [state]`, from its own file (the program is not this card's).
+        window.showQuietWaitsSample(arguments: CommandLine.arguments)
+        // Card A1704: `--empty-project`.
+        window.showA1704Samples(CommandLine.arguments)
+        // Card A1703. `--add-project <state>`: "Add a project" over the window, for its pictures.
+        window.showAddProjectSampleFromArguments()
+        // Card A1704b: `--not-answering [state]`, from its own file.
+        window.showA1704bSamples(CommandLine.arguments)
+        // Card A1711: `--stage [state]`, from its own file.
+        window.showA1711Samples(CommandLine.arguments)
         return window
     }
 
@@ -109,7 +131,8 @@ extension Fixture {
     @MainActor
     static func statusBarItems(show: @escaping @MainActor (DrawerKind) -> Void) -> [StatusBarItem] {
         [
-            StatusBarItem(.host, text: "Home Mac", tooltip: "Runs on Home Mac, over Tailscale, 18 ms", tone: .ok),
+            StatusBarItem(
+                .host, text: "Home Mac", tooltip: "Runs on Home Mac, over Tailscale, 18 ms", tone: .ok, menu: machinesMenu),
             StatusBarItem(
                 .branch, text: "bern/standings-tie-break", tooltip: "On bern/standings-tie-break, 2 commits not pushed yet",
                 click: { _ in show(.changes) }),
@@ -123,6 +146,23 @@ extension Fixture {
             StatusBarItem(.usage, text: "21%", tooltip: "Claude account b: 21% of the 5-hour window, 38% of the week. Resets at 4:10 AM"),
             StatusBarItem(.notifications, text: "3", tooltip: "3 notifications", tone: .accent),
         ]
+    }
+
+    /// Card A3101. The menu of the machine item: Home Mac at work, this Mac,
+    /// and a Work Mac that does not answer.
+    @MainActor
+    static var machinesMenu: StatusBarMenu? {
+        var state = AppStatusState()
+        state.machines = [
+            AppStatusState.Machine(id: "home", name: "Home Mac", address: "home-mac", workspaces: 6, working: 2, needsYou: 1),
+            AppStatusState.Machine(id: "local", name: "This Mac", isLocal: true, workspaces: 2),
+            AppStatusState.Machine(id: "work", name: "Work Mac", state: .offline("no answer for 30 s")), a1702NeedsUpdate,
+        ]
+        state.hostID = "home"
+        var actions = AppStatusActions.none
+        actions.connectAgain = { _ in }
+        actions.openMachines = {}
+        return AppStatusWords.host(state, actions)?.menu
     }
 
     /// The controller of the sample chats, joined as design 15's window joined it,
@@ -146,6 +186,10 @@ extension Fixture {
         chat.timeZone = TimeZone(identifier: "UTC") ?? .gmt
         chat.locale = Locale(identifier: "en_US_POSIX")
         chat.setAgentStatuses(AgentSamples.statuses, ofHost: workHostID)
+        // The host's own lists, as `list_models { agent_id }` gives them: Claude Code's names its models.
+        for agent in AgentSamples.agents where agent.kind != .acp && !agent.hasModelProvider {
+            chat.setModelList(AgentSamples.models(ofAgent: agent.agentID), ofAgent: agent.agentID, onHost: workHostID)
+        }
         return chat
     }
 
@@ -204,11 +248,6 @@ extension Fixture {
             NSLog("Pitwall: %@", text)
             chat?.showNotice(text)
         }
-        review.chatTitles = { [weak chat] in
-            guard let chat, let selection else { return [] }
-            return chat.chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
-                .sorted { ($0.createdMs, $0.chatID) > ($1.createdMs, $1.chatID) }.map(\.title)
-        }
         review.sendPrompt = { [weak chat] text, selection in
             _ = await chat?.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
         }
@@ -218,7 +257,7 @@ extension Fixture {
             work?.send(WorkspaceListAction.organizationSettings(organizationID: organizationID))
         }
         review.otherSheetIsOpen = { [weak chat, weak work] in chat?.hasSheet == true || work?.sheet != nil }
-        chat.otherSheetIsOpen = { [weak review, weak work] in review?.hasSheet == true || work?.sheet != nil }
+        chat.otherSheetIsOpen = { [weak work] in work?.sheet != nil }
         chat.openFile = { [weak host] path in host?.open(path) }
         chat.showFolder = { [weak review] path in review?.showFolder(path) }
         chat.turnEdited = { [weak review] hostID, workspaceID in review?.turnEdited(hostID: hostID, workspaceID: workspaceID) }
