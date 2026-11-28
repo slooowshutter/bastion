@@ -1,0 +1,634 @@
+import PitwallKit
+import SwiftUI
+
+// Part 22, card A2207 (CONTRACTS-22.md 7 rule 2). "Needs you" on Home's Overview: the lines of the page "Needs
+// you" (what stops an agent, then To test, then To do, `NeedsYouEntry.all`), as one short list of at most four
+// rows and "N more", each answered in its row (the web's `NeedRow`).
+//
+// A row is answered through the page's own models and by its rules (cards A959, A1712), never a second path:
+// - each row's card is registered with `DashboardModel` as the page's card is (`noteNeedsYouShown` with a token
+//   of its own, its words, its place in the scrolled content, and its words and buttons in view), so its buttons
+//   take a click only 0.8 s after it shows, and wait again when its words change, when it moves, when it leaves
+//   the view or the page comes forward;
+// - a click goes through `DashboardModel.perform` or `NeedsYouWork`, which read the host again and send only if
+//   it still shows that very request, with the same words, keyed by host, chat and request;
+// - "Sending…" shows until the host answers, and the row answered stays in the list meanwhile;
+// - a request is shown whole (its box, its body, its detail line), never its first line; one the row cannot show
+//   whole has no "allow" here: the row offers "Open", which shows it on the page "Needs you".
+
+private typealias M = HomeOverviewMetrics
+
+/// The space of the scrolled content of `NeedsYouScroll`, where a row's buttons are placed (its
+/// `NeedsYouPlace.space`, NeedsYouFront.swift).
+private let contentSpace = "needs-you-content"
+
+/// "Needs you": its head with the kinds, then the short list.
+struct HomeNeeds: View {
+    @ObservedObject var model: DashboardModel
+    @ObservedObject var work: NeedsYouWork
+    @State private var all = false
+    @Environment(\.notionTokens) private var tokens
+
+    /// What the list says while nothing waits.
+    static let empty = "Nothing needs you right now."
+
+    var body: some View {
+        let entries = NeedsYouEntry.all(model: model, work: work)
+        let answering = Set(entries.filter(isAnswering).map(\.id))
+        let shown = HomeOverviewData.shown(entries, all: all, rows: M.needRows, answering: answering)
+        VStack(alignment: .leading, spacing: 0) {
+            HomeOverviewHead(title: "Needs you", count: entries.count, button: ("Open Needs you", HomeOverviewID.openNeedsYou, { model.page = .needsYou })) {
+                HStack(spacing: M.tagGap) {
+                    ForEach(HomeOverviewData.kinds(entries), id: \.kind) { kind in
+                        NotionTag("\(kind.count) \(kind.kind.label.lowercased())", tone: kind.kind.tone)
+                    }
+                }
+            }
+            if entries.isEmpty {
+                Text(Self.empty)
+                    .font(tokens.ui(NotionMetrics.bodyFont))
+                    .foregroundStyle(Color(tokens.soft))
+                    .padding(.top, M.listTop)
+                    .accessibilityIdentifier(HomeOverviewID.needsEmpty)
+            } else {
+                HomeOverviewList {
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, entry in
+                        HomeNeedRow(model: model, work: work, entry: entry)
+                            .homeOverviewDivider(tokens, first: index == 0)
+                    }
+                    if entries.count > shown.count {
+                        HomeMoreRow(count: entries.count - shown.count) { all = true }
+                            .homeOverviewDivider(tokens, first: false)
+                    }
+                }
+                .padding(.top, M.listTop)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(HomeOverviewID.needs)
+    }
+
+    /// The answer of a line is on its way: it stays in the list until the host answers.
+    private func isAnswering(_ entry: NeedsYouEntry) -> Bool {
+        switch entry {
+        case .agent(let item): item.frontKey.map { model.needsYouAnswer($0).sending } ?? false
+        case .test(let test): work.sending[test.id] != nil
+        case .todo(let todo): work.sending[todo.id] != nil
+        }
+    }
+}
+
+/// "4 more": opens the whole list in place.
+private struct HomeMoreRow: View {
+    let count: Int
+    let action: () -> Void
+    @Environment(\.notionTokens) private var tokens
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text("\(count) more")
+                .font(tokens.ui(M.moreFont))
+                .foregroundStyle(Color(tokens.soft))
+                .padding(.horizontal, M.rowInsetX)
+                .frame(maxWidth: .infinity, minHeight: M.moreHeight, alignment: .leading)
+                .background(hovering ? tokens.tintShade : .clear)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(Motion.moves ? .easeOut(duration: M.hoverTime) : nil, value: hovering)
+        .accessibilityIdentifier(HomeOverviewID.more)
+    }
+}
+
+// MARK: - A row
+
+/// One line: an agent stopped on the owner, a test item, or a to-do, each with the card the page registers.
+private struct HomeNeedRow: View {
+    @ObservedObject var model: DashboardModel
+    @ObservedObject var work: NeedsYouWork
+    let entry: NeedsYouEntry
+
+    var body: some View {
+        Group {
+            switch entry {
+            case .agent(let item):
+                if let key = item.frontKey, let card = item.frontCard {
+                    // Inside the identity of the request: another request in the same row is a card drawn anew.
+                    HomeDrawn(model: model, key: key, card: card) { token in
+                        HomeAgentRow(model: model, item: item, key: key, token: token)
+                    }
+                    .id(key)
+                } else {
+                    HomeAgentRow(model: model, item: item, key: nil, token: nil)
+                }
+            case .test(let test):
+                HomeDrawn(model: model, key: test.id, card: .test(test.card)) { token in
+                    HomeTestRow(model: model, work: work, test: test, token: token)
+                }
+                .id(test.id)
+            case .todo(let todo):
+                HomeDrawn(model: model, key: todo.id, card: .todo(todo)) { token in
+                    HomeToDoRow(model: model, work: work, todo: todo, token: token)
+                }
+                .id(todo.id)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(HomeOverviewID.need(entry.id))
+    }
+}
+
+/// An agent stopped on the owner: a request to allow, a failure, or a wait whose chat the app does not hold.
+private struct HomeAgentRow: View {
+    @ObservedObject var model: DashboardModel
+    let item: NeedsYouItem
+    /// The card's key and token: nil for a line with no button of an answer (its chat is not held).
+    let key: String?
+    let token: UUID?
+
+    var body: some View {
+        let failed = !item.waits
+        HomeNeedFrame(tone: failed ? .red : .orange, symbol: failed ? "exclamationmark.circle" : "hand.raised", problems: problems) {
+            words.background(seen(.request))
+        } actions: {
+            actions.background(placeWatch).background(seen(.buttons))
+        }
+    }
+
+    /// The workspace of the chat, and how long it has waited.
+    private var placeWords: String {
+        [item.agent.name, model.waited(item).map { "waiting \($0)" }].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    @ViewBuilder
+    private var words: some View {
+        if let approval = item.approval {
+            let request = HomeOverviewData.request(approval)
+            HomeNeedWords(
+                title: item.hostName.isEmpty ? request.title : "\(request.title) on \(item.hostName)", kind: .decide, place: placeWords,
+                request: request, notes: notes(approval, request))
+        } else {
+            HomeNeedWords(title: item.title, kind: .decide, place: placeWords, request: nil, notes: [])
+        }
+    }
+
+    /// The chat card's notes on what it shows, and why the row shows less than the request.
+    private func notes(_ approval: ApprovalRow, _ request: HomeOverviewData.Request) -> [String] {
+        var notes = ChatBlockViews.notes(of: ChatBlockViews.shownSummary(approval.summary))
+        if !request.whole, !approval.summary.inputCut { notes.append(HomeNeedWords.tooLong) }
+        return notes
+    }
+
+    /// Why it is off, why a click sent nothing, or the error of an answer the host did not take.
+    private var problems: [HomeProblem] {
+        var out: [HomeProblem] = []
+        if let off = item.offReason { out.append(HomeProblem(text: off, tone: nil)) }
+        if let key {
+            if let error = model.needsYouAnswer(key).error { out.append(HomeProblem(text: "The answer was not sent: \(error)", tone: .red)) }
+            if let refusal = model.needsYou.refusal, refusal.key == key { out.append(HomeProblem(text: refusal.text, tone: .orange)) }
+        }
+        return out
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        DashboardFlow(spacing: M.actionsGap, lineSpacing: M.actionsGap) {
+            if let key, model.needsYouAnswer(key).sending {
+                HomeSending()
+            } else if let key, model.needsYou.tooTall.contains(key) {
+                openOnPage
+            } else if let key {
+                let request = item.approval.map(HomeOverviewData.request)
+                let armed = model.needsYouArmed(key)
+                if let request, !request.whole { openOnPage }
+                ForEach(HomeOverviewData.buttons(item, request: request)) { button in
+                    NotionButton(button.title, kind: Self.kind(button.look), small: true) { [item] in
+                        model.perform(button.action, for: item)
+                    }
+                    .disabled(!(button.isOn && armed))
+                    .help(button.isOn ? (model.needsYouWaitNote(key) ?? "") : (item.offReason ?? ""))
+                    .accessibilityIdentifier(HomeOverviewID.button(button.id))
+                }
+                if !item.waits { setAside }
+            } else {
+                NotionButton("Open the chat", small: true) { model.openChat(item.agent) }
+                    .accessibilityIdentifier(HomeOverviewID.button("\(item.id).openChat"))
+                if !item.waits { setAside }
+            }
+        }
+    }
+
+    /// The page "Needs you", with this item in front: it shows the request whole.
+    private var openOnPage: some View {
+        NotionButton("Open", kind: .primary, small: true) {
+            model.pickNeedsYou(item.id)
+            model.page = .needsYou
+        }
+        .help("Show it whole on Needs you")
+        .accessibilityIdentifier(HomeOverviewID.button("\(item.id).open"))
+    }
+
+    /// The web's "Set aside": the item goes to the end of the list, as the page's "Later".
+    private var setAside: some View {
+        NotionButton("Set aside", kind: .ghost, small: true) { model.setAside(item) }
+            .accessibilityIdentifier(HomeOverviewID.button("\(item.id).setAside"))
+    }
+
+    @ViewBuilder
+    private func seen(_ part: NeedsYouPart) -> some View {
+        if let key, let token {
+            HomeSeen(model: model, key: key, token: token, part: part, registered: model.needsYou.shown[key]?.token == token)
+        }
+    }
+
+    @ViewBuilder
+    private var placeWatch: some View {
+        if let key, let token {
+            HomeRowPlace(model: model, key: key, token: token, registered: model.needsYou.shown[key]?.token == token)
+        }
+    }
+
+    /// The chat card's first "allow" is the main button, the others have a hairline, as the web's Allow and Deny.
+    static func kind(_ look: NeedsYouButton.Look) -> NotionButtonKind {
+        look == .solid ? .primary : .secondary
+    }
+}
+
+/// A test item: its page, and "Works".
+private struct HomeTestRow: View {
+    @ObservedObject var model: DashboardModel
+    @ObservedObject var work: NeedsYouWork
+    let test: NeedsYouTest
+    let token: UUID
+
+    var body: some View {
+        let key = test.id
+        let registered = model.needsYou.shown[key]?.token == token
+        HomeNeedFrame(tone: HomeNeedKind.test.tone, symbol: "flask", problems: problems) {
+            HomeNeedWords(title: test.title, kind: .test, place: test.workspace, request: nil, notes: [])
+                .background(HomeSeen(model: model, key: key, token: token, part: .request, registered: registered))
+        } actions: {
+            DashboardFlow(spacing: M.actionsGap, lineSpacing: M.actionsGap) {
+                link
+                if work.sending[key] != nil {
+                    HomeSending()
+                } else {
+                    // "Starting…" is narrower than "Start the dev server": "Works" moves under the pointer, so it
+                    // takes no click while the server starts, and waits its delay anew once the button settles.
+                    NotionButton("Works", kind: .ghost, small: true) { _ = work.answer(test, .works) }
+                        .disabled(!model.needsYouArmed(key) || work.starting.contains(key))
+                        .help(model.needsYouWaitNote(key) ?? "")
+                        .accessibilityIdentifier(HomeOverviewID.button("\(key).works"))
+                }
+            }
+            .background(HomeRowPlace(model: model, key: key, token: token, registered: registered))
+            .background(HomeSeen(model: model, key: key, token: token, part: .buttons, registered: registered))
+            .onChange(of: work.starting.contains(key)) { model.restartNeedsYouDelays() }
+        }
+    }
+
+    private var problems: [HomeProblem] {
+        var out: [HomeProblem] = []
+        if let error = work.linkError[test.id] { out.append(HomeProblem(text: error, tone: .red)) }
+        if let error = work.failed[test.id] { out.append(HomeProblem(text: "The answer was not sent: \(error)", tone: .red)) }
+        if let refusal = model.needsYou.refusal, refusal.key == test.id { out.append(HomeProblem(text: refusal.text, tone: .orange)) }
+        return out
+    }
+
+    /// The way to its page: its path on the workspace's dev server, its full address, or the dev server to start.
+    @ViewBuilder
+    private var link: some View {
+        switch test.link {
+        case .page(let path, _): HomeLinkButton(word: "Open", code: path, id: "\(test.id).open") { work.open(test) }
+        case .address(let url, let shown): HomeLinkButton(word: "Open", code: NeedsYouLink.label(url, shown: shown), id: "\(test.id).open") { work.open(test) }
+        case .start:
+            NotionButton(work.starting.contains(test.id) ? "Starting…" : "Start the dev server", small: true) { work.open(test) }
+                .disabled(work.starting.contains(test.id))
+                .accessibilityIdentifier(HomeOverviewID.button("\(test.id).start"))
+        case .none, .held: EmptyView()
+        }
+    }
+}
+
+/// A to-do: a setup that failed ("Try again"), or a machine to update ("Update…").
+private struct HomeToDoRow: View {
+    @ObservedObject var model: DashboardModel
+    @ObservedObject var work: NeedsYouWork
+    let todo: NeedsYouToDo
+    let token: UUID
+
+    var body: some View {
+        let key = todo.id
+        let registered = model.needsYou.shown[key]?.token == token
+        let armed = model.needsYouArmed(key)
+        HomeNeedFrame(tone: HomeNeedKind.todo.tone, symbol: "checklist", problems: problems) {
+            HomeNeedWords(title: todo.title, kind: .todo, place: todo.place, request: nil, notes: [])
+                .background(HomeSeen(model: model, key: key, token: token, part: .request, registered: registered))
+        } actions: {
+            DashboardFlow(spacing: M.actionsGap, lineSpacing: M.actionsGap) {
+                if work.sending[key] != nil {
+                    HomeSending()
+                } else {
+                    switch todo.kind {
+                    case .setup:
+                        NotionButton("Try again", small: true) { _ = work.retry(todo) }
+                            .disabled(!armed)
+                            .help(model.needsYouWaitNote(key) ?? "")
+                            .accessibilityIdentifier(HomeOverviewID.button("\(key).retry"))
+                    case .update:
+                        NotionButton("Update…", small: true) { _ = work.update(todo) }
+                            .disabled(!armed)
+                            .help(model.needsYouWaitNote(key) ?? "")
+                            .accessibilityIdentifier(HomeOverviewID.button("\(key).update"))
+                    }
+                }
+            }
+            .background(HomeRowPlace(model: model, key: key, token: token, registered: registered))
+            .background(HomeSeen(model: model, key: key, token: token, part: .buttons, registered: registered))
+        }
+    }
+
+    private var problems: [HomeProblem] {
+        var out: [HomeProblem] = []
+        if case .setup(_, let cause) = todo.kind, !cause.isEmpty { out.append(HomeProblem(text: cause, tone: nil)) }
+        if let error = work.failed[todo.id] { out.append(HomeProblem(text: "The answer was not sent: \(error)", tone: .red)) }
+        if let refusal = model.needsYou.refusal, refusal.key == todo.id { out.append(HomeProblem(text: refusal.text, tone: .orange)) }
+        return out
+    }
+}
+
+// MARK: - The parts of a row
+
+/// A line under a row's words: quiet, or in a tone (red for an error, orange for a click that sent nothing).
+private struct HomeProblem: Hashable {
+    let text: String
+    let tone: NotionTone?
+}
+
+/// A row: the kind's icon on its wash, then the words and the buttons, side by side while the words keep 220,
+/// else the buttons under them; under both, why it is off or what went wrong. Those lines come and go under the
+/// buttons, so the buttons never move for them (a move would start their delay again).
+private struct HomeNeedFrame<Words: View, Actions: View>: View {
+    let tone: NotionTone
+    let symbol: String
+    let problems: [HomeProblem]
+    @ViewBuilder let words: Words
+    @ViewBuilder let actions: Actions
+    @Environment(\.notionTokens) private var tokens
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: M.sublineTop) {
+            HStack(alignment: .center, spacing: M.rowGap) {
+                Image(systemName: symbol)
+                    .font(.system(size: M.glyph, weight: .regular))
+                    .foregroundStyle(tone.dot.color)
+                    .frame(width: M.icon, height: M.icon)
+                    .background(RoundedRectangle(cornerRadius: M.iconRadius).fill(tone.wash.color))
+                    .accessibilityHidden(true)
+                HomeNeedLayout {
+                    words
+                    actions
+                }
+            }
+            ForEach(problems, id: \.self) { problem in
+                Text(problem.text)
+                    .font(tokens.ui(NotionMetrics.smallFont))
+                    .foregroundStyle(problem.tone.map { $0.dot.color } ?? Color(tokens.soft))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, M.icon + M.rowGap)
+            }
+        }
+        .padding(.horizontal, M.rowInsetX)
+        .padding(.vertical, M.rowInsetY)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The words beside the buttons while they keep `wordsMin` (the web's `min-w-[220px] flex-1` in a wrapping row),
+/// each in the middle of the line; narrower, the buttons under the words, at the left.
+private struct HomeNeedLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let actions = subviews[1].sizeThatFits(.unspecified)
+        let width = proposal.width ?? subviews[0].sizeThatFits(.unspecified).width + M.wordsGap + actions.width
+        if Self.side(width, actions) {
+            let words = subviews[0].sizeThatFits(ProposedViewSize(width: width - actions.width - M.wordsGap, height: nil))
+            return CGSize(width: width, height: max(words.height, actions.height))
+        }
+        // Under the words, the buttons wrap in the width of the row.
+        let words = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        let wrapped = subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width, height: words.height + (wrapped.height > 0 ? M.wrapGap + wrapped.height : 0))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let actions = subviews[1].sizeThatFits(.unspecified)
+        if Self.side(bounds.width, actions) {
+            let width = bounds.width - actions.width - M.wordsGap
+            let words = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY - words.height / 2), proposal: ProposedViewSize(width: width, height: words.height))
+            subviews[1].place(at: CGPoint(x: bounds.maxX - actions.width, y: bounds.midY - actions.height / 2), proposal: ProposedViewSize(actions))
+        } else {
+            let words = subviews[0].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            let wrapped = subviews[1].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY), proposal: ProposedViewSize(width: bounds.width, height: words.height))
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + words.height + M.wrapGap), proposal: ProposedViewSize(width: bounds.width, height: wrapped.height))
+        }
+    }
+
+    private static func side(_ width: CGFloat, _ actions: CGSize) -> Bool {
+        width - actions.width - M.wordsGap >= M.wordsMin
+    }
+}
+
+/// The words of a row: the title, then its kind as a tag, where it is and how long it waits, and a request whole
+/// beside them when it fits, else under them; then the chat card's notes on it.
+private struct HomeNeedWords: View {
+    let title: String
+    let kind: HomeNeedKind
+    let place: String
+    let request: HomeOverviewData.Request?
+    let notes: [String]
+    @Environment(\.notionTokens) private var tokens
+
+    /// Why a request shows less here than on the page.
+    static let tooLong = "Too long to show here whole. Open it on Needs you."
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: M.sublineTop) {
+            Text(title)
+                .font(tokens.ui(NotionMetrics.bodyFont, .medium))
+                .foregroundStyle(Color(tokens.text))
+                .fixedSize(horizontal: false, vertical: true)
+                .leading(NotionMetrics.bodyFont * M.titleLeading, font: tokens.font(NotionMetrics.bodyFont, .medium))
+            subline
+            ForEach(notes, id: \.self) { note in
+                Text(note)
+                    .font(tokens.ui(NotionMetrics.smallFont))
+                    .foregroundStyle(NotionTone.orange.dot.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var subline: some View {
+        if let request, request.whole {
+            ViewThatFits(in: .horizontal) {
+                if request.isShort {
+                    HStack(spacing: M.sublineGap) {
+                        head(cut: false)
+                        code(request.box).fixedSize()
+                        if let detail = request.detail { soft(detail).fixedSize() }
+                    }
+                }
+                VStack(alignment: .leading, spacing: M.sublineWrap) {
+                    head(cut: true)
+                    code(request.box)
+                    if let body = request.body, !body.isEmpty { code(body) }
+                    if let detail = request.detail { soft(detail).fixedSize(horizontal: false, vertical: true) }
+                }
+            }
+        } else {
+            head(cut: true)
+        }
+    }
+
+    /// The kind's tag and where it is.
+    private func head(cut: Bool) -> some View {
+        HStack(spacing: M.sublineGap) {
+            NotionTag(kind.label, tone: kind.tone).fixedSize()
+            if !place.isEmpty {
+                soft(place).lineLimit(1).truncationMode(.tail).fixedSize(horizontal: !cut, vertical: false)
+            }
+        }
+    }
+
+    /// A request in the code face on a dark wash, whole: it wraps, and it is never cut.
+    private func code(_ text: String) -> some View {
+        Text(text)
+            .font(tokens.mono(NotionMetrics.codeFont))
+            .foregroundStyle(Color(tokens.text))
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .padding(.horizontal, M.codeInsetX)
+            .padding(.vertical, M.codeInsetY)
+            .background(RoundedRectangle(cornerRadius: M.codeRadius).fill(DashboardLook(tokens).shade(M.codeShade)))
+    }
+
+    private func soft(_ text: String) -> Text {
+        Text(text).font(tokens.ui(NotionMetrics.smallFont)).foregroundColor(Color(tokens.soft))
+    }
+
+}
+
+/// A button to a page: its word, then the path in the code face ("Open /admin"), with a hairline, as the web's link.
+private struct HomeLinkButton: View {
+    let word: String
+    let code: String
+    let id: String
+    let action: () -> Void
+    @Environment(\.notionTokens) private var tokens
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: tokens.corner(tokens.spec.buttonRadius, height: NotionMetrics.smallButtonHeight))
+        Button(action: action) {
+            HStack(spacing: NotionMetrics.buttonGap) {
+                Text(word).font(tokens.ui(NotionMetrics.smallFont)).foregroundStyle(Color(tokens.text))
+                Text(code).font(tokens.mono(M.linkFont)).foregroundStyle(Color(tokens.soft))
+            }
+            .lineLimit(1)
+            .padding(.horizontal, NotionMetrics.smallButtonInset)
+            .frame(height: NotionMetrics.smallButtonHeight)
+            .background(shape.fill(hovering ? tokens.tintShade : .clear))
+            .overlay(shape.strokeBorder(tokens.lineShade, lineWidth: 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .animation(Motion.moves ? .easeOut(duration: M.hoverTime) : nil, value: hovering)
+        .accessibilityLabel("\(word) \(code)")
+        .accessibilityIdentifier(HomeOverviewID.button(id))
+    }
+}
+
+/// "Sending…" in place of the buttons, until the host answers.
+private struct HomeSending: View {
+    @Environment(\.notionTokens) private var tokens
+
+    var body: some View {
+        HStack(spacing: NotionMetrics.buttonGap) {
+            NotionSpinner(size: NotionMetrics.spinner, label: "")
+            Text("Sending…").font(tokens.ui(NotionMetrics.smallFont)).foregroundStyle(Color(tokens.soft))
+        }
+        .frame(height: NotionMetrics.smallButtonHeight)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(HomeOverviewID.button("sending"))
+    }
+}
+
+// MARK: - The card of a row, as the page registers its cards
+
+/// A row's card, drawn with a token of its own (card A959d): drawn anew, it waits its delay; gone, it clears only
+/// its own entry. Its words changed under the same key: it waits its delay again.
+private struct HomeDrawn<Content: View>: View {
+    let model: DashboardModel
+    let key: String
+    let card: NeedsYouCard
+    @ViewBuilder let content: (UUID) -> Content
+    @State private var token = UUID()
+
+    var body: some View {
+        content(token)
+            .onAppear { model.noteNeedsYouShown(key, card: card, token: token) }
+            .onChange(of: card) { _, card in model.noteNeedsYouShown(key, card: card, token: token) }
+            .onDisappear { model.forgetNeedsYouShown(key, token: token) }
+    }
+}
+
+/// Where a row's buttons are in the page's scrolled content (card A959d): a row that moves waits its delay again.
+/// `registered`: the card is in the model's cards shown; a place told before that was dropped, so it is told again.
+private struct HomeRowPlace: View {
+    let model: DashboardModel
+    let key: String
+    let token: UUID
+    let registered: Bool
+    @Environment(\.needsYouScroll) private var scroll
+
+    var body: some View {
+        GeometryReader { proxy in
+            let local = proxy.frame(in: .named(contentSpace)).origin
+            let place = CGPoint(x: scroll.x + local.x, y: scroll.y + local.y)
+            Color.clear
+                .onAppear { model.noteNeedsYouPlace(key, place: place, token: token) }
+                .onChange(of: place) { _, place in model.noteNeedsYouPlace(key, place: place, token: token) }
+                .onChange(of: registered) { _, on in if on { model.noteNeedsYouPlace(key, place: place, token: token) } }
+        }
+    }
+}
+
+/// Where a part of a row (its words, its buttons) is in the visible part of the page (card A959g): the row takes a
+/// click only while both are wholly in view.
+private struct HomeSeen: View {
+    let model: DashboardModel
+    let key: String
+    let token: UUID
+    let part: NeedsYouPart
+    let registered: Bool
+
+    var body: some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .named(NeedsYouScroll<EmptyView>.viewport))
+            Color.clear
+                .onAppear { model.noteNeedsYouSeen(key, part: part, frame: frame, token: token) }
+                .onChange(of: frame) { _, frame in model.noteNeedsYouSeen(key, part: part, frame: frame, token: token) }
+                .onChange(of: registered) { _, on in if on { model.noteNeedsYouSeen(key, part: part, frame: frame, token: token) } }
+        }
+    }
+}

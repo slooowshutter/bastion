@@ -1,6 +1,9 @@
 import AppKit
 import PitwallKit
 
+// Part 22, card A2205 (CONTRACTS-22.md 5): the tab is the Sidebar while the
+// layout is Notion, with its title; the marks, the archive, the count of Needs
+// you and the 5-hour window go to it as the marks go to the list.
 // Card A910. The work in the dock: the tab Workspaces holds the real list of
 // the `WorkController` (design 15's list panel, with its host chips), always
 // there; a choice in it names the workspace in the title bar; the bar of a
@@ -31,13 +34,32 @@ final class DockWorkShell: WorkShell {
     private(set) var archive: ArchiveController?
 
     /// The tab Workspaces. A tool: it sits back on `frame`, as design 15's
-    /// panel sits on its `surface`.
+    /// panel sits on its `surface`. Part 22, card A2205: its title follows the
+    /// layout (`title(for:)`).
     var panel: DockPanel {
-        DockPanel(id: Self.panelID, title: "Workspaces", view: view)
+        DockPanel(id: Self.panelID, title: Self.title(for: AppearanceSettings.current.layout), view: view)
     }
+
+    /// Part 22, card A2205 (CONTRACTS-22.md 5): "Sidebar" in the Notion layout,
+    /// "Workspaces" in Classic. The panel keeps its id.
+    static func title(for layout: PageLayout) -> String {
+        layout == .notion ? "Sidebar" : "Workspaces"
+    }
+
+    /// Part 22, card A2205. True while a read of the Sidebar's counts waits
+    /// for the end of this turn of the main loop.
+    private var countsLater = false
 
     init() {
         view.beforePlacing = { [weak self] in self?.showMarks() }
+        // The tab takes its title at once; the panel draws the other layout by itself.
+        NotificationCenter.default.addObserver(forName: AppearanceSettings.layoutDidChange, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.dock?.setTitle(Self.title(for: AppearanceSettings.current.layout), of: Self.panelID)
+                self.showMarks()
+            }
+        }
     }
 
     /// Card A914. The marks of the list's rows: the state of the agents of
@@ -46,12 +68,56 @@ final class DockWorkShell: WorkShell {
     /// has the dot of its chats. The chat is the window's, which joins
     /// after the work: so this runs at each placing of the tab too.
     private func showMarks() {
-        guard let list = (view.list as? WorkPanelView)?.list else { return }
+        guard let panel = view.list as? WorkPanelView else { return }
+        let list = panel.list
         let dots = agentDots()
         if list.agentDots != dots { list.agentDots = dots }
         // Card A1901: the workspaces whose agent retries a request.
         let retrying = retryingWorkspaces()
         if list.retrying != retrying { list.retrying = retrying }
+        // Part 22, card A2205: the Sidebar shows the same marks.
+        panel.sidebar.agentDots = dots
+        panel.sidebar.retrying = retrying
+        showCounts()
+    }
+
+    /// Part 22, card A2205 (CONTRACTS-22.md 5.1 rules 4 and 10). The count of Needs you and the 5-hour window of
+    /// the Sidebar, and the lines of the machines that do not answer above it, now and once more at the end of this
+    /// turn: the status bar, the page "Needs you" and those lines read the app after the work draws.
+    private func showCounts() {
+        // The old list shows neither: nothing is read for it.
+        guard AppearanceSettings.current.layout == .notion, let panel = view.list as? WorkPanelView else { return }
+        let window = dock?.window?.windowController as? DockWindowController
+        panel.sidebar.needsYouCount = Self.needsYouCount(window)
+        panel.sidebar.usage = Self.usage(window)
+        panel.followNotices()
+        guard !countsLater else { return }
+        countsLater = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.countsLater = false
+            guard let panel = self.view.list as? WorkPanelView else { return }
+            let window = self.dock?.window?.windowController as? DockWindowController
+            panel.sidebar.needsYouCount = Self.needsYouCount(window)
+            panel.sidebar.usage = Self.usage(window)
+            panel.followNotices()
+        }
+    }
+
+    /// The count of the page "Needs you" (CONTRACTS-17.md 10.4, `needsYouPageCount`): the agents that wait for
+    /// the owner as the status bar counts them, with the page's test items and to-dos. The agents are read from the
+    /// chats now, not from the Dashboard's last read, which waits while its tab is behind.
+    static func needsYouCount(_ window: DockWindowController?) -> Int {
+        guard let window, let chat = window.chat else { return 0 }
+        let waiting = chat.railDots().filter { $0.dot == .needsYou }.count
+        let page = window.dashboard.flatMap { NeedsYouWork.of($0.model) }
+        return waiting + (page?.tests.count ?? 0) + (page?.todos.count ?? 0)
+    }
+
+    /// The status bar's 5-hour item, as it reads it: its words ("21%") and its tooltip. `nil` while it is unknown.
+    static func usage(_ window: DockWindowController?) -> SidebarUsage? {
+        guard let item = window?.statusBar?.items.first(where: { $0.id == .usage }), !item.text.isEmpty else { return nil }
+        return SidebarUsage(text: item.text, tooltip: item.tooltip)
     }
 
     private func retryingWorkspaces() -> Set<String> {
@@ -114,11 +180,18 @@ final class DockWorkShell: WorkShell {
     /// Card A919. The group "Archived" of the host that the list shows, as
     /// the last group of the list.
     private func showArchived() {
-        guard let list = (view.list as? WorkPanelView)?.list, let work else { return }
+        guard let panel = view.list as? WorkPanelView, let work else { return }
+        let list = panel.list
         let hostID = work.currentHostID ?? ""
-        list.archived = archivedRows(hostID)
+        let rows = archivedRows(hostID)
+        list.archived = rows
         let action = archivedAction
         list.onArchivedAction = { action($0, hostID) }
+        // Part 22, card A2205: the Sidebar's group "Archived", each row with its project's icon.
+        let projects = work.work(ofHost: hostID)?.workspaces.map { ($0.workspaceID, $0.projectID) } ?? []
+        panel.sidebar.archived = rows
+        panel.sidebar.archivedProjects = Dictionary(projects, uniquingKeysWith: { first, _ in first })
+        panel.sidebar.onArchivedAction = { action($0, hostID) }
     }
 
     /// After each change of the work: the list is open, the title bar names

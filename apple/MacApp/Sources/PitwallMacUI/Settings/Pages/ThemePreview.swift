@@ -6,6 +6,12 @@ import SwiftUI
 // drawing of each theme on its card, as the web draws them (v11-palette.tsx:
 // `ThemePreview`, `ThemeSwatch`). Pictures from the tokens, not the real dock.
 
+/// Part 22, card A2202. The Notion shape's `shadow` (theme-explorer.tsx 82), `inset 0 -2px` in the text color, which the
+/// web's window in small draws as it is, in the corners of the tab.
+private enum NotionPreviewMetrics {
+    static let edge: CGFloat = 2
+}
+
 /// The band of an inset shadow with no blur: the shape less itself moved by `offset` and shrunk by `inset`.
 private struct InsetBand: Shape {
     let radius: CGFloat
@@ -51,34 +57,49 @@ extension View {
     }
 }
 
-/// The sample of the preview's code file: the web's `tokenSample`, colored as Vitesse Dark with its names in
-/// sky blue colors it.
+/// The sample of the preview's code file: the web's `tokenSample`, each run with its kind as the web's Vitesse Dark
+/// colors it, drawn in the code colors in front (card A2208), so a preset or a color of a role shows here at once.
 private enum CodeSample {
-    typealias Code = SettingsMetrics.Code
+    /// What colors a run: plain text, a function's name, or a kind of code.
+    enum Ink {
+        case plain, function
+        case kind(CodeKind)
+    }
 
-    static let lines: [[(String, RGB)]] = {
-        let (t, k, s, f, n, p, y, r, d, q) = (Code.text, Code.keyword, Code.storage, Code.function, Code.name, Code.punctuation, Code.type, Code.property, Code.number, Code.string)
+    static let lines: [[(String, Ink)]] = {
+        let (t, f) = (Ink.plain, Ink.function)
+        let (k, s, n, p) = (Ink.kind(.keyword), Ink.kind(.storage), Ink.kind(.variable), Ink.kind(.punctuation))
+        let (y, r, d, c, q) = (Ink.kind(.type), Ink.kind(.property), Ink.kind(.number), Ink.kind(.constant), Ink.kind(.string))
+        // `+` is Vitesse's operator color, which is the color of `const`.
         return [
-            [("// Ties share a place: 1, 1, 3.", Code.comment)],
+            [("// Ties share a place: 1, 1, 3.", Ink.kind(.comment))],
             [
                 ("export", k), (" ", t), ("function", s), (" ", t), ("competitionRank", f), ("(", p), ("value", n), (":", p), (" ", t), ("number", y),
                 (",", p), (" ", t), ("values", n), (":", p), (" ", t), ("number", y), ("[])", p), (" ", t), ("{", p),
             ],
             [
                 ("    ", t), ("const", s), (" ", t), ("above", n), (" ", t), ("=", p), (" ", t), ("values", n), (".", p), ("filter", f), ("((", p),
-                ("other", n), (")", p), (" ", t), ("=>", s), (" ", t), ("other", n), (" ", t), (">", s), (" ", t), ("value", n), (");", p),
+                ("other", n), (")", p), (" ", t), ("=>", p), (" ", t), ("other", n), (" ", t), (">", p), (" ", t), ("value", n), (");", p),
             ],
             [
                 ("    ", t), ("return", k), (" ", t), ("{", p), (" ", t), ("rank", r), (":", p), (" ", t), ("above", n), (".", p), ("length", r),
-                (" ", t), ("+", s), (" ", t), ("1", d), (",", p), (" ", t), ("tied", r), (":", p), (" ", t), ("true", k), (",", p), (" ", t),
+                (" ", t), ("+", s), (" ", t), ("1", d), (",", p), (" ", t), ("tied", r), (":", p), (" ", t), ("true", c), (",", p), (" ", t),
                 ("label", r), (":", p), (" ", t), ("\"tie\"", q), (" ", t), ("};", p),
             ],
             [("}", p)],
         ]
     }()
 
-    static func text(_ line: [(String, RGB)]) -> Text {
-        line.reduce(Text("")) { sum, part in sum + Text(part.0).foregroundStyle(Color(part.1)) }
+    static func text(_ line: [(String, Ink)], _ code: CodeColors) -> Text {
+        line.reduce(Text("")) { sum, part in
+            let color: RGB
+            switch part.1 {
+            case .plain: color = code[CodeRole.text]
+            case .function: color = code[CodeRole.functions]
+            case .kind(let kind): color = code[kind]
+            }
+            return sum + Text(part.0).foregroundStyle(Color(color))
+        }
     }
 }
 
@@ -253,6 +274,11 @@ struct ThemePreview: View {
                 Spacer(minLength: 0)
                 Rectangle().fill(accent).frame(height: 2 * SettingsMetrics.line).offset(y: SettingsMetrics.line)
             }
+        case .notion:
+            // The band of `inset 0 -2px text` in the tab's round corners, as the web's preview draws it.
+            InsetBand(radius: tokens.corner(tokens.spec.tabRadius, height: height), offset: CGSize(width: 0, height: -NotionPreviewMetrics.edge), inset: 0)
+                .fill(Color(tokens.text), style: FillStyle(eoFill: true))
+                .clipShape(tabShape(height: height))
         case .none:
             EmptyView()
         }
@@ -282,7 +308,7 @@ struct ThemePreview: View {
                         .foregroundStyle(faint)
                         .padding(.trailing, SettingsMetrics.previewGutterPadding)
                         .frame(width: SettingsMetrics.previewGutter, alignment: .trailing)
-                    CodeSample.text(line).fixedSize()
+                    CodeSample.text(line, tokens.code).fixedSize()
                 }
                 .frame(height: SettingsMetrics.previewCodeLeading)
             }
@@ -376,8 +402,9 @@ struct ThemeSwatch: View {
                 .frame(width: front, height: height)
                 .background {
                     switch look.shape {
-                    case .underline:
-                        VStack { Spacer(minLength: 0); Rectangle().fill(Color(colors.accent)).frame(height: edge) }
+                    case .underline, .notion:
+                        // `inset 0 -2px`: the accent under Underline's tab, the text under Notion's.
+                        VStack { Spacer(minLength: 0); Rectangle().fill(Color(look.shape == .notion ? colors.text : colors.accent)).frame(height: edge) }
                     case .cursor, .framed:
                         Color(look.shape == .cursor ? tokens.work : colors.raised)
                             .overlay(alignment: .top) { Rectangle().fill(Color(colors.accent)).frame(height: edge) }

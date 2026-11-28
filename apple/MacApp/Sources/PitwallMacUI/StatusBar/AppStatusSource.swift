@@ -8,6 +8,7 @@ import PitwallKit
 // line ends, the next reset). What the bar reads is one value (`AppStatusState`), so a
 // test can give it by hand; the app's is read at each render of the app and
 // at each move of the editor's cursor, and the bar changes only when it does.
+// Part 22, card A2203: each item's detail, for the looks with room for it.
 
 /// What the bar reads of the app at one moment.
 struct AppStatusState: Equatable {
@@ -222,7 +223,7 @@ enum AppStatusWords {
                     selected: other.id == machine.id, run: reconnect)
             },
             footer: actions.openMachines.map { StatusBarMenu.Footer(text: "Open Machines settings", run: $0) })
-        return StatusBarItem(.host, text: machine.name, tooltip: tooltip, tone: tone(of: machine), menu: menu)
+        return StatusBarItem(.host, text: machine.name, detail: machine.isLocal ? "this computer" : nil, tooltip: tooltip, tone: tone(of: machine), menu: menu)
     }
 
     static func branch(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
@@ -233,14 +234,16 @@ enum AppStatusWords {
         case 1: pushed = "1 commit not pushed yet"
         default: pushed = "\(state.unpushed) commits not pushed yet"
         }
-        return StatusBarItem(.branch, text: branch, tooltip: "On \(branch), \(pushed)", click: { _ in actions.showDrawer(.changes) })
+        return StatusBarItem(
+            .branch, text: branch, detail: state.unpushed > 0 ? "\(state.unpushed) to push" : nil, tooltip: "On \(branch), \(pushed)",
+            click: { _ in actions.showDrawer(.changes) })
     }
 
     static func changes(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
         guard let diff = state.diff else { return nil }
         let files = diff.files == 1 ? "1 file" : "\(diff.files) files"
         return StatusBarItem(
-            .changes, text: "+\(diff.added) \u{2212}\(diff.removed)", tooltip: "\(diff.added) lines added and \(diff.removed) removed, in \(files)",
+            .changes, text: "+\(diff.added) \u{2212}\(diff.removed)", detail: files, tooltip: "\(diff.added) lines added and \(diff.removed) removed, in \(files)",
             click: { _ in actions.showDrawer(.changes) })
     }
 
@@ -267,12 +270,13 @@ enum AppStatusWords {
         guard !working.isEmpty else {
             return StatusBarItem(.working, text: "0 working", tooltip: "No agent works now", menu: menu)
         }
-        return StatusBarItem(.working, text: "\(working.count) working", tooltip: "Working: \(list(working.map(\.chat)))", tone: .busy, menu: menu)
+        return StatusBarItem(
+            .working, text: "\(working.count) working", detail: working[0].chat, tooltip: "Working: \(list(working.map(\.chat)))", tone: .busy, menu: menu)
     }
 
     static func encoding(_ state: AppStatusState) -> StatusBarItem? {
         guard let ends = state.lineEnds else { return nil }
-        return StatusBarItem(.encoding, text: "UTF-8", tooltip: "UTF-8, lines end with \(ends)")
+        return StatusBarItem(.encoding, text: "UTF-8", detail: ends, tooltip: "UTF-8, lines end with \(ends)")
     }
 
     static func language(_ state: AppStatusState) -> StatusBarItem? {
@@ -284,7 +288,7 @@ enum AppStatusWords {
         guard let usage = state.usage, usage.resetsAtMs > 0 else { return nil }
         let time = Date(timeIntervalSince1970: TimeInterval(usage.resetsAtMs) / 1000).formatted(date: .omitted, time: .shortened)
         let account = usage.account.isEmpty ? "this account" : "account \(usage.account)"
-        return StatusBarItem(.reset, text: time, tooltip: "The 5-hour window of \(account) starts again at \(time)")
+        return StatusBarItem(.reset, text: time, detail: "next reset", tooltip: "The 5-hour window of \(account) starts again at \(time)")
     }
 
     /// The language of a file by its extension, with the web's names.
@@ -309,7 +313,9 @@ enum AppStatusWords {
         if !checks.running.isEmpty { tooltip += ", \(list(checks.running)) running" }
         if checks.failed > 0 { tooltip += ", \(checks.failed) failed" }
         let tone: StatusBarItem.Tone = checks.failed > 0 ? .error : checks.running.isEmpty ? .ok : .busy
-        return StatusBarItem(.checks, text: "\(checks.passed) of \(checks.counted)", tooltip: tooltip, tone: tone, click: { _ in actions.showDrawer(.checks) })
+        let detail = checks.failed > 0 ? "\(checks.failed) failed" : checks.running.first ?? "all passed"
+        return StatusBarItem(
+            .checks, text: "\(checks.passed) of \(checks.counted)", detail: detail, tooltip: tooltip, tone: tone, click: { _ in actions.showDrawer(.checks) })
     }
 
     static func servers(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
@@ -323,7 +329,8 @@ enum AppStatusWords {
                     id: "port-\(port.port)", text: port.command.isEmpty ? ":\(port.port)" : "\(port.command)  :\(port.port)",
                     detail: "Open in the browser", tone: .ok, run: { actions.openPort(port.port) })
             })
-        return StatusBarItem(.servers, text: "\(count) running", tooltip: tooltip, tone: .ok, menu: menu)
+        return StatusBarItem(
+            .servers, text: "\(count) running", detail: state.ports.map { ":\($0.port)" }.joined(separator: ", "), tooltip: tooltip, tone: .ok, menu: menu)
     }
 
     static func needsYou(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem {
@@ -341,13 +348,13 @@ enum AppStatusWords {
             return StatusBarItem(.needsYou, text: "No one waits", tooltip: "No agent waits for you", menu: menu)
         }
         let text = waiting.count == 1 ? "1 needs you" : "\(waiting.count) need you"
-        return StatusBarItem(.needsYou, text: text, tooltip: "Waiting for you: \(list(waiting.map(\.chat)))", tone: .warn, menu: menu)
+        return StatusBarItem(.needsYou, text: text, detail: waiting[0].chat, tooltip: "Waiting for you: \(list(waiting.map(\.chat)))", tone: .warn, menu: menu)
     }
 
     static func cursor(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
         guard let cursor = state.cursor else { return nil }
         return StatusBarItem(
-            .cursor, text: "Ln \(cursor.line), Col \(cursor.column)",
+            .cursor, text: "Ln \(cursor.line), Col \(cursor.column)", detail: cursor.file,
             tooltip: "Line \(cursor.line), column \(cursor.column) of \(cursor.file). Click to go to a line", click: { _ in actions.goToLine() })
     }
 
@@ -355,7 +362,7 @@ enum AppStatusWords {
         guard let model = state.model, !model.name.isEmpty else { return nil }
         let effort = model.effort.isEmpty ? "" : " with \(model.effort.lowercased()) effort"
         return StatusBarItem(
-            .model, text: model.name, tooltip: "\(model.name)\(effort), for the chat in front. Click to change", click: { _ in actions.openModelMenu() })
+            .model, text: model.name, detail: model.effort.isEmpty ? nil : model.effort, tooltip: "\(model.name)\(effort), for the chat in front. Click to change", click: { _ in actions.openModelMenu() })
     }
 
     static func usage(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
@@ -368,13 +375,13 @@ enum AppStatusWords {
             let reset = Date(timeIntervalSince1970: TimeInterval(usage.resetsAtMs) / 1000)
             tooltip += ". Resets at \(reset.formatted(date: .omitted, time: .shortened))"
         }
-        return StatusBarItem(.usage, text: "\(share)%", tooltip: tooltip, tone: tone, click: { _ in actions.openUsage() })
+        return StatusBarItem(.usage, text: "\(share)%", detail: "5-hour window", tooltip: tooltip, tone: tone, click: { _ in actions.openUsage() })
     }
 
     static func notifications(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
         guard state.unread > 0 else { return nil }
         let tooltip = state.unread == 1 ? "1 chat to read. Click for it" : "\(state.unread) chats to read. Click for the next"
-        return StatusBarItem(.notifications, text: "\(state.unread)", tooltip: tooltip, tone: .accent, click: { _ in actions.nextUnread() })
+        return StatusBarItem(.notifications, text: "\(state.unread)", detail: "to read", tooltip: tooltip, tone: .accent, click: { _ in actions.nextUnread() })
     }
 
     /// "a", "a and b", "a, b and c".

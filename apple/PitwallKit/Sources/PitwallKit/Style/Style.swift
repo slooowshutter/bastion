@@ -72,7 +72,7 @@ public struct RGB: Sendable, Hashable, Codable {
 
 /// How the tabs of a theme look, and the corners of its panels.
 public enum TabShape: String, CaseIterable, Codable, Sendable {
-    case cursor, framed, soft, capsule, underline, affect
+    case cursor, framed, soft, capsule, underline, affect, notion
 }
 
 /// Panels apart on the window color, or flush with one line between them.
@@ -110,6 +110,9 @@ public enum TabEdge: Sendable, Hashable {
     case outline
     /// `underline`: the accent, 1 point, under the tab, on the line of the bar.
     case underline
+    /// `notion`: a line of 2 points with round ends, under the tab and on the line of the bar, a little in from
+    /// each side (theme-explorer.css): the text color in the group in front, the quiet text in another.
+    case notion
 }
 
 /// What fills the tab in front: the web's `active` of a shape.
@@ -153,6 +156,8 @@ public struct ShapeSpec: Sendable, Hashable {
             return ShapeSpec(label: "Card", note: "Outlined tabs with soft corners", panelRadius: 16, tabRadius: 9, tabMarginBlock: 8, tabMarginInline: 2, buttonRadius: 9, edge: .outline, activeFill: .raised, split: .gap, gap: 8, bar: 44)
         case .underline:
             return ShapeSpec(label: "Underline", note: "A colored line under the tab in front", panelRadius: 6, tabRadius: 0, tabMarginBlock: 0, tabMarginInline: 2, buttonRadius: 5, edge: .underline, activeFill: .clear, split: .line, gap: 8, bar: 35)
+        case .notion:
+            return ShapeSpec(label: "Notion", note: "Quiet tabs with a line in the text color under the one in front", panelRadius: 0, tabRadius: 6, tabMarginBlock: 6, tabMarginInline: 1, buttonRadius: 6, edge: .notion, activeFill: .clear, split: .line, gap: 8, bar: 40)
         }
     }
 }
@@ -371,8 +376,10 @@ public struct StyleTokens: Sendable, Hashable {
     public let display: Face
     /// The face of the interface: the theme's `ui`, else `system`.
     public let body: Face
+    /// Part 22, card A2208. The colors of code, which go with every theme: the editor and the diff draw in them.
+    public let code: CodeColors
 
-    public init(_ look: ThemeLook) {
+    public init(_ look: ThemeLook, code: CodeColors = CodeColors()) {
         let d = look.depth / 100
         let colors = look.colors
         let spec = ShapeSpec.of(look.shape)
@@ -419,6 +426,7 @@ public struct StyleTokens: Sendable, Hashable {
         ]
         self.display = look.theme.display
         self.body = look.theme.ui ?? .system
+        self.code = code
     }
 }
 
@@ -430,7 +438,7 @@ public enum Themes {
     public static let tintAlpha: Double = 0.05
     public static let pressAlpha: Double = 0.09
 
-    /// The 21 themes of the web, in its order, with its exact ids, names,
+    /// The 22 themes of the web, in its order, with its exact ids, names,
     /// notes, shapes, colors and faces. The first is the default.
     public static let all: [ThemeDef] = catalog
 
@@ -447,11 +455,26 @@ public struct StyleSettings: Sendable, Hashable, Codable {
     public var themeID: String
     /// The owner's changes of each theme, by id. A theme with no change has no entry.
     public var customs: [String: ThemeCustom]
+    /// Part 22, card A2208. The preset of the code colors, an id of `CodePresets.all`.
+    public var codePreset: String
+    /// The owner's color of each role of code, over the preset. A role with none takes the preset's.
+    public var codeColors: [CodeRole: RGB]
 
-    /// The first theme, with no change.
+    /// The first theme, with no change, and the first preset of the code colors.
     public init() {
         themeID = Themes.all[0].id
         customs = [:]
+        codePreset = CodePresets.all[0].id
+        codeColors = [:]
+    }
+
+    /// Settings saved before card A2208 have no code colors: they load with the first preset.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        themeID = try container.decode(String.self, forKey: .themeID)
+        customs = try container.decode([String: ThemeCustom].self, forKey: .customs)
+        codePreset = try container.decodeIfPresent(String.self, forKey: .codePreset) ?? CodePresets.all[0].id
+        codeColors = try container.decodeIfPresent([CodeRole: RGB].self, forKey: .codeColors) ?? [:]
     }
 
     /// The theme in front with its changes. An id that no theme has gives
@@ -461,8 +484,25 @@ public struct StyleSettings: Sendable, Hashable, Codable {
         return ThemeLook(theme, custom: customs[theme.id] ?? ThemeCustom())
     }
 
+    /// The code colors in front. An id that no preset has gives the first preset.
+    public var code: CodeColors {
+        CodeColors(preset: CodePresets.named(codePreset) ?? CodePresets.all[0], custom: codeColors)
+    }
+
+    /// True when the code colors are not the first preset with no color of the owner.
+    public var codeIsChanged: Bool {
+        code.preset.id != CodePresets.all[0].id || !codeColors.isEmpty
+    }
+
     /// Sets the changes of one theme. An empty change removes its entry.
     public mutating func setCustom(_ custom: ThemeCustom, for themeID: String) {
         customs[themeID] = custom.isEmpty ? nil : custom
+    }
+
+    /// Sets the owner's color of one role. Nil, or the color the preset gives the role, removes it, as the web's
+    /// `setCodeColor`: the row reads as unchanged again.
+    public mutating func setCodeColor(_ color: RGB?, for role: CodeRole) {
+        codeColors[role] = nil
+        if let color, color != code[role] { codeColors[role] = color }
     }
 }

@@ -37,4 +37,10 @@ extension DockWindowController {
         attachDashboardSample()
         openDashboard(page: page.flatMap(DashboardPageID.init(rawValue:)) ?? .overview, alone: true)
     }
+
+    /// Part 22, card A2206. `--home [page]`: Home on `page` (Overview else), beside the Sidebar.
+    public func showHomeSample(_ page: String?) {
+        attachDashboardSample()
+        home.show(page: page.flatMap(DashboardPageID.init(rawValue:)) ?? .overview)
+    }
 }

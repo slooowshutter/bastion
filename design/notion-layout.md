@@ -69,6 +69,10 @@ Tag tones are Notion's dark ones: default, gray, blue, green, orange, yellow, re
 - **Home** (`notion-layout/home.tsx`, its Overview), after TODO.md sections 30, 35, 41 and 44: the time and what happened since you looked, as tags; **Needs you** as one short list where decide, test and do items are answered in their row (Allow, Open the page, Done, the proposed choice); then two columns: the **workspaces** touched last, each with its stage (Building, Waits on you, Stuck, In review, Merged) and how many things it runs, with the accounts' **limits** under them; and **Running**: every server, browser and container on your Macs, by project and workspace, with a second copy of a server flagged (Keep yours) and what was left behind by archived workspaces (Stop all). The Dashboard's other pages keep their own drawing for now.
 - **Bookmarks** (`dashboard/pages/bookmarks.tsx`), after TODO.md section 63: the posts saved on X, one under the other in a reading column, as on X. Under some, Chief's idea for a project in one line, with Try it.
 
+## In the Mac app
+
+Part 22 (`CONTRACTS-22.md`, 28 Nov 2026): the Notion theme and the Layout setting, the parts above in SwiftUI (`apple/MacApp/Sources/PitwallMacUI/Notion/`), the Sidebar (`Work/Sidebar*.swift`), Home as a place right of the Sidebar, and Home's Overview (`Home/HomeOverview*.swift`). The Dashboard's other pages keep their Classic drawing, as here.
+
 ## Next
 
 The chat blocks (toggles for tool calls, a callout for an approval, Notion's red inline code), Settings, and the Dashboard's other pages, each built from the same parts. A Classic look of the parts comes with the first page that needs both.

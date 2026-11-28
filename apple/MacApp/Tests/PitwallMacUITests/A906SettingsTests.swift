@@ -118,7 +118,7 @@ private let webRows = [
     #expect(row("theme.gap")?.choices.map(\.value) == ["0", "2", "4", "6", "8", "10", "12", "14", "16", "20", "24"])
     #expect(row("theme.radius")?.choices.map(\.value) == ["0", "2", "4", "6", "8", "10", "12", "14", "16", "18", "20", "24"])
     #expect(row("theme.tabBar")?.choices.map(\.label) == ["28 px", "30 px", "32 px", "35 px", "38 px", "40 px", "44 px", "48 px"])
-    #expect(row("theme.tabs")?.control == .menu && row("theme.tabs")?.choices.map(\.label) == ["Flush", "Framed", "Soft", "Pill", "Underline", "Card"])
+    #expect(row("theme.tabs")?.control == .menu && row("theme.tabs")?.choices.map(\.label) == ["Flush", "Framed", "Soft", "Pill", "Underline", "Card", "Notion"])
     #expect(row("theme.tabLine")?.control == .toggle && row("theme.line")?.control == .color)
     #expect(row("theme.color.soft")?.description == "Details, counts and the tabs behind.")
 

@@ -338,6 +338,11 @@ extension PaletteController {
                 })
         }
         list.append(PaletteCommand(id: "view.reset", title: "View: Reset the layout") { [weak owner] in owner?.resetLayout() })
+        // Part 22, card A2206. Home, as the house of the title bar and ⇧⌘H: on, or off again; and Home on "Needs you".
+        if owner.dashboard != nil {
+            list.append(PaletteCommand(id: "home.toggle", title: HomeText.title, keys: ["⇧", "⌘", "H"]) { [weak owner] in owner?.home.toggle() })
+            list.append(PaletteCommand(id: "home.needsYou", title: HomeText.needsYou) { [weak owner] in owner?.home.show(page: .needsYou) })
+        }
         // Card A955. The Dashboard's tab, on the page it keeps, or on each page.
         if owner.dashboard != nil {
             list.append(PaletteCommand(id: "dashboard.open", title: "Dashboard: Open") { [weak owner] in owner?.openDashboard() })
@@ -552,13 +557,22 @@ extension PaletteController {
     /// Shows a theme in front while the arrows move through the list; `endPreview` puts the first one back.
     func preview(theme id: String) {
         if themeBefore == nil { themeBefore = style.settings.themeID }
-        style.select(id)
+        showTheme(id)
     }
 
     func endPreview() {
         guard let before = themeBefore else { return }
         themeBefore = nil
-        style.select(before)
+        showTheme(before)
+    }
+
+    /// Part 22, card A2206 (follow-up 2 of A2202). A theme shown while the arrows move, not picked: the Notion theme's
+    /// preset (its layout, in `StyleModel.select`) runs only on the pick (Return or a click, `commit`), as on the web.
+    /// The layout is set back in the same turn, so nothing draws the other one in between.
+    private func showTheme(_ id: String) {
+        let layout = AppearanceSettings.current.layout
+        style.select(id)
+        AppearanceSettings.current.layout = layout
     }
 
     // MARK: Workspaces and machines
@@ -616,6 +630,8 @@ extension PaletteController {
                         aside: entry.machine == Self.thisMac ? nil : .text(entry.machine), checked: entry.workspace.workspaceID == current,
                         run: { [weak self] in
                             self?.close()
+                            // Card A2206: a workspace picked leaves Home.
+                            self?.owner?.home.leave()
                             self?.owner?.work?.show(workspaceID: entry.workspace.workspaceID, onHost: entry.hostID)
                         })
                 }

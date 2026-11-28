@@ -1,6 +1,6 @@
 import Foundation
 
-// The 21 themes of the web, copied from `themes` in theme-explorer.tsx.
+// The 22 themes of the web, copied from `themes` in theme-explorer.tsx.
 
 extension RGB {
     /// A color from `0xrrggbb`. It cannot fail, so the catalog needs no hex that reads.
@@ -250,6 +250,19 @@ extension Themes {
                 accent: RGB.literal(0x88dc98)
             ),
             display: .jetbrains, ui: nil
+        ),
+        // Notion's own dark theme: its warm greys (the page darker than the frame around it), flush panels, quiet tabs, one blue.
+        ThemeDef(
+            id: "notion", name: "Notion", note: "Notion's warm greys, flush panels and quiet tabs with a line under the one in front.", shape: .notion,
+            colors: ThemeColors(
+                window: RGB.literal(0x252525),
+                sheet: RGB.literal(0x191919),
+                raised: RGB.literal(0x262626),
+                text: RGB.literal(0xd4d4d4),
+                soft: RGB.literal(0x9b9b9b),
+                accent: RGB.literal(0x2383e2)
+            ),
+            display: .system, ui: nil
         ),
         ThemeDef(
             id: "affect", name: "Affect", note: "affectUI's near-black, soft 16 px cards, Inter and one blue.", shape: .affect,
