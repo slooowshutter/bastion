@@ -151,8 +151,12 @@ fi
 
 # --mac. The old app goes first: it would start its engine again.
 support="$HOME/Library/Application Support"
-osascript -e "tell application id \"$old_prefix.mac\" to quit" > /dev/null 2>&1 || true
+# Only a running app is asked: a `tell` to an app that does not run starts it.
+osascript -e "if application id \"$old_prefix.mac\" is running then tell application id \"$old_prefix.mac\" to quit" > /dev/null 2>&1 || true
 for _ in $(seq 100); do pgrep -f "/Applications/$Old.app/" > /dev/null || break; sleep 0.1; done
+if pgrep -f "/Applications/$Old.app/" > /dev/null; then
+    echo "move-to-bastion: the old app did not quit: quit it, then run this again" >&2; exit 1
+fi
 bash -s -- "$old" "$Old" "$old_prefix" \
     "$support/$Old/local" "$support/Bastion/local" \
     "$old_prefix.local" "$old_prefix.local.keeper" \
