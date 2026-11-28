@@ -43,7 +43,7 @@ CREATE TABLE mcp_tool (
     position     INTEGER NOT NULL,
     -- The name that the server gave.
     tool         TEXT NOT NULL,
-    -- The name of the hub, without `mcp__bastion__` (CONTRACTS-4.md 5.1).
+    -- The name of the hub, without `mcp__pitwall__` (CONTRACTS-4.md 5.1).
     -- NULL: the tool is left out of the hub (an empty name, or a clash).
     -- UNIQUE below allows many NULLs.
     hub_name     TEXT,

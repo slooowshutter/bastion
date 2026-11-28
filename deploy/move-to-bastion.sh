@@ -113,6 +113,19 @@ for w in "$new_root"/w/*/; do
     [ -f "$w/.git" ] && { git -C "$w" worktree repair > /dev/null 2>&1 || say "git worktree repair failed in $w"; }
 done
 
+# 5b. The checkpoints and moves of chats are refs of each project: refs/<old>/
+# becomes refs/bastion/, or the engine would not find them.
+if [ -f "$new_root/state/bastion.db" ]; then
+    sqlite3 "$new_root/state/bastion.db" "select main_path from project where kind = '\''git'\''" | while IFS= read -r repo; do
+        [ -d "$repo" ] || continue
+        count="$(git -C "$repo" for-each-ref "refs/$old/" | grep -c . || true)"
+        [ "$count" = 0 ] && continue
+        git -C "$repo" for-each-ref --format="%(objectname) %(refname)" "refs/$old/" | while read -r sha ref; do
+            printf "update refs/bastion/%s %s\ndelete %s %s\n" "${ref#refs/"$old"/}" "$sha" "$ref" "$sha"
+        done | git -C "$repo" update-ref --stdin && say "moved $count refs in $repo" || say "the refs of $repo did not move"
+    done
+fi
+
 # 6. Claude Code keeps the history of a folder under its path: it follows the root.
 for dir in "$HOME/.claude/projects/$claude_old" "$HOME/.claude/projects/$claude_old"-*; do
     [ -d "$dir" ] || continue

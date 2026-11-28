@@ -33,6 +33,8 @@ WORD = re.compile(OLD, re.IGNORECASE)
 # The Swift prefix of the protocol types (`option swift_prefix`), PW for the old name.
 PREFIX = re.compile(r"\bPW(?=[A-Z][a-z0-9])")
 PREFIX_FILES = (".swift", ".md", ".proto")
+# A migration that ran is never changed, not even a comment (the gate checks it).
+FROZEN = ("engine/migrations/",)
 
 
 def word(match):
@@ -50,7 +52,7 @@ def rename_text(text, path):
     text = WORD.sub(word, text)
     if path.endswith(PREFIX_FILES):
         text = PREFIX.sub("BN", text)
-        text = text.replace('swift_prefix = "PW"', 'swift_prefix = "BN"')
+    text = text.replace('swift_prefix = "PW"', 'swift_prefix = "BN"')
     return text
 
 
@@ -83,7 +85,7 @@ def main():
             except UnicodeDecodeError:
                 print(f"skipped, not UTF-8: {path}", file=sys.stderr)
                 text = None
-            if text is not None:
+            if text is not None and not path.startswith(FROZEN):
                 new = rename_text(text, path)
                 if new != text:
                     if check:
