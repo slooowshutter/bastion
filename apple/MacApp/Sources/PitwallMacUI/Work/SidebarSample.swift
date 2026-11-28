@@ -34,7 +34,7 @@ enum SidebarSample {
 extension DockWindowController {
     /// The fixture's window with the stages of card A1711's state `stage` ("building" puts Standings tie-break in
     /// progress, as the web's picture has it) and the sample's lines.
-    func showSidebarSample(stage: String = "building", now: Date = Date()) {
+    public func showSidebarSample(stage: String = "building", now: Date = Date()) {
         showStageSample(stage, now: now)
         guard let work, let workShell else { return }
         let hosts = work.hosts

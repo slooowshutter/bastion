@@ -246,7 +246,7 @@ private struct HomeAgentRow: View {
     @ViewBuilder
     private var placeWatch: some View {
         if let key, let token {
-            HomePlace(model: model, key: key, token: token, registered: model.needsYou.shown[key]?.token == token)
+            HomeRowPlace(model: model, key: key, token: token, registered: model.needsYou.shown[key]?.token == token)
         }
     }
 
@@ -281,7 +281,7 @@ private struct HomeTestRow: View {
                         .accessibilityIdentifier(HomeOverviewID.button("\(key).works"))
                 }
             }
-            .background(HomePlace(model: model, key: key, token: token, registered: registered))
+            .background(HomeRowPlace(model: model, key: key, token: token, registered: registered))
             .background(HomeSeen(model: model, key: key, token: token, part: .buttons, registered: registered))
         }
     }
@@ -342,7 +342,7 @@ private struct HomeToDoRow: View {
                     }
                 }
             }
-            .background(HomePlace(model: model, key: key, token: token, registered: registered))
+            .background(HomeRowPlace(model: model, key: key, token: token, registered: registered))
             .background(HomeSeen(model: model, key: key, token: token, part: .buttons, registered: registered))
         }
     }
@@ -591,7 +591,7 @@ private struct HomeDrawn<Content: View>: View {
 
 /// Where a row's buttons are in the page's scrolled content (card A959d): a row that moves waits its delay again.
 /// `registered`: the card is in the model's cards shown; a place told before that was dropped, so it is told again.
-private struct HomePlace: View {
+private struct HomeRowPlace: View {
     let model: DashboardModel
     let key: String
     let token: UUID

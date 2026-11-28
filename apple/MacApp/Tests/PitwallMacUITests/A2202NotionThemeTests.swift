@@ -160,11 +160,13 @@ private final class A2202Bar: NSView {
         #expect(tokens.shape == .notion && tokens.split == .line && tokens.panelRadius == 0)
         let png = try scene.png()
         try png.write(to: shotsDir.appendingPathComponent("a2202-dock.png"))
-        // The tab in front of each group: no fill, and the line on the line under the tabs.
+        // The tab in front of each group: no fill, and the line on the line under the tabs: in the text color in the
+        // group that holds the keyboard (the chats, in the fixture), in the quiet color in the others (card A2206).
         for panel in ["workspaces", "chat:chat-tie-rule", "changes", "term:t-tests"] {
             let tab = try scene.tabRect(panel)
             let foot = tab.maxY + tokens.tabBlock
-            #expect(close(try scene.color(in: png, atDock: CGPoint(x: tab.midX, y: foot - 1)), tokens.text.color()), "\(panel)")
+            let line = panel.hasPrefix("chat:") ? tokens.text.color() : tokens.soft.color()
+            #expect(close(try scene.color(in: png, atDock: CGPoint(x: tab.midX, y: foot - 1)), line), "\(panel)")
             #expect(close(try scene.color(in: png, atDock: CGPoint(x: tab.minX + 3, y: tab.minY + 2)), tokens.frame.color()), "\(panel)")
         }
         // A tab behind has none.
