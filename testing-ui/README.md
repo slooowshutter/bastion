@@ -96,3 +96,11 @@ One tour of the live app: the real v11 window runs in a frame that stays on scre
 ## The Dashboard (`/dashboard`, and a tab of the dock)
 
 Every workspace, agent and Mac on one page, built from affectUI's blocks (`components/ui/`, copied unchanged by `scripts/aui-sync.mjs`) wearing the app's theme (`app/dashboard/aui-theme.tsx`). `app/dashboard/CONVENTIONS.md` says how a page is built. The theme "Affect" in the theme picker is affectUI's own dark palette, corners and face.
+
+## The phone (`/phone`)
+
+Five designs of the iPhone app, each a different way to move through it (an inbox, a Claude-style drawer, a dashboard deck, messaging threads, a pit wall with a bottom sheet). The same workspaces, chats and approvals as the app's sample (`apple/PhoneApp/.../SamplePhoneData.swift`), plus what the app lacks: the Dashboard, archive by swipe with undo, a better way to switch chats than the tab row.
+
+- `/phone` shows one design in an iPhone with what it is about; ← → or the list switch. `?v=p3` opens one, `&bare` shows the phone alone.
+- `app/phone/data.ts` the fake world, `state.tsx` what the owner does (archive, approve, send…), shared by all five, `kit.tsx` the phone frame and the swipe row. `variants/p1-…p5-…tsx` one design per file.
+- `node scripts/phone-shot.mjs p2 [steps.json]`: screenshots in `shots/phone/` (needs the dev server; `PORT` if not 41150).
