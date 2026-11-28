@@ -1,6 +1,6 @@
 # A957: what the screen watcher found
 
-The watcher is in `apple/MacApp/Tests/PitwallMacUITests/A957ScreenWatcher.swift`. `keepTheMainLoop()` installs it once for the run, the first time a test hosts a view. A window counts as seen when it is ordered in, has an alpha above 0, is more than 2 points each way, and lies on a display. Each finding is an issue at once. Inside the test that caused it, the issue is that test's; otherwise its message names the test, and the run fails as «unknown». The process's last lines say what it read, what it cost, which tests ordered windows in, and which tests asked for the focus.
+The watcher is in `apple/MacApp/Tests/BastionMacUITests/A957ScreenWatcher.swift`. `keepTheMainLoop()` installs it once for the run, the first time a test hosts a view. A window counts as seen when it is ordered in, has an alpha above 0, is more than 2 points each way, and lies on a display. Each finding is an issue at once. Inside the test that caused it, the issue is that test's; otherwise its message names the test, and the run fails as «unknown». The process's last lines say what it read, what it cost, which tests ordered windows in, and which tests asked for the focus.
 
 It looks in four ways:
 

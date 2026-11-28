@@ -4,16 +4,16 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{COPY_FILE_MAX_BYTES, COPY_FILES_MAX};
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::{COPY_FILE_MAX_BYTES, COPY_FILES_MAX};
+use bastion_protocol::pb::ErrorCode;
 use tracing::warn;
 
 use crate::helpers::{is_in_the_way, open_below, open_folder, temp_beside, write_via_at};
 
 /// Folder names that a command can build again (ARCHITECTURE.md 22.6). The
 /// copy list never searches inside them. The list is `REBUILD_FOLDERS`.
-pub const REBUILDABLE_DEFAULT: [&str; 11] = pitwall_core::limits::REBUILD_FOLDERS;
+pub const REBUILDABLE_DEFAULT: [&str; 11] = bastion_core::limits::REBUILD_FOLDERS;
 
 /// What one copy step works with. Every path is relative, with `/`.
 #[derive(Debug, Clone, Default)]

@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb;
+use bastion_core::EngineError;
+use bastion_protocol::pb;
 
 use crate::engine::{Engine, now_ms};
 use crate::tool_memory::ChatFacts;
@@ -38,7 +38,7 @@ impl Engine {
         };
         self.store(|s| {
             if s.agent(&set.agent)?.is_none() {
-                return Err(pitwall_store::StoreError::NotFound(format!("no agent {}", set.agent)));
+                return Err(bastion_store::StoreError::NotFound(format!("no agent {}", set.agent)));
             }
             s.set_approval_mode(&set.agent, mode, now_ms())
         })?;

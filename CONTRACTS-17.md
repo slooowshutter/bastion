@@ -1,4 +1,4 @@
-# Pitwall: contract of part 17, daily use
+# Bastion: contract of part 17, daily use
 
 **What it builds.** What the owner needs to work in Bastion every day instead of Conductor (notes `notes/2026-11-25-owner-notes-daily-use.md`, du-1 to du-5). Wave 1 fixes the daily loop of the owner's own workflow (new workspace, chat, diff, PR, archive): nothing waits in silence (section 2), every long wait shows its steps (section 3), and the first run asks for nothing that the Mac already has (section 4). Wave 2 (sections 6 and after) gives each workspace its stage and what is left before merge (`docs/TODO.md` 35) and makes "Needs you" (`docs/TODO.md` 30) a page.
 
@@ -6,11 +6,11 @@
 
 **Protocol rules** (as parts 9 to 12): the new arm `HostEvent.command_steps` (32) is at the end of its `oneof`, protocol 2 only (CONTRACTS-7.md 6.5). A connection of version 1 never gets it (`HostNumbers::number` in `engine/net/src/version.rs` skips it, as the pairing arms).
 
-**Words.** Every text a person reads says Bastion, never Pitwall (the owner, 21 Nov). The code keeps the name Pitwall.
+**Words.** Every text a person reads says Bastion (the owner, 21 Nov). Since 28 Nov the code, the files and the IDs say Bastion too.
 
 ## 1. Limits
 
-Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Sources/PitwallKit/Limits.swift` (by the lead).
+Written once in `engine/core/src/limits.rs` and once in `apple/BastionKit/Sources/BastionKit/Limits.swift` (by the lead).
 
 | Name | Value | What |
 |---|---|---|
@@ -30,7 +30,7 @@ On 20 and 23 Nov every git call of the engine into `~/Documents` waited for a ma
 ### 2.2 The engine (E1701)
 
 1. **Look before git.** Before the listing of the places below a workspace for a Claude start (`claude_below`, CONTRACTS-5.md 5.10), before the checkpoint before a prompt (`deliver` in `engine/work/src/chats.rs`, through `engine/work/src/chats/checkpoints.rs`) and before `diff_workspace` (`engine/work/src/review.rs`), the engine looks at the worktree folder and at the git folder of its project's main clone with `check_folder_access` (`engine/work/src/engine.rs`, CONTRACTS-2.md 5.3b; its table joins looks, so a poll every `LIST_POLL_INTERVAL` starts no new thread while one waits).
-2. **A look that fails** ends the command at once with the error of the look (its text says where to allow `pitwalld`, and holds no path of the host). For the diff: that error, not "git could not make the diff". For the checkpoint: no git call runs; the warning notice of the checkpoint says "The checkpoint before this prompt could not be made: " and the text of the look; the prompt is delivered as today after a failed checkpoint.
+2. **A look that fails** ends the command at once with the error of the look (its text says where to allow `bastiond`, and holds no path of the host). For the diff: that error, not "git could not make the diff". For the checkpoint: no git call runs; the warning notice of the checkpoint says "The checkpoint before this prompt could not be made: " and the text of the look; the prompt is delivered as today after a failed checkpoint.
 3. **A git call that fails** gives its cause to the app. The diff's error and the checkpoint's notice end with ": " and the last non-empty line of git's stderr, with the worktree folder written as "the workspace" and the home folder as `~`, cut to 300 bytes at a character boundary. The engine's log keeps the whole stderr as today.
 4. Tests `e1701_`: a look that fails ends the diff and the checkpoint within `FOLDER_ACCESS_WAIT` plus 1 s (a test look that never answers, as the tests of 5.3b do) and starts no git process; the texts of rules 2 and 3; a path of the host never in a text; a diff and a checkpoint that work are unchanged.
 
@@ -107,7 +107,7 @@ The app keeps the latest `CommandSteps` of each command in `HostState.commandSte
      ✔ copied .env, .env.local, ios/GoogleService-Info.plist (3 files)
      ✔ linked .turbo to the main folder
      ✔ made .context
-     ✔ ports 41020 to 41029 (PITWALL_PORT=41020)
+     ✔ ports 41020 to 41029 (BASTION_PORT=41020)
    ▶ Setup
    ```
 
@@ -117,7 +117,7 @@ The app keeps the latest `CommandSteps` of each command in `HostState.commandSte
 
 ### 3.4 Add a project, with its steps (A1703)
 
-1. While a clone runs, the sheet shows the steps of 3.2 in place of a grey button: a mark for each state (the `DialogMark` of "Add a machine": run, ok, fail, pending), its name, the detail line under the running step, its time at the right in monospaced digits. The row of "Add a machine" (`AddMachineListRow`) moves to a shared file `apple/MacApp/Sources/PitwallMacUI/Dock/StepList.swift` and both sheets use it.
+1. While a clone runs, the sheet shows the steps of 3.2 in place of a grey button: a mark for each state (the `DialogMark` of "Add a machine": run, ok, fail, pending), its name, the detail line under the running step, its time at the right in monospaced digits. The row of "Add a machine" (`AddMachineListRow`) moves to a shared file `apple/MacApp/Sources/BastionMacUI/Dock/StepList.swift` and both sheets use it.
 2. A failed step shows its cause in red under it, and the sheet's button becomes "Try again".
 3. "Open a folder" and "New project" keep their single answer, with "Working…" on the button while they run.
 
@@ -204,7 +204,7 @@ A workspace's progress leaves the snapshot when the workspace is removed (its `w
 
 ### 6.3 `WorkStore` (written by the lead)
 
-`WorkState.progress: [String: PWWorkspaceProgress]`, by `workspace_id`: filled from the snapshot, replaced by each `workspace_progress_upserted`, removed with its workspace.
+`WorkState.progress: [String: BNWorkspaceProgress]`, by `workspace_id`: filled from the snapshot, replaced by each `workspace_progress_upserted`, removed with its workspace.
 
 ## 7. The progress of a workspace (E1712)
 

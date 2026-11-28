@@ -8,9 +8,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{MACHINE_TURN_STEP, MACHINE_TURN_WAIT, RESTART_SEND_TIMEOUT, RESTART_STALL};
-use pitwall_protocol::pb;
+use bastion_core::EngineError;
+use bastion_core::limits::{MACHINE_TURN_STEP, MACHINE_TURN_WAIT, RESTART_SEND_TIMEOUT, RESTART_STALL};
+use bastion_protocol::pb;
 
 use super::runner::MachineRunner;
 use crate::engine::now_ms;

@@ -1,12 +1,12 @@
-//! Card E12. `pitwall doctor`: the first checks (ARCHITECTURE.md section 13,
+//! Card E12. `bastion doctor`: the first checks (ARCHITECTURE.md section 13,
 //! item 7). CONTRACTS.md section 9.2 lists them.
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use pitwall_core::{Paths, limits};
-use pitwall_protocol::pb;
-use pitwall_work::agent_check;
+use bastion_core::{Paths, limits};
+use bastion_protocol::pb;
+use bastion_work::agent_check;
 
 use crate::tool;
 
@@ -42,7 +42,7 @@ pub async fn run_checks_part3(paths: &Paths) -> Vec<Check> {
 /// those of `run_checks_part3`, in this order: `codex`, then `opencode`.
 /// `home` is the home folder of the host user (the config folders of the
 /// Codex accounts are under it, 13.1). The tool adds the call to its
-/// `doctor` command (`bin/pitwall.rs`) when this card is built.
+/// `doctor` command (`bin/bastion.rs`) when this card is built.
 ///
 /// Each check, for the built-in entry of that name (3.2: `codex` with the
 /// command `codex`, `opencode` with `opencode`):
@@ -70,7 +70,7 @@ pub async fn run_checks_part5(paths: &Paths, home: &Path) -> Vec<Check> {
     let settings = read_settings(&paths.settings_file()).await;
     let mut checks = Vec::new();
     // `codex`, then `opencode`: the order of 3.2.
-    for agent in pitwall_store::agents::built_in_agents() {
+    for agent in bastion_store::agents::built_in_agents() {
         if matches!(agent.agent_id.as_str(), "codex" | "opencode") {
             checks.push(program_check(paths, home, &agent, settings.clone()).await);
         }
@@ -139,7 +139,7 @@ async fn status_of(agent: &pb::Agent, account: &str, program: &Path, engine: &[(
 async fn codex_accounts(paths: &Paths) -> Vec<String> {
     let store = paths.store();
     let read =
-        tokio::task::spawn_blocking(move || pitwall_store::Store::open_read_only(&store).and_then(|store| store.organizations())).await;
+        tokio::task::spawn_blocking(move || bastion_store::Store::open_read_only(&store).and_then(|store| store.organizations())).await;
     let mut accounts = vec!["a".to_string()];
     match read {
         Ok(Ok(organizations)) => {
@@ -244,7 +244,7 @@ fn secrets_count(bytes: &[u8]) -> Option<usize> {
 }
 
 /// The check `host-key` (CONTRACTS-7.md 3.1, 8.2): it passes when
-/// `state/host_key.p8` (`pitwall_net::keys::key_file`) is missing (the next
+/// `state/host_key.p8` (`bastion_net::keys::key_file`) is missing (the next
 /// start of the engine makes it), or has mode 0600 and parses as a host key
 /// (`HostKey::from_pkcs8`); the detail then holds the fingerprint of its
 /// public key (64 lower-case hex characters). It fails, with what is wrong,
@@ -254,7 +254,7 @@ fn secrets_count(bytes: &[u8]) -> Option<usize> {
 /// checks.
 pub fn check_host_key(paths: &Paths) -> Check {
     const NAME: &str = "host-key";
-    let file = pitwall_net::keys::key_file(&paths.state());
+    let file = bastion_net::keys::key_file(&paths.state());
     let meta = match std::fs::symlink_metadata(&file) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -276,7 +276,7 @@ pub fn check_host_key(paths: &Paths) -> Check {
         Ok(bytes) => bytes,
         Err(error) => return failed(NAME, format!("the host key file {}: {error}", file.display())),
     };
-    match pitwall_net::keys::HostKey::from_pkcs8(&bytes) {
+    match bastion_net::keys::HostKey::from_pkcs8(&bytes) {
         Ok(key) => check(
             NAME,
             true,
@@ -293,16 +293,16 @@ pub fn check_host_key(paths: &Paths) -> Check {
 /// asks the vendor nothing: it uses no usage of an account.
 // ponytail: the PATH of this command, as for `tools`.
 async fn claude(paths: &Paths) -> Check {
-    let program = match pitwall_work::chats::claude_program(paths) {
+    let program = match bastion_work::chats::claude_program(paths) {
         Ok(program) => program,
         Err(error) => return failed("claude", format!("{}. No chat can run", error.message)),
     };
-    let run = pitwall_work::tools::run(
+    let run = bastion_work::tools::run(
         Path::new(&program),
         &["--version"],
         Path::new("/"),
         &[],
-        pitwall_core::limits::TOOL_TIMEOUT,
+        bastion_core::limits::TOOL_TIMEOUT,
     )
     .await;
     match run {
@@ -321,13 +321,13 @@ async fn claude(paths: &Paths) -> Check {
 // ponytail: every journal is read in full. A check of the newest segment
 // only when the chats of a host make this slow.
 fn chats(paths: &Paths) -> Check {
-    let chats = match pitwall_store::Store::open_read_only(&paths.store()).and_then(|store| store.chats()) {
+    let chats = match bastion_store::Store::open_read_only(&paths.store()).and_then(|store| store.chats()) {
         Ok(chats) => chats,
         Err(error) => return failed("chats", error),
     };
     let (mut records, mut faults) = (0, Vec::new());
     for chat in &chats {
-        match pitwall_work::chats::check_journal(&paths.chat(&chat.chat_id)) {
+        match bastion_work::chats::check_journal(&paths.chat(&chat.chat_id)) {
             Ok((count, 0)) => records += count,
             Ok((_, torn)) => faults.push(format!(
                 "the journal of chat {} has {torn} bytes that are no record at its end",
@@ -361,15 +361,15 @@ fn store(paths: &Paths) -> Check {
             format!("no store at {}. Did an engine of part 2 ever run on this root?", path.display()),
         );
     }
-    let read = pitwall_store::Store::open_read_only(&path).and_then(|store| Ok((store.version()?, store.check_newer())));
+    let read = bastion_store::Store::open_read_only(&path).and_then(|store| Ok((store.version()?, store.check_newer())));
     match read {
-        Ok((version, _)) if version == pitwall_store::SCHEMA_VERSION => check("store", true, format!("the store has version {version}")),
-        Ok((version, Ok(()))) if version > pitwall_store::SCHEMA_VERSION => check(
+        Ok((version, _)) if version == bastion_store::SCHEMA_VERSION => check("store", true, format!("the store has version {version}")),
+        Ok((version, Ok(()))) if version > bastion_store::SCHEMA_VERSION => check(
             "store",
             true,
             format!(
                 "the store has version {version}, from a newer build. Its changes after version {} only add: this build uses it as it is",
-                pitwall_store::SCHEMA_VERSION
+                bastion_store::SCHEMA_VERSION
             ),
         ),
         Ok((_, Err(error))) => failed("store", error),
@@ -377,7 +377,7 @@ fn store(paths: &Paths) -> Check {
             "store",
             format!(
                 "the store has version {version}, and this build knows version {}",
-                pitwall_store::SCHEMA_VERSION
+                bastion_store::SCHEMA_VERSION
             ),
         ),
         Err(error) => failed("store", error),
@@ -396,7 +396,7 @@ async fn keeper(paths: &Paths) -> Check {
         );
     }
     let asked = async {
-        let client = pitwall_term::keeper::KeeperClient::connect(&socket).await?;
+        let client = bastion_term::keeper::KeeperClient::connect(&socket).await?;
         client.list().await
     };
     match asked.await {
@@ -410,7 +410,7 @@ async fn keeper(paths: &Paths) -> Check {
 
 /// No orphan of CONTRACTS-2.md 6.6. Nothing is ever deleted for one.
 fn workspaces(paths: &Paths) -> Check {
-    let store = match pitwall_store::Store::open_read_only(&paths.store()) {
+    let store = match bastion_store::Store::open_read_only(&paths.store()) {
         Ok(store) => store,
         Err(error) => return failed("workspaces", error),
     };
@@ -418,7 +418,7 @@ fn workspaces(paths: &Paths) -> Check {
         Ok(all) => all.len(),
         Err(error) => return failed("workspaces", error),
     };
-    let orphans = pitwall_work::engine::Engine::orphans_of(&store, paths);
+    let orphans = bastion_work::engine::Engine::orphans_of(&store, paths);
     if orphans.is_empty() {
         check("workspaces", true, format!("{count} workspaces, no orphan"))
     } else {
@@ -429,7 +429,7 @@ fn workspaces(paths: &Paths) -> Check {
 // ------------------------------------------------------------- part 8
 
 /// The checks that part 8 adds (CONTRACTS-8.md 6.1, 7.10, 13): `service`
-/// and `moves`, after the others. Every `pitwall doctor` runs this; until
+/// and `moves`, after the others. Every `bastion doctor` runs this; until
 /// card E810 is built it gives no check (a hook on the path of every
 /// doctor is never `not_built`). Card E810 makes it
 /// `vec![check_service(paths, &ServicePrograms::default()).await,
@@ -507,7 +507,7 @@ pub async fn check_service(paths: &Paths, programs: &ServicePrograms) -> Check {
 }
 
 /// The labels or units of `state/service.json`, each in the form of 5.3 for
-/// its role: Mac `dev.pitwall.<role>` and Linux `pitwall-<role>.service`,
+/// its role: Mac `com.marclamy.bastion.<role>` and Linux `bastion-<role>.service`,
 /// each with an optional suffix of 1 to 16 characters of `[a-z0-9]` (joined
 /// by `.` on a Mac, by `-` on Linux). The engine and the Keeper differ.
 fn service_names(text: &str) -> Result<(String, String), String> {
@@ -530,9 +530,9 @@ fn service_names(text: &str) -> Result<(String, String), String> {
 
 fn is_label(name: &str, role: &str, mac: bool) -> bool {
     let (base, joint, tail) = if mac {
-        (format!("dev.pitwall.{role}"), '.', "")
+        (format!("com.marclamy.bastion.{role}"), '.', "")
     } else {
-        (format!("pitwall-{role}"), '-', ".service")
+        (format!("bastion-{role}"), '-', ".service")
     };
     let Some(rest) = name.strip_suffix(tail).and_then(|n| n.strip_prefix(base.as_str())) else {
         return false;
@@ -544,7 +544,7 @@ fn is_label(name: &str, role: &str, mac: bool) -> bool {
 }
 
 /// What a program that exited with a status other than `known` said.
-fn said_status(done: &pitwall_work::tools::ToolRun, known: &[i32]) -> String {
+fn said_status(done: &bastion_work::tools::ToolRun, known: &[i32]) -> String {
     match done.status {
         Some(code) if known.contains(&code) => "is not there".to_string(),
         other => {
@@ -565,7 +565,7 @@ async fn job_alive(programs: &ServicePrograms, name: &str) -> (bool, String) {
         (&programs.systemctl, args.to_vec())
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match pitwall_work::tools::run(program, &args, Path::new("/"), &[], limits::TOOL_TIMEOUT).await {
+    match bastion_work::tools::run(program, &args, Path::new("/"), &[], limits::TOOL_TIMEOUT).await {
         Ok(done) if done.success() => (true, if cfg!(target_os = "macos") { "loaded" } else { "active" }.to_string()),
         Ok(done) => (false, said_status(&done, if cfg!(target_os = "macos") { &[113] } else { &[3, 4] })),
         Err(error) => (false, format!("could not be asked: {}", error.message)),
@@ -576,7 +576,7 @@ async fn job_alive(programs: &ServicePrograms, name: &str) -> (bool, String) {
 async fn linger_on(programs: &ServicePrograms) -> (bool, String) {
     let user = rustix::process::getuid().as_raw().to_string();
     let args = ["show-user", user.as_str(), "-p", "Linger", "--value"];
-    match pitwall_work::tools::run(&programs.loginctl, &args, Path::new("/"), &[], limits::TOOL_TIMEOUT).await {
+    match bastion_work::tools::run(&programs.loginctl, &args, Path::new("/"), &[], limits::TOOL_TIMEOUT).await {
         Ok(done) if done.success() && done.stdout.trim() == "yes" => (true, "yes".to_string()),
         Ok(done) if done.success() => (false, format!("is {:?}, not yes", done.stdout.trim())),
         Ok(done) => (false, said_status(&done, &[])),
@@ -612,7 +612,7 @@ pub fn check_moves(paths: &Paths) -> Check {
         return check("moves", true, "0 old-copy, 0 kept-shared".to_string());
     }
     folders.sort();
-    let rows = match pitwall_store::Store::open_read_only(&paths.store()).and_then(|store| store.moves()) {
+    let rows = match bastion_store::Store::open_read_only(&paths.store()).and_then(|store| store.moves()) {
         Ok(rows) => rows,
         Err(error) => return failed("moves", format!("the rows of move cannot be read: {error}")),
     };
@@ -666,18 +666,18 @@ fn git_version(line: &str) -> Option<(u32, u32)> {
 // ponytail: the PATH of this command, not the one of the engine. Under
 // launchd the two can differ: the deploy script writes the PATH of the job.
 async fn tools() -> Check {
-    let tools = match pitwall_work::tools::Tools::find(&std::env::var("PATH").unwrap_or_default()) {
+    let tools = match bastion_work::tools::Tools::find(&std::env::var("PATH").unwrap_or_default()) {
         Ok(tools) => tools,
         Err(error) => return failed("tools", error),
     };
     let mut lines = Vec::new();
     for program in [&tools.git, &tools.gh] {
-        let run = pitwall_work::tools::run(
+        let run = bastion_work::tools::run(
             program,
             &["--version"],
             std::path::Path::new("/"),
             &[],
-            pitwall_core::limits::TOOL_TIMEOUT,
+            bastion_core::limits::TOOL_TIMEOUT,
         )
         .await;
         match run {
@@ -853,26 +853,26 @@ mod tests {
 
     #[test]
     fn e810_labels_follow_5_3_for_each_role() {
-        assert!(is_label("dev.pitwall.engine", "engine", true));
-        assert!(is_label("dev.pitwall.keeper.p8", "keeper", true));
-        assert!(!is_label("dev.pitwall.keeper", "engine", true), "the roles differ");
+        assert!(is_label("com.marclamy.bastion.engine", "engine", true));
+        assert!(is_label("com.marclamy.bastion.keeper.p8", "keeper", true));
+        assert!(!is_label("com.marclamy.bastion.keeper", "engine", true), "the roles differ");
         assert!(!is_label("com.apple.Finder", "engine", true));
-        assert!(!is_label("dev.pitwall.engine.a/b", "engine", true));
-        assert!(!is_label(&format!("dev.pitwall.engine.{}", "a".repeat(17)), "engine", true));
-        assert!(is_label("pitwall-engine.service", "engine", false));
-        assert!(is_label("pitwall-keeper-p8.service", "keeper", false));
-        assert!(!is_label("default.target", "engine", false), "not a unit of Pitwall");
-        assert!(!is_label("pitwall-engine", "engine", false), "no .service");
-        assert!(!is_label("pitwall-engine.service", "keeper", false), "the roles differ");
-        assert!(!is_label("pitwall-engine-.service", "engine", false));
+        assert!(!is_label("com.marclamy.bastion.engine.a/b", "engine", true));
+        assert!(!is_label(&format!("com.marclamy.bastion.engine.{}", "a".repeat(17)), "engine", true));
+        assert!(is_label("bastion-engine.service", "engine", false));
+        assert!(is_label("bastion-keeper-p8.service", "keeper", false));
+        assert!(!is_label("default.target", "engine", false), "not a unit of Bastion");
+        assert!(!is_label("bastion-engine", "engine", false), "no .service");
+        assert!(!is_label("bastion-engine.service", "keeper", false), "the roles differ");
+        assert!(!is_label("bastion-engine-.service", "engine", false));
     }
 
     #[test]
     fn e810_service_names_refuse_one_name_for_both_roles_and_extra_text() {
         let (engine, keeper) = if cfg!(target_os = "macos") {
-            ("dev.pitwall.engine", "dev.pitwall.keeper")
+            ("com.marclamy.bastion.engine", "com.marclamy.bastion.keeper")
         } else {
-            ("pitwall-engine.service", "pitwall-keeper.service")
+            ("bastion-engine.service", "bastion-keeper.service")
         };
         let ok = service_names(&format!(r#"{{"engine": "{engine}", "keeper": "{keeper}", "more": 1}}"#));
         assert_eq!(ok, Ok((engine.to_string(), keeper.to_string())));
@@ -904,7 +904,7 @@ mod tests {
     #[test]
     fn e12_the_nearest_existing_folder_walks_up() {
         let dir = std::env::temp_dir();
-        let missing = dir.join("pitwall-e12-no-such-folder/x/y");
+        let missing = dir.join("bastion-e12-no-such-folder/x/y");
         assert_eq!(nearest_existing(&missing), Some(dir));
     }
 
@@ -926,11 +926,11 @@ mod tests {
             r#"{"agent_paths":{"codex":"/bin/sh","opencode":"/no/such/opencode"}}"#,
         )
         .expect("settings");
-        let store = pitwall_store::Store::open(&paths.store(), 1).expect("store");
+        let store = bastion_store::Store::open(&paths.store(), 1).expect("store");
         let mut organization = store.first_organization().expect("the first organization");
         for name in ["b", "b"] {
             organization.accounts.push(pb::AgentAccount {
-                account_id: pitwall_protocol::ids::new_id(),
+                account_id: bastion_protocol::ids::new_id(),
                 agent: "codex".into(),
                 name: name.into(),
             });
@@ -948,7 +948,7 @@ mod tests {
 
     #[test]
     fn e12_a_missing_state_folder_fails_with_a_cause() {
-        let paths = Paths::new("/pitwall-e12-no-such-root");
+        let paths = Paths::new("/bastion-e12-no-such-root");
         let found = state_folder(&paths);
         assert!(!found.ok);
         assert!(found.detail.contains("state"));
@@ -970,7 +970,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let paths = Paths::new(dir.path());
         std::fs::create_dir_all(paths.state()).expect("state");
-        let file = pitwall_net::keys::key_file(&paths.state());
+        let file = bastion_net::keys::key_file(&paths.state());
         std::fs::write(&file, e706_host_pkcs8()).expect("write");
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).expect("mode");
         let found = check_host_key(&paths);
@@ -983,7 +983,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let paths = Paths::new(dir.path());
         std::fs::create_dir_all(paths.state()).expect("state");
-        let file = pitwall_net::keys::key_file(&paths.state());
+        let file = bastion_net::keys::key_file(&paths.state());
         std::os::unix::fs::symlink("/no/such/host_key.p8", &file).expect("link");
         let found = check_host_key(&paths);
         assert!(!found.ok, "a dangling link is not a missing file: {}", found.detail);
@@ -998,7 +998,7 @@ mod tests {
         let target = paths.state().join("real_key.p8");
         std::fs::write(&target, e706_host_pkcs8()).expect("write");
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).expect("mode");
-        let file = pitwall_net::keys::key_file(&paths.state());
+        let file = bastion_net::keys::key_file(&paths.state());
         std::os::unix::fs::symlink(&target, &file).expect("link");
         let found = check_host_key(&paths);
         assert!(!found.ok, "a link fails even to a good key: {}", found.detail);
@@ -1034,8 +1034,8 @@ mod tests {
     #[test]
     fn e1902_the_store_check_of_an_older_build_on_a_newer_store() {
         let (_dir, paths) = e810_root();
-        drop(pitwall_store::Store::open(&paths.store(), 1).expect("store"));
-        let next = pitwall_store::SCHEMA_VERSION + 1;
+        drop(bastion_store::Store::open(&paths.store(), 1).expect("store"));
+        let next = bastion_store::SCHEMA_VERSION + 1;
         let newer = |additive: u8| {
             let sql = format!(
                 "INSERT OR REPLACE INTO schema_migrations VALUES ({next}, '0099_later.sql', 'ab', {additive}, 'newer', 1); PRAGMA user_version = {next};"

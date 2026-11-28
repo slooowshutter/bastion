@@ -5,7 +5,7 @@
 //! The arguments come from `codex::wire` (`chat_args`, `side_args`) and the
 //! sandbox profile from the engine: this file only starts what it is given.
 //! **The engine builds the environment of each process with one rule**,
-//! `agent_check::chat_env` of `pitwall-work` (card E61): the engine's own
+//! `agent_check::chat_env` of `bastion-work` (card E61): the engine's own
 //! `CODEX_` variables never reach the agent, and `CODEX_HOME` is set by the
 //! account or not at all. It starts the process with exactly that list
 //! (`AgentProcess::start_command`, `Side::start_command`). The tests of

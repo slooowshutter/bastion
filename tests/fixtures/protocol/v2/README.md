@@ -11,12 +11,12 @@ a replay reads `v2/` as it reads `v1/`. The recorder and the tests are in
 
 | File | SHA-256 |
 |---|---|
-| `pitwall.proto` | `6328901011bcc3d00903c4fffc104b10dd8f456652b2d3d7c05d2ab29b58b666` |
+| `bastion.proto` | `6328901011bcc3d00903c4fffc104b10dd8f456652b2d3d7c05d2ab29b58b666` |
 | `session.jsonl` | `0fecc72200d17c62ffaa920e6611dfb741b7beebbf43580626bae1186bfd8c9a` |
 | `expected-client.json` | `93cee33dc9468effccd32cf39974915eaebcc206e08bc7a378f8b218daf2e678` |
 | `engine/work/tests/support/record_claude.rs` | `ac4531efb2664ca81f588c17034b5f27418c8379788b6c4ef188a0897ea09a5f` |
 
-`pitwall.proto` is `proto/pitwall/v1/pitwall.proto` of the commit in
+`bastion.proto` is `proto/bastion/v1/bastion.proto` of the commit in
 `manifest.json`, byte for byte: the frozen schema of protocol 2.
 `manifest.json` holds the same four hashes, `"protocol":2` and the count of
 frames (188). The stand-in `claude` is the script of E701.
@@ -26,12 +26,12 @@ frames (188). The stand-in `claude` is the script of E701.
 The tests that run in the gate read these files only; none records.
 
 - `e713_frozen`: the hashes, the manifest, `expected-client.json` built
-  again from the session, every frame read with `pitwall.proto` here (a
+  again from the session, every frame read with `bastion.proto` here (a
   field number or an enum number that the schema lacks fails it), the
   versions, the fixed keys, every proof and signature (below), and no file
   that holds a leak (below).
 - `e713_session_is_complete`: every kind (below) that the session must hold.
-- `e713_record` records only when `PITWALL_RECORD_V2` names a new folder.
+- `e713_record` records only when `BASTION_RECORD_V2` names a new folder.
 
 ## Names: nothing of the machine that recorded
 
@@ -39,8 +39,8 @@ The recorder gives every name itself:
 
 - It ran this test binary again with an environment that it chose:
   `PATH` `/usr/bin:/bin:/usr/sbin:/sbin`, `HOME` `/var/empty`, `USER` and
-  `LOGNAME` `pitwall`, `SHELL` `/bin/sh`, `LANG` `en_US.UTF-8` and `PS1`
-  `pitwall$ `. The engine, the shell of the terminal and the stand-in
+  `LOGNAME` `bastion`, `SHELL` `/bin/sh`, `LANG` `en_US.UTF-8` and `PS1`
+  `bastion$ `. The engine, the shell of the terminal and the stand-in
   `claude` got that environment and no other.
 - The host is `Test Host`; its peers are all on the machine `test-machine`.
   The devices are `Test Desktop` (the token device), `Test Phone A` to
@@ -78,7 +78,7 @@ verifies with what the session shows, and `e713_frozen` checks each one:
 
 ## What the session holds
 
-The real engine (`pitwall_work::Engine`, as in 6.2), with a temp root, on a
+The real engine (`bastion_work::Engine`, as in 6.2), with a temp root, on a
 loopback WebSocket listener whose peers are all the owner, and on a local
 socket. 17 connections; `n` in brackets.
 
@@ -86,7 +86,7 @@ socket. 17 connections; `n` in brackets.
    WebSocket: `hello` of protocol 2 with `protocol_min` 1, `welcome` of
    protocol 2, `subscribe` `host` and its snapshot [1 to 4].
 2. A terminal: `open_terminal`, `subscribe` `term:<id>`, the snapshot and
-   the log, the input `echo pitwall-v2` and its output, `resize_terminal` to
+   the log, the input `echo bastion-v2` and its output, `resize_terminal` to
    100 by 30 [5 to 19].
 3. A chat: `create_chat`, `subscribe` `session:<id>`, `send_prompt`, the
    turn, `answer_approval` `ALLOW_ONCE`, the end of the turn [20 to 65].
@@ -128,10 +128,10 @@ socket. 17 connections; `n` in brackets.
    `set_push_key` with no key (push off) and `done` [165 to 168].
 9. A `ping` of connection 1 and its `pong` [169, 170]; the recorder cuts
    connection 1.
-10. Connection 17, `Test Desktop` again, as PitwallKit connects: `hello`,
+10. Connection 17, `Test Desktop` again, as BastionKit connects: `hello`,
     `welcome`, `subscribe` `host`, the terminal with its last position and
     the chat with its last `seq`, the answer of each, the input
-    `echo pitwall-v2-again` and its output, `close_terminal`, the last
+    `echo bastion-v2-again` and its output, `close_terminal`, the last
     output of the shell, `terminal_upserted` `EXITED`, the `stream_error`
     `NOT_FOUND`, `done` and `terminal_removed` [171 to 188].
 
@@ -145,8 +145,8 @@ sessions. The session must hold:
 
 - each arm of a `oneof` and each terminal frame that the session of `v1/`
   holds;
-- each field and each enum value that `pitwall.proto` here has and
-  `v1/pitwall.proto` has not, but the values of number 0 (`_UNSPECIFIED`),
+- each field and each enum value that `bastion.proto` here has and
+  `v1/bastion.proto` has not, but the values of number 0 (`_UNSPECIFIED`),
   which proto3 never puts on the wire.
 
 It fails with the name of each kind that the session lacks and that the
@@ -216,7 +216,7 @@ no state there. The text fields hold no temp root.
 - The engine got the environment of the recorder (above), not one with
   `HOME` in the temp root (6.2 says so for `v1/`; the README.md of `v1/`
   notes the same deviation).
-- The client is the recorder's own, not `pitwall_net::client::Client`,
+- The client is the recorder's own, not `bastion_net::client::Client`,
   which has no keyed handshake and no pairing. Its `hello` of a token
   device is the one of `Client::over`: `protocol` 2, `protocol_min` 1.
 - The `terminal_upserted` `EXITED` and the last output after

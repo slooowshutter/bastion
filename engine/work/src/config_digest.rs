@@ -4,12 +4,12 @@
 //!
 //! The walk of the places (cards E59, E60 and E66) gives the entries; this
 //! file only hashes them. It is in this crate because `sha2` is a
-//! dependency here and not in `pitwall-agent`. **The lead reads it line by
+//! dependency here and not in `bastion-agent`. **The lead reads it line by
 //! line: it is a security gate.**
 //!
 //! Pure: no I/O, no clock, no log.
 
-use pitwall_core::limits::{PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_TOTAL_MAX_BYTES};
+use bastion_core::limits::{PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_TOTAL_MAX_BYTES};
 use sha2::{Digest, Sha256};
 
 /// The kind of one entry of a place, as the digest names it.

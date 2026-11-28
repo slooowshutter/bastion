@@ -2,10 +2,10 @@
 
 Checked: the builder's commit 1ed38c49 (only `engine/work/src/archive.rs`, +1147 −12). I checked it against `tasks/E809d.md` and its Traps; `CONTRACTS-8.md` 7.4, 7.9, 7.10, 7.11 and 7.12; `CONTRACTS-6.md` 7.1, 7.6 and decision 35; and `AGENTS.md`. I also read the code the card calls or depends on: `archive.rs` (`own_git_folder`, `drop_worktree`, `lost_of`, `restore_now`, `archive_now`, `delete_from`, `intent_at_start`), `lost.rs`, `shared.rs`, `move_package.rs` (`lost_records`), `store/src/moves.rs` and `store/src/workspaces.rs` (`IntentRow`, `finished_move_of`), `engine.rs` (the start dispatch), `move_finish.rs` (`intent_at_start`, `go_on`), `move_in.rs` and `move_out.rs` (their intent lookups), and `tests/e809_world`.
 
-Commands, in `/Users/marclamy/pitwall-build/p8/E809d/engine`, each run once in the foreground:
+Commands, in `/Users/marclamy/bastion-build/p8/E809d/engine`, each run once in the foreground:
 
-- `cargo test -p pitwall-work --test e809d_delete_moved`: `test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.70s`
-- `cargo test -p pitwall-work e809d_`: the 7 acceptance tests `ok. 7 passed; 0 failed`, and every later binary ended `ok`. My `tail` cut the lines of the lib binary, which holds the builder's 11 `e809d_` unit tests. Cargo runs that binary first and stops at the first binary that fails. The later binaries ran, so the lib binary passed.
+- `cargo test -p bastion-work --test e809d_delete_moved`: `test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.70s`
+- `cargo test -p bastion-work e809d_`: the 7 acceptance tests `ok. 7 passed; 0 failed`, and every later binary ended `ok`. My `tail` cut the lines of the lib binary, which holds the builder's 11 `e809d_` unit tests. Cargo runs that binary first and stops at the first binary that fails. The later binaries ran, so the lib binary passed.
 
 I did not run the `e45_` tests or `lead_archive_*` (not among my two commands), and no gate. I ran no ssh and edited nothing in the folder.
 
@@ -17,7 +17,7 @@ What holds:
 - The comparison uses `checkpoint::worktree_tree_all` against `<commit of row checkpoint_n>^{tree}`. Lost entries are compared with `lost.json` by path, bytes and modification time. Both sides take `symlink_metadata` of `Lost::relative()` (`move_package.rs:620-640` and `archive.rs:1557-1568`). A record that is gone counts. A path is counted once. The text is `the old copy changed after the move: <n> files`.
 - The archive line is held for the whole delete, including at a start (`delete_at_start`, `archive.rs:1359`). The project line is taken inside it, in the same order as the archive.
 - A `.git` that does not point back, a link, or a file at `<root>/w/<id>` is refused with `FOLDER_THERE`, even with `even_if_changed`, and nothing is removed (`e809d_foreign_git_folder_refused`).
-- Only `<root>/w/<id>` is removed. A half-made copy loses its worktree only when git lists one at that place. The old copy removes only `refs/pitwall/cp/<id>/` and the folder of its newest finished `out` move; the branch stays. The half-made copy keeps its checkpoint refs, its branch, `old-copy/` and `kept-shared/`. The `move` row is cancelled only when it is side `in` of this workspace. Session files are limited to the chats of the manifest and to sessions that no other workspace has.
+- Only `<root>/w/<id>` is removed. A half-made copy loses its worktree only when git lists one at that place. The old copy removes only `refs/bastion/cp/<id>/` and the folder of its newest finished `out` move; the branch stays. The half-made copy keeps its checkpoint refs, its branch, `old-copy/` and `kept-shared/`. The `move` row is cancelled only when it is side `in` of this workspace. Session files are limited to the chats of the manifest and to sessions that no other workspace has.
 - The archive delete of CONTRACTS-6.md 7.6 behaves as before. Its intent is still at step 0. The only differences concern intents that code before E809d never wrote (step ≠ 0 on an `ARCHIVED` row), and the start path now takes the line.
 
 ## Findings
@@ -47,7 +47,7 @@ Smallest fix, in this card. An intent holds only when its step matches and no mo
 ```rust
 fn delete_intent_holds(&self, intent: &IntentRow, kind: DeleteKind) -> Result<bool, EngineError> {
     let came_back = self
-        .store(|s| s.finished_move_of(&intent.subject_id, pitwall_store::MoveSide::In))?
+        .store(|s| s.finished_move_of(&intent.subject_id, bastion_store::MoveSide::In))?
         .and_then(|row| row.done_ms)
         .is_some_and(|done| done >= intent.created_ms);
     Ok(intent.step == kind.step() && !came_back)
@@ -117,7 +117,7 @@ Fix: log each error with its cause, and use `tokio::fs::metadata(main).await.is_
 These are accepted, and nothing is lost:
 - `unpacked/` and the package files are removed, and `old-copy/` and `kept-shared/` are kept, as 7.9 says (the source still holds the prepared move).
 - Claude's `memory/` stays. Step 12 merged it beside this host's own files.
-- `refs/pitwall/move/<move_id>/head` stays when the finish stopped before step 7.
+- `refs/bastion/move/<move_id>/head` stays when the finish stopped before step 7.
 
 Optional fix: remove that ref, as `move_cancel` does on the target (7.9). Its commit stays reachable as the first parent of the checkpoint commit, whose ref stays.
 

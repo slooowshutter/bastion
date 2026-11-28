@@ -5,8 +5,8 @@
 
 use std::collections::HashSet;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::X_FIRST_PAGE;
+use bastion_core::EngineError;
+use bastion_core::limits::X_FIRST_PAGE;
 use tokio::time::Instant;
 
 use super::api::{self, Failure};

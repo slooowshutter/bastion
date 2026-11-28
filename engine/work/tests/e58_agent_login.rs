@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::engine_world::EngineWorld;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_work::agent_login::{login_line, login_terminal_name};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_work::agent_login::{login_line, login_terminal_name};
 use serde_json::json;
 
 fn agent(agent_id: &str, kind: pb::AgentKind, flavor: &str, name: &str) -> pb::Agent {

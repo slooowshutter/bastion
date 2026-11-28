@@ -161,7 +161,7 @@ export function GroupLabel({ children, aside }: { children: ReactNode; aside?: R
     );
 }
 
-// Step 1: what Pitwall is -----------------------------------------------------------------------------------
+// Step 1: what Bastion is -----------------------------------------------------------------------------------
 
 const pointIcons = [AgentFaceIcon, GitBranchIcon, StudioIcon];
 function AgentFaceIcon() {

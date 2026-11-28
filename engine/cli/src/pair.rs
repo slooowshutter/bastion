@@ -1,30 +1,30 @@
-//! Card E706 (builder). The tool for devices and pairing: `pitwall token
-//! list` and `pitwall pair new | list | allow | deny | end`.
+//! Card E706 (builder). The tool for devices and pairing: `bastion token
+//! list` and `bastion pair new | list | allow | deny | end`.
 //! CONTRACTS-7.md sections 8.2, 4.5 and 3.4. `push_key` and `push_off`
 //! (7.5) are card E717's.
 //!
 //! Each function returns what the tool prints, line by line, or the text
-//! of its error: `bin/pitwall.rs` prints the lines on stdout, and an error
-//! as one line "pitwall: <text>" on stderr with status 1. The code and the
+//! of its error: `bin/bastion.rs` prints the lines on stdout, and an error
+//! as one line "bastion: <text>" on stderr with status 1. The code and the
 //! link go to stdout only, never to a log. Minutes are counted on the clock
 //! of this machine up to `expires_ms`, rounded up.
 
 use std::path::Path;
 
-use pitwall_core::Paths;
-use pitwall_net::client::Client;
-use pitwall_net::devices::DeviceStore;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
+use bastion_core::Paths;
+use bastion_net::client::Client;
+use bastion_net::devices::DeviceStore;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
 
 use crate::tool;
 
 /// The error of `pair allow` and `pair deny` when no asker has the named
-/// device ID (4.5). The prefix "pitwall: " is added by the binary.
+/// device ID (4.5). The prefix "bastion: " is added by the binary.
 const NO_ASKER: &str = "no phone with this device ID asks now";
 
-/// `pitwall token list` (8.2), with no engine: one line for each device of
+/// `bastion token list` (8.2), with no engine: one line for each device of
 /// `devices.json`, in the order of the file (`DeviceStore::list`):
 /// `<device id>  <name>  token|key  <kind>  <paired date>`, and `  revoked`
 /// at the end of a revoked device. Two spaces between the fields. `<kind>`
@@ -62,7 +62,7 @@ pub fn token_list(paths: &Paths) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-/// `pitwall pair new` (4.5): sends `begin_pairing` and prints two lines: the
+/// `bastion pair new` (4.5): sends `begin_pairing` and prints two lines: the
 /// link, then `Code: K7QD-M2XR-9FTP (works once, for <m> minutes)`, the code
 /// in three groups of four with a dash. An error answer is the error, with
 /// its message as it is ("Add a phone from a Mac.", "<host> does not listen
@@ -80,7 +80,7 @@ pub async fn pair_new(client: &mut Client) -> Result<Vec<String>, String> {
     ])
 }
 
-/// `pitwall pair list` (4.5): reads `pair_offer` of the snapshot of the
+/// `bastion pair list` (4.5): reads `pair_offer` of the snapshot of the
 /// `host` stream and gives one line: `No pairing offer.`, or `Offer <offer
 /// id>: no phone asks yet, <m> min left`, or `Offer <offer id>: <name>
 /// (<kind>, <machine>) asks, device <device id>, connected` (or `not
@@ -122,7 +122,7 @@ fn offer_line(offer: &pb::PairOfferInfo, now_ms: u64) -> String {
     }
 }
 
-/// `pitwall pair allow <device id>` (4.5): reads the offer from the
+/// `bastion pair allow <device id>` (4.5): reads the offer from the
 /// snapshot; `device` must be the device ID of its asker, or its first 8
 /// characters. No offer, no asker, or another device ID: the error "no phone
 /// with this device ID asks now", and no command is sent. Else it sends
@@ -132,12 +132,12 @@ pub async fn pair_allow(client: &mut Client, device: &str) -> Result<(), String>
     answer(client, device, pb::PairDecision::Allow).await
 }
 
-/// `pitwall pair deny <device id>`: as `pair_allow`, with `DENY`.
+/// `bastion pair deny <device id>`: as `pair_allow`, with `DENY`.
 pub async fn pair_deny(client: &mut Client, device: &str) -> Result<(), String> {
     answer(client, device, pb::PairDecision::Deny).await
 }
 
-/// `pitwall pair end`: `end_pairing` of the live offer of the snapshot. No
+/// `bastion pair end`: `end_pairing` of the live offer of the snapshot. No
 /// offer: nothing is sent, and it succeeds.
 pub async fn pair_end(client: &mut Client) -> Result<(), String> {
     let snapshot = tool::host_snapshot(client).await?;
@@ -147,7 +147,7 @@ pub async fn pair_end(client: &mut Client) -> Result<(), String> {
     Ok(())
 }
 
-/// `pitwall push key <file> --team <id> [--key-id <id>]` (7.5, 8.2), card
+/// `bastion push key <file> --team <id> [--key-id <id>]` (7.5, 8.2), card
 /// E717: reads the whole file (a file that cannot be read: the error
 /// "<file>: <cause>", and nothing is sent), and sends `set_push_key {
 /// key_pem: <its text>, key_id, team_id: team }`. The key ID is `key_id`
@@ -176,7 +176,7 @@ pub async fn push_key(client: &mut Client, file: &Path, team: &str, key_id: Opti
     Ok(())
 }
 
-/// `pitwall push off` (7.5, 8.2), card E717: sends `set_push_key` with an
+/// `bastion push off` (7.5, 8.2), card E717: sends `set_push_key` with an
 /// empty `key_pem` (and empty IDs): the engine removes both files. Prints
 /// nothing.
 pub async fn push_off(client: &mut Client) -> Result<(), String> {
@@ -216,7 +216,7 @@ async fn read_key_file(file: &Path) -> Result<String, String> {
     if !opened.metadata().await.map_err(with_file)?.is_file() {
         return Err(not_a_file());
     }
-    let limit = pitwall_core::limits::MAX_MESSAGE_FRAME;
+    let limit = bastion_core::limits::MAX_MESSAGE_FRAME;
     let mut bytes = Vec::new();
     opened
         .take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
@@ -267,11 +267,11 @@ fn kind_word(kind: pb::DeviceKind) -> String {
 }
 
 /// A name from a peer with the scalars that the name rule forbids taken out
-/// (CONTRACTS-7.md section 1, via `pitwall_net::pairing::clean_host_name`):
+/// (CONTRACTS-7.md section 1, via `bastion_net::pairing::clean_host_name`):
 /// the terminal of the owner must not be driven by a name. Every other
 /// scalar stays.
 fn clean(name: &str) -> String {
-    pitwall_net::pairing::clean_host_name(name)
+    bastion_net::pairing::clean_host_name(name)
 }
 
 /// The clock of this machine, milliseconds since 1970.
@@ -315,7 +315,7 @@ fn date_of(ms: u64) -> String {
 }
 
 /// The civil date of days since 1970-01-01 (Howard Hinnant's algorithm), as
-/// `days_from_civil` in `pitwall-agent` does.
+/// `days_from_civil` in `bastion-agent` does.
 fn civil_from_days(days: i64) -> (i64, u8, u8) {
     let days = days + 719_468;
     let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
@@ -333,7 +333,7 @@ fn civil_from_days(days: i64) -> (i64, u8, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     #[test]
     fn e706_minutes_are_rounded_up() {
@@ -392,7 +392,7 @@ mod tests {
         devices.revoke(&old).expect("revoke");
         let phone = new_id();
         devices
-            .store_paired(&pitwall_net::devices::PairedDevice {
+            .store_paired(&bastion_net::devices::PairedDevice {
                 device_id: phone.clone(),
                 name: "Marc\u{2019}s iPhone".to_string(),
                 kind: pb::DeviceKind::Phone,
@@ -402,7 +402,7 @@ mod tests {
                     key
                 },
                 paired_ms: 1_794_400_000_000,
-                approved_by: pitwall_net::devices::CLI_DEVICE_ID.to_string(),
+                approved_by: bastion_net::devices::CLI_DEVICE_ID.to_string(),
             })
             .expect("a keyed device");
         assert_eq!(
@@ -452,7 +452,7 @@ mod tests {
         let devices = DeviceStore::open(&paths.devices_file()).expect("the devices");
         let phone = new_id();
         devices
-            .store_paired(&pitwall_net::devices::PairedDevice {
+            .store_paired(&bastion_net::devices::PairedDevice {
                 device_id: phone.clone(),
                 name: "Phone".to_string(),
                 kind: pb::DeviceKind::Phone,
@@ -462,7 +462,7 @@ mod tests {
                     key
                 },
                 paired_ms: 0,
-                approved_by: pitwall_net::devices::CLI_DEVICE_ID.to_string(),
+                approved_by: bastion_net::devices::CLI_DEVICE_ID.to_string(),
             })
             .expect("a keyed device");
         assert_eq!(
@@ -549,7 +549,7 @@ mod e717_tests {
     #[tokio::test]
     async fn e717_a_key_file_larger_than_a_frame_is_refused() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let limit = pitwall_core::limits::MAX_MESSAGE_FRAME;
+        let limit = bastion_core::limits::MAX_MESSAGE_FRAME;
         let file = dir.path().join("AuthKey_ABCDE12345.p8");
         std::fs::write(&file, "k".repeat(limit)).expect("a file at the limit");
         assert_eq!(read_key_file(&file).await.expect("at the limit").len(), limit);

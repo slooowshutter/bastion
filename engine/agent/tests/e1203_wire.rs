@@ -2,10 +2,10 @@
 //! the variable that the engine writes (CONTRACTS-12.md 9.6): the
 //! `approvalPolicy` of Codex, and `OPENCODE_CONFIG_CONTENT` of OpenCode.
 
-use pitwall_agent::acp::wire::{OpencodeConfig, PermissionRule, opencode_mode_config, opencode_tools_config};
-use pitwall_agent::codex::wire::{approval_policy, thread_resume, thread_resume_with_mode, thread_start, thread_start_with_mode};
-use pitwall_protocol::pb::ApprovalMode;
-use pitwall_store::SubAgentRow;
+use bastion_agent::acp::wire::{OpencodeConfig, PermissionRule, opencode_mode_config, opencode_tools_config};
+use bastion_agent::codex::wire::{approval_policy, thread_resume, thread_resume_with_mode, thread_start, thread_start_with_mode};
+use bastion_protocol::pb::ApprovalMode;
+use bastion_store::SubAgentRow;
 use serde_json::{Value, json};
 
 const SCHEMA: &str = concat!(
@@ -80,7 +80,7 @@ fn subagent(name: &str, tools: &[&str]) -> SubAgentRow {
     }
 }
 
-fn content(config: &pitwall_agent::acp::wire::ToolsConfig) -> Value {
+fn content(config: &bastion_agent::acp::wire::ToolsConfig) -> Value {
     serde_json::from_str(&config.content).expect("JSON")
 }
 

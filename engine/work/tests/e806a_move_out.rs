@@ -18,15 +18,15 @@ use common::archive_world::{BIG, Work, checkpoint_refs, picture, work};
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::move_world::{as_mac, assert_error, host_id, move_folder, move_rows, ok, prepare, preview, refused};
 use common::{git, write};
-use pitwall_core::Paths;
-use pitwall_core::limits::MOVE_DISK_SPARE_BYTES;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_protocol::pb::{CheckpointKind, ErrorCode, LostWhy, SessionState, WorkspaceState, WorkspaceStep};
-use pitwall_store::MoveRowState;
+use bastion_core::Paths;
+use bastion_core::limits::MOVE_DISK_SPARE_BYTES;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::prompt_block::Block;
+use bastion_protocol::pb::{CheckpointKind, ErrorCode, LostWhy, SessionState, WorkspaceState, WorkspaceStep};
+use bastion_store::MoveRowState;
 use serde_json::{Value, json};
 
 /// The texts of 7.3 and 7.12 that a client reads.
@@ -220,8 +220,8 @@ async fn e806a_preview_stays_and_sizes() {
             project_name: work.project.name.clone(),
             origin_url: work.project.origin_url.clone(),
             base_branch: "main".to_string(),
-            organization_id: pitwall_store::FIRST_ORGANIZATION_ID.to_string(),
-            organization_name: pitwall_store::FIRST_ORGANIZATION.to_string(),
+            organization_id: bastion_store::FIRST_ORGANIZATION_ID.to_string(),
+            organization_name: bastion_store::FIRST_ORGANIZATION.to_string(),
             checkpoint_n: 0,
             checkpoint_commit: String::new(),
             head_commit: String::new(),
@@ -501,7 +501,7 @@ async fn e806a_checkpoint_before_move() {
         manifest.head_commit,
         git(&work.folder, &["rev-parse", &format!("refs/heads/{branch}")]).trim()
     );
-    assert!(checkpoint_refs(&work.main, &id).contains(&format!("refs/pitwall/cp/{id}/{n}")));
+    assert!(checkpoint_refs(&work.main, &id).contains(&format!("refs/bastion/cp/{id}/{n}")));
     let show = |path: &str| git(&work.folder, &["show", &format!("{}:{path}", row.commit_id)]);
     assert_eq!(show("README.md"), "# test\n\nchanged, not staged\n");
     assert_eq!(show("src/lib.rs"), "pub fn one() -> u32 {\n    2\n}\n");
@@ -569,7 +569,7 @@ async fn e806a_failure_back_to_ready() {
     // The folder of the refs of this workspace (the turn wrote its
     // checkpoints there) can no longer be written: git cannot write the ref
     // of the checkpoint.
-    let refs = work.main.join(".git/refs/pitwall/cp").join(&id);
+    let refs = work.main.join(".git/refs/bastion/cp").join(&id);
     std::fs::create_dir_all(&refs).expect("the folder of the refs");
     let refs_before = checkpoint_refs(&work.main, &id);
     let mode = |bits| std::fs::set_permissions(&refs, std::fs::Permissions::from_mode(bits)).expect("mode");

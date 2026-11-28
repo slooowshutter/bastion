@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{TOOL_OUTPUT_MAX_BYTES, TOOL_WHOLE_OUTPUT_MAX_BYTES};
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::{TOOL_OUTPUT_MAX_BYTES, TOOL_WHOLE_OUTPUT_MAX_BYTES};
+use bastion_protocol::pb::ErrorCode;
 use tokio::io::AsyncReadExt;
 
 use crate::helpers::lock;

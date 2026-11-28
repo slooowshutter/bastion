@@ -2,7 +2,7 @@
 //! (CONTRACTS-7.md 7.3, 7.5). A test binary of its own, because it installs
 //! the one global `tracing` subscriber of the process: a small one written
 //! here (no crate for it), which keeps every event and every span field of
-//! `pitwall_work`, from any thread.
+//! `bastion_work`, from any thread.
 //!
 //! `curl` is a script of the test, as in `e708_apns.rs`. The key files are
 //! read by `push_key::read_key`: this test needs card E717 built.
@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use pitwall_core::limits::APNS_TIMEOUT;
-use pitwall_protocol::pb;
-use pitwall_work::apns::{ApnsSender, ApnsUrls};
-use pitwall_work::push_rows::{Push, PushError, PushSender};
+use bastion_core::limits::APNS_TIMEOUT;
+use bastion_protocol::pb;
+use bastion_work::apns::{ApnsSender, ApnsUrls};
+use bastion_work::push_rows::{Push, PushError, PushSender};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use tracing::field::{Field, Visit};
@@ -52,7 +52,7 @@ impl Visit for Text {
 }
 
 fn ours(metadata: &Metadata<'_>) -> bool {
-    metadata.target().starts_with("pitwall_work")
+    metadata.target().starts_with("bastion_work")
 }
 
 impl Subscriber for Lines {

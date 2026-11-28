@@ -1,9 +1,9 @@
-//! Acceptance tests of card E40: `pitwall mcp`, the program side of the
-//! tool hub (CONTRACTS-3.md section 16.1), against the real `pitwalld`.
+//! Acceptance tests of card E40: `bastion mcp`, the program side of the
+//! tool hub (CONTRACTS-3.md section 16.1), against the real `bastiond`.
 //!
 //! `mcp::run` gets a connection to the engine, the lines of an agent as
 //! bytes, and a buffer for its output. The chat is made with the tool
-//! `pitwall`, as in the test of card E37. `claude` is a stand-in script:
+//! `bastion`, as in the test of card E37. `claude` is a stand-in script:
 //! the real one never runs here, and no prompt is sent.
 //!
 //! These tests need the command `hub_call` in the engine (the lead's
@@ -14,14 +14,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use pitwall_cli::mcp::run;
-use pitwall_cli::tool::connect;
-use pitwall_core::Paths;
-use pitwall_core::limits::HUB_MESSAGE_MAX_BYTES;
+use bastion_cli::mcp::run;
+use bastion_cli::tool::connect;
+use bastion_core::Paths;
+use bastion_core::limits::HUB_MESSAGE_MAX_BYTES;
 use serde_json::{Value, json};
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_pitwalld");
-const TOOL: &str = env!("CARGO_BIN_EXE_pitwall");
+const ENGINE: &str = env!("CARGO_BIN_EXE_bastiond");
+const TOOL: &str = env!("CARGO_BIN_EXE_bastion");
 const REPLAY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/claude-stream/replay_agent.py");
 
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1.322"}}}"#;
@@ -68,7 +68,7 @@ fn ok(top: &Path, args: &[&str]) -> String {
     let output = tool(top, args);
     assert!(
         output.status.success(),
-        "pitwall {args:?}: {}",
+        "bastion {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).expect("utf-8")
@@ -103,7 +103,7 @@ fn world() -> World {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("pitwalld starts");
+        .expect("bastiond starts");
     let mut world = World {
         engine,
         root: top.join("root"),
@@ -157,7 +157,7 @@ async fn e40_initialize_and_tools_list_give_two_lines_in_order() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(lines[0]["result"]["capabilities"], json!({"tools": {}}));
-    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "pitwall");
+    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "bastion");
     assert_eq!(lines[1]["id"], 2);
     assert_eq!(lines[1]["result"]["tools"][0]["name"], "workspace_info");
 }

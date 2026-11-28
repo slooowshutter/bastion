@@ -14,16 +14,16 @@ use std::sync::{Arc, Mutex};
 
 use common::engine_world::EngineWorld;
 use common::write;
-use pitwall_core::limits::{DATA_ENV_FILES_MAX, DATA_FILTER_VALUE_MAX_BYTES, DATA_FILTERS_MAX, DATA_SQL_MAX_BYTES, FILE_READ_MAX_BYTES};
-use pitwall_net::devices::CLI_DEVICE_ID;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{DataKind, DataTag, ErrorCode, WorkspaceState};
-use pitwall_store::ProjectRow;
-use pitwall_term::registry::{Caller, Upper};
-use pitwall_work::data::finder;
+use bastion_core::limits::{DATA_ENV_FILES_MAX, DATA_FILTER_VALUE_MAX_BYTES, DATA_FILTERS_MAX, DATA_SQL_MAX_BYTES, FILE_READ_MAX_BYTES};
+use bastion_net::devices::CLI_DEVICE_ID;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{DataKind, DataTag, ErrorCode, WorkspaceState};
+use bastion_store::ProjectRow;
+use bastion_term::registry::{Caller, Upper};
+use bastion_work::data::finder;
 use prost::Message;
 use sha2::{Digest, Sha256};
 use tracing::field::{Field, Visit};
@@ -281,7 +281,7 @@ fn e1301_a_local_supabase_from_its_config_with_and_without_a_port() {
     assert!(found.connections.iter().all(|c| c.tag == DataTag::Local as i32));
 }
 
-/// The lines that `pitwall_work` logs while `run` runs on this thread.
+/// The lines that `bastion_work` logs while `run` runs on this thread.
 ///
 /// `tracing` keeps whether a log line is wanted once for each process, and
 /// a thread of another test that reaches the same line at the same moment
@@ -924,12 +924,12 @@ fn e1301_protocol_1_refuses_every_data_command() {
             command_id: new_id(),
             body: Some(body),
         };
-        let error = pitwall_net::version::check_command(1, &command).expect_err("refused on version 1");
+        let error = bastion_net::version::check_command(1, &command).expect_err("refused on version 1");
         assert_eq!(
             (error.code, error.message.as_str()),
             (ErrorCode::InvalidArgument, "This command needs protocol 2."),
             "{what}"
         );
-        assert!(pitwall_net::version::check_command(2, &command).is_ok(), "{what}");
+        assert!(bastion_net::version::check_command(2, &command).is_ok(), "{what}");
     }
 }

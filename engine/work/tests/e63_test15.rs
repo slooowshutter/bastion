@@ -13,9 +13,9 @@ mod common;
 
 use common::acp_world::AcpWorld;
 use common::codex_world::{CodexWorld, approvals, items, turn_completed};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_store::UsageTurnRow;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_store::UsageTurnRow;
 use std::path::Path;
 use std::time::{Duration, Instant};
 

@@ -19,7 +19,7 @@ Method: I read the documents, ran small test programs for the operating system c
 
 ### Measurements on this laptop (macOS 26.6.2, arm64, Python 3.13)
 
-The test programs are in `/tmp/pitwall-redteam.JirpYF/` with a `README.txt`. They ran in a normal shell session, not under launchd, and not from a Rust tokio process.
+The test programs are in `/tmp/bastion-redteam.JirpYF/` with a `README.txt`. They ran in a normal shell session, not under launchd, and not from a Rust tokio process.
 
 | ID | Test | Result |
 |---|---|---|
@@ -76,7 +76,7 @@ Replace the "Design" paragraph and its three bullets in section 3.2 with:
 > - Crash: the shells stay alive. Bytes that the engine read but did not log are lost. The new engine starts a new epoch for each terminal, writes a gap mark in the log, and changes the PTY size by one row and back so that full-screen programs draw again.
 > - Adoption order: take the descriptor, read the master until it is empty, then check the process. A process in exit state still answers `kill(pid, 0)`.
 > - Exit status: the engine registers a kqueue process event with `NOTE_EXITSTATUS` for each adopted process. A process that ended while the engine was down gets the status "unknown".
-> - Release: when a terminal ends, the engine sends drop. At each start the engine compares list with its database and drops each descriptor that it does not know. `pitwall doctor` shows the count against `kern.tty.ptmx_max`.
+> - Release: when a terminal ends, the engine sends drop. At each start the engine compares list with its database and drops each descriptor that it does not know. `bastion doctor` shows the count against `kern.tty.ptmx_max`.
 > - If the Keeper dies, the engine sees the closed socket and puts every descriptor again.
 > - Agents on pipes (v1): a planned stop hands over stdin, stdout and stderr at a line end, and the new engine sends `initialize` again. After a crash the engine does not trust the pipes. It stops the agent and starts it with `--resume`.
 
@@ -98,7 +98,7 @@ Replace the first Keeper sentence in PLAN.md section 5.3 with:
 
 1. `CLAUDE_CODE_PROJECT_DIR_NAME=<workspaceID>` moves auto memory together with the transcripts (D1). The default is one memory folder for all worktrees of a repository (D2). With the design, each new workspace starts with an empty memory, and what an agent learns in one workspace never reaches the next. The owner makes about 10 workspaces each day and uses memory now: this review session loaded a memory index from the project folder of the main repository.
 2. "One folder for each account" is a full Claude configuration folder: `settings.json`, the user `CLAUDE.md`, skills, plugins, agents, hooks and memory. The design shares none of them. A chat that moves to account B then runs with other rules. The owner's account b links these folders to account a today (research 08 section 2.2). Research 08 (section 3.4, step 3, item 4) copies this setup to the host. Section 13 does not.
-3. Section 13 copies the old session folders "to the same absolute paths", which is `~/.claude/projects/`. The engine starts Claude with `CLAUDE_CONFIG_DIR=/opt/pitwall/accounts/...`. A resume by ID searches the project folders of the active configuration folder, so the engine will not find the migrated chats. This last point is my reading of D1. Test it in the pilot.
+3. Section 13 copies the old session folders "to the same absolute paths", which is `~/.claude/projects/`. The engine starts Claude with `CLAUDE_CONFIG_DIR=/opt/bastion/accounts/...`. A resume by ID searches the project folders of the active configuration folder, so the engine will not find the migrated chats. This last point is my reading of D1. Test it in the pilot.
 4. A `claude` that the owner types in an engine terminal (all of v0 and v0.5) has neither variable. D1: without the name variable "it reads and writes the derived directory again". Those sessions land in another folder than the sessions of the chat driver.
 5. Prototype 8 checks only that a resume works. It does not check memory.
 
@@ -106,8 +106,8 @@ Replace the first Keeper sentence in PLAN.md section 5.3 with:
 
 **Fix.** Replace the "Session files" bullet in section 6.2 with:
 
-> - **Session files:** the engine starts Claude with `CLAUDE_CONFIG_DIR=<account folder>` and `CLAUDE_CODE_PROJECT_DIR_NAME=<workspaceID>`. It also passes `--settings '{"autoMemoryDirectory": "/opt/pitwall/memory/<repoID>"}'`, so all workspaces and all accounts of one repository share one memory folder, as Claude Code does by default. The engine writes the same key to `.claude/settings.local.json` in each worktree and exports both variables in each engine terminal, so a `claude` that the owner types uses the same folders.
-> - **Shared configuration:** each account folder links `settings.json`, `CLAUDE.md`, `skills`, `plugins`, `agents`, `commands` and `hooks` to one folder, `/opt/pitwall/accounts/claude-shared/`. Only the login differs between accounts.
+> - **Session files:** the engine starts Claude with `CLAUDE_CONFIG_DIR=<account folder>` and `CLAUDE_CODE_PROJECT_DIR_NAME=<workspaceID>`. It also passes `--settings '{"autoMemoryDirectory": "/opt/bastion/memory/<repoID>"}'`, so all workspaces and all accounts of one repository share one memory folder, as Claude Code does by default. The engine writes the same key to `.claude/settings.local.json` in each worktree and exports both variables in each engine terminal, so a `claude` that the owner types uses the same folders.
+> - **Shared configuration:** each account folder links `settings.json`, `CLAUDE.md`, `skills`, `plugins`, `agents`, `commands` and `hooks` to one folder, `/opt/bastion/accounts/claude-shared/`. Only the login differs between accounts.
 
 Add to section 13: "Copy the shared Claude setup and each repository's `memory/` folder to the host (research 08, section 3.4, step 3). The engine resumes a migrated chat by the absolute path of its transcript file." Add to the pass condition of prototype 8: "Memory that the Mac session wrote is loaded by the next workspace of the same repository."
 
@@ -182,7 +182,7 @@ The disk of the home Mac is not known (PLAN.md section 10). The laptop is 80 per
 2. Each chat is stored three times: the vendor transcript, the raw journal and the SQLite items. Research 01 recommendation 6 says: "Do not build a second transcript database in v1." Nimbalyst found about 60 percent dead weight in raw Claude frames (research 01 section 2.3).
 3. Archive removes the worktree. DerivedData is under `~/Library` with a name made from the project path, so it stays (M8). Research 04 made this prototype 6. The design does not mention DerivedData.
 4. The snapshot commits write objects into the one store that all worktrees of a repository share. An untracked 2 GB file that is not ignored is hashed and stored. `git gc --auto` then starts behind an agent's own git command and packs a store that 50 worktrees use, at a time that the engine did not choose.
-5. "A daily disk snapshot of `/opt/pitwall`" names no tool. An APFS snapshot covers the whole volume and stays on the same disk. Time Machine includes `/opt` by default (M7), with every `node_modules` folder.
+5. "A daily disk snapshot of `/opt/bastion`" names no tool. An APFS snapshot covers the whole volume and stays on the same disk. Time Machine includes `/opt` by default (M7), with every `node_modules` folder.
 6. Terminal logs and raw frames keep every secret that reached a screen or a tool result. There is no command to remove one.
 
 **Fix. Decisions:**
@@ -190,10 +190,10 @@ The disk of the home Mac is not known (PLAN.md section 10). The laptop is 80 per
 1. Add to PLAN.md section 9: "Terminal log limit. My default: 256 MiB for each terminal each day. Above that the log keeps the start and the end of the day and writes a mark with the number of dropped bytes."
 2. Add to section 3.5: "Below 30 GB of free disk the engine stops terminal logs, refuses new workspaces and alerts. Below 10 GB it pauses agents at the next turn boundary. The engine keeps a 5 GB reserve file that it removes in that case."
 3. Change the raw frames row to: "Exactly as the agent sent them, except `stream_event` partial frames. The final message frame repeats their content in full."
-4. Add: "Each workspace builds with `-derivedDataPath /opt/pitwall/cache/dd/<workspaceID>`. Archive removes that folder. It is a cache, not work."
+4. Add: "Each workspace builds with `-derivedDataPath /opt/bastion/cache/dd/<workspaceID>`. Archive removes that folder. It is a cache, not work."
 5. Add: "The repository store has `gc.auto 0`. The engine runs `git maintenance` under the repository lock. A snapshot skips a file above 50 MB and lists it. Each workspace has one snapshot ref with a chain of commits."
 6. Replace the last sentence of the storage rules with a named backup: tool, target disk, schedule, and the exclusions (`node_modules`, `cache/`).
-7. Add: "`pitwall purge --terminal <id>` and `--chat <id>` remove the logs after a typed confirmation. This is the only delete in the product."
+7. Add: "`bastion purge --terminal <id>` and `--chat <id>` remove the logs after a typed confirmation. This is the only delete in the product."
 
 ---
 
@@ -279,7 +279,7 @@ The disk of the home Mac is not known (PLAN.md section 10). The laptop is 80 per
 
 **Fix. Decision:** send binary protobuf from the first day. Replace the second bullet of section 4.2 with:
 
-> - v1 sends binary protobuf in binary frames. `pitwall frames --json` prints a frame or a fixture as JSON for people and agents. Only this tool uses a JSON mapper. Vendor payloads travel in a `bytes` field that holds the original JSON.
+> - v1 sends binary protobuf in binary frames. `bastion frames --json` prints a frame or a fixture as JSON for people and agents. Only this tool uses a JSON mapper. Vendor payloads travel in a `bytes` field that holds the original JSON.
 
 If JSON stays, add four rules: both ignore options on, enum value 0 is always `UNSPECIFIED` and the UI shows "unknown", the cache stores raw frames, and fixtures are compared by structure and not by bytes.
 
@@ -301,7 +301,7 @@ If JSON stays, add four rules: both ignore options on, enum value 0 is always `U
 **Fix. Replacement text for section 10:**
 
 > - **v0 and v1:** the engine binds to the tailnet address, asks Tailscale who the peer is, and checks one random token for each device. The token is made over SSH and kept in the laptop Keychain. Secure Enclave keys start with the iPhone app.
-> - **Host socket:** approval answers, terminal input, pairing and device commands need the device token on the Unix socket too. The agent settings deny reads of `/opt/pitwall/state` and the `pitwall` command. This is not a boundary. It removes the one-command path.
+> - **Host socket:** approval answers, terminal input, pairing and device commands need the device token on the Unix socket too. The agent settings deny reads of `/opt/bastion/state` and the `bastion` command. This is not a boundary. It removes the one-command path.
 > - **Lost laptop:** remove the laptop from the tailnet in the Tailscale admin console. Then revoke its token.
 > - The client checks each host string that it gives to a local program: the host name against the endpoint record, the path against the fixed root.
 
@@ -323,7 +323,7 @@ If JSON stays, add four rules: both ignore options on, enum value 0 is always `U
 
 > 1. No typed protocol field carries an absolute host path. A path is a workspace ID plus a relative path. A path outside a workspace is an opaque `HostPath` token that only the engine makes and reads. The adapters convert each path in tool calls and file changes. Free text (agent text, terminal bytes, raw frames) can contain paths. The client resolves them with `fs.resolve {workspace, text}` and never parses them. The leak test searches typed fields only.
 
-Add rules 5, 6, 7 and 19 of research 06 as rules 9 to 12. Add: "Engine terminals set `BROWSER` to a `pitwall open-url` command that sends the URL to the client in focus."
+Add rules 5, 6, 7 and 19 of research 06 as rules 9 to 12. Add: "Engine terminals set `BROWSER` to a `bastion open-url` command that sends the URL to the client in focus."
 
 ---
 
@@ -338,7 +338,7 @@ Add rules 5, 6, 7 and 19 of research 06 as rules 9 to 12. Add: "Engine terminals
 | 3 | Section 3.5: the raw journal is "the engine's own durable history" | Research 01 recommendation 6 and research 05 section 2.3: the vendor transcript is the truth | Turns made in "Open in a terminal" never reach the journal. Add: "A chat that continued in a terminal shows a marker. Those turns are in the terminal log and in the vendor transcript only." |
 | 4 | Section 4.7: support protocol N and N-1, replay fixtures of every released build | Research 04 section 2.10: exact version match, and the app uploads the engine (the Zed model) | v1: exact build match and upload. Keep the additive rules. Start the fixture matrix with the first second client |
 | 5 | Section 3.4: "The engine refuses a repository inside `~/Documents`" | Section 13: old worktrees "are adopted in place". 41 of 45 repositories have their root under `~/Documents` (research 08) | "The rule applies to new repositories. An adopted repository has a warning mark until it moves." |
-| 6 | Section 3.4: fallback root `~/.pitwall` | Section 6.2 and PLAN.md 5.6: "the same path on every host". Research 06 hard part 9: old paths go stale | Add: "A host on the fallback root cannot take a moved chat without stale paths." |
+| 6 | Section 3.4: fallback root `~/.bastion` | Section 6.2 and PLAN.md 5.6: "the same path on every host". Research 06 hard part 9: old paths go stale | Add: "A host on the fallback root cannot take a moved chat without stale paths." |
 | 7 | Section 8: "Search runs on the host with ripgrep" | Research 04 section 2.8: the `ignore` and `grep-searcher` crates in process, so "the binary needs no external `rg`" | Use research 04. It fits "one binary on every host" |
 | 8 | PLAN.md section 1: "the app catches up exactly" | Section 5 item 5: a snapshot of the current screen | Finding 4 |
 | 9 | PLAN.md section 7: 8 tests in "weeks 1 and 2" | Section 16: prototypes 1 to 8 add up to 13 days, 16 days with 9 and 10 | Finding 14 |
@@ -357,7 +357,7 @@ Add rules 5, 6, 7 and 19 of research 06 as rules 9 to 12. Add: "Engine terminals
 
 1. `/opt` has the `hidden` flag (M7). "Reveal in Finder" and open panels need a test.
 2. Time Machine includes `/opt` (M7). Decide what it must skip.
-3. Each prompt, window title and error shows a random ID. With 20 parallel tasks the owner cannot tell terminals apart. Fix: the engine sets the terminal title to the workspace name and keeps `~/pitwall/<repo>/<name>` symlinks for people.
+3. Each prompt, window title and error shows a random ID. With 20 parallel tasks the owner cannot tell terminals apart. Fix: the engine sets the terminal title to the workspace name and keeps `~/bastion/<repo>/<name>` symlinks for people.
 4. Xcode makes one DerivedData folder for each project path, so each new workspace builds cold. See finding 5, fix 4. Add the build cache measurement of research 04 (its prototype 6) to the home Mac test.
 
 ---

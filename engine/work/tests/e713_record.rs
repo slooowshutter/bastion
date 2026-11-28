@@ -8,7 +8,7 @@
 //! `e713_frozen` (the files, the manifest, the decode with the frozen
 //! schema, every proof and signature, no leak) and `e713_session_is_complete`
 //! (every arm, field and enum value that protocol 2 added). The recorder is a
-//! tool: `e713_record` records only when `PITWALL_RECORD_V2` names a folder.
+//! tool: `e713_record` records only when `BASTION_RECORD_V2` names a folder.
 //! It then runs this test binary again with an environment that it chooses
 //! (the prompt of the shell, `HOME`, `USER`, `PATH`), so that nothing of the
 //! machine that records reaches a frame.
@@ -29,27 +29,27 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use pitwall_core::{BUILD, limits};
-use pitwall_net::carrier::{CarrierRx, CarrierTx};
-use pitwall_net::client::dial_ws;
-use pitwall_net::conn::{self, Host, PeerInfo, Via};
-use pitwall_net::devices::DeviceStore;
-use pitwall_net::keys::{self, HostKey, PendingFields};
-use pitwall_net::local::{self, LocalListener};
-use pitwall_net::pairing::Clock;
-use pitwall_net::ws::{self, PeerIdentity};
-use pitwall_protocol::frame::{FLAG_INPUT, FLAG_SNAPSHOT, KIND_MESSAGE, TerminalHeader, encode_terminal};
-use pitwall_protocol::ids::{StreamName, is_valid_id, new_id};
-use pitwall_protocol::message::{ClientFrame, HostFrame, decode_client, decode_host, encode_client};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event as HostChange;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::resume_reset::State as ResetState;
-use pitwall_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
+use bastion_core::{BUILD, limits};
+use bastion_net::carrier::{CarrierRx, CarrierTx};
+use bastion_net::client::dial_ws;
+use bastion_net::conn::{self, Host, PeerInfo, Via};
+use bastion_net::devices::DeviceStore;
+use bastion_net::keys::{self, HostKey, PendingFields};
+use bastion_net::local::{self, LocalListener};
+use bastion_net::pairing::Clock;
+use bastion_net::ws::{self, PeerIdentity};
+use bastion_protocol::frame::{FLAG_INPUT, FLAG_SNAPSHOT, KIND_MESSAGE, TerminalHeader, encode_terminal};
+use bastion_protocol::ids::{StreamName, is_valid_id, new_id};
+use bastion_protocol::message::{ClientFrame, HostFrame, decode_client, decode_host, encode_client};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event as HostChange;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::resume_reset::State as ResetState;
+use bastion_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
 use prost::bytes::Bytes;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
@@ -63,7 +63,7 @@ const FROZEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/
 const FROZEN_V1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/protocol/v1");
 
 /// The schema of this commit, copied byte for byte into the frozen folder.
-const PROTO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../proto/pitwall/v1/pitwall.proto");
+const PROTO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../proto/bastion/v1/bastion.proto");
 
 /// The test keys of CONTRACTS-7.md 3.3: the host key and the key of the
 /// phone that pairs and connects with its key.
@@ -101,10 +101,10 @@ const NOT_RECORDED: &[(&str, &str)] = &[
 
 /// The folder that the recorder writes into. A name of its own, so that a
 /// run of E701's recorder never writes there.
-const RECORD_VAR: &str = "PITWALL_RECORD_V2";
+const RECORD_VAR: &str = "BASTION_RECORD_V2";
 
 /// Set in the environment of the run that records (see `e713_record`).
-const CHILD_VAR: &str = "PITWALL_RECORD_V2_CHILD";
+const CHILD_VAR: &str = "BASTION_RECORD_V2_CHILD";
 
 /// The environment of the run that records: every name in it is the
 /// recorder's own. The shell of the terminal, the stand-in `claude` and the
@@ -112,11 +112,11 @@ const CHILD_VAR: &str = "PITWALL_RECORD_V2_CHILD";
 const CHILD_ENV: &[(&str, &str)] = &[
     ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
     ("HOME", "/var/empty"),
-    ("USER", "pitwall"),
-    ("LOGNAME", "pitwall"),
+    ("USER", "bastion"),
+    ("LOGNAME", "bastion"),
     ("SHELL", "/bin/sh"),
     ("LANG", "en_US.UTF-8"),
-    ("PS1", "pitwall$ "),
+    ("PS1", "bastion$ "),
 ];
 
 /// How much earlier than a limit of the host a wait of the recorder ends,
@@ -131,17 +131,17 @@ const WAIT: Duration = limits::PING_TIMEOUT.saturating_sub(MARGIN);
 /// that the frames of a step come before the next client frame.
 const SETTLE: Duration = Duration::from_millis(400);
 
-/// The handles of the three streams, in the order of PitwallKit.
+/// The handles of the three streams, in the order of BastionKit.
 const HOST: u16 = 1;
 const TERM: u16 = 2;
 const SESSION: u16 = 3;
 
 /// The input of each connection to the terminal, and what the shell prints
 /// for it on a line of its own.
-const FIRST_INPUT: &[u8] = b"echo pitwall-v2\r";
-const FIRST_OUTPUT: &str = "\r\npitwall-v2\r\n";
-const SECOND_INPUT: &[u8] = b"echo pitwall-v2-again\r";
-const SECOND_OUTPUT: &str = "\r\npitwall-v2-again\r\n";
+const FIRST_INPUT: &[u8] = b"echo bastion-v2\r";
+const FIRST_OUTPUT: &str = "\r\nbastion-v2\r\n";
+const SECOND_INPUT: &[u8] = b"echo bastion-v2-again\r";
+const SECOND_OUTPUT: &str = "\r\nbastion-v2-again\r\n";
 
 /// The end of the prompt of the shell (`PS1` of `CHILD_ENV`).
 const PROMPT: &str = "$ ";
@@ -738,7 +738,7 @@ impl Conn {
         self.recorder.until(&what, |book| book.ended.contains(&conn).then_some(())).await;
     }
 
-    /// The `hello` of a token device, as `pitwall_net::client::Client` makes
+    /// The `hello` of a token device, as `bastion_net::client::Client` makes
     /// it, and the `welcome`.
     async fn hello(&self, device_id: &str, token: &str) -> pb::Welcome {
         self.send(FromClient::Hello(token_hello(device_id, token))).await;
@@ -834,7 +834,7 @@ fn token_hello(device_id: &str, token: &str) -> pb::Hello {
 }
 
 /// A device that pairs: its ID, its name, its kind, its key and the nonce of
-/// its request. Every input and HMAC of 3.3 comes from `pitwall_net::keys`,
+/// its request. Every input and HMAC of 3.3 comes from `bastion_net::keys`,
 /// the one place that builds them.
 struct Phone {
     device_id: String,
@@ -1053,7 +1053,7 @@ async fn record() -> Recording {
         .prefix("pw-e713-")
         .tempdir_in("/tmp")
         .expect("a folder for the socket");
-    let socket = socket_dir.path().join("pitwalld.sock");
+    let socket = socket_dir.path().join("bastiond.sock");
     let listener = LocalListener::bind(&socket).expect("the local socket");
     let local_host = host.clone();
     let accept = tokio::spawn(async move {
@@ -1101,7 +1101,7 @@ async fn record() -> Recording {
     .await;
     recorder.settle().await;
     mac.input(epoch, FIRST_INPUT).await;
-    mac.wait("the output with pitwall-v2", |frames| answered(frames, TERM, FIRST_OUTPUT))
+    mac.wait("the output with bastion-v2", |frames| answered(frames, TERM, FIRST_OUTPUT))
         .await;
     recorder.settle().await;
     let resize = Body::ResizeTerminal(pb::ResizeTerminal {
@@ -1134,7 +1134,7 @@ async fn record() -> Recording {
         chat_id: chat_id.clone(),
         prompt_id: new_id(),
         blocks: vec![pb::PromptBlock {
-            block: Some(pb::prompt_block::Block::Text("Write pitwall-v1 into pitwall-v1.txt.".into())),
+            block: Some(pb::prompt_block::Block::Text("Write bastion-v1 into bastion-v1.txt.".into())),
         }],
     });
     match mac.command("send_prompt", send).await {
@@ -1372,7 +1372,7 @@ async fn record() -> Recording {
     mac.close();
     let (terminal_at, session_at) = positions_after(&recorder.lines(), mac_conn);
 
-    // 10. The Mac again, as PitwallKit connects: resume, input, close.
+    // 10. The Mac again, as BastionKit connects: resume, input, close.
     let mac = Conn::ws(address, &recorder, conn_number()).await;
     mac.hello(&mac_id, &token).await;
     mac.subscribe(HOST, StreamName::Host, None).await;
@@ -1391,7 +1391,7 @@ async fn record() -> Recording {
     .await;
     recorder.settle().await;
     mac.input(epoch, SECOND_INPUT).await;
-    mac.wait("the output with pitwall-v2-again", |frames| answered(frames, TERM, SECOND_OUTPUT))
+    mac.wait("the output with bastion-v2-again", |frames| answered(frames, TERM, SECOND_OUTPUT))
         .await;
     recorder.settle().await;
     let close = Body::CloseTerminal(pb::CloseTerminal {
@@ -1437,7 +1437,7 @@ struct FieldDef {
 
 /// What the tests need of a `.proto` file: the fields of each message by
 /// number, with their type and their `oneof`, and the values of each enum.
-/// The schema of Pitwall has no nested type, no map and no import (its own
+/// The schema of Bastion has no nested type, no map and no import (its own
 /// rules), so a reading by lines is enough; a line of any other form stops
 /// the reading with its number.
 #[derive(Debug, Default)]
@@ -2341,7 +2341,7 @@ async fn write_files(folder: &Path, recording: &Recording) {
         record_claude: &record_claude,
     };
     let manifest = manifest_text(PROTOCOL_VERSION, &head_commit().await, &hashes, recording.lines.len());
-    write_file(&folder.join("pitwall.proto"), &proto).await;
+    write_file(&folder.join("bastion.proto"), &proto).await;
     write_file(&folder.join("session.jsonl"), session.as_bytes()).await;
     write_file(&folder.join("expected-client.json"), expected.as_bytes()).await;
     write_file(&manifest_path, manifest.as_bytes()).await;
@@ -2356,7 +2356,7 @@ fn frozen_session() -> Vec<Line> {
 }
 
 fn frozen_schema() -> Schema {
-    Schema::parse(&String::from_utf8_lossy(&read(&frozen("pitwall.proto"))))
+    Schema::parse(&String::from_utf8_lossy(&read(&frozen("bastion.proto"))))
 }
 
 fn v1_session() -> Vec<Line> {
@@ -2364,7 +2364,7 @@ fn v1_session() -> Vec<Line> {
 }
 
 fn v1_schema() -> Schema {
-    Schema::parse(&String::from_utf8_lossy(&read(&Path::new(FROZEN_V1).join("pitwall.proto"))))
+    Schema::parse(&String::from_utf8_lossy(&read(&Path::new(FROZEN_V1).join("bastion.proto"))))
 }
 
 // ----------------------------------------------------------- the checks
@@ -2516,7 +2516,7 @@ async fn machine_names() -> Vec<String> {
 
 // ------------------------------------------------------------- the tests
 
-/// The tool that makes the frozen files: with `PITWALL_RECORD_V2=<folder>`
+/// The tool that makes the frozen files: with `BASTION_RECORD_V2=<folder>`
 /// it records the session once into that folder (a new folder: a recording
 /// is never written over), and checks it as `e713_frozen` checks the frozen
 /// one. With no variable it records nothing: the gate never records.
@@ -2544,7 +2544,7 @@ async fn e713_record() {
     write_files(&folder, &recording).await;
     let lines = parse_session(&String::from_utf8_lossy(&read_async(&folder.join("session.jsonl")).await));
     assert_eq!(lines, recording.lines);
-    let schema = Schema::parse(&String::from_utf8_lossy(&read_async(&folder.join("pitwall.proto")).await));
+    let schema = Schema::parse(&String::from_utf8_lossy(&read_async(&folder.join("bastion.proto")).await));
     // The checks read small files: they run where the runtime allows it.
     tokio::task::block_in_place(|| {
         check_session(&lines, &schema);
@@ -2561,11 +2561,11 @@ async fn e713_record() {
 /// the fixed keys, every proof and signature, and no leak in any file.
 #[test]
 fn e713_frozen() {
-    let proto = read(&frozen("pitwall.proto"));
+    let proto = read(&frozen("bastion.proto"));
     let session = read(&frozen("session.jsonl"));
     let expected = read(&frozen("expected-client.json"));
     let record_claude = read(Path::new(RECORD_CLAUDE));
-    assert_eq!(sha256(&proto), PROTO_SHA256, "pitwall.proto changed");
+    assert_eq!(sha256(&proto), PROTO_SHA256, "bastion.proto changed");
     assert_eq!(sha256(&session), SESSION_SHA256, "session.jsonl changed");
     assert_eq!(sha256(&expected), EXPECTED_SHA256, "expected-client.json changed");
     assert_eq!(sha256(&record_claude), RECORD_CLAUDE_SHA256, "support/record_claude.rs changed");

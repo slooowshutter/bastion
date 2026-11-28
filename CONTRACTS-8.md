@@ -1,6 +1,6 @@
-# Pitwall: contracts of part 8 (other hosts)
+# Bastion: contracts of part 8 (other hosts)
 
-Date: 17 Nov 2026, fourth version, after Opus check round 2 (section 18 lists what changed in rounds 1 and 2), by the writer of card C8. Part 8 is four things that the owner chose (notes/2026-11-17-owner-notes-p8.md, p8-1 and p8-2): the SSH connector, the install on a new machine (Mac and Linux), the move of a workspace between hosts, and "Take offline" and "Send back". This file, `proto/pitwall/v1/pitwall.proto`, `engine/migrations/0006_part8.sql`, the signature files and the acceptance tests are the contracts of part 8. They rank as `CONTRACTS.md` to `CONTRACTS-7.md` do, and every rule of those files still holds unless a line here changes it. Section 13 lists each such line.
+Date: 17 Nov 2026, fourth version, after Opus check round 2 (section 18 lists what changed in rounds 1 and 2), by the writer of card C8. Part 8 is four things that the owner chose (notes/2026-11-17-owner-notes-p8.md, p8-1 and p8-2): the SSH connector, the install on a new machine (Mac and Linux), the move of a workspace between hosts, and "Take offline" and "Send back". This file, `proto/bastion/v1/bastion.proto`, `engine/migrations/0006_part8.sql`, the signature files and the acceptance tests are the contracts of part 8. They rank as `CONTRACTS.md` to `CONTRACTS-7.md` do, and every rule of those files still holds unless a line here changes it. Section 13 lists each such line.
 
 Only the lead changes this file. A builder reads the sections that its card names. Every number is in section 12. Section 14 lists the decisions of the lead (D1 to D12) and of the writer. Section 17 holds what the code could not decide. Examples use the host `home-mac` at `100.64.0.1` and the machine `build-box`; no real address, key or token is in this file.
 
@@ -8,9 +8,9 @@ Only the lead changes this file. A builder reads the sections that its card name
 
 | Word | Meaning |
 |---|---|
-| Machine | A Mac or a Linux computer that the owner reaches with SSH, before or after Pitwall is on it |
+| Machine | A Mac or a Linux computer that the owner reaches with SSH, before or after Bastion is on it |
 | SSH name | What the owner types after `ssh`: a name of his `~/.ssh/config`, `host` or `user@host` (4.1) |
-| The tool | The program `pitwall` of the app bundle (`Contents/Helpers/pitwall`), on the Mac in front of the owner. It runs `pitwall machine` (sections 4 and 5) |
+| The tool | The program `bastion` of the app bundle (`Contents/Helpers/bastion`), on the Mac in front of the owner. It runs `bastion machine` (sections 4 and 5) |
 | The script | `deploy/machine.sh`, the one fixed shell script that the tool runs on a machine (4.3) |
 | Source | The engine that holds a workspace before a move |
 | Target | The engine that holds it after |
@@ -84,29 +84,29 @@ Part 8 only adds to protocol 2 (CONTRACTS-7.md 6.5: "the schema only adds to pro
 
 `Welcome.features` gets `move` from part 8 on. The app offers a move between two hosts only when both have it (section 9). The roots of the two engines may differ: a chat follows the worktree path of its target (8.3).
 
-## 4. The SSH connector: `pitwall machine probe`
+## 4. The SSH connector: `bastion machine probe`
 
 ### 4.1 The tool and SSH
 
 ```
-pitwall machine probe   <ssh name> [--update] [test options]
-pitwall machine install <ssh name> [--update] [--device-name <name>] [--now] [--programs <folder>] [test options]
-pitwall machine remove  <ssh name> [test options]
-pitwall machine back    <ssh name> [--now] [test options]
+bastion machine probe   <ssh name> [--update] [test options]
+bastion machine install <ssh name> [--update] [--device-name <name>] [--now] [--programs <folder>] [test options]
+bastion machine remove  <ssh name> [test options]
+bastion machine back    <ssh name> [--now] [test options]
 test options: --root <dir> --port <n> --label-suffix <s> [--ssh-config <file>]
 ```
 
 The tool runs on the client Mac. It is the one place of the install logic (D2): the app runs it as a child process and shows its lines (4.5). Rules, each with a test of cards E801a and E801b:
 
-1. **An SSH name** is 1 to `SSH_NAME_MAX` characters of `[A-Za-z0-9._@-]`, not starting with `-`. Else `pitwall: not an SSH name`, status 2.
+1. **An SSH name** is 1 to `SSH_NAME_MAX` characters of `[A-Za-z0-9._@-]`, not starting with `-`. Else `bastion: not an SSH name`, status 2.
 2. **Programs.** The tool runs `/usr/bin/ssh` and `/usr/bin/scp` with argument lists, and the local `tailscale`: the list of `ws.rs`, plus `/opt/homebrew/bin/tailscale`. Never a shell on the client.
 3. **The SSH line**, always: `/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=<MACHINE_CONNECT_TIMEOUT> -o ServerAliveInterval=10 -T [-F <ssh config>] -- <ssh name> /bin/sh -s`. `BatchMode=yes`: never a password, a passphrase or a host-key question; a host key that `known_hosts` lacks fails, and the app says "Connect once with `ssh <name>` in a terminal to accept its key." `StrictHostKeyChecking` is never changed. The scp line has the same `-o` options and `-q`.
 4. **The standard input** of that SSH run is the assignments of 4.2, then the text of the script (4.3). The remote command is the fixed text `/bin/sh -s`, so the login shell of the user (zsh, bash or fish) parses nothing of ours.
 5. **No string of the machine goes into a shell string**, on the client or the machine. What the script prints is untrusted: the tool reads at most `MACHINE_OUTPUT_MAX_BYTES`, splits each line at its first space, and checks each value it uses (4.4). Every value of the machine that the tool shows (in `value` or inside `text`: a version, the user, the OS, the host name) first loses its control characters and the scalars that the name rule of CONTRACTS-7.md section 1 forbids, and is cut to 200 characters. The home folder goes only into the service files of 5.3, and only when it matches `^/[A-Za-z0-9._/-]+$` (else the install stops: "The home folder of <user> on <name> holds characters that a service file cannot hold.").
 6. **Waits.** One probe: `MACHINE_PROBE_TIMEOUT`. One copy or one run of the script in `install`: `MACHINE_STEP_TIMEOUT`. At the limit the tool kills its SSH process and fails the step.
-7. **Test options** (D2, D11) are given together or not at all, for `probe`, `install` and `remove` alike: `--root` an absolute folder other than `/opt/pitwall`, `--port` any port but `PORT_STABLE`, `--label-suffix` 1 to 16 characters of `[a-z0-9]`. So a test install never takes the labels, the root or the port of the stable engine. With them, a root that is missing while its parent can be written passes the check `root` with no `sudo` (the script makes it with `mkdir -p`), and the step `root` writes `<root>/state/settings.json` with `{"projects_folder": "<root>/projects"}` when that file is missing: a test engine never uses a projects folder of the owner. `--ssh-config` passes `-F` to ssh and scp (the Lima VM of 6.2). Without them: root `/opt/pitwall`, port `PORT_STABLE`, no suffix.
+7. **Test options** (D2, D11) are given together or not at all, for `probe`, `install` and `remove` alike: `--root` an absolute folder other than `/opt/bastion`, `--port` any port but `PORT_STABLE`, `--label-suffix` 1 to 16 characters of `[a-z0-9]`. So a test install never takes the labels, the root or the port of the stable engine. With them, a root that is missing while its parent can be written passes the check `root` with no `sudo` (the script makes it with `mkdir -p`), and the step `root` writes `<root>/state/settings.json` with `{"projects_folder": "<root>/projects"}` when that file is missing: a test engine never uses a projects folder of the owner. `--ssh-config` passes `-F` to ssh and scp (the Lima VM of 6.2). Without them: root `/opt/bastion`, port `PORT_STABLE`, no suffix.
 8. **Every root**, given or not, matches `^/[A-Za-z0-9._/-]+$`: it goes into `ExecStart=`, `append:` and the plist, where a space, a `%` or a `&` would break them.
-9. **`--update`**, for a machine that runs Pitwall already (the app's update of a host it has a record for, and `deploy-host.sh`): the required checks of 4.4 are only `ssh`, `system`, `root`, `git` and `gh`. The others are shown, not required.
+9. **`--update`**, for a machine that runs Bastion already (the app's update of a host it has a record for, and `deploy-host.sh`): the required checks of 4.4 are only `ssh`, `system`, `root`, `git` and `gh`. The others are shown, not required.
 
 ### 4.2 The assignments
 
@@ -114,7 +114,7 @@ The tool writes, before the script, one line for each, in this order, each value
 
 ```
 PW_MODE='probe'            probe | root | install | token | remove | back
-PW_ROOT='/opt/pitwall'     the root
+PW_ROOT='/opt/bastion'     the root
 PW_PORT='7433'
 PW_SUFFIX=''               the test label suffix, or empty
 PW_TEST='0'                1 with the test options (4.1 rule 7)
@@ -140,7 +140,7 @@ A value with a line end or a NUL is never written: the tool refuses it before it
 `deploy/machine.sh`, embedded in the tool with `include_str!` (card E802 owns the file; a change of its text is a change of this contract). POSIX `sh`: it runs under `dash` (Ubuntu) and the `sh` of macOS. Every line it prints is `<word> <text>`; a stop is `fail <word>`, and the tool turns the word into its own fixed text (4.4, 5.1). Every `sudo` is `sudo -n`.
 
 ```sh
-# The script of `pitwall machine` (CONTRACTS-8.md 4.3). The tool sends it to
+# The script of `bastion machine` (CONTRACTS-8.md 4.3). The tool sends it to
 # `/bin/sh -s`, after its PW_ lines. The mode probe changes nothing.
 set -u
 LC_ALL=C
@@ -150,10 +150,10 @@ user=$(id -un)
 case "$(uname -s)" in Darwin) os=macos ;; Linux) os=linux ;; *) os=other ;; esac
 case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x86_64 ;; *) arch=other ;; esac
 jobpath=$(printf '%s' "$PW_PATH" | sed "s|@HOME@|$HOME|g")
-engine=dev.pitwall.engine${PW_SUFFIX:+.$PW_SUFFIX}
-keeper=dev.pitwall.keeper${PW_SUFFIX:+.$PW_SUFFIX}
-unit_engine=pitwall-engine${PW_SUFFIX:+-$PW_SUFFIX}.service
-unit_keeper=pitwall-keeper${PW_SUFFIX:+-$PW_SUFFIX}.service
+engine=com.marclamy.bastion.engine${PW_SUFFIX:+.$PW_SUFFIX}
+keeper=com.marclamy.bastion.keeper${PW_SUFFIX:+.$PW_SUFFIX}
+unit_engine=bastion-engine${PW_SUFFIX:+-$PW_SUFFIX}.service
+unit_keeper=bastion-keeper${PW_SUFFIX:+-$PW_SUFFIX}.service
 if [ "$PW_IN_ROOT" = 1 ]; then agents=$PW_ROOT/state/services; else agents=$HOME/Library/LaunchAgents; fi
 units=$HOME/.config/systemd/user
 staged=$PW_ROOT/state/tmp/install
@@ -165,7 +165,7 @@ fi
 say() { printf '%s %s\n' "$1" "$2"; }
 fail() { say fail "$1"; exit 1; }
 on_path() { (PATH=$jobpath; command -v "$1") 2> /dev/null; }
-tool() { (PATH=$jobpath; "$PW_ROOT/bin/pitwall" --root "$PW_ROOT" "$@"); }
+tool() { (PATH=$jobpath; "$PW_ROOT/bin/bastion" --root "$PW_ROOT" "$@"); }
 gui_job() { launchctl print "gui/$uid/$1" > /dev/null 2>&1; }
 linger() { loginctl show-user "$user" -p Linger --value 2> /dev/null; }
 # The root is a folder of this user, not a link: a link under /tmp can be another user's, and can change.
@@ -173,10 +173,10 @@ mine() { [ ! -L "$PW_ROOT" ] && [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; }
 # One certificate and a fixed identifier keep macOS's privacy grants from one
 # build to the next (deploy/signing-keychain.sh). With no keychain: ad-hoc.
 sign() {
-    kc=$HOME/Library/Keychains/pitwall-signing.keychain-db
+    kc=$HOME/Library/Keychains/bastion-signing.keychain-db
     if [ -f "$kc" ]; then
         security unlock-keychain -p "" "$kc" \
-            && codesign --force --sign "Pitwall Engine Signing" --identifier "dev.pitwall.$2" --timestamp=none "$1"
+            && codesign --force --sign "Bastion Engine Signing" --identifier "com.marclamy.bastion.$2" --timestamp=none "$1"
     else codesign --force --sign - "$1"; fi
 }
 
@@ -215,7 +215,7 @@ probe() {
         say linger "$(linger || echo unknown)"
     fi
     # A root under /tmp can be another user's: run only a program of this user, in a root of this user.
-    if mine && [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ]; then say engine "$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)"; else say engine none; fi
+    if mine && [ -O "$PW_ROOT/bin/bastiond" ] && [ -x "$PW_ROOT/bin/bastiond" ]; then say engine "$("$PW_ROOT/bin/bastiond" --build 2> /dev/null)"; else say engine none; fi
 }
 
 make_root() {
@@ -234,7 +234,7 @@ make_root() {
 
 # The turns of chats that run end first, unless PW_NOW. The tool of now asks its engine.
 wait_turns() {
-    if [ "$PW_NOW" = 0 ] && [ -x "$PW_ROOT/bin/pitwall" ]; then
+    if [ "$PW_NOW" = 0 ] && [ -x "$PW_ROOT/bin/bastion" ]; then
         tries=0
         while :; do
             busy=$(tool chat list 2> /dev/null | awk '$2 == "running" || $2 == "starting"' | grep -c . || true)
@@ -247,26 +247,26 @@ wait_turns() {
     fi
 }
 
-# The engine that an update replaces stays as pitwalld.prev and pitwall.prev, for
+# The engine that an update replaces stays as bastiond.prev and bastion.prev, for
 # the mode back (CONTRACTS-8.md 5.6). The same build again keeps the one before it.
 keep_previous() {
-    { [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwall" ]; } || return 0
-    old=$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)
+    { [ -O "$PW_ROOT/bin/bastiond" ] && [ -x "$PW_ROOT/bin/bastiond" ] && [ -x "$PW_ROOT/bin/bastion" ]; } || return 0
+    old=$("$PW_ROOT/bin/bastiond" --build 2> /dev/null)
     if [ -n "$old" ] && [ "$old" != "$PW_BUILD" ]; then
-        { mv -f "$PW_ROOT/bin/pitwalld" "$PW_ROOT/bin/pitwalld.prev" \
-            && mv -f "$PW_ROOT/bin/pitwall" "$PW_ROOT/bin/pitwall.prev"; } || fail program
+        { mv -f "$PW_ROOT/bin/bastiond" "$PW_ROOT/bin/bastiond.prev" \
+            && mv -f "$PW_ROOT/bin/bastion" "$PW_ROOT/bin/bastion.prev"; } || fail program
     fi
 }
 
 install_programs() {
-    for program in pitwalld pitwall; do
+    for program in bastiond bastion; do
         chmod 0755 "$staged/$program" || fail program
         if [ "$os" = macos ]; then sign "$staged/$program" "$program" > /dev/null 2>&1 || fail codesign; fi
     done
-    [ "$("$staged/pitwalld" --build 2> /dev/null)" = "$PW_BUILD" ] || fail build
+    [ "$("$staged/bastiond" --build 2> /dev/null)" = "$PW_BUILD" ] || fail build
     wait_turns
     keep_previous
-    { mv -f "$staged/pitwalld" "$PW_ROOT/bin/pitwalld" && mv -f "$staged/pitwall" "$PW_ROOT/bin/pitwall"; } || fail program
+    { mv -f "$staged/bastiond" "$PW_ROOT/bin/bastiond" && mv -f "$staged/bastion" "$PW_ROOT/bin/bastion"; } || fail program
     say step programs
 }
 
@@ -348,16 +348,16 @@ trade() {
 # engine of now trade places, so a second back goes forward again. The services stay.
 back() {
     mine || fail root_owner
-    for program in pitwalld pitwall; do
+    for program in bastiond bastion; do
         { [ -O "$PW_ROOT/bin/$program.prev" ] && [ -x "$PW_ROOT/bin/$program.prev" ]; } || fail no_previous
     done
     # A previous engine that does not run here is none: refused before anything moves.
-    previous=$("$PW_ROOT/bin/pitwalld.prev" --build 2> /dev/null) && [ -n "$previous" ] || fail no_previous
+    previous=$("$PW_ROOT/bin/bastiond.prev" --build 2> /dev/null) && [ -n "$previous" ] || fail no_previous
     wait_turns
     # The two programs trade as a pair: when the second cannot, the first trades back.
-    trade pitwalld || fail program
-    if ! trade pitwall; then
-        trade pitwalld
+    trade bastiond || fail program
+    if ! trade bastion; then
+        trade bastiond
         fail program
     fi
     say step programs
@@ -401,16 +401,16 @@ The Keeper stops first in `remove`, then the engine, as `deploy-host.sh --remove
 
 ### 4.4 The probe
 
-`pitwall machine probe` runs the script in the mode `probe`, and the local `tailscale status --json` of the client. Nothing changes on either side (D3). Each check below gives one line (4.5). "Required" checks must pass before `install` runs (with `--update`, only those of 4.1 rule 9).
+`bastion machine probe` runs the script in the mode `probe`, and the local `tailscale status --json` of the client. Nothing changes on either side (D3). Each check below gives one line (4.5). "Required" checks must pass before `install` runs (with `--update`, only those of 4.1 rule 9).
 
 | Check | From | Passes when | Required | The app shows when it fails | The one command |
 |---|---|---|---|---|---|
-| `ssh` | the SSH run | it ended with status 0 and `end ok` | yes | "Pitwall cannot reach <name> with SSH. `ssh <name>` must work in a terminal with a key, with no password." | `ssh <name> true` |
-| `system` | `os`, `arch` | `macos arm64`, `linux arm64`, `linux x86_64` | yes | "Pitwall runs on Apple silicon Macs and on Linux (arm64 or x86_64). <name> is <os> <arch>." | — |
+| `ssh` | the SSH run | it ended with status 0 and `end ok` | yes | "Bastion cannot reach <name> with SSH. `ssh <name>` must work in a terminal with a key, with no password." | `ssh <name> true` |
+| `system` | `os`, `arch` | `macos arm64`, `linux arm64`, `linux x86_64` | yes | "Bastion runs on Apple silicon Macs and on Linux (arm64 or x86_64). <name> is <os> <arch>." | — |
 | `tailscale` | `tailscale` | the JSON parses and `BackendState` is `Running` | yes | "Tailscale is not installed on <name>." / "Tailscale is not connected on <name>." / Linux, with `tailscaled` running and no answer to the user: "<user> cannot read the status of Tailscale on <name>." | Linux: `sudo tailscale up` / `sudo tailscale set --operator=$USER` |
-| `tailnet` | the machine's `Self` and the client's own status | D1: below | yes | "<name> is not on your tailnet as your own user. Pitwall connects only to machines of your tailnet and user." / tagged: "<name> has a Tailscale tag. Log it in as your own user, with no tag." | Linux: `sudo tailscale up --force-reauth` |
-| `root` | `root`, `sudo` | `mine`; or `missing` with `sudo yes` (install makes it); or, with test options, `missing writable` | yes | missing: "<root> is missing, and sudo needs a password there." other: "<root> belongs to another user." | `sudo mkdir -p /opt/pitwall && sudo chown $USER /opt/pitwall` / `sudo chown $USER /opt/pitwall` |
-| `disk` | `disk_kib` | at least `MACHINE_DISK_MIN_BYTES` free on the volume of the root | yes | "<name> has <n> GB free. Pitwall needs <m> GB." Below `DISK_LOW_BYTES` it passes with "low" (doctor warns there too) | — |
+| `tailnet` | the machine's `Self` and the client's own status | D1: below | yes | "<name> is not on your tailnet as your own user. Bastion connects only to machines of your tailnet and user." / tagged: "<name> has a Tailscale tag. Log it in as your own user, with no tag." | Linux: `sudo tailscale up --force-reauth` |
+| `root` | `root`, `sudo` | `mine`; or `missing` with `sudo yes` (install makes it); or, with test options, `missing writable` | yes | missing: "<root> is missing, and sudo needs a password there." other: "<root> belongs to another user." | `sudo mkdir -p /opt/bastion && sudo chown $USER /opt/bastion` / `sudo chown $USER /opt/bastion` |
+| `disk` | `disk_kib` | at least `MACHINE_DISK_MIN_BYTES` free on the volume of the root | yes | "<name> has <n> GB free. Bastion needs <m> GB." Below `DISK_LOW_BYTES` it passes with "low" (doctor warns there too) | — |
 | `desktop` (Mac) | `desktop` | `yes` | yes | "Nobody is logged in to the desktop of <name>. The engine runs in the desktop session (ARCHITECTURE.md 4.3): log in there once, and turn on automatic login." | — |
 | `icloud` (Mac) | `icloud` | both values `0` | yes | "iCloud syncs Desktop and Documents on <name>. Turn it off in System Settings > Apple Account > iCloud > Drive (ARCHITECTURE.md 13, item 1)." | — |
 | `systemd` (Linux) | `systemd` | `yes` | yes | "systemd does not run for <user> on <name>." | — |
@@ -419,7 +419,7 @@ The Keeper stops first in `remove`, then the engine, as `deploy-host.sh --remove
 | `gh` | `tool gh` | found | yes: the engine runs no git command without it (`Tools::find`) | "gh is needed on <name>: the engine finds git and gh together." | Mac: `brew install gh`; Ubuntu: `sudo apt install gh` (a `gh` of snap is in `/snap/bin`, not on the PATH of the engine: not supported) |
 | `claude`, `codex`, `opencode` | `tool <name>` | found (the version is shown) | no | "<name> is not on the PATH of the engine on <name>. Install it there to use it." | — |
 | `curl` (Linux) | `tool curl` | found | no | "curl is needed on <name> for notifications to a paired phone." | Ubuntu: `sudo apt install curl` |
-| `engine` | `engine` | always | no | "Pitwall build <b> is there: install updates it." / nothing | — |
+| `engine` | `engine` | always | no | "Bastion build <b> is there: install updates it." / nothing | — |
 
 **The tailnet rule (D1).** The machine passes when all hold: its `Self.TailscaleIPs` are tailnet addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) with at least one IPv4; its `Self.UserID` equals the `Self.UserID` of the client's own `tailscale status --json`; its `Self.Tags` is absent or empty; and the client's own `Peer` map holds a peer whose `TailscaleIPs` contain that IPv4, with the same `UserID` and no `Tags`. These are the conditions of check 5 of CONTRACTS.md 11.1, checked before anything is installed, from the client's own Tailscale (the machine's word alone is not trusted). The engine itself only reads Tailscale (`status`, `whois`): the user needs to be its operator only when those fail.
 
@@ -438,7 +438,7 @@ One JSON object per line on standard output, nothing else there. Standard error 
 
 `host_name` is `Self.HostName` of the machine, cleaned and cut to `DEVICE_NAME_MAX` characters (`machine` when empty). `address` is the first IPv4 of the tailnet rule. The exit status is 0 only when `ready` (probe) or every step passed (install). The `credential` line is written only by `install --device-name`, only to standard output, never to a log; the app reads it from its pipe and never shows or logs it (cards A801, A808).
 
-## 5. The install: `pitwall machine install`
+## 5. The install: `bastion machine install`
 
 ### 5.1 The steps
 
@@ -448,28 +448,28 @@ Each step prints `run`, then `ok` or `fail`. A step that fails stops the install
 |---|---|---|---|
 | 1 | `probe` | 4.4. Not ready: stop | the failing checks |
 | 2 | `root` | The script, mode `root` | `root_sudo`: "<root> is missing, and sudo needs a password." with the command of 4.4; `root_owner`; `folders` |
-| 3 | `copy` | `scp` of `pitwalld`, `pitwall` and the two service files of 5.3, rendered for this machine, into `<root>/state/tmp/install/` | "The copy to <name> failed." |
+| 3 | `copy` | `scp` of `bastiond`, `bastion` and the two service files of 5.3, rendered for this machine, into `<root>/state/tmp/install/` | "The copy to <name> failed." |
 | 4 | `install` | The script, mode `install`: the programs (checked by `--build` on the machine, signed ad hoc on a Mac, the wait for turns unless `--now`, the engine of another build that was there kept as `.prev` (5.6), renamed into `<root>/bin/`), then the services and `state/service.json`, then the engine must answer `doctor` with a Keeper | `build`, `codesign`, `turns` ("A chat of <name> still runs a turn. Install again with --now to stop it."), `linger` (with its command), `service`, `engine`, `keeper` |
-| 5 | `credential` | Only with `--device-name`: the script, mode `token`, which runs `pitwall token new <device name>` on the machine. The two lines `device <id>` and `token <token>` are checked (an ID and 64 hex) and become the `credential` line | `token` |
+| 5 | `credential` | Only with `--device-name`: the script, mode `token`, which runs `bastion token new <device name>` on the machine. The two lines `device <id>` and `token <token>` are checked (an ID and 64 hex) and become the `credential` line | `token` |
 
-**The programs** (D4). macOS arm64: the `pitwalld` and `pitwall` beside the tool (the app's own `Contents/Helpers/`). Linux arm64 and x86_64: `Contents/Resources/engines/linux-<arch>/pitwalld` and `pitwall` of the app bundle, static, from `scripts/build-linux.sh` (card E804), with a file `BUILD` beside them that holds their build string. `--programs <folder>` replaces both with `<folder>/<os>-<arch>/` (`macos-arm64`, `linux-arm64`, `linux-x86_64`), for `deploy-host.sh` and tests. Before any copy, step 3 checks that the programs are there and that their build is the tool's: `--build` of a macOS program, the file `BUILD` for a Linux one (a Linux program cannot run on the Mac). The script checks `--build` again on the machine (`fail build`).
+**The programs** (D4). macOS arm64: the `bastiond` and `bastion` beside the tool (the app's own `Contents/Helpers/`). Linux arm64 and x86_64: `Contents/Resources/engines/linux-<arch>/bastiond` and `bastion` of the app bundle, static, from `scripts/build-linux.sh` (card E804), with a file `BUILD` beside them that holds their build string. `--programs <folder>` replaces both with `<folder>/<os>-<arch>/` (`macos-arm64`, `linux-arm64`, `linux-x86_64`), for `deploy-host.sh` and tests. Before any copy, step 3 checks that the programs are there and that their build is the tool's: `--build` of a macOS program, the file `BUILD` for a Linux one (a Linux program cannot run on the Mac). The script checks `--build` again on the machine (`fail build`).
 
 ### 5.2 The credential: a token over SSH
 
-The install gives the app a device token made on the machine by `pitwall token new`, read back over SSH: the path that the app uses today for a host it adds (`PitwallApp --add-host` with the two lines of `deploy-host.sh --token`, `Pairing.addHost`). Not the keyed pairing of part 7. Why: the Mac app is a token device everywhere (CONTRACTS-7.md section 1); keyed pairing exists only for kind `PHONE` and needs an approver on a Mac that is already paired; and SSH already proves the owner on that machine (his key, his user), which is the proof that `pitwall token new` has asked for since part 1. The token travels inside the SSH channel, then through the pipe of the app into the Keychain. It is never in a command line, a file or a log.
+The install gives the app a device token made on the machine by `bastion token new`, read back over SSH: the path that the app uses today for a host it adds (`BastionApp --add-host` with the two lines of `deploy-host.sh --token`, `Pairing.addHost`). Not the keyed pairing of part 7. Why: the Mac app is a token device everywhere (CONTRACTS-7.md section 1); keyed pairing exists only for kind `PHONE` and needs an approver on a Mac that is already paired; and SSH already proves the owner on that machine (his key, his user), which is the proof that `bastion token new` has asked for since part 1. The token travels inside the SSH channel, then through the pipe of the app into the Keychain. It is never in a command line, a file or a log.
 
 ### 5.3 The services
 
-**macOS:** the LaunchAgents of today: `deploy/launchagent.plist.template` and `deploy/keeper.plist.template`, labels `dev.pitwall.engine` and `dev.pitwall.keeper` (with `.<suffix>` for a test install), in `~/Library/LaunchAgents/`. An install whose root is under `/tmp` (the drill, D11) keeps them in `<root>/state/services/`: they load only by the script, never at a login, and go with the root.
+**macOS:** the LaunchAgents of today: `deploy/launchagent.plist.template` and `deploy/keeper.plist.template`, labels `com.marclamy.bastion.engine` and `com.marclamy.bastion.keeper` (with `.<suffix>` for a test install), in `~/Library/LaunchAgents/`. An install whose root is under `/tmp` (the drill, D11) keeps them in `<root>/state/services/`: they load only by the script, never at a login, and go with the root.
 
-**Linux:** two systemd user units, `pitwall-engine.service` and `pitwall-keeper.service` (with `-<suffix>`), in `~/.config/systemd/user/`, with linger on. A test install is started, never enabled. `deploy/pitwall-engine.service.template`:
+**Linux:** two systemd user units, `bastion-engine.service` and `bastion-keeper.service` (with `-<suffix>`), in `~/.config/systemd/user/`, with linger on. A test install is started, never enabled. `deploy/bastion-engine.service.template`:
 
 ```ini
 [Unit]
-Description=Pitwall engine @LABEL@
+Description=Bastion engine @LABEL@
 
 [Service]
-ExecStart=@ROOT@/bin/pitwalld --role host --root @ROOT@ --port @PORT@
+ExecStart=@ROOT@/bin/bastiond --role host --root @ROOT@ --port @PORT@
 WorkingDirectory=@HOME@
 Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 Environment=LANG=C.UTF-8
@@ -478,20 +478,20 @@ RestartSec=5
 KillMode=process
 TimeoutStopSec=30
 LimitNOFILE=65536
-StandardOutput=append:@ROOT@/state/pitwalld.out.log
-StandardError=append:@ROOT@/state/pitwalld.err.log
+StandardOutput=append:@ROOT@/state/bastiond.out.log
+StandardError=append:@ROOT@/state/bastiond.err.log
 
 [Install]
 WantedBy=default.target
 ```
 
-`deploy/pitwall-keeper.service.template`: the same form with `ExecStart=@ROOT@/bin/pitwalld --role keeper --root @ROOT@`, `Restart=always`, `RestartSec=1`, `LimitNOFILE=4096`, the logs `keeper.out.log` and `keeper.err.log`, no `KillMode` and no `Environment`. `KillMode=process` is the `AbandonProcessGroup` of the plist: a stop of the engine sends a signal to the engine only, so the shells that the Keeper holds live on (CONTRACTS-2.md 8.3). The Keeper is its own unit, so its own control group: a restart of the engine never touches it.
+`deploy/bastion-keeper.service.template`: the same form with `ExecStart=@ROOT@/bin/bastiond --role keeper --root @ROOT@`, `Restart=always`, `RestartSec=1`, `LimitNOFILE=4096`, the logs `keeper.out.log` and `keeper.err.log`, no `KillMode` and no `Environment`. `KillMode=process` is the `AbandonProcessGroup` of the plist: a stop of the engine sends a signal to the engine only, so the shells that the Keeper holds live on (CONTRACTS-2.md 8.3). The Keeper is its own unit, so its own control group: a restart of the engine never touches it.
 
 **The renderer.** The tool fills `@LABEL@`, `@ROOT@`, `@PORT@` and `@HOME@` of the four templates (embedded with `include_str!`), and escapes `&`, `<` and `>` for the plists. `deploy-host.sh --print-plist` fills the same templates with `sed`. Test `e803a_plist_matches_deploy_script`: for the same values both give the same bytes. A `gh` of snap (`/snap/bin`) is not on the PATH of the unit: not supported (4.4).
 
 ### 5.4 `deploy-host.sh` and the install
 
-`deploy-host.sh <ssh host>` calls `pitwall machine install --update` for its remote work (D2: one place; no drift; `--update` keeps the required checks of an existing host, 4.1 rule 9). It keeps for itself what a developer needs: the build from source with `PITWALL_BUILD` and its commit check, `--test` (passed as `--root /opt/pitwall-test --port 7434 --label-suffix test`: the labels `dev.pitwall.engine.test` and `dev.pitwall.keeper.test` and the folder `~/Library/LaunchAgents/` of today), `--restart-keeper` (it stops the Keeper over SSH first, as today), `--token` and `--remove` (`pitwall machine remove`). It passes `--programs` with a folder of its fresh build (`macos-arm64/`), so the programs it ships are the commit it built. `deploy-host.sh --dry-run <ssh host>` prints the command line of the tool that the real run would run, so the dry run and the real run do not differ. `deploy-host.sh <ssh host> --back` builds nothing and runs `pitwall machine back` with `--now` and the test options as given (5.6). `deploy-host.sh --local`, `--dry-run --local` and `--print-plist` keep their code of today: the tests of card E13a stay as they are.
+`deploy-host.sh <ssh host>` calls `bastion machine install --update` for its remote work (D2: one place; no drift; `--update` keeps the required checks of an existing host, 4.1 rule 9). It keeps for itself what a developer needs: the build from source with `BASTION_BUILD` and its commit check, `--test` (passed as `--root /opt/bastion-test --port 7434 --label-suffix test`: the labels `com.marclamy.bastion.engine.test` and `com.marclamy.bastion.keeper.test` and the folder `~/Library/LaunchAgents/` of today), `--restart-keeper` (it stops the Keeper over SSH first, as today), `--token` and `--remove` (`bastion machine remove`). It passes `--programs` with a folder of its fresh build (`macos-arm64/`), so the programs it ships are the commit it built. `deploy-host.sh --dry-run <ssh host>` prints the command line of the tool that the real run would run, so the dry run and the real run do not differ. `deploy-host.sh <ssh host> --back` builds nothing and runs `bastion machine back` with `--now` and the test options as given (5.6). `deploy-host.sh --local`, `--dry-run --local` and `--print-plist` keep their code of today: the tests of card E13a stay as they are.
 
 ### 5.5 In the app
 
@@ -501,11 +501,11 @@ WantedBy=default.target
 
 An update can be undone without losing data. The store takes care of the data (CONTRACTS-2.md 2.1); this section keeps the program to go back to.
 
-- **The kept engine.** An update keeps the engine that it replaces as `<root>/bin/pitwalld.prev` and `<root>/bin/pitwall.prev`: one engine, `ENGINES_KEPT`. It is kept by rename, after the wait for turns, just before the new programs take the fixed paths. Only an engine of another build is kept: the same build again keeps the one before it. A first install keeps nothing. This holds for `pitwall machine install` (the script, mode `install`) and for `deploy-host.sh --local`.
-- **`pitwall machine back <ssh name> [--now] [test options]`.** One step, `back`, with no probe: the script in the mode `back`, within `MACHINE_STEP_TIMEOUT`, with `PW_NOW` for `--now` and an empty `PW_BUILD`. With no probe the OS is not known, so `PW_PATH` is the PATH of the macOS template, which holds every folder of the Linux one. Status 0 when it passed, 1 when it failed, 2 for a refused argument.
-- **The mode `back`.** Both `.prev` programs must be there, of this user, and executable, and `pitwalld.prev --build` must answer (a previous engine that does not run on this machine is none), else `fail no_previous` and nothing changes. Then the wait for turns of the mode `install`. Then the previous engine and the engine of now trade places, so that a second `back` goes forward again. They trade as a pair: when `pitwall` cannot trade, `pitwalld` trades back, and a program is never missing from its fixed path. Then the engine starts again: on a Mac `bootout`, the wait for launchd, the Keeper when it does not run, `bootstrap`; on Linux the Keeper unit when it is not active, then `restart` of the engine unit. The service files and `state/service.json` stay as the install wrote them. A Keeper that runs is left alone. Last, the engine must answer `doctor` with a Keeper, as after an install.
+- **The kept engine.** An update keeps the engine that it replaces as `<root>/bin/bastiond.prev` and `<root>/bin/bastion.prev`: one engine, `ENGINES_KEPT`. It is kept by rename, after the wait for turns, just before the new programs take the fixed paths. Only an engine of another build is kept: the same build again keeps the one before it. A first install keeps nothing. This holds for `bastion machine install` (the script, mode `install`) and for `deploy-host.sh --local`.
+- **`bastion machine back <ssh name> [--now] [test options]`.** One step, `back`, with no probe: the script in the mode `back`, within `MACHINE_STEP_TIMEOUT`, with `PW_NOW` for `--now` and an empty `PW_BUILD`. With no probe the OS is not known, so `PW_PATH` is the PATH of the macOS template, which holds every folder of the Linux one. Status 0 when it passed, 1 when it failed, 2 for a refused argument.
+- **The mode `back`.** Both `.prev` programs must be there, of this user, and executable, and `bastiond.prev --build` must answer (a previous engine that does not run on this machine is none), else `fail no_previous` and nothing changes. Then the wait for turns of the mode `install`. Then the previous engine and the engine of now trade places, so that a second `back` goes forward again. They trade as a pair: when `bastion` cannot trade, `bastiond` trades back, and a program is never missing from its fixed path. Then the engine starts again: on a Mac `bootout`, the wait for launchd, the Keeper when it does not run, `bootstrap`; on Linux the Keeper unit when it is not active, then `restart` of the engine unit. The service files and `state/service.json` stay as the install wrote them. A Keeper that runs is left alone. Last, the engine must answer `doctor` with a Keeper, as after an install.
 - **Its texts.** `no_previous`: "There is no previous engine on <name> to go back to." `turns`: "A chat of <name> still runs a turn. Go back again with --now to stop it." `engine`: "The previous engine on <name> did not answer. Go back again to return to the engine it replaced." `keeper`: "The previous engine on <name> has no Keeper." Any other word has its text of 5.1.
-- **`deploy-host.sh --back`.** `deploy-host.sh [--dry-run] [--test] [--restart-keeper] [--now] --back (--local | <ssh host>)`. It builds nothing. An SSH host: the tool of the last build runs `pitwall machine back` (5.4). `--local`: both `.prev` programs must be there, else "there is no previous engine to go back to: <path> is missing" and status 1, and `pitwalld.prev --build` must answer, else "the previous engine does not run: <path> --build failed" and status 1, in a dry run too; then step 4b (the wait for turns), the trade of places, and steps 6 to 9 of a deploy. `--back` with `--remove` or `--token` is refused, status 2.
+- **`deploy-host.sh --back`.** `deploy-host.sh [--dry-run] [--test] [--restart-keeper] [--now] --back (--local | <ssh host>)`. It builds nothing. An SSH host: the tool of the last build runs `bastion machine back` (5.4). `--local`: both `.prev` programs must be there, else "there is no previous engine to go back to: <path> is missing" and status 1, and `bastiond.prev --build` must answer, else "the previous engine does not run: <path> --build failed" and status 1, in a dry run too; then step 4b (the wait for turns), the trade of places, and steps 6 to 9 of a deploy. `--back` with `--remove` or `--token` is refused, status 2.
 - **What an older engine does with a newer store**: CONTRACTS-2.md 2.1. An engine of a build before card E1902 refuses any newer store, so the first build that can be gone back to is one with E1902.
 - **Tested** with `e1902_` tests only (`engine/cli/tests/e1902_back.rs`): the script run by `sh` and `dash` with fakes in a temp root, the tool against the fake machine, `deploy-host.sh --back` as dry runs for an SSH host and as a real `--local --test` run under a temp `HOME` with a fake `launchctl`. Never against a real host.
 
@@ -536,14 +536,14 @@ An update can be undone without losing data. The store takes care of the data (C
 
 ### 6.2 Tests in the Linux VM
 
-A Lima VM on the 14 (owner, p8-2 c): `template://ubuntu-lts`, arm64, named `pitwall-p8`, with systemd. Card I801, run by the lead with `tests/p8/linux-vm.sh`, one command at a time:
+A Lima VM on the 14 (owner, p8-2 c): `template://ubuntu-lts`, arm64, named `bastion-p8`, with systemd. Card I801, run by the lead with `tests/p8/linux-vm.sh`, one command at a time:
 
-1. `scripts/build-linux.sh arm64`; the VM starts (`limactl start --name=pitwall-p8 --tty=false template://ubuntu-lts` the first time).
-2. `pitwall machine probe lima-pitwall-p8 --ssh-config ~/.lima/pitwall-p8/ssh.config --root /tmp/pw-p8 --port 48010 --label-suffix p8`: every check has a line (the script runs under `dash`; `root` is `missing writable` and passes with the test options); with no Tailscale in the VM, `tailscale` fails and `install` stops at step 1 (`i801_vm_without_tailnet_is_refused`).
+1. `scripts/build-linux.sh arm64`; the VM starts (`limactl start --name=bastion-p8 --tty=false template://ubuntu-lts` the first time).
+2. `bastion machine probe lima-bastion-p8 --ssh-config ~/.lima/bastion-p8/ssh.config --root /tmp/pw-p8 --port 48010 --label-suffix p8`: every check has a line (the script runs under `dash`; `root` is `missing writable` and passes with the test options); with no Tailscale in the VM, `tailscale` fails and `install` stops at step 1 (`i801_vm_without_tailnet_is_refused`).
 3. With the VM on the owner's tailnet (his hands, 16.3): `install` with the same options; `doctor` green over SSH; both units active; linger on (`i801_vm_install`).
-4. `pitwall term open` in the VM, `systemctl --user restart pitwall-engine-p8.service`, the shell is the same process (`i801_vm_keeper_keeps_shell`): the proof of `KillMode=process`.
+4. `bastion term open` in the VM, `systemctl --user restart bastion-engine-p8.service`, the shell is the same process (`i801_vm_keeper_keeps_shell`): the proof of `KillMode=process`.
 5. `tests/linux/terminal-test.sh` and `ports-test.sh` against that engine.
-6. `pitwall machine remove` with the same test options, the units are gone, `/tmp/pw-p8` removed.
+6. `bastion machine remove` with the same test options, the units are gone, `/tmp/pw-p8` removed.
 
 x86_64 is proven by its build only: `scripts/build-linux.sh x86_64` gives a static x86_64 ELF (`e804_` in the lead's run).
 
@@ -606,7 +606,7 @@ Gives `move_preview { bytes, shared, stays, running_chats, live_terminals, queue
 
 | File | Holds |
 |---|---|
-| `repo.bundle` | `git bundle create <file> --stdin` in the main folder, with the environment of the project. Its input holds revisions only (before git 2.42 an option there is refused): `refs/heads/<branch>`; every ref that `git for-each-ref --format=%(refname) refs/pitwall/cp/<workspace_id>/` lists (the checkpoints and the kept indexes); with no origin, or `full_bundle`, also `refs/heads/<base branch>` when it exists; else one line `^<object>` for each object name that `git for-each-ref --format=%(objectname) refs/remotes/origin/` prints. When git refuses an empty bundle, it is made again with no `^` line (CONTRACTS-6.md 13) |
+| `repo.bundle` | `git bundle create <file> --stdin` in the main folder, with the environment of the project. Its input holds revisions only (before git 2.42 an option there is refused): `refs/heads/<branch>`; every ref that `git for-each-ref --format=%(refname) refs/bastion/cp/<workspace_id>/` lists (the checkpoints and the kept indexes); with no origin, or `full_bundle`, also `refs/heads/<base branch>` when it exists; else one line `^<object>` for each object name that `git for-each-ref --format=%(objectname) refs/remotes/origin/` prints. When git refuses an empty bundle, it is made again with no `^` line (CONTRACTS-6.md 13) |
 | `worktree.pack` | Paths relative to the worktree: each file of the copy list that is in the worktree, `.context/` whole, and the lost entries of the kinds `TOO_LARGE` and `CHANGED_BYTES` of the **whole** lost list (`lost::entries`, never the page of the preview) |
 | `chats.pack` | For each chat: `journal/<chat_id>/<segment>`; the agent's own session files (8.3, 8.4) under `claude/<chat_id>/` or `codex/<chat_id>/` (card E807a) |
 | `shared.pack` | Only with `include_shared`: `<entry>/…` for each checked entry, from `<main>/<entry>` |
@@ -648,7 +648,7 @@ With `check_only` (or with any lack) nothing is stored: steps 2 and 3 only.
 
 | Kind | Lacks when | Text |
 |---|---|---|
-| `VERSION` | `manifest.version` is not 1, or the encoded manifest is above `MOVE_MANIFEST_MAX_BYTES` | "This package comes from another version of Pitwall. Update both hosts." |
+| `VERSION` | `manifest.version` is not 1, or the encoded manifest is above `MOVE_MANIFEST_MAX_BYTES` | "This package comes from another version of Bastion. Update both hosts." |
 | `WORKSPACE` | a workspace with this ID is here in another state than `MOVED` | "This workspace is on <host> already." |
 | `ORGANIZATION` | no project matches (below) and `organization_id` is not an organization here | "Choose an organization of <host>." |
 | `PROJECT` | no project matches and none can be made: the origin is not a GitHub repository (CONTRACTS-6.md 5.1); or the folder that the clone or the bundle would make (`<projects folder>/<repo name>`, or `<projects folder>/<project name>` with no origin) exists; or the projects folder breaks CONTRACTS-2.md 5.4 (iCloud) or does not answer in `FOLDER_ACCESS_WAIT` (5.3b) | "Clone <origin> on <host> first." / "A folder <name> is in the projects folder of <host>: choose its project, or move it away." / the text of 5.4 or 5.3b |
@@ -668,10 +668,10 @@ With `check_only` (or with any lack) nothing is stored: steps 2 and 3 only.
 1. **The lacks again**, only while the move has not reached step 5 (7.7 step 3: the organization, the accounts, the tools or the disk may have changed): a lack is `FAILED_PRECONDITION` with its text. Here `DISK` asks for what is still needed, 2 × `manifest.bytes` + `MOVE_DISK_SPARE_BYTES` (the package is on the disk already), and `WORKSPACE` and `BRANCH` leave out this move's own row and branch. Then **the hashes**: each file against its `sha256`. A file that differs is cut to 0 bytes, and the answer is `FAILED_PRECONDITION` `a file of the package was damaged on the way: it is sent again` (the app sends it again from 0).
 2. **Unpack** (7.5; a folder `unpacked/` from an earlier run is removed and made again). Then **`rows.json`**, refused as `the package is damaged` unless: every chat row and every checkpoint row has the manifest's `workspace_id`; the set of `chat_id` equals `manifest.chat_ids`; every (agent, account) of a chat row is in `needs`; every `native_session_id` passes its rule (8.3, 8.4) or is empty; no `chat_id` is here in another workspace; no `native_session_id` of a chat of `claude` or `codex` is the session ID of a chat of another workspace here (their session files share one folder of the account: lead, 18 Nov, check of E807b). The workspace row of `rows.json` has the manifest's `name`, `branch` and `start_ref` (lead, 18 Nov, check of E809a: later steps use those values as checked).
 3. **The project** (7.7): a clone with `clone_project` (CONTRACTS-2.md 5.1, the login of the organization, `CLONE_TIMEOUT`); or, with no origin, `git clone --branch <base branch> <bundle> <projects folder>/<project name>` then `git remote remove origin`; then the project row as `open_project` makes it.
-4. **The refs.** `git bundle verify`; a missing prerequisite after one `git fetch origin`: `FAILED_PRECONDITION` `origin lacks commits that the package needs: cancel, then move again with the whole history` (the app offers that move with `full_bundle`). Then `git fetch <bundle> +refs/pitwall/cp/<id>/*:refs/pitwall/cp/<id>/*`, and `+refs/heads/<branch>:refs/pitwall/move/<move_id>/head` when `git bundle list-heads` names that ref. **A branch with no commit of its own** (its tip is a commit that origin has, the usual case of uncommitted work) is not in a thin bundle: git leaves out every ref whose tip is one of the `--not` objects. Then the head is `manifest.head_commit`: `git update-ref refs/pitwall/move/<move_id>/head <head_commit>` after `git cat-file -e <head_commit>^{commit}` passes (it passes after the `git fetch origin` above; else the same `FAILED_PRECONDITION` `origin lacks commits …`). Either way the head must equal `manifest.head_commit`, else `FAILED_PRECONDITION` `the package is damaged` (lead, 17 Nov, from the tests of S8b). **The branch:** missing here, or a branch whose tip is an ancestor of that head (`git merge-base --is-ancestor`), passes: moving it loses nothing. That covers the branch of a `MOVED` row, and the branch that "Remove the old copy" or "Remove the half-made copy" left behind (both keep the branch, CONTRACTS-6.md 7.6). Else `FAILED_PRECONDITION` `the branch <branch> on this host has commits that the moved workspace does not have`.
+4. **The refs.** `git bundle verify`; a missing prerequisite after one `git fetch origin`: `FAILED_PRECONDITION` `origin lacks commits that the package needs: cancel, then move again with the whole history` (the app offers that move with `full_bundle`). Then `git fetch <bundle> +refs/bastion/cp/<id>/*:refs/bastion/cp/<id>/*`, and `+refs/heads/<branch>:refs/bastion/move/<move_id>/head` when `git bundle list-heads` names that ref. **A branch with no commit of its own** (its tip is a commit that origin has, the usual case of uncommitted work) is not in a thin bundle: git leaves out every ref whose tip is one of the `--not` objects. Then the head is `manifest.head_commit`: `git update-ref refs/bastion/move/<move_id>/head <head_commit>` after `git cat-file -e <head_commit>^{commit}` passes (it passes after the `git fetch origin` above; else the same `FAILED_PRECONDITION` `origin lacks commits …`). Either way the head must equal `manifest.head_commit`, else `FAILED_PRECONDITION` `the package is damaged` (lead, 17 Nov, from the tests of S8b). **The branch:** missing here, or a branch whose tip is an ancestor of that head (`git merge-base --is-ancestor`), passes: moving it loses nothing. That covers the branch of a `MOVED` row, and the branch that "Remove the old copy" or "Remove the half-made copy" left behind (both keep the branch, CONTRACTS-6.md 7.6). Else `FAILED_PRECONDITION` `the branch <branch> on this host has commits that the moved workspace does not have`.
 5. **The workspace row**, written now, before the old copy or the branch is touched: made (or the `MOVED` row updated) in `MOVING`, step `MOVE_IN`, `move_id` set, `came_from_host_id` = `manifest.source_host_id`, the project of step 3. When another workspace holds its old port block (`port_block_taken`), `port_base` becomes 0 first, as restore step 2 does. From this step on, a failure leaves this row with `error` set.
 6. **The old copy** (only when the workspace was here as `MOVED`, D7, 7.11).
-7. **The branch** is made at that head, or moved to it with `git update-ref refs/heads/<branch> <head> <old>`. `refs/pitwall/move/<move_id>/head` is removed.
+7. **The branch** is made at that head, or moved to it with `git update-ref refs/heads/<branch> <head> <old>`. `refs/bastion/move/<move_id>/head` is removed.
 8. **The rows**, in one transaction: the workspace row gets its name (when another workspace of the project here has that name now, the next free `-<n>` of CONTRACTS-2.md 6.2), branch, `start_ref`, `created_ms`; the `chat` rows of `rows.json` (replacing rows with the same ID: only the ones of this workspace, by step 2); the `chat_turn` and `chat_prompt` rows of these chats removed; the `checkpoint` rows of the workspace replaced by those of `rows.json` (plus the row of step 6); `checkpoint_seq` the highest number; `used_name` gets the name. The allowances of project config are not carried: they are NULL (the owner allows again here, CONTRACTS-5.md 5.10).
 9. **The worktree:** `git worktree add <root>/w/<workspace_id> <branch>`, the git command of CONTRACTS-6.md 7.5 step 2 (with its texts). The start `existing_branch` of CONTRACTS-6.md 13 is card E49, which is not on this branch: the move does not need it.
 10. **The files of the checkpoint** `manifest.checkpoint_n` with `checkpoint::checkout` (CONTRACTS-6.md 7.5 step 3): the work is back as uncommitted, unstaged work.
@@ -687,7 +687,7 @@ A step from 5 on that fails leaves `MOVING` with `step` `MOVE_IN` and `error` se
 ### 7.9 `move_cancel { move_id }`
 
 - **On the source:** allowed while the move is prepared, or in steps 1 to 5 of prepare: the workspace goes back to `READY` as 7.3 says. After `move_out_finish`: `FAILED_PRECONDITION` `the move finished on this host`.
-- **On the target:** allowed until step 5 of `move_in_finish` begins: `state/moves/<move_id>/` and `refs/pitwall/move/<move_id>/head` are removed, the row becomes `cancelled`; a project made in step 3 and the checkpoint refs of step 4 stay (they hold nothing that a later move does not fetch again). From step 5 on: `FAILED_PRECONDITION` `the move is past the point where it can be cancelled on this host: finish it, or remove the half-made copy`. A finished move: `FAILED_PRECONDITION` `the move finished on this host`.
+- **On the target:** allowed until step 5 of `move_in_finish` begins: `state/moves/<move_id>/` and `refs/bastion/move/<move_id>/head` are removed, the row becomes `cancelled`; a project made in step 3 and the checkpoint refs of step 4 stay (they hold nothing that a later move does not fetch again). From step 5 on: `FAILED_PRECONDITION` `the move is past the point where it can be cancelled on this host: finish it, or remove the half-made copy`. A finished move: `FAILED_PRECONDITION` `the move finished on this host`.
 - An unknown or cancelled `move_id`: `done`.
 - **The app** cancels the target first, and the source only after the target answered `done`. When the target cannot be reached, the app cancels the source alone only for a move that the target never opened (no `move_in_begin` of it answered a `move_id`; the app keeps that for each move it runs); else it says "Connect to <target> to cancel this move." (17.2, question 1.)
 
@@ -699,7 +699,7 @@ S8 adds the intents `move_out` and `move_in` to the dispatch of `engine.rs`, at 
 
 - `move_out` at steps 1 to 4: back to `READY` (7.3). At step 5: stays prepared. At step 6: `move_out_finish` goes on.
 - `move_in` at steps 1 to 4: the intent is closed, the move stays open (the next `move_in_finish` removes `unpacked/` and makes it again). From step 5 on: it goes on from its step by itself, as a restore does.
-- Nothing is removed at a start. `pitwall doctor` (check `moves`, card E810) passes and counts the `old-copy/` and `kept-shared/` folders kept on purpose; it fails only for a folder of `state/moves/` with no `move` row.
+- Nothing is removed at a start. `bastion doctor` (check `moves`, card E810) passes and counts the `old-copy/` and `kept-shared/` folders kept on purpose; it fails only for a folder of `state/moves/` with no `move` row.
 
 ### 7.11 Back to a host that holds the workspace as `MOVED` (D7)
 
@@ -712,7 +712,7 @@ Step 6 of 7.8, after the branch check of step 4 and the row of step 5:
 
 Nothing is lost: what a checkpoint keeps is in step 2, the rest in `old-copy/`, which only the owner removes. One workspace ID and the same chat IDs on every host.
 
-**After the check of E809c (lead, 18 Nov):** (a) the git folder of the old copy is used only when it is `<common>/worktrees/<name>` and its `gitdir` file points back to `<folder>/.git` (else nothing of the git folder moves, a log line names it, and `git worktree prune` is not run for it); the archive keeps the same rule. (b) Each run of step 6, a resend included, takes the checkpoint of the old copy again before it removes anything (no new number when nothing changed), so edits made between a failed step 6 and its resend are kept. (c) Step 4 never replaces a ref of `refs/pitwall/cp/<workspace_id>/` that points at another commit than the package's: before the fetch, each such ref is kept as `refs/pitwall/kept/<workspace_id>/<n>-<move_id>`, so a checkpoint of an old copy is never lost to a later move whose numbers meet it. The layout of `old-copy/` is `files/`, `context/`, `chats/<chat_id>/`, `git/`; a file `removing` in the move folder marks that the removal of the worktree began.
+**After the check of E809c (lead, 18 Nov):** (a) the git folder of the old copy is used only when it is `<common>/worktrees/<name>` and its `gitdir` file points back to `<folder>/.git` (else nothing of the git folder moves, a log line names it, and `git worktree prune` is not run for it); the archive keeps the same rule. (b) Each run of step 6, a resend included, takes the checkpoint of the old copy again before it removes anything (no new number when nothing changed), so edits made between a failed step 6 and its resend are kept. (c) Step 4 never replaces a ref of `refs/bastion/cp/<workspace_id>/` that points at another commit than the package's: before the fetch, each such ref is kept as `refs/bastion/kept/<workspace_id>/<n>-<move_id>`, so a checkpoint of an old copy is never lost to a later move whose numbers meet it. The layout of `old-copy/` is `files/`, `context/`, `chats/<chat_id>/`, `git/`; a file `removing` in the move folder marks that the removal of the worktree began.
 
 ### 7.12 The commands of older parts in `MOVING` and `MOVED`
 
@@ -794,9 +794,9 @@ Added at the end of `MIGRATIONS`, after `0007_part7.sql` (its place, not its num
 <root>/state/settings.json                a test install: {"projects_folder": "<root>/projects"} (4.1 rule 7)
 <root>/state/tmp/install/                 the staging folder of an install (4.3)
 <root>/state/services/<label>.plist       a test install on macOS (5.3)
-~/.config/systemd/user/pitwall-engine.service, pitwall-keeper.service      Linux (5.3)
-Pitwall.app/Contents/Resources/engines/linux-arm64/{pitwalld,pitwall,BUILD}       (5.1, card E804)
-Pitwall.app/Contents/Resources/engines/linux-x86_64/{pitwalld,pitwall,BUILD}
+~/.config/systemd/user/bastion-engine.service, bastion-keeper.service      Linux (5.3)
+Bastion.app/Contents/Resources/engines/linux-arm64/{bastiond,bastion,BUILD}       (5.1, card E804)
+Bastion.app/Contents/Resources/engines/linux-x86_64/{bastiond,bastion,BUILD}
 ```
 
 ## 11. Security
@@ -804,14 +804,14 @@ Pitwall.app/Contents/Resources/engines/linux-x86_64/{pitwalld,pitwall,BUILD}
 | Who | Can | Cannot, and what stops it |
 |---|---|---|
 | The owner's Mac app (an approver) | Every command of 3.1 on every host it holds a token for: carry a workspace and its chats from one host to another | Make two engines trust each other: the bytes pass through the app, engines never connect (CONTRACTS-4.md 14.1) |
-| An agent on a host, as the device `cli` | `preview_move` | Start, carry, finish or cancel a move as `cli`: `Use the app.` (3.2). Part 8 keeps no promise beyond that: an agent can make its own token with `pitwall token new` (no engine needed) and speak as an approver, and it can read every file of its user (ARCHITECTURE.md 11, "full control") |
+| An agent on a host, as the device `cli` | `preview_move` | Start, carry, finish or cancel a move as `cli`: `Use the app.` (3.2). Part 8 keeps no promise beyond that: an agent can make its own token with `bastion token new` (no engine needed) and speak as an approver, and it can read every file of its user (ARCHITECTURE.md 11, "full control") |
 | A phone (keyed device) | `preview_move` | Any other move command: `Move a workspace from a Mac.` (3.2; `is_approver` fails closed) |
 | A manifest or a package that a hostile or broken source made | Fill the target's disk up to the manifest sizes; be refused | Name a path of the target: every ID, file name, branch and name of the manifest is checked first (7.7 step 2). Take a chat of another workspace, or reach an account that no lack checked: `rows.json` is checked against the manifest (7.8 step 2). Write outside the folders of its workspace: every path passes the rule of 7.5, the parents are folders the reader made, files are made with `O_EXCL | O_NOFOLLOW`, links are made as links only, never in `chats.pack`, never escaping their pack, never at `.context` or a copy-list path. Write an agent file elsewhere: the folder under the account is the target's own (8.3, 8.4), the Codex date parts are digits, and no link travels with the agent's files. Bring an allowance of project config or a tool state: neither travels (7.4); the owner allows again on the target. Swap bytes on the way: SHA-256 of each file (7.8 step 1) |
 | A machine during the install | Answer the probe with any text | Run a command on the client: the tool runs `/usr/bin/ssh` and `scp` with argument lists, and puts no string of the machine into a shell string (4.1 rule 5); the home folder must match a strict pattern before it goes into a service file. Steer the owner with its text: every value is cleaned with the name rule before the app shows it. Pass as the owner's machine: the tailnet rule checks the client's own Tailscale (4.4) |
 | SSH | Carry the probe, the programs and the token, once | Carry the protocol: never (D1). Ask for a password: `BatchMode=yes`. Accept a new host key: never changed |
 | The token of an install | Lives in the SSH channel, the pipe of the app, the Keychain | Reach a log, a file or a command line (5.2, 4.5) |
 
-**Accepted in part 8:** `move_out_finish` trusts the app that the target finished (a wrong finish leaves a read-only old copy, never a loss); the bytes of a package (transcripts, journals, `.context/`) pass through the memory of the app; a `pitwall machine install` with `sudo -n` allowed makes `/opt/pitwall` and turns linger on without asking again.
+**Accepted in part 8:** `move_out_finish` trusts the app that the target finished (a wrong finish leaves a read-only old copy, never a loss); the bytes of a package (transcripts, journals, `.context/`) pass through the memory of the app; a `bastion machine install` with `sudo -n` allowed makes `/opt/bastion` and turns linger on without asking again.
 
 ## 12. Limits
 
@@ -828,7 +828,7 @@ The Rust names go into `engine/core/src/limits.rs` (shared change S8). "Client" 
 | `MOVE_ROWS_MAX_BYTES` | 67,108,864 | `rows.json`, read whole by the target | `e807b_rows_at_limit` |
 | `MOVE_ORIGIN_MAX_BYTES` | 2,048 | `origin_url` of a manifest (7.7 step 2; client too) | `e808a_origin_at_its_limit` |
 | `NAME_MAX_CHARS` | 64 characters | A project, organization, account or GitHub login name (`check_name`, CONTRACTS-2.md 3.1; client too) | `e808a_account_that_check_name_refuses` |
-| `LABEL_SUFFIX_MAX` | 16 characters | The test label suffix of `pitwall machine` (4.1 rule 7) | none: the existing tests of the option do not reach 16 |
+| `LABEL_SUFFIX_MAX` | 16 characters | The test label suffix of `bastion machine` (4.1 rule 7) | none: the existing tests of the option do not reach 16 |
 | `SSH_NAME_MAX` | 253 characters | An SSH name (client too) | `e801a_ssh_name_at_limit` |
 | `MACHINE_CONNECT_TIMEOUT` | 15 seconds | `ConnectTimeout` of ssh and scp | `e801a_ssh_line` |
 | `MACHINE_PROBE_TIMEOUT` | 60 seconds | One run of the probe | `e801a_probe_timeout` |
@@ -850,11 +850,11 @@ Reused: `PORT_STABLE`, `DEVICE_NAME_MAX`, `DISK_LOW_BYTES`, `KEEPER_RETRY`, `CLO
 
 | Where | Change |
 |---|---|
-| `CONTRACTS.md` 9.1 | The root `~/.pitwall` is never made by an install of the app (D4); `pitwall machine` joins 9.3 (4.1) |
+| `CONTRACTS.md` 9.1 | The root `~/.bastion` is never made by an install of the app (D4); `bastion machine` joins 9.3 (4.1) |
 | `CONTRACTS.md` 9.3, `Welcome` | `features` gets `move` (3.4) |
 | `CONTRACTS-2.md` 3.3 | `MOVING` and `MOVED` are used (section 7) |
 | `CONTRACTS-2.md` 6.6 | Also the intents `move_out` and `move_in` (7.10) |
-| `CONTRACTS-2.md` 8.1 | The service file of the Keeper on Linux is `pitwall-keeper.service` (5.3) |
+| `CONTRACTS-2.md` 8.1 | The service file of the Keeper on Linux is `bastion-keeper.service` (5.3) |
 | `CONTRACTS-2.md` 11, `doctor` | The number 2.31 is `GIT_MIN_VERSION`; new checks `service` and `moves` (E810) |
 | `CONTRACTS-2.md` decision 24 | Stays: no `--relative-paths`. A move makes a new worktree on the target |
 | `CONTRACTS-3.md` 10.2 | Kinds `BEFORE_MOVE` and `BEFORE_MOVE_IN`, treated as `BEFORE_ARCHIVE` by `checkpoint.rs`; no note in any chat (7.3) |
@@ -865,8 +865,8 @@ Reused: `PORT_STABLE`, `DEVICE_NAME_MAX`, `DISK_LOW_BYTES`, `KEEPER_RETRY`, `CLO
 | `ARCHITECTURE.md` 4.4 | No fallback root for a machine the app adds (D4). A Linux host's main clone has another path: the memory of a project does not travel; the memory folder of a workspace does (8.3) |
 | `ARCHITECTURE.md` 12 | "Part 8, first" is built without "capability routing" |
 | `ARCHITECTURE.md` 22.10 | The bytes go through the app, not engine to engine (D6); the state is `MOVED` |
-| `deploy/deploy-host.sh` | Its SSH path calls `pitwall machine install` (5.4) |
-| `scripts/build-linux.sh` | Takes `arm64`, `x86_64` or `all`, sets `PITWALL_BUILD` (E804) |
+| `deploy/deploy-host.sh` | Its SSH path calls `bastion machine install` (5.4) |
+| `scripts/build-linux.sh` | Takes `arm64`, `x86_64` or `all`, sets `BASTION_BUILD` (E804) |
 | Owner notes p8-1, item 3 | "The target engine pulls the package over the tailnet, never through the laptop" is replaced by D6; the lead tells the owner (17.1, item 2) |
 
 ## 14. Decisions
@@ -876,9 +876,9 @@ Reused: `PORT_STABLE`, `DEVICE_NAME_MAX`, `DISK_LOW_BYTES`, `KEEPER_RETRY`, `CLO
 | # | Decision | Where |
 |---|---|---|
 | D1 | SSH for setup only; the protocol on the tailnet WebSocket; a machine off the owner's tailnet is refused | 4.1, 4.4 |
-| D2 | The install logic in `pitwall` (Rust), one JSON line per step, `ssh` and `scp` with argument lists and `BatchMode=yes`, one fixed script; `deploy-host.sh` calls the tool | 4, 5.4 |
+| D2 | The install logic in `bastion` (Rust), one JSON line per step, `ssh` and `scp` with argument lists and `BatchMode=yes`, one fixed script; `deploy-host.sh` calls the tool | 4, 5.4 |
 | D3 | The probe changes nothing and reports the listed facts, each with its text and command | 4.4 |
-| D4 | Root `/opt/pitwall` with `sudo -n` or the command; no fallback root; the programs by OS and arch; LaunchAgents and systemd user units with linger; the token as the credential; logins are the vendor's | 5 |
+| D4 | Root `/opt/bastion` with `sudo -n` or the command; no fallback root; the programs by OS and arch; LaunchAgents and systemd user units with linger; the token as the credential; logins are the vendor's | 5 |
 | D5 | The macOS-only pieces and the Linux rules; the Lima VM on the 14 | 6 |
 | D6 | Prepare, begin, read and write through the app, finish, cancel; intents; no shared folder unless checked; a size limit. "At a turn boundary": a running turn is interrupted, as an archive does, and its end is the boundary (7.3 step 1) | 7 |
 | D7 | Back to a `MOVED` host: a checkpoint of the old copy first | 7.11 |
@@ -898,11 +898,11 @@ Reused: `PORT_STABLE`, `DEVICE_NAME_MAX`, `DISK_LOW_BYTES`, `KEEPER_RETRY`, `CLO
 | W4 | `rows.json` and the journal travel; `chat_turn` and `chat_prompt` are made again by the open of a start | One tested function makes them; fewer tables to carry |
 | W5 | The allowances of project config, the tool states of a workspace and the usage rows do not travel | An allowance is trust in bytes the owner saw on one host; a package must not carry trust |
 | W6 | The tool renders the service templates; the script only installs files | One source for the plist and the units; `e803a_plist_matches_deploy_script` |
-| W7 | An install on a root under `/tmp` keeps its plists in `<root>/state/services/` | D11: loaded from `/tmp`, nothing at the next login; the test engine of `/opt/pitwall-test` keeps its place |
+| W7 | An install on a root under `/tmp` keeps its plists in `<root>/state/services/` | D11: loaded from `/tmp`, nothing at the next login; the test engine of `/opt/bastion-test` keeps its place |
 | W8 | `KillMode=process` on Linux | The shells must live through an engine restart, as with `AbandonProcessGroup` |
 | W9 | `move_out_prepare` answers the manifest again for a prepared move | An app that lost the answer goes on |
 | W10 | A target that knows a `move_id` answers where the move stands (`MoveState`) before any check | Go on and Cancel follow the target's truth, never the app's guess (check round 1, finding 3) |
-| W11 | `--update` for a host that runs Pitwall: fewer required checks | `deploy-host.sh` and the app's update must not fail on a check that matters only for a new machine |
+| W11 | `--update` for a host that runs Bastion: fewer required checks | `deploy-host.sh` and the app's update must not fail on a check that matters only for a new machine |
 
 ## 15. The cards
 
@@ -910,22 +910,22 @@ Reused: `PORT_STABLE`, `DEVICE_NAME_MAX`, `DISK_LOW_BYTES`, `KEEPER_RETRY`, `CLO
 
 One pull request to `main`:
 
-- `proto/pitwall/v1/pitwall.proto` (the draft of this card) and `pitwall.pb.swift` made again; the existing test `PitwallKit/Tests/PitwallKitTests/A712CompatTests.swift` gets the cases of the new enum values (a change of a test that exists, listed in the pull request, as part 7's S1 did).
+- `proto/bastion/v1/bastion.proto` (the draft of this card) and `bastion.pb.swift` made again; the existing test `BastionKit/Tests/BastionKitTests/A712CompatTests.swift` gets the cases of the new enum values (a change of a test that exists, listed in the pull request, as part 7's S1 did).
 - `0006_part8.sql` at the end of `MIGRATIONS`, `SCHEMA_VERSION` 7 and the store tests that pin 6; in `engine/store/src/workspaces.rs` the four columns read and written (`WORKSPACE_COLUMNS`, `workspace_of`, `insert_workspace`, `update_workspace`), in place of the stub of the drafts.
 - The limits in `limits.rs` and `Limits.swift`.
 - In `version.rs` and `conn.rs` the rows of 3.3 and the rewrite pass for snapshots, `host` events and command results; the same in the `session:` path for `CheckpointEvent`. In `conn.rs` the feature `move`.
 - In `engine.rs`: the eight arms (the stubs of `body_name` exist), `is_stored` and `beside` of 3.1, the guard of 3.2 with `is_approver` read by `spawn_blocking`, the texts of 7.12 in `not_archived`, the start dispatch of the intents `move_out` and `move_in` (7.10), and the methods `add_context`, `projects_folder`, `checked_projects_folder`, `organization_or_first` and `logged_in_env` made `pub(crate)` (E808a and E809a need them for the lacks and for step 3).
 - In `checkpoint.rs` the two lines of 7.3 step 3. In `archive.rs` the helpers `archivable`, `lost_of`, `worktree_folder`, `keep_index`, `crash_point`, `own_git_folder` and `drop_worktree` become `pub(crate)`. In `chats.rs` and `chats/start.rs`: `pub(crate) async fn load_one_chat(&self, row: ChatRow) -> Result<(), EngineError>`, which runs the private `load`, sets `parent_chat_id` as `load_chats` does, then `add_chat`; and the skip of 7.11 step 1 in `load_chats`. `notes.rs` has its two kinds (in the drafts).
-- `PitwallKit/Connection/MoveCommands.swift` in full (builders, as `DeviceCommands.swift`).
-- **Changes of tests and code that exist**, listed in the pull request: `engine/work/tests/common/archive_world.rs` (`even_if_changed: false` in `delete_body`), `PitwallKit/Tests/PitwallKitTests/A712CompatTests.swift` (above), and the stubs of the drafts that S8 replaces or keeps: `engine/store/src/workspaces.rs` (`workspace_of`), `engine/agent/src/notes.rs` (the two kinds), `engine/work/src/engine.rs` (`body_name`), `engine/cli/src/bin/pitwall.rs` (`even_if_changed: false`). With them `cargo check --workspace --all-targets` passes.
-- The skeleton files of 15.2 with `not_built` bodies; `deploy/machine.sh` with the text of 4.3; the clap entries of `pitwall machine` in `bin/pitwall.rs`; the failing acceptance tests of every card but E802, E804, I801 and I802 (which write their own); `tasks/xfail.txt`.
+- `BastionKit/Connection/MoveCommands.swift` in full (builders, as `DeviceCommands.swift`).
+- **Changes of tests and code that exist**, listed in the pull request: `engine/work/tests/common/archive_world.rs` (`even_if_changed: false` in `delete_body`), `BastionKit/Tests/BastionKitTests/A712CompatTests.swift` (above), and the stubs of the drafts that S8 replaces or keeps: `engine/store/src/workspaces.rs` (`workspace_of`), `engine/agent/src/notes.rs` (the two kinds), `engine/work/src/engine.rs` (`body_name`), `engine/cli/src/bin/bastion.rs` (`even_if_changed: false`). With them `cargo check --workspace --all-targets` passes.
+- The skeleton files of 15.2 with `not_built` bodies; `deploy/machine.sh` with the text of 4.3; the clap entries of `bastion machine` in `bin/bastion.rs`; the failing acceptance tests of every card but E802, E804, I801 and I802 (which write their own); `tasks/xfail.txt`.
 - The tests `s8_guard_cli_and_keyed`, `s8_guard_fails_closed`, `s8_v1_gets_no_move`, `s8_v1_moving_is_archiving`, `s8_welcome_has_move`, `s8_move_kinds_keep_flags` pass when S8 merges.
 
 Merged alone, then deployed before an app of part 8 runs.
 
 ### 15.2 The cards
 
-No two open cards change one file. `PitwallKit/` is `apple/PitwallKit/Sources/PitwallKit/`, `PitwallMacUI/` is `apple/MacApp/Sources/PitwallMacUI/`.
+No two open cards change one file. `BastionKit/` is `apple/BastionKit/Sources/BastionKit/`, `BastionMacUI/` is `apple/MacApp/Sources/BastionMacUI/`.
 
 | ID | Card | Writer | Needs | May change | Acceptance tests |
 |---|---|---|---|---|---|
@@ -933,9 +933,9 @@ No two open cards change one file. `PitwallKit/` is `apple/PitwallKit/Sources/Pi
 | E801a | The SSH runner: the name rule, the ssh and scp lines, the assignments and their quoting, the root rule, the test options, the waits, the output cap | Opus | S8 | `engine/cli/src/machine_ssh.rs` | `e801a_ssh_line`, `e801a_ssh_name_at_limit`, `e801a_assignments_quoted`, `e801a_no_line_end_in_values`, `e801a_root_rule`, `e801a_test_options_rule`, `e801a_output_at_limit`, `e801a_probe_timeout` |
 | E801b | `machine probe`: the lines of the script, the cleaning of values, the checks of 4.4 and `--update`, the tailnet rule, the JSON lines | Opus | E801a | `engine/cli/src/machine.rs` | `e801b_probe_lines_parse`, `e801b_values_cleaned`, `e801b_untrusted_values_checked`, `e801b_tailnet_other_user`, `e801b_tailnet_tagged`, `e801b_tailnet_peer_missing`, `e801b_homebrew_tailscale`, `e801b_disk_at_limit`, `e801b_git_at_limit`, `e801b_gh_required`, `e801b_update_checks`, `e801b_test_root_writable` |
 | E802 | The script, run directly with `/bin/sh -s` and fake `launchctl`, `systemctl`, `loginctl`, `sudo`, `xcode-select` on the PATH (writes its own acceptance tests) | Opus | S8 | `deploy/machine.sh`, `engine/cli/tests/e802_machine_script.rs` | `e802_probe_changes_nothing`, `e802_probe_missing_writable`, `e802_git_shim_not_run`, `e802_root_without_sudo_fails_with_word`, `e802_test_root_settings`, `e802_install_macos_test_root`, `e802_install_linux_units`, `e802_service_json`, `e802_build_mismatch_fails`, `e802_turn_wait`, `e802_job_wait`, `e802_engine_wait`, `e802_remove_keeps_root` (the run under `dash` is I801 step 2) |
-| E803a | `machine install` and `remove`: the programs and their `BUILD` files, the renderer and the two unit templates, the copy, the steps, the credential | Opus | E801b, E802 | `engine/cli/src/machine_install.rs`, `deploy/pitwall-engine.service.template`, `deploy/pitwall-keeper.service.template` | `e803a_plist_matches_deploy_script`, `e803a_units_render`, `e803a_home_rule`, `e803a_programs_for_os_arch`, `e803a_linux_build_file_checked`, `e803a_step_order` (fake ssh and scp that record), `e803a_credential_only_on_stdout`, `e803a_update_has_no_token`, `e803a_step_timeout` |
+| E803a | `machine install` and `remove`: the programs and their `BUILD` files, the renderer and the two unit templates, the copy, the steps, the credential | Opus | E801b, E802 | `engine/cli/src/machine_install.rs`, `deploy/bastion-engine.service.template`, `deploy/bastion-keeper.service.template` | `e803a_plist_matches_deploy_script`, `e803a_units_render`, `e803a_home_rule`, `e803a_programs_for_os_arch`, `e803a_linux_build_file_checked`, `e803a_step_order` (fake ssh and scp that record), `e803a_credential_only_on_stdout`, `e803a_update_has_no_token`, `e803a_step_timeout` |
 | E803b | `deploy-host.sh <ssh host>` calls `install --update`; its `--dry-run <host>` prints that command line | Sonnet | E803a | `deploy/deploy-host.sh` | `e803b_dry_run_prints_tool_line`; E13a passes unchanged |
-| E804 | The Linux builds, arm64 and x86_64, with `PITWALL_BUILD` and a `BUILD` file; the app bundle carries them. The lead installs the x86_64 target | lead | S8 | `rust-toolchain.toml`, `scripts/build-linux.sh`, `deploy/build-app.sh`, `apple/MacApp/project.yml` (the copy phase) | `e804_build_both` (run by the lead: two static ELF of the right arch with the commit's build) |
+| E804 | The Linux builds, arm64 and x86_64, with `BASTION_BUILD` and a `BUILD` file; the app bundle carries them. The lead installs the x86_64 target | lead | S8 | `rust-toolchain.toml`, `scripts/build-linux.sh`, `deploy/build-app.sh`, `apple/MacApp/project.yml` (the copy phase) | `e804_build_both` (run by the lead: two static ELF of the right arch with the commit's build) |
 | E805 | The pack format: writer and reader (7.5) | Opus | S8 | `engine/work/src/move_pack.rs` | `e805_round_trip`, `e805_links_not_followed`, `e805_parent_link_refused`, `e805_dotdot_refused`, `e805_git_part_refused`, `e805_twice_refused`, `e805_truncated_refused`, `e805_entries_at_limit`, `e805_path_at_limit`, `e805_link_in_chats_refused`, `e805_escaping_link_refused`, `e805_link_at_context_refused`, `e805_name_collision_text`, `e805_modes_kept` |
 | E807a | The chat files on the source: journals, the Claude transcript, side folder and `memory/`, the Codex file by its name, the session ID rules, their entries of `chats.pack` | lead | E805 | `engine/work/src/move_chats_out.rs` | `e807a_claude_transcript_names`, `e807a_claude_side_folder_and_memory`, `e807a_bad_session_id_not_carried`, `e807a_codex_file_by_name`, `e807a_no_link_carried`, `e807a_opencode_journal_only` |
 | E806b | The package (7.3 step 4, 7.4): the bundle, the three packs, `rows.json`, `lost.json`, the hashes and sizes of the manifest, as one function that prepare calls | lead | E805, E807a | `engine/work/src/move_package.rs` | `e806b_bundle_revisions_only`, `e806b_package_hashes`, `e806b_whole_lost_list_travels`, `e806b_shared_only_when_checked`, `e806b_package_at_limit`, `e806b_rows_json_columns`, `e806b_lost_json_written` |
@@ -949,14 +949,14 @@ No two open cards change one file. `PitwallKit/` is `apple/PitwallKit/Sources/Pi
 | E809c | The old copy (7.11), step 6 | lead | E809b | `engine/work/src/move_old_copy.rs` | `e809c_send_back_keeps_old_copy`, `e809c_old_copy_number_above_package`, `e809c_crash_between_old_copy_and_rows`, `e809c_send_back_port_taken`, `e809c_send_back_after_old_copy_removed` |
 | E809d | `delete_workspace` of a `MOVED` copy (the change check, in the mode of an archive) and of a half-made target; the `delete` intent of both at a start | lead | E809b | `engine/work/src/archive.rs` (only `delete_now` and the `delete` arm of `intent_at_start`) | `e809d_delete_old_copy`, `e809d_old_copy_changed_refused`, `e809d_flagged_file_not_a_change`, `e809d_changed_with_confirmation`, `e809d_delete_half_made`, `e809d_delete_crash_goes_on` |
 | E810 | `doctor`: the checks `service` (from `state/service.json`) and `moves`, `GIT_MIN_VERSION` | Sonnet | S8 | `engine/cli/src/doctor.rs` | `e810_service_from_file`, `e810_no_service_file_passes`, `e810_moves_counts_kept`, `e810_moves_fails_on_orphan`, `e810_git_at_limit` |
-| A801 | `MachineLines`: the parser of the tool's lines (checks, steps, credential) | Sonnet | S8 | `PitwallKit/Hosts/MachineLines.swift`, its test file | `a801_parsesChecks`, `a801_parsesSteps`, `a801_parsesCredential`, `a801_unknownLineIgnored` |
-| A808 | `MachineTool`: runs the tool as a child process (`Process` lives in the Mac app: PitwallKit builds for iOS), reads its lines, never logs the credential | Sonnet | A801 | `PitwallMacUI/Hosts/MachineTool.swift`, its test file | `a808_runsWithArguments`, `a808_credentialNotLogged`, `a808_exitStatusFails` |
-| A802 | "Add a machine": the sheet, the menu item, the record and token from the credential (5.5) | screens (Sonnet) | A808, E803a | `PitwallMacUI/Hosts/AddMachineSheet.swift`, `PitwallMacUI/Hosts/HostChipMenu.swift`, `PitwallMacUI/Hosts/Pairing.swift` (`addMachine`) | `a802_checksShowCommands`, `a802_installOffUntilReady`, `a802_tokenBeforeRecord`, `a802_updateKeepsRecord`, `a802_loginHint` |
-| A803 | `MoveRunner`: the path of 7.1, one chunk at a time, Go on by state, Cancel target first, the damaged file sent again, progress, one move at a time | Opus | S8 | `PitwallKit/Review/MoveRunner.swift`, its test file | `a803_fullPath`, `a803_readsNextAfterWrite`, `a803_goesOnFromReceived`, `a803_goOnByState`, `a803_lacksStopBeforePrepare`, `a803_cancelTargetFirst`, `a803_cancelAfterTargetReadyFinishesSource`, `a803_sourceAloneOnlyWhenTargetNeverOpened`, `a803_damagedFileSentAgain`, `a803_oneMoveAtATime`, `a803_chunksNeverLogged`, `a803_finishOutOnlyAfterReady` |
-| A804 | The move sheet and its controller, with the organization and project pickers (9) | screens (Sonnet) | A803 | `PitwallMacUI/Review/MoveSheet.swift`, `PitwallMacUI/Review/MoveController.swift` | `a804_sharedOffByDefault`, `a804_moveOffWithLack`, `a804_moveOffWithQueued`, `a804_showsStays`, `a804_picksOrganization`, `a804_picksProject`, `a804_cancelUntilFinish` |
-| A805 | The menu items, the `MOVING` and `MOVED` rows, "Remove the old copy" with its second confirmation, "Remove the half-made copy" (9) | screens (Sonnet) | A804 | `PitwallMacUI/Work/WorkspaceHeader.swift`, `PitwallMacUI/Work/WorkspaceListView.swift`, `PitwallMacUI/Review/OldCopyView.swift` | `a805_moveToListsMoveHosts`, `a805_takeOfflineTargetsLocal`, `a805_sendBackNamesSource`, `a805_movedRowReadOnly`, `a805_removeOldCopyTypesName`, `a805_changedOldCopyAsksTwice`, `a805_removeHalfMade` |
-| A807 | The phone shows `MOVING` and `MOVED` | Sonnet | S8 | `PitwallPhoneUI/WorkspacesScreen.swift` | `a807_movingAndMovedRows` |
-| A806 | Wiring of part 8 in `AppModel`, the host lookup by host ID | lead | A802, A805 | `PitwallMacUI/AppModel.swift` | `a806_takeOfflineTargetsLocal`, `a806_sendBackTargetsCameFrom` |
+| A801 | `MachineLines`: the parser of the tool's lines (checks, steps, credential) | Sonnet | S8 | `BastionKit/Hosts/MachineLines.swift`, its test file | `a801_parsesChecks`, `a801_parsesSteps`, `a801_parsesCredential`, `a801_unknownLineIgnored` |
+| A808 | `MachineTool`: runs the tool as a child process (`Process` lives in the Mac app: BastionKit builds for iOS), reads its lines, never logs the credential | Sonnet | A801 | `BastionMacUI/Hosts/MachineTool.swift`, its test file | `a808_runsWithArguments`, `a808_credentialNotLogged`, `a808_exitStatusFails` |
+| A802 | "Add a machine": the sheet, the menu item, the record and token from the credential (5.5) | screens (Sonnet) | A808, E803a | `BastionMacUI/Hosts/AddMachineSheet.swift`, `BastionMacUI/Hosts/HostChipMenu.swift`, `BastionMacUI/Hosts/Pairing.swift` (`addMachine`) | `a802_checksShowCommands`, `a802_installOffUntilReady`, `a802_tokenBeforeRecord`, `a802_updateKeepsRecord`, `a802_loginHint` |
+| A803 | `MoveRunner`: the path of 7.1, one chunk at a time, Go on by state, Cancel target first, the damaged file sent again, progress, one move at a time | Opus | S8 | `BastionKit/Review/MoveRunner.swift`, its test file | `a803_fullPath`, `a803_readsNextAfterWrite`, `a803_goesOnFromReceived`, `a803_goOnByState`, `a803_lacksStopBeforePrepare`, `a803_cancelTargetFirst`, `a803_cancelAfterTargetReadyFinishesSource`, `a803_sourceAloneOnlyWhenTargetNeverOpened`, `a803_damagedFileSentAgain`, `a803_oneMoveAtATime`, `a803_chunksNeverLogged`, `a803_finishOutOnlyAfterReady` |
+| A804 | The move sheet and its controller, with the organization and project pickers (9) | screens (Sonnet) | A803 | `BastionMacUI/Review/MoveSheet.swift`, `BastionMacUI/Review/MoveController.swift` | `a804_sharedOffByDefault`, `a804_moveOffWithLack`, `a804_moveOffWithQueued`, `a804_showsStays`, `a804_picksOrganization`, `a804_picksProject`, `a804_cancelUntilFinish` |
+| A805 | The menu items, the `MOVING` and `MOVED` rows, "Remove the old copy" with its second confirmation, "Remove the half-made copy" (9) | screens (Sonnet) | A804 | `BastionMacUI/Work/WorkspaceHeader.swift`, `BastionMacUI/Work/WorkspaceListView.swift`, `BastionMacUI/Review/OldCopyView.swift` | `a805_moveToListsMoveHosts`, `a805_takeOfflineTargetsLocal`, `a805_sendBackNamesSource`, `a805_movedRowReadOnly`, `a805_removeOldCopyTypesName`, `a805_changedOldCopyAsksTwice`, `a805_removeHalfMade` |
+| A807 | The phone shows `MOVING` and `MOVED` | Sonnet | S8 | `BastionPhoneUI/WorkspacesScreen.swift` | `a807_movingAndMovedRows` |
+| A806 | Wiring of part 8 in `AppModel`, the host lookup by host ID | lead | A802, A805 | `BastionMacUI/AppModel.swift` | `a806_takeOfflineTargetsLocal`, `a806_sendBackTargetsCameFrom` |
 | I801 | The Linux VM on the 14 (6.2) | lead | E803a, E804, E810 | `tests/p8/linux-vm.sh` | `i801_vm_without_tailnet_is_refused`, `i801_vm_install`, `i801_vm_keeper_keeps_shell` |
 | I802 | The drill (16.2) | lead | every card | `tests/p8/drill.sh` | `i802_drill` |
 
@@ -972,7 +972,7 @@ Every acceptance test of 15.2 but `e804_`, `i801_` and `i802_`, on the 16 (and o
 
 Never the owner's engines, stores, projects or projects folder. Ports from 48000. A scratch repository only, with no origin.
 
-- **The 14:** from the 16, `pitwall machine install charlot-ts --root /tmp/pw-p8 --port 48000 --label-suffix p8 --device-name "<the 16>"`: the root is made with no sudo (4.1 rule 7), its `state/settings.json` gets `"projects_folder": "/tmp/pw-p8/projects"`, the LaunchAgents load from `/tmp/pw-p8/state/services/`. The scratch repository is made in `/tmp/pw-p8/projects/scratch`.
+- **The 14:** from the 16, `bastion machine install charlot-ts --root /tmp/pw-p8 --port 48000 --label-suffix p8 --device-name "<the 16>"`: the root is made with no sudo (4.1 rule 7), its `state/settings.json` gets `"projects_folder": "/tmp/pw-p8/projects"`, the LaunchAgents load from `/tmp/pw-p8/state/services/`. The scratch repository is made in `/tmp/pw-p8/projects/scratch`.
 - **The 16:** a throwaway Local root at the same path `/tmp/pw-p8`; the lead writes its `state/settings.json` with `"projects_folder": "/tmp/pw-p8/projects"` before its first start.
 
 1. A workspace on the drill engine of the 14, a Claude chat (haiku, one short turn, the owner's own login), a changed file, a staged file, an untracked file, `.context/notes.md`.
@@ -980,7 +980,7 @@ Never the owner's engines, stores, projects or projects folder. Ports from 48000
 3. On the 16: one more short turn (`--resume`: the same session continues), an edit.
 4. Send back: the 14 keeps a `BEFORE_MOVE_IN` checkpoint of its old copy, then holds the newer work; one more turn there resumes the same session.
 5. **Another host and another path together** (8.3): Take offline again, to a second throwaway Local root `/tmp/pw-p8b` on the 16 (its own `projects_folder` `/tmp/pw-p8b/projects`); one short turn resumes the same session; Send back.
-6. `pitwall machine remove charlot-ts --root /tmp/pw-p8 --port 48000 --label-suffix p8`; `/tmp/pw-p8` and `/tmp/pw-p8b` removed on both Macs; the drill's projects folders of `~/.claude*/projects/` named after `/private/tmp/pw-p8…` removed.
+6. `bastion machine remove charlot-ts --root /tmp/pw-p8 --port 48000 --label-suffix p8`; `/tmp/pw-p8` and `/tmp/pw-p8b` removed on both Macs; the drill's projects folders of `~/.claude*/projects/` named after `/private/tmp/pw-p8…` removed.
 
 ### 16.3 What needs the owner's hands
 
@@ -1039,7 +1039,7 @@ The Opus check of the second version (`logs/C8-check.md`: 3 blockers, 19 majors,
 | 15 | Bundle options on stdin need git 2.42 | Revisions only on stdin, `^<object>` lines for origin |
 | 16 | `--build` of a Linux program on the Mac | A `BUILD` file beside the Linux programs (5.1, E804) |
 | 17 | x86_64 target needs a download | E804 is a lead card with `rust-toolchain.toml` |
-| 18 | `Process` in PitwallKit breaks iOS | The parser in PitwallKit (A801), the runner in the Mac app (A808) |
+| 18 | `Process` in BastionKit breaks iOS | The parser in BastionKit (A801), the runner in the Mac app (A808) |
 | 19 | The drill cannot run, and would write in the owner's projects folder | `root missing writable` passes with test options; test installs and the drill's Local roots get `projects_folder` under their root; `--port` in step 6 |
 | 20 | `doctor` cannot know its services | `state/service.json` written by install; `moves` counts kept folders and fails only on orphans |
 | 21 | Cards too big, wrong needs | E801, E803, E806, E807, E808, E809 split; the package needs E807a |
@@ -1079,7 +1079,7 @@ The check of the third version (no blocker; 6 majors, 3 minors). All fixed.
 | 46 | The old-copy comparison in the wrong mode | `checkpoint::worktree_tree_all`, as the checkpoint was made (7.12); test `e809d_flagged_file_not_a_change` |
 | 47 | The account rule narrower than the engine's | `check_name` of `update_organization`, not `.` or `..` (7.7 step 2) |
 
-**The drafts.** `cargo check --workspace --all-targets` passes with them (run once, foreground, after round 2). It needs five changes of code that exists, which S8 replaces or keeps: the four fields of `Workspace` set empty in `store/src/workspaces.rs` (`workspace_of`), the two kinds in `agent/src/notes.rs`, the eight names in `body_name` of `work/src/engine.rs`, and `even_if_changed: false` in `cli/src/bin/pitwall.rs` and in the test helper `work/tests/common/archive_world.rs`.
+**The drafts.** `cargo check --workspace --all-targets` passes with them (run once, foreground, after round 2). It needs five changes of code that exists, which S8 replaces or keeps: the four fields of `Workspace` set empty in `store/src/workspaces.rs` (`workspace_of`), the two kinds in `agent/src/notes.rs`, the eight names in `body_name` of `work/src/engine.rs`, and `even_if_changed: false` in `cli/src/bin/bastion.rs` and in the test helper `work/tests/common/archive_world.rs`.
 
 ## 19. A server Mac that comes back by itself (part 19, cards E1903 and A1903)
 
@@ -1201,11 +1201,11 @@ Each of the three steps that does not end in `SPEED_WAY_TIMEOUT` ends the test w
 
 ### 20.3 The probes
 
-`Hello.echoes` (field 9): the client answers each `speed_probe` (`HostMessage` arm 24) at once with a `speed_echo` (`ClientMessage` arm 14) of the same `id`, whose `fill` holds `answer_bytes` zero bytes, never more than `SPEED_CHUNK_BYTES`. An older app closes its connection on a frame that it does not know, so the host sends probes only to a connection over the tailnet whose `hello` set `echoes`, on protocol 2. The host waits for the echo of the last probe of each burst only: the echoes of one connection come in order. An echo from another connection, or for a probe that nobody waits for, is dropped. The Rust client (`pitwall`, the moves) does not set `echoes`.
+`Hello.echoes` (field 9): the client answers each `speed_probe` (`HostMessage` arm 24) at once with a `speed_echo` (`ClientMessage` arm 14) of the same `id`, whose `fill` holds `answer_bytes` zero bytes, never more than `SPEED_CHUNK_BYTES`. An older app closes its connection on a frame that it does not know, so the host sends probes only to a connection over the tailnet whose `hello` set `echoes`, on protocol 2. The host waits for the echo of the last probe of each burst only: the echoes of one connection come in order. An echo from another connection, or for a probe that nobody waits for, is dropped. The Rust client (`bastion`, the moves) does not set `echoes`.
 
 ### 20.4 In the apps
 
-The order of the tests (`TailnetSpeed`: one at a time, "Test all" asks every online device in the list's order, "Stop" drops the tests that wait, the list is read again when a run ends) and the words of the numbers (`TailnetWords`) are PitwallKit's, shared by both apps.
+The order of the tests (`TailnetSpeed`: one at a time, "Test all" asks every online device in the list's order, "Stop" drops the tests that wait, the list is read again when a run ends) and the words of the numbers (`TailnetWords`) are BastionKit's, shared by both apps.
 
 - **Mac, Settings → Network**, after Files and logs. For each server Mac (each host but this Mac's Local engine): "From charlot", how many devices are online, and "Test all" (or "Stop"). One line for each device: its glyph by its system, its name, Bastion "Open" (green dot) or "Closed" (hollow) or "Offline", the path ("Direct" with a green dot, "Relay · par" with an amber one), the ping, the download (from the server to the device), the upload, and "Test". The system, the apps and the time of the last test are under the pointer, not on the row. Only a problem gets a line under the row: a note of the test in amber, a command that failed in red.
 - **iPhone, the Network sheet**, from "Network speed" at the bottom of the Machines sheet. For each connected Mac: "From charlot" with "Test all" (or "Stop"); each device in two lines, its name, then Bastion open or closed, the path and the ping; the download and the upload one over the other at the right. A tap on a device tests it.

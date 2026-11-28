@@ -20,17 +20,17 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     FEEDBACK_DETAILS_MAX_BYTES, FEEDBACK_TITLE_MAX_BYTES, VOICE_TODO_NAME_WAIT, VOICE_TODO_READY_WAIT, VOICE_TODO_STARTS_PER_HOUR,
     VOICE_TODO_STARTS_WINDOW, VOICE_TODO_YES_MAX_WORDS,
 };
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState};
-use pitwall_store::ProjectRow;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::prompt_block::Block;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState};
+use bastion_store::ProjectRow;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, oneshot};
 
@@ -537,7 +537,7 @@ mod tests {
             "Oui, vas-y.",
             "Vas-y",
             "Vas y",
-            "Yes, add it to Pitwall.",
+            "Yes, add it to Bastion.",
         ] {
             assert!(is_yes(yes), "{yes:?} is a yes");
         }

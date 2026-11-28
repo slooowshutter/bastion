@@ -1,5 +1,5 @@
 //! Card E805. The pack format of a move (CONTRACTS-8.md 7.5): the writer
-//! and the reader, `pitwall_work::move_pack`.
+//! and the reader, `bastion_work::move_pack`.
 //!
 //! The reader is a security gate: a package comes from another host. So
 //! most tests here make a pack byte by byte, with the small encoder below
@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{MOVE_PACK_ENTRIES_MAX, MOVE_PACK_PATH_MAX_BYTES};
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_work::move_pack::{PackCount, PackEntry, PackError, PackKind, read_pack, write_pack};
+use bastion_core::EngineError;
+use bastion_core::limits::{MOVE_PACK_ENTRIES_MAX, MOVE_PACK_PATH_MAX_BYTES};
+use bastion_protocol::pb::ErrorCode;
+use bastion_work::move_pack::{PackCount, PackEntry, PackError, PackKind, read_pack, write_pack};
 
 // ------------------------------------------------------------ the format
 

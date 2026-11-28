@@ -4,7 +4,7 @@
 //!
 //! The fold is pure: no clock, no file, no store. The session manager calls
 //! it at the end of each turn with the events of that turn, and
-//! `pitwall chat rebuild-usage` calls it with every event of a chat. Both
+//! `bastion chat rebuild-usage` calls it with every event of a chat. Both
 //! give the same rows, because a row comes from events of one turn only.
 //!
 //! No row holds content: no text of a prompt or of an answer, no input and
@@ -12,9 +12,9 @@
 
 use std::collections::HashMap;
 
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
-use pitwall_store::{LimitSampleRow, ToolCallRow, UsageRows, UsageTurnRow};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
+use bastion_store::{LimitSampleRow, ToolCallRow, UsageRows, UsageTurnRow};
 
 use crate::decode::AgentKind;
 
@@ -299,7 +299,7 @@ pub fn fold(context: &FoldContext, events: &[pb::AgentEvent]) -> UsageRows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitwall_protocol::pb::agent_event::Body;
+    use bastion_protocol::pb::agent_event::Body;
 
     fn context() -> FoldContext {
         FoldContext {

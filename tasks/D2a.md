@@ -4,7 +4,7 @@ Part: beside part 1   Wave: tests   Writer: builder   Needs: nothing
 
 Goal: Write one version of the chat list for test D2: a view that opens a chat of 5,000 messages in under 100 ms and shows a stream of 100 events each second with no dropped frame. Two other builders write two other versions. The lead measures all three with the same program.
 
-Contract: `tests/chatlist/Sources/ChatBenchCore/Model.swift` (the model and the protocol `ChatListCandidate`, with a doc comment for each method), `Fixture.swift` and `Harness.swift` in the same folder, and `tests/chatlist/Tests/ChatBenchTests/AcceptanceTests.swift`. This is its own Swift package, `tests/chatlist`. It is not the app: do not look at `apple/` and do not use `PitwallKit`.
+Contract: `tests/chatlist/Sources/ChatBenchCore/Model.swift` (the model and the protocol `ChatListCandidate`, with a doc comment for each method), `Fixture.swift` and `Harness.swift` in the same folder, and `tests/chatlist/Tests/ChatBenchTests/AcceptanceTests.swift`. This is its own Swift package, `tests/chatlist`. It is not the app: do not look at `apple/` and do not use `BastionKit`.
 
 You may change:
 - tests/chatlist/Sources/CandidateA/

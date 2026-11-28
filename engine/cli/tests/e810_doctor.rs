@@ -1,5 +1,5 @@
 //! Acceptance tests of card E810: the checks `service` and `moves` of
-//! `pitwall doctor`, and `GIT_MIN_VERSION` (CONTRACTS-8.md 6.1, 7.10, 12,
+//! `bastion doctor`, and `GIT_MIN_VERSION` (CONTRACTS-8.md 6.1, 7.10, 12,
 //! 13). The service programs are scripts that stand for `launchctl`,
 //! `systemctl` and `loginctl` and record their arguments; the store is a
 //! real one on a temp root.
@@ -7,11 +7,11 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use pitwall_cli::doctor::{ServicePrograms, check_moves, check_service, git_new_enough};
-use pitwall_core::Paths;
-use pitwall_core::limits::GIT_MIN_VERSION;
-use pitwall_protocol::ids::new_id;
-use pitwall_store::{MoveRow, MoveRowState, MoveSide, Store};
+use bastion_cli::doctor::{ServicePrograms, check_moves, check_service, git_new_enough};
+use bastion_core::Paths;
+use bastion_core::limits::GIT_MIN_VERSION;
+use bastion_protocol::ids::new_id;
+use bastion_store::{MoveRow, MoveRowState, MoveSide, Store};
 
 fn temp() -> tempfile::TempDir {
     tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir")
@@ -81,44 +81,44 @@ async fn e810_service_from_file() {
     let paths = root(dir.path());
     std::fs::write(
         paths.service_file(),
-        r#"{"engine": "dev.pitwall.engine.p8", "keeper": "dev.pitwall.keeper.p8"}"#,
+        r#"{"engine": "com.marclamy.bastion.engine.p8", "keeper": "com.marclamy.bastion.keeper.p8"}"#,
     )
     .expect("write");
-    let (both, file) = programs(dir.path(), &["dev.pitwall.engine.p8", "dev.pitwall.keeper.p8"], "yes");
+    let (both, file) = programs(dir.path(), &["com.marclamy.bastion.engine.p8", "com.marclamy.bastion.keeper.p8"], "yes");
     let check = check_service(&paths, &both).await;
     assert_eq!(check.name, "service");
     assert!(check.ok, "{check:?}");
     assert!(
-        check.detail.contains("dev.pitwall.engine.p8") && check.detail.contains("dev.pitwall.keeper.p8"),
+        check.detail.contains("com.marclamy.bastion.engine.p8") && check.detail.contains("com.marclamy.bastion.keeper.p8"),
         "{check:?}"
     );
     let asked = calls(&file);
     let uid = uid();
     assert!(
-        asked.contains(&format!("launchctl print gui/{uid}/dev.pitwall.engine.p8")),
+        asked.contains(&format!("launchctl print gui/{uid}/com.marclamy.bastion.engine.p8")),
         "{asked}"
     );
     assert!(
-        asked.contains(&format!("launchctl print gui/{uid}/dev.pitwall.keeper.p8")),
+        asked.contains(&format!("launchctl print gui/{uid}/com.marclamy.bastion.keeper.p8")),
         "{asked}"
     );
 
     let dir = temp();
-    let (engine_only, _) = programs(dir.path(), &["dev.pitwall.engine.p8"], "yes");
+    let (engine_only, _) = programs(dir.path(), &["com.marclamy.bastion.engine.p8"], "yes");
     let check = check_service(&paths, &engine_only).await;
     assert!(!check.ok, "the Keeper's job is not there: {check:?}");
-    assert!(check.detail.contains("dev.pitwall.keeper.p8"), "{check:?}");
+    assert!(check.detail.contains("com.marclamy.bastion.keeper.p8"), "{check:?}");
 
     // A file that does not parse, and a value that is no label: failed,
     // and nothing runs with such a value.
     for text in [
         "not json",
-        r#"{"engine": "dev.pitwall.engine"}"#,
-        r#"{"engine": "a;b", "keeper": "dev.pitwall.keeper"}"#,
+        r#"{"engine": "com.marclamy.bastion.engine"}"#,
+        r#"{"engine": "a;b", "keeper": "com.marclamy.bastion.keeper"}"#,
     ] {
         std::fs::write(paths.service_file(), text).expect("write");
         let dir = temp();
-        let (any, file) = programs(dir.path(), &["dev.pitwall.engine", "dev.pitwall.keeper"], "yes");
+        let (any, file) = programs(dir.path(), &["com.marclamy.bastion.engine", "com.marclamy.bastion.keeper"], "yes");
         let check = check_service(&paths, &any).await;
         assert!(!check.ok, "{text}: {check:?}");
         assert!(!calls(&file).contains("a;b"), "{text}: a value that is no label ran");
@@ -133,20 +133,20 @@ async fn e810_service_units_and_linger() {
     let paths = root(dir.path());
     std::fs::write(
         paths.service_file(),
-        r#"{"engine": "pitwall-engine-p8.service", "keeper": "pitwall-keeper-p8.service"}"#,
+        r#"{"engine": "bastion-engine-p8.service", "keeper": "bastion-keeper-p8.service"}"#,
     )
     .expect("write");
-    let (both, file) = programs(dir.path(), &["pitwall-engine-p8.service", "pitwall-keeper-p8.service"], "yes");
+    let (both, file) = programs(dir.path(), &["bastion-engine-p8.service", "bastion-keeper-p8.service"], "yes");
     let check = check_service(&paths, &both).await;
     assert!(check.ok, "{check:?}");
     let asked = calls(&file);
     assert!(
-        asked.contains("systemctl --user is-active --quiet pitwall-engine-p8.service"),
+        asked.contains("systemctl --user is-active --quiet bastion-engine-p8.service"),
         "{asked}"
     );
     assert!(asked.contains("Linger"), "{asked}");
     let dir = temp();
-    let (no_linger, _) = programs(dir.path(), &["pitwall-engine-p8.service", "pitwall-keeper-p8.service"], "no");
+    let (no_linger, _) = programs(dir.path(), &["bastion-engine-p8.service", "bastion-keeper-p8.service"], "no");
     assert!(!check_service(&paths, &no_linger).await.ok);
 }
 
@@ -259,19 +259,19 @@ fn e810_git_at_limit() {
     }
 }
 
-/// 13: `pitwall doctor` prints the lines `service` and `moves` after the
+/// 13: `bastion doctor` prints the lines `service` and `moves` after the
 /// others.
 #[test]
 fn e810_doctor_prints_service_and_moves() {
     let dir = temp();
     let paths = root(dir.path());
     drop(Store::open(&paths.store(), 1_000).expect("the store"));
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pitwall"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_bastion"))
         .arg("--root")
         .arg(paths.root())
         .arg("doctor")
         .output()
-        .expect("pitwall runs");
+        .expect("bastion runs");
     let text = String::from_utf8_lossy(&output.stdout);
     let names: Vec<&str> = text.lines().filter_map(|line| line.split_whitespace().nth(1)).collect();
     let at = |name: &str| names.iter().position(|n| *n == name);

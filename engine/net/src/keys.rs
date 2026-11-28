@@ -16,11 +16,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     AUTH_NONCE_BYTES, DEVICE_NAME_MAX, P256_PUBLIC_KEY_BYTES, P256_SIGNATURE_BYTES, PAIR_ADDRESSES_MAX, PAIR_CODE_CHARS, PAIR_PROOF_BYTES,
 };
-use pitwall_protocol::pb::ErrorCode;
+use bastion_protocol::pb::ErrorCode;
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, UnparsedPublicKey};
 use ring::{agreement, digest, hmac as ring_hmac};
@@ -96,7 +96,7 @@ fn parse_pkcs8(pkcs8: &[u8]) -> Result<HostKey, ring::error::KeyRejected> {
     Ok(HostKey { _private: (), pair })
 }
 
-/// The hook of the start of `pitwalld` (CONTRACTS-7.md 3.1, 15.2): loads
+/// The hook of the start of `bastiond` (CONTRACTS-7.md 3.1, 15.2): loads
 /// `key_file(<folder of devices.json>)`, or makes it when it is missing
 /// (`EcdsaKeyPair::generate_pkcs8`, written to a new file of mode 0600 in a
 /// folder of mode 0700, then linked to its name, which fails when the name
@@ -104,8 +104,8 @@ fn parse_pkcs8(pkcs8: &[u8]) -> Result<HostKey, ring::error::KeyRejected> {
 /// `devices.host_key_slot()`. A file that does not parse is an error whose
 /// message is "the host key file does not parse: <cause>. Move it away to
 /// make a new key; every paired phone must then pair again.", and the file
-/// is left as it is: the engine never replaces it by itself. `pitwalld`
-/// prints "pitwalld: " and that message, and stops.
+/// is left as it is: the engine never replaces it by itself. `bastiond`
+/// prints "bastiond: " and that message, and stops.
 pub fn load_at_start(devices: &DeviceStore) -> Result<(), EngineError> {
     host_key(devices).map(|_| ())
 }
@@ -162,7 +162,7 @@ fn reading(file: &Path, error: std::io::Error) -> EngineError {
 }
 
 /// Parses the bytes of a key file, and warns when others can read or write
-/// the file or its folder. The key is used anyway: `pitwall doctor` reports
+/// the file or its folder. The key is used anyway: `bastion doctor` reports
 /// the mode (E706), and a refusal would lock every paired phone out.
 fn loaded(state: &Path, file: &Path, bytes: &[u8]) -> Result<HostKey, EngineError> {
     let key = parse_pkcs8(bytes).map_err(|cause| {
@@ -343,11 +343,11 @@ pub fn read_code(text: &str) -> Option<String> {
     valid.then_some(code)
 }
 
-/// The pair key (3.3): SHA-256 of `"pitwall-v2-pair-key"` ‖ the ASCII bytes
+/// The pair key (3.3): SHA-256 of `"bastion-v2-pair-key"` ‖ the ASCII bytes
 /// of `code` (a code as `read_code` gives it). Never sent, never logged.
 pub fn pair_key(code: &str) -> [u8; 32] {
     let mut context = digest::Context::new(&digest::SHA256);
-    context.update(b"pitwall-v2-pair-key");
+    context.update(b"bastion-v2-pair-key");
     context.update(code.as_bytes());
     let mut key = [0u8; 32];
     key.copy_from_slice(context.finish().as_ref());
@@ -531,10 +531,10 @@ impl Input {
     }
 }
 
-/// The request proof input: `"pitwall-v2-pair-request"` ‖ device_id ‖ kind
+/// The request proof input: `"bastion-v2-pair-request"` ‖ device_id ‖ kind
 /// (1) ‖ device key ‖ client_nonce ‖ `N(name)`.
 pub fn request_input(device_id: &str, kind: i32, device_key: &[u8], client_nonce: &[u8], name: &str) -> Result<Vec<u8>, EngineError> {
-    Input::new("pitwall-v2-pair-request")
+    Input::new("bastion-v2-pair-request")
         .id("device_id", device_id)?
         .byte("kind", kind)?
         .key("device key", device_key)?
@@ -543,11 +543,11 @@ pub fn request_input(device_id: &str, kind: i32, device_key: &[u8], client_nonce
         .done()
 }
 
-/// The pending proof input: `"pitwall-v2-pair-pending"` ‖ host_id ‖ host key
+/// The pending proof input: `"bastion-v2-pair-pending"` ‖ host_id ‖ host key
 /// ‖ device_id ‖ device key ‖ client_nonce ‖ host_nonce ‖ expires_ms (8) ‖
 /// `A` ‖ `N(host_name)`.
 pub fn pending_input(fields: &PendingFields<'_>) -> Result<Vec<u8>, EngineError> {
-    Input::new("pitwall-v2-pair-pending")
+    Input::new("bastion-v2-pair-pending")
         .id("host_id", fields.host_id)?
         .key("host key", fields.host_key)?
         .id("device_id", fields.device_id)?
@@ -560,10 +560,10 @@ pub fn pending_input(fields: &PendingFields<'_>) -> Result<Vec<u8>, EngineError>
         .done()
 }
 
-/// The cancel proof input: `"pitwall-v2-pair-cancel"` ‖ host_id ‖ device_id
+/// The cancel proof input: `"bastion-v2-pair-cancel"` ‖ host_id ‖ device_id
 /// ‖ client_nonce ‖ host_nonce.
 pub fn cancel_input(host_id: &str, device_id: &str, client_nonce: &[u8], host_nonce: &[u8]) -> Result<Vec<u8>, EngineError> {
-    Input::new("pitwall-v2-pair-cancel")
+    Input::new("bastion-v2-pair-cancel")
         .id("host_id", host_id)?
         .id("device_id", device_id)?
         .nonce("client_nonce", client_nonce)?
@@ -571,7 +571,7 @@ pub fn cancel_input(host_id: &str, device_id: &str, client_nonce: &[u8], host_no
         .done()
 }
 
-/// The pair result input: `"pitwall-v2-pair-result"` ‖ host_id ‖ device_id ‖
+/// The pair result input: `"bastion-v2-pair-result"` ‖ host_id ‖ device_id ‖
 /// device key ‖ client_nonce ‖ host_nonce ‖ outcome (1: the number of the
 /// `PairOutcome` value).
 pub fn result_input(
@@ -582,7 +582,7 @@ pub fn result_input(
     host_nonce: &[u8],
     outcome: i32,
 ) -> Result<Vec<u8>, EngineError> {
-    Input::new("pitwall-v2-pair-result")
+    Input::new("bastion-v2-pair-result")
         .id("host_id", host_id)?
         .id("device_id", device_id)?
         .key("device key", device_key)?
@@ -592,10 +592,10 @@ pub fn result_input(
         .done()
 }
 
-/// The host proof input: `"pitwall-v2-host-proof"` ‖ host_id ‖ client_nonce
+/// The host proof input: `"bastion-v2-host-proof"` ‖ host_id ‖ client_nonce
 /// ‖ host_nonce ‖ `A`.
 pub fn host_proof_input(host_id: &str, client_nonce: &[u8], host_nonce: &[u8], addresses: &[Vec<u8>]) -> Result<Vec<u8>, EngineError> {
-    Input::new("pitwall-v2-host-proof")
+    Input::new("bastion-v2-host-proof")
         .id("host_id", host_id)?
         .nonce("client_nonce", client_nonce)?
         .nonce("host_nonce", host_nonce)?
@@ -603,7 +603,7 @@ pub fn host_proof_input(host_id: &str, client_nonce: &[u8], host_nonce: &[u8], a
         .done()
 }
 
-/// The device proof input: `"pitwall-v2-device-proof"` ‖ host_id ‖ host key
+/// The device proof input: `"bastion-v2-device-proof"` ‖ host_id ‖ host key
 /// ‖ device_id ‖ client_nonce ‖ host_nonce.
 pub fn device_proof_input(
     host_id: &str,
@@ -612,7 +612,7 @@ pub fn device_proof_input(
     client_nonce: &[u8],
     host_nonce: &[u8],
 ) -> Result<Vec<u8>, EngineError> {
-    Input::new("pitwall-v2-device-proof")
+    Input::new("bastion-v2-device-proof")
         .id("host_id", host_id)?
         .key("host key", host_key)?
         .id("device_id", device_id)?
@@ -621,10 +621,10 @@ pub fn device_proof_input(
         .done()
 }
 
-/// The reject input: `"pitwall-v2-reject"` ‖ host_id ‖ client_nonce ‖
+/// The reject input: `"bastion-v2-reject"` ‖ host_id ‖ client_nonce ‖
 /// host_nonce ‖ code (1: the number of the `RejectCode` value).
 pub fn reject_input(host_id: &str, client_nonce: &[u8], host_nonce: &[u8], code: i32) -> Result<Vec<u8>, EngineError> {
-    Input::new("pitwall-v2-reject")
+    Input::new("bastion-v2-reject")
         .id("host_id", host_id)?
         .nonce("client_nonce", client_nonce)?
         .nonce("host_nonce", host_nonce)?

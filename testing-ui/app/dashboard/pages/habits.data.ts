@@ -86,7 +86,7 @@ export function startHabits(now: number): Habit[] {
             project: "FitFight",
             tone: tones[2],
             cadence: beforeReset,
-            prompt: "Read the code, the config and the dependencies of FitFight: only what changed since the last run, and the whole repository every fourth run. Look for routes and actions with no auth check, user input that reaches SQL, the shell, HTML or a file path, secrets in the code or in the git history, server keys in the client bundle, tables with no row level security, risky CI and known holes in dependencies. Try to disprove each finding before you report it. Small clear fixes as draft PRs, 3 at most. Findings stay in Pitwall: never an issue, and no PR title that describes the hole. Nothing against the live app.",
+            prompt: "Read the code, the config and the dependencies of FitFight: only what changed since the last run, and the whole repository every fourth run. Look for routes and actions with no auth check, user input that reaches SQL, the shell, HTML or a file path, secrets in the code or in the git history, server keys in the client bundle, tables with no row level security, risky CI and known holes in dependencies. Try to disprove each finding before you report it. Small clear fixes as draft PRs, 3 at most. Findings stay in Bastion: never an issue, and no PR title that describes the hole. Nothing against the live app.",
             runs: weekly(security),
             duration: SHORT_RUN,
             history: [
@@ -138,7 +138,7 @@ export const starters: { id: string; title: string; does: string; name: string; 
     { id: "updates", title: "Dependencies", does: "Patch and minor updates in one PR, with the tests run.", name: "Dependencies", prompt: "Update the dependencies that have a patch or a minor version, in one draft PR, and run the tests. Leave the major versions for a report." },
     { id: "own", title: "Your own", does: "You write what it looks at and what it does.", name: "", prompt: "" },
 ];
-export const projects = ["FitFight", "Pitwall", "Voice agent", "Pitlane"];
+export const projects = ["FitFight", "Bastion", "Voice agent", "Pitlane"];
 
 export type NewHabit = { starter: string; name: string; project: string; prompt: string; makes: "prs" | "report"; clock: "reset" | "monday" };
 export const blank: NewHabit = { starter: "flaky", name: starters[0].name, project: projects[0], prompt: starters[0].prompt, makes: "prs", clock: "reset" };

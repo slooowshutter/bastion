@@ -8,7 +8,7 @@
 use rusqlite::OptionalExtension;
 use rusqlite::ffi;
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 
 use crate::{Result, Store, StoreError};
 
@@ -402,7 +402,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     fn store() -> Store {
         Store::open_in_memory(1_000).expect("open")

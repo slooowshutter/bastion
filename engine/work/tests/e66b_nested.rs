@@ -18,7 +18,7 @@ use std::path::Path;
 
 use common::claude_world::{ClaudeWorld as World, REFUSED, found_in, paths};
 use common::write;
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 
 /// A skill with nothing but a prompt.
 const PLAIN_SKILL: &str = "---\nname: mark\ndescription: Says hello.\n---\nSay hello.\n";

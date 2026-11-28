@@ -20,11 +20,11 @@
 
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{DIFF_FILE_MAX_BYTES, DIFF_FILES_MAX, DIFF_LIST_BYTES, TOOL_TIMEOUT};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::{DIFF_FILE_MAX_BYTES, DIFF_FILES_MAX, DIFF_LIST_BYTES, TOOL_TIMEOUT};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use prost::Message;
 use tokio::io::AsyncReadExt;
 
@@ -95,7 +95,7 @@ pub struct Place<'a> {
     /// False: the project has no origin.
     pub has_origin: bool,
     /// A folder that exists, for the output of git. A file there is named
-    /// `pitwall-diff-<new uuid>` (`pitwall_protocol::ids::new_id`) and is
+    /// `bastion-diff-<new uuid>` (`bastion_protocol::ids::new_id`) and is
     /// removed before the function returns, in every case.
     pub tmp: &'a Path,
 }
@@ -404,7 +404,7 @@ pub(crate) async fn workspace_diff(place: Place<'_>, tree: &WorktreeTree) -> Res
         &base.merge_base,
         &tree.tree_id,
     ];
-    let out = place.tmp.join(format!("pitwall-diff-{}", new_id()));
+    let out = place.tmp.join(format!("bastion-diff-{}", new_id()));
     let (outcome, bytes) = run_via_file(&place.tools.git, &args, place.worktree, place.env, TOOL_TIMEOUT, &out).await?;
     if !outcome.success() {
         return Err(git_failed("git diff", &outcome));
@@ -480,7 +480,7 @@ pub async fn diff_file(place: Place<'_>, tree_id: &str, path: &str, old_path: &s
         crate::files::check_path(old_path)?;
     }
     let base = base_of(place).await?;
-    let out = place.tmp.join(format!("pitwall-diff-{}", new_id()));
+    let out = place.tmp.join(format!("bastion-diff-{}", new_id()));
     let mut args: Vec<&str> = vec![
         "-c",
         "core.quotePath=false",
@@ -578,7 +578,7 @@ fn cut_text(mut text: String) -> (String, bool) {
     match head.iter().rposition(|byte| *byte == b'\n') {
         Some(at) => text.truncate(at + 1),
         None => {
-            pitwall_core::text::shorten(&mut text, DIFF_FILE_MAX_BYTES);
+            bastion_core::text::shorten(&mut text, DIFF_FILE_MAX_BYTES);
         }
     }
     (text, true)

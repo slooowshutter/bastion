@@ -4,7 +4,7 @@
 //! never its ref.
 //!
 //! The suite test `tests/codex-stream/test_profile.py` drives
-//! `e62_suite_host_sequence`: with `PITWALL_E62_WORKSPACE` set it runs the
+//! `e62_suite_host_sequence`: with `BASTION_E62_WORKSPACE` set it runs the
 //! engine's own sequence (the checkpoint, the status, the diff, the file
 //! list and the restore) in that worktree, and nothing else. Without it,
 //! that test does nothing.
@@ -18,14 +18,14 @@ use std::time::Duration;
 
 use common::engine_world::EngineWorld;
 use common::{git, git_env, repo, write};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{CheckpointKind, ErrorCode};
-use pitwall_store::{CheckpointRow, ProjectRow};
-use pitwall_work::checkpoint::{self, Checked, Taken};
-use pitwall_work::tools::Tools;
-use pitwall_work::{diff, files};
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{CheckpointKind, ErrorCode};
+use bastion_store::{CheckpointRow, ProjectRow};
+use bastion_work::checkpoint::{self, Checked, Taken};
+use bastion_work::tools::Tools;
+use bastion_work::{diff, files};
 
 const WS: &str = "62626262-6262-4262-8262-626262626262";
 
@@ -168,15 +168,15 @@ async fn host_sequence(tools: &Tools, tree: &Path, project: &ProjectRow, tmp: &P
     let list = files::list_files(tools, tree, project, &env, tmp, "").await.expect("the file list");
     no_marker(marker, "the file list");
     assert!(!list.entries.is_empty());
-    pitwall_work::git::is_changed(tools, tree, "src/a.txt", &env)
+    bastion_work::git::is_changed(tools, tree, "src/a.txt", &env)
         .await
         .expect("a status");
     no_marker(marker, "a git status of one path");
     // The `git:` stream (CONTRACTS-2.md section 9) runs these two.
-    pitwall_work::git::behind_ahead(tools, tree, "main", &env)
+    bastion_work::git::behind_ahead(tools, tree, "main", &env)
         .await
         .expect("behind and ahead");
-    pitwall_work::git::unpushed(tools, tree, "caracas", "main", &env)
+    bastion_work::git::unpushed(tools, tree, "caracas", "main", &env)
         .await
         .expect("unpushed");
     no_marker(marker, "the state of the git: stream");
@@ -258,11 +258,11 @@ async fn e62_the_excludes_of_a_checkpoint_are_names_never_patterns() {
 
 /// Runs the engine's own sequence in a worktree that the suite test
 /// `tests/codex-stream/test_profile.py` planted, when it asks for it.
-/// `PITWALL_E62_WORKSPACE`: the worktree; `PITWALL_E62_MARKER`: the marker
+/// `BASTION_E62_WORKSPACE`: the worktree; `BASTION_E62_MARKER`: the marker
 /// file of its plant. The test prints `E62 SEQUENCE OK` at the end.
 #[tokio::test(flavor = "multi_thread")]
 async fn e62_suite_host_sequence() {
-    let (Ok(tree), Ok(marker)) = (std::env::var("PITWALL_E62_WORKSPACE"), std::env::var("PITWALL_E62_MARKER")) else {
+    let (Ok(tree), Ok(marker)) = (std::env::var("BASTION_E62_WORKSPACE"), std::env::var("BASTION_E62_MARKER")) else {
         return;
     };
     let tree = PathBuf::from(tree);
@@ -382,7 +382,7 @@ impl Engine {
     }
 
     fn cp_ref(&self, n: &str) -> String {
-        format!("refs/pitwall/cp/{}/{n}", self.id)
+        format!("refs/bastion/cp/{}/{n}", self.id)
     }
 
     /// The loose file of an object of the project.
@@ -452,7 +452,7 @@ async fn e62_the_commit_of_a_checkpoint_comes_from_its_row_and_the_refs_are_repa
     assert_eq!(git(&e.folder, &["rev-parse", &e.cp_ref("2")]).trim(), second.commit_id);
     let listed = git(
         &e.folder,
-        &["for-each-ref", "--format=%(refname)", &format!("refs/pitwall/cp/{}/", e.id)],
+        &["for-each-ref", "--format=%(refname)", &format!("refs/bastion/cp/{}/", e.id)],
     );
     assert!(!listed.contains("/99"), "{listed}");
     // A second repair finds nothing to do.
@@ -480,7 +480,7 @@ async fn e62_a_replace_ref_does_not_change_what_a_restore_reads() {
             "-p",
             &taken.head_id,
             "-m",
-            &format!("pitwall checkpoint {} before_prompt", taken.n),
+            &format!("bastion checkpoint {} before_prompt", taken.n),
         ],
     );
     git(&e.folder, &["replace", &taken.commit_id, forged.trim()]);
@@ -729,14 +729,14 @@ impl Engine {
     /// The same engine on the same root and store, with the stand-in `git`
     /// of `ctl`, as a restart makes it.
     async fn with_stand_in(mut self, ctl: &Path) -> Engine {
-        use pitwall_term::registry::{Registry, RegistryOptions};
-        use pitwall_work::engine::{Engine as Real, EngineOptions, restart_place};
+        use bastion_term::registry::{Registry, RegistryOptions};
+        use bastion_work::engine::{Engine as Real, EngineOptions, restart_place};
         let tools = Tools {
             git: stand_in_git(ctl, &self.tools.git),
             gh: self.tools.gh.clone(),
         };
         self.w.registry.shutdown().await;
-        let paths = pitwall_core::Paths::new(self.w.top.join("root"));
+        let paths = bastion_core::Paths::new(self.w.top.join("root"));
         let home = self.w.top.join("home");
         let mut options = RegistryOptions::new(paths.clone());
         options.shell = vec!["/bin/sh".into()];
@@ -760,7 +760,7 @@ impl Engine {
 
     /// `restore_checkpoint_checked` itself, the function that engine.rs
     /// calls for the command at the merge.
-    async fn checked(&self, n: u32, check: pb::CheckpointCheck) -> Result<Outcome, pitwall_core::EngineError> {
+    async fn checked(&self, n: u32, check: pb::CheckpointCheck) -> Result<Outcome, bastion_core::EngineError> {
         self.w
             .engine
             .restore_checkpoint_checked(pb::RestoreCheckpoint {
@@ -810,7 +810,7 @@ async fn e62_the_index_ref_of_an_archive_is_always_written() {
     let w = World::new();
     write(&w.tree.join("src/a.txt"), "staged\n");
     git(&w.tree, &["add", "src/a.txt"]);
-    let name = format!("refs/pitwall/cp/{WS}/index-1");
+    let name = format!("refs/bastion/cp/{WS}/index-1");
     let head = git(&w.tree, &["rev-parse", "HEAD"]);
     git(&w.tree, &["update-ref", &name, head.trim()]);
     checkpoint::keep_index(&w.tools, &w.tree, &git_env(), WS, 1)
@@ -838,7 +838,7 @@ async fn e62_an_index_ref_over_another_index_keeps_it_as_a_parent() {
     checkpoint::keep_index(&w.tools, &w.tree, &git_env(), WS, 1)
         .await
         .expect("the first index");
-    let name = format!("refs/pitwall/cp/{WS}/index-1");
+    let name = format!("refs/bastion/cp/{WS}/index-1");
     let first = git(&w.tree, &["rev-parse", &name]);
     // The same index again: nothing is written.
     checkpoint::keep_index(&w.tools, &w.tree, &git_env(), WS, 1)
@@ -1012,7 +1012,7 @@ async fn e62_a_check_over_its_wait_is_the_result_check_needed() {
         }
         other => panic!("not check_needed: {other:?}"),
     }
-    let wait = pitwall_core::limits::CHECKPOINT_CHECK_WAIT;
+    let wait = bastion_core::limits::CHECKPOINT_CHECK_WAIT;
     assert!(took >= wait && took < wait + Duration::from_secs(15), "{took:?}");
     assert_eq!(e.files(), before, "a file changed");
     assert_eq!(e.rows(), rows, "a checkpoint was made");

@@ -5,9 +5,9 @@
 
 use std::path::PathBuf;
 
-use pitwall_core::limits::{APNS_PAYLOAD_MAX_BYTES, PUSH_BODY_MAX, PUSH_TITLE_MAX};
-use pitwall_work::push::{Notification, NotifyKind};
-use pitwall_work::push_rows::payload;
+use bastion_core::limits::{APNS_PAYLOAD_MAX_BYTES, PUSH_BODY_MAX, PUSH_TITLE_MAX};
+use bastion_work::push::{Notification, NotifyKind};
+use bastion_work::push_rows::payload;
 use serde_json::Value;
 
 fn fixture(name: &str) -> Value {

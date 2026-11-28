@@ -5,4 +5,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../engine"
 uptime
-cargo test --release -q -p pitwall-work --test lead_test17 -- --ignored --nocapture
+cargo test --release -q -p bastion-work --test lead_test17 -- --ignored --nocapture

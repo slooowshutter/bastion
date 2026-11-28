@@ -4,8 +4,8 @@
 mod common;
 
 use common::{log_from, log_text, start, wait_for};
-use pitwall_term::screen::Screen;
-use pitwall_term::session::TerminalSession;
+use bastion_term::screen::Screen;
+use bastion_term::session::TerminalSession;
 
 /// The screen as a viewer of a snapshot sees it, one trimmed line for each
 /// row, with no empty row at the end.

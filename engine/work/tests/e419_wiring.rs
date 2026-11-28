@@ -1,6 +1,6 @@
 //! Card E419: the wiring of part 4 in the engine (CONTRACTS-4.md sections 2,
 //! 3, 4.2 rule 3, 7.3, 7.4, 14.5 rule 1, 21.2, 21.4). The guards are tested
-//! through real connections of `pitwall_net`: the local socket and the
+//! through real connections of `bastion_net`: the local socket and the
 //! WebSocket of a test engine, with the device `cli`, a device of the owner
 //! and the app. The engine sits behind `Relay`, so a panic of a card that is
 //! not built yet fails the test at once.
@@ -17,22 +17,22 @@ use std::time::{Duration, Instant};
 
 use common::archive_world::{archive_keeping_all, delete, work};
 use common::engine_world::EngineWorld;
-use pitwall_core::{BUILD, EngineError};
-use pitwall_net::client::{Client, Credentials, Incoming};
-use pitwall_net::conn::{self, Host, Via};
-use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
-use pitwall_net::local::LocalListener;
-use pitwall_net::ws::{self, PeerIdentity};
-use pitwall_protocol::ids::{StreamName, new_id};
-use pitwall_protocol::message::encode_client;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{ApprovalOption, ErrorCode, McpAuth, McpServerState as State, McpTransport, ResetReason, ToolState};
-use pitwall_term::registry::{Caller, DeviceSubscription, SessionSubscription, Upper};
-use pitwall_work::engine::{Engine, EngineRole};
+use bastion_core::{BUILD, EngineError};
+use bastion_net::client::{Client, Credentials, Incoming};
+use bastion_net::conn::{self, Host, Via};
+use bastion_net::devices::{CLI_DEVICE_ID, DeviceStore};
+use bastion_net::local::LocalListener;
+use bastion_net::ws::{self, PeerIdentity};
+use bastion_protocol::ids::{StreamName, new_id};
+use bastion_protocol::message::encode_client;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{ApprovalOption, ErrorCode, McpAuth, McpServerState as State, McpTransport, ResetReason, ToolState};
+use bastion_term::registry::{Caller, DeviceSubscription, SessionSubscription, Upper};
+use bastion_work::engine::{Engine, EngineRole};
 use prost::Message;
 use serde_json::{Value, json};
 use support::http::{HttpServer, mcp_handler};
@@ -186,7 +186,7 @@ impl Upper for Relay {
     }
 }
 
-/// A world with both listeners of `pitwall_net` in front of its engine.
+/// A world with both listeners of `bastion_net` in front of its engine.
 struct Net {
     w: P4World,
     _socket_dir: tempfile::TempDir,

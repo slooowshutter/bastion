@@ -1,6 +1,6 @@
-# Pitwall: plan for your own IDE
+# Bastion: plan for your own IDE
 
-"Pitwall" is a working name. Date: 10 Nov 2026, changed on 11 Nov after your notes of that day. Status: the plan is final since 11 Nov, and Step 0 of IMPLEMENTATION.md is next. No code exists. Two small tests ran, and no others.
+"Bastion" is a working name. Date: 10 Nov 2026, changed on 11 Nov after your notes of that day. Status: the plan is final since 11 Nov, and Step 0 of IMPLEMENTATION.md is next. No code exists. Two small tests ran, and no others.
 
 - Technical design: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Build steps for the agents: [IMPLEMENTATION.md](IMPLEMENTATION.md)
@@ -76,7 +76,7 @@ What became of the things you talked about:
 | Start on the laptop, continue on the phone | The engine makes this possible from part 1. The iPhone app is part 7, and you choose when (decision 7) |
 | Redis pub/sub | Not used. The engine keeps the history itself, so a closed laptop misses nothing |
 | A VS Code extension, a theme, or a rebuild of VS Code | Not used. An extension cannot change the shape of VS Code. This is your own app |
-| VS Code extensions | They do not run in Pitwall. An "Open in Cursor" button opens the workspace in Cursor |
+| VS Code extensions | They do not run in Bastion. An "Open in Cursor" button opens the workspace in Cursor |
 | Other people with their own host, rented VMs | Part 8. A sale needs vendor agreements first (section 6) |
 | OpenCode and other agents | Part 5: the same chat screen as Claude Code, through one shared adapter. Before that, they run in a terminal tab |
 | Where the CLI and the dev server run (your note of 11 Nov) | On the home Mac, with the agent. See "How you run and test" in section 4 |
@@ -191,7 +191,7 @@ The numbers are the build order of section 1. They say what a part needs, not wh
 | Thing | Where it is | At archive | In a new workspace |
 |---|---|---|---|
 | The project: main copy of the code, master `.env` files | `~/Documents/Code/<project>` on the home Mac | Stays | It is the source |
-| A workspace: its own copy of the code, on its own branch | `/opt/pitwall/w/<id>` on the home Mac | Removed. A checkpoint keeps the uncommitted work | A new copy from the base branch |
+| A workspace: its own copy of the code, on its own branch | `/opt/bastion/w/<id>` on the home Mac | Removed. A checkpoint keeps the uncommitted work | A new copy from the base branch |
 | `.env` files in a workspace | Copied from the project folder | Removed | Copied again |
 | Shared folders, for example `data/` | One time, in the project folder. Each workspace has a link | Stay | Already there |
 | `.context`: pasted images, notes, plans | In the workspace, never committed | Kept with the archive | A new empty one |
@@ -255,7 +255,7 @@ Your three Macs fit this. The 14-inch at home is the host. The 16-inch and the w
 
 **What stays out:** run scripts, custom actions, cloud workspaces, team accounts, Linear, notes, pins and linked folders. Your data shows zero use. A full code editor is not in the first build: the app's own editor starts small and grows (decision B18). One setup command for each project is in, since your note of 11 Nov.
 
-**Your current work.** In part 6, I copy the 52 open workspaces, their repositories and their chat files to the home Mac, at the same paths. One pilot workspace goes first, with checks. The other 155 folders are leftovers and stay on the laptop. During the change, you use a workspace in Conductor or in Pitwall, never both. One limit: chats older than 11 Oct exist only in Conductor's database, and the new app will not show them. On 6 Nov I said that your old chats should come across. That is true only for chats that still have a file.
+**Your current work.** In part 6, I copy the 52 open workspaces, their repositories and their chat files to the home Mac, at the same paths. One pilot workspace goes first, with checks. The other 155 folders are leftovers and stay on the laptop. During the change, you use a workspace in Conductor or in Bastion, never both. One limit: chats older than 11 Oct exist only in Conductor's database, and the new app will not show them. On 6 Nov I said that your old chats should come across. That is true only for chats that still have a file.
 
 ## 5. Architecture: the choices and the reasons
 
@@ -285,7 +285,7 @@ Your three Macs fit this. The 14-inch at home is the host. The 16-inch and the w
 - My reading of the risk did not change. A switch that the app does by itself is medium to high risk under Anthropic's policy of 12 Nov. You know this and you chose it. One setting turns it off, and the app then asks you each time.
 - The engine uses your account folders as they are (`~/.claude` and `~/.claude-b`), so your skills, plugins, MCP servers, instructions and memory work as today.
 
-**Two places on disk.** A project keeps its main folder where you want it: `~/Documents/Code/<project>` on the home Mac. A workspace lives at `/opt/pitwall/w/<id>` on every host, outside `~/Documents` and iCloud. The incident of 10 Nov shows why: iCloud "Desktop & Documents" must be off on a host, and the engine checks it. The same workspace path on every host also lets a chat move to another host later.
+**Two places on disk.** A project keeps its main folder where you want it: `~/Documents/Code/<project>` on the home Mac. A workspace lives at `/opt/bastion/w/<id>` on every host, outside `~/Documents` and iCloud. The incident of 10 Nov shows why: iCloud "Desktop & Documents" must be off on a host, and the engine checks it. The same workspace path on every host also lets a chat move to another host later.
 
 **The app is native.** AppKit (Apple's older, faster Mac toolkit) draws the window, the sidebar, the terminal and the code view. SwiftUI draws the small parts. The native chat list is the known hard part. In May 2026 one developer documented that three native text systems failed for a streaming chat while a web view worked. I test three versions on a 5,000-message chat beside part 1 and keep the fastest.
 
@@ -369,7 +369,7 @@ Reply "defaults" to accept all of them. Decisions 3, 7, 11 and 14 have no defaul
 | B7 | Checkpoints | Agreed | A hidden local snapshot of the code before each of your messages and after each agent turn. "Restore to here" on a message. Built in part 3. A checkpoint holds no ignored file, no shared folder (B20) and no file over 10 MB that is not in git, so data does not make it grow. All checkpoints are kept by default. A setting removes old ones, and the settings show the disk use of each project |
 | B8 | Master `.env` files | Agreed, with one default | They live in the main folder of the project on the host, `~/Documents/Code/<project>`, as in Conductor. A new workspace copies the files of the project's copy list (default `.env*`). Workspaces stay outside `~/Documents`. iCloud "Desktop & Documents" must be off on the host. Default: no copy on the Mac in front of you, because nothing runs there. Tell me if you run projects on that Mac |
 | B9 | Dependencies in a new workspace | Agreed | One setup command for each project, run when the workspace is created, in a visible Setup tab |
-| B10 | Ports | Agreed | Each workspace gets its own port range in `PITWALL_PORT`. The engine finds the listening ports and shows the links |
+| B10 | Ports | Agreed | Each workspace gets its own port range in `BASTION_PORT`. The engine finds the listening ports and shows the links |
 | B11 | `localhost` | Agreed | The app forwards the port, so `localhost:3000` works on the laptop. In part 6 |
 | B12 | GitHub logins | Agreed | Each login is made once on a host and has a name. An organization picks one from the list. A new organization can pick an existing login with no new login |
 | B13 | Archive | Agreed | Archive takes a checkpoint first and keeps the chats, the `.context` folder and the branch. Restore brings the workspace back, with its uncommitted work. No remote branch is deleted |

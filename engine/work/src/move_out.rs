@@ -12,13 +12,13 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{CHECKPOINT_FILE_MAX_BYTES, MOVE_DISK_SPARE_BYTES, MOVE_PACK_ENTRIES_MAX, MOVE_PACKAGE_MAX_BYTES};
-use pitwall_protocol::ids::{is_valid_id, new_id};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, LostWhy, WorkspaceState, WorkspaceStep};
-use pitwall_store::{MoveRow, MoveRowState, MoveSide, ProjectRow};
-use pitwall_term::session::State as SessionState;
+use bastion_core::EngineError;
+use bastion_core::limits::{CHECKPOINT_FILE_MAX_BYTES, MOVE_DISK_SPARE_BYTES, MOVE_PACK_ENTRIES_MAX, MOVE_PACKAGE_MAX_BYTES};
+use bastion_protocol::ids::{is_valid_id, new_id};
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, LostWhy, WorkspaceState, WorkspaceStep};
+use bastion_store::{MoveRow, MoveRowState, MoveSide, ProjectRow};
+use bastion_term::session::State as SessionState;
 use prost::Message;
 
 use crate::checkpoint::git_fed;
@@ -565,7 +565,7 @@ impl Engine {
         let (tools, env) = (self.tools()?, self.project_env(project)?);
         let main = Path::new(&project.main_path);
         let mut input = format!("refs/heads/{}\n", workspace.branch);
-        let checkpoints = format!("refs/pitwall/cp/{}/", workspace.workspace_id);
+        let checkpoints = format!("refs/bastion/cp/{}/", workspace.workspace_id);
         let refs = git_fed(tools, main, &env, &["for-each-ref", "--format=%(refname)", &checkpoints], b"").await?;
         for name in String::from_utf8_lossy(&refs).lines() {
             input.push_str(&format!("{name}\n"));
@@ -652,10 +652,10 @@ mod common;
 mod tests {
     use std::time::{Duration, Instant};
 
-    use pitwall_core::Paths;
-    use pitwall_protocol::pb::command::Body;
-    use pitwall_protocol::pb::prompt_block::Block;
-    use pitwall_protocol::pb::{SessionState, WorkspaceState};
+    use bastion_core::Paths;
+    use bastion_protocol::pb::command::Body;
+    use bastion_protocol::pb::prompt_block::Block;
+    use bastion_protocol::pb::{SessionState, WorkspaceState};
     use serde_json::{Value, json};
 
     use super::common::archive_world::work;

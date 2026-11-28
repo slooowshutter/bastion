@@ -12,15 +12,15 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::device_event::Event as DeviceEvent;
-use pitwall_protocol::pb::{ApprovalMode, DeviceDecision, ErrorCode, SessionState, ToolState};
-use pitwall_term::registry::Upper;
-use pitwall_work::chats::AgentWaits;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::device_event::Event as DeviceEvent;
+use bastion_protocol::pb::{ApprovalMode, DeviceDecision, ErrorCode, SessionState, ToolState};
+use bastion_term::registry::Upper;
+use bastion_work::chats::AgentWaits;
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, cli, device, in_turn, mcp, result_text, tools_call};
 
@@ -97,7 +97,7 @@ async fn e1203_set_approval_mode_refuses_what_the_contract_refuses() {
         let error = w.refused(&support::app(), set("codex", mode)).await;
         assert_eq!(error.code, ErrorCode::InvalidArgument as i32, "{mode}: {error:?}");
     }
-    // An agent on the host speaks as `cli`, also through `pitwall mcp`: it
+    // An agent on the host speaks as `cli`, also through `bastion mcp`: it
     // can never change its own mode.
     for caller in [cli(), mcp()] {
         let error = w.refused(&caller, set("claude", ApprovalMode::Auto as i32)).await;

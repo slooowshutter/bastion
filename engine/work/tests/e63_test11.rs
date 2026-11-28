@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use common::codex_world::{CodexWorld, approvals, items, turn_completed};
-use pitwall_agent::codex::wire::{self, Input};
-use pitwall_protocol::pb;
+use bastion_agent::codex::wire::{self, Input};
+use bastion_protocol::pb;
 use serde_json::Value;
 
 const SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/codex-stream/schema");

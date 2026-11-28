@@ -1,11 +1,11 @@
-//! The Pitwall wire protocol: the generated message types, the frame codec,
+//! The Bastion wire protocol: the generated message types, the frame codec,
 //! and helpers for IDs and positions. CONTRACTS.md sections 2 to 4 are the
 //! contract of this crate.
 
-/// The message types of `proto/pitwall/v1/pitwall.proto`.
+/// The message types of `proto/bastion/v1/bastion.proto`.
 #[allow(clippy::all, missing_docs)]
 pub mod pb {
-    include!(concat!(env!("OUT_DIR"), "/pitwall.v1.rs"));
+    include!(concat!(env!("OUT_DIR"), "/bastion.v1.rs"));
 }
 
 /// Prints the value of `SetMcpSecret` as its length only: it is a secret
@@ -99,8 +99,8 @@ pub const PROTOCOL_VERSION: u32 = 2;
 /// build carries it.
 pub const PROTOCOL_VERSION_MIN: u32 = 1;
 
-/// The descriptor set of the schema. Only `pitwall frames --json` reads it.
-pub const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pitwall.desc"));
+/// The descriptor set of the schema. Only `bastion frames --json` reads it.
+pub const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bastion.desc"));
 
 /// Marks a function of Step 0 that has a signature and no body yet. The card
 /// that owns the file replaces every call. `scripts/check-card.sh` refuses a

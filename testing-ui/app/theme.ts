@@ -115,12 +115,12 @@ export const vs = {
     "terminal.ansiBrightBlack": "#666666",
     "terminal.ansiBrightWhite": "#E5E5E5",
 
-    // Pitwall's own, not VS Code. Color is a signal, so the interface is grey and only these speak.
-    "pitwall.attention": "#E5A550", // an agent waits for you: the one accent
-    "pitwall.primaryBackground": "#E6E6E6", // the main button is light grey, not blue
-    "pitwall.primaryHoverBackground": "#FFFFFF",
-    "pitwall.primaryForeground": "#181818",
-    "pitwall.focusBorder": "#5A5A5A", // focus is a lighter line, not a blue one
-    "pitwall.diffInserted": "#2EA04326",
-    "pitwall.diffRemoved": "#F8514926",
+    // Bastion's own, not VS Code. Color is a signal, so the interface is grey and only these speak.
+    "bastion.attention": "#E5A550", // an agent waits for you: the one accent
+    "bastion.primaryBackground": "#E6E6E6", // the main button is light grey, not blue
+    "bastion.primaryHoverBackground": "#FFFFFF",
+    "bastion.primaryForeground": "#181818",
+    "bastion.focusBorder": "#5A5A5A", // focus is a lighter line, not a blue one
+    "bastion.diffInserted": "#2EA04326",
+    "bastion.diffRemoved": "#F8514926",
 } as const;

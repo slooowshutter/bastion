@@ -1,7 +1,7 @@
 import XCTest
 
 /// The phone makes a workspace and a chat (owner, 21 Nov 2026), in fixture
-/// mode: `xcodebuild test ... -only-testing:PitwallPhoneUITests/A718SimTests/test_simFixtureNewWorkspaceAndChat`.
+/// mode: `xcodebuild test ... -only-testing:BastionPhoneUITests/A718SimTests/test_simFixtureNewWorkspaceAndChat`.
 /// With `TEST_RUNNER_SHOTS=<folder>` it saves a picture of each step.
 extension A718SimTests {
     func test_simFixtureNewWorkspaceAndChat() {

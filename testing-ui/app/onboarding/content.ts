@@ -35,11 +35,11 @@ export const codeAlphabet = /[^0-9A-HJKMNP-TV-Z]/g;
 
 export const copy = {
     welcome: {
-        title: "Welcome to Pitwall",
+        title: "Welcome to Bastion",
         display: "Every agent.\nOne window.",
-        body: "Pitwall runs many AI coding agents in parallel, on your own Macs, with a real editor, real terminals and your data one tab away.",
+        body: "Bastion runs many AI coding agents in parallel, on your own Macs, with a real editor, real terminals and your data one tab away.",
         points: ["Claude Code, Codex and OpenCode, on your own subscriptions", "One git worktree for each workspace", "It runs on a Mac you own and follows you to any screen"],
-        start: "Set up Pitwall",
+        start: "Set up Bastion",
         length: "Four short steps, then a one-minute tour.",
     },
     where: {
@@ -55,7 +55,7 @@ export const copy = {
     code: {
         title: `Connect to ${homeMac.name}`,
         display: `Connect to\n${homeMac.name}.`,
-        body: `On ${homeMac.name}, open Pitwall and choose Add a device. Type the code it shows here.`,
+        body: `On ${homeMac.name}, open Bastion and choose Add a device. Type the code it shows here.`,
         found: "On your tailnet",
         field: "Code",
         placeholder: "XXXX-XXXX-XXXX",
@@ -83,7 +83,7 @@ export const copy = {
         display: "Bring the agents\nyou pay for.",
         readyTitle: "Every tool is ready",
         readyDisplay: "Every agent\nis ready.",
-        body: "Pitwall drives the command-line agents you already use, on your own subscriptions. GitHub and one agent are enough to start.",
+        body: "Bastion drives the command-line agents you already use, on your own subscriptions. GitHub and one agent are enough to start.",
         never: (mac: string) => `A login is never copied between Macs. Each one opens in a terminal on ${mac}.`,
         check: "Check again",
         enough: "GitHub and one agent logged in",

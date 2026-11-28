@@ -62,7 +62,7 @@ def main():
         kind, since = sys.argv[3], int(sys.argv[4])
         for source, ts_ms, payload in records(folder):
             note = parsed(payload) if source == 3 and ts_ms >= since else None
-            if note and note.get("pitwall") == kind:
+            if note and note.get("bastion") == kind:
                 shown = {k: v for k, v in note.items() if k not in ("input", "description")}
                 print(json.dumps(shown, sort_keys=True))
     else:

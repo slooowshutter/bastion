@@ -1,6 +1,6 @@
 //! Card E1801. Signing in to X and the bookmarks, with their folders and
 //! media (CONTRACTS-18.md sections 3 and 4). The tables are
-//! `pitwall_store::x_posts`; the account and its tokens are `state/x.json`
+//! `bastion_store::x_posts`; the account and its tokens are `state/x.json`
 //! (`account.rs`); the calls to X are `api.rs`; the sync `sync.rs`, then
 //! in the background the folders (`folders.rs`) and the media (`media.rs`).
 //!
@@ -19,10 +19,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use base64::Engine as _;
-use pitwall_core::limits::{X_LOGIN_PORT, X_LOGIN_WAIT, X_POST_LIST_BYTES, X_SYNC_WAIT};
-use pitwall_core::{EngineError, Secret};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::limits::{X_LOGIN_PORT, X_LOGIN_WAIT, X_POST_LIST_BYTES, X_SYNC_WAIT};
+use bastion_core::{EngineError, Secret};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use ring::rand::{SecureRandom, SystemRandom};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;

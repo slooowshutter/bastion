@@ -10,12 +10,12 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 
 use p7::{Events, MACHINE, PHONE_NAME, Phone, Raw, TestHost, goodbye_of, ip_bytes, pending_of, reject_of, result_of, vectors};
-use pitwall_core::limits::{DEVICE_NAME_MAX, PING_TIMEOUT};
-use pitwall_net::ws::{PeerIdentity, TailscaleIdentity};
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body as Command;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self, DeviceKind, ErrorCode, PairDecision, PairOutcome, RejectCode};
+use bastion_core::limits::{DEVICE_NAME_MAX, PING_TIMEOUT};
+use bastion_net::ws::{PeerIdentity, TailscaleIdentity};
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body as Command;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self, DeviceKind, ErrorCode, PairDecision, PairOutcome, RejectCode};
 
 /// Sends the request of `phone` on the WebSocket and wants a `pair_pending`
 /// that passes every check of a phone (4.6).

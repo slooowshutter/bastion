@@ -140,7 +140,7 @@ CREATE TABLE limit_sample (
 CREATE INDEX limit_sample_chat ON limit_sample (chat_id);
 
 -- One row for each checkpoint of a workspace. The commit itself is in the
--- git folder of the project, under refs/pitwall/cp/<workspace_id>/<n>.
+-- git folder of the project, under refs/bastion/cp/<workspace_id>/<n>.
 CREATE TABLE checkpoint (
     workspace_id TEXT NOT NULL REFERENCES workspace (workspace_id) ON DELETE CASCADE,
     -- From 1.

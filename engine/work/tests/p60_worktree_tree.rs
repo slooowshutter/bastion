@@ -5,9 +5,9 @@
 mod common;
 
 use common::{git, git_env, repo, write};
-use pitwall_core::limits::CHECKPOINT_FILE_MAX_BYTES;
-use pitwall_protocol::pb::{CheckpointKind, ErrorCode};
-use pitwall_work::checkpoint::{take, worktree_tree};
+use bastion_core::limits::CHECKPOINT_FILE_MAX_BYTES;
+use bastion_protocol::pb::{CheckpointKind, ErrorCode};
+use bastion_work::checkpoint::{take, worktree_tree};
 
 const WS: &str = "11111111-1111-4111-8111-111111111111";
 
@@ -61,13 +61,13 @@ async fn p60_the_worktree_tree_holds_the_work_and_makes_no_commit_and_no_ref() {
     // Nothing of the owner changed, and nothing points at the tree.
     assert_eq!(git(&tree, &["status", "--porcelain"]), status);
     assert_eq!(git(&tree, &["diff", "--cached", "--name-only"]), staged);
-    assert_eq!(git(&tree, &["for-each-ref", "refs/pitwall"]), "", "no ref");
+    assert_eq!(git(&tree, &["for-each-ref", "refs/bastion"]), "", "no ref");
     assert_eq!(git(&tree, &["rev-list", "--all"]), objects, "no commit");
     let git_dir = std::path::PathBuf::from(git(&tree, &["rev-parse", "--absolute-git-dir"]).trim());
     let left: Vec<String> = std::fs::read_dir(&git_dir)
         .expect("the git folder")
         .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("pitwall-"))
+        .filter(|name| name.starts_with("bastion-"))
         .collect();
     assert!(left.is_empty(), "scratch files stayed: {left:?}");
 

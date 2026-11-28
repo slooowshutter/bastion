@@ -4,14 +4,14 @@
 //! the bytes of 3.3 (`keys.rs`) and the device entries of 12.1
 //! (`DeviceStore::key_of`).
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{AUTH_NONCE_BYTES, MAX_HELLO_BYTES};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::message::{ClientFrame, decode_client};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{ErrorCode, RejectCode};
+use bastion_core::EngineError;
+use bastion_core::limits::{AUTH_NONCE_BYTES, MAX_HELLO_BYTES};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::message::{ClientFrame, decode_client};
+use bastion_protocol::pb;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{ErrorCode, RejectCode};
 
 use crate::carrier::{CarrierError, CarrierRx};
 use crate::conn::{Host, Outbox, Via, bad_frame, send};
@@ -253,10 +253,10 @@ mod tests {
     }
 
     use bytes::Bytes;
-    use pitwall_core::Paths;
-    use pitwall_protocol::ids::new_id;
-    use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-    use pitwall_term::registry::{Registry, RegistryOptions};
+    use bastion_core::Paths;
+    use bastion_protocol::ids::new_id;
+    use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+    use bastion_term::registry::{Registry, RegistryOptions};
     use ring::rand::SystemRandom;
     use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
     use std::cell::Cell;

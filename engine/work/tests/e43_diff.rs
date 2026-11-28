@@ -13,15 +13,15 @@ use std::process::Command;
 
 use common::engine_world::EngineWorld;
 use common::{git, git_env, repo, with_origin, write};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{CHECKPOINT_FILE_MAX_BYTES, DIFF_FILE_MAX_BYTES, DIFF_FILES_MAX, DIFF_LIST_BYTES};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{DiffStatus, ErrorCode, WorkspaceState};
-use pitwall_work::checkpoint::{WorktreeTree, worktree_tree};
-use pitwall_work::diff::{Base, Place, base_of, diff_file, diff_workspace, parse_raw_numstat};
-use pitwall_work::tools::Tools;
+use bastion_core::EngineError;
+use bastion_core::limits::{CHECKPOINT_FILE_MAX_BYTES, DIFF_FILE_MAX_BYTES, DIFF_FILES_MAX, DIFF_LIST_BYTES};
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{DiffStatus, ErrorCode, WorkspaceState};
+use bastion_work::checkpoint::{WorktreeTree, worktree_tree};
+use bastion_work::diff::{Base, Place, base_of, diff_file, diff_workspace, parse_raw_numstat};
+use bastion_work::tools::Tools;
 use prost::Message;
 
 struct World {
@@ -406,7 +406,7 @@ async fn e43_the_diff_holds_committed_staged_unstaged_and_untracked_work() {
     );
     // Nothing of the owner changed.
     assert_eq!(git(&w.ws, &["status", "--porcelain"]), status);
-    assert_eq!(git(&w.ws, &["for-each-ref", "refs/pitwall"]), "");
+    assert_eq!(git(&w.ws, &["for-each-ref", "refs/bastion"]), "");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -695,7 +695,7 @@ async fn e43_the_engine_gives_the_diff_of_a_ready_workspace() {
 
     // Nothing stays: no file in state/tmp, no ref, and the same status.
     assert_eq!(w.tmp_files(), [""; 0]);
-    assert_eq!(git(&folder, &["for-each-ref", "refs/pitwall"]), "");
+    assert_eq!(git(&folder, &["for-each-ref", "refs/bastion"]), "");
     assert_eq!(git(&folder, &["status", "--porcelain"]), status);
     w.registry.shutdown().await;
 }

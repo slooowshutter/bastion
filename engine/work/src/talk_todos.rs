@@ -15,11 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{VOICE_TODO_CACHE, VOICE_TODO_GIT_TIMEOUT, VOICE_TODO_LIST_MAX_BYTES, VOICE_TODO_READ_MAX_BYTES};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_store::ProjectRow;
+use bastion_core::EngineError;
+use bastion_core::limits::{VOICE_TODO_CACHE, VOICE_TODO_GIT_TIMEOUT, VOICE_TODO_LIST_MAX_BYTES, VOICE_TODO_READ_MAX_BYTES};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_store::ProjectRow;
 
 use crate::engine::Engine;
 use crate::helpers::lock;
@@ -662,13 +662,13 @@ mod tests {
 
     #[test]
     fn ev1_a_project_is_named_ignoring_case_and_spaces_or_listed() {
-        let projects = [project("Pitwall"), project("FitFight"), project("FitFight Web")];
-        assert_eq!(named("pitwall", &projects).map(|p| p.name.as_str()), Ok("Pitwall"));
+        let projects = [project("Bastion"), project("FitFight"), project("FitFight Web")];
+        assert_eq!(named("bastion", &projects).map(|p| p.name.as_str()), Ok("Bastion"));
         assert_eq!(named(" fit fight ", &projects).map(|p| p.name.as_str()), Ok("FitFight"));
         assert_eq!(named("web", &projects).map(|p| p.name.as_str()), Ok("FitFight Web"));
         assert_eq!(
-            named("bastion", &projects).map(|p| p.name.as_str()),
-            Err("No project is named bastion. The projects are: Pitwall, FitFight, FitFight Web.".to_string())
+            named("harbor", &projects).map(|p| p.name.as_str()),
+            Err("No project is named harbor. The projects are: Bastion, FitFight, FitFight Web.".to_string())
         );
         // Held by two names: not a pick.
         assert!(named("fit", &projects).is_err());
@@ -676,15 +676,15 @@ mod tests {
 
     #[test]
     fn ev1_with_no_name_the_one_project_with_the_file_is_taken() {
-        let projects = [project("Pitwall"), project("FitFight")];
+        let projects = [project("Bastion"), project("FitFight")];
         assert_eq!(only_one(&[&projects[1]], &projects).map(|p| p.name.as_str()), Ok("FitFight"));
         assert_eq!(
             only_one(&[], &projects).map(|p| p.name.as_str()),
-            Err("No project has a to-do file docs/TODO.md. The projects are: Pitwall, FitFight.".to_string())
+            Err("No project has a to-do file docs/TODO.md. The projects are: Bastion, FitFight.".to_string())
         );
         assert_eq!(
             only_one(&[&projects[0], &projects[1]], &projects).map(|p| p.name.as_str()),
-            Err("Which project? These have a to-do file: Pitwall, FitFight.".to_string())
+            Err("Which project? These have a to-do file: Bastion, FitFight.".to_string())
         );
     }
 

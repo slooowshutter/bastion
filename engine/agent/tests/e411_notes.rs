@@ -2,12 +2,12 @@
 //! `hub_approval` (CONTRACTS-4.md section 9 rule 2) and `nested_run`
 //! (section 13.2 rule 6) give their events.
 
-use pitwall_agent::claude::decode::Decoder;
-use pitwall_agent::journal::{RecordRef, Source};
-use pitwall_agent::notes;
-use pitwall_core::limits::JOURNAL_RECORD_HEAD;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_agent::claude::decode::Decoder;
+use bastion_agent::journal::{RecordRef, Source};
+use bastion_agent::notes;
+use bastion_core::limits::JOURNAL_RECORD_HEAD;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use serde_json::{Value, json};
 
 const BASE_MS: u64 = 1_794_000_000_000;
@@ -67,7 +67,7 @@ fn e411_note_gives_approval_requested_with_server() {
     let input = json!({"query": "open \"bugs\"", "limit": 5});
     let note = notes::hub_approval(
         REQUEST_ID,
-        "mcp__pitwall__notion__search",
+        "mcp__bastion__notion__search",
         "notion: search",
         "[notion] Search the pages of the workspace.",
         &input,
@@ -87,7 +87,7 @@ fn e411_note_gives_approval_requested_with_server() {
         unreachable!("filtered above");
     };
     assert_eq!(asked.request_id, REQUEST_ID);
-    assert_eq!(asked.tool_name, "mcp__pitwall__notion__search");
+    assert_eq!(asked.tool_name, "mcp__bastion__notion__search");
     assert_eq!(asked.title, "notion: search");
     assert_eq!(asked.description, "[notion] Search the pages of the workspace.");
     let sent: Value = serde_json::from_str(&asked.input_json).expect("input_json is JSON");
@@ -174,7 +174,7 @@ fn e411_note_hub_approval_with_no_turn_does_not_wait() {
     live.note(notes::exit(Some(0), None, "idle"));
     let note = notes::hub_approval(
         REQUEST_ID,
-        "mcp__pitwall__notion__search",
+        "mcp__bastion__notion__search",
         "notion: search",
         "",
         &json!({}),

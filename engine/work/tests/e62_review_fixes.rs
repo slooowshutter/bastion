@@ -7,9 +7,9 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{git, git_env, repo, write};
-use pitwall_protocol::pb::{CheckpointKind, ErrorCode};
-use pitwall_work::checkpoint;
-use pitwall_work::tools::Tools;
+use bastion_protocol::pb::{CheckpointKind, ErrorCode};
+use bastion_work::checkpoint;
+use bastion_work::tools::Tools;
 
 const WS: &str = "62626262-6262-4262-8262-626262626262";
 
@@ -52,7 +52,7 @@ impl World {
         self.common().join("worktrees/w")
     }
 
-    async fn take(&self, last: Option<(u32, &str)>) -> Result<checkpoint::Taken, pitwall_core::EngineError> {
+    async fn take(&self, last: Option<(u32, &str)>) -> Result<checkpoint::Taken, bastion_core::EngineError> {
         checkpoint::take_after(&self.tools, &self.tree, &git_env(), WS, CheckpointKind::TurnEnd, "t", last).await
     }
 
@@ -183,7 +183,7 @@ async fn e62_a_planted_ref_in_the_way_does_not_stop_a_checkpoint() {
     let w = World::new();
     write(&w.tree.join("src/a.txt"), "a2\n");
     let first = w.take(None).await.expect("checkpoint 1");
-    let planted = format!("refs/pitwall/cp/{WS}/{}/x", first.n + 1);
+    let planted = format!("refs/bastion/cp/{WS}/{}/x", first.n + 1);
     git(&w.tree, &["update-ref", &planted, &first.commit_id]);
     git(&w.tree, &["pack-refs", "--all"]);
     write(&w.tree.join("src/a.txt"), "a3\n");
@@ -191,8 +191,8 @@ async fn e62_a_planted_ref_in_the_way_does_not_stop_a_checkpoint() {
     assert_eq!(next.n, first.n + 1);
     assert_eq!(said(&w.tree, &["for-each-ref", "--format=%(refname)", &planted]), "");
 
-    let odd = format!("refs/pitwall/cp/{WS}/0{}", first.n);
-    let index = format!("refs/pitwall/cp/{WS}/index-{}", first.n);
+    let odd = format!("refs/bastion/cp/{WS}/0{}", first.n);
+    let index = format!("refs/bastion/cp/{WS}/index-{}", first.n);
     git(&w.tree, &["update-ref", &odd, &first.commit_id]);
     git(&w.tree, &["update-ref", &index, &first.commit_id]);
     let rows = [(first.n, first.commit_id.clone()), (next.n, next.commit_id.clone())];
@@ -212,13 +212,13 @@ async fn e62_a_planted_ref_in_the_way_does_not_stop_keep_index() {
     write(&w.tree.join("src/a.txt"), "staged\n");
     git(&w.tree, &["add", "src/a.txt"]);
     let first = w.take(None).await.expect("checkpoint 1");
-    let planted = format!("refs/pitwall/cp/{WS}/index-{}/x", first.n);
+    let planted = format!("refs/bastion/cp/{WS}/index-{}/x", first.n);
     git(&w.tree, &["update-ref", &planted, &first.commit_id]);
     git(&w.tree, &["pack-refs", "--all"]);
     checkpoint::keep_index(&w.tools, &w.tree, &git_env(), WS, first.n)
         .await
         .expect("the index is kept");
-    let kept = said(&w.tree, &["rev-parse", &format!("refs/pitwall/cp/{WS}/index-{}^{{tree}}", first.n)]);
+    let kept = said(&w.tree, &["rev-parse", &format!("refs/bastion/cp/{WS}/index-{}^{{tree}}", first.n)]);
     assert_eq!(kept, said(&w.tree, &["write-tree"]));
 }
 
@@ -232,7 +232,7 @@ async fn e62_the_repair_reads_every_ref_of_a_long_list() {
     let count = 800u32;
     let mut input = String::new();
     for n in 2..=count {
-        input.push_str(&format!("create refs/pitwall/cp/{WS}/{n} {}\n", first.commit_id));
+        input.push_str(&format!("create refs/bastion/cp/{WS}/{n} {}\n", first.commit_id));
     }
     let mut child = std::process::Command::new("git")
         .args(["update-ref", "--stdin"])

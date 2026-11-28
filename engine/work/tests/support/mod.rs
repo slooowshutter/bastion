@@ -15,15 +15,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_core::Paths;
-use pitwall_net::devices::CLI_DEVICE_ID;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_store::{SharedStore, Store};
-use pitwall_term::registry::{Caller, HostSubscription, Registry, RegistryOptions, SessionSubscription, Upper};
-use pitwall_work::engine::{Engine, EngineOptions, EngineRole, Waits, restart_place};
+use bastion_core::Paths;
+use bastion_net::devices::CLI_DEVICE_ID;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_store::{SharedStore, Store};
+use bastion_term::registry::{Caller, HostSubscription, Registry, RegistryOptions, SessionSubscription, Upper};
+use bastion_work::engine::{Engine, EngineOptions, EngineRole, Waits, restart_place};
 use serde_json::{Value, json};
 
 use crate::common::{tools, write};
@@ -74,7 +74,7 @@ pub fn device(device_id: &str) -> Caller {
     }
 }
 
-/// The `pitwall` command line on the host: the device `cli` on the local socket.
+/// The `bastion` command line on the host: the device `cli` on the local socket.
 pub fn cli() -> Caller {
     Caller {
         device_id: CLI_DEVICE_ID.to_string(),
@@ -83,7 +83,7 @@ pub fn cli() -> Caller {
     }
 }
 
-/// One `pitwall mcp` process of an agent: the device `cli` on the local
+/// One `bastion mcp` process of an agent: the device `cli` on the local
 /// socket, with a connection of its own.
 pub fn mcp() -> Caller {
     cli()
@@ -127,7 +127,7 @@ impl P4World {
         P4World::with_role(waits, EngineRole::Host).await
     }
 
-    /// A Local engine (`pitwalld --role local`) with `short_waits`.
+    /// A Local engine (`bastiond --role local`) with `short_waits`.
     pub async fn local() -> P4World {
         P4World::with_role(short_waits(), EngineRole::Local).await
     }
@@ -241,7 +241,7 @@ impl P4World {
     /// arguments and environment) into `argv.jsonl`.
     pub fn replay(&self, fixture: &str, flags: &str) {
         self.claude(&format!(
-            "#!/bin/sh\nPITWALL_FAKE_ARGV='{top}/argv.jsonl' exec python3 '{REPLAY}' --fixture {fixture} {flags} \"$@\"\n",
+            "#!/bin/sh\nBASTION_FAKE_ARGV='{top}/argv.jsonl' exec python3 '{REPLAY}' --fixture {fixture} {flags} \"$@\"\n",
             top = self.top.display()
         ));
     }
@@ -292,7 +292,7 @@ impl P4World {
         self.exec(caller, body).await.expect_err("the command is refused")
     }
 
-    pub fn stored<T>(&self, call: impl FnOnce(&Store) -> pitwall_store::Result<T>) -> T {
+    pub fn stored<T>(&self, call: impl FnOnce(&Store) -> bastion_store::Result<T>) -> T {
         call(&self.store.lock().expect("lock")).expect("the store")
     }
 
@@ -428,7 +428,7 @@ impl P4World {
         self.registry.subscribe_host()
     }
 
-    /// A JSON-RPC message of the agent, as `pitwall mcp` carries it.
+    /// A JSON-RPC message of the agent, as `bastion mcp` carries it.
     pub fn hub_call(chat_id: &str, message: &Value) -> Body {
         Body::HubCall(pb::HubCall {
             chat_id: chat_id.to_string(),
@@ -436,7 +436,7 @@ impl P4World {
         })
     }
 
-    /// Sends one JSON-RPC message of the agent of `chat_id` on the `pitwall
+    /// Sends one JSON-RPC message of the agent of `chat_id` on the `bastion
     /// mcp` connection `caller`, and gives its reply: `None` for an empty one.
     pub async fn hub(&self, caller: &Caller, chat_id: &str, message: &Value) -> Option<Value> {
         match self.exec(caller, P4World::hub_call(chat_id, message)).await {

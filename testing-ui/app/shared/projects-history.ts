@@ -1,4 +1,4 @@
-// Three branches of this repo (Pitwall) as git has them: every changed file, its whole diff, and the file as the
+// Three branches of this repo (Bastion) as git has them: every changed file, its whole diff, and the file as the
 // branch left it. Bigger and odder than any hand-written workspace, on purpose: 163 files, an 11,000-line diff,
 // renames, renames with edits, a deleted file, binary files, Rust, Swift, SQL, TOML, Python and protobuf.
 // The data comes from scripts/snapshot-branches.mjs, which `npm run dev` runs first.
@@ -84,17 +84,17 @@ function project(id: string, snapshot: Snapshot, cwd: string, chats: (changes: C
 const part4Checks: Check[] = [
     { name: "cargo fmt --check", state: "passed", duration: "6s" },
     { name: "cargo clippy --workspace -- -D warnings", state: "passed", duration: "1m 48s" },
-    { name: "cargo test -p pitwall-agent", state: "passed", duration: "2m 11s" },
-    { name: "cargo test -p pitwall-net (OAuth, MCP over HTTP, TLS with a self-signed certificate)", state: "passed", duration: "3m 02s" },
-    { name: "cargo test -p pitwall-work", state: "failed", duration: "4m 37s" },
-    { name: "cargo test -p pitwall-store", state: "passed", duration: "58s" },
-    { name: "cargo test -p pitwall-protocol", state: "passed", duration: "12s" },
+    { name: "cargo test -p bastion-agent", state: "passed", duration: "2m 11s" },
+    { name: "cargo test -p bastion-net (OAuth, MCP over HTTP, TLS with a self-signed certificate)", state: "passed", duration: "3m 02s" },
+    { name: "cargo test -p bastion-work", state: "failed", duration: "4m 37s" },
+    { name: "cargo test -p bastion-store", state: "passed", duration: "58s" },
+    { name: "cargo test -p bastion-protocol", state: "passed", duration: "12s" },
     { name: "cargo deny check", state: "passed", duration: "21s" },
     { name: "Proto compat against the frozen schema", state: "passed", duration: "4s" },
-    { name: "swift build PitwallKit", state: "passed", duration: "2m 40s" },
-    { name: "swift test PitwallKit", state: "running", duration: "3m" },
-    { name: "xcodebuild PitwallMac (macOS 26)", state: "running", duration: "6m" },
-    { name: "xcodebuild PitwallMac UI tests", state: "skipped", duration: "" },
+    { name: "swift build BastionKit", state: "passed", duration: "2m 40s" },
+    { name: "swift test BastionKit", state: "running", duration: "3m" },
+    { name: "xcodebuild BastionMac (macOS 26)", state: "running", duration: "6m" },
+    { name: "xcodebuild BastionMac UI tests", state: "skipped", duration: "" },
     { name: "Contracts: every card has its tests", state: "passed", duration: "3s" },
     { name: "xfail ledger matches the failing tests", state: "passed", duration: "1s" },
     { name: "Bugbot review", state: "skipped", duration: "" },
@@ -103,7 +103,7 @@ const part4Checks: Check[] = [
 const part4Project = project(
     "part-4-build",
     part4,
-    "pitwall",
+    "bastion",
     (changes) => [
         {
             id: "part-4-chat",
@@ -129,13 +129,13 @@ const part4Project = project(
                             type: "tools",
                             summary: "Ran the tests",
                             calls: [
-                                { kind: "bash", command: "buf generate && swift build --package-path apple/PitwallKit", result: "Build complete", ok: true, seconds: 162 },
+                                { kind: "bash", command: "buf generate && swift build --package-path apple/BastionKit", result: "Build complete", ok: true, seconds: 162 },
                                 { kind: "bash", command: "cargo test --workspace", result: "1 failed", ok: false, seconds: 277 },
                             ],
                         },
                         {
                             type: "text",
-                            text: "The PR is open: #12, 163 files. One test fails that should pass, `e419_start_connects_enabled_servers` in [[engine/work/tests/e419_wiring.rs:1]]: it waits 2 s for the servers and they take 2.4 s on this Mac. The rest of [[CONTRACTS-4.md:1]] passes. The diff of [[apple/PitwallKit/Sources/PitwallKit/Proto/pitwall.pb.swift:1]] is generated, 11,460 lines; you can skip it.",
+                            text: "The PR is open: #12, 163 files. One test fails that should pass, `e419_start_connects_enabled_servers` in [[engine/work/tests/e419_wiring.rs:1]]: it waits 2 s for the servers and they take 2.4 s on this Mac. The rest of [[CONTRACTS-4.md:1]] passes. The diff of [[apple/BastionKit/Sources/BastionKit/Proto/bastion.pb.swift:1]] is generated, 11,460 lines; you can skip it.",
                         },
                     ],
                 },
@@ -151,7 +151,7 @@ const part4Project = project(
 const part5Project = project(
     "part-5-cards",
     part5,
-    "pitwall",
+    "bastion",
     (changes) => [
         {
             id: "part-5-chat",
@@ -192,7 +192,7 @@ const part5Project = project(
 const protoProject = project(
     "proto-compat",
     protoCompat,
-    "pitwall",
+    "bastion",
     () => [
         {
             id: "proto-chat",
@@ -224,7 +224,7 @@ const protoProject = project(
     ],
     [
         { name: "Proto compat against the frozen schema", state: "failed", duration: "4s" },
-        { name: "cargo test -p pitwall-protocol", state: "passed", duration: "12s" },
+        { name: "cargo test -p bastion-protocol", state: "passed", duration: "12s" },
     ],
     () => [
         {
@@ -233,9 +233,9 @@ const protoProject = project(
             host: "this",
             lines: [
                 { kind: "prompt", text: "python3 scripts/proto-compat.py --frozen proto/frozen" },
-                { kind: "out", text: "frozen schema: proto/frozen/pitwall.v1.binpb (412 messages, 37 enums)" },
-                { kind: "out", text: "current schema: proto/pitwall/v1/pitwall.proto" },
-                { kind: "err", text: "pitwall.v1.ChatEvent.tool_output: field 14 changed type, string -> bytes" },
+                { kind: "out", text: "frozen schema: proto/frozen/bastion.v1.binpb (412 messages, 37 enums)" },
+                { kind: "out", text: "current schema: proto/bastion/v1/bastion.proto" },
+                { kind: "err", text: "bastion.v1.ChatEvent.tool_output: field 14 changed type, string -> bytes" },
                 { kind: "err", text: "1 breaking change" },
             ],
         },

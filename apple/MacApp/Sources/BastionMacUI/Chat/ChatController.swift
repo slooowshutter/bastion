@@ -1,0 +1,1894 @@
+import AppKit
+import BastionKit
+import os
+
+// Card A23 (lead). The chat of the selected workspace joined to its host:
+// which chat shows, its tabs and its state dots, the list and the composer
+// with their actions, the attachments, the approvals and "Restore to here".
+// `AppModel` owns one controller and gives it the hosts. The fixture mode
+// gives it sample chats. CONTRACTS-3.md sections 7, 8, 10, 11 and 15.
+// Card A924: a pane for each chat in front of a group of the dock, and the
+// chat in front among them (`ChatPanes.swift`).
+
+private let fullLogLogger = Logger(subsystem: "bastion", category: "chat.fullLog")
+
+/// The chat that the window shows.
+public struct ShownChat: Equatable, Sendable {
+    public var hostID: String
+    public var workspaceID: String
+    public var chatID: String
+}
+
+@MainActor
+public final class ChatController {
+    /// The window of the chat (card A907): design 15's shell, or the dock.
+    let shell: any ChatHost
+    /// Where the selected chat, the seen position and the draft of each chat
+    /// are kept. `nil`: only in memory (the fixture mode).
+    let defaults: UserDefaults?
+
+    // MARK: What the owner gives
+
+    /// The selected workspace.
+    var selection: @MainActor () -> WorkSelection? = { nil }
+    /// The hosts in their order, with their chats.
+    var hosts: @MainActor () -> [WorkHost] = { [] }
+    /// The connection to a host. `nil`: there is none.
+    public var connection: @MainActor (String) -> Connection? = { _ in nil }
+    /// True when the connection to a host is ready: the owner can write.
+    var isReady: @MainActor (String) -> Bool = { _ in true }
+    /// Called after a change that the shell model shows (a dot, the tabs):
+    /// the owner draws the shell again and calls `render`.
+    var changed: @MainActor () -> Void = {}
+    /// Every error of a chat command, for the log of the app.
+    var notice: @MainActor (String) -> Void = { _ in }
+    /// True while a sheet of another owner is over the window.
+    var otherSheetIsOpen: @MainActor () -> Bool = { false }
+    /// Card A935. The name of the record whose `Welcome.host_id` is
+    /// `hostID`: where a workspace moves or moved (`moved_to_host_id`).
+    /// `nil`: no record has it.
+    var nameOfHostID: @MainActor (_ hostID: String) -> String? = { _ in nil }
+    /// Card A951. The values of the Settings' Chat page that a new chat
+    /// starts with ("Model", "Effort"). A test gives a store of its own.
+    var chatSettings: ChatSettings = .shared
+
+    /// True while the owner looks at the window. A test sets its own.
+    public var windowIsKey: @MainActor () -> Bool = { false }
+    /// A chat that is not from a host: the fixture mode.
+    public var sampleState: @MainActor (String) -> ChatState? = { _ in nil }
+    /// For the times of the rows. The fixture mode pins them.
+    public var timeZone = TimeZone.current
+    public var locale = Locale.current
+    /// Opens a link of the chat. Only `http`, `https` and `mailto` come here.
+    public var openLink: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// Asks the owner for files to attach, and calls back with them.
+    public var chooseFiles: @MainActor (@escaping @MainActor ([URL]) -> Void) -> Void = { _ in }
+
+    // MARK: Part 5 (card A42)
+
+    /// What the controller keeps for part 5 (`ChatAgents.swift`).
+    var part5 = AgentWiring()
+    /// Where "Copy the install command" puts its text. A test gives its own.
+    public var pasteboard: NSPasteboard = .general
+    /// Opens a menu under a view: the agent menu, and the model picker of
+    /// "Choose a model". A test sets its own: an open menu waits for a click.
+    public var popUpMenu: @MainActor (NSMenu, NSView) -> Void = { menu, view in
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY : view.bounds.minY), in: view)
+    }
+    /// The confirmation of "Start a new session" (18.6). True: confirmed.
+    /// A test sets its own.
+    public var confirmNewSession: @MainActor (@escaping @MainActor (Bool) -> Void) -> Void = { _ in }
+    /// Shows a terminal that the host opened for the owner: its tab is
+    /// selected, in the Terminal drawer when a chat fills the middle.
+    var showTerminal: @MainActor (_ hostID: String, _ terminalID: String) -> Void = { _, _ in }
+    /// "Open a terminal there": `open_terminal` in the folder of the workspace.
+    var openTerminalThere: @MainActor (_ hostID: String, _ workspaceID: String) -> Void = { _, _ in }
+    /// "Open the file": the editor of part 6, at a path of the workspace.
+    var openFile: @MainActor (String) -> Void = { _ in }
+    /// "Show the folder": the Files drawer at a path of the workspace.
+    var showFolder: @MainActor (String) -> Void = { _ in }
+    /// Card A1201. "MCP servers…" of the cause of a slow start: the Agents
+    /// page of Settings for that host, at its servers. `nil`: the Agents
+    /// page (`openAgentsSheet`).
+    var openServers: (@MainActor (_ hostID: String) -> Void)?
+    /// Card A1205. How "Full log" of a start reaches the hosts: the app's, as
+    /// the page "Files and logs" reaches them. `nil`: no host is asked, and
+    /// the link says "No log for this start".
+    var logFiles: FilesSource?
+    /// Card A1205. Where "Full log" opens a file: a debug file opens in the
+    /// app's read-only window, redacted, on every host. A test gives its own.
+    var logActions = FilesActions()
+
+    // MARK: State
+
+    /// The chat in front (card A924): the one whose pane has the keyboard,
+    /// else the one whose tab the owner used last. The app's commands, the
+    /// keys of an approval and the composer's menus act on it.
+    public private(set) var shown: ShownChat?
+    /// Card A924. A pane for each chat in front of a group, by chat ID: the
+    /// chat in front, and each other chat of its workspace whose tab is in
+    /// front of a group (`ChatPanes.swift`).
+    var slots: [String: ChatPaneSlot] = [:]
+    /// The panes that no chat holds now, for the next chat that comes in front.
+    var spares: [ChatPaneView] = []
+    /// The chat in front, from its stream. `nil` with no connection.
+    public var model: ChatModel? { frontSlot?.model }
+    /// The selected chat of each workspace.
+    private var selected: [String: String] = [:]
+    /// A chat that this app just made, until its host lists it.
+    private var made: [BNChat] = []
+    private var expanded: [String: Set<String>] = [:]
+    private var drafts: [String: String] = [:]
+    private var unsavedDrafts: Set<String> = []
+    private var draftSaver: Task<Void, Never>?
+    private var seen: [String: UInt64] = [:]
+    /// Fix wave "mac", item 3. The seen positions not written yet, and when
+    /// each chat's was written last: a streamed answer moves it at each event.
+    private var unsavedSeen: Set<String> = []
+    private var seenWritten: [String: ContinuousClock.Instant] = [:]
+    private var seenSaver: Task<Void, Never>?
+    /// Fix wave "mac", item 2. While one event of a chat's stream is handled,
+    /// the chats of each workspace, by "host/workspace": a streamed delta
+    /// asked for them about six times, each a filter and a sort of every chat
+    /// of the host. `nil` outside such a pass.
+    private var passChats: [String: [BNChat]]?
+    private var passHosts: [WorkHost]?
+    private var attachments: [String: [ComposerAttachment]] = [:]
+    /// The block of each attachment that is on its host.
+    private var uploaded: [String: BNAttachment] = [:]
+    private var uploads: [String: Task<Void, Never>] = [:]
+    /// Card A35: the change of account that the owner must confirm.
+    public private(set) var accountChange: (chat: ShownChat, model: AccountChangeModel)?
+    /// The chats in `LIMIT_WAIT` whose line the owner hid with "Wait",
+    /// with the reset that the line named.
+    private var limitsHidden: [String: UInt64] = [:]
+    /// The chats whose choice of the limit line is on its way. By chat: a
+    /// look at another chat and back does not let the owner send it twice.
+    private var limitBusy: Set<String> = []
+    /// The account that each waiting chat was on when it reached its
+    /// limit: the line names it, also after the chat moved to another one
+    /// (the engine keeps `LIMIT_WAIT` over a change of account).
+    private var limitAccounts: [String: String] = [:]
+    /// Called at the end of a turn that edited files, with the workspace.
+    var turnEdited: @MainActor (_ hostID: String, _ workspaceID: String) -> Void = { _, _ in }
+    /// For the limit line. The fixture mode pins it.
+    public var now: @MainActor () -> Date = { Date() }
+    /// The message that "Restore to here" asks about.
+    private var restoring: (chat: ShownChat, n: UInt32)?
+    /// The last error of a command of the chat in front.
+    public var lastError: String? { frontSlot?.lastError }
+    /// Card A1704b. The machines that do not answer now, each with the state
+    /// of its button, as the owner gives them at each render
+    /// (`showUnanswered`).
+    private(set) var unanswered: [String: UnansweredNotice] = [:]
+    /// Card A1704b. What "Connect again" of such a line does: what the item
+    /// of the host chip's menu does.
+    private(set) var connectAgain: @MainActor (String) -> Void = { _ in }
+    /// `watchChat` and `unwatchChat` go to the connection in their order.
+    private var watching: Task<Void, Never>?
+    /// The chat in front is a new one: its composer gets the keyboard.
+    private var wantsKeyboard = false
+    /// Card A924. True while the panes are drawn and placed; a change of
+    /// the chats in front that comes then (`frontChanged`) is kept for the
+    /// end of it.
+    var rendering = false
+    var frontIsStale = false
+    /// Card A924. The chat beside whose tab the tab of a chat that this
+    /// controller put in front by itself opens, when that tab was closed:
+    /// the chat in front before, or the chat whose link was used.
+    var bringNear: String?
+    private var keyboardObservation: NSKeyValueObservation?
+    /// Card A1201. The intervals of the prompts that this app sent and whose
+    /// end did not come yet, by `prompt_id` (`ChatSignposts`).
+    var signposts: [String: ChatSignposts.Prompt] = [:]
+
+    let header = ChatHeaderView()
+    /// Card A966. The chats that wait on the owner, followed with no pane (`ChatFollow`).
+    let follows = ChatFollows()
+    /// Card A962d. False for a sample's controller (the tour's): it has no host to follow chats on, and looks up
+    /// no connection for that.
+    var followsInBackground = true
+    /// The first pane. Before any chat is in front, the pane that the
+    /// first one takes.
+    let idlePane = ChatPaneView()
+    /// The pane of the chat in front; with none, the pane that the next
+    /// chat in front takes.
+    var pane: ChatPaneView { frontSlot?.pane ?? spares.last ?? idlePane }
+    var overlay: SheetOverlay?
+    nonisolated(unsafe) private var keyMonitor: Any?
+    nonisolated(unsafe) private var mouseMonitor: Any?
+    private var keyObserver: (any NSObjectProtocol)?
+
+    // The lead, A924: the monitors go with the controller (the tests make
+    // hundreds of controllers; a monitor left behind is called for every
+    // key and click after).
+    deinit {
+        for monitor in [keyMonitor, mouseMonitor].compactMap({ $0 }) { NSEvent.removeMonitor(monitor) }
+    }
+
+    public init(shell: any ChatHost, defaults: UserDefaults?) {
+        self.shell = shell
+        self.defaults = defaults
+        windowIsKey = { [weak shell] in shell?.window?.isKeyWindow ?? false }
+        chooseFiles = { [weak shell] done in
+            let panel = NSOpenPanel()
+            panel.allowsMultipleSelection = true
+            panel.canChooseDirectories = false
+            panel.prompt = "Attach"
+            let finish: (NSApplication.ModalResponse) -> Void = { response in
+                let urls = response == .OK ? panel.urls : []
+                Task { @MainActor in done(urls) }
+            }
+            if let window = shell?.window {
+                panel.beginSheetModal(for: window, completionHandler: finish)
+            } else {
+                panel.begin(completionHandler: finish)
+            }
+        }
+        confirmNewSession = { [weak shell] done in
+            let alert = NSAlert()
+            alert.messageText = NoticeActions.newSessionConfirmation
+            alert.addButton(withTitle: "Start a new session")
+            alert.addButton(withTitle: "Cancel")
+            guard let window = shell?.window else {
+                done(alert.runModal() == .alertFirstButtonReturn)
+                return
+            }
+            alert.beginSheetModal(for: window) { response in
+                Task { @MainActor in done(response == .alertFirstButtonReturn) }
+            }
+        }
+        header.tabs.onAction = { [weak self] action in self?.send(action) }
+        header.onRename = { [weak self] chatID, title in self?.rename(chatID, to: title) }
+        header.onRenameEnded = { [weak self] in self?.focusComposer() }
+        wire(idlePane)
+        spares = [idlePane]
+    }
+
+    // MARK: - Which chat shows
+
+    /// The chats of a workspace, in the order of `created_ms`.
+    public func chats(ofWorkspace workspaceID: String, onHost hostID: String) -> [BNChat] {
+        let key = hostID + "/" + workspaceID
+        if let known = passChats?[key] { return known }
+        var chats = work(ofHost: hostID)?.chats(ofWorkspace: workspaceID) ?? []
+        let listed = Set(chats.map(\.chatID))
+        made.removeAll { listed.contains($0.chatID) }
+        chats.append(contentsOf: made.filter { $0.workspaceID == workspaceID })
+        let sorted = chats.sorted { ($0.createdMs, $0.chatID) < ($1.createdMs, $1.chatID) }
+        passChats?[key] = sorted
+        return sorted
+    }
+
+    /// Runs `body` as one pass over a stream event: the hosts' chats are read
+    /// once in it. Nothing in a pass changes them: they come from the `host`
+    /// stream, which is handled outside.
+    private func inOnePass<T>(_ body: () -> T) -> T {
+        guard passChats == nil else { return body() }
+        passChats = [:]
+        passHosts = hosts()
+        defer {
+            passChats = nil
+            passHosts = nil
+        }
+        return body()
+    }
+
+    /// The hosts: in a pass over a stream event, as they were at its start.
+    func currentHosts() -> [WorkHost] { passHosts ?? hosts() }
+
+    func workHost(_ hostID: String) -> WorkHost? {
+        currentHosts().first { $0.chip.id == hostID }
+    }
+
+    /// The chat that the window shows for the selected workspace: the one
+    /// that the owner selected there last, else the one that was active
+    /// last. `nil` with no workspace, and for a workspace with no chat.
+    private func target() -> ShownChat? {
+        guard let selection = selection() else { return nil }
+        let workspaceID = selection.workspace.workspaceID
+        let chats = chats(ofWorkspace: workspaceID, onHost: selection.hostID)
+        guard !chats.isEmpty else { return nil }
+        if selected[workspaceID] == nil {
+            selected[workspaceID] = defaults?.string(forKey: Self.selectedKey(workspaceID))
+        }
+        let chatID =
+            chats.first { $0.chatID == selected[workspaceID] }?.chatID
+            ?? chats.max { ($0.activeMs, $0.createdMs) < ($1.activeMs, $1.createdMs) }?.chatID
+        return chatID.map { ShownChat(hostID: selection.hostID, workspaceID: workspaceID, chatID: $0) }
+    }
+
+    /// Follows the selection: the chat in front is the selected chat of
+    /// the workspace. Card A924: then each chat in front of a group has a
+    /// pane and is watched, and each other one is let go (`syncSlots`).
+    /// The chats on the screen count as seen.
+    public func follow() {
+        let next = target()
+        if next != shown {
+            saveDrafts()
+            // A tab that this brings in front opens beside the chat in front before.
+            if bringNear == nil { bringNear = shown?.chatID }
+            shown = next
+            header.endRename(commit: false)
+            // A chat that comes in front takes the keyboard, unless the owner put it there.
+            wantsKeyboard = next != nil && !paneHasKeyboard(next)
+        }
+        // Card A966: a chat that leaves the front while it waits stays watched.
+        keepLeavingChats()
+        syncSlots()
+        markSeen()
+        syncFollows()
+    }
+
+    func inOrder(_ work: @escaping @Sendable () async -> Void) {
+        let before = watching
+        watching = Task {
+            await before?.value
+            await work()
+        }
+    }
+
+    /// The state of a chat that this app holds: of a chat with a pane
+    /// from its stream, or a sample of the fixture mode.
+    private func state(of chatID: String) -> ChatState? {
+        if let sample = sampleState(chatID) { return sample }
+        // Before the first reset of its stream the state says nothing.
+        if let state = slots[chatID]?.model?.state, !state.chat.chatID.isEmpty { return state }
+        return nil
+    }
+
+    /// The state of the chat in front. Empty until its stream starts.
+    public var state: ChatState {
+        guard let shown else { return ChatState() }
+        return state(in: shown)
+    }
+
+    /// The state of a chat with a pane. Empty until its stream starts.
+    func state(in chat: ShownChat) -> ChatState {
+        if let sample = sampleState(chat.chatID) { return sample }
+        // Card A966: by host and chat; a chat with no pane may be followed.
+        if let slot = slots[chat.chatID], slot.chat.hostID == chat.hostID, let model = slot.model { return model.state }
+        return followedState(chat) ?? ChatState()
+    }
+
+    // MARK: - Seen, and the dots
+
+    private static func selectedKey(_ workspaceID: String) -> String { "bastion.chat.selected.\(workspaceID)" }
+    private static func seenKey(_ chatID: String) -> String { "bastion.chat.seen.\(chatID)" }
+    private static func draftKey(_ chatID: String) -> String { "bastion.chat.draft.\(chatID)" }
+
+    private func seenSeq(_ chatID: String) -> UInt64 {
+        if let known = seen[chatID] { return known }
+        let stored = UInt64(max(0, defaults?.integer(forKey: Self.seenKey(chatID)) ?? 0))
+        seen[chatID] = stored
+        return stored
+    }
+
+    /// The chats on the screen while the window is key: the owner saw
+    /// the newest event of each (card A924: of each chat with a pane).
+    func markSeen() {
+        guard windowIsKey() else { return }
+        for slot in slots.values { markSeen(slot.chat) }
+    }
+
+    private func markSeen(_ chat: ShownChat) {
+        let newest = max(record(of: chat)?.lastSeq ?? 0, state(of: chat.chatID)?.lastSeq ?? 0)
+        guard newest > seenSeq(chat.chatID) else { return }
+        seen[chat.chatID] = newest
+        storeSeen(chat.chatID)
+    }
+
+    /// Writes the seen position of a chat at once when it was not written in
+    /// the last `saveInterval`, else with the others at the end of it.
+    private func storeSeen(_ chatID: String) {
+        let now = ContinuousClock.now
+        guard let last = seenWritten[chatID], now - last < Self.saveInterval else {
+            unsavedSeen.insert(chatID)
+            saveSeen()
+            return
+        }
+        unsavedSeen.insert(chatID)
+        guard seenSaver == nil else { return }
+        seenSaver = Task { [weak self] in
+            try? await Task.sleep(for: Self.saveInterval)
+            guard !Task.isCancelled else { return }
+            self?.saveSeen()
+        }
+    }
+
+    /// Writes the seen positions that changed. The app calls it when it
+    /// stops, as `saveDrafts`.
+    func saveSeen() {
+        seenSaver?.cancel()
+        seenSaver = nil
+        let now = ContinuousClock.now
+        for chatID in unsavedSeen {
+            guard let value = seen[chatID] else { continue }
+            defaults?.set(Int(clamping: value), forKey: Self.seenKey(chatID))
+            seenWritten[chatID] = now
+        }
+        unsavedSeen = []
+    }
+
+    /// How often a draft and a seen position are written at most, for each chat.
+    static let saveInterval: Duration = .seconds(1)
+
+    func record(of chat: ShownChat) -> BNChat? {
+        chats(ofWorkspace: chat.workspaceID, onHost: chat.hostID).first { $0.chatID == chat.chatID }
+    }
+
+    /// The dot of one chat. For a chat whose state this app holds, the
+    /// state is newer than the record of the host list, and it knows if the
+    /// last turn failed.
+    public func dot(of chat: BNChat) -> AgentDot {
+        var chat = chat
+        var failed = false
+        if let state = state(of: chat.chatID) {
+            chat.state = state.sessionState
+            chat.lastSeq = max(chat.lastSeq, state.lastSeq)
+            chat.pendingApprovals = UInt32(clamping: state.approvals.count)
+            // The last turn, from the end: a dot is asked at each streamed event.
+            for entry in state.entries.reversed() {
+                guard case .turn(let turn) = entry.body else { continue }
+                failed = turn.status == .failed
+                break
+            }
+        }
+        return AgentDot.of(chat: chat, seenSeq: seenSeq(chat.chatID), lastTurnFailed: failed)
+    }
+
+    /// The dot of a workspace: of all its chats.
+    public func dot(ofWorkspace workspaceID: String, onHost hostID: String) -> AgentDot {
+        AgentDot.of(workspace: chats(ofWorkspace: workspaceID, onHost: hostID).map { dot(of: $0) })
+    }
+
+    /// Every chat in the order of the rail, with its dot: the hosts in
+    /// their order, the workspaces of each from the top of its list down,
+    /// the chats of each in the order of their tabs. For the notifications,
+    /// "Next Unread" and the count of the rail (CONTRACTS-6.md section 8).
+    public func railDots() -> [ChatDotInfo] {
+        var out: [ChatDotInfo] = []
+        for host in currentHosts() {
+            // An archived workspace is not in the rail: its chats do not count.
+            let rows = WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows)
+            for row in rows {
+                for chat in chats(ofWorkspace: row.id, onHost: host.chip.id) {
+                    // The tool of the oldest approval: known for the chats on the screen.
+                    let tool = slots[chat.chatID] != nil ? (state(of: chat.chatID)?.approvals.first?.request.toolName ?? "") : ""
+                    out.append(
+                        ChatDotInfo(
+                            id: chat.chatID, workspaceID: row.id, workspaceName: row.name, chatTitle: chat.title, dot: dot(of: chat),
+                            approvalTool: tool))
+                }
+            }
+        }
+        return out
+    }
+
+    /// The host of a workspace, for a chat that a notification names.
+    public func hostID(ofWorkspace workspaceID: String) -> String? {
+        currentHosts().first { $0.work.workspaces.contains { $0.workspaceID == workspaceID } }?.chip.id
+    }
+
+    // MARK: - The shell
+
+    /// The model of the shell with what the chats add: a workspace that
+    /// shows a chat has its branch as the subtitle, in place of the long
+    /// line of part 2.
+    public func decorate(_ model: ShellModel) -> ShellModel {
+        var model = model
+        if shown != nil, let selection = selection(), !selection.workspace.branch.isEmpty {
+            model.subtitle = selection.workspace.branch
+        }
+        return model
+    }
+
+    /// Puts the tabs, the panes and the question into the shell, as the
+    /// state says now.
+    public func render() {
+        installHooks()
+        syncModelCatalog()
+        guard let selection = selection() else {
+            shell.setHeaderCenter(nil, width: 0)
+            placePanes()
+            syncFollows()
+            renderSheet()
+            return
+        }
+        let chats = chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
+        // A workspace that is not ready has no agent yet: no "+".
+        if chats.isEmpty && selection.workspace.state != .ready {
+            shell.setHeaderCenter(nil, width: 0)
+        } else {
+            // A nested chat sits right after its parent (CONTRACTS-4.md 11.6).
+            let tabs = NestedRuns.ordered(chats).map { ChatTab(id: $0.chat.chatID, title: $0.chat.title, dot: dot(of: $0.chat), depth: $0.depth, orphan: $0.orphan) }
+            if header.tabs.tabs != tabs { header.tabs.tabs = tabs }
+            if header.tabs.selectedID != shown?.chatID { header.tabs.selectedID = shown?.chatID }
+            // Card A42: the arrow of the agent menu, for a host with a registry.
+            let showsAgentMenu = !agents(onHost: selection.hostID).isEmpty
+            if header.tabs.showsAgentMenu != showsAgentMenu { header.tabs.showsAgentMenu = showsAgentMenu }
+            shell.setHeaderCenter(header, width: header.fittingSize.width)
+            header.needsLayout = true
+        }
+        placePanes()
+        // Card A966: a pane made now for a followed chat takes its state.
+        syncFollows()
+        // A chat that just came in front takes the keyboard.
+        if wantsKeyboard, shown != nil {
+            wantsKeyboard = false
+            focusComposer()
+        }
+        renderSheet()
+    }
+
+    /// True while the middle of the window is a chat.
+    public var showsChat: Bool { shown != nil }
+
+    /// The list and the composer of the chat in front.
+    func renderPane() {
+        guard let frontSlot else { return }
+        renderPane(frontSlot)
+    }
+
+    /// The list and the composer of a chat with a pane.
+    func renderPane(_ slot: ChatPaneSlot) {
+        // Card A966b: a pane made for a followed chat draws the state it held.
+        adopt(slot)
+        let shown = slot.chat
+        let pane = slot.pane
+        let state = state(in: shown)
+        let record = record(of: shown) ?? state.chat
+        let host = chip(ofHost: shown.hostID)
+
+        let list = pane.list
+        if list.host != host { list.host = host }
+        if list.chatID != shown.chatID { list.chatID = shown.chatID }
+        // Card A945b: in a workspace that moves or moved, the buttons of the
+        // list that would send are off, with the reason.
+        let moved = movedReason(of: shown)
+        if list.offReason != moved { list.offReason = moved }
+        let name = selection().map { WorkspaceHeader.title($0.workspace) } ?? ""
+        let empty = name.isEmpty ? "Ask for a change." : "New chat in \(name). Ask for a change."
+        if list.emptyText != empty { list.emptyText = empty }
+        let open = expanded[shown.chatID] ?? []
+        if list.expanded != open { list.expanded = open }
+        // Card A42: the buttons under a notice, and the ones that the owner hid.
+        let context = noticeContext(of: shown, record: record, state: state)
+        if list.noticeContext != context { list.noticeContext = context }
+        let kept = keptNotices(of: shown.chatID)
+        if list.keptNotices != kept { list.keptNotices = kept }
+        let nested = nestedRuns(of: shown, state: state)
+        if slot.rowsAreStale || nested != slot.nested {
+            slot.rowsAreStale = false
+            slot.nested = nested
+            list.setRows(
+                ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale, agents: agents(onHost: shown.hostID)),
+                hasOlder: state.hasOlder && slot.model != nil)
+        }
+        pane.parent = parentLink(of: record, in: shown)
+        // The list draws at the next display frame. With no window on the
+        // screen (a screenshot, a test) there is no frame.
+        pane.applyOffScreen()
+
+        var composer = ComposerModel()
+        composer.draft = draft(of: shown.chatID)
+        composer.modelID = record.model
+        composer.newChatModels = freshModelChoices(inWorkspace: shown.workspaceID, onHost: shown.hostID).filter { $0.agent != record.agent }
+        composer.effort = record.effort
+        // The account picker (card A36a): only an agent `claude` changes
+        // its account, and only among the accounts of its organization.
+        let names = accountNames(of: shown, agent: record.agent)
+        composer.account = record.account
+        // A chat on the default account "a" can move to a named one too.
+        composer.accounts = names.isEmpty || names.contains(record.account) ? names : [record.account] + names
+        // Card A42: the agent chip, and the pickers by capability (18.1,
+        // 18.2). A host with no registry is of an older part: no chip.
+        if !agents(onHost: shown.hostID).isEmpty {
+            composer.agentName = AgentChoices.name(of: record.agent, in: agents(onHost: shown.hostID))
+        }
+        if !record.capabilities.isEmpty { composer.capabilities = record.capabilities }
+        askAgentModelsEarly(for: record, of: shown)
+        composer.modelList = modelList(of: shown, record: record)
+        composer.attachments = attachments[shown.chatID] ?? []
+        composer.queue = ChatRows.queue(state)
+        composer.hostName = host?.name ?? ""
+        composer.hostColorHex = host?.colorHex ?? ""
+        switch state.sessionState {
+        case .starting, .running, .compacting: composer.isRunning = true
+        default: composer.isRunning = false
+        }
+        // Part 17 (CONTRACTS-17.md 2.3 rule 3): a queued prompt says why it
+        // waits, from the session and the workspace's setup step.
+        composer.sessionState = state.sessionState
+        let workspace = workHost(shown.hostID)?.work.workspaces.first { $0.workspaceID == shown.workspaceID }
+        if let workspace, workspace.state == .creating { composer.workspaceStep = WorkspaceList.stepText(workspace.step) }
+        // Card A935: no chat from the app in a workspace that moves or
+        // moved (CONTRACTS-8.md 7.12); the composer says why.
+        composer.isEnabled = isReady(shown.hostID) && moved == nil
+        if let moved { composer.placeholder = moved }
+        if pane.composer.model != composer {
+            pane.composer.model = composer
+            pane.routeDropsToThePane()
+            pane.needsLayout = true
+        }
+        // Card A945: the reason stays above the composer while the
+        // workspace moves or moved, a draft in the box or not.
+        pane.notice = moved ?? slot.lastError
+        // Card A1704b: the line of a machine that does not answer has its button while it is that line.
+        pane.connectAgain = moved == nil ? slot.unanswered.flatMap { $0.text == slot.lastError ? unanswered[$0.hostID] : nil } : nil
+        pane.limit = limitModel(of: shown, record: record, state: state, names: names)
+        // Card A1711: the line of the workspace's stage above the chat.
+        pane.progress = WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: workHost(shown.hostID)?.work)
+    }
+
+    /// Card A935. Why a chat takes nothing from the app: its workspace
+    /// moves or moved (`WorkspaceMoveRows.isReadOnly`). "Moving to <name>"
+    /// or "Moved to <name>", the name found as `WorkspaceMoveRows.detail`
+    /// finds it, else "another host". Card A945: on the target of a move
+    /// (step `MOVE_IN`), "Moving here from <name>", the source found by
+    /// `came_from_host_id` as the move sheet finds it, else "Moving here".
+    /// `nil`: the workspace is in neither state.
+    func movedReason(of chat: ShownChat) -> String? {
+        movedReason(ofWorkspace: chat.workspaceID, onHost: chat.hostID)
+    }
+
+    /// The nested runs of a chat that its state does not hold: for each
+    /// chat of the workspace whose parent it is and that no `nested_run`
+    /// event of `state` named (an event older than the rows read so far), a
+    /// run made from the record of that chat at its `created_ms`.
+    private func nestedRuns(of chat: ShownChat, state: ChatState) -> [BNAgentEvent] {
+        var events: [BNAgentEvent] = []
+        var named = Set(state.nestedRuns.compactMap { event -> String? in
+            if case .nestedRun(let run)? = event.body { return run.chatID }
+            return nil
+        })
+        for child in chats(ofWorkspace: chat.workspaceID, onHost: chat.hostID)
+        where child.parentChatID == chat.chatID && named.insert(child.chatID).inserted {
+            var run = BNNestedRun()
+            run.chatID = child.chatID
+            run.agent = child.agent
+            run.model = child.model
+            run.title = child.title
+            var event = BNAgentEvent()
+            event.tsMs = child.createdMs
+            event.body = .nestedRun(run)
+            events.append(event)
+        }
+        return events
+    }
+
+    /// The head of a nested chat: its parent, with the title when the
+    /// parent is a chat of the workspace. `nil` for a chat of the owner.
+    private func parentLink(of record: BNChat, in chat: ShownChat) -> ParentLink? {
+        let parentID = record.parentChatID
+        guard !parentID.isEmpty, parentID != record.chatID else { return nil }
+        let parent = chats(ofWorkspace: chat.workspaceID, onHost: chat.hostID).first { $0.chatID == parentID }
+        return ParentLink(title: parent?.title, chatID: parentID)
+    }
+
+    /// The names of the accounts that a chat can run under. Empty for an
+    /// agent that has one account only.
+    /// The organization of the chat's workspace, as its host lists it. Nil
+    /// when the chat is not the selected workspace's.
+    private func organization(of chat: ShownChat) -> BNOrganization? {
+        guard let selection = selection(), selection.workspace.workspaceID == chat.workspaceID,
+            let work = hosts().first(where: { $0.chip.id == chat.hostID })?.work
+        else { return nil }
+        return work.organizations.first(where: { $0.organizationID == selection.project?.organizationID })
+    }
+
+    private func accountNames(of chat: ShownChat, agent: String) -> [String] {
+        // Card A42: a Codex chat changes its account too, among the Codex
+        // accounts of its organization, unless its entry names a model
+        // provider (CONTRACTS-5.md 3.6, 18.2).
+        let entry = agentEntry(agent, onHost: chat.hostID)
+        switch entry.kind {
+        case .claude: break
+        case .codex where entry.modelProvider.provider.isEmpty: break
+        default: return []
+        }
+        let kind = AgentKinds.id(entry.kind)
+        guard let selection = selection(), selection.workspace.workspaceID == chat.workspaceID,
+            let work = work(ofHost: chat.hostID),
+            let organization = work.organizations.first(where: { $0.organizationID == selection.project?.organizationID })
+        else { return [] }
+        if entry.kind == .claude { return ChatAccounts.names(of: organization.accounts) }
+        var names: [String] = []
+        for account in organization.accounts where account.agent == kind && !names.contains(account.name) {
+            names.append(account.name)
+        }
+        return names.isEmpty ? ["a"] : names
+    }
+
+    /// The line of a chat that waits at a limit, or `nil`: the chat does
+    /// not wait, or the owner chose "Wait" for this reset.
+    private func limitModel(of chat: ShownChat, record: BNChat, state: ChatState, names: [String]) -> LimitWaitModel? {
+        // The stream is newer than the list of the host, when it has started.
+        let waits = state.chat.chatID.isEmpty ? record.state == .limitWait : state.sessionState == .limitWait
+        guard waits else {
+            limitsHidden[chat.chatID] = nil
+            limitAccounts[chat.chatID] = nil
+            return nil
+        }
+        // The account at its limit is the one the chat was on when it
+        // began to wait, not the one the owner moved it to since.
+        let limited = limitAccounts[chat.chatID] ?? record.account
+        limitAccounts[chat.chatID] = limited
+        let resets = max(record.resetsAtMs, state.chat.resetsAtMs)
+        if limitsHidden[chat.chatID] == resets { return nil }
+        var model = LimitWaitModel()
+        model.text = ChatAccounts.limitText(account: limited, resetsAtMs: resets, now: now(), timeZone: timeZone, locale: locale)
+        // To-do 23: only the host's list follows `continues_at_ms` (the engine publishes the chat when it
+        // arms or drops the continue); the stream's copy is the one of its start.
+        model.goOnText = ChatAccounts.goOnText(
+            continuesAtMs: record.continuesAtMs, resetsAtMs: resets, now: now(), timeZone: timeZone, locale: locale)
+        // Every account but the limited one: also the one the chat is on
+        // now, when it was moved and its turn did not start ("try again").
+        let all = names.contains(record.account) ? names : [record.account] + names
+        model.otherAccounts = ChatAccounts.others(all, current: limited)
+        model.isEnabled = isReady(chat.hostID) && !limitBusy.contains(chat.chatID)
+        model.continueOffReason = movedReason(of: chat) ?? ""
+        model.goesOn = ChatAccounts.goesOn(chat: record.continueAtReset, organization: organization(of: chat)?.continueAtReset ?? "")
+        return model
+    }
+
+    func renderSheet() {
+        if let accountChange {
+            if let sheet = overlay?.content as? AccountChangeSheet {
+                if sheet.model != accountChange.model { sheet.model = accountChange.model }
+                return
+            }
+            let sheet = AccountChangeSheet(model: accountChange.model)
+            sheet.onAction = { [weak self] action in self?.send(action) }
+            let view = SheetOverlay(content: sheet, size: AccountChangeSheet.size)
+            view.onCancel = { [weak self] in self?.send(AccountChangeAction.cancel) }
+            overlay = view
+            shell.setSheet(view)
+            shell.window?.makeFirstResponder(view)
+            return
+        }
+        // Card A42: the agents sheet, its form, "Start anyway" and a
+        // restore that needs the owner.
+        if renderAgentSheet() { return }
+        guard restoring != nil else {
+            if overlay != nil {
+                overlay = nil
+                shell.setSheet(nil)
+                focusComposer()
+            }
+            return
+        }
+        guard !(overlay?.content is RestoreSheet) else { return }
+        let sheet = RestoreSheet()
+        sheet.onCancel = { [weak self] in self?.cancelRestore() }
+        sheet.onConfirm = { [weak self] in self?.confirmRestore() }
+        let view = SheetOverlay(content: sheet, size: RestoreSheet.size)
+        view.onCancel = { [weak self] in self?.cancelRestore() }
+        overlay = view
+        shell.setSheet(view)
+        shell.window?.makeFirstResponder(view)
+    }
+
+    /// True while the question of this controller is over the window.
+    public var hasSheet: Bool { restoring != nil || accountChange != nil || part5.sheet != nil }
+
+    /// Gives the keyboard to the text of the composer of the chat in front.
+    public func focusComposer() {
+        guard !hasSheet, !otherSheetIsOpen(), let text = frontSlot?.pane.composerText, text.window != nil else { return }
+        text.window?.makeFirstResponder(text)
+    }
+
+    /// True when the keyboard is in the chat in front: in its list or its composer.
+    public var hasKeyboard: Bool {
+        paneHasKeyboard(shown)
+    }
+
+    private func installHooks() {
+        if keyObserver == nil {
+            // The owner looks at the window again: its chat is seen.
+            keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) {
+                [weak self] note in
+                let window = note.object as? NSWindow
+                MainActor.assumeIsolated {
+                    guard let self, window === self.shell.window else { return }
+                    self.changed()
+                }
+            }
+        }
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, event.window === self.shell.window, self.handleKey(event) else { return event }
+                return nil
+            }
+        }
+        // Card A924. A press of the mouse, or the keyboard, in the pane of
+        // another chat on the screen makes that chat the chat in front.
+        if mouseMonitor == nil {
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, event.window === self.shell.window else { return event }
+                self.mousePressed(at: event.locationInWindow)
+                return event
+            }
+        }
+        if keyboardObservation == nil, let window = shell.window {
+            keyboardObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] window, _ in
+                MainActor.assumeIsolated { self?.keyboardMoved(to: window.firstResponder) }
+            }
+        }
+    }
+
+    // MARK: - What the connection tells
+
+    /// An event of `chatEvents` of a host, for the chat with a pane that it names.
+    public func receive(_ event: ChatEvent, from hostID: String) {
+        let chatID: String
+        switch event {
+        case .streamFailed(let id, _, let message):
+            if let slot = slots[id], slot.chat.hostID == hostID {
+                fail("The stream of this chat stopped", message, in: slot.chat)
+            } else {
+                receiveFollowed(event, from: hostID)
+            }
+            return
+        case .catchingUp(let id, let behind):
+            // The Mac shows no "catching up" mark for a chat. Card A966b:
+            // answers from outside its card wait for it, and a followed
+            // chat draws once at the end of a replay.
+            noteCatchingUp(id, behind, from: hostID)
+            return
+        case .reset(let id, _), .event(let id, _):
+            chatID = id
+        }
+        if !follows.chats.isEmpty { adoptFollowed() }
+        guard let slot = slots[chatID], slot.chat.hostID == hostID, let model = slot.model else {
+            receiveFollowed(event, from: hostID)
+            return
+        }
+        let dotChanged = inOnePass { () -> Bool in
+            let before = shellKey(slot)
+            model.receive(event)
+            if case .event(_, let event) = event, event.seq > 0, case .prompt(let prompt)? = event.body { endSend(prompt.promptID) }
+            noteEdits(event, of: slot)
+            return paneChanged(slot, from: before)
+        }
+        if dotChanged { changed() }
+    }
+
+    /// CONTRACTS-6.md 3.5: the files and the diff are read again at the
+    /// end of a turn that had a tool call of the kind `EDIT`, not at each call.
+    private func noteEdits(_ event: ChatEvent, of slot: ChatPaneSlot) {
+        let chat = slot.chat
+        guard case .event(let chatID, let event) = event, chatID == chat.chatID else { return }
+        switch event.body {
+        case .itemStarted(let started)? where started.item.toolKind == .edit: slot.editTurns.insert(event.turnID)
+        case .itemUpdated(let updated)? where updated.item.toolKind == .edit: slot.editTurns.insert(event.turnID)
+        case .itemCompleted(let completed)? where completed.item.toolKind == .edit: slot.editTurns.insert(event.turnID)
+        case .turnCompleted?:
+            if slot.editTurns.remove(event.turnID) != nil { turnEdited(chat.hostID, chat.workspaceID) }
+        default: break
+        }
+    }
+
+    /// A message of the `host` stream of a host: the record of a chat with
+    /// a pane may be in it.
+    public func receive(_ message: BNHostMessage, from hostID: String) {
+        forgetKeys(message, from: hostID)
+        // An entry added, edited or removed: its list is asked again.
+        if let agent = part5.agentLists.apply(message, host: hostID) { part5.listsAsked.remove("\(hostID)/\(agent)") }
+        for slot in slots.values where slot.chat.hostID == hostID {
+            guard let model = slot.model else { continue }
+            let before = model.state
+            model.receive(message)
+            if model.state != before { slot.rowsAreStale = true }
+        }
+        receiveFollowed(message, from: hostID)
+    }
+
+    /// Fix wave "mac", item 3. What the defaults keep of a chat goes with
+    /// it: its seen position and its draft when the host removes it; the
+    /// chat selected in a workspace, and the seen positions and drafts of its
+    /// chats, when the host removes the workspace. Archived, a workspace
+    /// loses only its selected chat: "Restore" brings its chats back, and
+    /// they must not all show as unread, nor lose a draft.
+    ///
+    /// A move keeps the IDs of a workspace and of its chats, and "Remove the
+    /// old copy" removes them from the source host: an ID that another host
+    /// still lists keeps its keys (its unread marks, its selected chat, a
+    /// draft that is not sent yet).
+    private func forgetKeys(_ message: BNHostMessage, from hostID: String) {
+        guard case .hostEvent(let hostEvent)? = message.body else { return }
+        // The hosts now, not the copy of a pass: the event is applied.
+        let others = hosts().filter { $0.chip.id != hostID }
+        func elsewhere(chat id: String) -> Bool { others.contains { $0.work.chats.contains { $0.chatID == id } } }
+        switch hostEvent.event {
+        case .chatRemoved(let removed)?:
+            if !elsewhere(chat: removed.id) { forgetChat(removed.id) }
+        case .workspaceRemoved(let removed)?:
+            if !others.contains(where: { $0.work.workspaces.contains { $0.workspaceID == removed.id } }) { forgetSelected(ofWorkspace: removed.id) }
+            // The host keeps the chats of a removed workspace in its list until it removes each.
+            for chat in chats(ofWorkspace: removed.id, onHost: hostID) where !elsewhere(chat: chat.chatID) { forgetChat(chat.chatID) }
+        case .workspaceUpserted(let workspace)? where workspace.state == .archived:
+            forgetSelected(ofWorkspace: workspace.workspaceID)
+        default:
+            break
+        }
+    }
+
+    private func forgetChat(_ chatID: String) {
+        seen[chatID] = nil
+        unsavedSeen.remove(chatID)
+        seenWritten[chatID] = nil
+        drafts[chatID] = nil
+        unsavedDrafts.remove(chatID)
+        defaults?.removeObject(forKey: Self.seenKey(chatID))
+        defaults?.removeObject(forKey: Self.draftKey(chatID))
+    }
+
+    private func forgetSelected(ofWorkspace workspaceID: String) {
+        selected[workspaceID] = nil
+        defaults?.removeObject(forKey: Self.selectedKey(workspaceID))
+    }
+
+    /// What the shell model shows of a chat with a pane: its dot, and
+    /// whether it retries (card A1901: the line at the top of the window
+    /// and the mark of its workspace).
+    private struct ShellKey: Equatable {
+        var dot: AgentDot
+        var retrying: Bool
+    }
+
+    private func shellKey(_ slot: ChatPaneSlot) -> ShellKey {
+        let record = self.record(of: slot.chat)
+        return ShellKey(
+            dot: record.map { dot(of: $0) } ?? .idle, retrying: record.map { isRetrying($0, onHost: slot.chat.hostID) } ?? false)
+    }
+
+    /// The state of a chat with a pane changed. Its pane is drawn again.
+    /// The whole shell only when what it shows of the chat changed: a text
+    /// that streams changes many times each second.
+    private func stateChanged(_ slot: ChatPaneSlot, from before: ShellKey) {
+        if inOnePass({ paneChanged(slot, from: before) }) { changed() }
+    }
+
+    /// Draws the pane of a chat whose state changed. True when what the
+    /// shell shows of it changed: then the owner draws the whole shell,
+    /// the pane with it.
+    private func paneChanged(_ slot: ChatPaneSlot, from before: ShellKey) -> Bool {
+        slot.rowsAreStale = true
+        if windowIsKey() { markSeen(slot.chat) }
+        guard shellKey(slot) == before else { return true }
+        renderPane(slot)
+        return false
+    }
+
+    // MARK: - The tabs
+
+    func send(_ action: ChatTabsAction) {
+        guard let selection = selection() else { return }
+        let workspaceID = selection.workspace.workspaceID
+        switch action {
+        case .select(let chatID):
+            select(chatID, inWorkspace: workspaceID)
+            changed()
+            focusComposer()
+        case .new:
+            Task { await self.newChat(inWorkspace: workspaceID, onHost: selection.hostID) }
+        case .rename(let chatID):
+            let title = chats(ofWorkspace: workspaceID, onHost: selection.hostID).first { $0.chatID == chatID }?.title ?? ""
+            header.beginRename(chatID, title: title)
+        case .agentMenu:
+            openAgentMenu()
+        }
+    }
+
+    func select(_ chatID: String, inWorkspace workspaceID: String) {
+        selected[workspaceID] = chatID
+        defaults?.set(chatID, forKey: Self.selectedKey(workspaceID))
+    }
+
+    /// "+": a new chat with the defaults of the host, selected. Returns its
+    /// ID, or `nil` when the host refused: the notice says why. `agent`
+    /// (card A42): an explicit choice; otherwise the saved default, then the
+    /// workspace's last agent (CONTRACTS-5.md 18.1). An explicit model starts
+    /// with that model's default effort.
+    @discardableResult
+    public func newChat(inWorkspace workspaceID: String, onHost hostID: String, agent: String? = nil, model selectedModel: String? = nil) async -> String? {
+        // Card A945: no chat is made in a workspace that moves or moved
+        // (CONTRACTS-8.md 7.12). Its "+" offers none; this only logs, so no
+        // stale line is left above a composer for when it is ready again.
+        if let moved = movedReason(ofWorkspace: workspaceID, onHost: hostID) {
+            notice("No chat was made: \(moved)")
+            return nil
+        }
+        guard let connection = connection(hostID) else {
+            fail("No chat was made", "no connection to this host")
+            return nil
+        }
+        let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent ?? chatSettings.newChatAgent)
+        let saved = newChatChoices(agent: agentID, onHost: hostID)
+        let model = selectedModel ?? saved.model
+        let effort = selectedModel == nil ? saved.effort : ""
+        let create = enqueue(on: connection, ofHost: hostID) {
+            try await $0.createChat(workspaceID: workspaceID, model: model, effort: effort, agent: agentID)
+        }
+        do {
+            let chat = try await create.value
+            // The agent of the menu is the one that "+" takes from now on.
+            if agent != nil, !agentID.isEmpty { rememberAgent(agentID, inWorkspace: workspaceID) }
+            made.append(chat)
+            select(chat.chatID, inWorkspace: workspaceID)
+            changed()
+            focusComposer()
+            return chat.chatID
+        } catch {
+            fail("No chat was made", error)
+            return nil
+        }
+    }
+
+    /// Card A951. The model and the effort of the Chat page for a new chat
+    /// of `agentID` on `hostID`. The model is of one agent: another agent
+    /// starts with its default. Each is checked against the lists this host
+    /// gave for that agent (its chats' lists, then the entry's own); with no
+    /// list yet the saved model is sent as it is, since it came from a host's
+    /// list (an app with no list of its own never drops it). A model that a
+    /// list lacks is not sent: the agent starts with its default.
+    /// Card A951b: a list's efforts are of the model its chat had when it was
+    /// asked (CONTRACTS-5.md 11), so the effort is taken only from a list of
+    /// the model the new chat starts with ("" for the default): an effort of
+    /// another model could fail the first prompt (7.2). Claude Code's efforts
+    /// are the same for each model: any of its lists holds them.
+    func newChatChoices(agent agentID: String, onHost hostID: String) -> (model: String, effort: String) {
+        let entry = agentEntry(agentID, onHost: hostID)
+        let model = chatSettings.newChatAgent == entry.agentID ? chatSettings.newChatModel : ""
+        let effort = chatSettings.newChatEffort
+        guard !model.isEmpty || !effort.isEmpty else { return ("", "") }
+        let chatLists = knownModelLists(of: entry.agentID, onHost: hostID)
+        let lists = chatLists.map(\.list) + [part5.agentLists.list(host: hostID, agent: entry.agentID)].compactMap { $0 }
+        let isClaude = entry.kind == .claude
+        guard let any = lists.first else { return (model, isClaude ? effort : "") }
+        let start = lists.contains { $0.models.contains { $0.id == model } } ? model : ""
+        let efforts = isClaude ? any.efforts : (chatLists.first { $0.model == start }?.list.efforts ?? [])
+        return (start, efforts.contains(effort) ? effort : "")
+    }
+
+    /// The lists of models that a host gave for the chats of an agent, as the
+    /// composer's model menu shows them, each with the model its chat had
+    /// when it was asked. Empty: none came yet.
+    private func knownModelLists(of agentID: String, onHost hostID: String) -> [(list: BNModelList, model: String)] {
+        let chats = work(ofHost: hostID)?.chats ?? []
+        return chats.filter { $0.agent == agentID }.compactMap { chat in
+            guard let known = part5.modelLists[chat.chatID], case .loaded(let list) = known.state else { return nil }
+            return (list, known.model)
+        }
+    }
+
+    /// The new title of a chat, from the field of design 15's header or of
+    /// a tab of the dock (card A919).
+    func rename(_ chatID: String, to title: String) {
+        guard let hostID = selection()?.hostID else { return }
+        command("The chat was not renamed", onHost: hostID) { _ = try await $0.updateChat(chatID, title: title) }
+    }
+
+    // MARK: - The list
+
+    /// An action of the list of the chat in front.
+    func send(_ action: ChatListAction) {
+        guard let frontSlot else { return }
+        send(action, in: frontSlot)
+    }
+
+    /// An action of the list of a chat with a pane: it acts on that chat.
+    /// One that the owner made (all but `.loadOlder`, which the list sends
+    /// by itself) makes that chat the chat in front first.
+    func send(_ action: ChatListAction, in slot: ChatPaneSlot) {
+        let shown = slot.chat
+        if case .loadOlder = action {} else { bringInFront(slot) }
+        switch action {
+        case .loadOlder:
+            guard let model = slot.model else { return }
+            Task {
+                do {
+                    try await model.loadOlder()
+                    guard let slot = self.slots[shown.chatID], slot.model === model else { return }
+                    slot.rowsAreStale = true
+                    self.renderPane(slot)
+                } catch {
+                    self.fail("The older messages were not read", error, in: shown)
+                }
+            }
+        case .openLink(let url):
+            // The list sends only these three. A link never opens anything else.
+            guard let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) else { return }
+            openLink(url)
+        case .toggle(let key):
+            var open = expanded[shown.chatID] ?? []
+            if open.contains(key) { open.remove(key) } else { open.insert(key) }
+            expanded[shown.chatID] = open
+            renderPane(slot)
+        case .restore(let n):
+            // Card A945b: no restore in a workspace that moves or moved (CONTRACTS-8.md 7.12).
+            guard movedReason(of: shown) == nil else { return }
+            restoring = (shown, n)
+            renderSheet()
+        case .answer(let requestID, let allow):
+            guard movedReason(of: shown) == nil else { return }
+            answer(requestID, decision: allow ? .allowOnce : .deny, in: shown)
+        case .choose(let requestID, let answer):
+            guard movedReason(of: shown) == nil else { return }
+            self.answer(requestID, with: answer, in: shown)
+        case .notice(let rowID, let action):
+            run(action, rowID: rowID, in: shown)
+        case .decide(let requestID, let option):
+            // Card A945: an approval of a workspace that moves or moved is
+            // not answered (CONTRACTS-8.md 7.12); the reason is above the composer.
+            guard movedReason(of: shown) == nil else { return }
+            answer(requestID, decision: option, in: shown)
+        case .openChat(let chatID):
+            open(chatID, from: shown)
+        case .startSteps(let open):
+            // Card A1201: the app's setting; every list follows it (`ChatSettings.didChange`).
+            chatSettings.setOpensStartSteps(open)
+        case .mcpServers:
+            if let openServers {
+                openServers(shown.hostID)
+            } else {
+                openAgentsSheet(onHost: shown.hostID)
+            }
+        case .fullLog(let hostID, let chatID, let start):
+            // Card A1205: only for the host and the chat the list was drawn for.
+            guard hostID == shown.hostID, chatID == shown.chatID else { return }
+            openFullLog(of: shown, start: start, in: slot)
+        }
+    }
+
+    // MARK: - "Full log" (card A1205)
+
+    /// "Full log" of the steps of a start (CONTRACTS-12.md 10.5 point 3):
+    /// `list_log_files` to the host of the chat, then the chat's
+    /// `claude_debug` entry (one for each chat, named after its newest file)
+    /// opened as the page "Files and logs" opens it: in the app's read-only
+    /// window, redacted, on This Mac too. No entry, or an error of
+    /// the host: "No log for this start" beside the link, never a dialog.
+    /// Bound to the pane it was clicked in (A948b): an answer that comes once
+    /// that pane is given up is dropped.
+    func openFullLog(of chat: ShownChat, start: String, in slot: ChatPaneSlot) {
+        guard let source = logFiles else {
+            fullLogLogger.error("Full log: the app gave the chat no way to reach its host")
+            showNoLog(true, start: start, in: slot)
+            return
+        }
+        source.send(chat.hostID, .listLogFiles(BNListLogFiles())) { [weak self, weak slot] answer in
+            guard let self, let slot, self.slots[chat.chatID] === slot, slot.chat == chat else { return }
+            var file: BNLogFile?
+            switch answer {
+            case .success(.logFiles(let list)):
+                file = list.files.first { $0.kind == "claude_debug" && $0.chatID == chat.chatID }
+            case .success:
+                fullLogLogger.error("list_log_files on \(chat.hostID, privacy: .private): \(DashboardCommandFailure.unexpected.text, privacy: .public)")
+            case .failure(let failure):
+                // The host's reason can hold a path: private.
+                fullLogLogger.error("list_log_files failed on \(chat.hostID, privacy: .private): \(failure.text, privacy: .private)")
+            }
+            guard let file else { return self.showNoLog(true, start: start, in: slot) }
+            guard let host = source.hosts().first(where: { $0.id == chat.hostID }) else {
+                fullLogLogger.error("Full log: the host \(chat.hostID, privacy: .private) is not among the app's machines")
+                return self.showNoLog(true, start: start, in: slot)
+            }
+            self.showNoLog(false, start: start, in: slot)
+            let entry = FilesPageFacts.entry(
+                of: file, kind: FilesKind(raw: file.kind), hostID: chat.hostID, isLocal: host.isLocal, titles: source.chatTitles(chat.hostID),
+                nowMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
+            self.logActions.open(entry, on: host, send: source.send, tokens: Theme.style)
+        }
+    }
+
+    /// "No log for this start" beside "Full log" of the start `start`, or not.
+    private func showNoLog(_ shows: Bool, start: String, in slot: ChatPaneSlot) {
+        let key = StartStepsView.noLogKey(start)
+        var open = expanded[slot.chat.chatID] ?? []
+        guard open.contains(key) != shows else { return }
+        if shows { open.insert(key) } else { open.remove(key) }
+        expanded[slot.chat.chatID] = open
+        renderPane(slot)
+    }
+
+    /// "Allow" or "Deny" of an approval of the chat in front.
+    public func answer(_ requestID: String, allow: Bool) {
+        answer(requestID, decision: allow ? .allowOnce : .deny)
+    }
+
+    /// An option of an approval of the chat in front: "Allow once",
+    /// "Always" or "Deny" of an engine question (CONTRACTS-4.md 9 rule 3).
+    public func answer(_ requestID: String, decision: BNApprovalOption) {
+        guard let shown else { return }
+        answer(requestID, decision: decision, in: shown)
+    }
+
+    /// An option of an approval of a chat on the screen (card A924: a click
+    /// on its card answers that chat, in front or not).
+    func answer(_ requestID: String, decision: BNApprovalOption, in chat: ShownChat) {
+        command("The answer was not sent", onHost: chat.hostID, in: chat) {
+            try await $0.answerApproval(requestID, in: chat.chatID, decision: decision)
+        }
+    }
+
+    /// Shows another chat of the workspace: the nested chat of a
+    /// `nested_run` row, or the parent of a nested chat, from the pane of
+    /// `chat`. Card A924: its tab comes in front where it is, else beside
+    /// the tab of `chat`.
+    func open(_ chatID: String, from chat: ShownChat) {
+        select(chatID, inWorkspace: chat.workspaceID)
+        bringNear = chat.chatID
+        changed()
+        focusComposer()
+    }
+
+    /// A key of the window. While the first approval of the chat in front
+    /// waits and its composer has no text, Return allows it and Escape
+    /// denies it. True: the key was used. Only while the keyboard is in
+    /// that chat or nowhere: a key that the owner types into a terminal or
+    /// a sheet answers nothing.
+    public func handleKey(_ event: NSEvent) -> Bool {
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        guard isReturn || event.keyCode == 53 else { return false }
+        guard event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty else { return false }
+        guard let front = frontSlot, !hasSheet, !otherSheetIsOpen(), header.renamingID == nil else { return false }
+        guard movedReason(of: front.chat) == nil else { return false }
+        guard let approval = state.approvals.first else { return false }
+        let text = front.pane.composerText
+        guard text?.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true, text?.hasMarkedText() != true else { return false }
+        guard (attachments[front.chat.chatID] ?? []).isEmpty else { return false }
+        let responder = front.pane.window?.firstResponder
+        guard responder == nil || responder === front.pane.window || hasKeyboard else { return false }
+        // Card A42: a card answers with its own buttons. Return takes the
+        // first that allows, Escape the first that denies; a card with no
+        // usable choice has no answer for Return. Card A973: only a button
+        // that is on (none that allows when the host cut the input): a key
+        // does no more than a click on the card, and no key gives a lasting
+        // yes. Card A975: so Return takes a yes for this once alone, never an
+        // agent's "Always allow" (`ALLOW_SESSION`, which Gemini CLI and
+        // claude-code-acp list first) nor an engine question's "Always".
+        let offered = Self.offeredAnswers(approval.request)
+        guard let pick = offered.first(where: { $0.isOn && (isReturn ? Self.isOnce($0.answer) : !$0.allows) }) else { return false }
+        answer(approval.id, with: pick.answer, in: front.chat)
+        return true
+    }
+
+    /// Card A975. An answer that allows this once and no more: Return's only answer.
+    static func isOnce(_ answer: ApprovalAnswer) -> Bool {
+        switch answer {
+        case .decision(let option): option == .allowOnce
+        case .choice(_, let kind): kind == .allowOnce
+        }
+    }
+
+    // MARK: - Restore
+
+    /// "Restore" of the question.
+    public func confirmRestore() {
+        guard let (chat, n) = restoring else { return }
+        restoring = nil
+        renderSheet()
+        // Card A42: the call of part 5, whose result can be `check_needed`.
+        restore(chat, n: n, check: .unspecified)
+    }
+
+    /// "Cancel" of the question: nothing changes.
+    public func cancelRestore() {
+        guard restoring != nil else { return }
+        restoring = nil
+        renderSheet()
+    }
+
+    // MARK: - The composer
+
+    private func draft(of chatID: String) -> String {
+        if let known = drafts[chatID] { return known }
+        let stored = defaults?.string(forKey: Self.draftKey(chatID)) ?? ""
+        drafts[chatID] = stored
+        return stored
+    }
+
+    /// Writes the drafts that changed. While the owner types, at most one
+    /// time each second. The app calls it when it stops: the last words
+    /// typed must not wait for a timer that never fires (review finding 19).
+    func saveDrafts() {
+        draftSaver?.cancel()
+        draftSaver = nil
+        for chatID in unsavedDrafts {
+            let text = drafts[chatID] ?? ""
+            if text.isEmpty {
+                defaults?.removeObject(forKey: Self.draftKey(chatID))
+            } else {
+                defaults?.set(text, forKey: Self.draftKey(chatID))
+            }
+        }
+        unsavedDrafts = []
+    }
+
+    private func setDraft(_ text: String, of chatID: String) {
+        drafts[chatID] = text
+        unsavedDrafts.insert(chatID)
+        guard draftSaver == nil else { return }
+        draftSaver = Task { [weak self] in
+            try? await Task.sleep(for: Self.saveInterval)
+            guard !Task.isCancelled else { return }
+            self?.saveDrafts()
+        }
+    }
+
+    /// An action of the composer of the chat in front.
+    func send(_ action: ComposerAction) {
+        guard let frontSlot else { return }
+        send(action, in: frontSlot)
+    }
+
+    /// An action of the composer of a chat with a pane: it acts on that
+    /// chat, and makes it the chat in front (a draft that changes has the
+    /// keyboard there already).
+    func send(_ action: ComposerAction, in slot: ChatPaneSlot) {
+        let shown = slot.chat
+        let chatID = shown.chatID
+        if case .draftChanged = action {} else { bringInFront(slot) }
+        switch action {
+        case .draftChanged(let text):
+            setDraft(text, of: chatID)
+            // The box grows with its text.
+            var composer = slot.pane.composer.model
+            composer.draft = text
+            slot.pane.composer.model = composer
+            slot.pane.needsLayout = true
+        case .send(let text):
+            sendPrompt(text, to: shown)
+        case .stop:
+            command("The turn was not stopped", onHost: shown.hostID, in: shown) { try await $0.interruptChat(chatID, cancelQueued: false) }
+        case .pickModel(let id):
+            pick(model: id, in: shown)
+        case .newChatModel(let choice):
+            Task { await self.newChat(inWorkspace: shown.workspaceID, onHost: shown.hostID, agent: choice.agent, model: choice.model) }
+        case .newChatMenuOpened:
+            askFreshModels(inWorkspace: shown.workspaceID, onHost: shown.hostID)
+        case .pickEffort(let id):
+            pick(effort: id, in: shown)
+        case .modelMenuOpened, .retryModels:
+            // Card A42: the list of the engine, asked at each open (11.3),
+            // for an agent that lists its models.
+            let record = record(of: shown) ?? state(in: shown).chat
+            guard listsModels(record, onHost: shown.hostID) else { return }
+            askModels(shown, model: record.model)
+            renderPane(slot)
+        case .pickAccount(let name):
+            // The owner confirms first: the sheet lists the costs (card A36a).
+            var change = AccountChangeModel()
+            change.from = record(of: shown)?.account ?? state(in: shown).chat.account
+            change.to = name
+            guard change.from != name else { return }
+            accountChange = (shown, change)
+            renderSheet()
+        case .attach:
+            chooseFiles { [weak self] files in
+                guard let self, self.slots[chatID]?.chat == shown else { return }
+                for file in files { self.attach(file: file, to: shown) }
+            }
+        case .paste(let items):
+            for item in items {
+                switch item {
+                case .file(let url): attach(file: url, to: shown)
+                case .image(let data, let mediaType): attach(data, name: pastedName(in: chatID), mediaType: mediaType, to: shown)
+                }
+            }
+        case .removeAttachment(let id):
+            uploads.removeValue(forKey: id)?.cancel()
+            uploaded[id] = nil
+            attachments[chatID]?.removeAll { $0.id == id }
+            renderPane(slot)
+        case .cancelQueued(let promptID):
+            command("The prompt was not taken back", onHost: shown.hostID, in: shown) { try await $0.cancelPrompt(promptID, in: chatID) }
+        case .dictate:
+            // The text of this composer takes the keyboard: its chat is the chat in front then.
+            if !hasSheet, !otherSheetIsOpen(), let text = slot.pane.composerText, text.window != nil { text.window?.makeFirstResponder(text) }
+            NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
+        }
+    }
+
+    // MARK: - The account (cards A36a and A36b)
+
+    /// The confirmation of a change of account.
+    func send(_ action: AccountChangeAction) {
+        guard let (chat, model) = accountChange else { return }
+        switch action {
+        case .cancel:
+            guard !model.isChanging else { return }
+            accountChange = nil
+            renderSheet()
+        case .confirm(let account):
+            guard !model.isChanging else { return }
+            guard let connection = connection(chat.hostID) else {
+                accountChange?.model.error = "no connection to this host"
+                renderSheet()
+                return
+            }
+            accountChange?.model.isChanging = true
+            accountChange?.model.error = ""
+            renderSheet()
+            // A chat that waits at a limit goes on at once on the account
+            // that the owner chose (CONTRACTS-6.md 9.2): the engine changes
+            // the account and keeps `LIMIT_WAIT` until a turn starts.
+            let waits = limitAccounts[chat.chatID] != nil
+            let update = enqueue(on: connection, ofHost: chat.hostID) { _ = try await $0.updateChat(chat.chatID, account: account) }
+            Task {
+                do {
+                    try await update.value
+                    if waits {
+                        do {
+                            // It takes its place once the change is answered: it needs the change.
+                            try await self.enqueue(on: connection, ofHost: chat.hostID) { try await $0.retryChat(chat.chatID) }.value
+                        } catch {
+                            // The account changed; the line keeps a button for the turn.
+                            self.fail("The chat is on \(ChatAccounts.label(account).lowercased()) now, but its turn did not start", error)
+                        }
+                    }
+                    guard self.accountChange?.chat == chat else { return }
+                    self.accountChange = nil
+                    self.renderSheet()
+                    self.changed()
+                } catch {
+                    guard self.accountChange?.chat == chat else { return }
+                    // The sheet stays, with the reason: the owner tries again or cancels.
+                    self.accountChange?.model.isChanging = false
+                    self.accountChange?.model.error = Self.text(of: error)
+                    self.renderSheet()
+                }
+            }
+        }
+    }
+
+    /// The line of the chat in front that waits at a limit.
+    func send(_ action: LimitWaitAction) {
+        guard let frontSlot else { return }
+        send(action, in: frontSlot)
+    }
+
+    /// The line of a chat with a pane that waits at a limit. Its chat is
+    /// the chat in front then.
+    func send(_ action: LimitWaitAction, in slot: ChatPaneSlot) {
+        let shown = slot.chat
+        bringInFront(slot)
+        switch action {
+        case .wait:
+            // Nothing starts by itself (CONTRACTS-6.md 9.2): the line goes
+            // until the chat waits at another reset.
+            limitsHidden[shown.chatID] = max(record(of: shown)?.resetsAtMs ?? 0, state(in: shown).chat.resetsAtMs)
+            renderPane(slot)
+        case .goOn(let on):
+            // To-do 23: this chat only. The line shows the host's answer.
+            command(on ? "The chat will not go on by itself" : "The chat still goes on by itself", onHost: shown.hostID, in: shown) {
+                _ = try await $0.updateChat(shown.chatID, continueAtReset: on)
+            }
+        case .continueOn(let account):
+            guard !limitBusy.contains(shown.chatID), movedReason(of: shown) == nil else { return }
+            guard let connection = connection(shown.hostID) else {
+                fail("The chat did not change its account", "no connection to this host", in: shown)
+                return
+            }
+            limitBusy.insert(shown.chatID)
+            renderPane(slot)
+            // The chat is on that account already (a change whose turn did
+            // not start): only the turn is asked again.
+            let current = record(of: shown)?.account ?? state(in: shown).chat.account
+            // The change first, then the turn again (9.2). The turn takes its
+            // place once the change is answered: it needs the change.
+            let changes = account != current
+            let first =
+                changes
+                ? enqueue(on: connection, ofHost: shown.hostID) { _ = try await $0.updateChat(shown.chatID, account: account) }
+                : enqueue(on: connection, ofHost: shown.hostID) { try await $0.retryChat(shown.chatID) }
+            Task {
+                do {
+                    try await first.value
+                    if changes { try await self.enqueue(on: connection, ofHost: shown.hostID) { try await $0.retryChat(shown.chatID) }.value }
+                } catch {
+                    self.fail("The chat did not go on with \(ChatAccounts.label(account).lowercased())", error, in: shown)
+                }
+                self.limitBusy.remove(shown.chatID)
+                self.renderPane(of: shown)
+            }
+        }
+    }
+
+    /// Sends a prompt of the app itself to a chat of a workspace: the one
+    /// on the screen, or a new one when the workspace has none (the button
+    /// "Rebase", CONTRACTS-6.md section 6). False: the host refused, and
+    /// the line above the composer says why.
+    @discardableResult
+    public func sendPrompt(_ text: String, inWorkspace workspaceID: String, onHost hostID: String) async -> Bool {
+        // Card A945b: nothing is sent to a workspace that moves or moved
+        // (CONTRACTS-8.md 7.12); the line above its composer says why.
+        guard movedReason(ofWorkspace: workspaceID, onHost: hostID) == nil else { return false }
+        var chatID = shown.flatMap { $0.workspaceID == workspaceID && $0.hostID == hostID ? $0.chatID : nil }
+        if chatID == nil {
+            chatID = await newChat(inWorkspace: workspaceID, onHost: hostID)
+        }
+        guard let chatID else { return false }
+        guard let connection = connection(hostID) else {
+            fail("The prompt was not sent", "no connection to this host")
+            return false
+        }
+        var block = BNPromptBlock()
+        block.text = text
+        do {
+            // Through the model of the chat on the screen, so the prompt
+            // shows as "Sending" at once.
+            if let model = slots[chatID]?.model, model.chatID == chatID {
+                try await enqueue([block], through: model, on: connection, ofHost: hostID).value
+                if let slot = slots[chatID], slot.model === model { stateChanged(slot, from: shellKey(slot)) }
+            } else {
+                _ = try await enqueue(on: connection, ofHost: hostID) { [block] in try await $0.sendPrompt([block], to: chatID) }.value
+            }
+            return true
+        } catch {
+            fail("The prompt was not sent", error)
+            return false
+        }
+    }
+
+    /// Shows a chat of a workspace: a click on a notification, and "Next
+    /// Unread". The owner selects the workspace.
+    public func show(_ chatID: String, inWorkspace workspaceID: String) {
+        select(chatID, inWorkspace: workspaceID)
+    }
+
+    /// The prompt of the composer: its text, then one block for each
+    /// attachment that is ready. The draft and the chips are cleared. When
+    /// the host refuses, they come back: the text into the box, above what
+    /// the owner wrote since, with a blank line between them. A text above
+    /// `PROMPT_TEXT_MAX_BYTES` (CONTRACTS-3.md 7.2) is not sent, and the
+    /// draft stays as it is.
+    private func sendPrompt(_ text: String, to chat: ShownChat) {
+        // Before the draft is cleared: the composer keeps a text this large
+        // in its box (review finding 6).
+        guard text.utf8.count <= Limits.promptTextMaxBytes else {
+            fail("The prompt was not sent", "its text is larger than \(Limits.promptTextMaxBytes / 1024) KB", in: chat)
+            return
+        }
+        let files = attachments[chat.chatID] ?? []
+        var blocks: [BNPromptBlock] = []
+        if !text.isEmpty {
+            var block = BNPromptBlock()
+            block.text = text
+            blocks.append(block)
+        }
+        for file in files {
+            guard case .ready = file.state, let attachment = uploaded[file.id] else { continue }
+            var block = BNPromptBlock()
+            block.attachment = attachment
+            blocks.append(block)
+        }
+        guard !blocks.isEmpty else { return }
+        attachments[chat.chatID] = []
+        setDraft("", of: chat.chatID)
+        slots[chat.chatID]?.lastError = nil
+        // The owner may have begun the next prompt while this one was on
+        // its way. Both texts stay, apart, and the notice says so: neither
+        // is lost, and they are not sent as one by surprise (review finding 12).
+        let giveBack: @MainActor (_ reason: String) -> Void = { [weak self] reason in
+            guard let self else { return }
+            let since = self.draft(of: chat.chatID)
+            let both = !text.isEmpty && !since.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if both {
+                self.setDraft(text + "\n\n" + since, of: chat.chatID)
+            } else if !text.isEmpty {
+                self.setDraft(text, of: chat.chatID)
+            }
+            self.attachments[chat.chatID] = files + (self.attachments[chat.chatID] ?? [])
+            self.fail("The prompt was not sent", both ? "\(reason). It is back in the box, above your new text" : reason, in: chat)
+        }
+        guard let model = slots[chat.chatID]?.model, model.chatID == chat.chatID, let connection = connection(chat.hostID) else {
+            Task { giveBack("no connection to this host") }
+            return
+        }
+        // Card A1201: the click is the start of `send` and `firstRow`.
+        let promptID = BastionID.make()
+        signposts[promptID] = ChatSignposts.begin(chatID: chat.chatID)
+        // It shows as "Sending" once it leaves, before the host answers.
+        let sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID, promptID: promptID)
+        Task {
+            do {
+                try await sent.value
+                for file in files { self.uploaded[file.id] = nil }
+            } catch {
+                self.signposts.removeValue(forKey: promptID)?.endFailed()
+                giveBack(Self.text(of: error))
+            }
+            if let slot = self.slots[chat.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
+        }
+        renderPane(of: chat)
+    }
+
+    // MARK: - Attachments
+
+    static let tooLargeText = "Larger than \(Limits.attachmentMaxBytes / 1_048_576) MB"
+
+    /// Files from the picker, a paste or a drop, for the chat in front.
+    public func attach(files: [URL]) {
+        guard let shown else { return }
+        for file in files { attach(file: file, to: shown) }
+    }
+
+    private func pastedName(in chatID: String) -> String {
+        let count = (attachments[chatID] ?? []).filter { $0.name.hasPrefix("Pasted image") }.count
+        return count == 0 ? "Pasted image.png" : "Pasted image \(count + 1).png"
+    }
+
+    func attach(file: URL, to chat: ShownChat) {
+        let name = file.lastPathComponent
+        let mediaType = AttachmentUpload.mediaType(forFileName: name)
+        let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
+        let id = BastionID.make()
+        var chip = ComposerAttachment(
+            id: id, name: name, bytes: UInt64(max(0, values?.fileSize ?? 0)), isImage: mediaType.hasPrefix("image/"), state: .uploading(0))
+        if values?.isDirectory == true {
+            chip.state = .failed("A folder cannot be attached")
+        } else if let size = values?.fileSize, size > Limits.attachmentMaxBytes {
+            // A file that is too large is never read.
+            chip.state = .failed(Self.tooLargeText)
+        }
+        attachments[chat.chatID, default: []].append(chip)
+        renderPane(of: chat)
+        guard case .uploading = chip.state else { return }
+        uploads[id] = Task {
+            let read = await Task.detached { Result { try Data(contentsOf: file, options: .mappedIfSafe) } }.value
+            guard !Task.isCancelled else { return }
+            switch read {
+            case .success(let data):
+                self.change(id, in: chat.chatID) { $0.bytes = UInt64(data.count) }
+                await self.upload(data, id: id, name: name, mediaType: mediaType, to: chat)
+            case .failure(let error):
+                self.change(id, in: chat.chatID) { $0.state = .failed("Not read: \(error.localizedDescription)") }
+            }
+        }
+    }
+
+    private func attach(_ data: Data, name: String, mediaType: String, to chat: ShownChat) {
+        let id = BastionID.make()
+        attachments[chat.chatID, default: []].append(
+            ComposerAttachment(id: id, name: name, bytes: UInt64(data.count), isImage: mediaType.hasPrefix("image/"), state: .uploading(0)))
+        renderPane(of: chat)
+        uploads[id] = Task { await self.upload(data, id: id, name: name, mediaType: mediaType, to: chat) }
+    }
+
+    private func upload(_ data: Data, id: String, name: String, mediaType: String, to chat: ShownChat) async {
+        guard data.count <= Limits.attachmentMaxBytes else {
+            change(id, in: chat.chatID) { $0.state = .failed(Self.tooLargeText) }
+            return
+        }
+        guard let connection = connection(chat.hostID) else {
+            change(id, in: chat.chatID) { $0.state = .failed("No connection") }
+            return
+        }
+        do {
+            let attachment = try await AttachmentUpload.send(
+                data, name: name, mediaType: mediaType, workspaceID: chat.workspaceID,
+                through: { part in try await self.enqueue(on: connection, ofHost: chat.hostID) { try await $0.uploadAttachment(part) }.value },
+                progress: { [weak self] share in
+                    Task { @MainActor in
+                        self?.change(id, in: chat.chatID) { chip in
+                            // `complete` sets the chip, not the last share.
+                            if case .uploading = chip.state, share < 1 { chip.state = .uploading(share) }
+                        }
+                    }
+                })
+            guard !Task.isCancelled else { return }
+            uploaded[id] = attachment
+            change(id, in: chat.chatID) { $0.state = .ready(path: attachment.path) }
+        } catch {
+            guard !Task.isCancelled else { return }
+            let text = Self.text(of: error)
+            change(id, in: chat.chatID) { $0.state = .failed(text) }
+            notice("\(name) was not uploaded: \(text)")
+        }
+        uploads[id] = nil
+    }
+
+    private func change(_ id: String, in chatID: String, _ change: (inout ComposerAttachment) -> Void) {
+        guard let index = attachments[chatID]?.firstIndex(where: { $0.id == id }) else { return }
+        guard var chip = attachments[chatID]?[index] else { return }
+        change(&chip)
+        attachments[chatID]?[index] = chip
+        if let slot = slots[chatID] { renderPane(slot) }
+    }
+
+    // MARK: - Commands and their errors
+
+    static func text(of error: any Error) -> String {
+        switch error {
+        case let error as CommandError: error.message
+        case let error as AttachmentUploadError:
+            switch error {
+            case .tooLarge: tooLargeText
+            case .noProgress: "The host does not take this file"
+            case .noPath: "The host gave no path"
+            }
+        default: AppModel.text(of: error)
+        }
+    }
+
+    /// Sends a command of a chat (`enqueue`). An error of the host shows
+    /// above the composer of `chat` when it has a pane, else of the chat in
+    /// front, with its text.
+    func command(_ what: String, onHost hostID: String, in chat: ShownChat? = nil, _ run: @escaping @Sendable (isolated Connection) async throws -> Void) {
+        guard let connection = connection(hostID) else {
+            fail(what, "no connection to this host", in: chat)
+            return
+        }
+        let call = enqueue(on: connection, ofHost: hostID, run)
+        Task {
+            do {
+                try await call.value
+            } catch {
+                self.fail(what, error, in: chat)
+            }
+        }
+    }
+
+    /// Cards A929, A929b. Every call that a chat makes to its host goes
+    /// through here, or through `enqueue(_:through:on:ofHost:)` for a
+    /// prompt of a chat model, so the calls of a host leave in the order
+    /// they were made: a "deny" after an "allow", a stop after a prompt
+    /// (CONTRACTS.md 8.1: the host runs them in their order of arrival).
+    /// The place is taken now, on the main actor. The call waits for the
+    /// one before it on the same host to be sent, not answered, then goes.
+    /// `run` runs on the connection: its first call on it puts the frame in
+    /// the connection's queue before the connection does anything else.
+    /// The task gives the answer. It runs at the priority of the caller, at
+    /// least `.medium` (`callPriority`).
+    func enqueue<T: Sendable>(
+        on connection: Connection, ofHost hostID: String, _ run: @escaping @Sendable (isolated Connection) async throws -> T
+    ) -> Task<T, any Error> {
+        let (before, sent) = takePlace(ofHost: hostID)
+        return Task(priority: Self.callPriority) {
+            if let before { for await _ in before {} }
+            return try await Self.send(on: connection, run, sent: sent)
+        }
+    }
+
+    /// Card A929b. A prompt through the model of its chat, which shows it
+    /// as "Sending" at once, at its place in the queue of `hostID`. The
+    /// model makes its call on the connection itself. A mark that the
+    /// connection runs after that call tells the next call of the host
+    /// that the prompt is sent: the mark leaves the main actor once the
+    /// model waits for the connection, at the same priority (the actor runs
+    /// the jobs of one priority in the order they came).
+    func enqueue(
+        _ blocks: [BNPromptBlock], through model: ChatModel, on connection: Connection, ofHost hostID: String, promptID: String = BastionID.make()
+    ) -> Task<Void, any Error> {
+        let (before, sent) = takePlace(ofHost: hostID)
+        return Task(priority: Self.callPriority) {
+            if let before { for await _ in before {} }
+            // Its first step runs on the main actor after this one, which
+            // goes into `model.send` up to the connection.
+            Task { @MainActor in
+                // The prompt shows as "Sending" now, before the host answers.
+                if let slot = self.slots[model.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
+                await Self.mark(on: connection, sent: sent)
+            }
+            try await model.send(blocks, promptID: promptID)
+        }
+    }
+
+    // MARK: - Signposts (card A1201)
+
+    /// The `prompt` event of a prompt that this app sent: the end of `send`.
+    private func endSend(_ promptID: String) {
+        guard var marks = signposts[promptID], marks.send != nil else { return }
+        marks.endSend()
+        signposts[promptID] = marks.isOver ? nil : marks
+    }
+
+    /// The list of a chat put new rows in its table: the first row of the
+    /// reply to a prompt is a row after the message of that prompt that is
+    /// not a message of the owner nor a working row. Its arrival ends `firstRow`.
+    func rowsDrawn(_ rows: [ChatRow], chatID: String) {
+        for (promptID, var marks) in signposts where marks.chatID == chatID && marks.firstRow != nil {
+            guard let message = rows.firstIndex(where: { $0.id == "prompt-\(promptID)" }) else { continue }
+            let replied = rows[(message + 1)...].contains { row in
+                switch row {
+                case .user, .working: return false
+                default: return true
+                }
+            }
+            guard replied else { continue }
+            marks.endFirstRow()
+            signposts[promptID] = marks.isOver ? nil : marks
+        }
+    }
+
+    /// Card A929. For each host, the call made last: its stream ends once
+    /// it is sent.
+    private var sending: [String: AsyncStream<Never>] = [:]
+
+    /// Card A929b. The priority of a call of a host (`enqueue`): the
+    /// caller's, at least `.medium`. Each call waits for the one before it,
+    /// so a call made from a background task would hold every call after it
+    /// at the pace of the background.
+    private static var callPriority: TaskPriority { max(Task.currentPriority, .medium) }
+
+    /// The next place in the queue of a host: the stream of the call before
+    /// it (`nil`: none), and the end of its own stream.
+    private func takePlace(ofHost hostID: String) -> (before: AsyncStream<Never>?, sent: AsyncStream<Never>.Continuation) {
+        let before = sending[hostID]
+        let (stream, sent) = AsyncStream<Never>.makeStream()
+        sending[hostID] = stream
+        return (before, sent)
+    }
+
+    /// Tells the next call that this one is sent, then sends it. Both on
+    /// the connection, with no wait between: the next one cannot reach the
+    /// connection before `run` has put its frame in the queue.
+    private static func send<T: Sendable>(
+        on connection: isolated Connection, _ run: @Sendable (isolated Connection) async throws -> T, sent: AsyncStream<Never>.Continuation
+    ) async throws -> T {
+        sent.finish()
+        return try await run(connection)
+    }
+
+    private static func mark(on connection: isolated Connection, sent: AsyncStream<Never>.Continuation) {
+        sent.finish()
+    }
+
+    /// A notice of the app that is not about one chat (a host that does
+    /// not answer): the line above the composer of the chat in front, so
+    /// the owner sees it. `chat`: about that chat, above its composer
+    /// when it has a pane.
+    func showNotice(_ text: String, in chat: ShownChat? = nil) {
+        guard let slot = chat.flatMap({ slots[$0.chatID] }) ?? frontSlot else { return }
+        slot.lastError = text
+        renderPane(slot)
+    }
+
+    /// Card A1704b (CONTRACTS-17.md 4.3 rule 3). The notice of a machine that
+    /// does not answer, above the composer of the chat in front as
+    /// `showNotice`, with the button "Connect again" while it is the line and
+    /// the machine is in `unanswered`. False with no chat in front (a first
+    /// run): nothing here shows it.
+    @discardableResult
+    func showNotice(_ notice: UnansweredNotice) -> Bool {
+        guard let slot = frontSlot else { return false }
+        slot.lastError = notice.text
+        slot.unanswered = notice
+        renderPane(slot)
+        return true
+    }
+
+    /// Card A1704b. The machines that do not answer now, each with the state
+    /// of its button, and what the button does. A line of a machine that is
+    /// not among them (it answers now) goes. The owner draws the panes next.
+    func showUnanswered(_ notices: [String: UnansweredNotice], connectAgain: @escaping @MainActor (String) -> Void) {
+        unanswered = notices
+        self.connectAgain = connectAgain
+        for slot in slots.values {
+            guard let shown = slot.unanswered, notices[shown.hostID] == nil else { continue }
+            if slot.lastError == shown.text { slot.lastError = nil }
+            slot.unanswered = nil
+        }
+    }
+
+    func fail(_ what: String, _ error: any Error, in chat: ShownChat? = nil) {
+        // A command whose task was cancelled (its view went) failed for nobody.
+        if error is CancellationError { return }
+        fail(what, Self.text(of: error), in: chat)
+    }
+
+    func fail(_ what: String, _ message: String, in chat: ShownChat? = nil) {
+        let text = "\(what): \(message)"
+        showNotice(text, in: chat)
+        notice(text)
+    }
+
+    /// True when a chat pane shows `text` above its composer: the app then
+    /// shows no toast of it as well.
+    func showsNotice(_ text: String) -> Bool {
+        slots.values.contains { $0.pane.notice == text }
+    }
+}

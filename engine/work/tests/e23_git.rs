@@ -6,15 +6,15 @@ mod common;
 use std::path::PathBuf;
 
 use common::{git, git_env, repo, tools, with_origin, write};
-use pitwall_protocol::pb::{ErrorCode, ProjectKind};
-use pitwall_work::git as g;
+use bastion_protocol::pb::{ErrorCode, ProjectKind};
+use bastion_work::git as g;
 
 struct Fixture {
     _dir: tempfile::TempDir,
     main: PathBuf,
     origin: PathBuf,
     top: PathBuf,
-    tools: pitwall_work::tools::Tools,
+    tools: bastion_work::tools::Tools,
 }
 
 fn fixture() -> Fixture {
@@ -207,15 +207,15 @@ async fn e23_tracked_paths_behind_ahead_and_a_changed_file() {
     assert!(!g::is_changed(&f.tools, &f.main, "README.md", &env).await.expect("clean"));
     write(&f.main.join("README.md"), "changed\n");
     assert!(g::is_changed(&f.tools, &f.main, "README.md", &env).await.expect("changed"));
-    write(&f.main.join("pitwall.json"), "{}\n");
+    write(&f.main.join("bastion.json"), "{}\n");
     assert!(
-        g::is_changed(&f.tools, &f.main, "pitwall.json", &env)
+        g::is_changed(&f.tools, &f.main, "bastion.json", &env)
             .await
             .expect("not tracked yet")
     );
-    write(&f.main.join(".gitignore"), "pitwall.json\n");
+    write(&f.main.join(".gitignore"), "bastion.json\n");
     assert!(
-        g::is_changed(&f.tools, &f.main, "pitwall.json", &env).await.expect("ignored"),
+        g::is_changed(&f.tools, &f.main, "bastion.json", &env).await.expect("ignored"),
         "a file that git ignores is not committed either"
     );
 }

@@ -1,5 +1,5 @@
 {
-    "name": "pitwall-testing-ui",
+    "name": "bastion-testing-ui",
     "private": true,
     "scripts": {
         "predev": "node scripts/snapshot-branches.mjs",

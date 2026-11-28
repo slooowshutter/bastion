@@ -2,7 +2,7 @@
 //! stand-in `claude` (CONTRACTS-7.md 16.1). It runs the real engine on
 //! `127.0.0.1`, with the loopback test listener and an owner that is always
 //! the owner: **for tests: anyone on this Mac can pair**. The local socket of
-//! its root serves `pitwall pair new`, `pair list`, `pair allow`, `chat read`
+//! its root serves `bastion pair new`, `pair list`, `pair allow`, `chat read`
 //! and `token list`; the host key of `<root>/state/host_key.p8` is made at the
 //! first start and kept across restarts. It sets up one project of kind
 //! `FOLDER`, one workspace and one chat whose `claude` is a stand-in that asks
@@ -14,7 +14,7 @@
 //! the Simulator, with 49001 as its fallback. It runs until it gets SIGINT,
 //! SIGTERM or SIGHUP, then stops the engine cleanly; with `--with-parent` it
 //! also stops when the process that started it ends (the same watch of
-//! standard input as `pitwalld`), so a killed test leaves nothing behind.
+//! standard input as `bastiond`), so a killed test leaves nothing behind.
 //!
 //! The connection lines are the engine's own log on standard error: an open
 //! line names the device (`connection ready … device=…`); a close line names
@@ -22,7 +22,7 @@
 //! change of `conn.rs`, and a person matches it by the peer port. The local
 //! socket connections of this example print their own open and close lines.
 //!
-//!     cargo run -p pitwall-cli --example p7_host -- --root /tmp/p7-try
+//!     cargo run -p bastion-cli --example p7_host -- --root /tmp/p7-try
 
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -33,21 +33,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clap::Parser;
-use pitwall_core::{BUILD, Paths};
-use pitwall_net::conn::{self, Host, Via};
-use pitwall_net::devices::{CLI_DEVICE_ID, DeviceCheck, DeviceStore};
-use pitwall_net::local::LocalListener;
-use pitwall_net::ws::{self, PeerIdentity};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_term::registry::{Caller, Registry, RegistryOptions, Upper};
+use bastion_core::{BUILD, Paths};
+use bastion_net::conn::{self, Host, Via};
+use bastion_net::devices::{CLI_DEVICE_ID, DeviceCheck, DeviceStore};
+use bastion_net::local::LocalListener;
+use bastion_net::ws::{self, PeerIdentity};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_term::registry::{Caller, Registry, RegistryOptions, Upper};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 /// How long the stop waits for the connections to send their `goodbye`
-/// (the planned stop of `pitwalld`).
+/// (the planned stop of `bastiond`).
 const GOODBYE_WAIT: Duration = Duration::from_secs(2);
 
 /// The first line, on standard error and on standard output (16.1).
@@ -143,7 +143,7 @@ async fn run(args: Args) -> Result<(), String> {
     blocking(move || make_state_folder(&state_paths)).await?;
     // The local socket also says that no other engine runs on this root, so it
     // is bound first: a second `p7_host` on a live root stops here and changes
-    // nothing (as `pitwalld` binds it before its own work).
+    // nothing (as `bastiond` binds it before its own work).
     let local = LocalListener::bind(&paths.socket()).map_err(|error| match error.kind() {
         std::io::ErrorKind::AddrInUse => format!("another engine runs on the root {}", paths.root().display()),
         _ => format!("the local socket: {error}"),
@@ -160,7 +160,7 @@ async fn run(args: Args) -> Result<(), String> {
     let token_devices = devices.clone();
     blocking(move || make_cli_token(&token_paths, &token_devices)).await?;
     let keyed = devices.clone();
-    tokio::task::spawn_blocking(move || pitwall_net::keys::load_at_start(&keyed))
+    tokio::task::spawn_blocking(move || bastion_net::keys::load_at_start(&keyed))
         .await
         .map_err(|error| format!("loading the host key: {error}"))?
         .map_err(|e| e.message)?;
@@ -171,7 +171,7 @@ async fn run(args: Args) -> Result<(), String> {
         .unwrap_or(0);
     let store_paths = paths.clone();
     let store = blocking(move || {
-        pitwall_store::Store::open(&store_paths.store(), now_ms)
+        bastion_store::Store::open(&store_paths.store(), now_ms)
             .map_err(|error| format!("the store {}: {error}", store_paths.store().display()))
     })
     .await?;
@@ -184,12 +184,12 @@ async fn run(args: Args) -> Result<(), String> {
     let mut options = RegistryOptions::new(paths.clone());
     options.store = Some(store.clone());
     options.keeper_socket = Some(paths.keeper_socket());
-    options.restart_place = Some(pitwall_work::engine::restart_place(store.clone(), paths.clone(), home.clone()));
+    options.restart_place = Some(bastion_work::engine::restart_place(store.clone(), paths.clone(), home.clone()));
     let registry = Registry::load(options).await.map_err(|e| e.message)?;
 
-    let tools = pitwall_work::tools::Tools::find(&std::env::var("PATH").unwrap_or_default());
-    let engine = pitwall_work::engine::Engine::start_with(
-        pitwall_work::engine::EngineOptions {
+    let tools = bastion_work::tools::Tools::find(&std::env::var("PATH").unwrap_or_default());
+    let engine = bastion_work::engine::Engine::start_with(
+        bastion_work::engine::EngineOptions {
             paths: paths.clone(),
             store,
             registry: registry.clone(),
@@ -198,8 +198,8 @@ async fn run(args: Args) -> Result<(), String> {
             documents_synced: false,
             desktop_synced: false,
         },
-        pitwall_work::engine::Waits::default(),
-        pitwall_work::engine::EngineRole::Host,
+        bastion_work::engine::Waits::default(),
+        bastion_work::engine::EngineRole::Host,
     )
     .await
     .map_err(|e| e.message)?;
@@ -220,7 +220,7 @@ async fn run(args: Args) -> Result<(), String> {
 
     println!("listening on {address}");
     println!("chat {chat_id}");
-    println!("to pair: pitwall --root {} pair new", shell_word(&root.display().to_string()));
+    println!("to pair: bastion --root {} pair new", shell_word(&root.display().to_string()));
 
     let mut terminate = signal(SignalKind::terminate()).map_err(|e| format!("signals: {e}"))?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| format!("signals: {e}"))?;
@@ -234,7 +234,7 @@ async fn run(args: Args) -> Result<(), String> {
         _ = hangup.recv() => {}
     }
 
-    // The planned stop (CONTRACTS.md 9.3), as `pitwalld` does it: no new
+    // The planned stop (CONTRACTS.md 9.3), as `bastiond` does it: no new
     // connection, `goodbye` to every client, every agent process stopped.
     tracing::info!("the engine stops");
     let _ = stopping.send(true);
@@ -245,7 +245,7 @@ async fn run(args: Args) -> Result<(), String> {
             return finish(&engine, &registry).await;
         }
     };
-    // The planned stop waits for the `goodbye`s as `pitwalld` does. The
+    // The planned stop waits for the `goodbye`s as `bastiond` does. The
     // loopback listener is a task of `ws` that this example cannot abort and
     // that holds a receiver of `stopping` for its whole life, so the wait
     // always reaches its end here: it is a real wait for the connections,
@@ -260,7 +260,7 @@ async fn run(args: Args) -> Result<(), String> {
 
 /// The agents and the registry of the engine, stopped (the tail of the
 /// planned stop).
-async fn finish(engine: &pitwall_work::engine::Engine, registry: &Registry) -> Result<(), String> {
+async fn finish(engine: &bastion_work::engine::Engine, registry: &Registry) -> Result<(), String> {
     engine.stop_agents().await;
     registry.shutdown().await;
     Ok(())
@@ -268,7 +268,7 @@ async fn finish(engine: &pitwall_work::engine::Engine, registry: &Registry) -> R
 
 /// With `--with-parent`: returns when the standard input closes, which is
 /// when the process that started the example ends or lets go of it. Without:
-/// never returns (as `pitwalld`).
+/// never returns (as `bastiond`).
 async fn parent_gone(with_parent: bool) {
     if !with_parent {
         return std::future::pending().await;
@@ -334,8 +334,8 @@ async fn accept_local(listener: LocalListener, host: Host) -> LocalListener {
 
 /// One project of kind `FOLDER`, its workspace and a chat, as the test
 /// support of part 4 makes them. Gives the chat ID.
-async fn setup_chat(engine: &pitwall_work::engine::Engine, paths: &Paths, home: &Path) -> Result<String, String> {
-    let folder = home.join("Code").join("pitwall-p7");
+async fn setup_chat(engine: &bastion_work::engine::Engine, paths: &Paths, home: &Path) -> Result<String, String> {
+    let folder = home.join("Code").join("bastion-p7");
     let make_folder = folder.clone();
     blocking(move || {
         std::fs::create_dir_all(&make_folder).map_err(|error| format!("the project folder {}: {error}", make_folder.display()))?;
@@ -352,7 +352,7 @@ async fn setup_chat(engine: &pitwall_work::engine::Engine, paths: &Paths, home: 
     let find_paths = paths.clone();
     let find_folder = folder.clone();
     let project_id = blocking(move || -> Result<Option<String>, String> {
-        let store = pitwall_store::Store::open_read_only(&find_paths.store()).map_err(|error| error.to_string())?;
+        let store = bastion_store::Store::open_read_only(&find_paths.store()).map_err(|error| error.to_string())?;
         let resolved =
             std::fs::canonicalize(&find_folder).map_err(|error| format!("the project folder {}: {error}", find_folder.display()))?;
         let known = store
@@ -385,7 +385,7 @@ async fn setup_chat(engine: &pitwall_work::engine::Engine, paths: &Paths, home: 
     // One chat, kept across a start: the stand-in is the same each time.
     let read_paths = paths.clone();
     let existing = blocking(move || -> Result<(String, Option<String>), String> {
-        let store = pitwall_store::Store::open_read_only(&read_paths.store()).map_err(|error| error.to_string())?;
+        let store = bastion_store::Store::open_read_only(&read_paths.store()).map_err(|error| error.to_string())?;
         let workspace_id = store
             .workspaces_of(&project_id)
             .map_err(|error| error.to_string())?
@@ -426,7 +426,7 @@ async fn setup_chat(engine: &pitwall_work::engine::Engine, paths: &Paths, home: 
 
 /// The folder token of `folder`, walked from the home folder of the engine
 /// (as the folder picker does).
-async fn folder_token(engine: &pitwall_work::engine::Engine, caller: &Caller, home: &Path, folder: &Path) -> Result<String, String> {
+async fn folder_token(engine: &bastion_work::engine::Engine, caller: &Caller, home: &Path, folder: &Path) -> Result<String, String> {
     let relative = folder
         .strip_prefix(home)
         .map_err(|_| format!("{} is not under {}", folder.display(), home.display()))?;
@@ -457,7 +457,7 @@ async fn folder_token(engine: &pitwall_work::engine::Engine, caller: &Caller, ho
 }
 
 /// Runs one command on the engine, as the tool on the local socket does.
-async fn command(engine: &pitwall_work::engine::Engine, caller: &Caller, body: Body) -> Result<Outcome, String> {
+async fn command(engine: &bastion_work::engine::Engine, caller: &Caller, body: Body) -> Result<Outcome, String> {
     let result = engine
         .execute_from(
             pb::Command {
@@ -493,7 +493,7 @@ fn write_claude(paths: &Paths, approval_delay_ms: u64) -> Result<(), String> {
     let script = Path::new(here).join("examples/p7_claude.py");
     let claude = paths.root().join("claude");
     let text = format!(
-        "#!/bin/sh\nPITWALL_P7_APPROVAL_DELAY_MS='{approval_delay_ms}' exec python3 {} \"$@\"\n",
+        "#!/bin/sh\nBASTION_P7_APPROVAL_DELAY_MS='{approval_delay_ms}' exec python3 {} \"$@\"\n",
         shell_word(&script.display().to_string())
     );
     std::fs::write(&claude, text).map_err(|error| format!("the stand-in {}: {error}", claude.display()))?;
@@ -514,7 +514,7 @@ fn make_state_folder(paths: &Paths) -> Result<(), String> {
         .map_err(|error| format!("the state folder {}: {error}", state.display()))
 }
 
-/// The token of the device `cli`, as `pitwalld` makes it.
+/// The token of the device `cli`, as `bastiond` makes it.
 fn make_cli_token(paths: &Paths, devices: &DeviceStore) -> Result<(), String> {
     let file = paths.cli_token();
     if let Ok(token) = std::fs::read_to_string(&file)
@@ -542,9 +542,9 @@ fn make_cli_token(paths: &Paths, devices: &DeviceStore) -> Result<(), String> {
 /// The log goes to standard error, so the lines of standard output are the
 /// contract's: the loopback note, the address, the chat ID and the pairing
 /// line. A connection that opens or closes prints a line of the log with its
-/// device ID where the engine gives it (16.1). `PITWALL_LOG` sets the level.
+/// device ID where the engine gives it (16.1). `BASTION_LOG` sets the level.
 fn start_log() {
-    let filter = tracing_subscriber::EnvFilter::try_from_env("PITWALL_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let filter = tracing_subscriber::EnvFilter::try_from_env("BASTION_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(false)

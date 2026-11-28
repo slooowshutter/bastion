@@ -12,19 +12,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::write;
-use pitwall_agent::{RecordRef, journal};
-use pitwall_core::Paths;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_protocol::pb::{ErrorCode, SessionState};
-use pitwall_store::{LimitSampleRow, SharedStore, Store, UsageRows};
-use pitwall_term::registry::{Registry, RegistryOptions, Upper};
-use pitwall_work::chats::AgentWaits;
-use pitwall_work::engine::{Engine, EngineOptions, restart_place};
+use bastion_agent::{RecordRef, journal};
+use bastion_core::Paths;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::prompt_block::Block;
+use bastion_protocol::pb::{ErrorCode, SessionState};
+use bastion_store::{LimitSampleRow, SharedStore, Store, UsageRows};
+use bastion_term::registry::{Registry, RegistryOptions, Upper};
+use bastion_work::chats::AgentWaits;
+use bastion_work::engine::{Engine, EngineOptions, restart_place};
 use serde_json::{Value, json};
 
 const PATIENCE: Duration = Duration::from_secs(120);
@@ -201,7 +201,7 @@ impl World {
         assert!(matches!(outcome, Ok(Outcome::Done(_))), "{outcome:?}");
     }
 
-    fn stored<T>(&self, call: impl FnOnce(&Store) -> pitwall_store::Result<T>) -> T {
+    fn stored<T>(&self, call: impl FnOnce(&Store) -> bastion_store::Result<T>) -> T {
         call(&self.store.lock().expect("lock")).expect("the store")
     }
 
@@ -388,14 +388,14 @@ impl World {
         journal::read(&dir, RecordRef { segment: 1, offset: 0 })
             .expect("the journal")
             .map(|record| record.expect("a record"))
-            .filter(|record| record.source == pitwall_agent::Source::Engine)
+            .filter(|record| record.source == bastion_agent::Source::Engine)
             .map(|record| serde_json::from_slice(&record.payload).expect("a note"))
             .collect()
     }
 
     /// The notes of one kind.
     fn notes_of(&self, chat_id: &str, kind: &str) -> Vec<Value> {
-        self.notes(chat_id).into_iter().filter(|note| note["pitwall"] == kind).collect()
+        self.notes(chat_id).into_iter().filter(|note| note["bastion"] == kind).collect()
     }
 
     fn lines(&self, name: &str) -> Vec<Value> {
@@ -597,8 +597,8 @@ async fn e46_update_chat_takes_an_account_of_the_organization_or_a() {
     assert_eq!(
         notes,
         [
-            json!({ "pitwall": "account", "from": "b", "to": "a", "by": "user" }),
-            json!({ "pitwall": "account", "from": "a", "to": "c", "by": "user" }),
+            json!({ "bastion": "account", "from": "b", "to": "a", "by": "user" }),
+            json!({ "bastion": "account", "from": "a", "to": "c", "by": "user" }),
         ]
     );
     assert_eq!(notices(&w.events(&chat).await), ["Now on account a", "Now on account c"]);
@@ -632,14 +632,14 @@ async fn e46_a_change_by_hand_copies_the_transcript_and_resumes_under_the_new_ac
     let kinds: Vec<String> = w
         .notes(&chat)
         .iter()
-        .map(|note| note["pitwall"].as_str().expect("a kind").to_string())
+        .map(|note| note["bastion"].as_str().expect("a kind").to_string())
         .filter(|kind| ["process", "exit", "account"].contains(&kind.as_str()))
         .collect();
     assert_eq!(kinds, ["process", "exit", "account"], "the note comes after the end of the process");
     assert_eq!(w.notes_of(&chat, "exit")[0]["reason"], "stopped");
     assert_eq!(
         w.notes_of(&chat, "account"),
-        [json!({ "pitwall": "account", "from": "a", "to": "b", "by": "user" })]
+        [json!({ "bastion": "account", "from": "a", "to": "b", "by": "user" })]
     );
     // The transcript and the folder of the session are under account b.
     let read = |path: PathBuf| std::fs::read_to_string(path).expect("read");
@@ -845,7 +845,7 @@ async fn e46_at_a_limit_the_chat_goes_on_under_the_next_account_with_the_same_pr
     assert_eq!(delivered(&events), ["Fix the login", "Fix the login", "Then the tests"]);
     assert_eq!(
         w.notes_of(&chat, "account"),
-        [json!({ "pitwall": "account", "from": "a", "to": "b", "by": "limit" })]
+        [json!({ "bastion": "account", "from": "a", "to": "b", "by": "limit" })]
     );
     assert!(notices(&events).contains(&"Now on account b".to_string()));
     assert!(w.notes_of(&chat, "limit_wait").is_empty());
@@ -916,13 +916,13 @@ async fn e46_each_account_is_tried_once_around_and_then_the_chat_waits() {
     assert_eq!(
         w.notes_of(&chat, "account"),
         [
-            json!({ "pitwall": "account", "from": "c", "to": "d", "by": "limit" }),
-            json!({ "pitwall": "account", "from": "d", "to": "b", "by": "limit" }),
+            json!({ "bastion": "account", "from": "c", "to": "d", "by": "limit" }),
+            json!({ "bastion": "account", "from": "d", "to": "b", "by": "limit" }),
         ]
     );
     assert_eq!(
         w.notes_of(&chat, "limit_wait"),
-        [json!({ "pitwall": "limit_wait", "resets_at_ms": RESETS_AT * 1_000 })]
+        [json!({ "bastion": "limit_wait", "resets_at_ms": RESETS_AT * 1_000 })]
     );
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(w.started_on().len(), 3, "nothing starts by itself");
@@ -1000,7 +1000,7 @@ async fn e46_the_samples_choose_among_the_accounts() {
     assert_eq!(w.started_on(), ["b", "e"]);
     assert_eq!(
         w.notes_of(&chat, "account"),
-        [json!({ "pitwall": "account", "from": "b", "to": "e", "by": "limit" })]
+        [json!({ "bastion": "account", "from": "b", "to": "e", "by": "limit" })]
     );
     w.stop().await;
 }
@@ -1055,7 +1055,7 @@ async fn e46_with_manual_the_chat_waits_and_the_owner_continues_on_another_accou
     assert_eq!(w.prompts(), ["a: Fix the login", "b: Continue."]);
     assert_eq!(
         w.notes_of(&chat, "account").last(),
-        Some(&json!({ "pitwall": "account", "from": "a", "to": "b", "by": "user" }))
+        Some(&json!({ "bastion": "account", "from": "a", "to": "b", "by": "user" }))
     );
     let listed = w.listed_when(&chat, "idle", |chat| chat.state() == SessionState::Idle).await;
     assert_eq!((listed.account.as_str(), listed.resets_at_ms), ("b", 0));
@@ -1277,7 +1277,7 @@ async fn e46_a_journal_that_ends_at_a_limit_turn_waits_after_the_load() {
     let cut = records
         .iter()
         .find(|record| {
-            record.payload.starts_with(br#"{"pitwall":"limit_wait""#) || record.payload.windows(12).any(|part| part == b"\"limit_wait\"")
+            record.payload.starts_with(br#"{"bastion":"limit_wait""#) || record.payload.windows(12).any(|part| part == b"\"limit_wait\"")
         })
         .expect("the note")
         .at;
@@ -1292,7 +1292,7 @@ async fn e46_a_journal_that_ends_at_a_limit_turn_waits_after_the_load() {
     assert_eq!((listed.state(), listed.resets_at_ms), (SessionState::LimitWait, 0));
     assert_eq!(
         w.notes_of(&chat, "limit_wait"),
-        [json!({ "pitwall": "limit_wait", "resets_at_ms": 0 })]
+        [json!({ "bastion": "limit_wait", "resets_at_ms": 0 })]
     );
     w.unflag("limit-a");
     w.retry(&chat).await;
@@ -1324,8 +1324,8 @@ async fn e46_an_account_that_does_not_answer_sends_the_chat_back_to_wait() {
     assert_eq!(
         w.notes_of(&chat, "account"),
         [
-            json!({ "pitwall": "account", "from": "a", "to": "b", "by": "limit" }),
-            json!({ "pitwall": "account", "from": "b", "to": "a", "by": "limit" }),
+            json!({ "bastion": "account", "from": "a", "to": "b", "by": "limit" }),
+            json!({ "bastion": "account", "from": "b", "to": "a", "by": "limit" }),
         ]
     );
     let events = w.events(&chat).await;
@@ -1367,7 +1367,7 @@ async fn e46_a_change_that_the_engine_did_not_finish_is_said_once_at_the_load() 
     // The engine was killed between the note `account` and the row of the chat.
     let dir = w.top.join("root/state/chats").join(&chat);
     let mut log = journal::Journal::open(&dir).expect("the journal");
-    log.append(pitwall_agent::Source::Engine, 1, &pitwall_agent::notes::account("a", "b", "user"))
+    log.append(bastion_agent::Source::Engine, 1, &bastion_agent::notes::account("a", "b", "user"))
         .expect("append");
     log.sync().expect("sync");
     drop(log);
@@ -1436,8 +1436,8 @@ async fn e46_after_its_reset_a_chat_goes_back_to_the_first_account() {
     assert_eq!(
         w.notes_of(&chat, "account"),
         [
-            json!({ "pitwall": "account", "from": "a", "to": "b", "by": "limit" }),
-            json!({ "pitwall": "account", "from": "b", "to": "a", "by": "back" }),
+            json!({ "bastion": "account", "from": "a", "to": "b", "by": "limit" }),
+            json!({ "bastion": "account", "from": "b", "to": "a", "by": "back" }),
         ]
     );
     assert!(notices(&w.events(&chat).await).contains(&"Back on account a: its limit reset".to_string()));
@@ -1535,8 +1535,8 @@ async fn t23_a_chat_that_waits_continues_by_itself_on_the_first_account_that_res
     assert_eq!(
         w.notes_of(&chat, "account"),
         [
-            json!({ "pitwall": "account", "from": "b", "to": "c", "by": "limit" }),
-            json!({ "pitwall": "account", "from": "c", "to": "b", "by": "back" }),
+            json!({ "bastion": "account", "from": "b", "to": "c", "by": "limit" }),
+            json!({ "bastion": "account", "from": "c", "to": "b", "by": "back" }),
         ]
     );
     let shown = notices(&w.events(&chat).await);

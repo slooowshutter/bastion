@@ -9,14 +9,14 @@
 **Rules of the card**
 - No `not_built("E808a")` is left.
 - No signature, type or given doc comment changed. The diff removes only the `not_built` bodies, three `use` lines and the `#[allow(dead_code)]` on `lacks`, which is now called.
-- No `Cargo.toml` or lock file changed. `rustix` was already a dependency of `pitwall-work` (`rustix.workspace = true`).
+- No `Cargo.toml` or lock file changed. `rustix` was already a dependency of `bastion-work` (`rustix.workspace = true`).
 - There is no `unwrap` or `expect` outside the tests.
 - Every `std::fs` call and `statvfs` runs in `spawn_blocking`. The store closures are synchronous, and no lock is held across an await.
 - git runs only through `tools::run` with `TOOL_TIMEOUT`.
 
 **Tests** (one run each, in the foreground)
-- `cargo test -p pitwall-work --test e808a_move_in` ended with `test result: ok. 13 passed; 0 failed` (1.04 s).
-- `cargo test -p pitwall-work e808a_` ran the 11 unit tests in `move_in::tests`, all `ok`.
+- `cargo test -p bastion-work --test e808a_move_in` ended with `test result: ok. 13 passed; 0 failed` (1.04 s).
+- `cargo test -p bastion-work e808a_` ran the 11 unit tests in `move_in::tests`, all `ok`.
 - I did not run the gate.
 
 **An experiment in /tmp** (a scratch repository, removed afterwards; nothing in the card folder was touched):
@@ -200,9 +200,9 @@
 
 1. **`<host>` is the computer name.**
    - **Verdict:** right, and accepted.
-   - The work `Engine` gets no `--name`: `Host.name` lives in `pitwalld.rs:179` and goes only to the net layer.
+   - The work `Engine` gets no `--name`: `Host.name` lives in `bastiond.rs:179` and goes only to the net layer.
    - No production launch passes `--name`: `LocalEngine.swift:156`, `:225` and the systemd template of 5.3 do not. Only tests pass it, so the text matches `Welcome.host_name` in practice.
-   - `host_name()` is a copy of `pitwalld.rs:441-449`. If the lead ever wants `--name` honoured, a shared change can carry `Host.name` into `EngineOptions`.
+   - `host_name()` is a copy of `bastiond.rs:441-449`. If the lead ever wants `--name` honoured, a shared change can carry `Host.name` into `EngineOptions`.
 2. **2,048 and 64 as private constants.**
    - **Verdict:** the only option the card left, so acceptable for this card. It breaks rule 8 (finding 10).
    - 2,048 is not in section 12. 64 already exists inline in `engine.rs`'s private `check_name`.
@@ -251,7 +251,7 @@
   - `to_lowercase` does not change the normalization form, so `same_branch` says "not the same". The damage of round-1 finding 1 stays possible here: E809a step 7 can move that branch.
 - **Reach:**
   - It needs a non-ASCII branch that is the base or is checked out on the target.
-  - Pitwall's own branch names (prefix plus city) are ASCII, so only a branch the owner named himself is exposed.
+  - Bastion's own branch names (prefix plus city) are ASCII, so only a branch the owner named himself is exposed.
   - Commits are kept in the reflog.
 - **Smallest fix:** in step 2, refuse a non-ASCII `branch` and `base_branch` (`branch.is_ascii()`, field `branch` / `base_branch`). Then case is the only twin left, and `same_branch` handles it. Or the lead accepts the narrow rest and downgrades it to minor.
 

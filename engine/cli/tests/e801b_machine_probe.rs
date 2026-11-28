@@ -1,4 +1,4 @@
-//! Acceptance tests of card E801b: `pitwall machine probe` (CONTRACTS-8.md
+//! Acceptance tests of card E801b: `bastion machine probe` (CONTRACTS-8.md
 //! 4.4, 4.5, 4.1 rules 5 and 9, D1). The lines of the script are the canned
 //! lines of `support/machine_fakes.rs`, as the script of 4.3 prints them;
 //! the probe that runs reaches the fake `ssh` and the fake client
@@ -13,10 +13,10 @@ use machine_fakes::{
     ADDRESS, FakeMachine, NAME, client_status, linux_lines, mac_lines, machine_status, run_of, stable_target, tailscale_line, temp,
     test_target, with,
 };
-use pitwall_cli::machine::{CHECKS, CheckLine, EndLine, Probed, SHOWN_MAX, UPDATE_REQUIRED, clean, evaluate, local_tailscale, probe_with};
-use pitwall_cli::machine_ssh::{ENGINE_PLIST, MachineArgs, Mode, SCRIPT, ScriptRun, Values, assignments, job_path, ssh_args};
-use pitwall_core::limits::{DEVICE_NAME_MAX, DISK_LOW_BYTES, GIT_MIN_VERSION, MACHINE_DISK_MIN_BYTES};
-use pitwall_net::pairing::forbidden;
+use bastion_cli::machine::{CHECKS, CheckLine, EndLine, Probed, SHOWN_MAX, UPDATE_REQUIRED, clean, evaluate, local_tailscale, probe_with};
+use bastion_cli::machine_ssh::{ENGINE_PLIST, MachineArgs, Mode, SCRIPT, ScriptRun, Values, assignments, job_path, ssh_args};
+use bastion_core::limits::{DEVICE_NAME_MAX, DISK_LOW_BYTES, GIT_MIN_VERSION, MACHINE_DISK_MIN_BYTES};
+use bastion_net::pairing::forbidden;
 
 fn check<'a>(probed: &'a Probed, name: &str) -> &'a CheckLine {
     probed
@@ -554,8 +554,8 @@ fn e801b_test_root_writable() {
     let stable = evaluate(&stable_target(), &run_of(&lines), Some(&client_status()), false);
     let root = check(&stable, "root");
     assert!(!root.ok && root.required);
-    assert_eq!(root.text, "/opt/pitwall is missing, and sudo needs a password there.");
-    assert_eq!(root.command, "sudo mkdir -p /opt/pitwall && sudo chown $USER /opt/pitwall");
+    assert_eq!(root.text, "/opt/bastion is missing, and sudo needs a password there.");
+    assert_eq!(root.command, "sudo mkdir -p /opt/bastion && sudo chown $USER /opt/bastion");
     assert!(!stable.end.ready);
 
     let with_sudo = linux(&with(&linux_lines(), "root ", "root missing"));
@@ -563,8 +563,8 @@ fn e801b_test_root_writable() {
     let other = linux(&with(&linux_lines(), "root ", "root other"));
     let root = check(&other, "root");
     assert!(!root.ok);
-    assert_eq!(root.text, "/opt/pitwall belongs to another user.");
-    assert_eq!(root.command, "sudo chown $USER /opt/pitwall");
+    assert_eq!(root.text, "/opt/bastion belongs to another user.");
+    assert_eq!(root.command, "sudo chown $USER /opt/bastion");
 }
 
 /// 4.4 on a Mac: someone logged in to the desktop, iCloud Drive off for
@@ -633,29 +633,29 @@ async fn e801b_probe_sends_assignments_and_script() {
     assert_eq!(fake.ssh_args(1), line);
 }
 
-fn pitwall(args: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_pitwall"))
+fn bastion(args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_bastion"))
         .args(args)
         .output()
-        .expect("pitwall runs")
+        .expect("bastion runs")
 }
 
-/// Rule 1 and rule 7 through the tool: `pitwall: not an SSH name` and the
+/// Rule 1 and rule 7 through the tool: `bastion: not an SSH name` and the
 /// status 2, nothing on standard output, nothing run.
 #[test]
 fn e801b_bad_name_status_2() {
-    let out = pitwall(&["machine", "probe", "a;b"]);
+    let out = bastion(&["machine", "probe", "a;b"]);
     assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stderr).trim_end(), "pitwall: not an SSH name");
+    assert_eq!(String::from_utf8_lossy(&out.stderr).trim_end(), "bastion: not an SSH name");
     assert!(out.stdout.is_empty());
 
-    let out = pitwall(&["--root", "/tmp/pw-p8", "machine", "probe", NAME]);
+    let out = bastion(&["--root", "/tmp/pw-p8", "machine", "probe", NAME]);
     assert_eq!(
         out.status.code(),
         Some(2),
         "a test option alone: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stderr).starts_with("pitwall: "));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("bastion: "));
     assert!(out.stdout.is_empty());
 }

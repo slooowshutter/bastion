@@ -1,16 +1,16 @@
-//! Card E12. `pitwall term attach <id>`: a terminal of the engine in the
+//! Card E12. `bastion term attach <id>`: a terminal of the engine in the
 //! terminal of the person, with no app (ARCHITECTURE.md section 4.1).
 
 use std::io::{Read as _, Write as _};
 use std::os::fd::AsFd;
 
-use pitwall_core::limits;
-use pitwall_net::carrier::CarrierError;
-use pitwall_net::client::{Client, ClientError, Incoming};
-use pitwall_protocol::ids::StreamName;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body as ToHost;
-use pitwall_protocol::pb::host_message::Body as FromHost;
+use bastion_core::limits;
+use bastion_net::carrier::CarrierError;
+use bastion_net::client::{Client, ClientError, Incoming};
+use bastion_protocol::ids::StreamName;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body as ToHost;
+use bastion_protocol::pb::host_message::Body as FromHost;
 use rustix::termios::{self, OptionalActions, Termios};
 
 /// The byte that ends `attach`: Ctrl-] (0x1d).

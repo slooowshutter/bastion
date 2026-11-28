@@ -115,7 +115,7 @@ The numbers also changed with no note. On 6 Nov: "191 worktrees on this laptop, 
 
 Fix. Add a paragraph after the table in section 4. The author fills the step.
 
-> **Your current work.** In step [v0.5], I copy the 52 open workspaces, their repositories and their chat files to the home Mac, at the same paths. One pilot workspace goes first, with checks. The other 155 folders are leftovers and stay on the laptop: 102 belong to archived workspaces, and 53 have no record. Rule during the change: you use a workspace in Conductor on the laptop or in Pitwall on the home Mac, never both. One limit: Claude chats older than 11 Oct exist only in Conductor's database. The new app will not show them, because I ship no reader for that database. On 6 Nov I said that your old chats should come across. That is true only for chats that still have a file. My count on 6 Nov was 191 worktrees. The full count is 207 folders, and 52 of them are open workspaces.
+> **Your current work.** In step [v0.5], I copy the 52 open workspaces, their repositories and their chat files to the home Mac, at the same paths. One pilot workspace goes first, with checks. The other 155 folders are leftovers and stay on the laptop: 102 belong to archived workspaces, and 53 have no record. Rule during the change: you use a workspace in Conductor on the laptop or in Bastion on the home Mac, never both. One limit: Claude chats older than 11 Oct exist only in Conductor's database. The new app will not show them, because I ship no reader for that database. On 6 Nov I said that your old chats should come across. That is true only for chats that still have a file. My count on 6 Nov was 191 worktrees. The full count is 207 folders, and 52 of them are open workspaces.
 
 ### 7. MAJOR. PLAN.md section 4. The plan does not list what still differs from local work
 
@@ -190,7 +190,7 @@ What is wrong:
 
 Fix. Remove "Open in Cursor" from line 56. Replace the last two sentences of line 76 with:
 
-> v1 also has no full code editor. You can read code and make small edits. For a big edit, "Open in Cursor" opens the workspace in Cursor through its SSH remote mode. I did not test this yet, and I add it to the Phase 1 tests. The reason is scope, not your data: a full editor is months of work, and Cursor has one. VS Code extensions do not run in Pitwall. They run in Cursor.
+> v1 also has no full code editor. You can read code and make small edits. For a big edit, "Open in Cursor" opens the workspace in Cursor through its SSH remote mode. I did not test this yet, and I add it to the Phase 1 tests. The reason is scope, not your data: a full editor is months of work, and Cursor has one. VS Code extensions do not run in Bastion. They run in Cursor.
 
 ### 12. MAJOR. PLAN.md section 8. Four risks exist only in ARCHITECTURE.md or the research
 
@@ -204,7 +204,7 @@ Also line 86: "the terminal path is never at risk" is a promise that nobody can 
 Fix. Add three rows to the section 8 table:
 
 > | The chat screen can use more of your limit than a terminal. One open report says about 1.8 times for the same work. Anthropic did not confirm it. Conductor uses the same path today. | Test 4 measures it. If it is true, "Open in a terminal" is the cheaper way to run a long task. |
-> | The home Mac is shared. Your tasks, Xcode builds and the 2 CI runners of FitFight use the same 64 GB. | Agents run at a lower priority, and builds wait in a queue. `pitwall doctor` shows the load. |
+> | The home Mac is shared. Your tasks, Xcode builds and the 2 CI runners of FitFight use the same 64 GB. | Agents run at a lower priority, and builds wait in a queue. `bastion doctor` shows the load. |
 > | An agent that reads a bad web page can run any command as you on the home Mac. A thief with your unlocked laptop controls the home Mac until you revoke the laptop. | The same is true today with Conductor and SSH. Later: the sandbox modes of the agents. |
 
 Add to line 105: "For a product that you sell, this is a real risk, because the design started inside Conductor. Ask a lawyer before any sale." In line 86, replace "the terminal path is never at risk" with "the terminal path is the normal use of Claude Code, so it has the lowest risk", and make the count agree with the research.

@@ -13,20 +13,20 @@ use std::time::Duration;
 
 use common::engine_world::EngineWorld;
 use common::{git, git_env, repo, write};
-use pitwall_core::limits::{
+use bastion_core::limits::{
     FILE_LIST_PAGE, FILE_READ_MAX_BYTES, MAX_MESSAGE_FRAME, SEARCH_LINE_MAX_BYTES, SEARCH_LINES_MAX, SEARCH_QUERY_MAX_BYTES,
     SEARCH_RESULT_BYTES,
 };
-use pitwall_core::{EngineError, Paths};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState};
-use pitwall_store::ProjectRow;
-use pitwall_term::registry::Upper;
-use pitwall_work::search::search_files;
-use pitwall_work::tools::Tools;
+use bastion_core::{EngineError, Paths};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState};
+use bastion_store::ProjectRow;
+use bastion_term::registry::Upper;
+use bastion_work::search::search_files;
+use bastion_work::tools::Tools;
 use prost::Message;
 
 /// A folder of a workspace: a repository on `main` with `README.md`, the
@@ -324,7 +324,7 @@ async fn e901_the_byte_budget_stops_the_list_before_500_lines_and_the_answer_fit
             result: Some(Outcome::SearchResults(results)),
         })),
     };
-    let frame = pitwall_protocol::message::encode_host(&message).expect("it fits in a frame");
+    let frame = bastion_protocol::message::encode_host(&message).expect("it fits in a frame");
     assert!(frame.len() <= MAX_MESSAGE_FRAME);
 }
 
@@ -492,13 +492,13 @@ async fn e901_the_engine_searches_a_plain_folder() {
 /// A connection to the engine of `w` on its local socket, with a `hello` of
 /// `protocol`. Gives the result of `body`.
 async fn over_protocol(w: &EngineWorld, protocol: u32, body: Body) -> Outcome {
-    use pitwall_net::carrier::{CarrierRx, CarrierTx};
-    use pitwall_net::conn::{self, Host, Via};
-    use pitwall_net::devices::DeviceStore;
-    use pitwall_net::local::LocalListener;
-    use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-    use pitwall_protocol::pb::client_message::Body as FromClient;
-    use pitwall_protocol::pb::host_message::Body as FromHost;
+    use bastion_net::carrier::{CarrierRx, CarrierTx};
+    use bastion_net::conn::{self, Host, Via};
+    use bastion_net::devices::DeviceStore;
+    use bastion_net::local::LocalListener;
+    use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+    use bastion_protocol::pb::client_message::Body as FromClient;
+    use bastion_protocol::pb::host_message::Body as FromHost;
 
     let paths = Paths::new(w.top.join("root"));
     let devices = DeviceStore::open(&paths.devices_file()).expect("the device store");
@@ -507,7 +507,7 @@ async fn over_protocol(w: &EngineWorld, protocol: u32, body: Body) -> Outcome {
     let (_stopping, stopped) = tokio::sync::watch::channel(false);
     let host = Host {
         name: "Test Host".into(),
-        build: pitwall_core::BUILD.into(),
+        build: bastion_core::BUILD.into(),
         devices,
         registry: w.registry.clone(),
         stopping: stopped,
@@ -519,7 +519,7 @@ async fn over_protocol(w: &EngineWorld, protocol: u32, body: Body) -> Outcome {
             conn::serve(rx, tx, "test".into(), Via::Local, host).await;
         }
     });
-    let (mut rx, mut tx) = pitwall_net::local::connect(&socket).await.expect("connect");
+    let (mut rx, mut tx) = bastion_net::local::connect(&socket).await.expect("connect");
     let send = |body: FromClient| encode_client(&pb::ClientMessage { body: Some(body) }).expect("encodes");
     tx.send(
         send(FromClient::Hello(pb::Hello {

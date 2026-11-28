@@ -2,7 +2,7 @@
 
 Date: 17 Nov 2026. Asked by the owner in note 83 (`notes/2026-11-17-owner-notes-ndjamena.md`). Status on 18 Nov: cards A901 to A925 and E901 merged. The dock window is the app's only window and wears one set of values, the web's: design 15 ("Focus"), its window, its tests and its values are gone (A920, A921). Every panel is the real view in the web's look, Search included (E901 in the engine, `CONTRACTS-9.md`; A923 the tab); the command bar opens with ⌘P (A922); two chats or more sit side by side, each live in its group, each tab with its chat's state (A924, A925). Every daily path is proven on a real engine (A917). The whole MacApp suite runs to its end since A920 (before, it stopped at about 85 seconds with status 0). Next, each waiting on the owner (section 6): the status bar (its look), the other pages of Settings, the onboarding (step 3).
 
-The testing UI (`testing-ui/`, a Next.js app) is where the look of Pitwall is found. The Mac app (`apple/MacApp`, AppKit) still wears design 15, "Focus": a rail, drawers and a peek window. This plan moves the chosen look, Graphite Dock (v11), and everything around it into the Mac app, and then retires Focus.
+The testing UI (`testing-ui/`, a Next.js app) is where the look of Bastion is found. The Mac app (`apple/MacApp`, AppKit) still wears design 15, "Focus": a rail, drawers and a peek window. This plan moves the chosen look, Graphite Dock (v11), and everything around it into the Mac app, and then retires Focus.
 
 ## 1. What moves
 
@@ -21,7 +21,7 @@ The testing UI (`testing-ui/`, a Next.js app) is where the look of Pitwall is fo
 | Editor | Panel `file` | `Code/` | Yes |
 | `.env` view | `variants/v11-env.tsx`, `shared/env-file.ts` | None | The file only |
 | Files | Panel `files` | `FilesDrawerView` | Yes |
-| Search | Panel `search` | The Search tab (A923) | `search_files` (E901, `CONTRACTS-9.md`). How it added its command (18 Nov, part 8's lead: take `Command` 98+ and `CommandResult` 65+, add at the end of the oneofs, a row in the version table of CONTRACTS-7.md 2.4 and `version.rs`, `is_stored`/`beside` in `engine.rs`, regenerate `pitwall.pb.swift`, pull main right before the PR) |
+| Search | Panel `search` | The Search tab (A923) | `search_files` (E901, `CONTRACTS-9.md`). How it added its command (18 Nov, part 8's lead: take `Command` 98+ and `CommandResult` 65+, add at the end of the oneofs, a row in the version table of CONTRACTS-7.md 2.4 and `version.rs`, `is_stored`/`beside` in `engine.rs`, regenerate `bastion.pb.swift`, pull main right before the PR) |
 | Checks | Panel `checks` | `ChecksDrawerView` | Yes |
 | Dashboard | `dashboard/pages/`: overview, needs you, agents, usage, machines, tools, habits, memory, building | `UsageSheet` only | Usage yes. Habits (TODO 15), memory (TODO 32) and others not built |
 | Data area | `data-area/pages/`: 18 pages (SQL, Redis, queues, buckets, vectors, documents, warehouse) | None | Not built (TODO 12) |
@@ -41,7 +41,7 @@ Done when: every panel has one picked look and one reference picture. **All vari
 
 ### Step 1. The design system, and the Dev build
 
-- **The values, in PitwallKit.** One `Style` per theme: the six colors and the surfaces made from them (`surfacesOf` in the web), the faces and sizes of type, corners, spacing, shadows, motion times, and the code colors. Plain values, with no AppKit (rule 9 of `AGENTS.md`), so the iPhone app uses the same ones. Each app turns them into `NSColor`, `UIColor` or SwiftUI `Color`.
+- **The values, in BastionKit.** One `Style` per theme: the six colors and the surfaces made from them (`surfacesOf` in the web), the faces and sizes of type, corners, spacing, shadows, motion times, and the code colors. Plain values, with no AppKit (rule 9 of `AGENTS.md`), so the iPhone app uses the same ones. Each app turns them into `NSColor`, `UIColor` or SwiftUI `Color`.
 - **A switch at run time.** One current style. A change redraws what is on screen, with no reload. The owner's changes to a theme are changes of the same values, kept in the app's settings. This replaces the constants of `Theme.swift`.
 - **About 15 parts**, ported from `components/ui/` and `shared/kit.tsx`: button, icon button, tab, row (hover and selected), chip, menu, segmented control, switch, text field, tooltip, key cap, badge, card, empty state, spinner, approval card, usage meter.
 - **The gallery**, a window of the Dev build: every part, in every state, in every kept theme, light and dark, side by side. This is where a look is compared in Swift.
@@ -76,7 +76,7 @@ Order: what the owner uses all day first, then what has engine data.
 | 1 | Chat, composer, approval | Move into the dock, new look |
 | 2 | Terminal | Move into the dock, new look |
 | 3 | Changes and diff | Drawer becomes a panel |
-| 4 | Editor, with the `.env` view | The `.env` reader moves to PitwallKit with its tests |
+| 4 | Editor, with the `.env` view | The `.env` reader moves to BastionKit with its tests |
 | 5 | Files | Drawer becomes a panel |
 | 6 | Checks | Drawer becomes a panel |
 | 7 | Search | New |

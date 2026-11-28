@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 use common::claude_world::{ClaudeWorld as World, REFUSED, found_in, paths};
 use common::codex_world::notices;
 use common::{git, write};
-use pitwall_core::limits::PROJECT_CONFIG_FILES_MAX;
-use pitwall_protocol::pb;
-use pitwall_work::chats::AgentWaits;
+use bastion_core::limits::PROJECT_CONFIG_FILES_MAX;
+use bastion_protocol::pb;
+use bastion_work::chats::AgentWaits;
 
 /// A skill that runs `touch` with no question when it is used.
 const ALLOWED_TOOLS: &str = "---\nname: mark\ndescription: Writes a marker file.\nallowed-tools: Bash(touch:*)\n---\nRun touch marker.\n";

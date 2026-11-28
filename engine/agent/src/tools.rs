@@ -9,13 +9,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     CHAT_TOOLS_MAX_BYTES, DEVICE_RUN_DEFAULT_TIMEOUT, DEVICE_RUN_MAX_TIMEOUT, HUB_DESCRIPTION_MAX_BYTES, HUB_NAME_MAX, HUB_TOOLS_MAX,
     MCP_TOOL_SCHEMA_MAX_BYTES, SUBAGENT_MODEL_MAX_BYTES, TOOL_DESCRIPTION_SHOW_BYTES, TOOL_KEY_MAX_BYTES,
 };
-use pitwall_core::text;
-use pitwall_protocol::pb;
-use pitwall_store::McpToolRow;
+use bastion_core::text;
+use bastion_protocol::pb;
+use bastion_store::McpToolRow;
 use prost::Message;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -239,8 +239,8 @@ impl Family {
         self.tools().iter().find(|tool| tool.name == name)
     }
 
-    /// What the agent calls a hub tool: `mcp__pitwall__<hub>` for Claude and
-    /// Codex, `pitwall_<hub>` for OpenCode (10.4 rule 2).
+    /// What the agent calls a hub tool: `mcp__bastion__<hub>` for Claude and
+    /// Codex, `bastion_<hub>` for OpenCode (10.4 rule 2).
     pub fn hub_tool_name(self, hub: &str) -> String {
         match self {
             Family::OpenCode => format!("{OPENCODE_TOOL_PREFIX}{hub}"),
@@ -1126,11 +1126,11 @@ mod tests {
         input.organization.insert("builtin:claude:Gone".into(), pb::ToolState::Off);
         input
             .organization
-            .insert("builtin:claude:mcp__pitwall__notion__search".into(), pb::ToolState::Off);
+            .insert("builtin:claude:mcp__bastion__notion__search".into(), pb::ToolState::Off);
         let list = chat_tools(&input);
         let keys: Vec<&str> = list.tools.iter().map(|row| row.key.as_str()).collect();
         assert!(keys.contains(&"builtin:claude:Gone"));
-        assert!(!keys.contains(&"builtin:claude:mcp__pitwall__notion__search"));
+        assert!(!keys.contains(&"builtin:claude:mcp__bastion__notion__search"));
     }
 
     #[test]
@@ -1194,8 +1194,8 @@ mod table_tests {
             assert_eq!(Family::from_name(family.name()), Some(family));
         }
         assert_eq!(Family::from_name("acp"), None);
-        assert_eq!(Family::Claude.hub_tool_name("x"), "mcp__pitwall__x");
-        assert_eq!(Family::Codex.hub_tool_name("x"), "mcp__pitwall__x");
-        assert_eq!(Family::OpenCode.hub_tool_name("x"), "pitwall_x");
+        assert_eq!(Family::Claude.hub_tool_name("x"), "mcp__bastion__x");
+        assert_eq!(Family::Codex.hub_tool_name("x"), "mcp__bastion__x");
+        assert_eq!(Family::OpenCode.hub_tool_name("x"), "bastion_x");
     }
 }

@@ -20,14 +20,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::TOOL_TIMEOUT;
-use pitwall_protocol::ids::{is_valid_id, new_id};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::{ErrorCode, LostChoice, WorkspaceState, WorkspaceStep};
-use pitwall_store::{IntentRow, ProjectRow};
-use pitwall_term::session::State as SessionState;
+use bastion_core::EngineError;
+use bastion_core::limits::TOOL_TIMEOUT;
+use bastion_protocol::ids::{is_valid_id, new_id};
+use bastion_protocol::pb;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::{ErrorCode, LostChoice, WorkspaceState, WorkspaceStep};
+use bastion_store::{IntentRow, ProjectRow};
+use bastion_term::session::State as SessionState;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::engine::{Engine, copy_step, failed, now_ms};
@@ -329,7 +329,7 @@ impl Engine {
         // Each list goes through a file of `state/tmp`: it has no limit, and
         // it is longer than what `run` keeps.
         let tmp = self.tmp_folder()?;
-        let out = || tmp.join(format!("pitwall-lost-{}", new_id()));
+        let out = || tmp.join(format!("bastion-lost-{}", new_id()));
         let (done, tree) = run_via_file(
             &tools.git,
             &["ls-tree", "-r", "-l", "-z", &tree],
@@ -1425,8 +1425,8 @@ impl Engine {
 
     /// The finished move of the side `out` that made a `MOVED` row: the
     /// newest one (7.12).
-    fn finished_move(&self, workspace_id: &str) -> Result<pitwall_store::MoveRow, EngineError> {
-        self.store(|s| s.finished_move_of(workspace_id, pitwall_store::MoveSide::Out))?
+    fn finished_move(&self, workspace_id: &str) -> Result<bastion_store::MoveRow, EngineError> {
+        self.store(|s| s.finished_move_of(workspace_id, bastion_store::MoveSide::Out))?
             .ok_or_else(|| failed(ErrorCode::FailedPrecondition, NO_FINISHED_MOVE))
     }
 
@@ -1438,7 +1438,7 @@ impl Engine {
     /// intent is open (the restore refuses).
     fn delete_intent_holds(&self, intent: &IntentRow, kind: DeleteKind) -> Result<bool, EngineError> {
         let came_back = self
-            .store(|s| s.finished_move_of(&intent.subject_id, pitwall_store::MoveSide::In))?
+            .store(|s| s.finished_move_of(&intent.subject_id, bastion_store::MoveSide::In))?
             .and_then(|row| row.done_ms)
             .is_some_and(|done| done >= intent.created_ms);
         Ok(intent.step == kind.step() && !came_back)
@@ -1546,7 +1546,7 @@ impl Engine {
         &self,
         workspace: &pb::Workspace,
         project: &ProjectRow,
-        record: &pitwall_store::MoveRow,
+        record: &bastion_store::MoveRow,
         whole: bool,
     ) -> Result<usize, EngineError> {
         let id = &workspace.workspace_id;
@@ -1624,7 +1624,7 @@ impl Engine {
         id: &str,
         main: &Path,
         env: &git::Env,
-        record: &pitwall_store::MoveRow,
+        record: &bastion_store::MoveRow,
     ) -> Result<Option<String>, EngineError> {
         let manifest = match crate::move_package::manifest_of(record) {
             Ok(manifest) => manifest,
@@ -1696,9 +1696,9 @@ impl Engine {
         self.store(|s| {
             let ours = s
                 .move_row(move_id)?
-                .is_some_and(|row| row.side == pitwall_store::MoveSide::In && row.workspace_id == *id);
+                .is_some_and(|row| row.side == bastion_store::MoveSide::In && row.workspace_id == *id);
             if ours {
-                s.end_move(move_id, pitwall_store::MoveRowState::Cancelled, now_ms())?;
+                s.end_move(move_id, bastion_store::MoveRowState::Cancelled, now_ms())?;
             }
             for open in s.open_intents()? {
                 if open.kind == crate::engine::MOVE_IN && open.subject_id == *id {
@@ -1747,7 +1747,7 @@ impl Engine {
     /// workspace has. `memory/` stays: step 12 put its files beside this
     /// host's own. On a send back whose step 12 did not end, nothing goes
     /// (those paths can still be the old copy's), and a log line says so.
-    async fn remove_session_files(&self, workspace: &pb::Workspace, chats: &[pitwall_store::ChatRow]) -> Result<(), EngineError> {
+    async fn remove_session_files(&self, workspace: &pb::Workspace, chats: &[bastion_store::ChatRow]) -> Result<(), EngineError> {
         let id = &workspace.workspace_id;
         match self.move_in_step(id)? {
             Some(step) if step > CHATS_STEP => {}
@@ -2181,12 +2181,12 @@ mod common;
 mod e809d_tests {
     use std::path::{Path, PathBuf};
 
-    use pitwall_protocol::ids::new_id;
-    use pitwall_protocol::pb;
-    use pitwall_protocol::pb::command::Body;
-    use pitwall_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
-    use pitwall_store::{ChatRow, MoveRow, MoveRowState, MoveSide};
-    use pitwall_term::registry::Upper;
+    use bastion_protocol::ids::new_id;
+    use bastion_protocol::pb;
+    use bastion_protocol::pb::command::Body;
+    use bastion_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
+    use bastion_store::{ChatRow, MoveRow, MoveRowState, MoveSide};
+    use bastion_term::registry::Upper;
     use prost::Message;
 
     use super::common::engine_world::{EngineWorld, PATIENCE};
@@ -2444,7 +2444,7 @@ mod e809d_tests {
         assert!(row(&two.source, &id).is_none(), "the delete went on at the start");
         assert!(!move_folder(&two.source, &move_id).exists());
         assert!(deletes(&two.source, &id).is_empty());
-        assert_eq!(git(&main, &["for-each-ref", &format!("refs/pitwall/cp/{id}/")]), "");
+        assert_eq!(git(&main, &["for-each-ref", &format!("refs/bastion/cp/{id}/")]), "");
         assert_ne!(git(&main, &["branch", "--list", &workspace.branch]), "", "the branch stays");
         two.source.registry.shutdown().await;
         two.target.registry.shutdown().await;
@@ -2621,7 +2621,7 @@ mod e809d_tests {
                 projects.join(S1).join("subagents/a.jsonl"),
                 projects.join(format!("{S2}.jsonl")),
                 projects.join("memory/MEMORY.md"),
-                projects.join("memory/MEMORY.md.pitwall-kept-1"),
+                projects.join("memory/MEMORY.md.bastion-kept-1"),
                 day.join(format!("rollout-2026-11-18T10-00-00-{S3}.jsonl")),
                 day.join(format!("rollout-2026-11-18T11-00-00-{S4}.jsonl")),
             ] {
@@ -2662,7 +2662,7 @@ mod e809d_tests {
             assert!(self.w.store.lock().expect("lock").chats_of(&self.id).expect("read").is_empty());
             assert!(self.exists(&self.projects.join(format!("{S2}.jsonl"))), "a chat of the old copy");
             assert!(self.exists(&self.projects.join("memory/MEMORY.md")));
-            assert!(self.exists(&self.projects.join("memory/MEMORY.md.pitwall-kept-1")));
+            assert!(self.exists(&self.projects.join("memory/MEMORY.md.bastion-kept-1")));
             assert!(
                 self.exists(&self.day.join(format!("rollout-2026-11-18T11-00-00-{S4}.jsonl"))),
                 "a session of another workspace"
@@ -2762,7 +2762,7 @@ mod e809d_tests {
         let id = workspace.workspace_id.clone();
         let (main, folder) = (two.source.main("alpha"), two.source.folder(&id));
         // Git cannot remove the checkpoint refs: the delete stops after the worktree went.
-        let refs = main.join(".git/refs/pitwall/cp").join(&id);
+        let refs = main.join(".git/refs/bastion/cp").join(&id);
         std::fs::set_permissions(&refs, std::fs::Permissions::from_mode(0o555)).expect("mode");
         let error = refused("a delete that stops", delete(&two.source, &id, &workspace.name, false).await);
         std::fs::set_permissions(&refs, std::fs::Permissions::from_mode(0o755)).expect("mode");

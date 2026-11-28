@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use common::archive_world::{archive, archive_columns, archive_keeping_all, choices, preview, project, restore};
 use common::engine_world::EngineWorld;
 use common::{git, write};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState};
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState};
 
 /// A project and a workspace with no work in it yet.
 async fn plain(w: &EngineWorld) -> (pb::Workspace, PathBuf, PathBuf) {
@@ -84,7 +84,7 @@ async fn lead_archive_stops_when_the_index_backup_fails() {
     let in_folder = "pub fn one() -> u32 {\n    // in the folder\n    8\n}\n";
     write(&folder.join("src/lib.rs"), in_folder);
     // The ref that must keep that index beside the checkpoint of step 7 cannot be written.
-    let lock = main.join(format!(".git/refs/pitwall/cp/{id}/index-{}.lock", n + 1));
+    let lock = main.join(format!(".git/refs/bastion/cp/{id}/index-{}.lock", n + 1));
     write(&lock, "");
     std::fs::remove_file(&archives).expect("remove");
 

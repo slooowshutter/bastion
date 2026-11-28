@@ -7,10 +7,10 @@ pub(crate) mod redact;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Weak};
 
-use pitwall_core::limits::{DEBUG_KEEP_DAYS, ENGINE_LOG_KEEP_MB, LOG_SWEEP_EVERY};
-use pitwall_core::{EngineError, Paths, log_level};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::limits::{DEBUG_KEEP_DAYS, ENGINE_LOG_KEEP_MB, LOG_SWEEP_EVERY};
+use bastion_core::{EngineError, Paths, log_level};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use tracing::level_filters::LevelFilter;
 
 use crate::engine::{Engine, Inner, now_ms};
@@ -19,7 +19,7 @@ use files::Kind;
 /// The levels of `set_log_settings`.
 const LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 
-/// The level with nothing kept: the one of `pitwalld` with no `PITWALL_LOG`.
+/// The level with nothing kept: the one of `bastiond` with no `BASTION_LOG`.
 const DEFAULT_LEVEL: &str = "info";
 
 /// The rows of `log_setting` (10.2), with their defaults.
@@ -76,7 +76,7 @@ impl Settings {
 }
 
 /// The level in force: the one of the log's filter when this process has
-/// one (`pitwalld`, also when `PITWALL_LOG` set it at the start), else the
+/// one (`bastiond`, also when `BASTION_LOG` set it at the start), else the
 /// one kept.
 fn level_in_force(kept: &str) -> String {
     let current = log_level::installed().then(LevelFilter::current).and_then(level_name);
@@ -233,11 +233,11 @@ impl Engine {
     }
 }
 
-/// At the engine's start: the kept log level, unless `PITWALL_LOG` is set
+/// At the engine's start: the kept log level, unless `BASTION_LOG` is set
 /// (it wins at the start, 10.2), and the retention now and every
 /// `LOG_SWEEP_EVERY` (10.3).
 pub(crate) fn start(engine: &Engine) {
-    if std::env::var_os("PITWALL_LOG").is_none() {
+    if std::env::var_os("BASTION_LOG").is_none() {
         let kept = engine.log_settings().and_then(|settings| log_level::set(settings.level()));
         if let Err(error) = kept {
             tracing::warn!(%error, "the kept log level was not applied");

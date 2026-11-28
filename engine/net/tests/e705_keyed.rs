@@ -6,14 +6,14 @@
 mod p7;
 
 use p7::{BUILD, DeviceKey, Phone, Raw, T0, TestHost, goodbye_of, input, ip_bytes, random_bytes, reject_of, vectors, verifies};
-use pitwall_core::limits::{HANDSHAKE_TIMEOUT, MAX_HELLO_BYTES};
-use pitwall_net::devices::CLI_DEVICE_ID;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::message::encode_client;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body as Command;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self, ErrorCode, RejectCode};
+use bastion_core::limits::{HANDSHAKE_TIMEOUT, MAX_HELLO_BYTES};
+use bastion_net::devices::CLI_DEVICE_ID;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::message::encode_client;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body as Command;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self, ErrorCode, RejectCode};
 
 fn keyed_hello(client_nonce: &[u8]) -> pb::Hello {
     pb::Hello {

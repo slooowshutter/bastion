@@ -8,12 +8,12 @@ mod support;
 
 use std::os::unix::fs::PermissionsExt;
 
-use pitwall_core::limits::FEEDBACK_PER_HOUR;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
+use bastion_core::limits::FEEDBACK_PER_HOUR;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
 use serde_json::{Value, json};
 use support::{P4World, app, cli, local_app, mcp};
 
@@ -231,7 +231,7 @@ async fn e1001_the_voice_key_is_set_on_the_host_only_and_start_voice_needs_it() 
     let off = w.refused(&app(), Body::StartVoice(pb::StartVoice {})).await;
     assert_eq!(
         (off.code, off.message.as_str()),
-        (ErrorCode::NotFound as i32, "Voice is off on this host. Run: pitwall voice key")
+        (ErrorCode::NotFound as i32, "Voice is off on this host. Run: bastion voice key")
     );
 
     // The tool on the host sets the first key: mode 0600.
@@ -304,11 +304,11 @@ fn e1001_the_commands_of_part_10_need_protocol_2() {
             command_id: new_id(),
             body: Some(body),
         };
-        let error = pitwall_net::version::check_command(1, &command).expect_err("version 1");
+        let error = bastion_net::version::check_command(1, &command).expect_err("version 1");
         assert_eq!(
             (error.code, error.message.as_str()),
             (ErrorCode::InvalidArgument, "This command needs protocol 2.")
         );
-        assert!(pitwall_net::version::check_command(2, &command).is_ok());
+        assert!(bastion_net::version::check_command(2, &command).is_ok());
     }
 }

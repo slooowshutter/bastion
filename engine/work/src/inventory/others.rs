@@ -4,13 +4,13 @@
 //! and the config form of the servers turned off in Bastion. Nothing that
 //! their config holds is logged: it can hold the owner's keys.
 
-use pitwall_agent::acp::process::debug_config_command;
-use pitwall_agent::claude::inventory::{ServerConfig, url_host_path};
-use pitwall_agent::codex::process::Side;
-use pitwall_agent::codex::wire;
-use pitwall_core::EngineError;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_agent::acp::process::debug_config_command;
+use bastion_agent::claude::inventory::{ServerConfig, url_host_path};
+use bastion_agent::codex::process::Side;
+use bastion_agent::codex::wire;
+use bastion_core::EngineError;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use serde_json::{Map, Value, json};
 
 use super::files::{self, Places, run_short};
@@ -24,14 +24,14 @@ use crate::engine::{Engine, failed};
 /// (`configured`: the names of `config/read`, 5.8 rule 2; a table with only
 /// `enabled` for a name that is not there would stop Codex's config from
 /// loading), in the form of CONTRACTS-5.md 5.8. A name that cannot be a bare
-/// key (5.8 rule 4), and `pitwall` (the hub), are left out, with a line in
+/// key (5.8 rule 4), and `bastion` (the hub), are left out, with a line in
 /// the log.
 // The lead wires it in the start of a Codex chat (CONTRACTS-12.md 9.4).
 #[allow(dead_code)]
 pub(crate) fn codex_off_flags(choices: &[(String, bool)], configured: &[String]) -> Vec<String> {
     let mut flags = Vec::new();
     for (name, _) in choices.iter().filter(|(name, off)| *off && configured.contains(name)) {
-        if !wire::server_name_ok(name) || name == "pitwall" {
+        if !wire::server_name_ok(name) || name == "bastion" {
             tracing::warn!(server = %name, "a server of Codex turned off in Bastion has a name that cannot be turned off");
             continue;
         }
@@ -43,13 +43,13 @@ pub(crate) fn codex_off_flags(choices: &[(String, bool)], configured: &[String])
 /// The members of `mcp` of 9.4 for `OPENCODE_CONFIG_CONTENT`:
 /// `{"<name>":{"enabled":false}}` for each server turned off in Bastion that
 /// the owner's config has now (`configured`: the keys of `mcp` of `debug
-/// config`, CONTRACTS-5.md 7.1). The hub (`pitwall`) is never one of them.
+/// config`, CONTRACTS-5.md 7.1). The hub (`bastion`) is never one of them.
 // The lead wires it in the start of an OpenCode chat (CONTRACTS-12.md 9.4).
 #[allow(dead_code)]
 pub(crate) fn opencode_off_mcp(choices: &[(String, bool)], configured: &[String]) -> Map<String, Value> {
     choices
         .iter()
-        .filter(|(name, off)| *off && name != "pitwall" && configured.contains(name))
+        .filter(|(name, off)| *off && name != "bastion" && configured.contains(name))
         .map(|(name, _)| (name.clone(), json!({ "enabled": false })))
         .collect()
 }
@@ -174,7 +174,7 @@ impl Engine {
         let mut argv = vec![program.to_string_lossy().into_owned()];
         argv.extend(wire::side_args(&rest, provider));
         let env = chat_env(&engine_env(), entry, &self.inner.options.home, &target.keys.account, &[], &[]);
-        let mut side = Side::start_command(&argv, &folder, &env, pitwall_core::BUILD, self.agent_waits().probe)
+        let mut side = Side::start_command(&argv, &folder, &env, bastion_core::BUILD, self.agent_waits().probe)
             .await
             .map_err(|error| error.to_string())?;
         let answer = side.ask(wire::config_read).await.map_err(|error| error.to_string());
@@ -349,9 +349,9 @@ mod tests {
             ("a.b".to_string(), true),
             ("node_repl".to_string(), true),
             ("on-again".to_string(), false),
-            ("pitwall".to_string(), true),
+            ("bastion".to_string(), true),
         ];
-        let configured: Vec<String> = ["a.b", "node_repl", "on-again", "pitwall"].map(String::from).to_vec();
+        let configured: Vec<String> = ["a.b", "node_repl", "on-again", "bastion"].map(String::from).to_vec();
         assert_eq!(
             codex_off_flags(&choices, &configured),
             ["-c", "mcp_servers.node_repl.enabled=false"]

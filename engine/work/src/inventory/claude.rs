@@ -8,16 +8,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use pitwall_agent::claude::driver::Spec;
-use pitwall_agent::claude::inventory::{
+use bastion_agent::claude::driver::Spec;
+use bastion_agent::claude::inventory::{
     Answer, McpStatusRow, PluginParts, PluginRow, ServerConfig, error_code, parse_mcp_status, parse_plugin_details, parse_plugin_list,
     plugin_server, server_config,
 };
-use pitwall_core::EngineError;
-use pitwall_core::limits::{AGENT_SIGN_IN_WAIT, INVENTORY_ITEMS_MAX, INVENTORY_STATUS_EVERY, INVENTORY_WAIT};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::{AGENT_SIGN_IN_WAIT, INVENTORY_ITEMS_MAX, INVENTORY_STATUS_EVERY, INVENTORY_WAIT};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 

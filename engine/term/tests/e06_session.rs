@@ -6,11 +6,11 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{PATIENCE, log_from, log_text, options, sh, start, wait_exited, wait_for};
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_term::procinfo;
-use pitwall_term::pty::ExitStatus;
-use pitwall_term::screen::Screen;
-use pitwall_term::session::{State, TerminalSession};
+use bastion_protocol::pb::ErrorCode;
+use bastion_term::procinfo;
+use bastion_term::pty::ExitStatus;
+use bastion_term::screen::Screen;
+use bastion_term::session::{State, TerminalSession};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e06_output_goes_to_the_log_and_the_end_moves() {
@@ -281,7 +281,7 @@ async fn e06_yes_stops_on_ctrl_c_in_under_150_ms_with_a_slow_viewer() {
     let mut best = Duration::MAX;
     for _ in 0..3 {
         let dir = tempfile::tempdir().expect("temp dir");
-        let session = start("yes pitwall-is-reading-at-full-speed", dir.path()).await;
+        let session = start("yes bastion-is-reading-at-full-speed", dir.path()).await;
         let epoch = session.status().borrow().epoch;
         // The slow viewer: it reads 100 bytes every 50 ms and falls far behind.
         let slow = session.clone();

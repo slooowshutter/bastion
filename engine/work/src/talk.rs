@@ -38,17 +38,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     TALK_AUDIO_MAX_BYTES, TALK_LINE_MAX_BYTES, TALK_NO_AUDIO_END, TALK_RESUME_CONTEXT_BYTES, TALK_SUMMARY_WAITS, VOICE_DEFAULT_ID,
     VOICE_DEFAULT_MUSIC, VOICE_DEFAULT_NAME, VOICE_NAME_MAX_BYTES, VOICE_START_TIMEOUT,
 };
-use pitwall_net::eleven::{self, Agent, AgentSender, FromAgent, Received, ToAgent};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::TalkEndReason;
-use pitwall_protocol::pb::talk_event::Event as TalkEvent;
-use pitwall_term::registry::{TalkEvents, TalkInput, TalkLetGo, TalkOut, TalkSender, talk_channel};
+use bastion_net::eleven::{self, Agent, AgentSender, FromAgent, Received, ToAgent};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::TalkEndReason;
+use bastion_protocol::pb::talk_event::Event as TalkEvent;
+use bastion_term::registry::{TalkEvents, TalkInput, TalkLetGo, TalkOut, TalkSender, talk_channel};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -913,7 +913,7 @@ fn resume_context(lines: &[pb::TalkLine], ideas: &[pb::Idea]) -> String {
     titles.reverse();
     let mut kept = Vec::new();
     for line in lines.iter().rev() {
-        let said = pitwall_store::talks::said(line);
+        let said = bastion_store::talks::said(line);
         if said.len() + 1 > room {
             break;
         }

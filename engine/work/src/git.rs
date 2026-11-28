@@ -7,9 +7,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::TOOL_TIMEOUT;
-use pitwall_protocol::pb;
+use bastion_core::EngineError;
+use bastion_core::limits::TOOL_TIMEOUT;
+use bastion_protocol::pb;
 
 use crate::tools::{Tools, run, run_to_vec};
 
@@ -482,7 +482,7 @@ mod tests {
         repo(&main);
         // Each record is longer than its name: together they pass the limit.
         let name = "x".repeat(100);
-        let many = pitwall_core::limits::TOOL_OUTPUT_MAX_BYTES / name.len() + 1;
+        let many = bastion_core::limits::TOOL_OUTPUT_MAX_BYTES / name.len() + 1;
         std::fs::create_dir_all(main.join("many")).expect("folder");
         for index in 0..many {
             std::fs::write(main.join(format!("many/{index}-{name}")), "").expect("write");

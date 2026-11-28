@@ -1,6 +1,6 @@
 //! Card E56. The two commands of the registry of agents, `upsert_agent`
 //! and `remove_agent` (CONTRACTS-5.md section 2, 3.1, 3.2), on top of the
-//! table of `pitwall_store::agents`, and the registry in the `host`
+//! table of `bastion_store::agents`, and the registry in the `host`
 //! snapshot (`HostSnapshot.agents`, the events `agent_upserted` and
 //! `agent_removed`).
 //!
@@ -8,8 +8,8 @@
 //! command's result is stored, and neither runs beside the others
 //! (section 2): both are short calls of the store.
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb;
+use bastion_core::EngineError;
+use bastion_protocol::pb;
 
 use crate::engine::{Engine, now_ms};
 

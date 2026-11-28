@@ -10,15 +10,15 @@ use std::os::fd::AsFd;
 use std::sync::atomic::Ordering;
 
 use p7::{HOST_NAME, PATIENCE, PHONE_NAME, Phone, T0, TTL_MS, TestHost};
-use pitwall_net::devices::CLI_DEVICE_ID;
-use pitwall_net::pair_answer;
-use pitwall_net::pairing::{AskAnswer, WaitEnd, Waiter};
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self, DeviceKind, ErrorCode, PairDecision, PairOutcome};
-use pitwall_term::registry::Caller;
+use bastion_net::devices::CLI_DEVICE_ID;
+use bastion_net::pair_answer;
+use bastion_net::pairing::{AskAnswer, WaitEnd, Waiter};
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self, DeviceKind, ErrorCode, PairDecision, PairOutcome};
+use bastion_term::registry::Caller;
 
 const A: &str = "127.0.0.1";
 
@@ -39,7 +39,7 @@ fn token_device(host: &TestHost) -> Caller {
 }
 
 async fn run(host: &TestHost, caller: &Caller, body: Body) -> pb::CommandResult {
-    run_with_id(host, caller, &pitwall_protocol::ids::new_id(), body).await
+    run_with_id(host, caller, &bastion_protocol::ids::new_id(), body).await
 }
 
 async fn run_with_id(host: &TestHost, caller: &Caller, command_id: &str, body: Body) -> pb::CommandResult {
@@ -110,7 +110,7 @@ async fn e716_begin_needs_approver() {
     let mut events = host.events();
     let first = offer_of(run(&host, &local_tool(), Body::BeginPairing(pb::BeginPairing {})).await);
     assert_eq!(first.expires_ms, T0 + TTL_MS);
-    assert_eq!(pitwall_net::keys::read_code(&first.code).as_deref(), Some(first.code.as_str()));
+    assert_eq!(bastion_net::keys::read_code(&first.code).as_deref(), Some(first.code.as_str()));
     let info = events.upserted().await;
     assert_eq!(
         info,
@@ -127,7 +127,7 @@ async fn e716_begin_needs_approver() {
     assert_eq!(events.upserted().await.created_by, host.mac.device_id);
     // 8.1: none of these commands is stored, so the same `command_id` twice
     // makes two offers.
-    let id = pitwall_protocol::ids::new_id();
+    let id = bastion_protocol::ids::new_id();
     let once = offer_of(run_with_id(&host, &local_tool(), &id, Body::BeginPairing(pb::BeginPairing {})).await);
     let twice = offer_of(run_with_id(&host, &local_tool(), &id, Body::BeginPairing(pb::BeginPairing {})).await);
     assert_ne!(once.offer_id, twice.offer_id, "a repeated command_id makes a new offer");
@@ -204,7 +204,7 @@ async fn e716_link_form() {
     assert_eq!(
         offer.link,
         format!(
-            "pitwall://pair?v=1&host=100.64.0.1&port=7444&name=Marc%E2%80%99s%20Mac%20mini&code={}",
+            "bastion://pair?v=1&host=100.64.0.1&port=7444&name=Marc%E2%80%99s%20Mac%20mini&code={}",
             offer.code
         )
     );
@@ -213,7 +213,7 @@ async fn e716_link_form() {
     assert_eq!(
         offer.link,
         format!(
-            "pitwall://pair?v=1&host=fd7a:115c:a1e0::1&port=7433&name=Marc%E2%80%99s%20Mac%20mini&code={}",
+            "bastion://pair?v=1&host=fd7a:115c:a1e0::1&port=7433&name=Marc%E2%80%99s%20Mac%20mini&code={}",
             offer.code
         )
     );
@@ -224,7 +224,7 @@ async fn e716_link_form() {
         pair_answer::pair_link(&listen, &name, "K7QDM2XR9FTP").as_deref(),
         Some(
             format!(
-                "pitwall://pair?v=1&host=100.64.0.1&port=7433&name={}&code=K7QDM2XR9FTP",
+                "bastion://pair?v=1&host=100.64.0.1&port=7433&name={}&code=K7QDM2XR9FTP",
                 "a".repeat(40)
             )
             .as_str()
@@ -238,7 +238,7 @@ async fn e716_link_form() {
         pair_answer::pair_link(&listen, &name, "K7QDM2XR9FTP").as_deref(),
         Some(
             format!(
-                "pitwall://pair?v=1&host=100.64.0.1&port=7433&name={}&code=K7QDM2XR9FTP",
+                "bastion://pair?v=1&host=100.64.0.1&port=7433&name={}&code=K7QDM2XR9FTP",
                 "a".repeat(40)
             )
             .as_str()
@@ -248,14 +248,14 @@ async fn e716_link_form() {
     assert_eq!(
         pair_answer::pair_link(&listen, &format!("Marc\u{FEFF}s\u{200C} {family}\n"), "K7QDM2XR9FTP").as_deref(),
         Some(
-            "pitwall://pair?v=1&host=100.64.0.1&port=7433\
+            "bastion://pair?v=1&host=100.64.0.1&port=7433\
              &name=Marcs%E2%80%8C%20%F0%9F%91%A8%E2%80%8D%F0%9F%91%A9%E2%80%8D%F0%9F%91%A7&code=K7QDM2XR9FTP"
         )
     );
     // The longest link fits PAIR_LINK_MAX_BYTES.
     let v6 = ["[fd7a:115c:a1e0:ab12:4843:cd96:6258:b240]:65535".parse().expect("v6")];
     let link = pair_answer::pair_link(&v6, &"\u{1F600}".repeat(41), "ZZZZZZZZZZZZ").expect("a link");
-    assert!(link.len() <= pitwall_core::limits::PAIR_LINK_MAX_BYTES, "{} bytes", link.len());
+    assert!(link.len() <= bastion_core::limits::PAIR_LINK_MAX_BYTES, "{} bytes", link.len());
     assert_eq!(link.matches("%F0%9F%98%80").count(), 40);
     assert!(!link.contains(' '), "no space in a link");
     assert!(!link.contains('[') && !link.contains(']'), "no bracket in a link: {link}");
@@ -398,7 +398,7 @@ async fn e716_end_pairing_cancels() {
         &host,
         &local_tool(),
         Body::EndPairing(pb::EndPairing {
-            offer_id: pitwall_protocol::ids::new_id(),
+            offer_id: bastion_protocol::ids::new_id(),
         }),
     )
     .await;
@@ -430,7 +430,7 @@ async fn e716_wrong_ids_not_found() {
     let none = run(
         &host,
         &local_tool(),
-        answer(&pitwall_protocol::ids::new_id(), &phone.device_id, PairDecision::Allow as i32),
+        answer(&bastion_protocol::ids::new_id(), &phone.device_id, PairDecision::Allow as i32),
     )
     .await;
     assert_eq!(error_of(none), not_found, "no offer");
@@ -446,14 +446,14 @@ async fn e716_wrong_ids_not_found() {
     let other_offer = run(
         &host,
         &local_tool(),
-        answer(&pitwall_protocol::ids::new_id(), &phone.device_id, PairDecision::Allow as i32),
+        answer(&bastion_protocol::ids::new_id(), &phone.device_id, PairDecision::Allow as i32),
     )
     .await;
     assert_eq!(error_of(other_offer), not_found);
     let other_device = run(
         &host,
         &local_tool(),
-        answer(&offer.offer_id, &pitwall_protocol::ids::new_id(), PairDecision::Allow as i32),
+        answer(&offer.offer_id, &bastion_protocol::ids::new_id(), PairDecision::Allow as i32),
     )
     .await;
     assert_eq!(error_of(other_device), not_found);
@@ -516,7 +516,7 @@ async fn e716_allow_is_atomic() {
             let body = answer(&offer.offer_id, &phone.device_id, PairDecision::Allow as i32);
             tokio::spawn(async move {
                 let command = pb::Command {
-                    command_id: pitwall_protocol::ids::new_id(),
+                    command_id: bastion_protocol::ids::new_id(),
                     body: Some(body),
                 };
                 pair_answer::execute(command, &local_tool(), &name, &devices, &registry).await
@@ -637,7 +637,7 @@ async fn e716_begin_on_the_wire() {
     assert!(
         offer
             .link
-            .starts_with(&format!("pitwall://pair?v=1&host=127.0.0.1&port={}&name=", host.ws.port()))
+            .starts_with(&format!("bastion://pair?v=1&host=127.0.0.1&port={}&name=", host.ws.port()))
     );
     assert_eq!(
         host.offer().map(|o| (o.offer_id, o.created_by)),
@@ -714,7 +714,7 @@ async fn e716_unknown_device_cannot_answer() {
     let phone = Phone::new(PHONE_NAME);
     let (_, _, mut wait) = ask(&host, &phone, &offer.code);
     let stranger = Caller {
-        device_id: pitwall_protocol::ids::new_id(),
+        device_id: bastion_protocol::ids::new_id(),
         local: false,
         connection: 9,
     };
@@ -769,7 +769,7 @@ async fn e716_keyed_connection_is_no_approver() {
         protocol: 2,
         protocol_min: 2,
         build: p7::BUILD.into(),
-        session_id: pitwall_protocol::ids::new_id(),
+        session_id: bastion_protocol::ids::new_id(),
         client_nonce: nonce.clone(),
         ..Default::default()
     }))
@@ -792,7 +792,7 @@ async fn e716_keyed_connection_is_no_approver() {
     }))
     .await;
     assert!(matches!(raw.message().await, Some(FromHost::Welcome(_))));
-    let id = pitwall_protocol::ids::new_id();
+    let id = bastion_protocol::ids::new_id();
     raw.send(FromClient::Command(pb::Command {
         command_id: id.clone(),
         body: Some(Body::BeginPairing(pb::BeginPairing {})),
@@ -818,8 +818,8 @@ async fn e716_keyed_connection_is_no_approver() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e716_begin_from_token_device_on_websocket() {
     let host = TestHost::start().await;
-    let url = format!("ws://{}{}", host.ws, pitwall_net::ws::SOCKET_PATH);
-    let mut mac = pitwall_net::client::Client::connect_ws(&url, &host.mac)
+    let url = format!("ws://{}{}", host.ws, bastion_net::ws::SOCKET_PATH);
+    let mut mac = bastion_net::client::Client::connect_ws(&url, &host.mac)
         .await
         .expect("the token device connects on the WebSocket");
     let offer = offer_of(mac.command(Body::BeginPairing(pb::BeginPairing {})).await.expect("a result"));

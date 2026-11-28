@@ -105,7 +105,7 @@ These do **not** trigger it: Glob, Grep, Bash (a `cd` included), NotebookEdit an
 
 **The base folder** is decided in `UY`, which uses the state left by a Bash `cd`. When the current cwd is below the start folder and both are in the same git work tree, the base stays the start folder. Otherwise it is the current cwd. That happens with no `cd`, for a non-git folder after a `cd`, and in a subagent with its own cwd, such as an agent worktree under `.claude/worktrees/`. So the base is never above the start folder.
 
-A user or host can change the start folder itself, with `/cd` or the SDK control request `set_cwd`. After that, "Project settings (permission rules, hooks), project MCP servers, and project skills now come from <new dir>". That is the whole project config, not just skills. `/cd` is a `local-jsx` command, and I did not check whether it works in stream mode. Pitwall sends no `set_cwd`.
+A user or host can change the start folder itself, with `/cd` or the SDK control request `set_cwd`. After that, "Project settings (permission rules, hooks), project MCP servers, and project skills now come from <new dir>". That is the whole project config, not just skills. `/cd` is a `local-jsx` command, and I did not check whether it works in stream mode. Bastion sends no `set_cwd`.
 
 **Code.** The tools (anchors `await UY(y.session.host,Ct,y.dynamicSkillDirTriggers` for Read, `await UY(r.session.host,V,H` for Write, `await UY(n.session.host,ne,b` for Edit):
 
@@ -229,7 +229,7 @@ if (skill.hooks && mayHook) ... St(sessionHooksRegistry, sessionId, skill.hooks,
 
 The Skill tool's question (anchor `checkPermissions(s,i){let{skill:d,args:k}=s`): `if (cmd.type==="prompt" && (qe(cmd)||…) && …) return {behavior:"allow"}`. `qe` is true only when every key outside a safe list (`je`) is empty. `allowedTools`, `getAllowedTools`, `hooks` and `disallowedTools` are not in `je`. `allowed-tools` from a project skill is dropped when the folder is untrusted or `allowManagedPermissionRulesOnly` is set (`qUn`).
 
-**How sure:** high that nested and top skills go through the same code, and that blocks and hooks act at invocation only. High for the Skill tool question. I did not see which trust state `Qae("projectSettings")` gives in Pitwall's stream mode.
+**How sure:** high that nested and top skills go through the same code, and that blocks and hooks act at invocation only. High for the Skill tool question. I did not see which trust state `Qae("projectSettings")` gives in Bastion's stream mode.
 
 ---
 
@@ -257,7 +257,7 @@ The real path is used only to skip the sync-owned and connector-downloads folder
 
 ## Other findings that touch 5.10 (outside the question, found on the way)
 
-1. **The main folder of a linked worktree.** At start, Claude also loads `<main worktree>/.claude/skills`, `/.claude/commands` and `/.claude/agents` (`O5e`; `zi()` gives the main working tree through `.git` → `gitdir` → `commondir`). It does this when the start folder is a linked worktree, and for each of the three kinds only when the worktree has no folder of that kind of its own (`O5e` returns when `<worktree>/.claude/<kind>` is already in the list). The skill watcher also watches the main folder's `skills/` in that case. 5.10 rule 1 lists "the main folder of the project" as not read for Codex. For Claude it **is** read. Each Pitwall workspace is a worktree, so this is a place 5.10 does not check today. Medium-high: I read `O5e`, `zi` and `kt`, but did not see it in a run.
+1. **The main folder of a linked worktree.** At start, Claude also loads `<main worktree>/.claude/skills`, `/.claude/commands` and `/.claude/agents` (`O5e`; `zi()` gives the main working tree through `.git` → `gitdir` → `commondir`). It does this when the start folder is a linked worktree, and for each of the three kinds only when the worktree has no folder of that kind of its own (`O5e` returns when `<worktree>/.claude/<kind>` is already in the list). The skill watcher also watches the main folder's `skills/` in that case. 5.10 rule 1 lists "the main folder of the project" as not read for Codex. For Claude it **is** read. Each Bastion workspace is a worktree, so this is a place 5.10 does not check today. Medium-high: I read `O5e`, `zi` and `kt`, but did not see it in a run.
 
    ```js
    function O5e(dirs, kind, start){ if (start===null || q() || ho()!==null) return;
@@ -267,11 +267,11 @@ The real path is used only to skip the sync-owned and connector-downloads folder
    ```
 
 2. **A copy that no later check sees.** The body of a nested skill is kept from discovery, and nested folders are not watched. Suppose another chat writes a bad skill and reverts it during a Claude turn, and Claude discovers it in between. The process then keeps the bad copy, and every later check reads plain bytes. This is item 27's race, but it lasts past the turn's end.
-3. **`--project-config-root <dir>`** (hidden): "Read project settings, .mcp.json and the .claude config trees (commands, agents, skills, workflows, routines, output-styles…) from this directory rather than the working directory". With it, nested discovery is off. Pitwall must not use it without a lead decision, because it changes what the owner's chats load: the same reason given for `--setting-sources`.
+3. **`--project-config-root <dir>`** (hidden): "Read project settings, .mcp.json and the .claude config trees (commands, agents, skills, workflows, routines, output-styles…) from this directory rather than the working directory". With it, nested discovery is off. Bastion must not use it without a lead decision, because it changes what the owner's chats load: the same reason given for `--setting-sources`.
 
 ---
 
-## The smallest rule Pitwall could check
+## The smallest rule Bastion could check
 
 **Which nested paths.** Add to the Claude places of 5.10 rule 1: for every folder D strictly below the workspace folder, at any depth, the one path `D/.claude/skills`. Nothing else of D is added. Compare the names `.claude` and `skills` with no case: the volume is APFS, and Claude opens `join(D,".claude","skills")`, which also opens `.Claude/Skills`. Not added, because 2.1.322 does not load them from below the start folder:
 
@@ -286,7 +286,7 @@ The real path is used only to skip the sync-owned and connector-downloads folder
 - `.lock` files are left out, as at the top.
 - The other entries of `D/.claude` are not looked at.
 
-**The walk.** Walk the workspace tree with `lstat`, without following links. A link found anywhere in the walk whose target is a folder **outside** the workspace, or a target that cannot be resolved, is **not plain**: Claude walks through it, and Pitwall cannot see what is behind it. A link to a folder inside the workspace needs nothing, because its target is walked where it is. Do **not** use `.gitignore` to skip folders. Claude asks git only about D, not about `D/.claude`. A common `.claude/` ignore line would therefore hide from a `git ls-files --exclude-standard` view a skill that Claude loads.
+**The walk.** Walk the workspace tree with `lstat`, without following links. A link found anywhere in the walk whose target is a folder **outside** the workspace, or a target that cannot be resolved, is **not plain**: Claude walks through it, and Bastion cannot see what is behind it. A link to a folder inside the workspace needs nothing, because its target is walked where it is. Do **not** use `.gitignore` to skip folders. Claude asks git only about D, not about `D/.claude`. A common `.claude/` ignore line would therefore hide from a `git ls-files --exclude-standard` view a skill that Claude loads.
 
 An optional prune that keeps no false trust is possible, for walk cost (`node_modules`). Skip a folder F when all of these hold:
 
@@ -329,10 +329,10 @@ What only a model turn can show: that the model is told "New skills discovered �
 Claude Code 2.1.322, `-p --input-format stream-json --output-format stream-json`, in a temp git repository `/tmp/e66b-run/ws` holding `sub/a.txt` and `sub/.claude/skills/mark/SKILL.md`; `env -i` with a temp `HOME` and `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY` fake, `ANTHROPIC_BASE_URL=http://127.0.0.1:9` (closed: no model, no network, no cost), `CLAUDE_CODE_MAX_RETRIES=0`. Two user messages: `@sub/a.txt`, then `/mark`.
 
 - **Discovery with no model turn:** `init` listed 44 commands without `mark`; after the `@sub/a.txt` message, a `system/commands_changed` listed 45 with `mark` "(from sub/.claude/skills — applies when working on files under sub/) (project)". Proven.
-- **`!` blocks of a nested skill face Claude's own permission check:** `/mark` with ``!`touch /tmp/e66b-run/marker-bang` `` (outside the workspace): "needs approval"; with a `touch` inside the workspace: "needs approval"; `cat /etc/hosts` and `ls /tmp/e66b-run`: "blocked" (outside the working directories); `git status --short`: ran with no question (a read-only command inside the workspace, which the model can run unasked anyway). In Pitwall a "needs approval" is an approval card (`--permission-prompt-tool stdio`). No marker in these runs.
+- **`!` blocks of a nested skill face Claude's own permission check:** `/mark` with ``!`touch /tmp/e66b-run/marker-bang` `` (outside the workspace): "needs approval"; with a `touch` inside the workspace: "needs approval"; `cat /etc/hosts` and `ls /tmp/e66b-run`: "blocked" (outside the working directories); `git status --short`: ran with no question (a read-only command inside the workspace, which the model can run unasked anyway). In Bastion a "needs approval" is an approval card (`--permission-prompt-tool stdio`). No marker in these runs.
 - **`allowed-tools` in a nested skill's frontmatter pre-approves its commands:** with `allowed-tools: Bash(touch:*)` and ``!`touch /tmp/e66b-run/ws/marker-in` ``, `/mark` ran the `touch` with no question (the marker file was made). When the model invokes such a skill, the research says the Skill tool asks first (one card naming the skill, not its commands). So a nested skill with `allowed-tools` (or `hooks`) is a program behind one card that does not show it: what 5.10 refuses at the top level. E66b's rule stands.
 - Not run: the model's own Skill call (needs a model turn), the gates (sandbox on, a git-ignored parent), the worktree fallback to the main folder.
 
 Second run (the lead, 16 Nov 08:00; the same setup, no model, no network): a main repository whose `.claude/skills/mainskill/` is untracked (in `.git/info/exclude`), a linked worktree made by `git worktree add` with no `.claude/` of its own, and in the worktree `ign/.claude/skills/ignskill/` with `ign/` in `.gitignore`; Claude started in the worktree with the one message `@ign/a.txt`.
-- **The worktree fallback is real:** `init` listed `mainskill` (from the main folder) in the worktree. Every Pitwall workspace is a linked worktree, so the main folder's `.claude/skills` (and by the research `commands`, `agents`) are places that 5.10 must check when the worktree has none.
+- **The worktree fallback is real:** `init` listed `mainskill` (from the main folder) in the worktree. Every Bastion workspace is a linked worktree, so the main folder's `.claude/skills` (and by the research `commands`, `agents`) are places that 5.10 must check when the worktree has none.
 - **A git-ignored parent stops discovery:** no `commands_changed` came after `@ign/a.txt`, and `ignskill` was never listed.

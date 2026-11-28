@@ -7,7 +7,7 @@
 //! place" means a later segment, or the same segment and the same or a
 //! higher offset.
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Result, Store, StoreError};
@@ -615,7 +615,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::*;
     use crate::FIRST_ORGANIZATION_ID;

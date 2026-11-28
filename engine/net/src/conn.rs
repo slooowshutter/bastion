@@ -9,18 +9,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use futures_util::FutureExt;
-use pitwall_core::{EngineError, limits};
-use pitwall_protocol::commands::Answerer;
-use pitwall_protocol::frame;
-use pitwall_protocol::ids::StreamName;
-use pitwall_protocol::message::{ClientFrame, decode_client, encode_host};
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self, ErrorCode};
-use pitwall_term::registry::{Caller, Registry, TalkEvents, TalkInput, TalkLetGo, TalkOut};
-use pitwall_term::resume;
-use pitwall_term::session::TerminalSession;
+use bastion_core::{EngineError, limits};
+use bastion_protocol::commands::Answerer;
+use bastion_protocol::frame;
+use bastion_protocol::ids::StreamName;
+use bastion_protocol::message::{ClientFrame, decode_client, encode_host};
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self, ErrorCode};
+use bastion_term::registry::{Caller, Registry, TalkEvents, TalkInput, TalkLetGo, TalkOut};
+use bastion_term::resume;
+use bastion_term::session::TerminalSession;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -1016,8 +1016,8 @@ fn welcome(host: &Host, version: u32) -> pb::Welcome {
     pb::Welcome {
         host_id: host.registry.host_id(),
         build: host.build.clone(),
-        os: pitwall_core::OS.to_string(),
-        arch: pitwall_core::ARCH.to_string(),
+        os: bastion_core::OS.to_string(),
+        arch: bastion_core::ARCH.to_string(),
         // "keeper": the terminals of this engine live through its restart
         // (CONTRACTS-2.md section 8.1). "move": it takes the commands of a
         // move, which exist from protocol 2 on (CONTRACTS-8.md 3.3, 3.4).
@@ -1083,14 +1083,14 @@ mod s8_tests {
     use std::pin::Pin;
     use std::sync::Arc;
 
-    use pitwall_core::Paths;
-    use pitwall_protocol::ids::new_id;
-    use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-    use pitwall_protocol::pb::agent_event::Body as EventBody;
-    use pitwall_protocol::pb::command_result::Result as Outcome;
-    use pitwall_protocol::pb::host_event::Event;
-    use pitwall_protocol::pb::{CheckpointKind, WorkspaceState, WorkspaceStep};
-    use pitwall_term::registry::{RegistryOptions, SessionSubscription, Upper};
+    use bastion_core::Paths;
+    use bastion_protocol::ids::new_id;
+    use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+    use bastion_protocol::pb::agent_event::Body as EventBody;
+    use bastion_protocol::pb::command_result::Result as Outcome;
+    use bastion_protocol::pb::host_event::Event;
+    use bastion_protocol::pb::{CheckpointKind, WorkspaceState, WorkspaceStep};
+    use bastion_term::registry::{RegistryOptions, SessionSubscription, Upper};
 
     use super::*;
     use crate::carrier::{CarrierRx, CarrierTx};
@@ -1275,7 +1275,7 @@ mod s8_tests {
             let (stopping, stopped) = watch::channel(false);
             let host = Host {
                 name: "Test Host".into(),
-                build: pitwall_core::BUILD.into(),
+                build: bastion_core::BUILD.into(),
                 devices,
                 registry: registry.clone(),
                 stopping: stopped,

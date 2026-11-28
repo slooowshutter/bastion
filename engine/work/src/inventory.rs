@@ -23,15 +23,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
-use pitwall_agent::claude::inventory::{PluginParts, ServerConfig, url_host_path};
-use pitwall_core::limits::{INVENTORY_FRESH, INVENTORY_IDLE, INVENTORY_ITEMS_MAX, MCP_SERVER_NAME_MAX, SECRET_MAX_BYTES};
-use pitwall_core::{EngineError, Secret};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::agent_inventory_action::Action;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_store::{McpServerRow, ProjectRow};
+use bastion_agent::claude::inventory::{PluginParts, ServerConfig, url_host_path};
+use bastion_core::limits::{INVENTORY_FRESH, INVENTORY_IDLE, INVENTORY_ITEMS_MAX, MCP_SERVER_NAME_MAX, SECRET_MAX_BYTES};
+use bastion_core::{EngineError, Secret};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::agent_inventory_action::Action;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_store::{McpServerRow, ProjectRow};
 
 use crate::chats::Check;
 use crate::chats::accounts::{account_folder, kind_accounts};
@@ -613,7 +613,7 @@ fn url_port(url: &str) -> Option<u16> {
 /// ships (`plugin:<plugin>:<server>`) is the row `<server>`, so a server of
 /// six plugins is one row.
 fn row_name(name: &str) -> &str {
-    pitwall_agent::claude::inventory::plugin_server(name).map_or(name, |(_, server)| server)
+    bastion_agent::claude::inventory::plugin_server(name).map_or(name, |(_, server)| server)
 }
 
 /// The name of a server in Bastion's own list: lower case, every other
@@ -625,7 +625,7 @@ fn copy_name(name: &str) -> Option<String> {
         .map(|c| c.to_ascii_lowercase())
         .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() { c } else { '-' })
         .collect();
-    let fits = copy.chars().count() <= MCP_SERVER_NAME_MAX && copy.starts_with(|c: char| c.is_ascii_lowercase()) && copy != "pitwall";
+    let fits = copy.chars().count() <= MCP_SERVER_NAME_MAX && copy.starts_with(|c: char| c.is_ascii_lowercase()) && copy != "bastion";
     fits.then_some(copy)
 }
 
@@ -748,7 +748,7 @@ mod tests {
         assert_eq!(copy_name("node_repl").as_deref(), Some("node-repl"));
         assert_eq!(copy_name("Claude.ai Gmail").as_deref(), Some("claude-ai-gmail"));
         assert_eq!(copy_name("1password"), None);
-        assert_eq!(copy_name("pitwall"), None);
+        assert_eq!(copy_name("bastion"), None);
         assert_eq!(copy_name(&"a".repeat(MCP_SERVER_NAME_MAX + 1)), None);
     }
 

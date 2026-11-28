@@ -5,8 +5,8 @@
 mod common;
 
 use common::{git, git_env, repo, with_origin, world, write};
-use pitwall_protocol::pb::{ErrorCode, ProjectKind, WorkspaceState};
-use pitwall_work::add_open::{check_main_folder, open_project};
+use bastion_protocol::pb::{ErrorCode, ProjectKind, WorkspaceState};
+use bastion_work::add_open::{check_main_folder, open_project};
 
 #[tokio::test]
 async fn e26_a_git_folder_becomes_a_project_with_its_defaults() {
@@ -57,7 +57,7 @@ async fn e26_the_project_file_gives_the_settings() {
     let main = w.top.join("home/Code/beta");
     repo(&main);
     write(
-        &main.join("pitwall.json"),
+        &main.join("bastion.json"),
         r#"{"copyList": ["a.env"], "sharedFolders": ["data"], "setupCommand": "make"}"#,
     );
     let row = open_project(&w.context, &main, "", &git_env()).await.expect("open");
@@ -69,7 +69,7 @@ async fn e26_the_project_file_gives_the_settings() {
     // A broken file does not stop the project: it gets the defaults.
     let broken = w.top.join("home/Code/gamma");
     repo(&broken);
-    write(&broken.join("pitwall.json"), "{ not json");
+    write(&broken.join("bastion.json"), "{ not json");
     let row = open_project(&w.context, &broken, "", &git_env()).await.expect("open");
     assert_eq!(row.settings.copy_list, [".env*"]);
 }
@@ -82,7 +82,7 @@ async fn e26_what_is_refused() {
     repo(&main);
     let first = open_project(&w.context, &main, "", &env).await.expect("open");
 
-    let code = |result: Result<_, pitwall_core::EngineError>| result.map(|_: pitwall_store::ProjectRow| ()).expect_err("refused").code;
+    let code = |result: Result<_, bastion_core::EngineError>| result.map(|_: bastion_store::ProjectRow| ()).expect_err("refused").code;
     assert_eq!(code(open_project(&w.context, &main, "", &env).await), ErrorCode::AlreadyExists);
     // The same folder through a link is the same folder.
     std::os::unix::fs::symlink(&main, w.top.join("link")).expect("link");

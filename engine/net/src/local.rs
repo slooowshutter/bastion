@@ -8,8 +8,8 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use bytes::{Buf, Bytes, BytesMut};
-use pitwall_core::limits::{MAX_MESSAGE_FRAME, MAX_SOCKET_PATH};
-use pitwall_protocol::record::{RECORD_PREFIX_LEN, decode_record, encode_record};
+use bastion_core::limits::{MAX_MESSAGE_FRAME, MAX_SOCKET_PATH};
+use bastion_protocol::record::{RECORD_PREFIX_LEN, decode_record, encode_record};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
@@ -210,7 +210,7 @@ mod tests {
     #[tokio::test]
     async fn e09_two_hundred_frames_of_random_sizes_in_a_row() {
         let dir = short_dir();
-        let path = dir.path().join("state").join("pitwalld.sock");
+        let path = dir.path().join("state").join("bastiond.sock");
         let listener = LocalListener::bind(&path).expect("bind");
         let (accepted, connected) = tokio::join!(listener.accept(), connect(&path));
         let (mut server_rx, _server_tx) = accepted.expect("accept");
@@ -240,7 +240,7 @@ mod tests {
     #[tokio::test]
     async fn e09_two_connections_on_one_listener_at_the_same_time() {
         let dir = short_dir();
-        let path = dir.path().join("state").join("pitwalld.sock");
+        let path = dir.path().join("state").join("bastiond.sock");
         let listener = LocalListener::bind(&path).expect("bind");
 
         let one = tokio::join!(listener.accept(), connect(&path));

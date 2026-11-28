@@ -3,7 +3,7 @@
 // `PhoneSnapshot`. For a builder in the sandbox, which has no Simulator.
 // Card A1502: and the card of the share extension, share-*.png.
 import Foundation
-import PitwallPhoneUI
+import BastionPhoneUI
 
 #if os(macOS)
 let folder = CommandLine.arguments.dropFirst().first ?? "."

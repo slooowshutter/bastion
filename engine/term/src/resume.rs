@@ -6,10 +6,10 @@
 //! fall between the answer and the live flow (rule 1), and a slow viewer
 //! costs no memory.
 
-use pitwall_core::limits::{MAX_TERMINAL_PAYLOAD, RESUME_WINDOW_BYTES};
-use pitwall_core::{EngineError, limits};
-use pitwall_protocol::frame::{self, FLAG_SNAPSHOT, TerminalHeader};
-use pitwall_protocol::{message, pb};
+use bastion_core::limits::{MAX_TERMINAL_PAYLOAD, RESUME_WINDOW_BYTES};
+use bastion_core::{EngineError, limits};
+use bastion_protocol::frame::{self, FLAG_SNAPSHOT, TerminalHeader};
+use bastion_protocol::{message, pb};
 
 use crate::bytelog::LogError;
 use crate::session::TerminalSession;

@@ -7,10 +7,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{CLONE_TIMEOUT, COMMAND_STEP_DETAIL_MAX_BYTES, COMMAND_STEPS_EVERY, REPO_LIST_MAX, TOOL_TIMEOUT};
-use pitwall_protocol::pb::{self, ErrorCode, StartStepState};
-use pitwall_store::ProjectRow;
+use bastion_core::EngineError;
+use bastion_core::limits::{CLONE_TIMEOUT, COMMAND_STEP_DETAIL_MAX_BYTES, COMMAND_STEPS_EVERY, REPO_LIST_MAX, TOOL_TIMEOUT};
+use bastion_protocol::pb::{self, ErrorCode, StartStepState};
+use bastion_store::ProjectRow;
 
 use crate::add_open::AddContext;
 use crate::tools::{Tools, run, run_with_lines};
@@ -559,7 +559,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use pitwall_store::Store;
+    use bastion_store::Store;
 
     use super::*;
 
@@ -572,7 +572,7 @@ mod tests {
     }
 
     fn login_env() -> Vec<(String, String)> {
-        vec![("GH_CONFIG_DIR".to_string(), "/tmp/pitwall-e27".to_string())]
+        vec![("GH_CONFIG_DIR".to_string(), "/tmp/bastion-e27".to_string())]
     }
 
     /// A shell script in the place of `gh`.
@@ -768,10 +768,10 @@ mod tests {
         );
         assert_eq!(what_git_said("from https://u:p@h/x\n"), "from https://h/x\n");
         let (steps, sent) = recorded("/Users/ana");
-        steps.hide(Path::new("/opt/pitwall"), "the engine folder");
+        steps.hide(Path::new("/opt/bastion"), "the engine folder");
         steps.end(&Err::<(), _>(EngineError::new(
             ErrorCode::Internal,
-            "https://x-access-token:ghs_abc@github.com/a in /opt/pitwall/state/gh",
+            "https://x-access-token:ghs_abc@github.com/a in /opt/bastion/state/gh",
         )));
         assert_eq!(
             sent.lock().expect("lock")[1].1.steps[0].detail,

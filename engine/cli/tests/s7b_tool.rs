@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-const TOOL: &str = env!("CARGO_BIN_EXE_pitwall");
+const TOOL: &str = env!("CARGO_BIN_EXE_bastion");
 
 #[test]
 fn s7b_pair_and_token_list_are_commands() {
@@ -19,7 +19,7 @@ fn s7b_pair_and_token_list_are_commands() {
         let output = Command::new(TOOL).args(&args).output().expect("the tool runs");
         assert!(
             output.status.success(),
-            "pitwall {args:?}: {}",
+            "bastion {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
@@ -36,5 +36,5 @@ fn s7b_pair_and_token_list_are_commands() {
         .expect("the tool runs");
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.starts_with("pitwall: ") && stderr.lines().count() == 1, "{stderr}");
+    assert!(stderr.starts_with("bastion: ") && stderr.lines().count() == 1, "{stderr}");
 }

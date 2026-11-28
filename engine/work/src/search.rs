@@ -19,14 +19,14 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     BINARY_SNIFF_BYTES, FILE_LIST_MAX, SEARCH_COUNT_MAX, SEARCH_LINE_MAX_BYTES, SEARCH_LINE_SCAN_MAX_BYTES, SEARCH_LINES_MAX,
     SEARCH_QUERY_MAX_BYTES, SEARCH_QUERY_MIN_CHARS, SEARCH_RESULT_BYTES, SEARCH_TIMEOUT, TOOL_DRAIN, TOOL_OUTPUT_MAX_BYTES, TOOL_TIMEOUT,
 };
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::ProjectRow;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::ProjectRow;
 use prost::Message;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr};

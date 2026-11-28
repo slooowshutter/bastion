@@ -10,16 +10,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{git, repo, with_origin, write};
-use pitwall_core::Paths;
-use pitwall_core::limits::{PORT_BLOCK, PORT_FIRST};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
-use pitwall_store::{SharedStore, Store};
-use pitwall_term::registry::{Registry, RegistryOptions, Upper};
-use pitwall_work::engine::{Engine, EngineOptions, restart_place};
+use bastion_core::Paths;
+use bastion_core::limits::{PORT_BLOCK, PORT_FIRST};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
+use bastion_store::{SharedStore, Store};
+use bastion_term::registry::{Registry, RegistryOptions, Upper};
+use bastion_work::engine::{Engine, EngineOptions, restart_place};
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -94,7 +94,7 @@ impl World {
             store: store.clone(),
             registry: registry.clone(),
             tools: Ok(match common::tools(top, gh_script) {
-                tools if top.join("slow-git").is_file() => pitwall_work::tools::Tools {
+                tools if top.join("slow-git").is_file() => bastion_work::tools::Tools {
                     git: top.join("slow-git"),
                     ..tools
                 },
@@ -162,7 +162,7 @@ impl World {
         write(&main.join(".gitignore"), ".env*\n");
         write(&main.join(".env"), "SECRET=1\n");
         if !project_file.is_empty() {
-            write(&main.join("pitwall.json"), project_file);
+            write(&main.join("bastion.json"), project_file);
         }
         git(&main, &["add", "."]);
         git(&main, &["commit", "-q", "-m", "settings"]);
@@ -265,7 +265,7 @@ async fn wait_for_file(path: &Path) -> String {
     }
 }
 
-const SETTINGS: &str = r#"{"copyList": [".env*"], "sharedFolders": ["data"], "setupCommand": "echo port=$PITWALL_PORT ws=$PITWALL_WORKSPACE base=$PITWALL_BASE_BRANCH root=$PITWALL_PROJECT_ROOT > setup.out"}"#;
+const SETTINGS: &str = r#"{"copyList": [".env*"], "sharedFolders": ["data"], "setupCommand": "echo port=$BASTION_PORT ws=$BASTION_WORKSPACE base=$BASTION_BASE_BRANCH root=$BASTION_PROJECT_ROOT > setup.out"}"#;
 
 /// Test 16, and the "done when" of part 2: three workspaces at the same time.
 #[tokio::test(flavor = "multi_thread")]
@@ -370,7 +370,7 @@ async fn e31_a_step_that_fails_is_named_and_a_retry_goes_on_from_it() {
 
     // The owner fixes the project file, and the retry finishes with the same name.
     let main = w.top.join("home/Code/alpha");
-    write(&main.join("pitwall.json"), r#"{"sharedFolders": ["data"]}"#);
+    write(&main.join("bastion.json"), r#"{"sharedFolders": ["data"]}"#);
     let retried = match w
         .run(Body::RetryWorkspace(pb::RetryWorkspace {
             workspace_id: failed.workspace_id.clone(),
@@ -570,7 +570,7 @@ async fn e31_a_plain_folder_is_a_project_with_one_workspace_and_terminals() {
     session
         .input(
             terminal.epoch,
-            b"echo ws=$PITWALL_WORKSPACE root=$PITWALL_PROJECT_ROOT port=[$PITWALL_PORT] > said.out\n",
+            b"echo ws=$BASTION_WORKSPACE root=$BASTION_PROJECT_ROOT port=[$BASTION_PORT] > said.out\n",
         )
         .await
         .expect("input");
@@ -648,7 +648,7 @@ async fn e31_the_settings_of_a_project_live_in_its_file() {
     let project = w.project("alpha", "").await;
     let main = w.top.join("home/Code/alpha");
     assert_eq!(project.settings_source, pb::SettingsSource::Engine as i32);
-    assert!(!main.join("pitwall.json").exists());
+    assert!(!main.join("bastion.json").exists());
     let update = |settings: Option<pb::ProjectSettings>, name: &str| {
         Body::UpdateProject(pb::UpdateProject {
             project_id: project.project_id.clone(),
@@ -664,7 +664,7 @@ async fn e31_the_settings_of_a_project_live_in_its_file() {
         panic!("rename")
     };
     assert_eq!((renamed.name.as_str(), renamed.branch_prefix.as_str()), ("alpha two", "marc/"));
-    assert!(!main.join("pitwall.json").exists(), "a rename never writes the project file");
+    assert!(!main.join("bastion.json").exists(), "a rename never writes the project file");
 
     // With settings: the file is written, and git says that it is not committed.
     let settings = pb::ProjectSettings {
@@ -680,12 +680,12 @@ async fn e31_the_settings_of_a_project_live_in_its_file() {
     assert_eq!(saved.settings, Some(settings.clone()));
     assert_eq!(saved.settings_source, pb::SettingsSource::FileChanged as i32);
     let file: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(main.join("pitwall.json")).expect("the file")).expect("JSON");
+        serde_json::from_str(&std::fs::read_to_string(main.join("bastion.json")).expect("the file")).expect("JSON");
     assert_eq!(file["setupCommand"], "make");
-    git(&main, &["add", "pitwall.json"]);
+    git(&main, &["add", "bastion.json"]);
     git(&main, &["commit", "-q", "-m", "settings"]);
     // The owner edits the file by hand: the next workspace gets the new prefix and no setup.
-    write(&main.join("pitwall.json"), r#"{"baseBranch": "main"}"#);
+    write(&main.join("bastion.json"), r#"{"baseBranch": "main"}"#);
     let workspace = w.settled(&w.create(&project.project_id).await.workspace_id).await;
     assert_eq!(workspace.state, WorkspaceState::Ready as i32, "{workspace:?}");
     assert_eq!(workspace.branch, format!("marc/{}", workspace.name));
@@ -710,12 +710,12 @@ async fn e31_the_settings_of_a_project_live_in_its_file() {
         ErrorCode::InvalidArgument as i32
     );
     // A broken file is never written over.
-    write(&main.join("pitwall.json"), "<<<<<<< HEAD\n");
+    write(&main.join("bastion.json"), "<<<<<<< HEAD\n");
     assert_eq!(
         w.run(update(Some(settings), "alpha two")).await.expect_err("a broken file").code,
         ErrorCode::FailedPrecondition as i32
     );
-    assert_eq!(std::fs::read_to_string(main.join("pitwall.json")).expect("read"), "<<<<<<< HEAD\n");
+    assert_eq!(std::fs::read_to_string(main.join("bastion.json")).expect("read"), "<<<<<<< HEAD\n");
     let Ok(Outcome::Project(still)) = w.run(update(None, "alpha three")).await else {
         panic!("a rename with a broken file works")
     };
@@ -886,7 +886,7 @@ esac"#;
 }
 
 /// Found by the checker of P2.0 and by the security review of this code: a
-/// `pitwall.json` that came with a clone could run a command on the host.
+/// `bastion.json` that came with a clone could run a command on the host.
 #[tokio::test(flavor = "multi_thread")]
 async fn e31_a_setup_command_that_the_owner_did_not_approve_is_typed_and_not_run() {
     let w = World::new().await;
@@ -958,7 +958,7 @@ async fn e31_a_setup_command_that_the_owner_did_not_approve_is_typed_and_not_run
     assert_eq!(wait_for_file(&w.folder(&second.workspace_id).join("setup.out")).await, "ran\n");
     // A teammate changes the command in the file: it waits again.
     write(
-        &w.top.join("home/Code/alpha/pitwall.json"),
+        &w.top.join("home/Code/alpha/bastion.json"),
         r#"{"setupCommand": "echo changed > setup.out"}"#,
     );
     let third = w.settled(&w.create(&project.project_id).await.workspace_id).await;
@@ -1205,7 +1205,7 @@ async fn e31_each_project_whose_file_changed_gets_its_event() {
     let beta = w.project("beta", "").await;
     for name in ["alpha", "beta"] {
         write(
-            &w.top.join("home/Code").join(name).join("pitwall.json"),
+            &w.top.join("home/Code").join(name).join("bastion.json"),
             r#"{"setupCommand": "make"}"#,
         );
     }
@@ -1345,13 +1345,13 @@ async fn e31_a_fetch_of_the_git_stream_waits_in_the_line_of_its_project() {
 }
 
 /// `update_project` checks everything that can refuse it before it writes
-/// `pitwall.json`.
+/// `bastion.json`.
 #[tokio::test(flavor = "multi_thread")]
 async fn e31_a_refused_update_writes_no_project_file() {
     let w = World::new().await;
     w.project("alpha", "").await;
     let beta = w.project("beta", "").await;
-    let file = w.top.join("home/Code/beta/pitwall.json");
+    let file = w.top.join("home/Code/beta/bastion.json");
     let taken = Body::UpdateProject(pb::UpdateProject {
         project_id: beta.project_id.clone(),
         // Without the case of the letters, as the store compares.

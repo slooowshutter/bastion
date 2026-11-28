@@ -19,15 +19,15 @@ use common::archive_world::{Work, picture, work};
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::move_world::{assert_error, cancel, intents, move_folder, ok, out_finish, prepare, read, refused, settled};
 use common::write;
-use pitwall_core::Paths;
-use pitwall_core::limits::MOVE_CHUNK_BYTES;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState};
-use pitwall_store::MoveRowState;
-use pitwall_work::move_package::LostRecord;
+use bastion_core::Paths;
+use bastion_core::limits::MOVE_CHUNK_BYTES;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState};
+use bastion_store::MoveRowState;
+use bastion_work::move_package::LostRecord;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -59,7 +59,7 @@ fn set_step(w: &EngineWorld, intent_id: &str, step: u32) {
     w.store.lock().expect("lock").set_intent_step(intent_id, step).expect("the step");
 }
 
-fn row_of(w: &EngineWorld, move_id: &str) -> pitwall_store::MoveRow {
+fn row_of(w: &EngineWorld, move_id: &str) -> bastion_store::MoveRow {
     w.store
         .lock()
         .expect("lock")

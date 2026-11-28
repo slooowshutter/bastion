@@ -7,7 +7,7 @@
 
 use std::cell::Cell;
 
-use pitwall_agent::claude::usage_text::{ProbeWindow, parse_usage, utc_offset_seconds};
+use bastion_agent::claude::usage_text::{ProbeWindow, parse_usage, utc_offset_seconds};
 
 /// 12 Nov 2026, 10:00 UTC: 11:00 in `Europe/Paris`.
 const NOW: u64 = 1_794_477_600_000;

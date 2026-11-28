@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::sync::MutexGuard;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::TOOL_TIMEOUT;
-use pitwall_protocol::pb;
-use pitwall_store::{ProjectRow, Store};
+use bastion_core::EngineError;
+use bastion_core::limits::TOOL_TIMEOUT;
+use bastion_protocol::pb;
+use bastion_store::{ProjectRow, Store};
 
 use crate::SharedStore;
 use crate::add_open::{AddContext, check_main_folder, open_project};

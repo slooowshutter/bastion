@@ -14,7 +14,7 @@
 # then `prompt.tool_ids`; the inline `prompt.tools` is deprecated). agent.json
 # keeps its client tools under `prompt.tools`, where a reader finds them; this
 # script creates or updates each tool by its name and gives the agent their
-# IDs. Then: pitwall voice key --agent <id>
+# IDs. Then: bastion voice key --agent <id>
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -125,5 +125,5 @@ else
     [ -n "$agent" ] || { echo "ElevenLabs gave no agent ID." >&2; exit 1; }
     echo "Created the agent $agent." >&2
 fi
-echo "Next, on the Mac of the engine: pitwall voice key --agent $agent" >&2
+echo "Next, on the Mac of the engine: bastion voice key --agent $agent" >&2
 printf '%s\n' "$agent"

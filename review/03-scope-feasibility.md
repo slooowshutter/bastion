@@ -348,7 +348,7 @@ I checked all 163 lines with a script and then by hand. There is no em dash, no 
 - Line 65: "Nothing is deleted". Write: "The engine deletes nothing".
 - Line 94: "Security is not left for later." Write: "Security starts in v0."
 - Line 105: "This plan was written in a Conductor workspace." Write: "I wrote this plan in a Conductor workspace."
-- Line 149: '"Pitwall" is not checked for trademarks.' Write: "I did not check the name for trademarks."
+- Line 149: '"Bastion" is not checked for trademarks.' Write: "I did not check the name for trademarks."
 - Line 161: "Its disk, tools and logins are not checked." Write: "I did not check its disk, tools and logins."
 
 **Idioms:**

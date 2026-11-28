@@ -10,7 +10,7 @@ Word for word, as PLAN.md section 7 asks. Numbered id-1, so that they do not col
 
 > can you list them directly? you should have access over ssh
 
-Answer: on charlot, in the table `idea` of `/opt/pitwall/state/pitwall.db`. The phone keeps an idea in `ideas-pending.json` only until charlot answers it (CONTRACTS-10.md 5.2). Charlot held 14 ideas: 9 said to the voice agent, 5 typed.
+Answer: on charlot, in the table `idea` of `/opt/bastion/state/bastion.db`. The phone keeps an idea in `ideas-pending.json` only until charlot answers it (CONTRACTS-10.md 5.2). Charlot held 14 ideas: 9 said to the voice agent, 5 typed.
 
 ## id-2, 23 Nov 2026: group them into features
 

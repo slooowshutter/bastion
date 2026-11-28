@@ -4,10 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use pitwall_core::limits::LIMIT_SAMPLE_FRESH;
-use pitwall_protocol::pb;
-use pitwall_store::LimitSampleRow;
-use pitwall_work::chats::accounts::{account_folder, kind_accounts, kind_samples};
+use bastion_core::limits::LIMIT_SAMPLE_FRESH;
+use bastion_protocol::pb;
+use bastion_store::LimitSampleRow;
+use bastion_work::chats::accounts::{account_folder, kind_accounts, kind_samples};
 
 const NOW: u64 = 10_000_000_000;
 

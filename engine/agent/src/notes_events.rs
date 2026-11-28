@@ -12,14 +12,14 @@
 
 use std::collections::BTreeMap;
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, EVENT_TEXT_MAX_BYTES, ITEM_BLOCKS_EVENT_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES,
     PROMPT_PREVIEW_MAX_BYTES, START_CHILD_TEXT_MAX_BYTES, START_CHILDREN_MAX, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES,
     TOOL_TITLE_MAX,
 };
-use pitwall_core::text::{self, shorten};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_core::text::{self, shorten};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -149,10 +149,10 @@ pub trait NoteState {
 }
 
 /// The events of a note, in their order, each bounded by `bound`. `None`
-/// for an object with no text `pitwall`: the decoder says what it is. A
-/// note of a kind that no row names is `raw` with `pitwall/<kind>`.
+/// for an object with no text `bastion`: the decoder says what it is. A
+/// note of a kind that no row names is `raw` with `bastion/<kind>`.
 pub fn push(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Option<Events> {
-    let kind = obj.get("pitwall").and_then(Value::as_str)?;
+    let kind = obj.get("bastion").and_then(Value::as_str)?;
     let mut events = match kind {
         "prompt" => note_prompt(state, obj, ts_ms, raw_ref),
         "turn" => note_turn(state, obj, ts_ms, raw_ref),
@@ -167,7 +167,7 @@ pub fn push(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option
         "limit_wait" => note_limit_wait(state, obj, ts_ms, raw_ref),
         "hub_approval" => note_hub_approval(state, obj, ts_ms, raw_ref),
         "nested_run" => note_nested_run(state, obj, ts_ms, raw_ref),
-        other => vec![raw_event(ts_ms, &format!("pitwall/{other}"), raw_ref)],
+        other => vec![raw_event(ts_ms, &format!("bastion/{other}"), raw_ref)],
     };
     events.iter_mut().for_each(bound);
     Some(events)

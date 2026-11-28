@@ -18,11 +18,11 @@
 use crate::hub::SERVER_NAME;
 use crate::rpc::{self, Dialect};
 use crate::tools::Family;
-use pitwall_core::limits::{
+use bastion_core::limits::{
     ACP_PROTOCOL_VERSION, MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES, SUBAGENTS_ARG_MAX_BYTES,
 };
-use pitwall_protocol::pb;
-use pitwall_store::SubAgentRow;
+use bastion_protocol::pb;
+use bastion_store::SubAgentRow;
 use serde_json::{Map, Value, json};
 
 /// The variable that carries the settings of a chat to OpenCode (7.1).
@@ -109,7 +109,7 @@ pub struct ToolsConfig {
     pub agents: Vec<(String, Vec<PermissionRule>)>,
 }
 
-/// `{"jsonrpc":"2.0","id":<id>,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"pitwall","title":"Pitwall","version":<version>}}}`
+/// `{"jsonrpc":"2.0","id":<id>,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"bastion","title":"Bastion","version":<version>}}}`
 /// (7.2 step 1). `protocolVersion` is `ACP_PROTOCOL_VERSION`.
 pub fn initialize(id: u64, version: &str) -> Vec<u8> {
     let params = json!({
@@ -118,13 +118,13 @@ pub fn initialize(id: u64, version: &str) -> Vec<u8> {
             "fs": {"readTextFile": false, "writeTextFile": false},
             "terminal": false,
         },
-        "clientInfo": {"name": "pitwall", "title": "Pitwall", "version": version},
+        "clientInfo": {"name": "bastion", "title": "Bastion", "version": version},
     });
     rpc::request(Dialect::V2, id, "initialize", Some(params))
 }
 
 /// The stdio entry of the hub (section 14):
-/// `{"name":"pitwall","command":<tool>,"args":["--root",<root>,"mcp","--chat",<chat_id>],"env":[]}`.
+/// `{"name":"bastion","command":<tool>,"args":["--root",<root>,"mcp","--chat",<chat_id>],"env":[]}`.
 pub fn hub_server(tool: &str, root: &str, chat_id: &str) -> Value {
     json!({
         "name": SERVER_NAME,
@@ -175,9 +175,9 @@ pub fn session_prompt(id: u64, session_id: &str, blocks: &[Block<'_>]) -> Vec<u8
 }
 
 /// The first text block of the first `session/prompt` of a new native
-/// session of a plain ACP agent (15.3): `<pitwall>\n<instruction>\n</pitwall>`.
+/// session of a plain ACP agent (15.3): `<bastion>\n<instruction>\n</bastion>`.
 pub fn instruction_text(instruction: &str) -> String {
-    format!("<pitwall>\n{instruction}\n</pitwall>")
+    format!("<bastion>\n{instruction}\n</bastion>")
 }
 
 /// The notification `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":…}}` (7.4).
@@ -235,7 +235,7 @@ pub fn opencode_config(config: &OpencodeConfig<'_>) -> String {
 ///   `model` left out when empty, its `permission` as above with `deny`
 ///   also for each built-in tool of 10.3 that its `tools` does not hold
 ///   (when `tools` is not empty). It takes the place of an entry with the
-///   same name: ours wins in a Pitwall chat.
+///   same name: ours wins in a Bastion chat.
 ///
 /// When the whole environment string with the sub-agent entries,
 /// `OPENCODE_CONFIG_CONTENT=<content>`, is above `SUBAGENTS_ARG_MAX_BYTES`

@@ -1,18 +1,18 @@
-# Pitwall: contract of part 15, ideas on the iPhone, version 2: an editor, photos, the share sheet and screenshots
+# Bastion: contract of part 15, ideas on the iPhone, version 2: an editor, photos, the share sheet and screenshots
 
-Date: 23 Nov 2026, first version, by the lead of part 15. The owner's ask is `docs/TODO.md` 89.1, the owner's words in `notes/2026-11-23-owner-notes-ideas.md` (id-3). This file and `proto/pitwall/v1/pitwall.proto` (the block "part 15") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-11.md` do, and every rule of those files still holds, except where a section below says it replaces one. Only the lead changes this file.
+Date: 23 Nov 2026, first version, by the lead of part 15. The owner's ask is `docs/TODO.md` 89.1, the owner's words in `notes/2026-11-23-owner-notes-ideas.md` (id-3). This file and `proto/bastion/v1/bastion.proto` (the block "part 15") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-11.md` do, and every rule of those files still holds, except where a section below says it replaces one. Only the lead changes this file.
 
 **Built on part 11.** Part 15 starts from the branch of part 11 (the voice agent, version 2), which changes the same files of the phone and the store. Part 11 merges into `develop` first.
 
 **What it builds.** On the iPhone, an idea opens in an editor: a title, a body and photos, for a new idea and for one that charlot keeps already. Photos come from the library, from the screenshots or from the camera, and charlot keeps them with the idea. "Bastion" is in the share sheet of every app: a link, a text or images become an idea, with an optional note, sent by the extension itself when charlot answers in time, else kept on the phone. A screenshot taken in Bastion offers New idea, Add to an idea, or Share. The Ideas page of the Mac shows the photos and the link.
 
-**Cards.** E1501 (engine: sections 2 and 3), A1501 (the iPhone app: section 4), A1502 (the share extension and the folder `Share/` of the phone's module: section 5), A1503 (Mac: section 6). The lead writes the proto block, the generated Swift (`pitwall.pb.swift`), the limits (both files), the version table rows, the stubs of `Share/` with their public names, and the signing (section 7). No two cards change the same file.
+**Cards.** E1501 (engine: sections 2 and 3), A1501 (the iPhone app: section 4), A1502 (the share extension and the folder `Share/` of the phone's module: section 5), A1503 (Mac: section 6). The lead writes the proto block, the generated Swift (`bastion.pb.swift`), the limits (both files), the version table rows, the stubs of `Share/` with their public names, and the signing (section 7). No two cards change the same file.
 
 **Protocol rules** (as parts 9 to 11). The arms `Command` 128 and 129 and `CommandResult` 85 and 86 are at the end of their `oneof`, protocol 2 only (CONTRACTS-7.md 6.5), with their row in the version table (`engine/net/src/version.rs`). On a connection of version 1 a host answers `INVALID_ARGUMENT` "This command needs protocol 2." New fields: `SaveIdea` 8 to 10, `Idea` 10 to 12 (11 of part 11 holds 9). As every command of part 10, none is open to the device `cli`: `FAILED_PRECONDITION` "Use the app." (CONTRACTS-10.md 2.2). The numbers come after those of parts 11 to 14, which other workspaces hold (`Command` up to 127, `CommandResult` up to 84).
 
 ## 1. Limits
 
-The first five are written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Sources/PitwallKit/Limits.swift`. The last three are of the phone only, in `Limits.swift`.
+The first five are written once in `engine/core/src/limits.rs` and once in `apple/BastionKit/Sources/BastionKit/Limits.swift`. The last three are of the phone only, in `Limits.swift`.
 
 | Name | Value | For |
 |---|---|---|
@@ -141,7 +141,7 @@ Prefix `a1501_`: the editor's values (new, edit, voice idea, the title limit, Di
 
 ### 5.1 The target
 
-- `apple/PhoneApp/ShareExtension/`, a target of type `app-extension` in `project.yml`, embedded in the app, bundle ID `com.marclamy.bastion.share`, display name "Bastion", the icon of the app. It links the package product `PitwallPhoneUI`, so the card has the app's own theme, and its one principal class hosts `ShareExtensionEntry.controller(for:)`. No code of the extension path calls `UIApplication.shared`.
+- `apple/PhoneApp/ShareExtension/`, a target of type `app-extension` in `project.yml`, embedded in the app, bundle ID `com.marclamy.bastion.share`, display name "Bastion", the icon of the app. It links the package product `BastionPhoneUI`, so the card has the app's own theme, and its one principal class hosts `ShareExtensionEntry.controller(for:)`. No code of the extension path calls `UIApplication.shared`.
 - **What it takes** (`NSExtensionActivationRule`, a dictionary): `NSExtensionActivationSupportsWebURLWithMaxCount` 1, `NSExtensionActivationSupportsImageWithMaxCount` `IDEA_PHOTOS_MAX`, `NSExtensionActivationSupportsText` true. So it shows for a link, a text, a screenshot (from its own Share button) and photos.
 - **Entitlements of both targets.** The App Group `group.com.marclamy.bastion`. The extension also lists `keychain-access-groups` with `$(AppIdentifierPrefix)com.marclamy.bastion`, which is the group where the app keeps its device keys today (its App ID, the default group): it reads them with no move and no new pairing. The app's own keychain does not change.
 
@@ -167,7 +167,7 @@ In the dark look of the app (the extension shows the same `PhoneTheme`):
 
 ### 5.4 The folder `Share/`
 
-`apple/PhoneApp/Sources/PitwallPhoneUI/Share/`, in the module that both the app and the extension use. The lead writes its public names and stubs; A1502 writes the bodies.
+`apple/PhoneApp/Sources/BastionPhoneUI/Share/`, in the module that both the app and the extension use. The lead writes its public names and stubs; A1502 writes the bodies.
 
 - `SharedFolder`: the App Group's folder (`containerURL(forSecurityApplicationGroupIdentifier:)`), or a folder given by a test.
 - `SharedInbox`: `shared-inbox.json` and `shared-photos/<photo_id>.jpg` in the shared folder. `add`, `markSent`, `items`, `remove` (the app removes items only after its own pending file holds them, so a crash loses nothing). Every read and write under `NSFileCoordinator`, since two processes share it; the file is written atomically with `completeFileProtectionUntilFirstUserAuthentication`. A file that does not parse is moved aside as `ideas-pending.json` is.

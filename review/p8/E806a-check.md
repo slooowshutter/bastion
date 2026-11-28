@@ -3,9 +3,9 @@
 Work: commit `924cfba6` (builder). The two later commits (`b5caa1aa`, `674cbec3`) are the lead's test fix and its `cargo fmt`. The builder changed two files, `engine/work/src/move_out.rs` (+640) and `engine/store/src/moves.rs` (+358), both in "You may change". No acceptance test changed by the builder. No new dependency (`rustix`, `serde_json` were already deps; `tempfile` is a dev-dep). No `not_built("E806a")` left. No `unwrap`/`expect` outside the tests. The skeleton's signatures, types and constants are unchanged. The doc comments of the store are unchanged. Two doc comments of `move_out.rs` got an added paragraph (finding 8).
 
 Tests:
-- `cargo test -p pitwall-work --test e806a_move_out` → `test result: ok. 11 passed; 0 failed` (3.96 s).
-- `cargo test -p pitwall-store e806a_` → 6 passed (`moves::tests::e806a_*`). I ran it twice: the second, cached run was only to filter the output, because the first run's tail showed only the empty test binaries.
-- The three unit tests in `move_out.rs` are in the library tests of `pitwall-work`, which neither allowed command runs. I checked them by hand: `e806a_disk_at_the_limit`, `e806a_disk_text_rounds_up`, `e806a_shared_folder_follows_no_link`. Their arithmetic matches the code.
+- `cargo test -p bastion-work --test e806a_move_out` → `test result: ok. 11 passed; 0 failed` (3.96 s).
+- `cargo test -p bastion-store e806a_` → 6 passed (`moves::tests::e806a_*`). I ran it twice: the second, cached run was only to filter the output, because the first run's tail showed only the empty test binaries.
+- The three unit tests in `move_out.rs` are in the library tests of `bastion-work`, which neither allowed command runs. I checked them by hand: `e806a_disk_at_the_limit`, `e806a_disk_text_rounds_up`, `e806a_shared_folder_follows_no_link`. Their arithmetic matches the code.
 - No gate.
 
 Counts: 0 blocker, 1 major, 10 minor.

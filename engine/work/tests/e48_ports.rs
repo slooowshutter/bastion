@@ -13,14 +13,14 @@ use std::time::{Duration, Instant};
 
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::write;
-use pitwall_core::limits::{PORT_BLOCK, PORT_COMMAND_MAX_CHARS, PORT_FIRST, PORT_SCAN_INTERVAL, PORTS_MAX};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState};
-use pitwall_work::ports::{Listener, Scan, parse_lsof, parse_proc_net, parse_proc_stat, parse_ps, ports_of, scan_proc, targets_of};
+use bastion_core::limits::{PORT_BLOCK, PORT_COMMAND_MAX_CHARS, PORT_FIRST, PORT_SCAN_INTERVAL, PORTS_MAX};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState};
+use bastion_work::ports::{Listener, Scan, parse_lsof, parse_proc_net, parse_proc_stat, parse_ps, ports_of, scan_proc, targets_of};
 
 // ------------------------------------------------------------ the parsers
 
@@ -79,7 +79,7 @@ fn e48_the_output_of_ps_is_read() {
 }
 
 /// Lines of `/proc/net/tcp` and `/proc/net/tcp6` of a Linux on a
-/// little-endian machine, as every Mac and every host of Pitwall is.
+/// little-endian machine, as every Mac and every host of Bastion is.
 const PROC_TCP: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 31001 1 0000000000000000 100 0 0 10 0
    1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 31002 1 0000000000000000 100 0 0 10 0
@@ -191,7 +191,7 @@ fn host_scan() -> Scan {
             listener(8000, "127.0.0.1", 810, "python3"),
             listener(41_003, "*", 5000, "postgres"),
             listener(5432, "127.0.0.1", 6000, "postgres"),
-            listener(7433, "100.101.102.103", 7000, "pitwalld"),
+            listener(7433, "100.101.102.103", 7000, "bastiond"),
             listener(631, "::1", 300, "cupsd"),
         ],
         parents: HashMap::from([
@@ -289,7 +289,7 @@ fn e48_a_port_of_the_host_outside_the_workspace_is_never_a_target() {
 fn e48_a_socket_on_an_address_that_loopback_does_not_reach_is_not_listed() {
     let scan = Scan {
         listeners: vec![
-            listener(7433, "100.101.102.103", 10, "pitwalld"),
+            listener(7433, "100.101.102.103", 10, "bastiond"),
             listener(8080, "192.168.1.20", 10, "server"),
             listener(8081, "fe80:4::1", 10, "server"),
             listener(8082, "127.0.0.2", 10, "server"),
@@ -562,7 +562,7 @@ async fn e48_a_shell_that_ended_is_no_root_of_a_tree() {
     let session = p.w.registry.session(&terminal.terminal_id).expect("the session");
     session.input(terminal.epoch, b"exit\n").await.expect("input");
     let deadline = Instant::now() + PATIENCE;
-    while pitwall_term::procinfo::start_time(session.process().pid).is_ok() {
+    while bastion_term::procinfo::start_time(session.process().pid).is_ok() {
         assert!(Instant::now() < deadline, "the shell never ended");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -854,7 +854,7 @@ async fn e48_check_a_forward_never_reaches_a_program_outside_that_listens_on_the
 
 /// Checker of E48, finding 4. The name of a process is chosen by whoever
 /// starts it. On Linux `/proc/<pid>/stat` gives it raw (`lsof` on macOS
-/// escapes it), and the list goes to the app and to `pitwall workspace
+/// escapes it), and the list goes to the app and to `bastion workspace
 /// ports`, which prints it to a terminal: no control character may pass.
 #[test]
 fn e48_check_the_command_of_a_listed_port_holds_no_control_character() {

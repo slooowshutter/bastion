@@ -10,11 +10,11 @@ mod common;
 
 use common::engine_world::EngineWorld;
 use common::move_world::{PERSONAL, assert_error, begin, cancel, move_folder, ok, refused, write};
-use pitwall_core::limits::MOVE_CHUNK_BYTES;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, MoveLackKind, MoveState};
-use pitwall_store::MoveRowState;
+use bastion_core::limits::MOVE_CHUNK_BYTES;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, MoveLackKind, MoveState};
+use bastion_store::MoveRowState;
 use sha2::{Digest, Sha256};
 
 const NOT_OPEN: &str = "the move is not open on this host";

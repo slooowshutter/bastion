@@ -1,12 +1,12 @@
-//! Acceptance tests of card E22: the project file `pitwall.json`.
+//! Acceptance tests of card E22: the project file `bastion.json`.
 //! CONTRACTS-2.md sections 3.1, 3.2 and 4.
 
 mod common;
 
 use common::write;
-use pitwall_core::limits::PROJECT_FILE_MAX_BYTES;
-use pitwall_protocol::pb::{ErrorCode, ProjectSettings};
-use pitwall_work::project_file::{FileState, PROJECT_FILE, check_branch_name, check_settings, defaults, read, write as write_file};
+use bastion_core::limits::PROJECT_FILE_MAX_BYTES;
+use bastion_protocol::pb::{ErrorCode, ProjectSettings};
+use bastion_work::project_file::{FileState, PROJECT_FILE, check_branch_name, check_settings, defaults, read, write as write_file};
 
 fn settings() -> ProjectSettings {
     ProjectSettings {
@@ -208,7 +208,7 @@ fn e22_the_paths_of_the_settings_follow_the_rule() {
 }
 
 /// Found by the checker of P2.0: `git fetch origin "--upload-pack=<command>"`
-/// runs the command. A branch name comes from `pitwall.json`, which anyone
+/// runs the command. A branch name comes from `bastion.json`, which anyone
 /// with the repository can write.
 #[test]
 fn e22_a_branch_name_can_never_be_an_option_of_git() {

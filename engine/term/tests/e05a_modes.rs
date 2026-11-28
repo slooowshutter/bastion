@@ -1,7 +1,7 @@
 //! Acceptance tests of card E5a: the mode tracker. CONTRACTS.md section 7.6
 //! and the doc comments of `modes.rs`.
 
-use pitwall_term::modes::ModeTracker;
+use bastion_term::modes::ModeTracker;
 
 #[test]
 fn e05a_a_new_tracker_is_in_the_start_state() {
@@ -92,7 +92,7 @@ fn e05a_keyboard_stack() {
 
 #[test]
 fn e05a_keyboard_stack_is_bounded() {
-    let max = pitwall_core::limits::KEYBOARD_STACK_MAX;
+    let max = bastion_core::limits::KEYBOARD_STACK_MAX;
     assert_eq!(max, 16);
     let mut tracker = ModeTracker::new();
     for flags in 1..=(max as u16 + 3) {
@@ -159,7 +159,7 @@ fn e05a_title() {
     assert_eq!(tracker.title(), "make; test;");
 
     // A title over the limit is cut at a character border.
-    let max = pitwall_core::limits::TITLE_MAX_BYTES;
+    let max = bastion_core::limits::TITLE_MAX_BYTES;
     assert_eq!(max, 256);
     let long = "\u{e9}".repeat(200);
     tracker.osc(&[b"2", long.as_bytes()]);

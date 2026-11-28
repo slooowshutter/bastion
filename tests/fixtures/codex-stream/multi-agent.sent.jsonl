@@ -1,4 +1,4 @@
-{"t":0.162,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"pitwall-recorder\",\"title\":\"Pitwall recorder\",\"version\":\"0.1\"}}}"}
+{"t":0.162,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"bastion-recorder\",\"title\":\"Bastion recorder\",\"version\":\"0.1\"}}}"}
 {"t":0.262,"step":4,"p":1,"line":"{\"method\":\"initialized\"}"}
-{"t":0.262,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/Users/owner/pitwall-rec-5820/work-multi-agent\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\"}}"}
+{"t":0.262,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/Users/owner/bastion-rec-5820/work-multi-agent\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\"}}"}
 {"t":0.503,"step":7,"p":1,"line":"{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a1e4fd-86fb-70f2-a7a9-b1bb62e8f558\",\"input\":[{\"type\":\"text\",\"text\":\"Use one sub-agent to read the file README.md and report its first line to you. Spawn exactly one sub-agent, do not read the file yourself, then reply with that first line only.\"}],\"effort\":\"low\"}}"}

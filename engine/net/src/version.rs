@@ -38,12 +38,12 @@
 //! `Command` with no body answers `INVALID_ARGUMENT` in the registry. So no
 //! code of this file keeps or reads them.
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::{self, CheckpointKind, RejectCode, WorkspaceState, WorkspaceStep};
-use pitwall_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
+use bastion_core::EngineError;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::{self, CheckpointKind, RejectCode, WorkspaceState, WorkspaceStep};
+use bastion_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
 
 /// What the host does with the version range of a `hello` or a
 /// `pair_request` (CONTRACTS-7.md 2.2).

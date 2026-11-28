@@ -4,8 +4,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use pitwall_core::limits::{CITY_COUNT, NAME_TRIES};
-use pitwall_work::names::{cities, pick_name};
+use bastion_core::limits::{CITY_COUNT, NAME_TRIES};
+use bastion_work::names::{cities, pick_name};
 
 #[test]
 fn e19_the_list_has_the_form_of_the_contract() {

@@ -13,8 +13,8 @@
 //! the family of its built-in tools, whether its turns end at a usage
 //! limit, and the host's own model list of the kind.
 
-use pitwall_protocol::pb;
-use pitwall_store::chats::CLAUDE_CAPABILITIES;
+use bastion_protocol::pb;
+use bastion_store::chats::CLAUDE_CAPABILITIES;
 use serde::Deserialize;
 use serde_json::Value;
 

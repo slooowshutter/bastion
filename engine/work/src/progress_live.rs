@@ -18,11 +18,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{FOLDER_ACCESS_WAIT, GIT_STATE_INTERVAL, PROGRESS_EVERY};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_store::ProjectRow;
+use bastion_core::EngineError;
+use bastion_core::limits::{FOLDER_ACCESS_WAIT, GIT_STATE_INTERVAL, PROGRESS_EVERY};
+use bastion_protocol::pb;
+use bastion_protocol::pb::host_event::Event;
+use bastion_store::ProjectRow;
 use tokio::sync::Notify;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::{Instant, MissedTickBehavior};

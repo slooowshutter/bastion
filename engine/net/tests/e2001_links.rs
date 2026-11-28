@@ -12,14 +12,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use p7::{BUILD, PATIENCE, Raw, TestHost};
-use pitwall_net::client::Credentials;
-use pitwall_net::devices::CLI_DEVICE_ID;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
+use bastion_net::client::Credentials;
+use bastion_net::devices::CLI_DEVICE_ID;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
 
 const PHONE: &str = "100.75.197.11";
 const OLD_MAC: &str = "100.113.143.21";
@@ -97,14 +97,14 @@ fn outcome(result: pb::CommandResult) -> Outcome {
     result.result.expect("a result")
 }
 
-async fn tailnet(mac: &mut pitwall_net::client::Client) -> pb::Tailnet {
+async fn tailnet(mac: &mut bastion_net::client::Client) -> pb::Tailnet {
     match outcome(mac.command(Body::ReadTailnet(pb::ReadTailnet {})).await.expect("read_tailnet")) {
         Outcome::Tailnet(tailnet) => tailnet,
         other => panic!("not a tailnet: {other:?}"),
     }
 }
 
-async fn test_link(mac: &mut pitwall_net::client::Client, address: &str) -> Outcome {
+async fn test_link(mac: &mut bastion_net::client::Client, address: &str) -> Outcome {
     let ask = Body::TestLink(pb::TestLink { address: address.into() });
     outcome(mac.command(ask).await.expect("test_link"))
 }
@@ -142,7 +142,7 @@ async fn e2001_the_host_lists_its_tailnet_and_tests_each_link() {
     assert!(test.app_rtt_ms >= 1);
     assert_eq!(test.note, "");
     assert!(test.tested_ms > 0);
-    assert!(phone_probes.load(Ordering::SeqCst) > pitwall_core::limits::SPEED_RTT_PROBES as usize);
+    assert!(phone_probes.load(Ordering::SeqCst) > bastion_core::limits::SPEED_RTT_PROBES as usize);
     // The list keeps it.
     assert_eq!(tailnet(&mut mac).await.devices[0].last, Some(test));
 
@@ -189,7 +189,7 @@ async fn e2001_an_agent_on_the_host_may_list_but_not_test() {
         token,
         build: BUILD.into(),
     };
-    let mut cli = pitwall_net::client::Client::connect_local(&host.paths.socket(), &cli)
+    let mut cli = bastion_net::client::Client::connect_local(&host.paths.socket(), &cli)
         .await
         .expect("the cli connects");
     assert_eq!(tailnet(&mut cli).await.devices.len(), 4);
@@ -218,8 +218,8 @@ async fn e2001_an_engine_off_the_tailnet_says_so() {
 /// before an echo, so a burst of hundreds of MB never waits whole in a queue.
 #[tokio::test(flavor = "multi_thread")]
 async fn e2001_a_burst_never_has_more_than_its_window_out() {
-    use pitwall_net::carrier::{CarrierRx, CarrierTx};
-    use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
+    use bastion_net::carrier::{CarrierRx, CarrierTx};
+    use bastion_protocol::message::{HostFrame, decode_host, encode_client};
 
     let host = TestHost::start().await;
     host.devices.links().set_program(&fake_tailscale(&host));
@@ -270,7 +270,7 @@ async fn e2001_a_burst_never_has_more_than_its_window_out() {
         panic!("not a link test")
     };
     assert!(test.down_bps > 0 && test.up_bps > 0, "{test:?}");
-    let window = pitwall_core::limits::SPEED_WINDOW_CHUNKS;
+    let window = bastion_core::limits::SPEED_WINDOW_CHUNKS;
     let most = most.load(Ordering::SeqCst);
     assert!(most > window / 2, "bursts larger than half a window were sent: {most}");
     assert!(most <= window + window / 2, "at most a window and a half out at once, not {most}");

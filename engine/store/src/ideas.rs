@@ -23,8 +23,8 @@
 
 use std::collections::HashMap;
 
-use pitwall_core::limits::{IDEA_LIST_BYTES, IDEA_LIST_MAX, IDEA_PHOTO_UNPLACED_MS, IDEA_PHOTOS_MAX};
-use pitwall_protocol::pb;
+use bastion_core::limits::{IDEA_LIST_BYTES, IDEA_LIST_MAX, IDEA_PHOTO_UNPLACED_MS, IDEA_PHOTOS_MAX};
+use bastion_protocol::pb;
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Result, Store, StoreError};

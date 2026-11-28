@@ -7,28 +7,28 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use bytes::Bytes;
-use pitwall_core::Paths;
-use pitwall_net::carrier::{CarrierRx, CarrierTx};
-use pitwall_net::client::{self, Client, Credentials, Incoming, WsClientRx, WsClientTx};
-use pitwall_net::conn::{self, Host, Via};
-use pitwall_net::devices::DeviceStore;
-use pitwall_net::local::{self, LocalListener, LocalRx, LocalTx};
-use pitwall_net::version::{self, Choice};
-use pitwall_net::ws::{self, PeerIdentity};
-use pitwall_protocol::ids::{StreamName, new_id};
-use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body as Command;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self, ErrorCode, RejectCode, ResetReason};
-use pitwall_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
-use pitwall_term::registry::{Registry, RegistryOptions};
+use bastion_core::Paths;
+use bastion_net::carrier::{CarrierRx, CarrierTx};
+use bastion_net::client::{self, Client, Credentials, Incoming, WsClientRx, WsClientTx};
+use bastion_net::conn::{self, Host, Via};
+use bastion_net::devices::DeviceStore;
+use bastion_net::local::{self, LocalListener, LocalRx, LocalTx};
+use bastion_net::version::{self, Choice};
+use bastion_net::ws::{self, PeerIdentity};
+use bastion_protocol::ids::{StreamName, new_id};
+use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body as Command;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self, ErrorCode, RejectCode, ResetReason};
+use bastion_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
+use bastion_term::registry::{Registry, RegistryOptions};
 use tokio::sync::watch;
 
 const PATIENCE: Duration = Duration::from_secs(20);
-const BUILD: &str = pitwall_core::BUILD;
+const BUILD: &str = bastion_core::BUILD;
 
 /// The carrier of a case.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -315,7 +315,7 @@ async fn e702_choose_version() {
     // A client of protocol 1 with another build gets `welcome` with protocol 1.
     let (_v1, welcome) = host.v1(Vec::new()).await;
     assert_eq!((welcome.protocol, welcome.build.as_str()), (1, BUILD));
-    // The tool and `pitwall_net::client` speak 1 to 2: they get 2.
+    // The tool and `bastion_net::client` speak 1 to 2: they get 2.
     let v2 = host.v2().await;
     assert_eq!(v2.welcome().protocol, 2);
     // A range that is not one: a bad frame.
@@ -735,7 +735,7 @@ async fn e702_pairing_and_keys_need_version_2() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e702_garbage_first_frames() {
     let host = TestHost::start().await;
-    let big = vec![0xAB; pitwall_core::limits::MAX_HELLO_BYTES];
+    let big = vec![0xAB; bastion_core::limits::MAX_HELLO_BYTES];
     let firsts = [
         FromClient::PairRequest(pb::PairRequest::default()),
         FromClient::PairRequest(pb::PairRequest {

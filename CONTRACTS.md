@@ -1,4 +1,4 @@
-# Pitwall: contracts of part 1
+# Bastion: contracts of part 1
 
 Date: 11 Nov 2026. This file, `proto/`, the signature files and the acceptance tests are the contracts (IMPLEMENTATION.md section 1). They rank above the cards, ARCHITECTURE.md and PLAN.md. Only the lead changes them, in a commit of its own.
 
@@ -10,11 +10,11 @@ Section 13 lists what the lead decided here that ARCHITECTURE.md left open.
 
 | Word | Meaning |
 |---|---|
-| Host | A machine that runs the engine `pitwalld` |
-| Client | The Mac app, or the tool `pitwall` |
+| Host | A machine that runs the engine `bastiond` |
+| Client | The Mac app, or the tool `bastion` |
 | Carrier | What moves frames between a client and a host: a WebSocket, or the local socket |
 | Frame | One unit on a carrier. A message frame or a terminal frame (section 2) |
-| Message | A protobuf `ClientMessage` or `HostMessage` (`proto/pitwall/v1/pitwall.proto`) |
+| Message | A protobuf `ClientMessage` or `HostMessage` (`proto/bastion/v1/bastion.proto`) |
 | Stream | A named flow that a client subscribes to: `host` or `term:<terminal_id>` |
 | Handle | A number from 1 to 65535 that the client gives to one subscription |
 | Epoch | A number of a stream that grows when its history breaks. The first one is 1 |
@@ -64,7 +64,7 @@ A Unix socket is a byte stream. Each frame travels as one record: a u32 length, 
 
 - A bad frame closes the connection. The host sends `goodbye` with `BAD_FRAME` first when it can. Bad frames: no bytes, an unknown kind, over the limit, a terminal frame under 17 bytes, a wrong direction, protobuf that does not parse, an envelope with no body, a WebSocket text message.
 - An unknown protobuf field is not an error. An unknown enum number is not an error.
-- `pitwall frames --json` prints one line for each frame. A message frame: `{"kind":"message","direction":"client","message":{...}}`, with the proto3 JSON form of the envelope. A terminal frame: `{"kind":"terminal","flags":1,"stream":3,"epoch":2,"offset":"0","payload_len":5,"payload":"aGVsbG8="}`. No other program maps a frame to JSON.
+- `bastion frames --json` prints one line for each frame. A message frame: `{"kind":"message","direction":"client","message":{...}}`, with the proto3 JSON form of the envelope. A terminal frame: `{"kind":"terminal","flags":1,"stream":3,"epoch":2,"offset":"0","payload_len":5,"payload":"aGVsbG8="}`. No other program maps a frame to JSON.
 
 ### 2.5 Golden frames
 
@@ -72,7 +72,7 @@ A Unix socket is a byte stream. Each frame travels as one record: a u32 length, 
 
 ## 3. The schema, IDs and names
 
-- The schema is `proto/pitwall/v1/pitwall.proto`. Its head lists four rules: additive changes only, fields in rising number order with a oneof last, no maps, no absolute host path.
+- The schema is `proto/bastion/v1/bastion.proto`. Its head lists four rules: additive changes only, fields in rising number order with a oneof last, no maps, no absolute host path.
 - An ID is a UUID of version 4 in lower case with hyphens, 36 characters. Commands, terminals, devices, sessions and hosts use it. The client makes command, device and session IDs. The host makes terminal and host IDs.
 - Stream names: `host` and `term:<terminal_id>`.
 - `PROTOCOL_VERSION` is 2, with `PROTOCOL_VERSION_MIN` 1 (part 7: CONTRACTS-7.md section 2).
@@ -139,7 +139,7 @@ The waits start again from the first one only after a connection stayed `ready` 
 
 ## 5. Limits
 
-The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple/PitwallKit/Sources/PitwallKit/Limits.swift`. The last column says where the number comes from: A is ARCHITECTURE.md, L is the lead in Step 0 (section 13).
+The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple/BastionKit/Sources/BastionKit/Limits.swift`. The last column says where the number comes from: A is ARCHITECTURE.md, L is the lead in Step 0 (section 13).
 
 | Name | Value | What | From |
 |---|---|---|---|
@@ -175,7 +175,7 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `CLIENT_SCROLLBACK_LINES` | 50,000 lines | Scrollback of a terminal view in the app | L |
 | `PORT_STABLE`, `PORT_TEST` | 7433, 7434 | The two engines of a host | L |
 | `MAX_SOCKET_PATH` | 103 bytes | The path of a Unix socket on macOS | macOS |
-| `DISK_LOW_BYTES` | 30 GB | `pitwall doctor` warns below this free space | A 4.5 |
+| `DISK_LOW_BYTES` | 30 GB | `bastion doctor` warns below this free space | A 4.5 |
 | `CLIENT_OUTPUT_HELD_BYTES` | 4,194,304 bytes (4 MiB) | Terminal output that a connection of the app read and that no view took yet. Above it the app stops reading that socket (section 12) (client only) | L |
 | `ENGINE_STOP_WAIT` | 12 seconds | The app waits this long for the planned stop of its Local engine before it kills it: the wait for `goodbye` (2 seconds), three steps of the stop sequence, and a margin (client only) | L |
 
@@ -264,7 +264,7 @@ The client sends the commands that wait after a reconnect in the order in which 
 ### 7.2 The process
 
 - The program is the login shell: `$SHELL` of the engine with the argument `-l`. With no `$SHELL`: `/bin/sh -l`.
-- The environment is the environment of the engine, with `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Pitwall`, and `LANG=en_US.UTF-8` when `LANG` is not set.
+- The environment is the environment of the engine, with `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Bastion`, and `LANG=en_US.UTF-8` when `LANG` is not set.
 - The process is the leader of its own session and process group. The PTY is its controlling terminal.
 - A process is its ID plus its start time. The engine checks both before it sends a signal to it.
 - The stop sequence, with a wait of at most `STOP_STEP_WAIT` after each step. It goes on at once when no process of the terminal is left.
@@ -315,7 +315,7 @@ A program asks the terminal questions. Only the host answers, because a viewer c
 | Device attributes | `CSI c`, `CSI 0 c` | `CSI ? 62 ; 22 c` |
 | Second device attributes | `CSI > c`, `CSI > 0 c` | `CSI > 1 ; 10 ; 0 c` |
 | Third device attributes | `CSI = c`, `CSI = 0 c` | None |
-| Terminal name and version | `CSI > q`, `CSI > 0 q` | `DCS > \| Pitwall ST` |
+| Terminal name and version | `CSI > q`, `CSI > 0 q` | `DCS > \| Bastion ST` |
 | State of a private mode | `CSI ? Ps $ p` | `CSI ? Ps ; v $ y`. For a mode of the list below: `v` is 1 when the mode is set and 2 when it is reset. For any other mode: 0 |
 | State of an ANSI mode | `CSI Ps $ p` | None |
 | Keyboard protocol flags | `CSI ? u` | None. The host does not announce this protocol in part 1 |
@@ -348,7 +348,7 @@ A snapshot is for a terminal view in its start state, with the size `cols` by `r
 7. The cursor: shown or hidden, its position, and the current text attributes. Then the origin mode, when it is on.
 8. When the output is inside a sequence that has not ended: nothing more, and the viewer reads the head of that sequence again from the log (`offset` is before the end of the log, by at most `SNAPSHOT_HEAD_BYTES`). Inside a longer one (a string of megabytes): the two bytes that open the sequence, and `offset` is the end of the log.
 
-Two gaps are known and written in the code of `Screen::snapshot`: the scroll region is kept as one value for both screens, and a control byte that ran inside a sequence that is still open at the moment of the snapshot runs a second time in that viewer. Both wait (section 13, item 17). The first needs a program that sets a scroll region on one screen and changes the screen without a reset of the region. Terminals do not agree on that case (xterm keeps one region for both screens, others keep two), so a program that draws correctly everywhere sets the region again after each change, as vim does. The second needs output that the kernel cut inside a sequence, a control byte inside that sequence, and a viewer that connects in that same moment. Each one changes what one viewer sees until the program draws again or the size changes. No byte of the log is wrong. Measured on 11 Nov 2026: the first in 55 of 40,000 random outputs (`PITWALL_FUZZ=40000 cargo test -p pitwall-term --test e05_screen`), and none in the five recordings of real programs or in the 30 snapshots of the app proof.
+Two gaps are known and written in the code of `Screen::snapshot`: the scroll region is kept as one value for both screens, and a control byte that ran inside a sequence that is still open at the moment of the snapshot runs a second time in that viewer. Both wait (section 13, item 17). The first needs a program that sets a scroll region on one screen and changes the screen without a reset of the region. Terminals do not agree on that case (xterm keeps one region for both screens, others keep two), so a program that draws correctly everywhere sets the region again after each change, as vim does. The second needs output that the kernel cut inside a sequence, a control byte inside that sequence, and a viewer that connects in that same moment. Each one changes what one viewer sees until the program draws again or the size changes. No byte of the log is wrong. Measured on 11 Nov 2026: the first in 55 of 40,000 random outputs (`BASTION_FUZZ=40000 cargo test -p bastion-term --test e05_screen`), and none in the five recordings of real programs or in the 30 snapshots of the app proof.
 
 The proof has two halves:
 
@@ -425,20 +425,20 @@ So a viewer sees the history, then the line, then the new shell (ARCHITECTURE.md
 
 ### 9.1 The root
 
-The layout is in the head of `engine/core/src/paths.rs`. `pitwalld` takes the root with `--root`.
+The layout is in the head of `engine/core/src/paths.rs`. `bastiond` takes the root with `--root`.
 
 | Role | Default root |
 |---|---|
-| `host`, stable | `/opt/pitwall` |
-| `host`, test engine | `/opt/pitwall-test` |
-| `host`, with no `sudo` | `~/.pitwall` |
-| `local` | `~/Library/Application Support/Pitwall/local` on macOS, `~/.local/share/pitwall/local` on Linux |
+| `host`, stable | `/opt/bastion` |
+| `host`, test engine | `/opt/bastion-test` |
+| `host`, with no `sudo` | `~/.bastion` |
+| `local` | `~/Library/Application Support/Bastion/local` on macOS, `~/.local/share/bastion/local` on Linux |
 
 - `state/` has mode 0700. `devices.json`, `engine.json`, `cli.token` and the socket have mode 0600.
-- `state/cli.token` holds the token of the built-in device `cli`. The engine makes it at its first start. The tool `pitwall` reads it, so a person on the host needs no setup.
+- `state/cli.token` holds the token of the built-in device `cli`. The engine makes it at its first start. The tool `bastion` reads it, so a person on the host needs no setup.
 - The device `cli` may not send the commands of CONTRACTS-4.md section 2 that change the tools, nor answer an engine question.
 
-### 9.2 The first checks of `pitwall doctor`
+### 9.2 The first checks of `bastion doctor`
 
 | Name | Passes when |
 |---|---|
@@ -452,28 +452,28 @@ The checks of the Keychain, the logins and the power settings come with the home
 ### 9.3 The command lines
 
 ```
-pitwalld --build                                          prints the build string and ends
-pitwalld --role host|local --root <dir> [--port <n>] [--name <text>] [--with-parent]
+bastiond --build                                          prints the build string and ends
+bastiond --role host|local --root <dir> [--port <n>] [--name <text>] [--with-parent]
 
-pitwall [--root <dir>] doctor
-pitwall [--root <dir>] frames --json --from client|host <file>...
-pitwall [--root <dir>] token new <name> [--device <id>]   prints two lines: "device <id>" and "token <token>"
-pitwall [--root <dir>] token revoke <device id>
-pitwall [--root <dir>] term list
-pitwall [--root <dir>] term open [--folder <folder>]      prints the ID of the new terminal
-pitwall [--root <dir>] term input <id> <text>             sends the text and a line end
-pitwall [--root <dir>] term read <id>                     prints the text of the screen and ends
-pitwall [--root <dir>] term close <id>
-pitwall [--root <dir>] term attach <id>                   a live terminal. Ctrl-] ends it
+bastion [--root <dir>] doctor
+bastion [--root <dir>] frames --json --from client|host <file>...
+bastion [--root <dir>] token new <name> [--device <id>]   prints two lines: "device <id>" and "token <token>"
+bastion [--root <dir>] token revoke <device id>
+bastion [--root <dir>] term list
+bastion [--root <dir>] term open [--folder <folder>]      prints the ID of the new terminal
+bastion [--root <dir>] term input <id> <text>             sends the text and a line end
+bastion [--root <dir>] term read <id>                     prints the text of the screen and ends
+bastion [--root <dir>] term close <id>
+bastion [--root <dir>] term attach <id>                   a live terminal. Ctrl-] ends it
 ```
 
-- `pitwalld --role local` listens on the local socket only. `--role host` also listens on the tailnet addresses, on `--port` (default 7433).
-- `--with-parent`: `pitwalld` also stops in the planned way when its standard input closes. The app starts its Local engine with it and holds the other end of a pipe, so that engine never lives on after the app, also when the app crashes (section 13, item 16).
-- `pitwalld` stops in the planned way on SIGTERM and SIGINT: it sends `goodbye` `SHUTTING_DOWN`, stops every terminal, writes the clean-stop markers and the state file, removes its socket, and ends with status 0.
-- `--root` of `pitwall` defaults to `/opt/pitwall` when that folder exists, else `~/.pitwall`.
-- `pitwall token` works on `state/devices.json` and needs no running engine. Every other `pitwall` command except `frames` talks to the engine on its local socket, as the device `cli`.
+- `bastiond --role local` listens on the local socket only. `--role host` also listens on the tailnet addresses, on `--port` (default 7433).
+- `--with-parent`: `bastiond` also stops in the planned way when its standard input closes. The app starts its Local engine with it and holds the other end of a pipe, so that engine never lives on after the app, also when the app crashes (section 13, item 16).
+- `bastiond` stops in the planned way on SIGTERM and SIGINT: it sends `goodbye` `SHUTTING_DOWN`, stops every terminal, writes the clean-stop markers and the state file, removes its socket, and ends with status 0.
+- `--root` of `bastion` defaults to `/opt/bastion` when that folder exists, else `~/.bastion`.
+- `bastion token` works on `state/devices.json` and needs no running engine. Every other `bastion` command except `frames` talks to the engine on its local socket, as the device `cli`.
 - An ID can be given by its start, when only one terminal fits.
-- An error is one line on stderr that starts with `pitwall: ` or `pitwalld: `, and the exit status is not 0.
+- An error is one line on stderr that starts with `bastion: ` or `bastiond: `, and the exit status is not 0.
 
 ## 10. Error codes
 
@@ -512,16 +512,16 @@ Checks, in this order. Each has a test with the name `e08_<case>`.
 - When `tailscale whois` fails, the peer is refused.
 - The device `cli` (section 9.1) is refused on the WebSocket, as an unknown device. It works on the local socket only.
 - The WebSocket layer refuses a message over 1 MiB before it holds it.
-- Tests cannot use a tailnet. `ws.rs` has one more entry for tests that listens on loopback with a fake `PeerIdentity`. `pitwalld` never calls it.
+- Tests cannot use a tailnet. `ws.rs` has one more entry for tests that listens on loopback with a fake `PeerIdentity`. `bastiond` never calls it.
 
 ### 11.2 Devices and tokens
 
 - A token is 32 random bytes as 64 hex characters. The host stores its SHA-256, never the token.
-- `pitwall token new <name>` runs on the host, over SSH. It prints the device ID and the token one time.
+- `bastion token new <name>` runs on the host, over SSH. It prints the device ID and the token one time.
 - The app keeps the token in the Keychain. No token is ever in a card, a log, a command line or the repository.
 - The check compares in constant time.
 - From part 7 a device is a token device or a keyed device (CONTRACTS-7.md section 3).
-- `pitwall token revoke <device_id>` marks the device, token device or keyed device. Its next handshake gets `REVOKED`. A connection that is open stays open until it ends. A restart of the engine ends it at once.
+- `bastion token revoke <device_id>` marks the device, token device or keyed device. Its next handshake gets `REVOKED`. A connection that is open stays open until it ends. A restart of the engine ends it at once.
 
 ### 11.3 The local socket
 
@@ -557,9 +557,9 @@ ARCHITECTURE.md left these open. The owner can change any of them. Each change i
 9. **`open_terminal.folder` is a path that the owner typed.** It is the one host path in a typed field, until part 2 has workspaces and folder tokens.
 10. **A terminal whose process ended is removed at the next engine start.**
 11. **The numbers with the mark L in section 5.**
-12. **The tool `pitwall` uses the device `cli`,** whose token is in `state/cli.token`, and only on the local socket. Known risk: with `pitwall term input` and `pitwall term attach`, any process of the user can type into any terminal with one command. ARCHITECTURE.md section 11 wants that path closed for agents. Part 1 has no agent and no approval. Before part 3 adds them, the settings of each agent must deny reads of `state/`, as section 11 says.
+12. **The tool `bastion` uses the device `cli`,** whose token is in `state/cli.token`, and only on the local socket. Known risk: with `bastion term input` and `bastion term attach`, any process of the user can type into any terminal with one command. ARCHITECTURE.md section 11 wants that path closed for agents. Part 1 has no agent and no approval. Before part 3 adds them, the settings of each agent must deny reads of `state/`, as section 11 says.
 13. **The app uses the system fonts** (SF Pro and SF Mono) where design 15 uses Inter and JetBrains Mono. No font file is bundled.
-14. **Not in part 1, against ARCHITECTURE.md:** the disk guard of section 4.5 (stop logs and refuse work below 30 GB) is only a warning of `pitwall doctor`. The one cap on the memory of all terminals of section 6, item 3, does not exist: each terminal holds one screen model with at most 5,000 lines of scrollback.
+14. **Not in part 1, against ARCHITECTURE.md:** the disk guard of section 4.5 (stop logs and refuse work below 30 GB) is only a warning of `bastion doctor`. The one cap on the memory of all terminals of section 6, item 3, does not exist: each terminal holds one screen model with at most 5,000 lines of scrollback.
 15. **A terminal log that cannot be written** (a full disk): the engine writes the cause to its log one time. The program keeps running, and its output is lost for viewers from that point.
-16. **The Local engine ends with the app.** In part 1 the Local engine is a child process of the app (ARCHITECTURE.md section 2), and the plan does not say what happens to it when the app crashes. An engine that lived on would hold the root, and the next start of the app could not start its own. So the app starts it with `--with-parent`, and the engine stops when the app is gone, in every case. The terminals of Local get a new shell at the next start of the app, with their history (7.7). This ends in part 2, when the Local engine becomes its own background service. (Done, card E32: on its standard root the Local engine is the LaunchAgent `dev.pitwall.local` with its Keeper `dev.pitwall.local.keeper`, and it lives on after the app. With `--root`, a try, it is still a child of the app with `--with-parent`.)
+16. **The Local engine ends with the app.** In part 1 the Local engine is a child process of the app (ARCHITECTURE.md section 2), and the plan does not say what happens to it when the app crashes. An engine that lived on would hold the root, and the next start of the app could not start its own. So the app starts it with `--with-parent`, and the engine stops when the app is gone, in every case. The terminals of Local get a new shell at the next start of the app, with their history (7.7). This ends in part 2, when the Local engine becomes its own background service. (Done, card E32: on its standard root the Local engine is the LaunchAgent `com.marclamy.bastion.local` with its Keeper `com.marclamy.bastion.local.keeper`, and it lives on after the app. With `--root`, a try, it is still a child of the app with `--with-parent`.)
 17. **The two known gaps of the snapshot wait** (7.6). A first fix of the scroll region for each screen broke the recording test and was taken out. A correct fix means a second copy of the region logic of the `vt100` crate in the mode tracker, for a case that no real program has shown. Fix the first when a real program shows a wrong scroll area after a reconnect, and the second when a view shows a line too low after a reset. The random test names every case.

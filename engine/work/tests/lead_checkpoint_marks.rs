@@ -5,8 +5,8 @@
 mod common;
 
 use common::{git, git_env, repo, write};
-use pitwall_protocol::pb::CheckpointKind;
-use pitwall_work::checkpoint::take;
+use bastion_protocol::pb::CheckpointKind;
+use bastion_work::checkpoint::take;
 
 // Review finding 4. More marked files than one command line held, each
 // with an edit of the same size, so that no size gives it away.

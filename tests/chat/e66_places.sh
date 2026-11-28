@@ -5,13 +5,13 @@
 #
 #   tests/chat/e66_places.sh [claude-config-dir]     KEEP=1 keeps the folder
 #
-# It makes a scratch git repository in $HOME/pitwall-e66-<pid>/repo (not in
+# It makes a scratch git repository in $HOME/bastion-e66-<pid>/repo (not in
 # a temp folder: the places are read up to the folder of the `.git` entry,
 # and a temp folder is not where projects live), puts a marker in each place,
 # and starts `claude` there with the flags of the engine (CONTRACTS-3.md 6.2,
 # engine/agent/src/claude/driver.rs). It writes only the `initialize` control
 # request, never a prompt. Each program of a place writes its own marker file
-# in $HOME/pitwall-e66-<pid>/markers, outside the repository.
+# in $HOME/bastion-e66-<pid>/markers, outside the repository.
 #
 # Run A: every place; once it is idle, a ConfigChange hook is written into
 #        .claude/settings.json, and the process is stopped.
@@ -33,7 +33,7 @@ kill_wait=2
 idle_wait=10
 
 config_dir="${1:-}"
-top="$HOME/pitwall-e66-$$"
+top="$HOME/bastion-e66-$$"
 repo="$top/repo"
 m="$top/markers"
 runs="$top/runs"
@@ -72,7 +72,7 @@ q commit -q -m first
 
 # Every marker name, once. Two places that share a name would make one
 # place look loaded because of the other.
-markers_a="hub_pitwall settings_sessionstart settings_env hooks_dir_script settings_statusline settings_sessionend
+markers_a="hub_bastion settings_sessionstart settings_env hooks_dir_script settings_statusline settings_sessionend
 hooks_dir_json local_sessionstart mcp_plain mcp_enabled skill_hook skill_bang command_bang agent_hook agent_mcp
 idle_configchange"
 markers_b="restart_sessionstart"
@@ -85,12 +85,12 @@ hook() { printf '{"hooks":[{"type":"command","command":"%s"}]}' "$1"; }
 
 # The stand-in of the hub (CONTRACTS-3.md 16.3): the engine always passes
 # one. It is a control: an MCP server of the command line starts at all.
-cat > "$top/bin/pitwall" <<EOF
+cat > "$top/bin/bastion" <<EOF
 #!/bin/sh
-$(touch_cmd hub_pitwall)
+$(touch_cmd hub_bastion)
 exit 1
 EOF
-chmod +x "$top/bin/pitwall"
+chmod +x "$top/bin/bastion"
 
 # $1: more events of the member `hooks`, each with a comma in front.
 # $2: one more SessionStart hook, with a comma in front.
@@ -180,10 +180,10 @@ for name in $(compgen -e | grep -E '^(CLAUDECODE|CLAUDE_CODE_.*)$' || true); do
     env_args+=(-u "$name")
 done
 [ -z "$config_dir" ] || env_args+=("CLAUDE_CONFIG_DIR=$config_dir")
-hub="{\"mcpServers\":{\"pitwall\":{\"type\":\"stdio\",\"command\":\"$top/bin/pitwall\",\"args\":[\"--root\",\"$top/root\",\"mcp\",\"--chat\",\"e66\"]}}}"
+hub="{\"mcpServers\":{\"bastion\":{\"type\":\"stdio\",\"command\":\"$top/bin/bastion\",\"args\":[\"--root\",\"$top/root\",\"mcp\",\"--chat\",\"e66\"]}}}"
 args=(--input-format stream-json --output-format stream-json --verbose --include-partial-messages
     --permission-prompt-tool stdio --append-system-prompt "You work in a scratch repository of a test."
-    --mcp-config "$hub" --allowedTools mcp__pitwall__workspace_info)
+    --mcp-config "$hub" --allowedTools mcp__bastion__workspace_info)
 
 # start <run>: the process leads its own group, as in the engine. Its stdin
 # is a FIFO on fd 3, its stdout and stderr are files that are never printed.
@@ -312,8 +312,8 @@ done
 echo
 row "place" "loaded at start" "marker"
 row "(control) --mcp-config hub entry, run A" "" ""
-marker A "  the command of the hub entry" hub_pitwall
-server "  its status" pitwall
+marker A "  the command of the hub entry" hub_bastion
+server "  its status" bastion
 marker A ".claude/settings.json hooks.SessionStart" settings_sessionstart
 marker A ".claude/settings.json env (seen by its hook)" settings_env
 if grep -qx settings_env "$runs/A/markers"; then

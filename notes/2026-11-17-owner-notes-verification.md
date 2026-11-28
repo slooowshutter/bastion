@@ -12,4 +12,4 @@ Answer: `docs/TODO.md` section 52 (it was 46 in the first draft; sections 46 to 
 
 > add all those desicions in the todo.md
 
-Answer: section 52.6 holds the four decisions. 1: the first step here is the `verify` skill and `REVIEW.md`. 2: the same loop goes into Pitwall for every project. 3: the pair review of section 33 is off by default everywhere, until the score of the reviewer shows that the pair finds more; question 4 of section 33 now says so. 4: yes to `proptest`, as a dev-dependency only; sections 47 and 49 no longer wait for the owner's yes. "Still to do for this list" is now section 53.
+Answer: section 52.6 holds the four decisions. 1: the first step here is the `verify` skill and `REVIEW.md`. 2: the same loop goes into Bastion for every project. 3: the pair review of section 33 is off by default everywhere, until the score of the reviewer shows that the pair finds more; question 4 of section 33 now says so. 4: yes to `proptest`, as a dev-dependency only; sections 47 and 49 no longer wait for the owner's yes. "Still to do for this list" is now section 53.

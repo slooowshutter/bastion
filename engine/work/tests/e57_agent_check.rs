@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::engine_world::EngineWorld;
-use pitwall_core::limits::{AGENT_STATUS_FRESH, CODEX_TESTED_VERSION, EVENT_NAME_MAX_BYTES, OPENCODE_TESTED_VERSION};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_work::agent_check::{StatusCache, agent_env, agent_status, engine_env, find_program, is_tested, version_of};
+use bastion_core::limits::{AGENT_STATUS_FRESH, CODEX_TESTED_VERSION, EVENT_NAME_MAX_BYTES, OPENCODE_TESTED_VERSION};
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_work::agent_check::{StatusCache, agent_env, agent_status, engine_env, find_program, is_tested, version_of};
 use serde_json::json;
 
 fn agent(agent_id: &str, kind: pb::AgentKind, flavor: &str, command: &[&str]) -> pb::Agent {

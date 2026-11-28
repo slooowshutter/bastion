@@ -50,7 +50,7 @@ Answer: yes, 8 of the 9, each a small change. The 5th, the check after a migrati
 
 > can you do them then pls
 
-Answer: the 8 fixes are made, with 4 new tests (`A1903RestartTrackTests.swift`). The engine's retry tests, clippy, and the Swift suites of PitwallKit, the Mac app and the iPhone app pass. The full gate did not run.
+Answer: the 8 fixes are made, with 4 new tests (`A1903RestartTrackTests.swift`). The engine's retry tests, clippy, and the Swift suites of BastionKit, the Mac app and the iPhone app pass. The full gate did not run.
 
 ## tf-9, 26 Nov 2026
 
@@ -62,4 +62,4 @@ Answer: the fixes are one commit, "Part 19: fixes of the review of 26 Nov", push
 
 > Merge the remote branch (develop) into your branch and resolve conflicts. Then, commit and push your changes.
 
-Answer: develop (part 18, part 13 and the code review fixes) is merged into part 19, with 14 files in conflict. Both sides' protocol arms are kept and `pitwall.pb.swift` is made again from the schema. Part 19's four commands got their rows in develop's new table of command rules. Develop's migration `0025_part18.sql` got its name in the record of migrations. Three tests that each side had written against the other's old numbers were brought up to date. The full gate passed but for those three tests, since fixed, and two Swift tests that failed under load and pass alone. Pushed to PR #141.
+Answer: develop (part 18, part 13 and the code review fixes) is merged into part 19, with 14 files in conflict. Both sides' protocol arms are kept and `bastion.pb.swift` is made again from the schema. Part 19's four commands got their rows in develop's new table of command rules. Develop's migration `0025_part18.sql` got its name in the record of migrations. Three tests that each side had written against the other's old numbers were brought up to date. The full gate passed but for those three tests, since fixed, and two Swift tests that failed under load and pass alone. Pushed to PR #141.

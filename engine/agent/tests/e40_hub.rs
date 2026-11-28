@@ -3,16 +3,16 @@
 
 use std::path::Path;
 
-use pitwall_agent::hub::{HubContext, SERVER_NAME, allowed_tools, handle, mcp_config};
+use bastion_agent::hub::{HubContext, SERVER_NAME, allowed_tools, handle, mcp_config};
 use serde_json::{Value, json};
 
 /// A workspace with a port and two shared folders.
 fn context() -> HubContext {
     HubContext {
         engine_build: "0.1.0+test".into(),
-        project: "Pitwall".into(),
+        project: "Bastion".into(),
         host: "Mac of the owner".into(),
-        folder: "/Users/owner/pitwall/workspaces/caracas".into(),
+        folder: "/Users/owner/bastion/workspaces/caracas".into(),
         branch: "caracas".into(),
         start_ref: "origin/main".into(),
         port: Some(3_000),
@@ -43,9 +43,9 @@ fn assert_error(value: &Value, id: Value, code: i64, message: &str) {
 }
 
 const INFO_TEXT: &str = "\
-project: Pitwall
+project: Bastion
 host: Mac of the owner
-folder: /Users/owner/pitwall/workspaces/caracas
+folder: /Users/owner/bastion/workspaces/caracas
 branch: caracas, made from origin/main
 ports: 3000 to 3009
 shared folders: data, var/cache
@@ -72,7 +72,7 @@ fn e40_initialize_answers_with_a_known_version_of_the_request() {
                 "result": {
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "pitwall", "version": "0.1.0+test"},
+                    "serverInfo": {"name": "bastion", "version": "0.1.0+test"},
                 },
             }),
             "{version}"
@@ -202,7 +202,7 @@ fn e40_workspace_info_leaves_out_what_the_workspace_does_not_have() {
     bare.shared.clear();
     assert_eq!(
         text_in(&bare),
-        "project: Pitwall\nhost: Mac of the owner\nfolder: /Users/owner/pitwall/workspaces/caracas\n\
+        "project: Bastion\nhost: Mac of the owner\nfolder: /Users/owner/bastion/workspaces/caracas\n\
          branch: caracas, made from origin/main\nattachments: .context/attachments/"
     );
 
@@ -221,8 +221,8 @@ fn e40_an_unknown_tool_is_the_error_32602() {
     let value = reply(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"delete_everything","arguments":{}}}"#);
     assert_error(&value, json!(4), -32602, "unknown tool delete_everything");
     // The name of another server's form is not known either.
-    let value = reply(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mcp__pitwall__workspace_info"}}"#);
-    assert_error(&value, json!(4), -32602, "unknown tool mcp__pitwall__workspace_info");
+    let value = reply(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mcp__bastion__workspace_info"}}"#);
+    assert_error(&value, json!(4), -32602, "unknown tool mcp__bastion__workspace_info");
     // No name.
     for message in [
         r#"{"jsonrpc":"2.0","id":4,"method":"tools/call"}"#,
@@ -269,8 +269,8 @@ fn e40_a_message_with_no_method_is_the_error_32600() {
 #[test]
 fn e40_mcp_config_is_json_with_the_args_in_order() {
     let config = mcp_config(
-        Path::new("/opt/pitwall/bin/pitwall"),
-        Path::new("/opt/pitwall"),
+        Path::new("/opt/bastion/bin/bastion"),
+        Path::new("/opt/bastion"),
         "11111111-1111-4111-8111-111111111111",
     );
     assert!(!config.contains('\n'), "one line: {config:?}");
@@ -279,28 +279,28 @@ fn e40_mcp_config_is_json_with_the_args_in_order() {
         value,
         json!({
             "mcpServers": {
-                "pitwall": {
+                "bastion": {
                     "type": "stdio",
-                    "command": "/opt/pitwall/bin/pitwall",
-                    "args": ["--root", "/opt/pitwall", "mcp", "--chat", "11111111-1111-4111-8111-111111111111"],
+                    "command": "/opt/bastion/bin/bastion",
+                    "args": ["--root", "/opt/bastion", "mcp", "--chat", "11111111-1111-4111-8111-111111111111"],
                 },
             },
         })
     );
-    assert_eq!(SERVER_NAME, "pitwall");
+    assert_eq!(SERVER_NAME, "bastion");
 
     // A path of an app bundle, with a space, a quote and a backslash.
-    let tool = "/Applications/Pit \"wall\".app/Contents/Helpers/pitwall";
-    let root = "/Users/the owner/back\\slash/.pitwall";
+    let tool = "/Applications/Pit \"wall\".app/Contents/Helpers/bastion";
+    let root = "/Users/the owner/back\\slash/.bastion";
     let value: Value = serde_json::from_str(&mcp_config(Path::new(tool), Path::new(root), "chat")).expect("valid JSON");
-    assert_eq!(value["mcpServers"]["pitwall"]["command"], tool);
+    assert_eq!(value["mcpServers"]["bastion"]["command"], tool);
     assert_eq!(
-        value["mcpServers"]["pitwall"]["args"],
+        value["mcpServers"]["bastion"]["args"],
         json!(["--root", root, "mcp", "--chat", "chat"])
     );
 }
 
 #[test]
 fn e40_allowed_tools_names_the_tool_as_the_agent_does() {
-    assert_eq!(allowed_tools(), "mcp__pitwall");
+    assert_eq!(allowed_tools(), "mcp__bastion");
 }

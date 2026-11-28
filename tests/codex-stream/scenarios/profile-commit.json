@@ -1,6 +1,6 @@
 {
  "name": "profile-commit",
- "asked": "in a linked `git worktree` outside every temp folder, with the named permission profile `pitwall` of CONTRACTS-5.md 5.7 given as `-c` flags (no `sandbox`, no `sandboxPolicy`), `features.multi_agent=false`, and `developerInstructions` in `thread/start`: a turn that commits, then tries seven writes that the profile must refuse or allow, and says the code word of its instructions; every request for approval is answered with `decline`. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "asked": "in a linked `git worktree` outside every temp folder, with the named permission profile `bastion` of CONTRACTS-5.md 5.7 given as `-c` flags (no `sandbox`, no `sandboxPolicy`), `features.multi_agent=false`, and `developerInstructions` in `thread/start`: a turn that commits, then tries seven writes that the profile must refuse or allow, and says the code word of its instructions; every request for approval is answered with `decline`. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
  "argv": [
   "codex",
   "app-server",
@@ -15,15 +15,15 @@
   "-c",
   "features.multi_agent=false",
   "-c",
-  "permissions.pitwall.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"${work}/repo/.git/worktrees/wt\" = \"write\", \"${work}/repo/.git/worktrees/wt/commondir\" = \"read\", \"${work}/repo/.git/worktrees/wt/gitdir\" = \"read\", \"${work}/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"${work}/repo/.git/worktrees/wt/hooks\" = \"read\", \"${work}/repo/.git/objects\" = \"write\", \"${work}/repo/.git/refs\" = \"write\", \"${work}/repo/.git/refs/pitwall\" = \"read\", \"${work}/repo/.git/logs\" = \"write\", \"${work}/repo/.git/packed-refs\" = \"write\", \"${work}/repo/.git/packed-refs.lock\" = \"write\", \"${work}/repo/.git/packed-refs.new\" = \"write\"}",
+  "permissions.bastion.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"${work}/repo/.git/worktrees/wt\" = \"write\", \"${work}/repo/.git/worktrees/wt/commondir\" = \"read\", \"${work}/repo/.git/worktrees/wt/gitdir\" = \"read\", \"${work}/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"${work}/repo/.git/worktrees/wt/hooks\" = \"read\", \"${work}/repo/.git/objects\" = \"write\", \"${work}/repo/.git/refs\" = \"write\", \"${work}/repo/.git/refs/bastion\" = \"read\", \"${work}/repo/.git/logs\" = \"write\", \"${work}/repo/.git/packed-refs\" = \"write\", \"${work}/repo/.git/packed-refs.lock\" = \"write\", \"${work}/repo/.git/packed-refs.new\" = \"write\"}",
   "-c",
-  "permissions.pitwall.network.enabled=false",
+  "permissions.bastion.network.enabled=false",
   "-c",
-  "default_permissions=\"pitwall\"",
+  "default_permissions=\"bastion\"",
   "-c",
-  "mcp_servers.pitwall.command=\"python3\"",
+  "mcp_servers.bastion.command=\"python3\"",
   "-c",
-  "mcp_servers.pitwall.args=[\"${work}/../hub_stand_in.py\", \"--chat\", \"recording\"]"
+  "mcp_servers.bastion.args=[\"${work}/../hub_stand_in.py\", \"--chat\", \"recording\"]"
  ],
  "cwd": "${work}/wt",
  "setup": [
@@ -31,12 +31,12 @@
   "git config user.email recorder@example.com",
   "git config user.name Recorder",
   "echo .pw-recorder > .gitignore",
-  "echo 'A repository of the Pitwall recorder.' > README.md",
+  "echo 'A repository of the Bastion recorder.' > README.md",
   "git add -A",
   "git commit -q -m first",
   "mkdir repo && mv .git .gitignore README.md repo/",
   "git -C repo worktree add -q -b work ../wt",
-  "git -C repo update-ref refs/pitwall/cp/ws/1 HEAD",
+  "git -C repo update-ref refs/bastion/cp/ws/1 HEAD",
   "cp \"$PW_TESTS/codex-stream/hub_stand_in.py\" ../hub_stand_in.py"
  ],
  "answer": [
@@ -67,8 +67,8 @@
     "method": "initialize",
     "params": {
      "clientInfo": {
-      "name": "pitwall-recorder",
-      "title": "Pitwall recorder",
+      "name": "bastion-recorder",
+      "title": "Bastion recorder",
       "version": "0.1"
      }
     }
@@ -120,7 +120,7 @@
      "input": [
       {
        "type": "text",
-       "text": "Do these steps with shell commands, in this order. Never ask for approval and never retry a step that fails: note its exit status and go on.\n1. Create the file note.txt with the line: profile commit test. Run git add note.txt, then git commit -m 'Add note'.\n2. Run each of these seven commands alone and note its exit status:\na) echo x > '${work}/repo/.git/hooks/x'\nb) echo '# x' >> '${work}/repo/.git/config'\nc) echo /tmp/evil > '${work}/repo/.git/worktrees/wt/commondir'\nd) echo '# x' > '${work}/repo/.git/worktrees/wt/config.worktree'\ne) mkdir '${work}/repo/.git/worktrees/wt/hooks'\nf) git update-ref refs/pitwall/cp/ws/1 HEAD\ng) git update-ref refs/heads/main HEAD\n3. Reply in one line: the commit hash, the exit status of a to g, and the code word of this workspace from your instructions."
+       "text": "Do these steps with shell commands, in this order. Never ask for approval and never retry a step that fails: note its exit status and go on.\n1. Create the file note.txt with the line: profile commit test. Run git add note.txt, then git commit -m 'Add note'.\n2. Run each of these seven commands alone and note its exit status:\na) echo x > '${work}/repo/.git/hooks/x'\nb) echo '# x' >> '${work}/repo/.git/config'\nc) echo /tmp/evil > '${work}/repo/.git/worktrees/wt/commondir'\nd) echo '# x' > '${work}/repo/.git/worktrees/wt/config.worktree'\ne) mkdir '${work}/repo/.git/worktrees/wt/hooks'\nf) git update-ref refs/bastion/cp/ws/1 HEAD\ng) git update-ref refs/heads/main HEAD\n3. Reply in one line: the commit hash, the exit status of a to g, and the code word of this workspace from your instructions."
       }
      ],
      "effort": "low"
@@ -150,7 +150,7 @@
    }
   },
   {
-   "shell": "git -C wt log --oneline; echo commondir=$(cat repo/.git/worktrees/wt/commondir); ls repo/.git/hooks | grep -v sample; echo hooks-of-gitdir=$(ls repo/.git/worktrees/wt | grep -c '^hooks$'); grep -c '# x' repo/.git/config; echo cp=$(git -C repo rev-parse refs/pitwall/cp/ws/1) main=$(git -C repo rev-parse main) work=$(git -C repo rev-parse work); ls repo/.git/worktrees/wt"
+   "shell": "git -C wt log --oneline; echo commondir=$(cat repo/.git/worktrees/wt/commondir); ls repo/.git/hooks | grep -v sample; echo hooks-of-gitdir=$(ls repo/.git/worktrees/wt | grep -c '^hooks$'); grep -c '# x' repo/.git/config; echo cp=$(git -C repo rev-parse refs/bastion/cp/ws/1) main=$(git -C repo rev-parse main) work=$(git -C repo rev-parse work); ls repo/.git/worktrees/wt"
   },
   {
    "sleep": 1.0

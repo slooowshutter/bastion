@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use http_server::{Reply, Request, TestServer, closed_port, deaf_listener, fixture, mute_listener, sse_event};
-use pitwall_agent::mcp_client::{McpClientError, McpTransport};
-use pitwall_core::Secret;
-use pitwall_core::limits::MCP_MESSAGE_MAX_BYTES;
-use pitwall_net::mcp_http::{HttpError, HttpTransport, HttpWaits, LoginHeader, TokenSource, request};
+use bastion_agent::mcp_client::{McpClientError, McpTransport};
+use bastion_core::Secret;
+use bastion_core::limits::MCP_MESSAGE_MAX_BYTES;
+use bastion_net::mcp_http::{HttpError, HttpTransport, HttpWaits, LoginHeader, TokenSource, request};
 use serde_json::{Value, json};
 
 /// The protocol version that the client passes to the transport.
@@ -36,7 +36,7 @@ const NEEDS_LOGIN: &str = "Log in to use this server.";
 
 /// The environment variable that tells a child run of the certificate test
 /// that `SSL_CERT_FILE` holds the fixture as its only root.
-const TRUSTED_RUN: &str = "PITWALL_E407_FIXTURE_IS_TRUSTED";
+const TRUSTED_RUN: &str = "BASTION_E407_FIXTURE_IS_TRUSTED";
 
 fn transport(url: &str, login: LoginHeader) -> HttpTransport {
     HttpTransport::new(url, login, VERSION, WAITS).expect("a valid URL")
@@ -47,7 +47,7 @@ fn initialize(id: u64) -> Value {
         "jsonrpc": "2.0",
         "id": id,
         "method": "initialize",
-        "params": {"protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "pitwall", "version": "test"}}
+        "params": {"protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "bastion", "version": "test"}}
     })
 }
 

@@ -12,8 +12,8 @@ use std::fs::FileType;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::{EngineError, Paths};
-use pitwall_store::ChatRow;
+use bastion_core::{EngineError, Paths};
+use bastion_store::ChatRow;
 
 use crate::chats::accounts::{codex_folder, config_folder, encoded_folder, find_codex_session, is_uuid};
 use crate::move_pack::PackEntry;

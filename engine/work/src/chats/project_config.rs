@@ -23,19 +23,19 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pitwall_agent::acp::wire::opencode_config_plain;
-use pitwall_agent::codex::side::{codex_config_plain, codex_server_lines};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_agent::acp::wire::opencode_config_plain;
+use bastion_agent::codex::side::{codex_config_plain, codex_server_lines};
+use bastion_core::EngineError;
+use bastion_core::limits::{
     FILE_READ_MAX_BYTES, PROJECT_CONFIG_FILE_MAX_BYTES, PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_SHOW_BYTES, PROJECT_CONFIG_TOTAL_MAX_BYTES,
 };
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::ProjectRow;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::ProjectRow;
 use prost::Message;
 
-use pitwall_agent::decode::AgentKind;
+use bastion_agent::decode::AgentKind;
 
 use super::Failed;
 use crate::config_digest::{ConfigEntry, EntryKind, project_config_digest};
@@ -1328,7 +1328,7 @@ fn unsearchable(folder: &Path) -> bool {
 
 /// The output of a tool is cut: its start may be gone (`ToolRun`).
 fn cut(text: &str) -> bool {
-    text.len() >= pitwall_core::limits::TOOL_OUTPUT_MAX_BYTES
+    text.len() >= bastion_core::limits::TOOL_OUTPUT_MAX_BYTES
 }
 
 /// The look ended with the status 1 of `find` and its errors on stderr: it
@@ -2199,7 +2199,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitwall_core::limits::TOOL_TIMEOUT;
+    use bastion_core::limits::TOOL_TIMEOUT;
     use serde_json::json;
 
     const HOOKS: &str = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch x"}]}]}}"#;

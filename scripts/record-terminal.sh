@@ -15,7 +15,7 @@ set -euo pipefail
 name="$1"; cols="$2"; rows="$3"; keys="$4"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/tests/fixtures/recordings"
-sock="pitwall-rec-$$"
+sock="bastion-rec-$$"
 work="$(mktemp -d)"
 mkdir -p "$out"
 : > "$out/$name.bin"

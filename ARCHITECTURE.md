@@ -1,24 +1,24 @@
-# Pitwall: technical design
+# Bastion: technical design
 
 Companion to [PLAN.md](PLAN.md). Date: 10 Nov 2026, changed on 11 Nov 2026 (sections 19 to 22, and the fixes that they need in the older sections). Status: design only. Nothing is built. The build steps are in [IMPLEMENTATION.md](IMPLEMENTATION.md).
 
-Names: `pitwalld` is the engine (host daemon). `pitwall` is its command-line tool. The "Keeper" is a helper that holds terminals open. "Pitwall" is a working name.
+Names: `bastiond` is the engine (host daemon). `bastion` is its command-line tool. The "Keeper" is a helper that holds terminals open. "Bastion" is a working name.
 
 Evidence: each choice comes from a report in [research/](research/). Five review reports in [review/](review/) corrected this design. Section 17 lists what is still unproven. Section 18 lists facts in the research reports that the reviews corrected.
 
 ## 1. System overview
 
 ```
-Mac app (Swift) ──local socket──────────────►  pitwalld --role local   (laptop)
+Mac app (Swift) ──local socket──────────────►  bastiond --role local   (laptop)
       │
-      └─────────WebSocket on Tailscale──────►  pitwalld --role host    (home Mac)
+      └─────────WebSocket on Tailscale──────►  bastiond --role host    (home Mac)
                                                   ├─ shells and agent screens in PTYs
                                                   ├─ Keeper (separate job, holds the PTYs open)    part 2
                                                   └─ claude in stream mode, one for each chat      part 3
 iPhone app (later) ── same protocol ────────►  any host
 ```
 
-- A **host** is a machine that runs `pitwalld`. The laptop is the host named "Local".
+- A **host** is a machine that runs `bastiond`. The laptop is the host named "Local".
 - A **client** holds no work.
 - A client can connect to several hosts. Each host is the only source of truth for its own workspaces.
 - There is no central server, no cloud relay, no Redis and no Kafka.
@@ -58,7 +58,7 @@ The code lives in this repository, beside the plan.
 proto/        .proto files, the single schema source
 engine/       Rust workspace: protocol, core, term, agents, work, net, keeper, cli
 apple/
-  PitwallKit/ Swift package: protocol codec, models, stores, transport, shared SwiftUI views
+  BastionKit/ Swift package: protocol codec, models, stores, transport, shared SwiftUI views
   MacApp/     AppKit shell and the heavy views
 tests/        conformance suite, terminal recordings, agent contract suite
 scripts/      gate.sh and the tools of the build
@@ -88,7 +88,7 @@ One binary, two roles. `--role host` runs on the home Mac. `--role local` ships 
 - Every shell and every agent runs in its own session and process group.
 - The engine identifies a process by its ID plus its start time, never by name.
 - "Stop" sends an interrupt, then a terminate signal to the group, then a kill after a grace period.
-- Rescue path: `pitwall term attach <id>` from an SSH session shows a terminal with no app. The owner builds the app with the app, so he needs a way in when the app is broken.
+- Rescue path: `bastion term attach <id>` from an SSH session shows a terminal with no app. The owner builds the app with the app, so he needs a way in when the app is broken.
 
 ### 4.2 The Keeper (part 2)
 
@@ -116,7 +116,7 @@ Why not "replace the engine in place" (`execve` with open descriptors), which re
 
 - A LaunchAgent in the logged-in desktop session. Not a LaunchDaemon and not a process started from SSH.
 - Reason: the Claude login lives in the login Keychain. A process started from SSH finds the Keychain locked, and Claude Code then writes a plaintext login file. Xcode, the Simulator and permission prompts also need the desktop session.
-- Rule: every agent descends from the LaunchAgent. The `pitwall` tool over SSH only sends requests to the engine.
+- Rule: every agent descends from the LaunchAgent. The `bastion` tool over SSH only sends requests to the engine.
 - The binary sits at one fixed path and is replaced by rename, signed with the same identity each time. A changed path can lose macOS permission grants.
 - Key plist values: `KeepAlive` on failure, `ProcessType` `Interactive` (the default throttles CPU and disk for all children), a raised file limit, session type `Aqua`. The full plist is in `research/04-host-daemon.md`.
 - CI on the same Mac: measure the effect first. Then, if needed, run agent process trees at a lower priority.
@@ -128,8 +128,8 @@ Two places. The owner chooses the first one. The second one is fixed and the sam
 ```
 <projects folder>/<project>/   main clone, master .env files, shared folders
                                the owner's Macs: ~/Documents/Code/<project>
-/opt/pitwall/                  owned by the user, one `sudo` command at install
-  bin/pitwalld                 fixed path
+/opt/bastion/                  owned by the user, one `sudo` command at install
+  bin/bastiond                 fixed path
   w/<workspaceID>/             one worktree for each workspace
   state/                       database, terminal logs, chat journals, uploads,
                                gh/<loginID>/, context/<workspaceID>/, archive/<workspaceID>/
@@ -139,11 +139,11 @@ Two places. The owner chooses the first one. The second one is fixed and the sam
 - The engine refuses a project folder that iCloud syncs, and a host with iCloud "Desktop & Documents" on. Reason: the incident of 10 Nov 2026. The check itself is not designed yet (section 17).
 - A LaunchAgent that reads `~/Documents` needs the macOS permission for that folder one time. `/opt` needs none.
 - Worktrees never live in `~/Documents`. `/opt` on macOS is on the data volume, and Spotlight does not index it. Finder hides it, and Time Machine includes it.
-- For people: the engine sets each terminal title to the workspace name and keeps links at `~/pitwall/<project>/<name>`.
+- For people: the engine sets each terminal title to the workspace name and keeps links at `~/bastion/<project>/<name>`.
 - Worktrees use relative links (`git worktree add --relative-paths`).
 - IDs for hosts, projects, workspaces, chats and terminals are random. The origin URL of a project is a field, not its ID, because a new project can have no origin. The engine matches a project on two hosts by its normalized origin URL, or by a choice of the owner when it has none.
 - With the fixed root, the session folder of Claude Code for a workspace has the same name on every host. All worktrees of a project share one memory folder, named after the path of the main clone. That path is the same on each of the owner's Macs when the user name is the same. On a Linux host it differs: part 8.
-- Fallback without `sudo`: `~/.pitwall`. A host on the fallback root cannot take a moved chat without stale paths.
+- Fallback without `sudo`: `~/.bastion`. A host on the fallback root cannot take a moved chat without stale paths.
 
 ### 4.5 Storage
 
@@ -155,13 +155,13 @@ Two places. The owner chooses the first one. The second one is fixed and the sam
 | Engine chat journal (part 3) | Raw agent frames in segment files, without the partial stream frames. An index in SQLite, no second copy of the content | Always |
 | Command dedupe table (part 3) | SQLite | 7 days |
 | Usage ledger (part 3): `usage_turn`, `tool_call`, `limit_sample` | SQLite. Derived from the journal, no content. See section 21 | Always |
-| Checkpoints (part 3) | Hidden refs in the git folder of the project: `refs/pitwall/cp/<workspaceID>/<n>`. See section 22 | Always by default. A setting removes old ones |
+| Checkpoints (part 3) | Hidden refs in the git folder of the project: `refs/bastion/cp/<workspaceID>/<n>`. See section 22 | Always by default. A setting removes old ones |
 | `.context` of an archived workspace, and files kept at archive | `state/context/<workspaceID>/`, `state/archive/<workspaceID>/` | Until the owner deletes the workspace |
 
 - **Terminal log limit:** 256 MiB for each terminal each day (owner decision 9). Above that the log keeps the start and the end of the day and writes a mark.
 - **Disk guard:** below 30 GB free, the engine stops terminal logs, refuses new workspaces and alerts. Below 10 GB, it pauses agents at the next turn boundary.
 - **Growth:** a review estimate from the owner's numbers is 220 to 300 GB each year before terminal logs. Most of it is agent transcripts and the `.context` folders of archived workspaces.
-- **Purge:** `pitwall purge --terminal <id>` or `--chat <id>` removes logs after a typed confirmation. Logs keep every secret that reached a screen. This is the only delete in the product.
+- **Purge:** `bastion purge --terminal <id>` or `--chat <id>` removes logs after a typed confirmation. Logs keep every secret that reached a screen. This is the only delete in the product.
 - **SQLite:** the engine bundles SQLite 3.51.3 or later. The macOS system SQLite on 26.6.2 is 3.51.0, inside the range of a WAL bug (3.7.0 through 3.51.2).
 - **Build caches:** archive also removes the Xcode DerivedData folder that belongs to the archived worktree. It is a cache, not work.
 - **Backup:** uncommitted work has one copy. The tool and the target disk are open until the home Mac is inspected. The default is Time Machine to an external disk, with `node_modules` and caches excluded.
@@ -172,7 +172,7 @@ Two places. The owner chooses the first one. The second one is fixed and the sam
 
 - One WebSocket for each host on the tailnet. A local socket for "Local", with the same messages.
 - Every message is one binary WebSocket frame: binary protobuf. Terminal bytes use a 16-byte header and raw bytes.
-- `pitwall frames --json` prints a frame as JSON for people and agents. Only this tool uses a JSON mapper.
+- `bastion frames --json` prints a frame as JSON for people and agents. Only this tool uses a JSON mapper.
 - Vendor payloads (tool inputs, raw agent frames) travel in a `bytes` field that holds the original JSON.
 - A terminal frame is 64 KiB at most. A message is 1 MiB at most.
 - No compression. No extra sockets at first.
@@ -251,7 +251,7 @@ The agent is the official `claude` or `codex` screen in a PTY tab. This is ordin
 - **Images:** a paste or a drop on a host terminal uploads the file to the workspace and types its path. A paste inside `claude` on the host would read the host's clipboard, not the laptop's.
 - **Reopen on account B:** the app closes the tab and starts `claude --resume <id>` with the other account folder. One click, with a confirmation.
 - **Phone:** a chat in a terminal tab can start with Claude's Remote Control, so the Claude phone app can read it, send a message and answer a prompt. Anthropic stores the transcript while connected. The docs describe Remote Control for interactive sessions and its server mode only, so a chat in stream mode has no phone path yet.
-- **Links:** engine terminals set `BROWSER` to a `pitwall open-url` command, so a URL opens on the laptop. A `localhost` link is rewritten to the host's tailnet name.
+- **Links:** engine terminals set `BROWSER` to a `bastion open-url` command, so a URL opens on the laptop. A `localhost` link is rewritten to the host's tailnet name.
 - **Versions:** the owner's installed `claude` and `codex`, as today.
 
 ### 7.2 Part 3: the chat screen (the main path)
@@ -278,7 +278,7 @@ The engine has its own event model (session, turn, item, approval, tasks, usage,
 - A live process uses 0.25 to 0.85 GB.
 - Every chat has "Open in a terminal". Turns made there are in the transcript and the terminal log, not in the engine journal. The chat shows a marker.
 - An API key is an option for a chat. Max and Ultra plans include a monthly API credit (100 and 200 USD) for `claude -p` with a key from the linked Console organization. How Anthropic bills a run from this app is not known.
-- Version: one pinned path and the auto-updater off for the chat driver. `pitwall agents update` runs the contract suite on a new version and then switches. Why no nightly promotion: for one user a manual command is sufficient, and a nightly job is one more part to keep alive. Two rules cover the gaps. "Open in a terminal" starts the pinned binary, so a newer `claude` never writes a transcript that the pinned one must resume. The app shows a notice when the pin is 14 days behind the vendor's `stable` release. The suite checks start, streaming, allow, deny, interrupt, model change, image, resume, and the four things that bare mode removes.
+- Version: one pinned path and the auto-updater off for the chat driver. `bastion agents update` runs the contract suite on a new version and then switches. Why no nightly promotion: for one user a manual command is sufficient, and a nightly job is one more part to keep alive. Two rules cover the gaps. "Open in a terminal" starts the pinned binary, so a newer `claude` never writes a transcript that the pinned one must resume. The app shows a notice when the pin is 14 days behind the vendor's `stable` release. The suite checks start, streaming, allow, deny, interrupt, model change, image, resume, and the four things that bare mode removes.
 
 **Codex:** stays in a terminal tab until part 5. The chat driver is then `codex app-server` over stdio, with types generated by `codex app-server generate-json-schema`. Known trap: the Codex sandbox makes the git folder of a linked worktree read-only, so `git commit` can need an approval.
 
@@ -326,7 +326,7 @@ Section 22 has the life of a project and of a workspace: add, create, copy list,
 
 ## 10. The Mac app
 
-- **Modules:** `PitwallKit` has no AppKit import, so the iPhone app can use it. `MacApp` holds the AppKit shell.
+- **Modules:** `BastionKit` has no AppKit import, so the iPhone app can use it. `MacApp` holds the AppKit shell.
 - **Heavy views are AppKit:** sidebar and file tree (`NSOutlineView`), code and diff (own `CodeView` on `NSTextView` with tree-sitter), terminal (SwiftTerm with Metal), and the chat list (`NSTableView` of blocks, one row for each paragraph, code block or tool card).
 - **Chat list risk:** only the last block changes while text streams, with one update for each display frame. A web view is the fallback for that pane if the test fails.
 - **State:** a connection actor owns the socket and the positions. Stores are small. Events apply through pure functions, so replay tests are simple. Terminal bytes go from the socket directly to the terminal.
@@ -341,7 +341,7 @@ Section 22 has the life of a project and of a workspace: add, create, copy list,
 - **Listeners:** the tailnet addresses and one local socket. Never `0.0.0.0` and never a loopback TCP port.
 - **Until the iPhone app:** the engine asks Tailscale who the peer is, accepts only the owner's devices, and checks one random token for each device. The token is made over SSH and kept in the laptop Keychain. The CI user cannot read it.
 - **Browser attacks:** the engine rejects any request with an `Origin` header and checks the `Host` header.
-- **Host socket:** approval answers, terminal input and device commands need the device token on the local socket too. Agent settings deny reads of `/opt/pitwall/state`. This is not a boundary. It removes the one-command path for an agent to answer its own approval request.
+- **Host socket:** approval answers, terminal input and device commands need the device token on the local socket too. Agent settings deny reads of `/opt/bastion/state`. This is not a boundary. It removes the one-command path for an agent to answer its own approval request.
 - **Lost laptop:** remove it from the tailnet in the Tailscale admin console. Then revoke its token.
 - **The client treats host data as untrusted:** limits on clipboard escape sequences and links. Before the client gives a host string to a local program, it checks the host name against the endpoint record and the path against the fixed root.
 - **With the iPhone app:** a P-256 key in the Secure Enclave for each device, a pinned host key, and pairing by approval.
@@ -394,7 +394,7 @@ Mac work stays on a Mac. Cheapest cloud Mac found: about 149 EUR or USD each mon
 4. FileVault on (owner decision 10). A reboot then needs an unlock and a desktop login. Planned restarts use `fdesetup authrestart`.
 5. The same Claude setup as on the laptop: account folders, links, settings, skills, plugins, memory.
 6. One login for each account, Codex and `gh`, in an engine terminal.
-7. `pitwall doctor` reports Keychain state, logins, free disk, terminal count and power settings.
+7. `bastion doctor` reports Keychain state, logins, free disk, terminal count and power settings.
 
 **Migration (part 6):**
 
@@ -638,7 +638,7 @@ This section replaces two field lists in `research/02-agent-integration.md`, sec
 - The raw network requests of an agent on a subscription login. It needs a proxy between the agent and the vendor, and section 15 forbids it. For an API key or an OpenAI-compatible address it is possible (owner decision B15, default off).
 - An agent that the owner starts by hand in a terminal tab (owner decision B16). The transcript files of Claude Code hold the usage of such a run, so it can be added.
 
-**Privacy.** The three tables hold numbers and names. The journal holds prompts and tool output, secrets included. `pitwall purge --chat` removes them (section 4.5).
+**Privacy.** The three tables hold numbers and names. The journal holds prompts and tool output, secrets included. `bastion purge --chat` removes them (section 4.5).
 
 ## 22. Projects, workspaces and files on disk (added 11 Nov 2026)
 
@@ -674,11 +674,11 @@ Workspace states: `creating`, `ready`, `archiving`, `archived`, `restoring`, `mo
 The steps run in this order. A failure stops at its step, and the state says which one.
 
 1. **Name.** A random entry of a list of 250 city names that ships with the engine. The list is written for this product, from public data. A name that the project used before gets `-2`, `-3`. The branch is `<branchPrefix><name>`. `branchPrefix` is empty by default. If the branch exists in the clone or on origin, the engine takes the next number. No LLM request names anything.
-2. **Worktree.** `git fetch origin <start>`, then `git worktree add --relative-paths -b <branch> /opt/pitwall/w/<id> <startRef>`. The start is the base branch of the project by default. At creation the owner can pick an existing branch, a PR (its head ref) or the branch of another workspace.
+2. **Worktree.** `git fetch origin <start>`, then `git worktree add --relative-paths -b <branch> /opt/bastion/w/<id> <startRef>`. The start is the base branch of the project by default. At creation the owner can pick an existing branch, a PR (its head ref) or the branch of another workspace.
 3. **Copy list.** Each file of the main folder that matches `copyList` is copied to the same relative path. The copy never replaces a file that git tracks, and never follows a link out of the main folder.
 4. **Shared folders.** For each entry of `sharedFolders`, the engine makes the real folder in the main folder if it is missing, and a symbolic link at the same relative path in the worktree. It adds the path to the exclude file with no slash at the end, because git sees a link as a file. If git tracks that path, the engine refuses and reports it.
 5. **`.context`.** The engine makes `.context/` in the worktree. `.context/` is in `info/exclude` of the common git folder, written one time for each project. The `.gitignore` of the project is never touched.
-6. **Environment.** Every process that the engine starts in the workspace gets `PITWALL_PORT`, `PITWALL_WORKSPACE`, `PITWALL_PROJECT_ROOT` and `PITWALL_BASE_BRANCH`. `portBase` is the first free block of 10 ports from 41000 up, and `PITWALL_PORT` is its first port. These four names are a contract.
+6. **Environment.** Every process that the engine starts in the workspace gets `BASTION_PORT`, `BASTION_WORKSPACE`, `BASTION_PROJECT_ROOT` and `BASTION_BASE_BRANCH`. `portBase` is the first free block of 10 ports from 41000 up, and `BASTION_PORT` is its first port. These four names are a contract.
 7. **Setup command.** If the project has one, it runs in a terminal named "Setup" in the worktree. A failure shows in that tab. It does not block the chat.
 8. The state becomes `ready`.
 
@@ -691,7 +691,7 @@ One short text, in this product's own words, given through the adapter of each a
 - The folder is a git worktree on branch X, made from Y.
 - `.context/` is for notes, plans and files that must not be committed. Files that the owner attached are in `.context/attachments/`.
 - These paths are shared with every workspace of the project: the list. A change there is a change for all of them.
-- A dev server must listen on `$PITWALL_PORT`.
+- A dev server must listen on `$BASTION_PORT`.
 
 **Attachments.** The client uploads a pasted image or file. The engine writes it to `.context/attachments/<id>/<name>`. The prompt carries the relative path, and also the image itself for an agent that takes images.
 
@@ -699,7 +699,7 @@ The chat is not copied into `.context`. It is in the journal (section 4.5).
 
 ### 22.4 Checkpoints (B7)
 
-A checkpoint is a commit that no branch points at. It is in the git folder of the project, under `refs/pitwall/cp/<workspaceID>/<n>`. It is never pushed.
+A checkpoint is a commit that no branch points at. It is in the git folder of the project, under `refs/bastion/cp/<workspaceID>/<n>`. It is never pushed.
 
 - **When:** before the engine gives a prompt to an agent, and at the end of each turn. Also before a restore, an archive and a move.
 - **How:** with a temporary index file, so the index, the branch and `git status` of the owner do not change.
@@ -763,7 +763,7 @@ A workspace lives on one host at a time. This is a first design. Part 8 complete
 
 1. **Source:** stop the agents at a turn boundary, take a checkpoint.
 2. **What travels:** the checkpoint and its branch as a `git bundle` with only the objects that origin does not have, the files of the copy list, `.context`, and the transcript files of the chats. A shared folder travels only if the owner checks it, and the app shows its size first.
-3. **Target:** the project must exist there. The engine clones it from origin with the login of the organization, or makes it from the bundle when no origin exists. Then a worktree at the same `/opt/pitwall/w/<id>`, the files of the checkpoint, and the setup command.
+3. **Target:** the project must exist there. The engine clones it from origin with the login of the organization, or makes it from the bundle when no origin exists. Then a worktree at the same `/opt/bastion/w/<id>`, the files of the checkpoint, and the setup command.
 4. The workspace keeps its ID. On the source it has the state `moved` and is read-only until the owner removes it.
 5. **Take offline** is a move to the Local engine of the Mac in front of the owner. With no internet no agent runs. The owner edits in the app's editor and in Local terminals. **Send back** is the same move in the other direction.
 

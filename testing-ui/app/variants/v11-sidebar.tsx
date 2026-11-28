@@ -84,7 +84,7 @@ type IconPick = { glyph: string; color: string };
 /** Each project has a page icon, as a Notion page has: a glyph in one of Notion's colors. */
 const defaultIcons: Record<string, IconPick> = {
     fitfight: { glyph: "Trophy", color: "#CA9849" },
-    pitwall: { glyph: "Castle", color: "#5E9BDD" },
+    bastion: { glyph: "Castle", color: "#5E9BDD" },
     "voice-agent": { glyph: "AudioLines", color: "#A57BD9" },
     pitlane: { glyph: "Gauge", color: "#E0675F" },
     blend: { glyph: "Blend", color: "#D46A9F" },

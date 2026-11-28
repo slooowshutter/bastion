@@ -1,11 +1,11 @@
-//! Card E803a. `pitwall machine install` and `pitwall machine remove`
+//! Card E803a. `bastion machine install` and `bastion machine remove`
 //! (CONTRACTS-8.md 5.1 to 5.3, 4.5): the programs for the OS and arch of a
 //! machine and their `BUILD`, the renderer of the four service templates,
 //! the copy, the steps, and the credential line.
 //!
 //! The card adds the two unit templates of 5.3,
-//! `deploy/pitwall-engine.service.template` and
-//! `deploy/pitwall-keeper.service.template`, embedded with `include_str!`
+//! `deploy/bastion-engine.service.template` and
+//! `deploy/bastion-keeper.service.template`, embedded with `include_str!`
 //! beside `machine_ssh::ENGINE_PLIST` and the keeper plist.
 //!
 //! The token of the credential lives only in the SSH channel, in memory and
@@ -16,10 +16,10 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
-use pitwall_core::BUILD;
-use pitwall_core::limits::{MACHINE_STEP_TIMEOUT, TOOL_TIMEOUT};
-use pitwall_net::pairing::check_device_name;
-use pitwall_protocol::ids::{is_valid_id, new_id};
+use bastion_core::BUILD;
+use bastion_core::limits::{MACHINE_STEP_TIMEOUT, TOOL_TIMEOUT};
+use bastion_net::pairing::check_device_name;
+use bastion_protocol::ids::{is_valid_id, new_id};
 use serde::Serialize;
 
 use crate::machine::{CheckLine, NOT_CHECKED, Probed, clean, evaluate, local_tailscale, probe_with};
@@ -35,14 +35,14 @@ pub const KEEPER_PLIST: &str = include_str!("../../../deploy/keeper.plist.templa
 pub const STEPS: [&str; 5] = ["probe", "root", "copy", "install", "credential"];
 
 /// The two systemd units of 5.3.
-const ENGINE_UNIT: &str = include_str!("../../../deploy/pitwall-engine.service.template");
-const KEEPER_UNIT: &str = include_str!("../../../deploy/pitwall-keeper.service.template");
+const ENGINE_UNIT: &str = include_str!("../../../deploy/bastion-engine.service.template");
+const KEEPER_UNIT: &str = include_str!("../../../deploy/bastion-keeper.service.template");
 
-/// What `pitwall machine install` was given.
+/// What `bastion machine install` was given.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstallArgs {
     pub machine: MachineArgs,
-    /// The machine runs Pitwall already: the required checks of 4.1 rule 9.
+    /// The machine runs Bastion already: the required checks of 4.1 rule 9.
     pub update: bool,
     /// `--device-name`: step 5 runs and the credential line is written.
     pub device_name: Option<String>,
@@ -55,9 +55,9 @@ pub struct InstallArgs {
 /// The programs that go to a machine (5.1), checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramSet {
-    pub pitwalld: PathBuf,
-    pub pitwall: PathBuf,
-    /// Their build: the build of the tool (`pitwall_core::BUILD`).
+    pub bastiond: PathBuf,
+    pub bastion: PathBuf,
+    /// Their build: the build of the tool (`bastion_core::BUILD`).
     pub build: String,
 }
 
@@ -73,16 +73,16 @@ pub struct Services {
     pub keeper: String,
 }
 
-/// The label of a service (5.3): `dev.pitwall.engine` and
-/// `dev.pitwall.keeper` on a Mac, `pitwall-engine` and `pitwall-keeper` on
+/// The label of a service (5.3): `com.marclamy.bastion.engine` and
+/// `com.marclamy.bastion.keeper` on a Mac, `bastion-engine` and `bastion-keeper` on
 /// Linux (the units add `.service`), with `.<suffix>` (Mac) or `-<suffix>`
 /// (Linux) for a test install. `keeper` picks the Keeper's.
 pub fn label(os: &str, keeper: bool, suffix: &str) -> String {
     let role = if keeper { "keeper" } else { "engine" };
     let (base, separator) = if os == "macos" {
-        (format!("dev.pitwall.{role}"), '.')
+        (format!("com.marclamy.bastion.{role}"), '.')
     } else {
-        (format!("pitwall-{role}"), '-')
+        (format!("bastion-{role}"), '-')
     };
     if suffix.is_empty() {
         base
@@ -145,14 +145,14 @@ pub fn render_services(os: &str, target: &Target, home: &str) -> Services {
 }
 
 /// The programs for a machine of `os` and `arch` (5.1). `tool` is the path
-/// of this tool. macOS arm64: `pitwalld` and `pitwall` beside the tool, their
-/// build read with `--build` of that `pitwalld`. Linux arm64 and x86_64:
+/// of this tool. macOS arm64: `bastiond` and `bastion` beside the tool, their
+/// build read with `--build` of that `bastiond`. Linux arm64 and x86_64:
 /// `<the app bundle>/Contents/Resources/engines/linux-<arch>/` (the tool is
-/// `Contents/Helpers/pitwall`), their build the first line of the file
+/// `Contents/Helpers/bastion`), their build the first line of the file
 /// `BUILD` there (a Linux program cannot run on the Mac). `programs`
 /// replaces both with `<programs>/<os>-<arch>/` (`macos-arm64`,
 /// `linux-arm64`, `linux-x86_64`). A program that is missing, or a build
-/// that is not the tool's (`pitwall_core::BUILD`), is
+/// that is not the tool's (`bastion_core::BUILD`), is
 /// `MachineError::Options` with a text that names it.
 pub async fn programs_for(tool: &Path, programs: Option<&Path>, os: &str, arch: &str) -> Result<ProgramSet, MachineError> {
     // The folders of the tool, never the working directory: a relative tool
@@ -174,8 +174,8 @@ pub async fn programs_for(tool: &Path, programs: Option<&Path>, os: &str, arch: 
             folder.display()
         )));
     }
-    let (pitwalld, pitwall) = (folder.join("pitwalld"), folder.join("pitwall"));
-    for program in [&pitwalld, &pitwall] {
+    let (bastiond, bastion) = (folder.join("bastiond"), folder.join("bastion"));
+    for program in [&bastiond, &bastion] {
         match tokio::fs::metadata(program).await {
             Ok(meta) if meta.is_file() => {}
             Ok(_) => return Err(MachineError::Options(format!("{} is not a program.", program.display()))),
@@ -183,7 +183,7 @@ pub async fn programs_for(tool: &Path, programs: Option<&Path>, os: &str, arch: 
         }
     }
     let (build, from) = if os == "macos" {
-        (build_of(&pitwalld).await?, pitwalld.clone())
+        (build_of(&bastiond).await?, bastiond.clone())
     } else {
         let file = folder.join("BUILD");
         match tokio::fs::read_to_string(&file).await {
@@ -197,7 +197,7 @@ pub async fn programs_for(tool: &Path, programs: Option<&Path>, os: &str, arch: 
             from.display()
         )));
     }
-    Ok(ProgramSet { pitwalld, pitwall, build })
+    Ok(ProgramSet { bastiond, bastion, build })
 }
 
 /// The credential line of 4.5 from the lines of the script in the mode
@@ -264,7 +264,7 @@ pub async fn install_within(
     let target = match checked(args) {
         Ok(target) => target,
         Err(error) => {
-            say(log, &format!("pitwall: {error}"));
+            say(log, &format!("bastion: {error}"));
             return false;
         }
     };
@@ -315,7 +315,7 @@ pub async fn install_within(
                     credential_line(&lines, &probed.end.host_name, &probed.end.address, target.port)
                         .map(|line| credential = Some(line))
                         .map_err(|error| {
-                            say(log, &format!("pitwall: {error}"));
+                            say(log, &format!("bastion: {error}"));
                             fail_text(Some("token"), &target, &user)
                         })
                 })
@@ -332,20 +332,20 @@ pub async fn install_within(
     credential.is_none_or(|line| write_line(out, log, &line))
 }
 
-/// `pitwall machine install`: `install_with` with `Programs::default()`,
+/// `bastion machine install`: `install_with` with `Programs::default()`,
 /// `machine::local_tailscale()`, this tool, standard output and standard
 /// error. Status 0 when every step passed; 2 for a refused argument (as
 /// `machine::probe`); 1 otherwise.
 pub async fn install(args: &InstallArgs) -> ExitCode {
     let mut log = io::stderr();
     if let Err(error) = checked(args) {
-        say(&mut log, &format!("pitwall: {error}"));
+        say(&mut log, &format!("bastion: {error}"));
         return ExitCode::from(2);
     }
     let tool = match std::env::current_exe() {
         Ok(tool) => tool,
         Err(error) => {
-            say(&mut log, &format!("pitwall: the path of this tool is not known: {error}"));
+            say(&mut log, &format!("bastion: the path of this tool is not known: {error}"));
             return ExitCode::FAILURE;
         }
     };
@@ -364,7 +364,7 @@ pub async fn remove_with(programs: &Programs, args: &MachineArgs, out: &mut (dyn
     one_step(programs, args, Mode::Remove, false, out, log).await
 }
 
-/// `pitwall machine remove`: `remove_with` with the fixed programs,
+/// `bastion machine remove`: `remove_with` with the fixed programs,
 /// standard output and standard error. Status as `install`.
 pub async fn remove(args: &MachineArgs) -> ExitCode {
     one_step_status(args, Mode::Remove, false).await
@@ -387,7 +387,7 @@ pub async fn back_with(
     one_step(programs, args, Mode::Back, now, out, log).await
 }
 
-/// `pitwall machine back`: `back_with` with the fixed programs, standard
+/// `bastion machine back`: `back_with` with the fixed programs, standard
 /// output and standard error. Status as `install`.
 pub async fn back(args: &MachineArgs, now: bool) -> ExitCode {
     one_step_status(args, Mode::Back, now).await
@@ -397,7 +397,7 @@ pub async fn back(args: &MachineArgs, now: bool) -> ExitCode {
 async fn one_step_status(args: &MachineArgs, mode: Mode, now: bool) -> ExitCode {
     let mut log = io::stderr();
     if let Err(error) = target(args) {
-        say(&mut log, &format!("pitwall: {error}"));
+        say(&mut log, &format!("bastion: {error}"));
         return ExitCode::from(2);
     }
     if one_step(&Programs::default(), args, mode, now, &mut io::stdout(), &mut log).await {
@@ -421,7 +421,7 @@ async fn one_step(
     let target = match target(args) {
         Ok(target) => target,
         Err(error) => {
-            say(log, &format!("pitwall: {error}"));
+            say(log, &format!("bastion: {error}"));
             return false;
         }
     };
@@ -517,11 +517,11 @@ async fn probe_step(
     let mut probed = match probe_with(programs, tailscale, &args.machine, args.update).await {
         Ok(probed) => probed,
         Err(error @ (MachineError::Timeout(..) | MachineError::Io { .. })) => {
-            say(log, &format!("pitwall: the probe of {}: {error}", target.ssh_name));
+            say(log, &format!("bastion: the probe of {}: {error}", target.ssh_name));
             not_answered(target, args.update)
         }
         Err(error) => {
-            say(log, &format!("pitwall: the probe of {}: {error}", target.ssh_name));
+            say(log, &format!("bastion: the probe of {}: {error}", target.ssh_name));
             return Err(Failed::text(error.to_string()));
         }
     };
@@ -537,7 +537,7 @@ async fn probe_step(
     }
     let failing: Vec<&CheckLine> = probed.checks.iter().filter(|check| !check.ok && check.required).collect();
     if !failing.is_empty() {
-        say(log, &format!("pitwall: {} is not ready", target.ssh_name));
+        say(log, &format!("bastion: {} is not ready", target.ssh_name));
         // Each text once: when SSH fails, every other check says "Not checked".
         let mut texts: Vec<&str> = Vec::new();
         for check in &failing {
@@ -590,11 +590,11 @@ async fn copy_step(
     let set = programs_for(tool, args.programs.as_deref(), &probed.end.os, &probed.end.arch)
         .await
         .map_err(|error| {
-            say(log, &format!("pitwall: {error}"));
+            say(log, &format!("bastion: {error}"));
             Failed::text(error.to_string())
         })?;
     let services = render_services(&probed.end.os, target, &probed.home);
-    let folder = std::env::temp_dir().join(format!("pitwall-install-{}", new_id()));
+    let folder = std::env::temp_dir().join(format!("bastion-install-{}", new_id()));
     let copied = async {
         let cause = |what| move |source| MachineError::Io { what, source };
         tokio::fs::DirBuilder::new()
@@ -609,23 +609,23 @@ async fn copy_step(
         tokio::fs::write(&keeper, &services.keeper)
             .await
             .map_err(cause("write a service file"))?;
-        let files = [set.pitwalld, set.pitwall, engine, keeper];
+        let files = [set.bastiond, set.bastion, engine, keeper];
         copy(programs, target, &files, &format!("{}/state/tmp/install", target.root), wait).await
     }
     .await;
     if let Err(error) = tokio::fs::remove_dir_all(&folder).await
         && error.kind() != io::ErrorKind::NotFound
     {
-        say(log, &format!("pitwall: {} could not be removed: {error}", folder.display()));
+        say(log, &format!("bastion: {} could not be removed: {error}", folder.display()));
     }
     match copied {
         Ok(true) => Ok(()),
         Ok(false) => {
-            say(log, "pitwall: scp failed");
+            say(log, "bastion: scp failed");
             Err(Failed::text(format!("The copy to {} failed.", target.ssh_name)))
         }
         Err(error) => {
-            say(log, &format!("pitwall: the copy: {error}"));
+            say(log, &format!("bastion: the copy: {error}"));
             Err(Failed::text(format!("The copy to {} failed.", target.ssh_name)))
         }
     }
@@ -650,7 +650,7 @@ impl ScriptStep<'_> {
         let (target, mode) = (self.target, self.mode.as_str());
         let mut input = assignments(self.mode, target, &self.values)
             .map_err(|error| {
-                say(log, &format!("pitwall: {error}"));
+                say(log, &format!("bastion: {error}"));
                 Failed::text(error.to_string())
             })?
             .into_bytes();
@@ -658,7 +658,7 @@ impl ScriptStep<'_> {
         let run = match run_script(self.programs, target, &input, self.wait).await {
             Ok(run) => run,
             Err(error) => {
-                say(log, &format!("pitwall: the mode {mode} on {}: {error}", target.ssh_name));
+                say(log, &format!("bastion: the mode {mode} on {}: {error}", target.ssh_name));
                 return Err(match error {
                     MachineError::Timeout(_, wait) => Failed::text(format!(
                         "{} did not finish this step in {} seconds.",
@@ -675,7 +675,7 @@ impl ScriptStep<'_> {
         say(
             log,
             &format!(
-                "pitwall: the mode {mode} on {} failed: status {:?}, output cut {}",
+                "bastion: the mode {mode} on {} failed: status {:?}, output cut {}",
                 target.ssh_name, run.status, run.cut
             ),
         );
@@ -769,9 +769,9 @@ fn shown_user(user: &str) -> String {
     }
 }
 
-/// The build that `pitwalld --build` prints, within `TOOL_TIMEOUT`.
-async fn build_of(pitwalld: &Path) -> Result<String, MachineError> {
-    let run = tokio::process::Command::new(pitwalld)
+/// The build that `bastiond --build` prints, within `TOOL_TIMEOUT`.
+async fn build_of(bastiond: &Path) -> Result<String, MachineError> {
+    let run = tokio::process::Command::new(bastiond)
         .arg("--build")
         .stdin(Stdio::null())
         .kill_on_drop(true)
@@ -780,14 +780,14 @@ async fn build_of(pitwalld: &Path) -> Result<String, MachineError> {
         Ok(Ok(output)) if output.status.success() => Ok(first_line(&String::from_utf8_lossy(&output.stdout))),
         Ok(Ok(output)) => Err(MachineError::Options(format!(
             "{} --build failed: {}.",
-            pitwalld.display(),
+            bastiond.display(),
             output.status
         ))),
         Ok(Err(source)) => Err(MachineError::Io {
-            what: "run pitwalld --build",
+            what: "run bastiond --build",
             source,
         }),
-        Err(_) => Err(MachineError::Timeout("pitwalld --build", TOOL_TIMEOUT)),
+        Err(_) => Err(MachineError::Timeout("bastiond --build", TOOL_TIMEOUT)),
     }
 }
 
@@ -817,7 +817,7 @@ fn write_line(out: &mut (dyn Write + Send), log: &mut (dyn Write + Send), line: 
     match writeln!(out, "{line}").and_then(|()| out.flush()) {
         Ok(()) => true,
         Err(error) => {
-            say(log, &format!("pitwall: a line could not be written: {error}"));
+            say(log, &format!("bastion: a line could not be written: {error}"));
             false
         }
     }
@@ -834,7 +834,7 @@ fn say(log: &mut (dyn Write + Send), line: &str) {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
-    use pitwall_core::limits::PORT_STABLE;
+    use bastion_core::limits::PORT_STABLE;
 
     use super::*;
 
@@ -854,27 +854,27 @@ mod tests {
     fn e803a_render_escapes_each_alone() {
         for (raw, escaped) in [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;")] {
             let root = format!("/opt/a{raw}b");
-            let plist = render(ENGINE_PLIST, "dev.pitwall.engine", &root, 7433, "/Users/marc", true);
-            assert!(plist.contains(&format!("<string>/opt/a{escaped}b/bin/pitwalld</string>")), "{raw}");
+            let plist = render(ENGINE_PLIST, "com.marclamy.bastion.engine", &root, 7433, "/Users/marc", true);
+            assert!(plist.contains(&format!("<string>/opt/a{escaped}b/bin/bastiond</string>")), "{raw}");
             assert!(!plist.contains(&root), "{raw}");
         }
         // A unit escapes none of them.
-        let unit = render(ENGINE_UNIT, "pitwall-engine", "/opt/a&b<c>", 7433, "/home/m&<>", false);
-        assert!(unit.contains("ExecStart=/opt/a&b<c>/bin/pitwalld --role host --root /opt/a&b<c> --port 7433"));
+        let unit = render(ENGINE_UNIT, "bastion-engine", "/opt/a&b<c>", 7433, "/home/m&<>", false);
+        assert!(unit.contains("ExecStart=/opt/a&b<c>/bin/bastiond --role host --root /opt/a&b<c> --port 7433"));
         assert!(unit.contains("WorkingDirectory=/home/m&<>"));
         assert!(!unit.contains("&amp;") && !unit.contains("&lt;") && !unit.contains("&gt;"));
     }
 
     #[test]
     fn e803a_label_both_oses() {
-        assert_eq!(label("macos", false, ""), "dev.pitwall.engine");
-        assert_eq!(label("macos", true, ""), "dev.pitwall.keeper");
-        assert_eq!(label("macos", false, "x1"), "dev.pitwall.engine.x1");
-        assert_eq!(label("macos", true, "x1"), "dev.pitwall.keeper.x1");
-        assert_eq!(label("linux", false, ""), "pitwall-engine");
-        assert_eq!(label("linux", true, ""), "pitwall-keeper");
-        assert_eq!(label("linux", false, "x1"), "pitwall-engine-x1");
-        assert_eq!(label("linux", true, "x1"), "pitwall-keeper-x1");
+        assert_eq!(label("macos", false, ""), "com.marclamy.bastion.engine");
+        assert_eq!(label("macos", true, ""), "com.marclamy.bastion.keeper");
+        assert_eq!(label("macos", false, "x1"), "com.marclamy.bastion.engine.x1");
+        assert_eq!(label("macos", true, "x1"), "com.marclamy.bastion.keeper.x1");
+        assert_eq!(label("linux", false, ""), "bastion-engine");
+        assert_eq!(label("linux", true, ""), "bastion-keeper");
+        assert_eq!(label("linux", false, "x1"), "bastion-engine-x1");
+        assert_eq!(label("linux", true, "x1"), "bastion-keeper-x1");
     }
 
     #[test]
@@ -892,11 +892,11 @@ mod tests {
     async fn e803a_build_file_line_ends() {
         let dir = temp();
         let folder = dir.path().join("linux-x86_64");
-        script(&folder.join("pitwalld"), "exit 1");
-        script(&folder.join("pitwall"), "exit 1");
+        script(&folder.join("bastiond"), "exit 1");
+        script(&folder.join("bastion"), "exit 1");
         for text in [BUILD.to_string(), format!("{BUILD}\r\nmore\r\n")] {
             std::fs::write(folder.join("BUILD"), &text).expect("write BUILD");
-            let set = programs_for(Path::new("/nowhere/pitwall"), Some(dir.path()), "linux", "x86_64")
+            let set = programs_for(Path::new("/nowhere/bastion"), Some(dir.path()), "linux", "x86_64")
                 .await
                 .expect("the programs");
             assert_eq!(set.build, BUILD, "{text:?}");
@@ -956,8 +956,8 @@ mod tests {
         let tailscale = fake.join("tailscale");
         script(&tailscale, &format!("cat '{text}/client.json'"));
         let programs = dir.join("programs");
-        script(&programs.join("macos-arm64/pitwalld"), &format!("printf '%s\\n' '{BUILD}'"));
-        script(&programs.join("macos-arm64/pitwall"), "exit 0");
+        script(&programs.join("macos-arm64/bastiond"), &format!("printf '%s\\n' '{BUILD}'"));
+        script(&programs.join("macos-arm64/bastion"), "exit 0");
         let args = InstallArgs {
             machine: MachineArgs {
                 ssh_name: "mac-box".into(),
@@ -972,7 +972,7 @@ mod tests {
     /// An install: whether it passed, and the JSON lines it wrote.
     async fn run_install(programs: &Programs, tailscale: &Path, dir: &Path, args: &InstallArgs) -> (bool, Vec<serde_json::Value>) {
         let (mut out, mut log) = (Vec::new(), Vec::new());
-        let passed = install_with(programs, &[tailscale.to_path_buf()], &dir.join("pitwall"), args, &mut out, &mut log).await;
+        let passed = install_with(programs, &[tailscale.to_path_buf()], &dir.join("bastion"), args, &mut out, &mut log).await;
         let lines = String::from_utf8_lossy(&out)
             .lines()
             .map(|line| serde_json::from_str(line).expect("a JSON line"))
@@ -1000,15 +1000,15 @@ mod tests {
         let engine = copied("engine.plist").expect("engine.plist");
         assert_eq!(
             engine,
-            render(ENGINE_PLIST, "dev.pitwall.engine", "/opt/pitwall", PORT_STABLE, "/Users/marc", true)
+            render(ENGINE_PLIST, "com.marclamy.bastion.engine", "/opt/bastion", PORT_STABLE, "/Users/marc", true)
         );
         assert!(engine.contains("<string>/Users/marc</string>"));
         assert_eq!(
             copied("keeper.plist"),
             Some(render(
                 KEEPER_PLIST,
-                "dev.pitwall.keeper",
-                "/opt/pitwall",
+                "com.marclamy.bastion.keeper",
+                "/opt/bastion",
                 PORT_STABLE,
                 "/Users/marc",
                 true
@@ -1062,7 +1062,7 @@ mod tests {
         })
         .expect("the stable target");
         let owner = fail_text(Some("root_owner"), &stable, "marc");
-        assert_eq!(owner.text, "/opt/pitwall belongs to another user.");
+        assert_eq!(owner.text, "/opt/bastion belongs to another user.");
         assert_eq!(owner.command, "");
         assert!(!fail_text(Some("root_sudo"), &stable, "marc").command.is_empty());
     }
@@ -1109,9 +1109,9 @@ mod tests {
     #[tokio::test]
     async fn e803a_programs_no_working_directory() {
         for (tool, os, arch) in [
-            ("pitwall", "macos", "arm64"),
-            ("Helpers/pitwall", "linux", "arm64"),
-            ("/pitwall", "linux", "x86_64"),
+            ("bastion", "macos", "arm64"),
+            ("Helpers/bastion", "linux", "arm64"),
+            ("/bastion", "linux", "x86_64"),
         ] {
             match programs_for(Path::new(tool), None, os, arch).await {
                 Err(error @ MachineError::Options(_)) => assert!(error.to_string().contains("is not known"), "{error}"),
@@ -1119,7 +1119,7 @@ mod tests {
             }
         }
         let dir = temp();
-        match programs_for(Path::new("/pitwall"), Some(dir.path()), "linux", "arm64").await {
+        match programs_for(Path::new("/bastion"), Some(dir.path()), "linux", "arm64").await {
             Err(error @ MachineError::Options(_)) => assert!(error.to_string().contains("not found"), "{error}"),
             other => panic!("{other:?}"),
         }

@@ -29,13 +29,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     DATA_CELL_FULL_MAX_BYTES, DATA_CELL_MAX_BYTES, DATA_CONNECT_TIMEOUT, DATA_IDLE_CLOSE, DATA_PAGE_ROWS, DATA_QUERY_ROWS_MAX,
     DATA_QUERY_TIMEOUT, DATA_RESULT_BYTES, DATA_SCHEMA_OBJECTS_MAX,
 };
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use prost::Message;
 use tokio::sync::{Mutex as Turn, MutexGuard as TurnGuard};
 use tokio_postgres::config::SslMode;
@@ -1585,7 +1585,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::super::{Runs, address};
     use super::*;

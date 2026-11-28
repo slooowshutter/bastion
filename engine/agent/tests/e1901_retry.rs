@@ -5,11 +5,11 @@
 
 mod replay;
 
-use pitwall_agent::decode::{AgentKind, AnyDecoder};
-use pitwall_agent::journal::Source;
-use pitwall_core::limits::EVENT_TEXT_MAX_BYTES;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_agent::decode::{AgentKind, AnyDecoder};
+use bastion_agent::journal::Source;
+use bastion_core::limits::EVENT_TEXT_MAX_BYTES;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use replay::*;
 use serde_json::{Value, json};
 

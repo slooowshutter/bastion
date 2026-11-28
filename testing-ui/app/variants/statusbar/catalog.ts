@@ -33,7 +33,7 @@ export const groups: { id: GroupId; label: string }[] = [
     { id: "agents", label: "Agents" },
     { id: "editor", label: "The file in front" },
     { id: "usage", label: "Usage" },
-    { id: "app", label: "Pitwall" },
+    { id: "app", label: "Bastion" },
 ];
 
 export type CatalogItem = { id: ItemId; /** One word, for looks that name each value. */ short: string; group: GroupId; side: "left" | "right"; name: string; description: string; on: boolean };
@@ -60,7 +60,7 @@ export const catalog: CatalogItem[] = [
     { id: "fable", short: "Fable", group: "usage", side: "right", name: "Fable this week", description: "The share used of the weekly Fable limit, which counts apart.", on: false },
     { id: "reset", short: "Reset", group: "usage", side: "right", name: "Next reset", description: "When the 5-hour window starts again.", on: false },
     { id: "cost", short: "Week", group: "usage", side: "right", name: "Worth this week", description: "What this workspace used this week, at API prices.", on: false },
-    { id: "update", short: "Update", group: "app", side: "right", name: "Update", description: "A new version of Pitwall, ready after a restart.", on: true },
+    { id: "update", short: "Update", group: "app", side: "right", name: "Update", description: "A new version of Bastion, ready after a restart.", on: true },
     { id: "notifications", short: "Inbox", group: "app", side: "right", name: "Notifications", description: "What happened while you looked elsewhere.", on: true },
 ];
 

@@ -52,12 +52,12 @@ fn e13a_the_plist_of_the_test_engine() {
     assert!(ok, "stderr: {stderr}");
     let json = plist_json(&plist);
     let home = std::env::var("HOME").expect("HOME");
-    let root = format!("{home}/.pitwall-test");
+    let root = format!("{home}/.bastion-test");
 
-    assert_eq!(json["Label"], "dev.pitwall.engine.test");
+    assert_eq!(json["Label"], "com.marclamy.bastion.engine.test");
     assert_eq!(
         json["ProgramArguments"],
-        serde_json::json!([format!("{root}/bin/pitwalld"), "--role", "host", "--root", root, "--port", "7434"]),
+        serde_json::json!([format!("{root}/bin/bastiond"), "--role", "host", "--root", root, "--port", "7434"]),
         "absolute paths, and the fixed path of the binary"
     );
     assert_eq!(json["RunAtLoad"], true);
@@ -80,8 +80,8 @@ fn e13a_the_plist_of_the_test_engine() {
             .contains("/opt/homebrew/bin")
     );
     assert_eq!(json["EnvironmentVariables"]["LANG"], "en_US.UTF-8");
-    assert_eq!(json["StandardOutPath"], format!("{root}/state/pitwalld.out.log").as_str());
-    assert_eq!(json["StandardErrorPath"], format!("{root}/state/pitwalld.err.log").as_str());
+    assert_eq!(json["StandardOutPath"], format!("{root}/state/bastiond.out.log").as_str());
+    assert_eq!(json["StandardErrorPath"], format!("{root}/state/bastiond.err.log").as_str());
     assert!(json.get("EnablePressuredExit").is_none());
 }
 
@@ -91,10 +91,10 @@ fn e13a_the_plist_of_the_stable_engine() {
     assert!(ok, "stderr: {stderr}");
     let json = plist_json(&plist);
     let home = std::env::var("HOME").expect("HOME");
-    assert_eq!(json["Label"], "dev.pitwall.engine");
+    assert_eq!(json["Label"], "com.marclamy.bastion.engine");
     assert_eq!(
         json["ProgramArguments"][0],
-        format!("{home}/.pitwall/bin/pitwalld").as_str(),
+        format!("{home}/.bastion/bin/bastiond").as_str(),
         "--local uses the root with no sudo"
     );
     assert_eq!(json["ProgramArguments"][6], "7433");
@@ -103,16 +103,16 @@ fn e13a_the_plist_of_the_stable_engine() {
     assert!(ok, "stderr: {stderr}");
     let remote = plist_json(&plist);
     assert_eq!(
-        remote["ProgramArguments"][0], "/opt/pitwall/bin/pitwalld",
-        "a host over SSH uses /opt/pitwall"
+        remote["ProgramArguments"][0], "/opt/bastion/bin/bastiond",
+        "a host over SSH uses /opt/bastion"
     );
-    assert_eq!(remote["ProgramArguments"][4], "/opt/pitwall");
+    assert_eq!(remote["ProgramArguments"][4], "/opt/bastion");
 }
 
 #[test]
 fn e13a_a_dry_run_prints_every_step_and_changes_nothing() {
     let home = std::env::var("HOME").expect("HOME");
-    let agent = PathBuf::from(&home).join("Library/LaunchAgents/dev.pitwall.engine.test.plist");
+    let agent = PathBuf::from(&home).join("Library/LaunchAgents/com.marclamy.bastion.engine.test.plist");
     let existed = agent.exists();
 
     let (ok, out, stderr) = deploy(&["--dry-run", "--test", "--local"]);
@@ -127,13 +127,13 @@ fn e13a_a_dry_run_prints_every_step_and_changes_nothing() {
 
     let build = position("cargo build --release");
     assert!(
-        steps[build].contains("PITWALL_BUILD="),
+        steps[build].contains("BASTION_BUILD="),
         "the build string is set at compile time: {}",
         steps[build]
     );
     let sign = position("codesign");
     let rename = position(&format!(
-        "mv -f {home}/.pitwall-test/bin/pitwalld.new {home}/.pitwall-test/bin/pitwalld"
+        "mv -f {home}/.bastion-test/bin/bastiond.new {home}/.bastion-test/bin/bastiond"
     ));
     let bootout = position("launchctl bootout");
     let bootstrap = position("launchctl bootstrap");
@@ -151,13 +151,13 @@ fn e13a_a_dry_run_prints_every_step_and_changes_nothing() {
         "the job belongs to the desktop session: {}",
         steps[bootstrap]
     );
-    assert!(steps[bootstrap].contains("dev.pitwall.engine.test.plist"));
-    assert!(position("pitwall.new") > build, "the tool is replaced in the same way");
+    assert!(steps[bootstrap].contains("com.marclamy.bastion.engine.test.plist"));
+    assert!(position("bastion.new") > build, "the tool is replaced in the same way");
     assert!(!out.contains("sudo"), "--local needs no sudo");
 
     assert_eq!(agent.exists(), existed, "a dry run wrote the LaunchAgent file");
     assert!(
-        !PathBuf::from(&home).join(".pitwall-test/bin/pitwalld.new").exists(),
+        !PathBuf::from(&home).join(".bastion-test/bin/bastiond.new").exists(),
         "a dry run copied a binary"
     );
 }
@@ -192,24 +192,24 @@ fn e13a_the_keeper_stops_before_its_engine() {
                 .position(|s| s.starts_with(start) && s.ends_with(end))
                 .unwrap_or_else(|| panic!("no step {start} ... {end} in:\n{out}"))
         };
-        let keeper = position("+ launchctl bootout", "/dev.pitwall.keeper.test");
-        let keeper_gone = position("+ /bin/sh -c", "/dev.pitwall.keeper.test");
+        let keeper = position("+ launchctl bootout", "/com.marclamy.bastion.keeper.test");
+        let keeper_gone = position("+ /bin/sh -c", "/com.marclamy.bastion.keeper.test");
         let pause = position("+ sleep ", "");
-        let engine = position("+ launchctl bootout", "/dev.pitwall.engine.test");
+        let engine = position("+ launchctl bootout", "/com.marclamy.bastion.engine.test");
         assert!(
             keeper < keeper_gone && keeper_gone < pause && pause < engine,
             "{args:?}: the Keeper, then the pause, then the engine:\n{out}"
         );
         // KEEPER_RETRY is 1 second: the pause is longer.
         let seconds: f64 = steps[pause]["+ sleep ".len()..].parse().expect("a number of seconds");
-        assert!(seconds > pitwall_core::limits::KEEPER_RETRY.as_secs_f64(), "{}", steps[pause]);
+        assert!(seconds > bastion_core::limits::KEEPER_RETRY.as_secs_f64(), "{}", steps[pause]);
     }
 }
 
-/// `pitwall doctor` is green with no Keeper, because a Local engine has
+/// `bastion doctor` is green with no Keeper, because a Local engine has
 /// none by design. A deploy is not: its last step fails when the Keeper
 /// does not hold the terminals. The step is taken from the dry run and
-/// run here with a script in the place of `pitwall`.
+/// run here with a script in the place of `bastion`.
 #[test]
 fn e13a_a_deploy_fails_when_no_keeper_holds_the_terminals() {
     let home = std::env::var("HOME").expect("HOME");
@@ -219,11 +219,11 @@ fn e13a_a_deploy_fails_when_no_keeper_holds_the_terminals() {
         .lines()
         .rfind(|line| line.starts_with("+ /bin/sh -c ") && line.contains("doctor"))
         .unwrap_or_else(|| panic!("no doctor step in:\n{out}"));
-    let arguments = format!(" sh {home}/.pitwall-test/bin/pitwall {home}/.pitwall-test ");
+    let arguments = format!(" sh {home}/.bastion-test/bin/bastion {home}/.bastion-test ");
     let script = &step["+ /bin/sh -c ".len()..step.rfind(&arguments).expect("the arguments of the step")];
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let fake = dir.path().join("pitwall");
+    let fake = dir.path().join("bastion");
     std::fs::write(&fake, "#!/bin/sh\ncat \"$(dirname \"$0\")/doctor.out\"\n").expect("script");
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
     let check = |keeper_line: &str| {

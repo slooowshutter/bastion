@@ -1,17 +1,17 @@
 //! Where the engine keeps its files. CONTRACTS.md section 9.
 //!
 //! ```text
-//! <root>/                      host: /opt/pitwall, or ~/.pitwall with no sudo
-//!                              local: ~/Library/Application Support/Pitwall/local
-//!   bin/pitwalld               the fixed path of the binary (host role)
+//! <root>/                      host: /opt/bastion, or ~/.bastion with no sudo
+//!                              local: ~/Library/Application Support/Bastion/local
+//!   bin/bastiond               the fixed path of the binary (host role)
 //!   state/
 //!     engine.json              the state file: host ID, terminals, stored results
 //!     devices.json             device IDs and the SHA-256 of their tokens
-//!     cli.token                the token of the device `cli`, for the tool `pitwall`
-//!     pitwalld.sock            the local socket
-//!     pitwalld.log             the engine log
+//!     cli.token                the token of the device `cli`, for the tool `bastion`
+//!     bastiond.sock            the local socket
+//!     bastiond.log             the engine log
 //!     terminals/<terminalID>/  the byte log of one terminal: `meta` and `*.seg`
-//!     pitwall.db               the store of part 2 (CONTRACTS-2.md section 11 has the rest)
+//!     bastion.db               the store of part 2 (CONTRACTS-2.md section 11 has the rest)
 //!     chats/<chatID>/          the journal of one chat: `*.seg` (CONTRACTS-3.md section 2)
 //!     voice.json               the ElevenLabs key and agent (CONTRACTS-10.md section 4)
 //!     vault.json               the other keys of the Vault (CONTRACTS-18.md 2.1)
@@ -52,11 +52,11 @@ impl Paths {
     }
 
     pub fn socket(&self) -> PathBuf {
-        self.state().join("pitwalld.sock")
+        self.state().join("bastiond.sock")
     }
 
     pub fn log_file(&self) -> PathBuf {
-        self.state().join("pitwalld.log")
+        self.state().join("bastiond.log")
     }
 
     pub fn terminals(&self) -> PathBuf {
@@ -69,9 +69,9 @@ impl Paths {
 
     // Part 2 (CONTRACTS-2.md section 11).
 
-    /// The store: `state/pitwall.db`.
+    /// The store: `state/bastion.db`.
     pub fn store(&self) -> PathBuf {
-        self.state().join("pitwall.db")
+        self.state().join("bastion.db")
     }
 
     /// The state file of part 1, after the move to the store.
@@ -161,7 +161,7 @@ impl Paths {
     }
 
     /// `state/service.json`: the labels or units that an install of
-    /// `pitwall machine` started for this root, for `doctor` (4.3, 6.1).
+    /// `bastion machine` started for this root, for `doctor` (4.3, 6.1).
     pub fn service_file(&self) -> PathBuf {
         self.state().join("service.json")
     }
@@ -197,15 +197,15 @@ mod tests {
 
     #[test]
     fn p30_the_journal_of_a_chat_is_under_state_chats() {
-        let paths = Paths::new("/opt/pitwall");
-        assert_eq!(paths.chats(), Path::new("/opt/pitwall/state/chats"));
-        assert_eq!(paths.chat("abc"), Path::new("/opt/pitwall/state/chats/abc"));
+        let paths = Paths::new("/opt/bastion");
+        assert_eq!(paths.chats(), Path::new("/opt/bastion/state/chats"));
+        assert_eq!(paths.chat("abc"), Path::new("/opt/bastion/state/chats/abc"));
     }
 
     #[test]
     fn e1803_the_vault_file_is_beside_the_voice_file() {
-        let paths = Paths::new("/opt/pitwall");
-        assert_eq!(paths.vault_file(), Path::new("/opt/pitwall/state/vault.json"));
+        let paths = Paths::new("/opt/bastion");
+        assert_eq!(paths.vault_file(), Path::new("/opt/bastion/state/vault.json"));
         assert_eq!(paths.vault_file().parent(), paths.voice_file().parent());
     }
 }

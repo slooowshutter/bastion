@@ -122,7 +122,7 @@ static WAITING: OnceLock<Mutex<HashMap<String, Waiter>>> = OnceLock::new();
 `engine/work/src/chats/hub_approval.rs:148-149` and `:212-220`
 
 - **What is wrong:** `answer_engine_question` removes the waiter, then `engine.record(..)?` fails (the journal is full or its disk failed). The sender drops, and `ask` gets `outcome_of(None)`, which is `Asked::Ended`. No reply is written, while the guard did not end. The agent waits `HUB_CALL_MAX`.
-- **Change:** `None => Asked::Reply(<"Pitwall could not ask the owner. The tool did not run.">)`. `Ended` is only for `guard.ended()`.
+- **Change:** `None => Asked::Reply(<"Bastion could not ask the owner. The tool did not run.">)`. `Ended` is only for `guard.ended()`.
 
 ### 11. Minor. E411 and E410: the selects that run a tool are not `biased` towards the end of the call
 `engine/work/src/mcp_servers.rs:790-796`, and the `Asked::Run` path of `hub_approval.rs:130-131`.
@@ -154,11 +154,11 @@ static WAITING: OnceLock<Mutex<HashMap<String, Waiter>>> = OnceLock::new();
 - **Change:** as in the account path (`chats.rs:1871-1874`): `st.want_start |= st.loading && (st.again.is_some() || !st.queue.is_empty());` after `begin_stop`.
 - I read this; I did not run it.
 
-### 15. Minor. E413 and E412: a `builtin:claude:mcp__pitwall__…` key reaches `--disallowedTools`
+### 15. Minor. E413 and E412: a `builtin:claude:mcp__bastion__…` key reaches `--disallowedTools`
 `engine/work/src/chats/start.rs:85-92`, `engine/work/src/tool_profile.rs:73-83`
 
-- **What is wrong:** `parse_key` takes `builtin:claude:mcp__pitwall__workspace_info`, because the name has only allowed characters, and `key_locked` looks only at `hub:workspace_info`. The key set to `OFF` then becomes `--disallowedTools mcp__pitwall__workspace_info`. So a locked tool is off for Claude (10.2 rule 4), and the panel hides that row (10.3), so the owner cannot set it back.
-- **Change:** filter `mcp__pitwall__` names out in `disallowed`. Better: refuse such a key in `set_tool_state`.
+- **What is wrong:** `parse_key` takes `builtin:claude:mcp__bastion__workspace_info`, because the name has only allowed characters, and `key_locked` looks only at `hub:workspace_info`. The key set to `OFF` then becomes `--disallowedTools mcp__bastion__workspace_info`. So a locked tool is off for Claude (10.2 rule 4), and the panel hides that row (10.3), so the owner cannot set it back.
+- **Change:** filter `mcp__bastion__` names out in `disallowed`. Better: refuse such a key in `set_tool_state`.
 
 ### 16. Minor. E412: `ALWAYS` is taken for any `hub:` name that is not an engine tool
 `engine/work/src/tool_profile.rs:237`
@@ -275,13 +275,13 @@ static WAITING: OnceLock<Mutex<HashMap<String, Waiter>>> = OnceLock::new();
 
 In `engine/`, at `a7ce4fd`, with no change:
 
-- `cargo test -p pitwall-work --no-fail-fast -- e410_ e411_ e412_ e413_ e414_ e415a_ e415b_ e420_`: all pass.
+- `cargo test -p bastion-work --no-fail-fast -- e410_ e411_ e412_ e413_ e414_ e415a_ e415b_ e420_`: all pass.
   - e410: 27; e411: 17; e412: 17; e413: 12; e414: 15; e415a: 11; e415b: 14; e420: 11.
   - The unit tests of the crate with those prefixes: 20.
-- `cargo test -p pitwall-agent --no-fail-fast -- e411_ e413_ e46_ s5e_`: all pass.
+- `cargo test -p bastion-agent --no-fail-fast -- e411_ e413_ e46_ s5e_`: all pass.
   - Unit tests: 5; e411_notes: 2; e46_limit: 11; s5e_seam: 5.
-- `cargo test -p pitwall-net --no-fail-fast -- e415a_`: 1 passed (`e415a_known_holds_revoked_devices_too`).
-- `cargo test -p pitwall-work --no-fail-fast -- e37_ e34_ e35_`: 12 and 34 passed.
+- `cargo test -p bastion-net --no-fail-fast -- e415a_`: 1 passed (`e415a_known_holds_revoked_devices_too`).
+- `cargo test -p bastion-work --no-fail-fast -- e37_ e34_ e35_`: 12 and 34 passed.
 - `cargo test --workspace --no-fail-fast e40_`: 4, 14, 3 and 6 passed, with no failure.
 - The test files `e410_mcp_servers`, `e411_hub_approval`, `e413_claude_start`, `e414_run_agent` and `e415b_device_run`, 3 times in a row: 15 of 15 results `ok`, with no `FAILED` and no panic.
 

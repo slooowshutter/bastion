@@ -51,29 +51,29 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
-use pitwall_agent::decode::{self, AgentKind, AnyDecoder, capability, decoder_version};
-use pitwall_agent::hub;
-use pitwall_agent::journal::{Journal, JournalError};
-use pitwall_agent::tools::{Family, is_model_name};
-use pitwall_agent::usage::{FoldContext, fold};
-use pitwall_agent::{RecordRef, Source, notes};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_agent::claude::driver::{AgentProcess, Output, Spec};
+use bastion_agent::decode::{self, AgentKind, AnyDecoder, capability, decoder_version};
+use bastion_agent::hub;
+use bastion_agent::journal::{Journal, JournalError};
+use bastion_agent::tools::{Family, is_model_name};
+use bastion_agent::usage::{FoldContext, fold};
+use bastion_agent::{RecordRef, Source, notes};
+use bastion_core::EngineError;
+use bastion_core::limits::{
     AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENT_REQUEST_WAIT, AGENT_STATUS_WAIT,
     AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHAT_RETRY_TEXT_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, CLAUDE_MAX_RETRIES, HUB_CALL_MAX,
     HUB_READY_WAIT, LIMIT_RESET_GRACE, LIMIT_RESET_SPACING, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROBE_WAIT, PROMPT_BLOCKS_MAX,
     PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT,
 };
-use pitwall_protocol::ids::{is_valid_id, new_id};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, ProjectRow, Store};
-use pitwall_term::procinfo;
-use pitwall_term::pty::ProcessIdentity;
+use bastion_protocol::ids::{is_valid_id, new_id};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::prompt_block::Block;
+use bastion_store::{ChatPromptRow, ChatRow, ChatTurnRow, ProjectRow, Store};
+use bastion_term::procinfo;
+use bastion_term::pty::ProcessIdentity;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard, broadcast, mpsc, watch};
 use tracing::Instrument;
@@ -702,7 +702,7 @@ pub fn start_instruction(project: &ProjectRow, workspace: &pb::Workspace) -> Str
     }
     if workspace.port_base != 0 {
         lines.push(format!(
-            "A dev server must listen on the port in $PITWALL_PORT ({}). The {PORT_BLOCK} ports from it are free for this workspace.",
+            "A dev server must listen on the port in $BASTION_PORT ({}). The {PORT_BLOCK} ports from it are free for this workspace.",
             workspace.port_base
         ));
     }
@@ -725,13 +725,13 @@ fn note_hook(hooks: &mut HashSet<String>, frame: Option<&Value>) {
     }
 }
 
-/// The program `pitwall` beside the running `pitwalld`: the server of the
+/// The program `bastion` beside the running `bastiond`: the server of the
 /// tool hub for the agent (section 16.3). The two always ship together.
 fn hub_tool() -> PathBuf {
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|folder| folder.join("pitwall")))
-        .unwrap_or_else(|| PathBuf::from("pitwall"))
+        .and_then(|exe| exe.parent().map(|folder| folder.join("bastion")))
+        .unwrap_or_else(|| PathBuf::from("bastion"))
 }
 
 /// The config folder of an account of `claude` (section 3.2). `None` for
@@ -743,7 +743,7 @@ fn config_dir(home: &std::path::Path, account: &str) -> Option<PathBuf> {
 /// `state/settings.json` of the engine, parsed. A file that is not there,
 /// that cannot be read or that is no JSON is `None`, the last two with the
 /// cause in the log. Blocking.
-pub(crate) fn engine_settings(paths: &pitwall_core::Paths) -> Option<Value> {
+pub(crate) fn engine_settings(paths: &bastion_core::Paths) -> Option<Value> {
     let file = paths.settings_file();
     match std::fs::read(&file) {
         Ok(raw) => serde_json::from_slice::<Value>(&raw)
@@ -761,7 +761,7 @@ pub(crate) fn engine_settings(paths: &pitwall_core::Paths) -> Option<Value> {
 /// agent (`codex::program_of`): `agent_paths.claude` or `claude_path` of
 /// `state/settings.json`, else the first `claude` in the `PATH` of this
 /// process.
-pub fn claude_program(paths: &pitwall_core::Paths) -> Result<String, EngineError> {
+pub fn claude_program(paths: &bastion_core::Paths) -> Result<String, EngineError> {
     let claude = pb::Agent {
         agent_id: AGENT.to_string(),
         command: vec![AGENT.to_string()],
@@ -773,7 +773,7 @@ pub fn claude_program(paths: &pitwall_core::Paths) -> Result<String, EngineError
 /// The program of the entry `agent` by the rule of every agent
 /// (`codex::program_of`): the one that `check_agent` finds, also for an
 /// entry of the kind Claude that the owner added.
-fn entry_program(paths: &pitwall_core::Paths, agent: &pb::Agent) -> Result<String, EngineError> {
+fn entry_program(paths: &bastion_core::Paths, agent: &pb::Agent) -> Result<String, EngineError> {
     codex::program_of(paths, agent)
         .map(|program| program.to_string_lossy().into_owned())
         .ok_or_else(|| {
@@ -812,7 +812,7 @@ fn preview_of(prompt_id: &str, blocks: &[pb::PromptBlock]) -> pb::QueuedPrompt {
             Some(Block::Text(text)) if text.len() > PROMPT_PREVIEW_MAX_BYTES => {
                 cut = true;
                 pb::PromptBlock {
-                    block: Some(Block::Text(pitwall_core::text::head(text, PROMPT_PREVIEW_MAX_BYTES).to_string())),
+                    block: Some(Block::Text(bastion_core::text::head(text, PROMPT_PREVIEW_MAX_BYTES).to_string())),
                 }
             }
             _ => block.clone(),
@@ -938,7 +938,7 @@ pub(crate) fn check_model(model: &str) -> Result<(), EngineError> {
 
 /// "Not a model name: <model>.", the model cut at 64 bytes (13.2 rule 3).
 fn not_a_model(model: &str) -> String {
-    format!("Not a model name: {}.", pitwall_core::text::head(model, 64))
+    format!("Not a model name: {}.", bastion_core::text::head(model, 64))
 }
 
 fn check_title(title: &str) -> Result<(), EngineError> {
@@ -1192,7 +1192,7 @@ impl State {
                 body: Some(EventBody::StartSteps(start.to_pb())),
                 ..Default::default()
             };
-            pitwall_agent::notes_events::bound(&mut event);
+            bastion_agent::notes_events::bound(&mut event);
             events.push(event);
         }
         for item in &self.open {
@@ -2465,7 +2465,7 @@ impl Engine {
         };
         for (server, off) in choices {
             let request_id = new_id();
-            let line = pitwall_agent::claude::inventory::mcp_toggle(&request_id, &server, !off);
+            let line = bastion_agent::claude::inventory::mcp_toggle(&request_id, &server, !off);
             match self.send_line(chat, st, &line, None).await {
                 Ok(()) => {
                     if let Some(run) = st.run.as_mut() {
@@ -2840,7 +2840,7 @@ impl Engine {
     /// start beside the lock is killed with its group and waited for (E61
     /// second check, item 1): at the drop of the runtime `kill_on_drop`
     /// reaches its leader only, and a child of its group would write into
-    /// the worktree after the engine. `pitwalld` calls it before the
+    /// the worktree after the engine. `bastiond` calls it before the
     /// registry shuts down. It returns after `AGENTS_STOP_MAX` at the
     /// latest: a chat that is busy for longer must not hold the engine.
     pub async fn stop_agents(&self) {
@@ -4514,7 +4514,7 @@ mod tests {
     /// character; the stored event keeps its whole text.
     #[tokio::test]
     async fn e1901_the_retry_of_a_chat_cuts_its_texts_and_the_event_keeps_them() {
-        use pitwall_core::limits::EVENT_TEXT_MAX_BYTES;
+        use bastion_core::limits::EVENT_TEXT_MAX_BYTES;
         let dir = tempfile::tempdir().expect("temp dir");
         let chat = bare_chat(dir.path());
         let mut st = chat.state.lock().await;
@@ -4622,7 +4622,7 @@ mod tests {
         let note: Value = serde_json::from_slice(&approval_note("r1", pb::ApprovalOutcome::DenyAndStop, "")).expect("JSON");
         assert_eq!(
             note,
-            json!({ "pitwall": "approval", "request_id": "r1", "outcome": "deny_and_stop", "by": "user", "choice": "" })
+            json!({ "bastion": "approval", "request_id": "r1", "outcome": "deny_and_stop", "by": "user", "choice": "" })
         );
         let note: Value = serde_json::from_slice(&approval_note("r2", pb::ApprovalOutcome::AllowSession, "always")).expect("JSON");
         assert_eq!(note["choice"], "always");
@@ -4649,7 +4649,7 @@ mod tests {
              Write the whole file each time; leave out what needs no human eyes.\n\
              These paths are links to folders that every workspace of this project shares. \
              A change there is a change for all of them: data, models/cache.\n\
-             A dev server must listen on the port in $PITWALL_PORT (4010). The 10 ports from it are free for this workspace."
+             A dev server must listen on the port in $BASTION_PORT (4010). The 10 ports from it are free for this workspace."
         );
         // A line whose condition is false is left out. Part 17 (CONTRACTS-17.md
         // 7.4 rule 1): the paragraph of the test items is the third line.
@@ -4721,7 +4721,7 @@ mod tests {
     #[test]
     fn fix_chats_claude_program_takes_the_rule_of_every_agent() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let paths = pitwall_core::Paths::new(dir.path());
+        let paths = bastion_core::Paths::new(dir.path());
         std::fs::create_dir_all(paths.state()).expect("state");
         std::fs::write(paths.settings_file(), json!({ "claude_path": "/x/claude" }).to_string()).expect("settings");
         assert_eq!(claude_program(&paths).expect("named"), "/x/claude");
@@ -4765,7 +4765,7 @@ mod tests {
 
     #[test]
     fn e37_the_epoch_changes_with_a_cut() {
-        let version = pitwall_agent::claude::decode::DECODER_VERSION;
+        let version = bastion_agent::claude::decode::DECODER_VERSION;
         assert_eq!(epoch_of(0), version * 65_536);
         assert_eq!(epoch_of(3), version * 65_536 + 3);
         assert_eq!(epoch_of(65_536), epoch_of(0));
@@ -5165,7 +5165,7 @@ mod e417_tests {
         let processes: Vec<usize> = journal
             .iter()
             .enumerate()
-            .filter(|(_, (source, line))| *source == Source::Engine && line["pitwall"] == "process")
+            .filter(|(_, (source, line))| *source == Source::Engine && line["bastion"] == "process")
             .map(|(at, _)| at)
             .collect();
         let turn_starts: Vec<usize> = journal

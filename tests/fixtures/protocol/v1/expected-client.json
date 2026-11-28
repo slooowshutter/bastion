@@ -5,7 +5,7 @@
       "entries": [
         [
           "user_message",
-          "Write pitwall-v1 into pitwall-v1.txt."
+          "Write bastion-v1 into bastion-v1.txt."
         ],
         [
           "assistant_text",
@@ -17,11 +17,11 @@
         ],
         [
           "assistant_text",
-          "Done: pitwall-v1.txt holds pitwall-v1."
+          "Done: bastion-v1.txt holds bastion-v1."
         ]
       ],
       "state": "idle",
-      "title": "Write pitwall-v1 into pitwall-v1.txt.",
+      "title": "Write bastion-v1 into bastion-v1.txt.",
       "workspace_id": "<id:6>"
     }
   ],

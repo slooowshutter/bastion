@@ -1,5 +1,5 @@
 //! Card E414 (lead). The hub tool `run_agent` (CONTRACTS-4.md section 13):
-//! another agent of Pitwall in the same workspace on one task, as a nested
+//! another agent of Bastion in the same workspace on one task, as a nested
 //! chat, and its last answer as the result.
 //!
 //! One level only (a nested chat gets "A nested chat cannot start another
@@ -10,16 +10,16 @@
 
 use std::sync::Arc;
 
-use pitwall_agent::Source;
-use pitwall_agent::hub::CallOutcome;
-use pitwall_agent::notes;
-use pitwall_core::EngineError;
-use pitwall_core::limits::{PROMPT_TEXT_MAX_BYTES, RUN_AGENT_RESULT_MAX_BYTES};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::prompt_block::Block;
+use bastion_agent::Source;
+use bastion_agent::hub::CallOutcome;
+use bastion_agent::notes;
+use bastion_core::EngineError;
+use bastion_core::limits::{PROMPT_TEXT_MAX_BYTES, RUN_AGENT_RESULT_MAX_BYTES};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::prompt_block::Block;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -81,7 +81,7 @@ fn status_name(status: pb::TurnStatus) -> String {
 
 /// The result of a completed turn (13.2 rule 9).
 fn completed_text(text: &str, cut: bool, title: &str) -> String {
-    let mut out = pitwall_core::text::head(text, RUN_AGENT_RESULT_MAX_BYTES).to_string();
+    let mut out = bastion_core::text::head(text, RUN_AGENT_RESULT_MAX_BYTES).to_string();
     if cut || out.len() < text.len() {
         out.push_str("\n[cut by Bastion]");
     }
@@ -153,7 +153,7 @@ impl Engine {
         if task.is_empty() || task.len() > PROMPT_TEXT_MAX_BYTES {
             return error(format!("The task must be 1 to {PROMPT_TEXT_MAX_BYTES} bytes."));
         }
-        if !pitwall_agent::tools::is_model_name(model) {
+        if !bastion_agent::tools::is_model_name(model) {
             return error(not_a_model(model));
         }
         // 4. One run at a time for a workspace.
@@ -350,13 +350,13 @@ mod registry_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn fix_agents_engine_run_agent_takes_every_entry_of_the_registry() {
         let dir = tempfile::Builder::new().prefix("pwae3").tempdir_in("/tmp").expect("temp dir");
-        let paths = pitwall_core::Paths::new(dir.path().join("root"));
+        let paths = bastion_core::Paths::new(dir.path().join("root"));
         std::fs::create_dir_all(dir.path().join("root/state")).expect("state");
-        let store: pitwall_store::SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open(&paths.store(), 1_000).expect("store")));
-        let mut options = pitwall_term::registry::RegistryOptions::new(paths.clone());
+        let store: bastion_store::SharedStore = Arc::new(Mutex::new(bastion_store::Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = bastion_term::registry::RegistryOptions::new(paths.clone());
         options.shell = vec!["/bin/sh".into()];
         options.store = Some(store.clone());
-        let registry = pitwall_term::registry::Registry::load(options).await.expect("the registry");
+        let registry = bastion_term::registry::Registry::load(options).await.expect("the registry");
         let engine = Engine::start(crate::engine::EngineOptions {
             paths,
             store,

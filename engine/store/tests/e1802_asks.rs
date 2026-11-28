@@ -2,17 +2,17 @@
 //! (CONTRACTS-18.md sections 5 and 9) on a real SQLite store. The rows of
 //! `x_post` and `x_media` are card E1801's: put here with plain SQL.
 
-use pitwall_core::limits::ASKS_LIST_MAX;
-use pitwall_protocol::pb;
-use pitwall_store::asks::{BuildMedium, BuildPost};
-use pitwall_store::{Store, StoreError};
+use bastion_core::limits::ASKS_LIST_MAX;
+use bastion_protocol::pb;
+use bastion_store::asks::{BuildMedium, BuildPost};
+use bastion_store::{Store, StoreError};
 use rusqlite::{Connection, params};
 
 /// A store in a temp folder, and a second connection to it for the rows of
 /// card E1801.
 fn store() -> (tempfile::TempDir, Store, Connection) {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let store = Store::open(&path, 1_000).expect("store");
     let conn = Connection::open(&path).expect("a second connection");
     (dir, store, conn)

@@ -1,0 +1,18 @@
+[Unit]
+Description=Bastion engine @LABEL@
+
+[Service]
+ExecStart=@ROOT@/bin/bastiond --role host --root @ROOT@ --port @PORT@
+WorkingDirectory=@HOME@
+Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+Environment=LANG=C.UTF-8
+Restart=on-failure
+RestartSec=5
+KillMode=process
+TimeoutStopSec=30
+LimitNOFILE=65536
+StandardOutput=append:@ROOT@/state/bastiond.out.log
+StandardError=append:@ROOT@/state/bastiond.err.log
+
+[Install]
+WantedBy=default.target

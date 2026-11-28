@@ -1,5 +1,5 @@
 //! Card E806b. The package of a move on the source (CONTRACTS-8.md 7.3 step
-//! 4, 7.4): `pitwall_work::move_package`.
+//! 4, 7.4): `bastion_work::move_package`.
 //!
 //! A real engine with a workspace that holds every kind of work
 //! (`archive_world::work`), a checkpoint of the kind `BEFORE_MOVE` made with
@@ -17,12 +17,12 @@ use std::path::{Path, PathBuf};
 use common::archive_world::{self, BIG, Work};
 use common::engine_world::EngineWorld;
 use common::{git, git_env};
-use pitwall_core::limits::MOVE_PACKAGE_MAX_BYTES;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{CheckpointKind, ErrorCode};
-use pitwall_store::{ChatRow, CheckpointRow};
-use pitwall_work::move_package::{LostRecord, MoveRows, PackageRequest, file_sha256, make_package, make_package_within, manifest_head};
+use bastion_core::limits::MOVE_PACKAGE_MAX_BYTES;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{CheckpointKind, ErrorCode};
+use bastion_store::{ChatRow, CheckpointRow};
+use bastion_work::move_package::{LostRecord, MoveRows, PackageRequest, file_sha256, make_package, make_package_within, manifest_head};
 use sha2::{Digest, Sha256};
 
 const CHAT_ONE: &str = "66666666-6666-4666-8666-666666666661";
@@ -51,7 +51,7 @@ impl Source {
         let tools = common::tools(&w.top, "exit 0");
         let id = work.id().to_string();
         let known = w.store.lock().expect("lock").checkpoint_seq(&id).expect("read");
-        let taken = pitwall_work::checkpoint::take(&tools, &work.folder, &git_env(), &id, CheckpointKind::BeforeMove, "", known)
+        let taken = bastion_work::checkpoint::take(&tools, &work.folder, &git_env(), &id, CheckpointKind::BeforeMove, "", known)
             .await
             .expect("the checkpoint of step 3");
         w.store
@@ -193,7 +193,7 @@ fn verifies(repo: &Path, bundle: &Path) -> bool {
 /// 7.4 `repo.bundle`, with an origin that is a path of the host (so no
 /// origin for the manifest, and the bundle holds the base branch too): its
 /// refs are exactly the branch of the workspace, the base branch and every
-/// ref of `refs/pitwall/cp/<workspace_id>/`, nothing of `refs/remotes/`. It
+/// ref of `refs/bastion/cp/<workspace_id>/`, nothing of `refs/remotes/`. It
 /// needs nothing: a new empty repository verifies it, and a fetch of the
 /// branch from it gives `head_commit`.
 #[tokio::test(flavor = "multi_thread")]
@@ -205,13 +205,13 @@ async fn e806b_bundle_revisions_only() {
     let branch = s.work.workspace.branch.clone();
     let mut want: BTreeSet<String> = git(
         &s.work.main,
-        &["for-each-ref", "--format=%(refname)", &format!("refs/pitwall/cp/{}/", s.id())],
+        &["for-each-ref", "--format=%(refname)", &format!("refs/bastion/cp/{}/", s.id())],
     )
     .lines()
     .map(str::to_string)
     .collect();
     assert!(
-        want.contains(&format!("refs/pitwall/cp/{}/{}", s.id(), s.n)),
+        want.contains(&format!("refs/bastion/cp/{}/{}", s.id(), s.n)),
         "the checkpoint ref: {want:?}"
     );
     want.insert(format!("refs/heads/{branch}"));
@@ -263,7 +263,7 @@ async fn e806b_bundle_thin_with_origin() {
     let listed = heads(&s.work.main, &bundle);
     assert!(!listed.contains("refs/heads/main"), "no base branch with an origin: {listed:?}");
     assert!(listed.iter().all(|name| !name.starts_with("refs/remotes/")), "{listed:?}");
-    assert!(listed.contains(&format!("refs/pitwall/cp/{}/{}", s.id(), s.n)), "{listed:?}");
+    assert!(listed.contains(&format!("refs/bastion/cp/{}/{}", s.id(), s.n)), "{listed:?}");
     let branch = format!("refs/heads/{}", s.work.workspace.branch);
     assert!(
         !listed.contains(&branch),
@@ -351,7 +351,7 @@ async fn e806b_package_hashes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e806b_whole_lost_list_travels() {
     let s = Source::with(|folder| {
-        for k in 0..=pitwall_core::limits::LOST_LIST_MAX {
+        for k in 0..=bastion_core::limits::LOST_LIST_MAX {
             std::fs::write(folder.join(format!("a{k:04}.log")), b"ignored\n").expect("an ignored file");
         }
     })
@@ -608,8 +608,8 @@ async fn e806b_head_fields() {
     assert_eq!(head.project_name, s.work.project.name);
     assert_eq!(head.origin_url, "");
     assert_eq!(head.base_branch, "main");
-    assert_eq!(head.organization_id, pitwall_store::FIRST_ORGANIZATION_ID);
-    assert_eq!(head.organization_name, pitwall_store::FIRST_ORGANIZATION);
+    assert_eq!(head.organization_id, bastion_store::FIRST_ORGANIZATION_ID);
+    assert_eq!(head.organization_name, bastion_store::FIRST_ORGANIZATION);
     let needs: Vec<(&str, &str)> = head
         .needs
         .iter()

@@ -1,5 +1,5 @@
-//! Review findings 7 and 16: `pitwall mcp`, the stdio MCP server of a chat
-//! (CONTRACTS-3.md 16.1), as the real program against the real `pitwalld`.
+//! Review findings 7 and 16: `bastion mcp`, the stdio MCP server of a chat
+//! (CONTRACTS-3.md 16.1), as the real program against the real `bastiond`.
 //! An agent keeps this process for its whole session: it can stay silent
 //! for long, and a broken one can write a line with no end.
 
@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::{HUB_MESSAGE_MAX_BYTES, PING_TIMEOUT};
+use bastion_core::limits::{HUB_MESSAGE_MAX_BYTES, PING_TIMEOUT};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_pitwalld");
-const TOOL: &str = env!("CARGO_BIN_EXE_pitwall");
+const ENGINE: &str = env!("CARGO_BIN_EXE_bastiond");
+const TOOL: &str = env!("CARGO_BIN_EXE_bastion");
 const REPLAY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/claude-stream/replay_agent.py");
 
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1.322"}}}"#;
@@ -53,7 +53,7 @@ fn ok(top: &Path, args: &[&str]) -> String {
     let output = tool(top, args);
     assert!(
         output.status.success(),
-        "pitwall {args:?}: {}",
+        "bastion {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).expect("utf-8")
@@ -88,7 +88,7 @@ fn world() -> World {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("pitwalld starts");
+        .expect("bastiond starts");
     let mut world = World {
         engine,
         top: top.clone(),
@@ -110,7 +110,7 @@ fn world() -> World {
     world
 }
 
-/// `pitwall mcp --chat <chat>`, as an agent starts it.
+/// `bastion mcp --chat <chat>`, as an agent starts it.
 struct Bridge {
     process: tokio::process::Child,
     input: Option<ChildStdin>,
@@ -130,7 +130,7 @@ impl Bridge {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .expect("pitwall mcp starts");
+            .expect("bastion mcp starts");
         Bridge {
             input: process.stdin.take(),
             output: BufReader::new(process.stdout.take().expect("stdout")).lines(),

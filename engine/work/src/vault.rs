@@ -14,11 +14,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use pitwall_core::limits::{VAULT_KEYS_MAX, VAULT_NAME_MAX_BYTES, VAULT_VALUE_MAX_BYTES};
-use pitwall_core::{EngineError, Paths, Secret};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::limits::{VAULT_KEYS_MAX, VAULT_NAME_MAX_BYTES, VAULT_VALUE_MAX_BYTES};
+use bastion_core::{EngineError, Paths, Secret};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::engine::{Engine, now_ms};

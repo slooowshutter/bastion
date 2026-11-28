@@ -3,11 +3,11 @@
 //! `config-read` and `config-read-two`, and the line rule of the project's
 //! own Codex config (5.10 rules 2 and 3) with a table of files.
 
-use pitwall_agent::codex::side::{
+use bastion_agent::codex::side::{
     CodexModel, codex_config_plain, codex_server_lines, model_list, parse_mcp_names, parse_models, parse_rate_limits, provider_models,
 };
-use pitwall_core::limits::{EVENT_TEXT_MAX_BYTES, MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES};
-use pitwall_protocol::pb;
+use bastion_core::limits::{EVENT_TEXT_MAX_BYTES, MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES};
+use bastion_protocol::pb;
 use serde_json::{Value, json};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/codex-stream");

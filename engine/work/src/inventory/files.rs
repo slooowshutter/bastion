@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use serde_json::Value;
 
 /// The folders a relative folder of 9.2 starts from.

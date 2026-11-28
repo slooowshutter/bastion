@@ -3,7 +3,7 @@ import XCTest
 /// Share of an idea (owner, 24 Nov 2026), in fixture mode: Share on the
 /// screen of an idea opens the share sheet of iOS, and a long press on a row
 /// of the list offers Share. `xcodebuild test ... -only-testing:
-/// PitwallPhoneUITests/IdeaShareSimTests`; `TEST_RUNNER_SHOTS=<folder>` keeps
+/// BastionPhoneUITests/IdeaShareSimTests`; `TEST_RUNNER_SHOTS=<folder>` keeps
 /// a picture of each step.
 @MainActor
 final class IdeaShareSimTests: XCTestCase {

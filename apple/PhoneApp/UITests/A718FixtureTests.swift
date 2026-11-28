@@ -3,7 +3,7 @@ import XCTest
 /// The screens in fixture mode (`--fixture`: the fixture host of card A715
 /// inside the app, through the real model and the real keyed connection).
 /// No script is needed: `xcodebuild test ... -only-testing:
-/// PitwallPhoneUITests/A718SimTests/test_a718_simFixture<…>`.
+/// BastionPhoneUITests/A718SimTests/test_a718_simFixture<…>`.
 extension A718SimTests {
     /// The workspaces, a tap on the row of the chat, the chat: send, a tab
     /// switch keeps the draft of each chat, the approval's two buttons and

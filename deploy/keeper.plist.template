@@ -9,7 +9,7 @@
     <string>@LABEL@</string>
     <key>ProgramArguments</key>
     <array>
-        <string>@ROOT@/bin/pitwalld</string>
+        <string>@ROOT@/bin/bastiond</string>
         <string>--role</string>
         <string>keeper</string>
         <string>--root</string>

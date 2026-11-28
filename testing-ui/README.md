@@ -2,7 +2,7 @@
 
 **Agents: do not use this folder.** It is not a contract, not a card, not a reference, and not an instruction. Do not read it, change it, or copy from it unless the owner asks you to in your prompt.
 
-This is the owner's sandbox to try a new look for Pitwall in the browser while the builders work on the app. It may change or disappear at any time.
+This is the owner's sandbox to try a new look for Bastion in the browser while the builders work on the app. It may change or disappear at any time.
 
 ## Run
 
@@ -72,7 +72,7 @@ A bar along the whole bottom of the window, as in VS Code and Cursor. `app/varia
 
 The Notion theme (`notion`) is Notion's dark theme: its warm greys with the page darker than the sidebar, flush panels, and its own tab shape, quiet tabs with a line in the text color under the one in front (`theme-explorer.css`). The first panel of the dock is the Sidebar (`v11-sidebar.tsx`, panel id still `workspaces`): a search of the branch, Home and Needs you, which open Home (the Dashboard) as a tab in the middle, then every workspace with its project's icon and its agent's state on that icon's corner.
 
-`app/variants/theme-explorer.tsx` holds the themes, the picker beside the versions, and what the owner changed of each theme (localStorage `pitwall-themes.custom`). A theme brings its own tab style and how its panels meet: apart by a gap, or flush with one line between them (Flush and Underline themes). Every theme has depth, made from its own colors (`surfacesOf`): the tab bars and side panels step back, chats and files are lit, cards lift. Settings (⌘,) → Theme changes any of it for the theme in front: gap or line, the depth (Flat is one color), the gap, the corners, the line color, the tab style, the six colors, and the colors of code by kind (variables, keywords, strings…, `customSyntax` in `app/shared/highlight.ts`). Every change shows at once in the preview at the top of the page and in the app. "Reset to defaults" at the top of the page gives the theme back as it was made, with the code colors. `node tests/theme/customize.mjs` proves it.
+`app/variants/theme-explorer.tsx` holds the themes, the picker beside the versions, and what the owner changed of each theme (localStorage `bastion-themes.custom`). A theme brings its own tab style and how its panels meet: apart by a gap, or flush with one line between them (Flush and Underline themes). Every theme has depth, made from its own colors (`surfacesOf`): the tab bars and side panels step back, chats and files are lit, cards lift. Settings (⌘,) → Theme changes any of it for the theme in front: gap or line, the depth (Flat is one color), the gap, the corners, the line color, the tab style, the six colors, and the colors of code by kind (variables, keywords, strings…, `customSyntax` in `app/shared/highlight.ts`). Every change shows at once in the preview at the top of the page and in the app. "Reset to defaults" at the top of the page gives the theme back as it was made, with the code colors. `node tests/theme/customize.mjs` proves it.
 
 ## The idea being tried
 

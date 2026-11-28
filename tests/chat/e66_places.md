@@ -7,7 +7,7 @@ prompt, so no model turn runs and it costs nothing.
 
 ## What it does
 
-1. Makes a git repository in `$HOME/pitwall-e66-<pid>/repo` and a marker
+1. Makes a git repository in `$HOME/bastion-e66-<pid>/repo` and a marker
    folder beside it (`markers/`, outside the repository).
 2. Puts a marker in each Claude place of 5.10: `SessionStart` hooks in
    `.claude/settings.json` and `.claude/settings.local.json`, a script in
@@ -21,7 +21,7 @@ prompt, so no model turn runs and it costs nothing.
    marker name.
 3. Run A: starts `claude` in the repository with the flags and environment of
    the engine (`engine/agent/src/claude/driver.rs`; the hub entry of
-   CONTRACTS-3.md 16.3 points to a stub that writes the marker `hub_pitwall`,
+   CONTRACTS-3.md 16.3 points to a stub that writes the marker `hub_bastion`,
    as a control), writes only the `initialize` control request, and waits for
    the `system` `init` frame and every start marker, at most 60 s. A
    `SessionStart` hook can run before or after `init`, so it waits for both.
@@ -98,7 +98,7 @@ Loaded or run at a start: `.claude/settings.json` hooks `SessionStart` and `Sess
 ```
 place                                                      loaded at start                marker
 (control) --mcp-config hub entry, run A                                                   
-  the command of the hub entry                             yes                            markers/hub_pitwall
+  the command of the hub entry                             yes                            markers/hub_bastion
   its status                                               not listed                     init: mcp_servers
 .claude/settings.json hooks.SessionStart                   yes                            markers/settings_sessionstart
 .claude/settings.json env (seen by its hook)               yes                            markers/settings_env

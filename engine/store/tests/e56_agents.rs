@@ -1,13 +1,13 @@
 //! Acceptance tests of card E56: the registry of agents in the store
 //! (CONTRACTS-5.md section 2, 3.1, 3.2, 17.1 and the limits of section 20).
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     AGENT_ARG_MAX_BYTES, AGENT_ARGS_MAX, AGENT_ENTRY_MAX_BYTES, AGENT_ENV_MAX, AGENT_ENV_NAME_MAX, AGENT_ENV_VALUE_MAX_BYTES, AGENT_ID_MAX,
     AGENT_MODELS_MAX, AGENT_NAME_MAX, AGENTS_MAX, EVENT_NAME_MAX_BYTES,
 };
-use pitwall_protocol::pb;
-use pitwall_store::agents::{BUILT_IN, built_in_agents, check_entry};
-use pitwall_store::{ChatRow, Store, StoreError};
+use bastion_protocol::pb;
+use bastion_store::agents::{BUILT_IN, built_in_agents, check_entry};
+use bastion_store::{ChatRow, Store, StoreError};
 use prost::Message;
 
 fn store() -> Store {
@@ -211,9 +211,9 @@ fn e56_remove_an_entry() {
 fn e56_an_entry_that_a_chat_names_cannot_be_removed() {
     let store = store();
     store.upsert_agent(&entry("gemini"), 10).expect("upsert");
-    let project_id = pitwall_protocol::ids::new_id();
+    let project_id = bastion_protocol::ids::new_id();
     store
-        .insert_project(&pitwall_store::ProjectRow {
+        .insert_project(&bastion_store::ProjectRow {
             project_id: project_id.clone(),
             name: "app".into(),
             organization_id: store.first_organization_id().expect("an organization"),
@@ -378,8 +378,8 @@ fn e56_a_variable_that_the_engine_sets_is_refused() {
         "CLAUDE_CONFIG_DIR",
         "CODEX_HOME",
         "OPENCODE_CONFIG_CONTENT",
-        "PITWALL_ROOT",
-        "PITWALL_",
+        "BASTION_ROOT",
+        "BASTION_",
         // Every name that starts with one of the five (3.1, S5c review).
         "CODEX_",
         "CODEX_SANDBOX",

@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use common::write;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_work::shared::{add_exclude_line, link_shared, make_context};
+use bastion_protocol::pb::ErrorCode;
+use bastion_work::shared::{add_exclude_line, link_shared, make_context};
 
 fn folders() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().expect("temp dir");

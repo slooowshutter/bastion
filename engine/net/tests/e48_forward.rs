@@ -1,7 +1,7 @@
 //! Card E48 (lead): the forward endpoint of a host, `/v1/fwd/<workspace_id>/<port>`
 //! (CONTRACTS-6.md section 11.2). Each check has a test that fails without
 //! it. The engine above is a stand-in that says which ports a workspace
-//! has: the real scan is tested in `pitwall-work` (`e48_ports.rs`).
+//! has: the real scan is tested in `bastion-work` (`e48_ports.rs`).
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -11,15 +11,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use pitwall_core::limits::{FORWARD_CHUNK_BYTES, FORWARD_CONNECTIONS_MAX, FORWARD_DIAL_TIMEOUT, FORWARDS_MAX, PING_INTERVAL, PING_TIMEOUT};
-use pitwall_core::{EngineError, Paths};
-use pitwall_net::conn::Host;
-use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
-use pitwall_net::fwd::{self, FORWARD_PATH, ForwardError, ForwardTo};
-use pitwall_net::ws::{self, PeerIdentity};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_term::registry::{Registry, RegistryOptions, Upper};
+use bastion_core::limits::{FORWARD_CHUNK_BYTES, FORWARD_CONNECTIONS_MAX, FORWARD_DIAL_TIMEOUT, FORWARDS_MAX, PING_INTERVAL, PING_TIMEOUT};
+use bastion_core::{EngineError, Paths};
+use bastion_net::conn::Host;
+use bastion_net::devices::{CLI_DEVICE_ID, DeviceStore};
+use bastion_net::fwd::{self, FORWARD_PATH, ForwardError, ForwardTo};
+use bastion_net::ws::{self, PeerIdentity};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_term::registry::{Registry, RegistryOptions, Upper};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -103,7 +103,7 @@ impl TestHost {
         let (stopping, stopped) = watch::channel(false);
         let host = Host {
             name: "Test Host".into(),
-            build: pitwall_core::BUILD.into(),
+            build: bastion_core::BUILD.into(),
             devices: devices.clone(),
             registry,
             stopping: stopped,

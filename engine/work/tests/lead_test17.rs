@@ -11,8 +11,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{git, git_env, repo, write};
-use pitwall_protocol::pb::CheckpointKind;
-use pitwall_work::checkpoint::{restore, take};
+use bastion_protocol::pb::CheckpointKind;
+use bastion_work::checkpoint::{restore, take};
 
 const WS: &str = "11111111-1111-4111-8111-111111111111";
 
@@ -74,7 +74,7 @@ async fn lead_test17_a_checkpoint_of_50000_files() {
     assert_eq!(git(&tree, &["branch", "--show-current"]).trim(), "caracas");
 
     let n = last.expect("a checkpoint");
-    let skipped = git(&tree, &["log", "-1", "--format=%B", &format!("refs/pitwall/cp/{WS}/{n}")]);
+    let skipped = git(&tree, &["log", "-1", "--format=%B", &format!("refs/bastion/cp/{WS}/{n}")]);
     assert!(skipped.contains("big.bin"), "the 20 MiB file is listed as skipped: {skipped}");
 
     // Restore: the files of checkpoint n after more changes.

@@ -15,8 +15,8 @@ preflight
 echo "this host: $(hostname)"
 
 step 1 "The device tool on the 16, once"
-hands "On the 16, in Pitwall: Settings, Device tool. Turn the switch on for the host $(hostname)." \
-      "Keep Pitwall open on the 16."
+hands "On the 16, in Bastion: Settings, Device tool. Turn the switch on for the host $(hostname)." \
+      "Keep Bastion open on the 16."
 device="$(q "select name from device_tool order by paired_ms desc limit 1")"
 [ -n "$device" ] || fail "the store of this host has no device of the device tool"
 ok "the store holds the device $device"
@@ -29,7 +29,7 @@ step 2 "A Claude chat on the 14 runs hostname on the 16 (item 5)"
 make_chat claude "On the 14, make a new Claude chat in a workspace of this host."
 n="$(count_events "$chat" turn_completed)"
 hands "In that chat, send this prompt:" \
-      "  Use the tool device_run of the MCP server pitwall to run the command hostname on the device $device. Reply with its output only." \
+      "  Use the tool device_run of the MCP server bastion to run the command hostname on the device $device. Reply with its output only." \
       "Then, on the 16: a card shows. Click Run once (it is off for a moment after it shows)."
 wait_until "the end of the turn" "$wait_s" turns_done "$chat" $((n + 1))
 check "the turn completed" last_turn_completed "$chat"
@@ -42,8 +42,8 @@ answered_run_once() {
 check "the log of the engine is here ($engine_log)" test -f "$engine_log"
 check "the 16 answered Run once on its card, not by its allow list" answered_run_once "$chat"
 check "no card in the chat on the 14: the question was on the 16" test "$(count_events "$chat" approval_requested)" = 0
-check "the call of device_run completed" chat_has "$chat" item_completed "tool_call  mcp__pitwall__device_run completed"
-check "its result says exit code 0" chat_has "$chat" item_completed "mcp__pitwall__device_run completed.*exit code 0"
-check "its result holds the name of the 16 ($other)" chat_has "$chat" item_completed "mcp__pitwall__device_run completed.*$other"
+check "the call of device_run completed" chat_has "$chat" item_completed "tool_call  mcp__bastion__device_run completed"
+check "its result says exit code 0" chat_has "$chat" item_completed "mcp__bastion__device_run completed.*exit code 0"
+check "its result holds the name of the 16 ($other)" chat_has "$chat" item_completed "mcp__bastion__device_run completed.*$other"
 
 finish

@@ -1,5 +1,5 @@
 //! Card E807b. The chats of a move on the target (CONTRACTS-8.md 8.1 to
-//! 8.5, 7.8 steps 2 and 12): `pitwall_work::move_chats_in`.
+//! 8.5, 7.8 steps 2 and 12): `bastion_work::move_chats_in`.
 //!
 //! The target is a whole engine with a workspace whose row and chat rows
 //! the test writes as step 8 of `move_in_finish` would; the folder of the
@@ -15,14 +15,14 @@ use std::time::{Duration, Instant};
 use common::codex_world::{CodexWorld, items, notices, turn_completed};
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::write;
-use pitwall_core::limits::MOVE_ROWS_MAX_BYTES;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::ChatRow;
-use pitwall_term::registry::Upper;
-use pitwall_work::move_chats_in::{NEW_SESSION, place_chats, read_rows};
-use pitwall_work::move_package::{MoveChatRow, MoveRows, MoveWorkspaceRow};
+use bastion_core::limits::MOVE_ROWS_MAX_BYTES;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::ChatRow;
+use bastion_term::registry::Upper;
+use bastion_work::move_chats_in::{NEW_SESSION, place_chats, read_rows};
+use bastion_work::move_package::{MoveChatRow, MoveRows, MoveWorkspaceRow};
 
 const SESSION: &str = "5c8e4a0e-6b0f-4b7e-9d3c-2a1f0e9d8c7b";
 const CODEX_ID: &str = "01a1d054-29c4-76b3-ae9f-7d7e6775e80c";
@@ -93,7 +93,7 @@ impl Target {
 
     /// An empty journal of a chat in the unpacked pack.
     fn empty_journal(&self, chat_id: &str) {
-        pitwall_agent::journal::Journal::open(&self.unpacked.join("journal").join(chat_id)).expect("a journal");
+        bastion_agent::journal::Journal::open(&self.unpacked.join("journal").join(chat_id)).expect("a journal");
     }
 
     fn rows(&self, chats: Vec<MoveChatRow>) -> MoveRows {
@@ -138,7 +138,7 @@ impl Target {
         }
     }
 
-    async fn place(&self, rows: &MoveRows) -> Result<(), pitwall_core::EngineError> {
+    async fn place(&self, rows: &MoveRows) -> Result<(), bastion_core::EngineError> {
         place_chats(&self.w.engine, &self.workspace, &self.unpacked, rows).await
     }
 
@@ -179,7 +179,7 @@ impl Target {
 /// journal ends with the `exit` note), then laid out in the unpacked pack of
 /// `target` with its session file: the row as it was on the source, the
 /// rows of `chat_turn` of the source, and `rows.json`.
-async fn moved_codex_chat(target: &Target) -> (MoveChatRow, Vec<pitwall_store::ChatTurnRow>, MoveRows) {
+async fn moved_codex_chat(target: &Target) -> (MoveChatRow, Vec<bastion_store::ChatTurnRow>, MoveRows) {
     let c = CodexWorld::new("text", &FLAGS).await;
     let chat = c.chat().await;
     c.send(&chat.chat_id, "Reply with the single word pong").await;
@@ -513,7 +513,7 @@ async fn e807b_send_back_replaces_transcript() {
     let beside: Vec<String> = std::fs::read_dir(projects.join("memory"))
         .expect("memory/")
         .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("MEMORY.md.pitwall-kept-"))
+        .filter(|name| name.starts_with("MEMORY.md.bastion-kept-"))
         .collect();
     assert_eq!(beside.len(), 1, "the package's file beside it: {beside:?}");
     assert_eq!(

@@ -10,14 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pitwall_core::{EngineError, limits};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
-use pitwall_store::ProjectRow;
-use pitwall_term::registry::OpenSpec;
-use pitwall_term::session::{State, TerminalSession};
+use bastion_core::{EngineError, limits};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
+use bastion_store::ProjectRow;
+use bastion_term::registry::OpenSpec;
+use bastion_term::session::{State, TerminalSession};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::copy::{self, CopyReport};
@@ -74,7 +74,7 @@ struct SetupLog {
     group: Option<&'static str>,
     headed: bool,
     terminal: Option<(String, TerminalSession)>,
-    /// The `PITWALL_PORT` of the shell of `terminal`: the port block of the
+    /// The `BASTION_PORT` of the shell of `terminal`: the port block of the
     /// workspace when that shell was opened or found.
     port: u32,
     /// The lines written into `terminal` by these steps, for a terminal that
@@ -437,7 +437,7 @@ impl Engine {
                         let base = self.store(|s| s.take_port_block_from(&workspace.workspace_id, start))?;
                         workspace.port_base = base;
                         let last = base + limits::PORT_BLOCK - 1;
-                        log.ok(&format!("ports {base} to {last}"), &format!("PITWALL_PORT={base}"));
+                        log.ok(&format!("ports {base} to {last}"), &format!("BASTION_PORT={base}"));
                     }
                     WorkspaceStep::Setup => self.setup_step(&project, &mut workspace, &mut log).await?,
                     _ => {}
@@ -629,7 +629,7 @@ impl Engine {
     }
 
     /// A new "Setup" terminal in the worktree of a workspace. It takes the
-    /// port block first, so that its shell has `PITWALL_PORT` for the setup
+    /// port block first, so that its shell has `BASTION_PORT` for the setup
     /// command; the step PORTS then gets that same block. When the settings
     /// of the engine give no block, the shell has 0 and the step PORTS fails
     /// on it as before.
@@ -680,7 +680,7 @@ impl Engine {
         }
         log.group(group_of(WorkspaceStep::Setup));
         // A command that the owner did not approve on this host (it came
-        // with a clone, or a teammate changed it in `pitwall.json`) is typed
+        // with a clone, or a teammate changed it in `bastion.json`) is typed
         // and NOT entered: the owner reads it in the Setup tab and presses
         // Return himself. A repository must not run a command here unseen.
         let approved = self.store(|s| s.approved_setup(&project.project_id))? == command;
@@ -690,7 +690,7 @@ impl Engine {
         let (terminal_id, session) = match log.terminal.clone() {
             Some(terminal) if log.port == workspace.port_base => terminal,
             // Its shell started before the workspace had its port block (it
-            // could not be taken then), so its `PITWALL_PORT` is 0: the
+            // could not be taken then), so its `BASTION_PORT` is 0: the
             // command runs in a new Setup terminal, under the same lines.
             Some((stale, _)) => {
                 let opened = self.open_setup_terminal(project, workspace).await?;
@@ -760,7 +760,7 @@ impl Engine {
         self.store(|s| s.update_workspace(workspace))?;
         // Typed into the login shell, as the owner would: he sees it run.
         // A command that the owner did not approve on this host (it came
-        // with a clone, or a teammate changed it in `pitwall.json`) is typed
+        // with a clone, or a teammate changed it in `bastion.json`) is typed
         // and NOT entered: the owner reads it in the Setup tab and presses
         // Return himself. A repository must not run a command here unseen.
         let command = project.settings.setup_command.trim();

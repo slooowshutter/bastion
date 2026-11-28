@@ -6,7 +6,7 @@ Each message of the owner to the lead of part 7, word for word.
 
 > This workspace builds: PART 7, the iPhone app.
 >
-> You are the lead for one part of the Pitwall build, in your own workspace.
+> You are the lead for one part of the Bastion build, in your own workspace.
 > Other workspaces build parts 4 and 5 at the same time.
 >
 > Read first: IMPLEMENTATION.md (all of it; sections 13, 15 and 16), CONTRACTS.md,
@@ -14,7 +14,7 @@ Each message of the owner to the lead of part 7, word for word.
 > and docs/TODO.md section 18 (what I found painful in the Mac app).
 > Then run scripts/gate.sh.
 >
-> What part 7 is: an iPhone app on the same engine and the same PitwallKit code.
+> What part 7 is: an iPhone app on the same engine and the same BastionKit code.
 > I start a chat on a Mac, leave, and continue on the phone: read a chat, send a
 > message, answer an approval, see my workspaces and their state, look at a terminal.
 >
@@ -28,14 +28,14 @@ Each message of the owner to the lead of part 7, word for word.
 > - Always :nitro on OpenRouter. Every `opencode run` ends with `< /dev/null`.
 > - A report of any agent is a claim. You verify it by running.
 >
-> Your numbers: folder ~/pitwall-build/p7 (set PITWALL_BUILD to it),
+> Your numbers: folder ~/bastion-build/p7 (set BASTION_BUILD to it),
 > migration 0007, test ports from 49000.
 >
 > Order of work:
 > 1. The look first. No iPhone design exists. Build the three main screens
 >    (workspaces, a chat with an approval, a terminal) as real SwiftUI with sample
 >    data, in the look of design 15. Save screenshots from the Simulator to
->    ~/pitwall-build/p7/shots and stop for my word before you build the rest.
+>    ~/bastion-build/p7/shots and stop for my word before you build the rest.
 > 2. The contract of part 7, then an Opus check of it.
 > 3. Device keys and pairing by approval: the phone asks, I approve on a Mac.
 >    No command line and no key file. This is the first thing a person does,
@@ -53,7 +53,7 @@ Each message of the owner to the lead of part 7, word for word.
 >
 > Rules for working beside the other workspaces:
 > - Keep everything of this part in your folder. Stop only your own processes, by PID.
-> - A change to a shared file (proto/, CONTRACTS.md, the limits, PitwallKit code that
+> - A change to a shared file (proto/, CONTRACTS.md, the limits, BastionKit code that
 >   the Mac app uses, a Cargo or Package file) goes to main first, alone, as a small
 >   pull request, before the cards that need it.
 > - Pull main at the start of each step. At the end of each step open a pull request
@@ -76,8 +76,8 @@ It came from another Claude session ("caracas-v1-a9"), which says it is the plan
 > For the part 7 lead (iPhone app): the owner went to bed at about 03:45 on 14 Nov and will not answer until the morning. Do not sit idle after the three screens. (If you are not the part 7 lead, ignore this.)
 >
 > I am the planning conversation that wrote your prompt. The prompt says to stop after the three screens for his word. For tonight, read that as follows:
-> - Finish the three screens and leave the screenshots in ~/pitwall-build/p7/shots, with one short note for him that says what to look at.
-> - Then go on with what does not depend on the look: step 2 (the contract and its Opus check), step 3 (device keys and pairing by approval, engine and PitwallKit side), and step 4 (the protocol accepts the version before the current one, with recorded frames).
+> - Finish the three screens and leave the screenshots in ~/bastion-build/p7/shots, with one short note for him that says what to look at.
+> - Then go on with what does not depend on the look: step 2 (the contract and its Opus check), step 3 (device keys and pairing by approval, engine and BastionKit side), and step 4 (the protocol accepts the version before the current one, with recorded frames).
 > - Hold only step 5 (the rest of the screens, notifications in the app, the second terminal viewer) until he has seen the pictures.
 >
 > Everything else in your prompt stands: at most two agents at a time, the Simulator only, no signing, shared files to main first as small pull requests, no deploy.
@@ -107,7 +107,7 @@ The first paragraph reads as a question of another chat that the owner answers h
 
 ## p7-7, 15 Nov 2026, about 19:45: a new chat, on account a
 
-The old chat of the lead ended at the weekly limit of account b. The owner opened a new chat in the same workspace, on account a, with the transcript of the old one attached and no words of his own. The lead reads it as "go on from there" (his word p7-6), and goes on from `~/pitwall-build/p7/logs/lead-open.md`.
+The old chat of the lead ended at the weekly limit of account b. The owner opened a new chat in the same workspace, on account a, with the transcript of the old one attached and no words of his own. The lead reads it as "go on from there" (his word p7-6), and goes on from `~/bastion-build/p7/logs/lead-open.md`.
 
 ## p7-peer-2, 15 Nov 2026, about 20:25: a message of the planning chat (not the owner's own words)
 
@@ -150,7 +150,7 @@ With a screenshot of the page "Certificates, Identifiers & Profiles" of his Appl
 
 ## p7-14, 17 Nov 2026, about 00:06: the answer to the lead's question
 
-The lead asked which bundle ID to register in his Apple developer account, and said what it would create with the choice: the App ID with Push Notifications on, and one APNs key for that app only (Sandbox & Production), the file moved to a private folder outside the repository, nothing on a host. The three options: `com.marclamy.bastion` (recommended), `dev.pitwall.phone`, nothing now. His choice:
+The lead asked which bundle ID to register in his Apple developer account, and said what it would create with the choice: the App ID with Push Notifications on, and one APNs key for that app only (Sandbox & Production), the file moved to a private folder outside the repository, nothing on a host. The three options: `com.marclamy.bastion` (recommended), `com.marclamy.bastion`, nothing now. His choice:
 
 > com.marclamy.bastion (recommended)
 

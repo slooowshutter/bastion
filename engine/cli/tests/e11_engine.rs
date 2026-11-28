@@ -1,19 +1,19 @@
-//! Tests of card E11 (lead): the binary `pitwalld` and the command line of
-//! the tool `pitwall`, as two real processes. CONTRACTS.md sections 9 and 11.
+//! Tests of card E11 (lead): the binary `bastiond` and the command line of
+//! the tool `bastion`, as two real processes. CONTRACTS.md sections 9 and 11.
 //! The conformance suite also runs against the binary: `scripts/gate.sh`
-//! starts `e08_conformance` with `PITWALL_ENGINE`.
+//! starts `e08_conformance` with `BASTION_ENGINE`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use pitwall_core::{BUILD, Paths};
-use pitwall_net::client::{Client, ClientError, Credentials};
-use pitwall_protocol::pb::RejectCode;
+use bastion_core::{BUILD, Paths};
+use bastion_net::client::{Client, ClientError, Credentials};
+use bastion_protocol::pb::RejectCode;
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_pitwalld");
-const TOOL: &str = env!("CARGO_BIN_EXE_pitwall");
+const ENGINE: &str = env!("CARGO_BIN_EXE_bastiond");
+const TOOL: &str = env!("CARGO_BIN_EXE_bastion");
 
 /// One engine on its own root. It is killed when the test ends.
 struct Engine {
@@ -29,7 +29,7 @@ impl Engine {
         engine
     }
 
-    /// Starts `pitwalld` on the root and waits until it is ready.
+    /// Starts `bastiond` on the root and waits until it is ready.
     fn run(&mut self) {
         let child = Command::new(ENGINE)
             .args(["--role", "local", "--name", "Test Host", "--root"])
@@ -39,7 +39,7 @@ impl Engine {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("pitwalld starts");
+            .expect("bastiond starts");
         self.child = Some(child);
         let started = Instant::now();
         // The engine answers when it is ready: `term list` works.
@@ -60,7 +60,7 @@ impl Engine {
         self.child.as_ref().expect("an engine runs").id()
     }
 
-    /// Runs `pitwall --root <root> <args>`.
+    /// Runs `bastion --root <root> <args>`.
     fn tool(&self, args: &[&str]) -> Output {
         Command::new(TOOL)
             .arg("--root")
@@ -75,7 +75,7 @@ impl Engine {
         let output = self.tool(args);
         assert!(
             output.status.success(),
-            "pitwall {args:?} failed: {}",
+            "bastion {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8(output.stdout).expect("utf-8")
@@ -143,7 +143,7 @@ fn assert_error_line(output: &Output, program: &str) {
 
 #[test]
 fn e11_build_prints_the_build_string() {
-    let output = Command::new(ENGINE).arg("--build").output().expect("pitwalld runs");
+    let output = Command::new(ENGINE).arg("--build").output().expect("bastiond runs");
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{BUILD}\n"));
 }
@@ -155,10 +155,10 @@ fn e11_a_wrong_command_line_is_one_error_line() {
             .args(["--role", "bogus", "--root", "/tmp/x"])
             .output()
             .expect("runs"),
-        "pitwalld",
+        "bastiond",
     );
-    assert_error_line(&Command::new(ENGINE).args(["--role", "local"]).output().expect("runs"), "pitwalld");
-    assert_error_line(&Command::new(TOOL).args(["term", "bogus"]).output().expect("runs"), "pitwall");
+    assert_error_line(&Command::new(ENGINE).args(["--role", "local"]).output().expect("runs"), "bastiond");
+    assert_error_line(&Command::new(TOOL).args(["term", "bogus"]).output().expect("runs"), "bastion");
     // No engine on this root.
     let dir = tempfile::tempdir().expect("temp dir");
     let output = Command::new(TOOL)
@@ -167,7 +167,7 @@ fn e11_a_wrong_command_line_is_one_error_line() {
         .args(["term", "list"])
         .output()
         .expect("runs");
-    assert_error_line(&output, "pitwall");
+    assert_error_line(&output, "bastion");
 }
 
 #[test]
@@ -200,8 +200,8 @@ fn e11_a_second_engine_on_the_same_root_does_not_start() {
         .args(["--role", "local", "--root"])
         .arg(engine.root.path())
         .output()
-        .expect("pitwalld runs");
-    assert_error_line(&second, "pitwalld");
+        .expect("bastiond runs");
+    assert_error_line(&second, "bastiond");
     assert!(String::from_utf8_lossy(&second.stderr).contains("another engine"));
     // The first engine still works, and still has its socket.
     engine.ok(&["term", "list"]);
@@ -223,15 +223,15 @@ fn e11_the_tool_drives_a_terminal() {
     // A second terminal: a start that fits both is an error that names both.
     let other = engine.ok(&["term", "open"]).trim().to_string();
     let both = engine.tool(&["term", "read", ""]);
-    assert_error_line(&both, "pitwall");
+    assert_error_line(&both, "bastion");
     let text = String::from_utf8_lossy(&both.stderr);
     assert!(text.contains(&id) && text.contains(&other), "{text}");
-    assert_error_line(&engine.tool(&["term", "read", "zzzz"]), "pitwall");
+    assert_error_line(&engine.tool(&["term", "read", "zzzz"]), "bastion");
 
     engine.ok(&["term", "close", &id]);
     engine.ok(&["term", "close", &other]);
     assert_eq!(engine.ok(&["term", "list"]), "");
-    assert_error_line(&engine.tool(&["term", "close", &id]), "pitwall");
+    assert_error_line(&engine.tool(&["term", "close", &id]), "bastion");
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn e11_the_planned_stop_and_the_terminals_after_a_restart() {
         let status = engine.stop_with(signal);
         assert_eq!(status.code(), Some(0), "the planned stop ends with status 0 after {signal}");
         assert!(!engine.paths().socket().exists(), "the socket is removed");
-        assert_error_line(&engine.tool(&["term", "list"]), "pitwall");
+        assert_error_line(&engine.tool(&["term", "list"]), "bastion");
         engine.run();
     }
 
@@ -253,7 +253,7 @@ fn e11_the_planned_stop_and_the_terminals_after_a_restart() {
     let list = engine.ok(&["term", "list"]);
     assert!(list.contains(&id) && list.contains("running"), "{list}");
     // From part 2 the state is in the store (CONTRACTS-2.md section 2).
-    let store = pitwall_store::Store::open_read_only(&engine.paths().store()).expect("the store");
+    let store = bastion_store::Store::open_read_only(&engine.paths().store()).expect("the store");
     assert_eq!(store.engine_value("starts").expect("read"), Some("3".to_string()));
     let rows = store.terminals().expect("rows");
     assert_eq!(rows.len(), 1);
@@ -299,11 +299,11 @@ async fn e11_token_new_and_revoke() {
         Client::connect_local(&socket, &credentials).await,
         Err(ClientError::Rejected(reject)) if reject.code == RejectCode::Revoked as i32
     ));
-    assert_error_line(&engine.tool(&["token", "revoke", "no-such-device"]), "pitwall");
+    assert_error_line(&engine.tool(&["token", "revoke", "no-such-device"]), "bastion");
     // The device of the tool itself is not for people.
-    let cli = pitwall_net::devices::CLI_DEVICE_ID;
-    assert_error_line(&engine.tool(&["token", "new", "x", "--device", cli]), "pitwall");
-    assert_error_line(&engine.tool(&["token", "revoke", cli]), "pitwall");
+    let cli = bastion_net::devices::CLI_DEVICE_ID;
+    assert_error_line(&engine.tool(&["token", "new", "x", "--device", cli]), "bastion");
+    assert_error_line(&engine.tool(&["token", "revoke", cli]), "bastion");
     engine.ok(&["term", "list"]);
 }
 
@@ -319,7 +319,7 @@ fn e11_with_parent_the_engine_ends_when_its_standard_input_closes() {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("pitwalld starts");
+        .expect("bastiond starts");
     let tool = |args: &[&str]| {
         Command::new(TOOL)
             .arg("--root")
@@ -365,7 +365,7 @@ fn e11_with_parent_the_engine_ends_when_its_standard_input_closes() {
 /// detach key ends the tool at once, with no further key.
 #[tokio::test(flavor = "multi_thread")]
 async fn e11_attach_shows_a_live_terminal_and_ends_on_the_detach_key() {
-    use pitwall_term::pty::{ExitStatus, Pty, SpawnSpec};
+    use bastion_term::pty::{ExitStatus, Pty, SpawnSpec};
 
     let engine = Engine::start();
     let id = engine.ok(&["term", "open", "--folder", "/tmp"]).trim().to_string();
@@ -386,7 +386,7 @@ async fn e11_attach_shows_a_live_terminal_and_ends_on_the_detach_key() {
     let (mut reader, mut writer, mut control) = Pty::spawn(&spec).expect("the tool starts on a terminal").split();
 
     // Reads what the tool shows until `text` is there.
-    async fn until(reader: &mut pitwall_term::pty::PtyReader, seen: &mut String, text: &str) {
+    async fn until(reader: &mut bastion_term::pty::PtyReader, seen: &mut String, text: &str) {
         let mut buf = [0u8; 4096];
         let read = async {
             while !seen.contains(text) {
@@ -409,7 +409,7 @@ async fn e11_attach_shows_a_live_terminal_and_ends_on_the_detach_key() {
     let listed = engine.ok(&["term", "list"]);
     assert!(listed.contains("100x30"), "{listed}");
 
-    writer.write_all(&[pitwall_cli::attach::DETACH_KEY]).await.expect("the detach key");
+    writer.write_all(&[bastion_cli::attach::DETACH_KEY]).await.expect("the detach key");
     let status = tokio::time::timeout(Duration::from_secs(5), control.wait())
         .await
         .expect("the tool ends in 5 seconds after the detach key, with no further key")

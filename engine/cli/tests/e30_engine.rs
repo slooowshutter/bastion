@@ -1,4 +1,4 @@
-//! Tests of card E30 (lead): the real `pitwalld` with its Keeper, as two
+//! Tests of card E30 (lead): the real `bastiond` with its Keeper, as two
 //! processes. A planned stop and a `kill -9` of the engine, with a shell
 //! that prints. CONTRACTS-2.md sections 8.3 and 8.4. Test 5 of
 //! ARCHITECTURE.md section 16 runs the same under launchd, 20 times each
@@ -8,10 +8,10 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use pitwall_core::Paths;
+use bastion_core::Paths;
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_pitwalld");
-const TOOL: &str = env!("CARGO_BIN_EXE_pitwall");
+const ENGINE: &str = env!("CARGO_BIN_EXE_bastiond");
+const TOOL: &str = env!("CARGO_BIN_EXE_bastion");
 
 /// Kills what a test started, also when the test fails.
 struct Reaper(Vec<Child>);
@@ -34,7 +34,7 @@ fn start(role: &str, root: &Path) -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("pitwalld starts")
+        .expect("bastiond starts")
 }
 
 fn tool(root: &Path, args: &[&str]) -> Output {
@@ -50,7 +50,7 @@ fn ok(root: &Path, args: &[&str]) -> String {
     let output = tool(root, args);
     assert!(
         output.status.success(),
-        "pitwall {args:?}: {}",
+        "bastion {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).expect("utf-8")
@@ -80,14 +80,14 @@ fn signal(child: &Child, name: &str) {
 
 /// The process of the one terminal, from the store.
 fn shell_of(root: &Path) -> (u32, u64) {
-    let store = pitwall_store::Store::open_read_only(&Paths::new(root).store()).expect("the store");
+    let store = bastion_store::Store::open_read_only(&Paths::new(root).store()).expect("the store");
     let rows = store.terminals().expect("rows");
     assert_eq!(rows.len(), 1, "{rows:?}");
     (rows[0].pid, rows[0].pid_start)
 }
 
 fn alive(process: (u32, u64)) -> bool {
-    pitwall_term::procinfo::start_time(process.0).ok() == Some(process.1)
+    bastion_term::procinfo::start_time(process.0).ok() == Some(process.1)
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn e30_a_restart_of_the_engine_stops_no_terminal() {
     ok(root, &["term", "close", &id]);
     let socket = Paths::new(root).keeper_socket();
     let held = tokio::runtime::Runtime::new().expect("runtime").block_on(async {
-        let keeper = pitwall_term::keeper::KeeperClient::connect(&socket).await.expect("the Keeper");
+        let keeper = bastion_term::keeper::KeeperClient::connect(&socket).await.expect("the Keeper");
         keeper.list().await.expect("list")
     });
     assert!(held.is_empty(), "{held:?}");
@@ -179,7 +179,7 @@ fn e30_a_restart_of_the_engine_stops_no_terminal() {
     assert!(engine.wait().expect("wait").success());
 }
 
-/// Found by the checker of part 2: `pitwall workspace git <id> --fetched`
+/// Found by the checker of part 2: `bastion workspace git <id> --fetched`
 /// waited for a fetch that never comes, for a project with no origin.
 #[test]
 fn e30_workspace_git_fetched_ends_for_a_project_with_no_origin() {
@@ -216,7 +216,7 @@ fn e30_workspace_git_fetched_ends_for_a_project_with_no_origin() {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("pitwalld starts");
+        .expect("bastiond starts");
     let _reaper = Reaper(vec![engine]);
     engine_ready(&root);
     let project = ok(&root, &["project", "open", main.to_str().expect("utf-8")]);

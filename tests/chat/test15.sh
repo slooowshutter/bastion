@@ -29,28 +29,28 @@ cd "$repo/engine" || exit 2
 
 # row | package | test binary | test name
 table='
-Codex text 20,430|pitwall-work|e63_test15|e63_codex_text_sums_to_20430
-Codex command-approval 39,642|pitwall-work|e63_test15|e63_codex_command_approval_sums_to_39642
-Codex deny 35,794 (18,084 / 17,536 / 0 / 97 / 77)|pitwall-work|e63_test15|e63_codex_deny_sums_to_35794
-Codex file-change 39,643|pitwall-work|e63_test15|e63_codex_file_change_sums_to_39643
-Codex interrupt: no row for turn 1, turn 2 20,526|pitwall-work|e63_test15|e63_codex_interrupt_has_no_row_for_the_first_turn
-Codex resume 20,435 and 20,463|pitwall-work|e63_test15|e63_codex_resume_sums_to_20435_and_20463
-Codex commit-in-worktree 104,612|pitwall-work|e63_test15|e63_codex_commit_in_worktree_sums_to_104612
-Codex commit-in-worktree-unanswered 183,013, failed|pitwall-work|e63_test15|e63_codex_commit_in_worktree_unanswered_sums_to_183013_and_fails
-Codex profile-commit 245,179|pitwall-work|e63_test15|e63_codex_profile_commit_sums_to_245179
-Codex hub 49,912|pitwall-work|e63_test15|e63_codex_hub_sums_to_49912
-Codex hub-resume 215,992 and 29,864|pitwall-work|e63_test15|e63_codex_hub_resume_sums_to_215992_and_29864
-ACP text 16,908|pitwall-work|e63_test15|e63_acp_text_sums_to_16908
-ACP cancel: no row for the cancelled turn, turn 2 17,124|pitwall-work|e63_test15|e63_acp_cancel_has_no_row_for_the_cancelled_turn
-ACP load turn 1 16,906|pitwall-work|e63_test15|e63_acp_load_first_turn_sums_to_16906
-ACP hub-resume: turn 1 NULL buckets, turn 2 17,231|pitwall-work|e63_test15|e63_acp_hub_resume_first_turn_has_null_buckets_and_the_second_sums_to_17231
-ACP permission-allow: NULL buckets, context size, cost|pitwall-work|e63_test15|e63_acp_permission_allow_has_null_buckets
-ACP permission-deny: NULL buckets, context size, cost|pitwall-work|e63_test15|e63_acp_permission_deny_has_null_buckets
-ACP permission-edit: NULL buckets, context size, cost|pitwall-work|e63_test15|e63_acp_permission_edit_has_null_buckets
-Decoder, Codex: the numbers of every recorded turn|pitwall-agent|e51_codex_decoder|e51_the_usage_of_each_recorded_turn_is_the_numbers_of_12_5
-Decoder, Codex: an interrupted turn has no usage entry|pitwall-agent|e51_codex_decoder|e51_an_interrupted_turn_with_no_usage_frame_has_no_usage_entry
-Decoder, ACP: the numbers of every turn with no tool call (load turn 2 too)|pitwall-agent|e52_acp_decoder|e52_the_usage_of_each_turn_with_no_tool_call_is_the_numbers_of_12_5
-Decoder, ACP: a turn with a tool call has no token numbers|pitwall-agent|e52_acp_decoder|e52_a_turn_with_a_tool_call_has_no_token_numbers
+Codex text 20,430|bastion-work|e63_test15|e63_codex_text_sums_to_20430
+Codex command-approval 39,642|bastion-work|e63_test15|e63_codex_command_approval_sums_to_39642
+Codex deny 35,794 (18,084 / 17,536 / 0 / 97 / 77)|bastion-work|e63_test15|e63_codex_deny_sums_to_35794
+Codex file-change 39,643|bastion-work|e63_test15|e63_codex_file_change_sums_to_39643
+Codex interrupt: no row for turn 1, turn 2 20,526|bastion-work|e63_test15|e63_codex_interrupt_has_no_row_for_the_first_turn
+Codex resume 20,435 and 20,463|bastion-work|e63_test15|e63_codex_resume_sums_to_20435_and_20463
+Codex commit-in-worktree 104,612|bastion-work|e63_test15|e63_codex_commit_in_worktree_sums_to_104612
+Codex commit-in-worktree-unanswered 183,013, failed|bastion-work|e63_test15|e63_codex_commit_in_worktree_unanswered_sums_to_183013_and_fails
+Codex profile-commit 245,179|bastion-work|e63_test15|e63_codex_profile_commit_sums_to_245179
+Codex hub 49,912|bastion-work|e63_test15|e63_codex_hub_sums_to_49912
+Codex hub-resume 215,992 and 29,864|bastion-work|e63_test15|e63_codex_hub_resume_sums_to_215992_and_29864
+ACP text 16,908|bastion-work|e63_test15|e63_acp_text_sums_to_16908
+ACP cancel: no row for the cancelled turn, turn 2 17,124|bastion-work|e63_test15|e63_acp_cancel_has_no_row_for_the_cancelled_turn
+ACP load turn 1 16,906|bastion-work|e63_test15|e63_acp_load_first_turn_sums_to_16906
+ACP hub-resume: turn 1 NULL buckets, turn 2 17,231|bastion-work|e63_test15|e63_acp_hub_resume_first_turn_has_null_buckets_and_the_second_sums_to_17231
+ACP permission-allow: NULL buckets, context size, cost|bastion-work|e63_test15|e63_acp_permission_allow_has_null_buckets
+ACP permission-deny: NULL buckets, context size, cost|bastion-work|e63_test15|e63_acp_permission_deny_has_null_buckets
+ACP permission-edit: NULL buckets, context size, cost|bastion-work|e63_test15|e63_acp_permission_edit_has_null_buckets
+Decoder, Codex: the numbers of every recorded turn|bastion-agent|e51_codex_decoder|e51_the_usage_of_each_recorded_turn_is_the_numbers_of_12_5
+Decoder, Codex: an interrupted turn has no usage entry|bastion-agent|e51_codex_decoder|e51_an_interrupted_turn_with_no_usage_frame_has_no_usage_entry
+Decoder, ACP: the numbers of every turn with no tool call (load turn 2 too)|bastion-agent|e52_acp_decoder|e52_the_usage_of_each_turn_with_no_tool_call_is_the_numbers_of_12_5
+Decoder, ACP: a turn with a tool call has no token numbers|bastion-agent|e52_acp_decoder|e52_a_turn_with_a_tool_call_has_no_token_numbers
 '
 
 # --- the runner (the same in test15.sh) --------------------------------

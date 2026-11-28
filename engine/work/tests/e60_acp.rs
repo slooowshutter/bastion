@@ -10,9 +10,9 @@
 //! the target and run once before any engine starts: on this Mac a new
 //! executable takes seconds to start the first time, and that is no limit
 //! of the engine. The wrapper finds the files of its test beside the root
-//! of the engine (`<top>/bin`, from `PITWALL_PROJECT_ROOT`): it writes each
+//! of the engine (`<top>/bin`, from `BASTION_PROJECT_ROOT`): it writes each
 //! start into `opencode-starts.jsonl` (its arguments, its folder, its
-//! process ID, its `OPENCODE_` and `PITWALL_` variables and the names of
+//! process ID, its `OPENCODE_` and `BASTION_` variables and the names of
 //! all of them), answers `debug config` and `debug agent` (or never ends,
 //! with a background child in its group), counts the starts of `acp` and
 //! gives `--process <n>` to the replay agent, or plays a stand-in.
@@ -28,12 +28,12 @@ use common::archive_world::{archive, choices, in_state, preview};
 use common::codex_world::{CodexWorld, approvals, items, notices, turn_completed};
 use common::engine_world::PATIENCE;
 use common::write;
-use pitwall_core::limits::JOURNAL_SEGMENT_MAX_BYTES;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_work::chats::AgentWaits;
+use bastion_core::limits::JOURNAL_SEGMENT_MAX_BYTES;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_work::chats::AgentWaits;
 use serde_json::{Value, json};
 
 const DEEPSEEK: &str = "opencode/deepseek-v4.1-flash-free";
@@ -48,7 +48,7 @@ args = sys.argv[1:]
 if args[:1] == ["--version"]:
     print("1.18.28")
     sys.exit(0)
-root = os.environ.get("PITWALL_PROJECT_ROOT", "")
+root = os.environ.get("BASTION_PROJECT_ROOT", "")
 here = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(root))), "bin")
 def read(name, default=""):
     try:
@@ -70,7 +70,7 @@ def hang():
 # `acp` for OpenCode; no argument for a plain ACP agent (7.1).
 kind = "acp" if args[:1] in ([], ["acp"]) else "-".join(args[:2])
 with open(os.path.join(here, "opencode-starts.jsonl"), "a") as f:
-    env = {k: v for k, v in os.environ.items() if k.startswith(("OPENCODE_", "PITWALL_"))}
+    env = {k: v for k, v in os.environ.items() if k.startswith(("OPENCODE_", "BASTION_"))}
     f.write(json.dumps({"kind": kind, "argv": args, "cwd": os.getcwd(), "pid": os.getpid(), "env": env,
                         "names": sorted(os.environ)}) + "\n")
 mode = read("mode")
@@ -464,7 +464,7 @@ async fn e60_text_answers_pong_with_the_process_of_7_1() {
                 "{name} of the engine reached the agent"
             );
         }
-        assert_eq!(start["env"]["PITWALL_WORKSPACE"], a.c.workspace.name);
+        assert_eq!(start["env"]["BASTION_WORKSPACE"], a.c.workspace.name);
     }
     assert_eq!(all[0]["argv"], json!(["debug", "config"]));
     assert!(all[0]["env"].get("OPENCODE_CONFIG_CONTENT").is_none());
@@ -487,10 +487,10 @@ async fn e60_text_answers_pong_with_the_process_of_7_1() {
     );
     let sent = a.c.sent(&chat.chat_id);
     assert_eq!(sent[0]["params"]["protocolVersion"], 1);
-    assert_eq!(sent[0]["params"]["clientInfo"]["name"], "pitwall");
+    assert_eq!(sent[0]["params"]["clientInfo"]["name"], "bastion");
     assert_eq!(sent[1]["params"]["cwd"], a.c.folder().to_string_lossy().as_ref());
     let hub = &sent[1]["params"]["mcpServers"][0];
-    assert_eq!(hub["name"], "pitwall");
+    assert_eq!(hub["name"], "bastion");
     assert_eq!(
         hub["args"],
         json!(["--root", a.c.w.top.join("root").to_string_lossy(), "mcp", "--chat", chat.chat_id])
@@ -629,7 +629,7 @@ async fn e60_hub_resume_then_a_resume_after_a_restart() {
     let events = a.c.turns(&chat.chat_id, 1).await;
     let calls = Acp::calls(&events);
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].name, "mcp__pitwall__workspace_info");
+    assert_eq!(calls[0].name, "mcp__bastion__workspace_info");
     assert_eq!(calls[0].status(), pb::ToolStatus::Completed);
     assert!(approvals(&events).is_empty(), "an MCP tool runs with no question");
     assert_eq!(Acp::texts(&events), ["Branch: quince-branch; code word: quince-41."]);
@@ -644,7 +644,7 @@ async fn e60_hub_resume_then_a_resume_after_a_restart() {
     assert_eq!(resumed.len(), 1);
     assert_eq!(resumed[0]["params"]["sessionId"], session);
     assert_eq!(resumed[0]["params"]["cwd"], a.c.folder().to_string_lossy().as_ref());
-    assert_eq!(resumed[0]["params"]["mcpServers"][0]["name"], "pitwall");
+    assert_eq!(resumed[0]["params"]["mcpServers"][0]["name"], "bastion");
     assert_eq!(
         a.c.sent_requests(&chat.chat_id, "session/set_config_option").len(),
         1,
@@ -1076,7 +1076,7 @@ async fn e60_a_plain_acp_agent_gets_its_instruction_in_the_first_prompt() {
     assert!(starts[0]["env"].get("OPENCODE_CONFIG_CONTENT").is_none());
     let prompt = &a.c.sent_requests(&chat.chat_id, "session/prompt")[0]["params"]["prompt"];
     let first = prompt[0]["text"].as_str().expect("a text block");
-    assert!(first.starts_with("<pitwall>\n") && first.ends_with("\n</pitwall>"), "{first}");
+    assert!(first.starts_with("<bastion>\n") && first.ends_with("\n</bastion>"), "{first}");
     assert_eq!(prompt[1]["text"], "Reply with the single word pong");
     assert!(notices(&events).iter().all(|notice| notice.text != SERVERS_OFF));
     assert!(
@@ -1171,7 +1171,7 @@ async fn e60_a_resume_that_the_agent_refuses_asks_for_a_new_session() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e60_an_agent_that_is_not_installed_asks_for_its_install() {
     let a = Acp::new("text").await;
-    a.add_plain("missing", "pitwall-e60-not-installed", false).await;
+    a.add_plain("missing", "bastion-e60-not-installed", false).await;
     let chat = a.chat_of("missing", "").await;
     a.c.send(&chat.chat_id, "one").await;
     let notice = a.c.notice(&chat.chat_id, "Plain is not installed on this host.").await;

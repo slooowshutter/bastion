@@ -178,7 +178,7 @@ export function ConnectionLine({ connection, className = "" }: { connection: Con
 export const readOnlyNote: Record<QueueRef["kind"], string> = {
     bull: "Read only. Retrying or removing a job runs through the app's own BullMQ code.",
     sqs: "Peeked without removing: the dead letters stay in the queue for the app.",
-    kafka: "Read with Pitwall's own consumer group, so the app's offsets never move.",
+    kafka: "Read with Bastion's own consumer group, so the app's offsets never move.",
 };
 export const foundNote = `Found by itself in ${redisConnection.name}: the keys under ${queue.prefix}, ${queue.library}.`;
 
