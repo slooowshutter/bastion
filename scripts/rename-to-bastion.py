@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rename Pitwall to Bastion in a checkout: file names and contents.
+"""Rename the old name of the project to Bastion in a checkout: file names and contents.
 
 Run it from any branch, before a merge of develop (once develop holds the
 rename), so that a merge only shows real conflicts:
