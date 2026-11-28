@@ -89,6 +89,10 @@ final class DockGroupView: NSView {
     private var press: Press?
     /// Card A925. The turning arc of each tab whose chat's agent works, by panel.
     private var spinners: [String: DockTabSpinner] = [:]
+    /// Part 22, card A2206. The keyboard's moves in the window (`isInFront`), and whether the tabs were last drawn
+    /// as the group in front.
+    private var keyboardWatch: NSKeyValueObservation?
+    private var drawnInFront = true
 
     init(group: DockGroup, tokens: StyleTokens) {
         self.group = group
@@ -272,6 +276,8 @@ final class DockGroupView: NSView {
     private func drawTabs() {
         guard let dock else { return }
         let art = DockTabArt(tokens: tokens)
+        let inFront = isInFront
+        drawnInFront = inFront
         let dragged = dock.draggedPanel
         let surface = surface
         NSGraphicsContext.saveGraphicsState()
@@ -288,7 +294,7 @@ final class DockGroupView: NSView {
             if id == dragged { NSGraphicsContext.current?.cgContext.setAlpha(DockMetrics.draggedTabAlpha) }
             art.draw(
                 panel, in: rect, front: front, hover: hovered, close: front || hovered, closeHover: hover == .close(index), surface: surface,
-                turning: turningRect(index) != nil)
+                turning: turningRect(index) != nil, groupInFront: inFront)
             NSGraphicsContext.restoreGraphicsState()
         }
         // Tabs cut by an end of the strip dissolve into the bar, as long text does on the web.
@@ -449,6 +455,34 @@ final class DockGroupView: NSView {
         super.viewDidMoveToWindow()
         // A group taken out of the window (behind a maximized one) stops moving: its strip is kept (`DockStripMemory`).
         if window == nil { stopMotion() }
+        keyboardWatch = window?.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.keyboardMoved() }
+        }
+        keyboardMoved()
+    }
+
+    // MARK: The group in front (part 22, card A2206)
+
+    /// True while this group is the one in front, the web's focused group: the one that holds the keyboard, or held
+    /// it last while the keyboard is outside every group (the title bar, Home, the command bar). Every group is in
+    /// front until one has held the keyboard, and again once that one is gone. The Notion tab's line is in the text
+    /// color in the group in front, in the quiet text in the others (CONTRACTS-22.md 2.2).
+    var isInFront: Bool {
+        guard let dock, let front = dock.strips.front, dock.model.group(front) != nil else { return true }
+        return front == group.id
+    }
+
+    /// The keyboard moved: into a group of this dock, that group is in front now. Each group draws again when its
+    /// own state changed.
+    private func keyboardMoved() {
+        guard let dock else { return }
+        if let responder = window?.firstResponder as? NSView,
+            let holder = sequence(first: responder, next: \.superview).first(where: { $0 is DockGroupView }) as? DockGroupView,
+            holder.dock === dock
+        {
+            dock.strips.front = holder.group.id
+        }
+        if drawnInFront != isInFront { needsDisplay = true }
     }
 
     /// The menu of the "+" (card A913): a new chat, a new terminal, the closed
@@ -894,6 +928,8 @@ final class DockStripMemory {
 
     /// Each group's scroll, and what its strip was laid out for, by the group's id.
     var kept: [String: (scroll: CGFloat, laid: Laid)] = [:]
+    /// Part 22, card A2206. The id of the group that held the keyboard last (`DockGroupView.isInFront`).
+    var front: String?
 }
 
 /// Drawn over the panel's view and never hit: the outline of a group apart
