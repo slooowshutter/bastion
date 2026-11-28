@@ -259,32 +259,36 @@ impl Engine {
             .cloned()
             .unwrap_or_default();
         let unpushed = git::unpushed(self.tools()?, &folder, &workspace.branch, &project.settings.base_branch, &env).await?;
+        let no_origin = project.origin_url.is_empty();
         // A `git status` that fails (a worktree whose main clone moved, a
         // folder that git refuses) counts no file, as the two above count
-        // nothing then: the state still comes, and what git printed goes to
-        // the log only, once for each change (CONTRACTS-6.md, "Error texts").
-        let uncommitted = match git::uncommitted(self.tools()?, &folder, &env).await {
-            Ok(count) => {
-                self.inner.git.looked(workspace_id);
-                count
-            }
-            Err(error) => {
-                self.inner.git.failed_look(workspace_id, &error);
-                0
-            }
-        };
+        // nothing then, and a count of lines that fails (no merge base)
+        // leaves the lines unset (CONTRACTS-22.md 3.2 rule 3): the state
+        // still comes, and what git printed goes to the log only, once for
+        // each change (CONTRACTS-6.md, "Error texts").
+        let uncommitted = git::uncommitted(self.tools()?, &folder, &env).await;
+        let lines = git::lines_changed(self.tools()?, &folder, &project.settings.base_branch, !no_origin, &env).await;
+        // The first cause only: two causes that each cleared the other's
+        // would be logged at every look.
+        match uncommitted.as_ref().err().or(lines.as_ref().err()) {
+            Some(error) => self.inner.git.failed_look(workspace_id, error),
+            None => self.inner.git.looked(workspace_id),
+        }
+        let (lines_added, lines_removed) = lines.ok().unzip();
         let (pull_request, pr_error) = self.inner.git.pulls_of(&project.project_id, &workspace.branch)?;
         Ok(pb::GitState {
             pull_request,
             pr_error,
             unpushed,
-            uncommitted,
+            uncommitted: uncommitted.unwrap_or(0),
+            lines_added,
+            lines_removed,
             branch: workspace.branch,
             behind,
             ahead,
             fetched_ms: fetched.ms,
             fetch_error: fetched.error,
-            no_origin: project.origin_url.is_empty(),
+            no_origin,
         })
     }
 
