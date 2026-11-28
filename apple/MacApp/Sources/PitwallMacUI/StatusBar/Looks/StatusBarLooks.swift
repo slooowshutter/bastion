@@ -19,6 +19,16 @@ enum StatusBarLooks {
         TmuxBar(),
         ChipsBar(),
         InstrumentBar(),
+        TimingBar(),
+        GlassBar(),
+        PulseBar(),
+        BreadcrumbBar(),
+        SentenceBar(),
+        IconsBar(),
+        MoodBar(),
+        MenuBarBar(),
+        UnfoldBar(),
+        WellBar(),
     ]
 
     /// The look `id`; Classic for a look this app does not know.
