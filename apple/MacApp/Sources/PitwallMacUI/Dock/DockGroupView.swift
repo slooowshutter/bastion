@@ -234,9 +234,12 @@ final class DockGroupView: NSView {
     /// Puts `view` under the tab bar, and takes the view shown before out
     /// of the window. That one stays alive: the dock holds it. A field being
     /// edited in it ends its editing and keeps its text (AppKit does that).
+    /// Part 22, card A2206: the Dashboard's view stays in Home while Home
+    /// holds it (`HomeStage`), so its pages never show twice; the tab is
+    /// behind Home then, and takes its view back when Home goes.
     func show(_ view: NSView?) {
         if let shown, shown !== view, shown.superview === self { shown.removeFromSuperview() }
-        if let view {
+        if let view, !(view.superview is HomeStage) {
             if view.superview !== self { addSubview(view, positioned: .below, relativeTo: edges) }
             view.frame = contentRect
         }
