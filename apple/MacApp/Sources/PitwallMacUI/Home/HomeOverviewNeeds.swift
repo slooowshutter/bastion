@@ -275,14 +275,17 @@ private struct HomeTestRow: View {
                 if work.sending[key] != nil {
                     HomeSending()
                 } else {
+                    // "Starting…" is narrower than "Start the dev server": "Works" moves under the pointer, so it
+                    // takes no click while the server starts, and waits its delay anew once the button settles.
                     NotionButton("Works", kind: .ghost, small: true) { _ = work.answer(test, .works) }
-                        .disabled(!model.needsYouArmed(key))
+                        .disabled(!model.needsYouArmed(key) || work.starting.contains(key))
                         .help(model.needsYouWaitNote(key) ?? "")
                         .accessibilityIdentifier(HomeOverviewID.button("\(key).works"))
                 }
             }
             .background(HomeRowPlace(model: model, key: key, token: token, registered: registered))
             .background(HomeSeen(model: model, key: key, token: token, part: .buttons, registered: registered))
+            .onChange(of: work.starting.contains(key)) { model.restartNeedsYouDelays() }
         }
     }
 

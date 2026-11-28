@@ -23,6 +23,8 @@ final class HomePlace {
     /// What had the keyboard before Home came: it gets it back when Home goes, if it is still in the window.
     private weak var before: NSResponder?
     private var keyboardWatch: NSKeyValueObservation?
+    /// Drops the clicks of the window for a double-click's time after Home goes (`holdClicks`).
+    private var clickHold: Any?
 
     init(owner: DockWindowController, style: StyleModel) {
         self.owner = owner
@@ -80,7 +82,26 @@ final class HomePlace {
             owner.window?.makeFirstResponder(view)
         }
         before = nil
+        holdClicks(in: owner.window)
         tell(false)
+    }
+
+    /// Home went: what it covered (a chat with its approval card) is now under the pointer. The second click of a
+    /// double-click meant for Home must not land there, so the window's clicks wait one double-click's time.
+    private func holdClicks(in window: NSWindow?) {
+        guard let window else { return }
+        if let clickHold { NSEvent.removeMonitor(clickHold) }
+        let until = ProcessInfo.processInfo.systemUptime + NSEvent.doubleClickInterval
+        clickHold = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown]) { [weak window] event in
+            guard event.window === window, event.timestamp < until else { return event }
+            return nil
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+            guard let self, let hold = self.clickHold else { return }
+            NSEvent.removeMonitor(hold)
+            self.clickHold = nil
+        }
     }
 
     /// The house, ⇧⌘H and the command bar's "Home": Home on, on the page the Dashboard keeps, or off again.

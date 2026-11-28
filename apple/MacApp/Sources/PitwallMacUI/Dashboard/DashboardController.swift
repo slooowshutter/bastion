@@ -206,6 +206,8 @@ final class DashboardController {
     func showInHome(_ on: Bool) {
         isInHome = on
         guard on else {
+            // The tab takes the view back, lower in the window: each card of "Needs you" waits its delay anew.
+            model.restartNeedsYouDelays()
             if !isOpen { stopTicking() }
             return
         }
