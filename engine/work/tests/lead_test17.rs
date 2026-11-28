@@ -10,9 +10,9 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{git, git_env, repo, write};
 use bastion_protocol::pb::CheckpointKind;
 use bastion_work::checkpoint::{restore, take};
+use common::{git, git_env, repo, write};
 
 const WS: &str = "11111111-1111-4111-8111-111111111111";
 

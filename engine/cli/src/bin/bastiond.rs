@@ -10,13 +10,13 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use clap::{Parser, ValueEnum};
 use bastion_core::{BUILD, Paths, limits};
 use bastion_net::conn::{self, Host, Via};
 use bastion_net::devices::{CLI_DEVICE_ID, DeviceCheck, DeviceStore};
 use bastion_net::local::LocalListener;
 use bastion_net::ws::{self, TailscaleIdentity};
 use bastion_term::registry::{Registry, RegistryOptions};
+use clap::{Parser, ValueEnum};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 

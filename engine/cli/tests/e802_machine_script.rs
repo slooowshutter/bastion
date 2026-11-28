@@ -1496,7 +1496,12 @@ fn e802_remove_keeps_root() {
             "{}",
             run.show()
         );
-        assert_eq!(world.jobs(), ["com.marclamy.bastion.engine", "com.marclamy.bastion.keeper"], "{}", run.show());
+        assert_eq!(
+            world.jobs(),
+            ["com.marclamy.bastion.engine", "com.marclamy.bastion.keeper"],
+            "{}",
+            run.show()
+        );
     }
 }
 

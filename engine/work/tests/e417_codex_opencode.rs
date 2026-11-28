@@ -20,8 +20,6 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use common::codex_world::{CodexWorld, notices, turn_completed};
-use common::write;
 use bastion_agent::Source;
 use bastion_agent::tools::{Family, offered_hub_tools};
 use bastion_core::limits::{HUB_CALL_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_MAX};
@@ -31,6 +29,8 @@ use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_store::{McpServerRow, McpToolRow, Store, SubAgentRow};
 use bastion_work::tool_memory::{ChatFacts, ToolMemory};
+use common::codex_world::{CodexWorld, notices, turn_completed};
+use common::write;
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, device, mcp, tools_list};
 

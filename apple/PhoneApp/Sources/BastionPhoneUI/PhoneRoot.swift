@@ -1180,6 +1180,10 @@ extension PhoneRoot {
     static func model(for start: PhoneStart, folder: PhoneFolder, life: any PhoneLife, names: any DeviceName) throws -> PhoneModel {
         switch start {
         case .live:
+            // The data and the keys of a build of the old name move first,
+            // so that the hosts stay paired (OldName, 28 Nov 2026).
+            try OldName.moveFolder(to: folder.url)
+            try OldName.moveKeychainItems(from: OldName.prefix + ".phone.keys", to: PhoneFolder.keychainService, dataProtection: true)
             // Without the mark a record would go into a backup and come back
             // on another phone with no key: so nothing is read or written.
             try folder.prepare()

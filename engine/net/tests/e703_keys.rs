@@ -8,11 +8,11 @@ mod p7;
 
 use std::os::unix::fs::PermissionsExt;
 
-use p7::{Vectors, input, vectors, verifies};
 use bastion_core::Paths;
 use bastion_net::devices::DeviceStore;
 use bastion_net::keys::{self, HostKey, PendingFields};
 use bastion_protocol::pb::ErrorCode;
+use p7::{Vectors, input, vectors, verifies};
 
 fn mode(path: &std::path::Path) -> u32 {
     std::fs::metadata(path)

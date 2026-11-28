@@ -8,12 +8,12 @@ mod common;
 
 use std::os::unix::fs::PermissionsExt;
 
-use common::claude_world::ClaudeWorld;
-use common::codex_world::{items, turn_completed};
-use common::write;
 use bastion_core::limits::CLAUDE_MAX_RETRIES;
 use bastion_protocol::pb;
 use bastion_protocol::pb::agent_event::Body as EventBody;
+use common::claude_world::ClaudeWorld;
+use common::codex_world::{items, turn_completed};
+use common::write;
 use serde_json::Value;
 
 /// A `claude` that writes its `CLAUDE_CODE_MAX_RETRIES` to

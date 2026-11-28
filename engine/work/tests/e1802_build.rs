@@ -14,7 +14,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{git, repo, with_origin, write};
 use bastion_core::limits::BUILD_NOTE_MAX_BYTES;
 use bastion_net::devices::DeviceStore;
 use bastion_protocol::ids::new_id;
@@ -24,6 +23,7 @@ use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_protocol::pb::start_build::Source;
 use bastion_term::registry::Caller;
+use common::{git, repo, with_origin, write};
 use rusqlite::params;
 use serde_json::Value;
 use support::{HOLD_AGENT, P4World, PATIENCE, app, cli, stdin_log};

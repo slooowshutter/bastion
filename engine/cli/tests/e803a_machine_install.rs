@@ -11,9 +11,6 @@ mod machine_fakes;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use machine_fakes::{
-    ADDRESS, FakeMachine, NAME, client_status, linux_lines, mac_lines, repo, script, stable_target, temp, test_target, with,
-};
 use bastion_cli::machine_install::{
     InstallArgs, KEEPER_PLIST, STEPS, Services, check_home, credential_line, install_with, label, programs_for, remove_with, render,
     render_services,
@@ -22,6 +19,9 @@ use bastion_cli::machine_ssh::{ENGINE_PLIST, MachineArgs, MachineError, SCRIPT};
 use bastion_core::BUILD;
 use bastion_core::limits::PORT_STABLE;
 use bastion_protocol::ids::new_id;
+use machine_fakes::{
+    ADDRESS, FakeMachine, NAME, client_status, linux_lines, mac_lines, repo, script, stable_target, temp, test_target, with,
+};
 
 /// The engine unit of 5.3, as the contract writes it.
 const ENGINE_UNIT: &str = "[Unit]
@@ -197,11 +197,25 @@ fn e803a_plist_matches_deploy_script() {
     assert_eq!(label("macos", false, "test"), "com.marclamy.bastion.engine.test");
     assert_eq!(label("macos", true, "test"), "com.marclamy.bastion.keeper.test");
     assert_eq!(
-        render(ENGINE_PLIST, "com.marclamy.bastion.engine", "/opt/bastion", PORT_STABLE, &home, true),
+        render(
+            ENGINE_PLIST,
+            "com.marclamy.bastion.engine",
+            "/opt/bastion",
+            PORT_STABLE,
+            &home,
+            true
+        ),
         print(&["--print-plist", "home-mac"])
     );
     assert_eq!(
-        render(ENGINE_PLIST, "com.marclamy.bastion.engine.test", "/opt/bastion-test", 7434, &home, true),
+        render(
+            ENGINE_PLIST,
+            "com.marclamy.bastion.engine.test",
+            "/opt/bastion-test",
+            7434,
+            &home,
+            true
+        ),
         print(&["--print-plist", "--test", "home-mac"])
     );
 }
@@ -214,7 +228,14 @@ fn e803a_plist_escapes() {
     assert!(plist.contains("/Users/&lt;m&gt;"), "{plist}");
     assert!(!plist.contains("a&b") && !plist.contains("<m>"));
     assert!(!plist.contains('@'), "every field is filled");
-    let keeper = render(KEEPER_PLIST, "com.marclamy.bastion.keeper", "/opt/bastion", 7433, "/Users/marc", true);
+    let keeper = render(
+        KEEPER_PLIST,
+        "com.marclamy.bastion.keeper",
+        "/opt/bastion",
+        7433,
+        "/Users/marc",
+        true,
+    );
     assert_eq!(
         keeper,
         fill(KEEPER_PLIST, "com.marclamy.bastion.keeper", "/opt/bastion", 7433, "/Users/marc")
@@ -282,11 +303,25 @@ fn e803a_units_render() {
     );
     assert_eq!(
         plists.engine,
-        render(ENGINE_PLIST, "com.marclamy.bastion.engine.p8", "/tmp/pw-p8", 48100, "/Users/marc", true)
+        render(
+            ENGINE_PLIST,
+            "com.marclamy.bastion.engine.p8",
+            "/tmp/pw-p8",
+            48100,
+            "/Users/marc",
+            true
+        )
     );
     assert_eq!(
         plists.keeper,
-        render(KEEPER_PLIST, "com.marclamy.bastion.keeper.p8", "/tmp/pw-p8", 48100, "/Users/marc", true)
+        render(
+            KEEPER_PLIST,
+            "com.marclamy.bastion.keeper.p8",
+            "/tmp/pw-p8",
+            48100,
+            "/Users/marc",
+            true
+        )
     );
 }
 

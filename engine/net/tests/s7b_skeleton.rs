@@ -9,13 +9,13 @@ mod p7;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use p7::{Phone, TestHost, random_bytes};
 use bastion_net::pairing::PairBook;
 use bastion_net::ws;
 use bastion_protocol::pb::client_message::Body as FromClient;
 use bastion_protocol::pb::command::Body as Command;
 use bastion_protocol::pb::host_message::Body as FromHost;
 use bastion_protocol::pb::{self, command_result::Result as Outcome};
+use p7::{Phone, TestHost, random_bytes};
 
 /// 15.2: a `pair_request` and a keyed `hello` end at most their own
 /// connection, whatever the cards behind them do; an open token connection

@@ -11,8 +11,6 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::engine_world::EngineWorld;
-use common::{git, git_env, repo, write};
 use bastion_core::limits::{
     FILE_LIST_PAGE, FILE_READ_MAX_BYTES, MAX_MESSAGE_FRAME, SEARCH_LINE_MAX_BYTES, SEARCH_LINES_MAX, SEARCH_QUERY_MAX_BYTES,
     SEARCH_RESULT_BYTES,
@@ -27,6 +25,8 @@ use bastion_store::ProjectRow;
 use bastion_term::registry::Upper;
 use bastion_work::search::search_files;
 use bastion_work::tools::Tools;
+use common::engine_world::EngineWorld;
+use common::{git, git_env, repo, write};
 use prost::Message;
 
 /// A folder of a workspace: a repository on `main` with `README.md`, the

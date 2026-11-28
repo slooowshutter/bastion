@@ -5,11 +5,11 @@ mod common;
 
 use std::path::Path;
 
-use common::codex_world::{CodexWorld, notices};
-use common::write;
 use bastion_protocol::pb;
 use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
+use common::codex_world::{CodexWorld, notices};
+use common::write;
 use serde_json::{Value, json};
 
 /// The flags of the replay agent of Codex.

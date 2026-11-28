@@ -7,9 +7,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use bytes::{Buf, Bytes, BytesMut};
 use bastion_core::limits::{MAX_MESSAGE_FRAME, MAX_SOCKET_PATH};
 use bastion_protocol::record::{RECORD_PREFIX_LEN, decode_record, encode_record};
+use bytes::{Buf, Bytes, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};

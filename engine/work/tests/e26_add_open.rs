@@ -4,9 +4,9 @@
 
 mod common;
 
-use common::{git, git_env, repo, with_origin, world, write};
 use bastion_protocol::pb::{ErrorCode, ProjectKind, WorkspaceState};
 use bastion_work::add_open::{check_main_folder, open_project};
+use common::{git, git_env, repo, with_origin, world, write};
 
 #[tokio::test]
 async fn e26_a_git_folder_becomes_a_project_with_its_defaults() {

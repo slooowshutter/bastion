@@ -246,6 +246,15 @@ guard arguments.contains("--fixture") else {
             ?? Bundle.main.executableURL?.deletingLastPathComponent()
             ?? URL(fileURLWithPath: ".")
         var config = AppConfig.standard(bin: bin)
+        // The tokens of a build of the old name move to the new service, so
+        // that the hosts stay paired (OldName, 28 Nov 2026). Not for a try.
+        if value(after: "--root") == nil {
+            do {
+                try OldName.moveKeychainItems(from: OldName.prefix + ".hosts", to: AppModel.keychainService, dataProtection: false)
+            } catch {
+                FileHandle.standardError.write(Data("bastion: the tokens of the old name did not move: \(error)\n".utf8))
+            }
+        }
         // With `--root` the app is a try: its tokens are in a file of that
         // folder, and the Keychain is not used.
         var tokensFile: URL?

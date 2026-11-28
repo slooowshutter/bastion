@@ -4,7 +4,6 @@ mod common;
 
 use std::time::Duration;
 
-use common::{PATIENCE, log_from, sh, small_log, start, wait_for};
 use bastion_core::EngineError;
 use bastion_protocol::frame::FLAG_SNAPSHOT;
 use bastion_protocol::message::{HostFrame, decode_host};
@@ -14,6 +13,7 @@ use bastion_protocol::position::{Advance, TermCursor};
 use bastion_term::resume::{self, ResumePlan};
 use bastion_term::screen::Screen;
 use bastion_term::session::TerminalSession;
+use common::{PATIENCE, log_from, sh, small_log, start, wait_for};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 

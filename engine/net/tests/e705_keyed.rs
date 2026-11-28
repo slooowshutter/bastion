@@ -5,7 +5,6 @@
 #[path = "support/p7.rs"]
 mod p7;
 
-use p7::{BUILD, DeviceKey, Phone, Raw, T0, TestHost, goodbye_of, input, ip_bytes, random_bytes, reject_of, vectors, verifies};
 use bastion_core::limits::{HANDSHAKE_TIMEOUT, MAX_HELLO_BYTES};
 use bastion_net::devices::CLI_DEVICE_ID;
 use bastion_protocol::ids::new_id;
@@ -14,6 +13,7 @@ use bastion_protocol::pb::client_message::Body as FromClient;
 use bastion_protocol::pb::command::Body as Command;
 use bastion_protocol::pb::host_message::Body as FromHost;
 use bastion_protocol::pb::{self, ErrorCode, RejectCode};
+use p7::{BUILD, DeviceKey, Phone, Raw, T0, TestHost, goodbye_of, input, ip_bytes, random_bytes, reject_of, vectors, verifies};
 
 fn keyed_hello(client_nonce: &[u8]) -> pb::Hello {
     pb::Hello {

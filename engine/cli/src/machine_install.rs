@@ -1000,7 +1000,14 @@ mod tests {
         let engine = copied("engine.plist").expect("engine.plist");
         assert_eq!(
             engine,
-            render(ENGINE_PLIST, "com.marclamy.bastion.engine", "/opt/bastion", PORT_STABLE, "/Users/marc", true)
+            render(
+                ENGINE_PLIST,
+                "com.marclamy.bastion.engine",
+                "/opt/bastion",
+                PORT_STABLE,
+                "/Users/marc",
+                true
+            )
         );
         assert!(engine.contains("<string>/Users/marc</string>"));
         assert_eq!(

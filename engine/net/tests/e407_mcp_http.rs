@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use http_server::{Reply, Request, TestServer, closed_port, deaf_listener, fixture, mute_listener, sse_event};
 use bastion_agent::mcp_client::{McpClientError, McpTransport};
 use bastion_core::Secret;
 use bastion_core::limits::MCP_MESSAGE_MAX_BYTES;
 use bastion_net::mcp_http::{HttpError, HttpTransport, HttpWaits, LoginHeader, TokenSource, request};
+use http_server::{Reply, Request, TestServer, closed_port, deaf_listener, fixture, mute_listener, sse_event};
 use serde_json::{Value, json};
 
 /// The protocol version that the client passes to the transport.

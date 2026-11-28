@@ -3,12 +3,12 @@
 
 mod common;
 
-use common::{golden, manifest};
 use bastion_protocol::frame::{FLAG_INPUT, FLAG_SNAPSHOT, FrameError, MAX_MESSAGE_FRAME, TerminalHeader};
 use bastion_protocol::ids::{StreamName, is_valid_id, new_id};
 use bastion_protocol::message::{ClientFrame, DecodeError, HostFrame, decode_client, decode_host, encode_client, encode_host};
 use bastion_protocol::pb;
 use bastion_protocol::position::{Advance, SeqCursor, TermCursor};
+use common::{golden, manifest};
 
 #[test]
 fn e02_every_golden_message_survives_a_round_trip() {

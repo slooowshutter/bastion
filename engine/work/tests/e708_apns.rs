@@ -26,7 +26,6 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use fake_apns::FakeApns;
 use bastion_core::limits::{APNS_TIMEOUT, APNS_TOKEN_REFRESH, PUSH_EXPIRY};
 use bastion_net::devices::{CLI_DEVICE_ID, DeviceStore, PairedDevice};
 use bastion_protocol::ids::new_id;
@@ -37,6 +36,7 @@ use bastion_work::apns::{ApnsClock, ApnsSender, ApnsUrls, curl_args, curl_config
 use bastion_work::push::{Notification, NotifyKind};
 use bastion_work::push_key::read_key;
 use bastion_work::push_rows::{Push, PushAnswer, PushError, PushSender, PushState, deliver, register_push};
+use fake_apns::FakeApns;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, UnparsedPublicKey};
 

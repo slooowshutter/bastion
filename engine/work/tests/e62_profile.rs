@@ -14,11 +14,11 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{git, git_env, repo, write};
 use bastion_protocol::pb;
 use bastion_store::ProjectRow;
 use bastion_work::codex_profile::{GitFolders, filesystem_table, git_folders, profile_args, sandbox_profile, shared_folders};
 use bastion_work::tools::Tools;
+use common::{git, git_env, repo, write};
 
 /// A folder under the target folder of the card: outside every temp folder.
 fn card_dir() -> tempfile::TempDir {

@@ -13,11 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use common::{PATIENCE, options, sh, small_log};
 use bastion_core::EngineError;
 use bastion_protocol::pb;
 use bastion_term::resume;
 use bastion_term::session::TerminalSession;
+use common::{PATIENCE, options, sh, small_log};
 use tokio::sync::oneshot;
 
 fn fifo(path: &Path) {

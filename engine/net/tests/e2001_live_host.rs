@@ -10,7 +10,6 @@
 
 use std::time::Duration;
 
-use bytes::Bytes;
 use bastion_net::carrier::{CarrierRx, CarrierTx};
 use bastion_net::client;
 use bastion_protocol::ids::new_id;
@@ -20,6 +19,7 @@ use bastion_protocol::pb::client_message::Body as FromClient;
 use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_protocol::pb::host_message::Body as FromHost;
+use bytes::Bytes;
 use tokio::sync::mpsc;
 
 fn env(name: &str) -> String {

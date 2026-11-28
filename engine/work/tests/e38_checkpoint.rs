@@ -5,11 +5,11 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{git, git_env, repo, write};
 use bastion_core::limits::CHECKPOINT_FILE_MAX_BYTES;
 use bastion_protocol::pb::{CheckpointKind, ErrorCode};
 use bastion_work::checkpoint::{restore, take};
 use bastion_work::tools::Tools;
+use common::{git, git_env, repo, write};
 
 const WS: &str = "11111111-1111-4111-8111-111111111111";
 

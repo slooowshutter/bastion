@@ -12,8 +12,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::engine_world::{EngineWorld, PATIENCE};
-use common::{git, git_env, repo, with_origin, write};
 use bastion_core::limits::{CHECKS_MAX, PR_BODY_MAX_BYTES, PR_LIST_MAX, PR_TITLE_MAX};
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
@@ -27,6 +25,8 @@ use bastion_work::pulls::{
     create_pull_request, gh_error, github_repo, open_pull_request, pull_requests_of, push, push_branch, push_refusal, round,
 };
 use bastion_work::tools::Tools;
+use common::engine_world::{EngineWorld, PATIENCE};
+use common::{git, git_env, repo, with_origin, write};
 use serde_json::json;
 
 /// The script in the place of `gh`. Its folder `gh` is beside it.

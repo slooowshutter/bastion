@@ -6,9 +6,9 @@ mod common;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use common::{git, git_env, repo};
 use bastion_core::limits::TOOL_OUTPUT_MAX_BYTES;
 use bastion_work::checkpoint::remove_refs;
+use common::{git, git_env, repo};
 
 const WS: &str = "11111111-1111-4111-8111-111111111111";
 const OTHER: &str = "22222222-2222-4222-8222-222222222222";

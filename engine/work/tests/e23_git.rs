@@ -5,9 +5,9 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{git, git_env, repo, tools, with_origin, write};
 use bastion_protocol::pb::{ErrorCode, ProjectKind};
 use bastion_work::git as g;
+use common::{git, git_env, repo, tools, with_origin, write};
 
 struct Fixture {
     _dir: tempfile::TempDir,

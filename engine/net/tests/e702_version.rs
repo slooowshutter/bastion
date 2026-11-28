@@ -6,7 +6,6 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bytes::Bytes;
 use bastion_core::Paths;
 use bastion_net::carrier::{CarrierRx, CarrierTx};
 use bastion_net::client::{self, Client, Credentials, Incoming, WsClientRx, WsClientTx};
@@ -25,6 +24,7 @@ use bastion_protocol::pb::host_message::Body as FromHost;
 use bastion_protocol::pb::{self, ErrorCode, RejectCode, ResetReason};
 use bastion_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
 use bastion_term::registry::{Registry, RegistryOptions};
+use bytes::Bytes;
 use tokio::sync::watch;
 
 const PATIENCE: Duration = Duration::from_secs(20);

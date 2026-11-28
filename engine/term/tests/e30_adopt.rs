@@ -6,10 +6,10 @@ mod common;
 
 use std::time::Duration;
 
-use common::{PATIENCE, log_text, options, sh, wait_exited, wait_for};
 use bastion_term::procinfo;
 use bastion_term::pty::ExitStatus;
 use bastion_term::session::{State, TerminalSession};
+use common::{PATIENCE, log_text, options, sh, wait_exited, wait_for};
 
 /// A shell that prints 1, 2, 3, ... until the file `stop` is in `dir`, then
 /// "END <n>", and then stays.

@@ -5,12 +5,12 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{PATIENCE, log_from, log_text, options, sh, start, wait_exited, wait_for};
 use bastion_protocol::pb::ErrorCode;
 use bastion_term::procinfo;
 use bastion_term::pty::ExitStatus;
 use bastion_term::screen::Screen;
 use bastion_term::session::{State, TerminalSession};
+use common::{PATIENCE, log_from, log_text, options, sh, start, wait_exited, wait_for};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e06_output_goes_to_the_log_and_the_end_moves() {

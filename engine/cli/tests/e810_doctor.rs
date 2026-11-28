@@ -84,7 +84,11 @@ async fn e810_service_from_file() {
         r#"{"engine": "com.marclamy.bastion.engine.p8", "keeper": "com.marclamy.bastion.keeper.p8"}"#,
     )
     .expect("write");
-    let (both, file) = programs(dir.path(), &["com.marclamy.bastion.engine.p8", "com.marclamy.bastion.keeper.p8"], "yes");
+    let (both, file) = programs(
+        dir.path(),
+        &["com.marclamy.bastion.engine.p8", "com.marclamy.bastion.keeper.p8"],
+        "yes",
+    );
     let check = check_service(&paths, &both).await;
     assert_eq!(check.name, "service");
     assert!(check.ok, "{check:?}");

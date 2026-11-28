@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::{SinkExt, StreamExt};
 use bastion_core::limits::{FORWARD_CHUNK_BYTES, FORWARD_CONNECTIONS_MAX, FORWARD_DIAL_TIMEOUT, FORWARDS_MAX, PING_INTERVAL, PING_TIMEOUT};
 use bastion_core::{EngineError, Paths};
 use bastion_net::conn::Host;
@@ -20,6 +19,7 @@ use bastion_net::ws::{self, PeerIdentity};
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
 use bastion_term::registry::{Registry, RegistryOptions, Upper};
+use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;

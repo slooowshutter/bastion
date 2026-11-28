@@ -13,12 +13,6 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::archive_world::{
-    BIG, Work, archive, archive_body, archive_columns, archive_keeping_all, checkpoint_refs, choices, delete, delete_body, in_state, kept,
-    open_intents, picture, preview, project, restore, status, stored_when, submodule, work, work_in,
-};
-use common::engine_world::{EngineWorld, PATIENCE};
-use common::{git, write};
 use bastion_core::Paths;
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
@@ -29,6 +23,12 @@ use bastion_protocol::pb::prompt_block::Block;
 use bastion_protocol::pb::{ErrorCode, LostChoice, LostWhy, SessionState, WorkspaceState, WorkspaceStep};
 use bastion_term::registry::Upper;
 use bastion_work::engine::Engine;
+use common::archive_world::{
+    BIG, Work, archive, archive_body, archive_columns, archive_keeping_all, checkpoint_refs, choices, delete, delete_body, in_state, kept,
+    open_intents, picture, preview, project, restore, status, stored_when, submodule, work, work_in,
+};
+use common::engine_world::{EngineWorld, PATIENCE};
+use common::{git, write};
 use serde_json::{Value, json};
 
 /// The texts of CONTRACTS-6.md section 7.

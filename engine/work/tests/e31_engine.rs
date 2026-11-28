@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{git, repo, with_origin, write};
 use bastion_core::Paths;
 use bastion_core::limits::{PORT_BLOCK, PORT_FIRST};
 use bastion_protocol::ids::new_id;
@@ -20,6 +19,7 @@ use bastion_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
 use bastion_store::{SharedStore, Store};
 use bastion_term::registry::{Registry, RegistryOptions, Upper};
 use bastion_work::engine::{Engine, EngineOptions, restart_place};
+use common::{git, repo, with_origin, write};
 
 const PATIENCE: Duration = Duration::from_secs(60);
 

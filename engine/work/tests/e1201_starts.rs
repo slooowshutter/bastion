@@ -11,9 +11,6 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
-use common::claude_world::ClaudeWorld;
-use common::codex_world::{notices, turn_completed};
-use common::write;
 use bastion_core::limits::{CHAT_STARTS_LIST_MAX, START_STEPS_EVERY};
 use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
@@ -22,6 +19,9 @@ use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_store::ChatStartRow;
 use bastion_term::registry::Upper;
+use common::claude_world::ClaudeWorld;
+use common::codex_world::{notices, turn_completed};
+use common::write;
 
 const AUTH_EXPIRED: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

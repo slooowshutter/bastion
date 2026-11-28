@@ -16,10 +16,6 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::acp_world::AcpWorld;
-use common::archive_world::{archive, choices, preview};
-use common::codex_world::{CodexWorld, items, notices, turn_completed};
-use common::{git, write};
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
 use bastion_protocol::pb::agent_event::Body as EventBody;
@@ -27,6 +23,10 @@ use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_term::registry::Upper;
 use bastion_work::chats::AgentWaits;
+use common::acp_world::AcpWorld;
+use common::archive_world::{archive, choices, preview};
+use common::codex_world::{CodexWorld, items, notices, turn_completed};
+use common::{git, write};
 use serde_json::{Value, json};
 
 /// The flags of the replay agent of Codex for every row but the one of

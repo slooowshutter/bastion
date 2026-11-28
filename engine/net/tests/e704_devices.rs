@@ -5,9 +5,9 @@
 #[path = "support/p7.rs"]
 mod p7;
 
-use p7::{DeviceKey, Phone, T0, vectors};
 use bastion_net::devices::{DeviceCheck, DeviceEntry, DeviceStore, KeyedDevice, PairedDevice};
 use bastion_protocol::pb::{DeviceKind, ErrorCode};
+use p7::{DeviceKey, Phone, T0, vectors};
 use serde_json::json;
 
 const TOKEN_DEVICE: &str = "0b9f1c5e-6a1d-4c58-9d0e-2f6f3a7b8c91";

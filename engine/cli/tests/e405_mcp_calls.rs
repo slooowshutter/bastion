@@ -13,9 +13,9 @@ mod fake_hub;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use fake_hub::{Answers, FakeHub, Seen};
 use bastion_cli::mcp::run;
 use bastion_core::limits::{AGENT_STOP_WAIT, HUB_CALLS_MAX, PING_INTERVAL};
+use fake_hub::{Answers, FakeHub, Seen};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 

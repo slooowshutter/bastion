@@ -6,13 +6,13 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
 use bastion_cli::frames::{Direction, frame_to_json};
 use bastion_cli::{attach, doctor, pair, tool, voice};
 use bastion_core::Paths;
 use bastion_net::devices::{CLI_DEVICE_ID, DeviceStore};
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
+use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(name = "bastion", about = "The tool of the Bastion engine", disable_version_flag = true)]

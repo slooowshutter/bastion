@@ -6,10 +6,10 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{git, git_env, repo, write};
 use bastion_protocol::pb::{CheckpointKind, ErrorCode};
 use bastion_work::checkpoint;
 use bastion_work::tools::Tools;
+use common::{git, git_env, repo, write};
 
 const WS: &str = "62626262-6262-4262-8262-626262626262";
 

@@ -11,11 +11,11 @@ mod machine_fakes;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use machine_fakes::{FakeMachine, NAME, client_status, gone_soon, linux_lines, script, temp};
 use bastion_cli::machine_install::{InstallArgs, install_within};
 use bastion_cli::machine_ssh::MachineArgs;
 use bastion_core::BUILD;
 use bastion_core::limits::{MACHINE_STEP_TIMEOUT, MACHINE_TURN_WAIT};
+use machine_fakes::{FakeMachine, NAME, client_status, gone_soon, linux_lines, script, temp};
 
 /// A folder for `--programs` with the programs of a Linux arm64 machine.
 fn programs_folder(top: &Path) -> PathBuf {

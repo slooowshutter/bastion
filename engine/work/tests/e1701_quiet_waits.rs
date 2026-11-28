@@ -24,9 +24,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::codex_world::{CodexWorld, notices};
-use common::engine_world::{EngineWorld, PATIENCE};
-use common::write;
 use bastion_core::limits::FOLDER_ACCESS_WAIT;
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
@@ -35,6 +32,9 @@ use bastion_protocol::pb::agent_event::Body as EventBody;
 use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_term::registry::Upper;
+use common::codex_world::{CodexWorld, notices};
+use common::engine_world::{EngineWorld, PATIENCE};
+use common::write;
 
 /// The text of a look that macOS refuses (CONTRACTS-2.md 5.3b).
 const REFUSED: &str =

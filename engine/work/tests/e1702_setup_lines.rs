@@ -7,8 +7,6 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::engine_world::{EngineWorld, PATIENCE};
-use common::{git, write};
 use bastion_core::limits::PORT_BLOCK;
 use bastion_protocol::pb;
 use bastion_protocol::pb::command::Body;
@@ -16,6 +14,8 @@ use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_protocol::pb::{WorkspaceState, WorkspaceStep};
 use bastion_term::screen::Screen;
 use bastion_term::session::{State, TerminalSession};
+use common::engine_world::{EngineWorld, PATIENCE};
+use common::{git, write};
 
 /// The one terminal named "Setup" of a workspace.
 fn setup_terminal(w: &EngineWorld, workspace_id: &str) -> (String, TerminalSession) {

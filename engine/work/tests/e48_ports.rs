@@ -11,8 +11,6 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::engine_world::{EngineWorld, PATIENCE};
-use common::write;
 use bastion_core::limits::{PORT_BLOCK, PORT_COMMAND_MAX_CHARS, PORT_FIRST, PORT_SCAN_INTERVAL, PORTS_MAX};
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
@@ -21,6 +19,8 @@ use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_protocol::pb::host_event::Event;
 use bastion_protocol::pb::{ErrorCode, WorkspaceState};
 use bastion_work::ports::{Listener, Scan, parse_lsof, parse_proc_net, parse_proc_stat, parse_ps, ports_of, scan_proc, targets_of};
+use common::engine_world::{EngineWorld, PATIENCE};
+use common::write;
 
 // ------------------------------------------------------------ the parsers
 

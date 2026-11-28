@@ -5,10 +5,10 @@
 
 mod common;
 
-use common::engine_world::EngineWorld;
-use common::{git, git_env, repo, with_origin, write};
 use bastion_term::registry::Upper;
 use bastion_work::git::unpushed;
+use common::engine_world::EngineWorld;
+use common::{git, git_env, repo, with_origin, write};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn p60_unpushed_counts_against_the_branch_at_origin_and_else_against_the_base() {

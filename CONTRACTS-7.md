@@ -173,6 +173,8 @@ Each input is a concatenation with no separator. A domain string is its ASCII by
 
 Every row has a fixed part, then at most two such blocks at its end, so no two inputs of one row read alike; the domain strings keep the rows apart.
 
+**28 Nov 2026, the rename to Bastion:** the domain strings start with `bastion-v2-` (the old name before). A build of before that date and one of after cannot pair or prove a key to each other; the keys themselves did not change, so a paired device needs only the new build. `tests/fixtures/keys/vectors.json` was made again with the same two keys.
+
 | Name | Bytes | Made by, checked by |
 |---|---|---|
 | Pair key | SHA-256 of `"bastion-v2-pair-key"` (19) ‖ code (`PAIR_CODE_CHARS` ASCII bytes: upper case, no dash, after the reading rule of 4.2) | The host at `begin_pairing`; the phone from the link or the typed code. 32 bytes: the key of the four HMAC rows. Never sent, never logged |

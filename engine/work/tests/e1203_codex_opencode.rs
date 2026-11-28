@@ -16,13 +16,13 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use common::codex_world::{CodexWorld, notices};
-use common::write;
 use bastion_agent::Source;
 use bastion_protocol::pb;
 use bastion_protocol::pb::agent_inventory_action::Action;
 use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
+use common::codex_world::{CodexWorld, notices};
+use common::write;
 use serde_json::{Value, json};
 
 /// The notice of CONTRACTS-4.md 10.6.

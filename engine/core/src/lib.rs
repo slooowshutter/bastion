@@ -8,9 +8,9 @@ pub mod paths;
 pub mod secret;
 pub mod text;
 
+pub use bastion_protocol::not_built;
 pub use error::EngineError;
 pub use paths::Paths;
-pub use bastion_protocol::not_built;
 pub use secret::Secret;
 
 /// The build string of this engine. `hello.build` must equal it (exact build

@@ -5,11 +5,11 @@
 #[path = "support/p7.rs"]
 mod p7;
 
-use p7::{Events, MACHINE, PHONE_NAME, Phone, T0, TTL_MS, input, vectors};
 use bastion_net::pairing::{Ask, AskAnswer, Asker, NewOffer, PairBook, PendingParts, WaitEnd, Waiter};
 use bastion_protocol::pb::host_event::Event;
 use bastion_protocol::pb::{self, DeviceKind, ErrorCode, PairOutcome};
 use bastion_term::registry::Registry;
+use p7::{Events, MACHINE, PHONE_NAME, Phone, T0, TTL_MS, input, vectors};
 use prost::Message;
 
 const MAC: &str = "6f1d2c3b-4a59-4e8f-9d7c-1b2a3c4d5e6f";

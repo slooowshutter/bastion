@@ -252,11 +252,11 @@ mod tests {
         pub(super) static VERIFIES: Cell<u32> = const { Cell::new(0) };
     }
 
-    use bytes::Bytes;
     use bastion_core::Paths;
     use bastion_protocol::ids::new_id;
     use bastion_protocol::message::{HostFrame, decode_host, encode_client};
     use bastion_term::registry::{Registry, RegistryOptions};
+    use bytes::Bytes;
     use ring::rand::SystemRandom;
     use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
     use std::cell::Cell;

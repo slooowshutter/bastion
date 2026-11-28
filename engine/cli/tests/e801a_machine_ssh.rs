@@ -10,7 +10,6 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use machine_fakes::{FakeMachine, NAME, gone_soon, stable_target, temp, test_target};
 use bastion_cli::machine_ssh::{
     ENGINE_PLIST, MachineArgs, MachineError, Mode, REMOTE_COMMAND, Values, assignments, check_root, check_ssh_name, copy, job_path, quote,
     run_script, scp_args, ssh_args, target,
@@ -19,6 +18,7 @@ use bastion_core::limits::{
     KEEPER_RETRY, MACHINE_CONNECT_TIMEOUT, MACHINE_ENGINE_WAIT, MACHINE_JOB_WAIT, MACHINE_OUTPUT_MAX_BYTES, MACHINE_TURN_STEP,
     MACHINE_TURN_WAIT, PORT_STABLE, SSH_NAME_MAX,
 };
+use machine_fakes::{FakeMachine, NAME, gone_soon, stable_target, temp, test_target};
 
 fn texts(args: &[OsString]) -> Vec<String> {
     args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect()

@@ -14,10 +14,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::archive_world::{BIG, Work, checkpoint_refs, picture, work};
-use common::engine_world::{EngineWorld, PATIENCE};
-use common::move_world::{as_mac, assert_error, host_id, move_folder, move_rows, ok, prepare, preview, refused};
-use common::{git, write};
 use bastion_core::Paths;
 use bastion_core::limits::MOVE_DISK_SPARE_BYTES;
 use bastion_protocol::ids::new_id;
@@ -27,6 +23,10 @@ use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_protocol::pb::prompt_block::Block;
 use bastion_protocol::pb::{CheckpointKind, ErrorCode, LostWhy, SessionState, WorkspaceState, WorkspaceStep};
 use bastion_store::MoveRowState;
+use common::archive_world::{BIG, Work, checkpoint_refs, picture, work};
+use common::engine_world::{EngineWorld, PATIENCE};
+use common::move_world::{as_mac, assert_error, host_id, move_folder, move_rows, ok, prepare, preview, refused};
+use common::{git, write};
 use serde_json::{Value, json};
 
 /// The texts of 7.3 and 7.12 that a client reads.

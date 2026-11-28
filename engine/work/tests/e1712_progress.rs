@@ -13,9 +13,6 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::claude_world::ClaudeWorld;
-use common::engine_world::{EngineWorld, PATIENCE};
-use common::{git, write};
 use bastion_core::limits::{
     PROGRESS_EVERY, REVIEW_FILE_MAX_BYTES, TEST_ITEMS_MAX, TEST_LATER_FOR, TEST_NOTE_MAX_BYTES, TEST_TEXT_MAX_BYTES,
 };
@@ -32,6 +29,9 @@ use bastion_store::test_answers::TestAnswerRow;
 use bastion_work::progress::{
     Facts, READING_GIT, Review, ReviewError, ReviewItem, TEST_STEPS_MAX, fix_prompt, progress, read_review, test_items,
 };
+use common::claude_world::ClaudeWorld;
+use common::engine_world::{EngineWorld, PATIENCE};
+use common::{git, write};
 use serde_json::json;
 
 // ------------------------------------------------------- the table (7.1 to 7.3)

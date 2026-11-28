@@ -9,7 +9,6 @@ mod p7;
 use std::os::fd::AsFd;
 use std::sync::atomic::Ordering;
 
-use p7::{HOST_NAME, PATIENCE, PHONE_NAME, Phone, T0, TTL_MS, TestHost};
 use bastion_net::devices::CLI_DEVICE_ID;
 use bastion_net::pair_answer;
 use bastion_net::pairing::{AskAnswer, WaitEnd, Waiter};
@@ -19,6 +18,7 @@ use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_protocol::pb::host_message::Body as FromHost;
 use bastion_protocol::pb::{self, DeviceKind, ErrorCode, PairDecision, PairOutcome};
 use bastion_term::registry::Caller;
+use p7::{HOST_NAME, PATIENCE, PHONE_NAME, Phone, T0, TTL_MS, TestHost};
 
 const A: &str = "127.0.0.1";
 

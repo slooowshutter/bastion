@@ -32,7 +32,6 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use clap::Parser;
 use bastion_core::{BUILD, Paths};
 use bastion_net::conn::{self, Host, Via};
 use bastion_net::devices::{CLI_DEVICE_ID, DeviceCheck, DeviceStore};
@@ -43,6 +42,7 @@ use bastion_protocol::pb;
 use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_term::registry::{Caller, Registry, RegistryOptions, Upper};
+use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 

@@ -19,15 +19,15 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bastion_agent::mcp_client::{McpClientError, McpTransport};
+use bastion_core::Secret;
+use bastion_core::limits::MCP_MESSAGE_MAX_BYTES;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
 use hyper::header::{ACCEPT, CONTENT_TYPE, HOST};
 use hyper_util::rt::TokioIo;
-use bastion_agent::mcp_client::{McpClientError, McpTransport};
-use bastion_core::Secret;
-use bastion_core::limits::MCP_MESSAGE_MAX_BYTES;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use serde_json::Value;

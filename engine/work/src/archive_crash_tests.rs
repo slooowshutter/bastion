@@ -13,17 +13,17 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::{LostChoice, WorkspaceState};
+use bastion_term::registry::Upper;
 use common::archive_world::{
     Work, archive_body, archive_columns, archive_keeping_all, checkpoint_refs, choices, delete_body, in_state, kept, open_intents, picture,
     preview, restore, restore_body, status, stored_when, submodule, work, work_in,
 };
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::{git, write};
-use bastion_protocol::ids::new_id;
-use bastion_protocol::pb;
-use bastion_protocol::pb::command::Body;
-use bastion_protocol::pb::{LostChoice, WorkspaceState};
-use bastion_term::registry::Upper;
 
 /// Sends `body`, and waits until the engine stopped at `point` for ever.
 async fn stop_at(w: &EngineWorld, point: &str, body: Body) {

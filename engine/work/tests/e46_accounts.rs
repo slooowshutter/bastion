@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::write;
 use bastion_agent::{RecordRef, journal};
 use bastion_core::Paths;
 use bastion_protocol::ids::new_id;
@@ -25,6 +24,7 @@ use bastion_store::{LimitSampleRow, SharedStore, Store, UsageRows};
 use bastion_term::registry::{Registry, RegistryOptions, Upper};
 use bastion_work::chats::AgentWaits;
 use bastion_work::engine::{Engine, EngineOptions, restart_place};
+use common::write;
 use serde_json::{Value, json};
 
 const PATIENCE: Duration = Duration::from_secs(120);

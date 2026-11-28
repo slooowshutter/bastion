@@ -28,7 +28,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
 use bastion_core::EngineError;
 use bastion_core::limits::{
     DATA_CELL_FULL_MAX_BYTES, DATA_CELL_MAX_BYTES, DATA_CONNECT_TIMEOUT, DATA_IDLE_CLOSE, DATA_PAGE_ROWS, DATA_QUERY_ROWS_MAX,
@@ -36,6 +35,7 @@ use bastion_core::limits::{
 };
 use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
+use futures_util::StreamExt;
 use prost::Message;
 use tokio::sync::{Mutex as Turn, MutexGuard as TurnGuard};
 use tokio_postgres::config::SslMode;

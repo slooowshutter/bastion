@@ -15,14 +15,14 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::codex_world::{CodexWorld, approvals, items, notices, turn_completed};
-use common::{git, write};
 use bastion_agent::Source;
 use bastion_protocol::pb;
 use bastion_protocol::pb::agent_event::Body as EventBody;
 use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_work::chats::AgentWaits;
+use common::codex_world::{CodexWorld, approvals, items, notices, turn_completed};
+use common::{git, write};
 use serde_json::{Value, json};
 
 /// The flags of every row but the one of 5.8 rule 5 (19.2).

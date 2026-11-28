@@ -5,10 +5,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bytes::Bytes;
 use bastion_core::limits::{MAX_MESSAGE_FRAME, MAX_SOCKET_PATH};
 use bastion_net::carrier::{CarrierError, CarrierRx, CarrierTx};
 use bastion_net::local::{self, LocalListener};
+use bytes::Bytes;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 

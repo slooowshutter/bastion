@@ -4,8 +4,6 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
 use bastion_core::limits;
 use bastion_protocol::frame::{self, FLAG_INPUT, TerminalHeader};
 use bastion_protocol::ids::{StreamName, new_id};
@@ -14,6 +12,8 @@ use bastion_protocol::pb::client_message::Body as FromClient;
 use bastion_protocol::pb::host_message::Body as FromHost;
 use bastion_protocol::pb::{self};
 use bastion_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 

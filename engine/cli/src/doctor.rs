@@ -858,7 +858,11 @@ mod tests {
         assert!(!is_label("com.marclamy.bastion.keeper", "engine", true), "the roles differ");
         assert!(!is_label("com.apple.Finder", "engine", true));
         assert!(!is_label("com.marclamy.bastion.engine.a/b", "engine", true));
-        assert!(!is_label(&format!("com.marclamy.bastion.engine.{}", "a".repeat(17)), "engine", true));
+        assert!(!is_label(
+            &format!("com.marclamy.bastion.engine.{}", "a".repeat(17)),
+            "engine",
+            true
+        ));
         assert!(is_label("bastion-engine.service", "engine", false));
         assert!(is_label("bastion-keeper-p8.service", "keeper", false));
         assert!(!is_label("default.target", "engine", false), "not a unit of Bastion");

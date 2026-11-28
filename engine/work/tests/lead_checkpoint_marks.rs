@@ -4,9 +4,9 @@
 
 mod common;
 
-use common::{git, git_env, repo, write};
 use bastion_protocol::pb::CheckpointKind;
 use bastion_work::checkpoint::take;
+use common::{git, git_env, repo, write};
 
 // Review finding 4. More marked files than one command line held, each
 // with an edit of the same size, so that no size gives it away.

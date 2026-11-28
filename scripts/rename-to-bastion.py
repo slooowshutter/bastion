@@ -4,7 +4,9 @@
 Run it from any branch, before a merge of develop (once develop holds the
 rename), so that a merge only shows real conflicts:
 
-    python3 -I scripts/rename-to-bastion.py          # rename, then `git add -A`
+    python3 -I scripts/rename-to-bastion.py          # rename
+    (cd engine && cargo fmt --all)                    # the new crate names sort elsewhere
+    git add -A
     python3 -I scripts/rename-to-bastion.py --check  # list what is left, change nothing
 
 It reads every file that git tracks plus untracked files that are not ignored,

@@ -24,16 +24,16 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use common::archive_world::{archive, choices, in_state, preview};
-use common::codex_world::{CodexWorld, approvals, items, notices, turn_completed};
-use common::engine_world::PATIENCE;
-use common::write;
 use bastion_core::limits::JOURNAL_SEGMENT_MAX_BYTES;
 use bastion_protocol::pb;
 use bastion_protocol::pb::agent_event::Body as EventBody;
 use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_work::chats::AgentWaits;
+use common::archive_world::{archive, choices, in_state, preview};
+use common::codex_world::{CodexWorld, approvals, items, notices, turn_completed};
+use common::engine_world::PATIENCE;
+use common::write;
 use serde_json::{Value, json};
 
 const DEEPSEEK: &str = "opencode/deepseek-v4.1-flash-free";

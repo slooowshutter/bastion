@@ -13,7 +13,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bytes::Bytes;
 use bastion_core::Paths;
 use bastion_net::carrier::{CarrierRx, CarrierTx};
 use bastion_net::client::{self, Client, Credentials, WsClientRx, WsClientTx};
@@ -29,6 +28,7 @@ use bastion_protocol::pb::client_message::Body as FromClient;
 use bastion_protocol::pb::host_event::Event;
 use bastion_protocol::pb::host_message::Body as FromHost;
 use bastion_term::registry::{Registry, RegistryOptions};
+use bytes::Bytes;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, UnparsedPublicKey};
 use tokio::sync::{broadcast, watch};
 

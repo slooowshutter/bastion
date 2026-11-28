@@ -3,10 +3,10 @@
 
 mod common;
 
-use common::write;
 use bastion_core::limits::PROJECT_FILE_MAX_BYTES;
 use bastion_protocol::pb::{ErrorCode, ProjectSettings};
 use bastion_work::project_file::{FileState, PROJECT_FILE, check_branch_name, check_settings, defaults, read, write as write_file};
+use common::write;
 
 fn settings() -> ProjectSettings {
     ProjectSettings {

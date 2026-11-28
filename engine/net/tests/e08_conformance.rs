@@ -10,7 +10,6 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bytes::Bytes;
 use bastion_core::{Paths, limits};
 use bastion_net::carrier::{CarrierError, CarrierRx, CarrierTx};
 use bastion_net::client::{self, Client, ClientError, Credentials, Incoming, WsClientRx, WsClientTx};
@@ -28,6 +27,7 @@ use bastion_protocol::pb::host_event::Event;
 use bastion_protocol::pb::host_message::Body as FromHost;
 use bastion_protocol::pb::{self, ErrorCode, RejectCode, ResetReason};
 use bastion_term::registry::{Registry, RegistryOptions};
+use bytes::Bytes;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 

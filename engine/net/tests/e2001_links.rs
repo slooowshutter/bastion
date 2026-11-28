@@ -11,7 +11,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use p7::{BUILD, PATIENCE, Raw, TestHost};
 use bastion_net::client::Credentials;
 use bastion_net::devices::CLI_DEVICE_ID;
 use bastion_protocol::ids::new_id;
@@ -20,6 +19,7 @@ use bastion_protocol::pb::client_message::Body as FromClient;
 use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_protocol::pb::host_message::Body as FromHost;
+use p7::{BUILD, PATIENCE, Raw, TestHost};
 
 const PHONE: &str = "100.75.197.11";
 const OLD_MAC: &str = "100.113.143.21";

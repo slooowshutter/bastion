@@ -3,9 +3,9 @@
 
 mod common;
 
-use common::{git, git_env, world};
 use bastion_protocol::pb::{ErrorCode, ProjectKind};
 use bastion_work::add_create::create_project;
+use common::{git, git_env, world};
 
 /// A `gh` that makes a bare repository at `<top>/github/<name>.git`, adds it
 /// as origin and pushes, as `gh repo create --source . --push` does.

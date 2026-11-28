@@ -12,12 +12,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use http_server::{Reply, Request, TestServer, closed_port};
 use bastion_core::Secret;
 use bastion_core::limits::{OAUTH_BODY_MAX_BYTES, OAUTH_FLOWS_MAX, OAUTH_LOGIN_WAIT, OAUTH_REFRESH_EARLY};
 use bastion_net::mcp_http::HttpWaits;
 use bastion_net::oauth::{Discovery, Flow, Flows, OAuthClient, OAuthError, Token, discover, exchange, refresh, register};
 use bastion_protocol::pb;
+use http_server::{Reply, Request, TestServer, closed_port};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 

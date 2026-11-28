@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{git, repo, with_origin, write};
 use bastion_agent::claude::decode::{DECODER_VERSION, Decoder};
 use bastion_agent::{RecordRef, Source, journal, notes};
 use bastion_core::Paths;
@@ -29,6 +28,7 @@ use bastion_protocol::pb::{ErrorCode, PromptState, ResetReason, SessionState};
 use bastion_store::{SharedStore, Store};
 use bastion_term::registry::{Registry, RegistryOptions, SessionSubscription, Upper};
 use bastion_work::engine::{Engine, EngineOptions, restart_place};
+use common::{git, repo, with_origin, write};
 use prost::Message;
 use serde_json::{Value, json};
 

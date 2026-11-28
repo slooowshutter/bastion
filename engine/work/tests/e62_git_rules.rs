@@ -16,8 +16,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::engine_world::EngineWorld;
-use common::{git, git_env, repo, write};
 use bastion_protocol::pb;
 use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
@@ -26,6 +24,8 @@ use bastion_store::{CheckpointRow, ProjectRow};
 use bastion_work::checkpoint::{self, Checked, Taken};
 use bastion_work::tools::Tools;
 use bastion_work::{diff, files};
+use common::engine_world::EngineWorld;
+use common::{git, git_env, repo, write};
 
 const WS: &str = "62626262-6262-4262-8262-626262626262";
 

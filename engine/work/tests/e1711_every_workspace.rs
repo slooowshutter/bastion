@@ -13,8 +13,6 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::engine_world::{EngineWorld, PATIENCE};
-use common::{git, write};
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
 use bastion_protocol::pb::command::Body;
@@ -22,6 +20,8 @@ use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_protocol::pb::{ErrorCode, PullRequestState, WorkspaceState};
 use bastion_store::GitLoginRow;
 use bastion_term::registry::Upper;
+use common::engine_world::{EngineWorld, PATIENCE};
+use common::{git, write};
 use serde_json::json;
 
 /// The script in the place of `gh`, as in `e44_pulls.rs`: each run adds one

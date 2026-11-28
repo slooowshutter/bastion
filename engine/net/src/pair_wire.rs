@@ -452,12 +452,12 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
-    use bytes::Bytes;
     use bastion_core::Paths;
     use bastion_core::limits::DEVICE_NAME_MAX;
     use bastion_protocol::ids::new_id;
     use bastion_protocol::message::{HostFrame, decode_host, encode_client};
     use bastion_term::registry::RegistryOptions;
+    use bytes::Bytes;
     use ring::rand::SystemRandom;
     use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
     use tokio::sync::{mpsc, watch};

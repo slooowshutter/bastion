@@ -20,9 +20,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use machine_fakes::{FakeMachine, NAME, repo, temp};
 use bastion_cli::machine_install::back_with;
 use bastion_cli::machine_ssh::{MachineArgs, SCRIPT};
+use machine_fakes::{FakeMachine, NAME, repo, temp};
 
 /// The names of CONTRACTS-8.md 4.2, in their order.
 const NAMES: [&str; 15] = [

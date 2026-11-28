@@ -3,12 +3,12 @@
 
 mod common;
 
-use common::{Rng, golden, manifest};
 use bastion_protocol::frame::{
     FLAG_INPUT, FLAG_SNAPSHOT, Frame, FrameError, HEADER_LEN, KIND_MESSAGE, KIND_TERMINAL, MAX_MESSAGE_FRAME, MAX_TERMINAL_FRAME,
     MAX_TERMINAL_PAYLOAD, TerminalHeader, decode, encode_message, encode_terminal,
 };
 use bastion_protocol::record::{RECORD_PREFIX_LEN, decode_record, encode_record};
+use common::{Rng, golden, manifest};
 
 #[test]
 fn e01_constants_are_the_contract() {

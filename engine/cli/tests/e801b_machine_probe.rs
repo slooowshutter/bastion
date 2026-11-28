@@ -9,14 +9,14 @@ mod machine_fakes;
 
 use std::path::PathBuf;
 
-use machine_fakes::{
-    ADDRESS, FakeMachine, NAME, client_status, linux_lines, mac_lines, machine_status, run_of, stable_target, tailscale_line, temp,
-    test_target, with,
-};
 use bastion_cli::machine::{CHECKS, CheckLine, EndLine, Probed, SHOWN_MAX, UPDATE_REQUIRED, clean, evaluate, local_tailscale, probe_with};
 use bastion_cli::machine_ssh::{ENGINE_PLIST, MachineArgs, Mode, SCRIPT, ScriptRun, Values, assignments, job_path, ssh_args};
 use bastion_core::limits::{DEVICE_NAME_MAX, DISK_LOW_BYTES, GIT_MIN_VERSION, MACHINE_DISK_MIN_BYTES};
 use bastion_net::pairing::forbidden;
+use machine_fakes::{
+    ADDRESS, FakeMachine, NAME, client_status, linux_lines, mac_lines, machine_status, run_of, stable_target, tailscale_line, temp,
+    test_target, with,
+};
 
 fn check<'a>(probed: &'a Probed, name: &str) -> &'a CheckLine {
     probed

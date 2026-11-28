@@ -6,11 +6,11 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{git, git_env, repo, write};
 use bastion_protocol::pb;
 use bastion_store::ProjectRow;
 use bastion_work::search::search_files;
 use bastion_work::tools::Tools;
+use common::{git, git_env, repo, write};
 
 struct World {
     _dir: tempfile::TempDir,
