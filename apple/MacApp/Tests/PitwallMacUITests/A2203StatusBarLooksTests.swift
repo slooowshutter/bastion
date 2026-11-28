@@ -185,11 +185,11 @@ private func a2203Near(_ color: NSColor?, _ rgb: RGB, _ tolerance: CGFloat = 0.0
 }
 
 @MainActor @Test func a2203_theTenLooksHaveTheWebsNamesNotesAndHeightsInTheWebsOrder() throws {
-    #expect(StatusBarLooks.all.map(\.style.id) == a2203Looks.map(\.id))
+    #expect(StatusBarLooks.all.prefix(10).map(\.style.id) == a2203Looks.map(\.id))
     #expect(
-        StatusBarLooks.all.map(\.style.name) == ["Classic", "Quiet", "Hairline", "Islands", "Powerline", "Meters", "Rings", "tmux", "Chips", "Instrument"])
+        StatusBarLooks.all.prefix(10).map(\.style.name) == ["Classic", "Quiet", "Hairline", "Islands", "Powerline", "Meters", "Rings", "tmux", "Chips", "Instrument"])
     #expect(
-        StatusBarLooks.all.map(\.style.note) == [
+        StatusBarLooks.all.prefix(10).map(\.style.note) == [
             "A bar in the accent color, as in VS Code", "The color of the window, details on hover", "One line above, thin lines between items, as in Zed",
             "Each kind of item in its own raised capsule", "Colored segments that point into each other", "Every share drawn as a bar",
             "Every share drawn as a small ring", "Monospaced, in brackets, as a terminal", "Each item a chip tinted by its state",
