@@ -1327,8 +1327,8 @@ mod tests {
             ids,
             [
                 "engine_err:state/com.marclamy.bastion.local.err.log",
-                "engine_out:state/com.marclamy.bastion.local.out.log",
                 "engine_out:state/bastiond.out.log",
+                "engine_out:state/com.marclamy.bastion.local.out.log",
                 "keeper_err:state/keeper.err.log",
                 "keeper_out:state/keeper.out.log",
                 "keeper_log:state/keeper.log",

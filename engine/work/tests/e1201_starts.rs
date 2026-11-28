@@ -324,8 +324,8 @@ async fn e1201_a_start_has_its_six_steps_live_and_stored_right_before_the_first_
             ("pencil", "failed", Some(53), "ENOENT"),
             ("gmail", "needs_auth", None, ""),
             ("slow", "pending", None, ""),
-            ("notion", "connected", Some(118), ""),
             ("bastion", "connected", None, ""),
+            ("notion", "connected", Some(118), ""),
         ]
     );
     assert_eq!((end.mcp_connected, end.mcp_needs_auth, end.mcp_failed, end.mcp_other), (2, 1, 1, 1));
