@@ -342,7 +342,9 @@ pub async fn uncommitted(tools: &Tools, worktree: &Path, env: &Env) -> Result<u3
 /// that the worktree adds and removes against the merge base of `HEAD` and
 /// the base, `refs/remotes/origin/<base>`, or `refs/heads/<base>` when the
 /// project has no origin. One run of
-/// `git diff --numstat -z -M --no-ext-diff --no-textconv --merge-base <base ref> --`:
+/// `git diff --numstat -z -M --no-ext-diff --no-textconv --merge-base <base ref> --`
+/// (with several merge bases, `git merge-base` picks one and the diff runs
+/// against it):
 /// the commits of the branch and the changes not committed, of the files
 /// that git tracks, so an untracked file counts no line, and a binary file
 /// none either. `TOOL_FAILED` when the base or a merge base is missing.
@@ -357,33 +359,55 @@ pub async fn lines_changed(tools: &Tools, worktree: &Path, base: &str, has_origi
         format!("refs/heads/{base}")
     };
     // `--merge-base` finds the base in the same process: one git run more
-    // for each look, not two. The output is one record for each changed
-    // file, never the diff itself, and `run_to_vec` caps it.
-    let (outcome, listed) = run_to_vec(
-        &tools.git,
-        &[
-            "-c",
-            "core.fsmonitor=",
-            "--no-optional-locks",
-            "diff",
-            "--numstat",
-            "-z",
-            "-M",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--merge-base",
-            &base_ref,
-            "--",
-        ],
-        worktree,
-        env,
-        TOOL_TIMEOUT,
-    )
-    .await?;
-    outcome.ok("git diff --numstat")?;
+    // for each look, not two.
+    let listed = match numstat(tools, worktree, env, &["--merge-base", &base_ref]).await {
+        Ok(listed) => listed,
+        // A criss-cross history (the base merged the branch, and the branch
+        // the base) has two best merge bases, and `--merge-base` refuses it.
+        // `git merge-base` picks one, as the contract counts (3.2 rule 1).
+        // Only after that failure: a missing base fails both, and the
+        // first cause is the one given.
+        Err(first) => match merge_base(tools, worktree, env, &base_ref).await {
+            Some(merge_base) => numstat(tools, worktree, env, &[&merge_base]).await?,
+            None => return Err(first),
+        },
+    };
     let (added, removed) =
         sum_numstat(&listed).ok_or_else(|| EngineError::internal("git diff --numstat", "a record that cannot be read"))?;
     Ok((u32::try_from(added).unwrap_or(u32::MAX), u32::try_from(removed).unwrap_or(u32::MAX)))
+}
+
+/// `git diff --numstat -z` of the worktree against `against`, as
+/// `lines_changed` runs it. The output is one record for each changed file,
+/// never the diff itself, and `run_to_vec` caps it.
+async fn numstat(tools: &Tools, worktree: &Path, env: &Env, against: &[&str]) -> Result<Vec<u8>, EngineError> {
+    let mut args = vec![
+        "-c",
+        "core.fsmonitor=",
+        "--no-optional-locks",
+        "diff",
+        "--numstat",
+        "-z",
+        "-M",
+        "--no-ext-diff",
+        "--no-textconv",
+    ];
+    args.extend_from_slice(against);
+    args.push("--");
+    let (outcome, listed) = run_to_vec(&tools.git, &args, worktree, env, TOOL_TIMEOUT).await?;
+    outcome.ok("git diff --numstat")?;
+    Ok(listed)
+}
+
+/// One merge base of `HEAD` and `base_ref` (`git merge-base` picks one when
+/// there are several), or `None` when there is none or git fails.
+async fn merge_base(tools: &Tools, worktree: &Path, env: &Env, base_ref: &str) -> Option<String> {
+    let (outcome, out) = run_to_vec(&tools.git, &["merge-base", "HEAD", base_ref], worktree, env, TOOL_TIMEOUT)
+        .await
+        .ok()?;
+    outcome.ok("git merge-base").ok()?;
+    let hash = std::str::from_utf8(&out).ok()?.trim();
+    (!hash.is_empty() && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hash.to_string())
 }
 
 /// The sums of the two counts of the records of `git diff --numstat -z`.

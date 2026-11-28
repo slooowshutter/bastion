@@ -203,6 +203,58 @@ async fn e2201_no_merge_base_leaves_them_unset() {
     w.registry.shutdown().await;
 }
 
+/// A criss-cross history: the base merged the branch and the branch merged
+/// the base, so they have two best merge bases, which `--merge-base`
+/// refuses. The lines are still counted, against one of them (review of
+/// 28 Nov).
+#[tokio::test(flavor = "multi_thread")]
+async fn e2201_a_criss_cross_history_is_still_counted() {
+    let w = EngineWorld::new("exit 1").await;
+    let project = w.project("alpha", "").await;
+    let id = w.workspace(&project.project_id).await.workspace_id;
+    let folder = w.folder(&id);
+    // b1 on the branch, m1 on the base, then each merges the other.
+    write(&folder.join("one.txt"), "a\nb\nc\n");
+    git(&folder, &["add", "one.txt"]);
+    git(&folder, &["commit", "-q", "-m", "b1"]);
+    let b1 = rev(&folder, "HEAD");
+    let tree = rev(&folder, "main^{tree}");
+    let m1 = out(&folder, &["commit-tree", &tree, "-p", "main", "-m", "m1"]);
+    git(&folder, &["update-ref", "refs/heads/main", &m1]);
+    git(&folder, &["merge", "-q", "--no-edit", &m1]);
+    let m1_tree = rev(&folder, &format!("{m1}^{{tree}}"));
+    let m2 = out(&folder, &["commit-tree", &m1_tree, "-p", &m1, "-p", &b1, "-m", "m2"]);
+    // The base as the engine reads it: the local branch, and origin's when the project has one.
+    git(&folder, &["update-ref", "refs/heads/main", &m2]);
+    git(&folder, &["update-ref", "refs/remotes/origin/main", &m2]);
+    let bases = out(&folder, &["merge-base", "--all", "HEAD", "main"]);
+    assert_eq!(bases.lines().count(), 2, "two best merge bases: {bases}");
+    // Not committed: one line more.
+    write(&folder.join("two.txt"), "two\n");
+    git(&folder, &["add", "two.txt"]);
+
+    let state = look(&w, &id).await;
+    let (added, removed) = lines(&state);
+    assert!(added.is_some() && removed.is_some(), "counted: {state:?}");
+    assert!(added.unwrap_or(0) >= 1, "the staged line at least: {state:?}");
+    w.registry.shutdown().await;
+}
+
+/// What git prints for `args`, trimmed.
+fn out(folder: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .expect("git runs");
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn rev(folder: &std::path::Path, name: &str) -> String {
+    out(folder, &["rev-parse", name])
+}
+
 /// Rule 1 with no origin: the merge base with the local base branch.
 #[tokio::test(flavor = "multi_thread")]
 async fn e2201_with_no_origin_the_local_base_is_the_base() {
