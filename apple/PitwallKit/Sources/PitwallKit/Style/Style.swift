@@ -376,8 +376,10 @@ public struct StyleTokens: Sendable, Hashable {
     public let display: Face
     /// The face of the interface: the theme's `ui`, else `system`.
     public let body: Face
+    /// Part 22, card A2208. The colors of code, which go with every theme: the editor and the diff draw in them.
+    public let code: CodeColors
 
-    public init(_ look: ThemeLook) {
+    public init(_ look: ThemeLook, code: CodeColors = CodeColors()) {
         let d = look.depth / 100
         let colors = look.colors
         let spec = ShapeSpec.of(look.shape)
@@ -424,6 +426,7 @@ public struct StyleTokens: Sendable, Hashable {
         ]
         self.display = look.theme.display
         self.body = look.theme.ui ?? .system
+        self.code = code
     }
 }
 
@@ -452,11 +455,26 @@ public struct StyleSettings: Sendable, Hashable, Codable {
     public var themeID: String
     /// The owner's changes of each theme, by id. A theme with no change has no entry.
     public var customs: [String: ThemeCustom]
+    /// Part 22, card A2208. The preset of the code colors, an id of `CodePresets.all`.
+    public var codePreset: String
+    /// The owner's color of each role of code, over the preset. A role with none takes the preset's.
+    public var codeColors: [CodeRole: RGB]
 
-    /// The first theme, with no change.
+    /// The first theme, with no change, and the first preset of the code colors.
     public init() {
         themeID = Themes.all[0].id
         customs = [:]
+        codePreset = CodePresets.all[0].id
+        codeColors = [:]
+    }
+
+    /// Settings saved before card A2208 have no code colors: they load with the first preset.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        themeID = try container.decode(String.self, forKey: .themeID)
+        customs = try container.decode([String: ThemeCustom].self, forKey: .customs)
+        codePreset = try container.decodeIfPresent(String.self, forKey: .codePreset) ?? CodePresets.all[0].id
+        codeColors = try container.decodeIfPresent([CodeRole: RGB].self, forKey: .codeColors) ?? [:]
     }
 
     /// The theme in front with its changes. An id that no theme has gives
@@ -466,8 +484,25 @@ public struct StyleSettings: Sendable, Hashable, Codable {
         return ThemeLook(theme, custom: customs[theme.id] ?? ThemeCustom())
     }
 
+    /// The code colors in front. An id that no preset has gives the first preset.
+    public var code: CodeColors {
+        CodeColors(preset: CodePresets.named(codePreset) ?? CodePresets.all[0], custom: codeColors)
+    }
+
+    /// True when the code colors are not the first preset with no color of the owner.
+    public var codeIsChanged: Bool {
+        code.preset.id != CodePresets.all[0].id || !codeColors.isEmpty
+    }
+
     /// Sets the changes of one theme. An empty change removes its entry.
     public mutating func setCustom(_ custom: ThemeCustom, for themeID: String) {
         customs[themeID] = custom.isEmpty ? nil : custom
+    }
+
+    /// Sets the owner's color of one role. Nil, or the color the preset gives the role, removes it, as the web's
+    /// `setCodeColor`: the row reads as unchanged again.
+    public mutating func setCodeColor(_ color: RGB?, for role: CodeRole) {
+        codeColors[role] = nil
+        if let color, color != code[role] { codeColors[role] = color }
     }
 }
