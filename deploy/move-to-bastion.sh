@@ -100,7 +100,7 @@ rm -f "$new_root/state/${old}d.sock"
 rm -rf "$new_root/state/tmp/install"
 for file in "$new_root"/state/*"$old"* "$new_root"/state/archive/*"$old"*; do
     [ -e "$file" ] || continue
-    name="${file##*/}"
+    name="${file##*/}"; name="${name//$3./com.marclamy.bastion.}"
     mv "$file" "${file%/*}/${name//$old/bastion}"
 done
 if [ -f "$new_root/state/service.json" ]; then
