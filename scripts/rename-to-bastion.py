@@ -83,7 +83,8 @@ def main():
             try:
                 text = data.decode("utf-8")
             except UnicodeDecodeError:
-                print(f"skipped, not UTF-8: {path}", file=sys.stderr)
+                if OLD.encode() in data.lower():
+                    print(f"skipped, not UTF-8: {path}", file=sys.stderr)
                 text = None
             if text is not None and not path.startswith(FROZEN):
                 new = rename_text(text, path)

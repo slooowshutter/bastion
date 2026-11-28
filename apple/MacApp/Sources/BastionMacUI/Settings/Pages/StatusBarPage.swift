@@ -8,6 +8,9 @@ import SwiftUI
 // whether the bar shows, its look, and each item of `StatusBarCatalog`. They
 // live in `StatusBarSettings`, which the bar and its right-click menu read and
 // write too, so a change anywhere shows everywhere at once.
+// Part 22, card A2203 (CONTRACTS-22.md section 2.3): Style lists every look
+// built (`StatusBarLooks`), each with its note, and the bar of the page shows
+// the look picked, at its own height.
 
 /// The settings of the status bar, in the defaults with the web's keys:
 /// `statusBar.show`, `statusBar.style` and `statusBar.item.<id>`. A value
@@ -35,9 +38,10 @@ final class StatusBarSettings: ObservableObject {
         set { write(Self.showKey, newValue, default: true) }
     }
 
-    /// The look of the bar; "Classic", the only one built, by default.
+    /// The look of the bar: Classic by default, and for a saved look this
+    /// app does not know.
     var style: String {
-        get { defaults.string(forKey: Self.styleKey) ?? StatusBarCatalog.styles[0].id }
+        get { StatusBarLooks.look(defaults.string(forKey: Self.styleKey) ?? StatusBarCatalog.styles[0].id).style.id }
         set { write(Self.styleKey, newValue, default: StatusBarCatalog.styles[0].id) }
     }
 
@@ -237,10 +241,7 @@ private struct StatusBarRowView: View {
         case .show:
             SettingsSwitch(on: settings.show, label: row.row.label) { settings.show = $0 }
         case .style:
-            MenuField(
-                choices: StatusBarCatalog.styles.map { ThemeChoice(value: $0.id, label: $0.name, note: $0.note) }, value: settings.style,
-                label: row.row.label, tokens: tokens
-            ) { settings.style = $0 }
+            StatusBarStyleField(settings: settings, label: row.row.label, tokens: tokens)
         case .item(let id):
             SettingsSwitch(on: settings.isOn(id), label: row.row.label) { settings.set(id, on: $0) }
         }
@@ -348,7 +349,7 @@ private struct StatusBarPagePreview: View {
             .frame(height: metrics.previewPanels)
             .accessibilityHidden(true)
             StatusBarPreviewBar(settings: settings, tokens: tokens)
-                .frame(height: StatusBarLook.height * metrics.previewScale)
+                .frame(height: StatusBarLooks.look(settings.style).height(StatusBarContext(tokens: tokens)) * metrics.previewScale)
                 .opacity(settings.show ? 1 : SettingsMetrics.offAlpha)
         }
         .background(Color(tokens.window))
@@ -417,7 +418,83 @@ final class StatusBarPreviewView: NSView {
         let scale = StatusBarPageMetrics.previewScale
         // The bar at its own size, drawn smaller by the bounds of this view.
         setBoundsSize(NSSize(width: frame.width / scale, height: frame.height / scale))
-        bar.frame = CGRect(x: 0, y: 0, width: bounds.width, height: StatusBarLook.height)
+        bar.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bar.height)
+    }
+}
+
+/// Card A2203. Style: the field as `MenuField` draws it, and a menu of the
+/// looks, each with its note at the right and a check at the one picked, as
+/// the web's `Select` lists them.
+private struct StatusBarStyleField: View {
+    @ObservedObject var settings: StatusBarSettings
+    let label: String
+    let tokens: StyleTokens
+
+    var body: some View {
+        let chosen = StatusBarLooks.look(settings.style).style.name
+        Button {
+            let menu = StatusBarStyleMenu(chosen: settings.style, tokens: tokens) { settings.style = $0 }
+            menu.popUp()
+        } label: {
+            HStack(spacing: SettingsMetrics.menuSpacing) {
+                Text(chosen)
+                    .font(tokens.ui(SettingsMetrics.menuFont))
+                    .foregroundStyle(Color(tokens.text))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                SettingsGlyph.chevronsUpDown.view(size: SettingsMetrics.menuGlyph, color: Color(tokens.soft))
+            }
+            .padding(.leading, SettingsMetrics.menuLeading)
+            .padding(.trailing, SettingsMetrics.menuTrailing)
+            .frame(minWidth: SettingsMetrics.menuWidth, minHeight: SettingsMetrics.menuHeight, maxHeight: SettingsMetrics.menuHeight)
+            .background(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius).fill(Color(tokens.text, alpha: SettingsMetrics.menuAlpha)))
+            .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("\(label): \(chosen)")
+    }
+}
+
+/// Card A2203. The menu of the looks: each name, its note in the quiet color
+/// at the right, a check at the one picked. A pick calls `pick` with its id.
+@MainActor
+final class StatusBarStyleMenu: NSObject {
+    let menu = NSMenu()
+    private let pick: (String) -> Void
+
+    init(chosen: String, tokens: StyleTokens, pick: @escaping (String) -> Void) {
+        self.pick = pick
+        super.init()
+        let styles = StatusBarLooks.all.map(\.style)
+        let nameFont = tokens.font(StatusBarPageMetrics.styleNameFont)
+        let noteFont = tokens.font(StatusBarPageMetrics.styleNoteFont)
+        func width(_ text: String, _ font: NSFont) -> CGFloat { ceil(NSAttributedString(string: text, attributes: [.font: font]).size().width) }
+        // The notes end on one line at the right, `pl-4` past the longest name.
+        let names = styles.map { width($0.name, nameFont) }.max() ?? 0
+        let notes = styles.map { width($0.note, noteFont) }.max() ?? 0
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = [NSTextTab(textAlignment: .right, location: names + StatusBarPageMetrics.styleNoteGap + notes)]
+        for style in styles {
+            let item = NSMenuItem(title: style.name, action: #selector(choose(_:)), keyEquivalent: "")
+            let title = NSMutableAttributedString(string: style.name, attributes: [.font: nameFont, .paragraphStyle: paragraph])
+            title.append(NSAttributedString(string: "\t\(style.note)", attributes: [.font: noteFont, .foregroundColor: tokens.soft.color(), .paragraphStyle: paragraph]))
+            item.attributedTitle = title
+            item.toolTip = style.note
+            item.representedObject = style.id
+            item.state = style.id == chosen ? .on : .off
+            item.target = self
+            menu.addItem(item)
+        }
+    }
+
+    /// Opens the menu at the pointer, the look picked under it, as a pop-up button does.
+    func popUp() {
+        menu.popUp(positioning: menu.items.first { $0.state == .on }, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    @objc func choose(_ item: NSMenuItem) {
+        if let id = item.representedObject as? String { pick(id) }
     }
 }
 
@@ -456,4 +533,8 @@ enum StatusBarPageMetrics {
     static let presetAlpha = 0.06
     static let presetHoverAlpha = 0.1
     static let presetNoteLead: CGFloat = 6
+    /// Card A2203. The menu of Style (`Select`): a name at 13, its note at 12, `pl-4` apart.
+    static let styleNameFont: CGFloat = 13
+    static let styleNoteFont: CGFloat = 12
+    static let styleNoteGap: CGFloat = 16
 }

@@ -1,6 +1,14 @@
 import AppKit
 import BastionKit
 
+/// Part 22, card A2202. The sizes of the Notion shape's edge, theme-explorer.css 20-29: `height: 2px`, `border-radius: 2px`,
+/// and `inset: auto 6px …`, in from each side of the tab.
+enum NotionTabMetrics {
+    static let edge: CGFloat = 2
+    static let edgeRadius: CGFloat = 2
+    static let edgeInset: CGFloat = 6
+}
+
 /// Draws one tab, in its group's bar or following the pointer, in the shape
 /// of the theme (`ShapeSpec`): its fill (`ActiveTabFill`) and the line that
 /// marks it in front (`TabEdge`).
@@ -66,8 +74,12 @@ struct DockTabArt {
     /// takes when its shape fills it so. `close` says if the close button
     /// shows, and `closeHover` if the pointer is on it. `turning`: the arc
     /// of an agent at work is a view over the tab (`DockTabSpinner`), so it
-    /// is not drawn here.
-    func draw(_ panel: DockPanel, in rect: CGRect, front: Bool, hover: Bool, close: Bool, closeHover: Bool, surface: NSColor, turning: Bool = false) {
+    /// is not drawn here. Part 22, card A2202: `groupInFront` false draws the Notion
+    /// edge in the quiet text, as the web's group that is not active.
+    func draw(
+        _ panel: DockPanel, in rect: CGRect, front: Bool, hover: Bool, close: Bool, closeHover: Bool, surface: NSColor, turning: Bool = false,
+        groupInFront: Bool = true
+    ) {
         let spec = tokens.spec
         let radius = tokens.corner(spec.tabRadius, height: rect.height)
         let shape = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
@@ -82,9 +94,10 @@ struct DockTabArt {
             case .clear:
                 break
             }
-            drawEdge(spec.edge, of: rect, radius: radius)
+            drawEdge(spec.edge, of: rect, radius: radius, groupInFront: groupInFront)
         } else if hover {
-            tokens.text.color(tokens.tintAlpha).setFill()
+            // Notion's view tabs show a soft pill, the pressed wash, under the pointer (CONTRACTS-22.md 2.2).
+            tokens.text.color(spec.edge == .notion ? tokens.pressAlpha : tokens.tintAlpha).setFill()
             shape.fill()
         }
         let button = closeRect(in: rect)
@@ -146,7 +159,7 @@ struct DockTabArt {
 
     /// The line that marks the tab in front: the web's `shadow` of a shape,
     /// whose first item lies on top.
-    private func drawEdge(_ edge: TabEdge, of rect: CGRect, radius: CGFloat) {
+    private func drawEdge(_ edge: TabEdge, of rect: CGRect, radius: CGFloat, groupInFront: Bool) {
         let accent = tokens.accent.color()
         let line = tokens.lineColor
         let width = DockMetrics.line
@@ -172,6 +185,16 @@ struct DockTabArt {
             // foot and one under it, on the line of the bar.
             accent.setFill()
             CGRect(x: rect.minX, y: rect.maxY - width, width: rect.width, height: width * 2).fill()
+        case .notion:
+            // theme-explorer.css 20-32: `bottom: calc(-1 * margin-block)` puts the line under the tab's margin,
+            // right on the line of the bar; the quiet text in a group that is not in front.
+            let inset = NotionTabMetrics.edgeInset
+            let line = CGRect(
+                x: rect.minX + inset, y: rect.maxY + tokens.tabBlock - NotionTabMetrics.edge, width: max(0, rect.width - 2 * inset),
+                height: NotionTabMetrics.edge)
+            let corner = min(NotionTabMetrics.edgeRadius, line.height / 2)
+            (groupInFront ? tokens.text : tokens.soft).color().setFill()
+            NSBezierPath(roundedRect: line, xRadius: corner, yRadius: corner).fill()
         }
     }
 }

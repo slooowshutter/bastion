@@ -195,7 +195,7 @@ private func withDefaults<T>(_ body: (UserDefaults, String) throws -> T) rethrow
             #expect(submenu.items[0].keyEquivalent == "]")
             #expect(submenu.items[1].keyEquivalent == "[")
             let themes = try themeMenu(item)
-            #expect(themes.items.count == 21)
+            #expect(themes.items.count == 22)
             #expect(themes.items.map(\.title) == Themes.all.map(\.name))
             #expect(checked(themes) == [Themes.all[0].name])
             model.step(by: 1)

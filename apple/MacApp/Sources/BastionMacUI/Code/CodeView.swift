@@ -2,9 +2,10 @@ import AppKit
 import BastionKit
 
 // Card A26b. The code view of the app (PLAN.md B18): an `NSTextView` with
-// line numbers, the colors of `Theme.Code` from `SyntaxRules`, "find" and
-// "go to line". The peek (card A25b) shows it read-only, the editor (card
-// A26c) lets the owner write in it. CONTRACTS-6.md 3.6.
+// line numbers, the code colors in front from `SyntaxRules` and `CodeKind`
+// (card A2208), "find" and "go to line". The peek (card A25b) shows it
+// read-only, the editor (card A26c) lets the owner write in it.
+// CONTRACTS-6.md 3.6.
 
 /// What the owner did in a code view.
 public enum CodeViewAction: Equatable, Sendable {
@@ -72,10 +73,12 @@ public enum CodeViewID {
 ///
 /// **The colors.** After every change of the text and of `language`, the
 /// view asks `SyntaxRules.spans(text, language:)` and sets the foreground
-/// color of the whole text: `Theme.Code.fg`, and for each span the color of
-/// `color(of:)`. It does this before the change returns to its caller (no
-/// timer), inside one `beginEditing` and `endEditing` of the text storage,
-/// and it is not an undo step and sends no action. A change by the hand of
+/// color of the whole text: `Theme.Code.fg`, and for each span of
+/// `CodeKind.spans` the color of its kind in the code colors in front
+/// (`Theme.style.code`, card A2208). It does this before the change
+/// returns to its caller (no timer), inside one `beginEditing` and
+/// `endEditing` of the text storage, and it is not an undo step and sends
+/// no action. A change by the hand of
 /// the owner colors only the lines that it can reach, with the same result
 /// (fix wave, item 5).
 ///
@@ -127,7 +130,8 @@ public enum CodeViewID {
 ///
 /// Card A916. The lengths and the colors of the parts are the web's
 /// (`Theme.Code`), and the view takes the colors of a new theme with
-/// `applyColors()`.
+/// `applyColors()`; card A2208: also new code colors, which color the
+/// whole text again.
 @MainActor
 public final class CodeView: NSView {
     private let scrollView = NSScrollView()
@@ -167,6 +171,8 @@ public final class CodeView: NSView {
     private var uncolored: [(range: NSRange, delta: Int)] = []
     /// The characters that the last coloring set, for tests.
     private(set) var lastColoredRange = NSRange(location: 0, length: 0)
+    /// Card A2208. The code colors of the last coloring: new ones color the whole text again.
+    private var paintedCode: CodeColors?
     private var isColoring = false
     private var isApplyingText = false
     private var flashWork: DispatchWorkItem?
@@ -261,8 +267,10 @@ public final class CodeView: NSView {
 
     /// Card A916. The colors of a new theme, which `Theme.style` holds
     /// already: the ground, the cursor, the selection, the numbers, the
-    /// line of the cursor and the bars. The colors of the code stay.
+    /// line of the cursor and the bars. Card A2208: new code colors color the
+    /// whole text again; the same ones leave it as it is.
     func applyColors() {
+        if paintedCode != nil, paintedCode != Theme.style.code { recolor() }
         layer?.backgroundColor = Theme.Color.bg.cgColor
         textView.insertionPointColor = Theme.Color.text
         textView.selectedTextAttributes = [.backgroundColor: findBar.isHidden ? Theme.Code.selection : Theme.Code.findCurrent]
@@ -672,18 +680,27 @@ public final class CodeView: NSView {
     }
 
     /// Sets the look of `range` and the colors of `found` in it; `all` are the spans of the whole text then.
+    /// Card A2208: each run of `range` in the color of its kind (`CodeKind.spans`), read from the line start that
+    /// `range` starts at.
     private func paint(_ range: NSRange, _ found: [ColoredSpan], all: [ColoredSpan]) {
         guard !isColoring, let storage = textView.textStorage else { return }
         isColoring = true
         let base = baseAttributes()
+        let code = Theme.style.code
+        var colors: [CodeKind: NSColor] = [:]
+        for kind in CodeKind.allCases { colors[kind] = code[kind].color() }
+        let local = found.map { ColoredSpan(start: $0.start - range.location, length: $0.length, color: $0.color) }
+        let text = range.location == 0 && range.length == storage.length ? storage.string : (storage.string as NSString).substring(with: range)
+        let kinds = CodeKind.spans(in: text, language: storedLanguage, rules: local)
         storage.beginEditing()
         if range.length > 0 { storage.setAttributes(base, range: range) }
-        for span in found {
-            let spanRange = NSRange(location: span.start, length: span.length)
+        for span in kinds {
+            let spanRange = NSRange(location: range.location + span.start, length: span.length)
             guard spanRange.location >= 0, spanRange.location + spanRange.length <= storage.length else { continue }
-            storage.addAttribute(.foregroundColor, value: CodeView.color(of: span.color), range: spanRange)
+            storage.addAttribute(.foregroundColor, value: colors[span.kind] ?? Theme.Code.fg, range: spanRange)
         }
         storage.endEditing()
+        paintedCode = code
         textView.typingAttributes = base
         isColoring = false
         spans = all

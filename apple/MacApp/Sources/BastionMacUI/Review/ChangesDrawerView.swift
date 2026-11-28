@@ -317,7 +317,8 @@ public final class DiffCountView: NSView {
 ///      `numberWidth`, right aligned, in the web's `faint`, or in the
 ///      line's green or red at `toneAlpha`; the mark in a column of
 ///      `signWidth`: "+" in the web's green, "−" in its red, nothing for a
-///      line of context; the code in the colors of the editor on `body`;
+///      line of context; the code in the colors of the editor (card
+///      A2208: the code colors in front, plain text in their plain color);
 ///      `codeRight`. An added line has `addWash` behind the whole row, a
 ///      removed line `delWash`. A tab of the text is drawn as four spaces.
 ///    - **A note row** (`DiffLine.Kind.note`) is `lineHeight` high: "\"
@@ -818,8 +819,8 @@ private final class DiffRowView: FlippedView {
     /// Card A915. The web's line (1021 to 1044): the place of a hunk in
     /// `mute`; a line's number (the new one, the old one for a removed
     /// line) in `faint`, or in the line's green or red at 60 percent; its
-    /// mark "+" or "−" in that color; the code in the colors of the editor
-    /// on `body`; an added line on the green wash, a removed one on the red.
+    /// mark "+" or "−" in that color; the code in the colors of the editor;
+    /// an added line on the green wash, a removed one on the red.
     func configure(_ row: DiffRow, language: CodeLanguage? = nil) {
         let look = Theme.Review.self
         switch row {
@@ -851,13 +852,16 @@ private final class DiffRowView: FlippedView {
         }
     }
 
-    /// The code of a line in the colors of the editor (`Theme.Code`), its
-    /// plain text in the theme's `body`.
+    /// The code of a line in the colors of the editor: card A2208, the code
+    /// colors in front, its plain text in their plain color, as the web's
+    /// `CodeLine` (`shared/parts.tsx` 401).
     private static func colored(_ text: String, language: CodeLanguage?, font: NSFont) -> NSAttributedString {
-        let string = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: Theme.Color.body])
+        let code = Theme.style.code
+        let string = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: Theme.Code.fg])
         let length = string.length
-        for span in SyntaxRules.spans(text, language: language) where span.start >= 0 && span.start + span.length <= length {
-            string.addAttribute(.foregroundColor, value: CodeView.color(of: span.color), range: NSRange(location: span.start, length: span.length))
+        let rules = SyntaxRules.spans(text, language: language)
+        for span in CodeKind.spans(in: text, language: language, rules: rules) where span.start >= 0 && span.start + span.length <= length {
+            string.addAttribute(.foregroundColor, value: code[span.kind].color(), range: NSRange(location: span.start, length: span.length))
         }
         return string
     }

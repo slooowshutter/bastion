@@ -6,7 +6,8 @@ import BastionKit
 // page, read from and written to the theme in front through `StyleModel`, as
 // the web's `themeSetting` and `setThemeSetting` (theme-explorer.tsx).
 // Card A931: the pages of the sidebar, the page in front, and the search over
-// the rows of every built page.
+// the rows of every built page. Part 22, card A2208: the rows of the code
+// colors, which go with every theme (`StyleModel.selectCode`, `setCodeColor`).
 
 @MainActor
 final class SettingsModel: NSObject, ObservableObject {
@@ -95,21 +96,25 @@ final class SettingsModel: NSObject, ObservableObject {
 
     // The Theme page.
 
-    /// The rows of the Theme page, in the web's order, but for Gap and Corners while the panels are flush.
+    /// The rows of the theme in front on the Theme page, in the web's order, but for Gap and Corners while the
+    /// panels are flush.
     var rows: [ThemeRow] {
         let split = style.settings.look.split
-        return ThemeRow.all.filter { row in row.onlyWhen.map { $0 == split } ?? true }
+        return ThemeRow.theme.filter { row in row.onlyWhen.map { $0 == split } ?? true }
     }
 
-    /// True when the owner changed the theme in front.
-    var isChanged: Bool { style.settings.customs[theme.id] != nil }
+    /// Card A2208. The rows of the group "Code colors", after `rows`.
+    var codeRows: [ThemeRow] { ThemeRow.code }
+
+    /// True when the owner changed the theme in front, or the code colors.
+    var isChanged: Bool { style.settings.customs[theme.id] != nil || style.settings.codeIsChanged }
 
     /// What the header says after "Theme": the theme's name, and "as made" or "changed".
     var headerNote: String { "\(theme.name), \(isChanged ? "changed" : "as made")" }
 
     /// True when the owner changed any theme, or a value of a built page differs from its default: "Restore the
     /// defaults" has something to do.
-    var hasChanges: Bool { !style.settings.customs.isEmpty || stores.contains { $0.isChanged } }
+    var hasChanges: Bool { !style.settings.customs.isEmpty || style.settings.codeIsChanged || stores.contains { $0.isChanged } }
 
     /// Card A944. The stores of the built pages, each once.
     private var stores: [any SettingsStore] {
@@ -189,6 +194,8 @@ final class SettingsModel: NSObject, ObservableObject {
         case .tabLine: return look.tabLine ? "true" : "false"
         case .line: return RGB.mix(tokens.line, tokens.sheet, tokens.lineAlpha).hex
         case .color(let key): return look.colors[key].hex
+        case .codePreset: return style.settings.code.preset.id
+        case .code(let role): return style.settings.code[role].hex
         }
     }
 
@@ -206,14 +213,19 @@ final class SettingsModel: NSObject, ObservableObject {
         case .tabLine: return custom.tabLine != nil
         case .line: return custom.line != nil
         case .color(let key): return custom.colors[key] != nil
+        // As the web's: the choice of preset has no way back of its own; "Reset to defaults" is the way.
+        case .codePreset: return false
+        case .code(let role): return style.settings.codeColors[role] != nil
         }
     }
 
     /// Sets one row of the theme in front from its text, live, through `StyleModel.setCustom`. Nil, or the value
     /// the theme has without this change, removes the change, as the web's `setThemeSetting`, so "as made"
     /// comes back when nothing is changed. A color takes `#rgb` or `#rrggbb` (the `#` may be left out), and
-    /// empty is the theme's own. `.preset` puts the theme with that id in front. False, and nothing changes,
-    /// for a text that the row does not take.
+    /// empty is the theme's own. `.preset` puts the theme with that id in front. Card A2208: `.codePreset` puts the
+    /// preset with that id in front; `.code` sets the owner's color of a role, and empty, or the preset's own color,
+    /// gives the role back to the preset (the web's `setCodeColor`). False, and nothing changes, for a text that the
+    /// row does not take.
     @discardableResult
     func set(_ field: ThemeField, to text: String?) -> Bool {
         let theme = self.theme
@@ -232,6 +244,18 @@ final class SettingsModel: NSObject, ObservableObject {
         case .preset:
             guard let text, Themes.named(text) != nil else { return false }
             style.select(text)
+            return true
+        case .codePreset:
+            guard let text, CodePresets.named(text) != nil else { return false }
+            style.selectCode(text)
+            return true
+        case .code(let role):
+            guard let text, !text.isEmpty else {
+                style.setCodeColor(nil, for: role)
+                return true
+            }
+            guard let color = Self.color(text) else { return false }
+            style.setCodeColor(color, for: role)
             return true
         case .split:
             custom.split = nil
@@ -278,17 +302,21 @@ final class SettingsModel: NSObject, ObservableObject {
         return taken
     }
 
-    /// "Reset to defaults": the theme in front as it was made. The other themes keep their changes.
+    /// "Reset to defaults": the theme in front as it was made, and (card A2208) the code colors as their first preset
+    /// has them, as the web's `resetPage`. The other themes keep their changes.
     func resetTheme() {
         style.setCustom(ThemeCustom(), for: theme.id)
+        style.resetCode()
     }
 
-    /// "Restore the defaults", once confirmed: every theme as it was made, and every value of every built page
-    /// back to its default, as the web's. The theme in front stays in front.
+    /// "Restore the defaults", once confirmed: every theme as it was made, the first preset of the code colors with
+    /// no color of the owner (card A2208), and every value of every built page back to its default, as the web's.
+    /// The theme in front stays in front.
     func restoreDefaults() {
         for id in style.settings.customs.keys.sorted() {
             style.setCustom(ThemeCustom(), for: id)
         }
+        style.resetCode()
         for store in stores { store.restore() }
         confirmingRestore = false
     }

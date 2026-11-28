@@ -22,13 +22,7 @@ enum StatusBarLook {
     static let loudWeight: NSFont.Weight = .semibold
 
     static func font(loud: Bool) -> NSFont {
-        let font = Theme.style.font(textSize, loud ? loudWeight : textWeight)
-        let tabular = font.fontDescriptor.addingAttributes([
-            .featureSettings: [
-                [NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType, .selectorIdentifier: kMonospacedNumbersSelector]
-            ]
-        ])
-        return NSFont(descriptor: tabular, size: textSize) ?? font
+        StatusBarParts.font(Theme.style, textSize, loud ? loudWeight : textWeight)
     }
 
     /// Lucide's icons stand in a box of 13 (`size={13}`) and draw about 11
@@ -127,13 +121,19 @@ extension StatusBarLook {
 
     /// The web's `toneColor`: a state's dot in a menu.
     static func toneColor(_ tone: StatusBarItem.Tone) -> NSColor {
+        self.tone(tone, Theme.style).color()
+    }
+
+    /// Card A2203. The same, as a value the looks mix with the theme's
+    /// colors (the web's `color-mix`).
+    static func tone(_ tone: StatusBarItem.Tone, _ tokens: StyleTokens) -> RGB {
         switch tone {
-        case .plain: Theme.style.soft.color()
-        case .ok: RGB(red: 0x7b, green: 0xc5, blue: 0x8f).color()
-        case .warn: RGB(red: 0xf2, green: 0xa6, blue: 0x5a).color()
-        case .error: RGB(red: 0xe5, green: 0x85, blue: 0x7b).color()
-        case .busy: RGB(red: 0x8f, green: 0xb8, blue: 0xe8).color()
-        case .accent: Theme.style.accent.color()
+        case .plain: tokens.soft
+        case .ok: RGB(red: 0x7b, green: 0xc5, blue: 0x8f)
+        case .warn: RGB(red: 0xf2, green: 0xa6, blue: 0x5a)
+        case .error: RGB(red: 0xe5, green: 0x85, blue: 0x7b)
+        case .busy: RGB(red: 0x8f, green: 0xb8, blue: 0xe8)
+        case .accent: tokens.accent
         }
     }
 
@@ -146,16 +146,7 @@ extension StatusBarLook {
     /// An SF Symbol of a menu (the check, the icons of the right-click
     /// menu), in one color, centred in `box`.
     static func drawSymbol(_ name: String, in box: CGRect, color: NSColor) {
-        let configuration = NSImage.SymbolConfiguration(pointSize: symbolSize, weight: symbolWeight).applying(.preferringMonochrome())
-        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration),
-            let context = NSGraphicsContext.current?.cgContext
-        else { return }
-        let size = image.size
-        let rect = CGRect(x: box.midX - size.width / 2, y: box.midY - size.height / 2, width: size.width, height: size.height)
-        context.beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
-        image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        color.setFill()
-        rect.fill(using: .sourceAtop)
-        context.endTransparencyLayer()
+        guard let image = StatusBarParts.symbol(name, size: symbolSize, weight: symbolWeight) else { return }
+        StatusBarParts.tint(image, centredIn: box, color: color)
     }
 }

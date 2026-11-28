@@ -1,0 +1,691 @@
+import AppKit
+import BastionKit
+
+// Part 22, card A2205 (CONTRACTS-22.md 5.1). The parts of the Sidebar, each a button of the web's
+// (v11-sidebar.tsx): the search, the rows Home, Needs you and New workspace, the heading of a group, a workspace's
+// row, an archived workspace's row, and the footer. Each draws its own hover, its press and its colors from the
+// theme in front; the list's one sliding background is `SidebarSlab`.
+
+private typealias M = SidebarMetrics
+
+/// A button of the Sidebar that knows when the pointer is over it and while it is pressed. A click calls `onClick`
+/// and changes nothing itself.
+@MainActor
+class SidebarButton: ShellButton {
+    var onHover: ((Bool) -> Void)?
+    /// The menu of a right click. `nil`: none.
+    var contextMenu: (() -> NSMenu?)?
+    /// The menu while it is open: a menu keeps its targets weakly.
+    private var shownMenu: NSMenu?
+    private(set) var isHovered = false
+    private(set) var isPressed = false
+
+    init() {
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SidebarButton is made in code")
+    }
+
+    /// The pointer came over it or left it: `animated` false when the list was made again under the pointer.
+    func setHovered(_ on: Bool, animated: Bool) {
+        guard on != isHovered else { return }
+        isHovered = on
+        changed(animated: animated)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        setHovered(true, animated: true)
+        onHover?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        setHovered(false, animated: true)
+        onHover?(false)
+    }
+
+    /// Pressed while the button tracks the mouse: AppKit's tracking runs inside `super`, the click fires there.
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        changed(animated: true)
+        super.mouseDown(with: event)
+        isPressed = false
+        changed(animated: true)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        shownMenu = contextMenu?()
+        return shownMenu
+    }
+
+    /// Draws the hover, the press and the colors of the theme in front. Each kind says how.
+    func changed(animated: Bool) {}
+}
+
+// MARK: - The top
+
+/// "Search in the branch" with ⇧⌘F at its right (220): the soft text on `tint` with a ring in the line color; under
+/// the pointer on `press`.
+@MainActor
+final class SidebarSearchRow: SidebarButton {
+    private let glyph = NSImageView()
+    private let label = shellLabel("Search in the branch", font: SidebarColors.font(M.searchSize), color: SidebarColors.mute)
+    private let keys = shellLabel("⇧⌘F", font: SidebarColors.font(M.keysSize), color: SidebarColors.faint)
+
+    override init() {
+        super.init()
+        identifier = NSUserInterfaceItemIdentifier(SidebarID.search)
+        toolTip = "Search in every file of the branch"
+        setAccessibilityLabel("Search in the branch")
+        glyph.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: M.searchGlyph * ProjectIconView.point / M.glyph, weight: .regular))
+        glyph.imageScaling = .scaleNone
+        layer?.borderWidth = M.ring
+        [glyph, label, keys].forEach(addSubview)
+        changed(animated: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SidebarSearchRow is made in code")
+    }
+
+    override func changed(animated: Bool) {
+        layer?.backgroundColor = (isHovered || isPressed ? SidebarColors.press : SidebarColors.tint).cgColor
+        layer?.borderColor = SidebarColors.line.cgColor
+        layer?.cornerRadius = SidebarColors.corner(M.searchHeight)
+        glyph.contentTintColor = SidebarColors.mute
+        label.textColor = SidebarColors.mute
+        keys.textColor = SidebarColors.faint
+    }
+
+    override func layout() {
+        super.layout()
+        let middle = bounds.height / 2
+        glyph.frame = NSRect(x: M.searchPaddingX, y: (middle - M.searchGlyph / 2).rounded(), width: M.searchGlyph, height: M.searchGlyph)
+        let keysSize = fittedSize(keys)
+        keys.frame = NSRect(
+            x: bounds.width - M.searchPaddingX - keysSize.width, y: (middle - keysSize.height / 2).rounded(), width: keysSize.width,
+            height: keysSize.height)
+        let left = glyph.frame.maxX + M.searchGap
+        let size = fittedSize(label)
+        label.frame = NSRect(x: left, y: (middle - size.height / 2).rounded(), width: max(0, keys.frame.minX - M.searchGap - left), height: size.height)
+    }
+}
+
+/// Home, Needs you and New workspace (176): a glyph of 16 in a box of 20 and the words, 13.5 medium, in the soft
+/// text; lit (`isActive`), in the text color on `press`; under the pointer on `tint`. Needs you has its count at
+/// the right in an apricot pill, hidden at 0.
+@MainActor
+final class SidebarNavRow: SidebarButton {
+    var isActive = false {
+        didSet { if isActive != oldValue { changed(animated: false) } }
+    }
+    /// The count of the pill. 0 hides it.
+    var count = 0 {
+        didSet {
+            guard count != oldValue else { return }
+            pillField.stringValue = "\(count)"
+            pill.isHidden = count == 0
+            updateLabel()
+            needsLayout = true
+        }
+    }
+
+    private let words: String
+    private let glyph = NSImageView()
+    private let label: NSTextField
+    private let pill = FlippedView()
+    private let pillField = shellLabel("", font: SidebarColors.digits(M.pillSize, .semibold), color: SidebarColors.onApricot)
+
+    init(symbol: String, title: String, id: String, countID: String? = nil) {
+        words = title
+        label = shellLabel(title, font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+        super.init()
+        identifier = NSUserInterfaceItemIdentifier(id)
+        glyph.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: ProjectIconView.point, weight: .regular))
+        glyph.imageScaling = .scaleNone
+        pill.wantsLayer = true
+        pill.isHidden = true
+        pillField.alignment = .center
+        pillField.identifier = countID.map { NSUserInterfaceItemIdentifier($0) }
+        pill.addSubview(pillField)
+        [glyph, label, pill].forEach(addSubview)
+        updateLabel()
+        changed(animated: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SidebarNavRow is made in code")
+    }
+
+    private func updateLabel() {
+        setAccessibilityLabel(count == 0 ? words : "\(words), \(count)")
+    }
+
+    override func changed(animated: Bool) {
+        let fill: NSColor? = isActive || isPressed ? SidebarColors.press : isHovered ? SidebarColors.tint : nil
+        layer?.backgroundColor = fill?.cgColor
+        layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
+        let color = isActive ? SidebarColors.text : SidebarColors.soft
+        label.textColor = color
+        glyph.contentTintColor = color
+        pill.layer?.backgroundColor = SidebarColors.apricot.cgColor
+        pill.layer?.cornerRadius = M.pillHeight / 2
+        pillField.textColor = SidebarColors.onApricot
+    }
+
+    override func layout() {
+        super.layout()
+        let middle = bounds.height / 2
+        glyph.frame = NSRect(x: M.rowPaddingX, y: (middle - M.iconBox / 2).rounded(), width: M.iconBox, height: M.iconBox)
+        var right = bounds.width - M.rowPaddingX
+        if !pill.isHidden {
+            let size = fittedSize(pillField)
+            let width = max(M.pillHeight, size.width + 2 * M.pillPaddingX)
+            pill.frame = NSRect(x: right - width, y: (middle - M.pillHeight / 2).rounded(), width: width, height: M.pillHeight)
+            pillField.frame = NSRect(x: 0, y: ((M.pillHeight - size.height) / 2).rounded(), width: width, height: size.height)
+            right = pill.frame.minX - M.rowInnerGap
+        }
+        let left = glyph.frame.maxX + M.rowInnerGap
+        let size = fittedSize(label)
+        label.frame = NSRect(x: left, y: (middle - size.height / 2).rounded(), width: max(0, min(size.width, right - left)), height: size.height)
+    }
+}
+
+// MARK: - The list
+
+/// The heading of a group (256): its title in the soft text and its count in `faint`, 12, then the chevron: shown
+/// under the pointer while the group is open, always while it is folded (pointing right). A click folds or opens
+/// the group; under the pointer it is on `tint`, and the list's background leaves.
+@MainActor
+final class SidebarHeading: SidebarButton {
+    let group: SidebarGroup
+    let open: Bool
+    private let titleField: NSTextField
+    private let countField: NSTextField
+    private let chevron = NSImageView()
+
+    init(group: SidebarGroup, count: Int, open: Bool) {
+        self.group = group
+        self.open = open
+        titleField = shellLabel(group.title, font: SidebarColors.font(M.headingSize, .medium), color: SidebarColors.mute)
+        countField = shellLabel("\(count)", font: SidebarColors.digits(M.headingSize, .medium), color: SidebarColors.faint)
+        super.init()
+        identifier = NSUserInterfaceItemIdentifier(SidebarID.group(group.rawValue))
+        countField.identifier = NSUserInterfaceItemIdentifier(SidebarID.groupCount(group.rawValue))
+        toolTip = open ? "Fold \(group.title)" : "Open \(group.title)"
+        setAccessibilityLabel("\(group.title), \(count)")
+        setAccessibilityExpanded(open)
+        chevron.image = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: M.chevron * 0.62, weight: .bold))
+        chevron.imageScaling = .scaleNone
+        [titleField, countField, chevron].forEach(addSubview)
+        changed(animated: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SidebarHeading is made in code")
+    }
+
+    override func changed(animated: Bool) {
+        layer?.backgroundColor = isHovered || isPressed ? SidebarColors.tint.cgColor : nil
+        layer?.cornerRadius = SidebarColors.corner(M.headingHeight)
+        titleField.textColor = SidebarColors.mute
+        countField.textColor = SidebarColors.faint
+        chevron.contentTintColor = SidebarColors.mute
+        chevron.alphaValue = !open || isHovered ? 1 : 0
+    }
+
+    override func layout() {
+        super.layout()
+        let middle = bounds.height / 2
+        let title = fittedSize(titleField)
+        let count = fittedSize(countField)
+        titleField.frame = NSRect(x: M.headingPaddingX, y: (middle - title.height / 2).rounded(), width: title.width, height: title.height)
+        countField.frame = NSRect(
+            x: titleField.frame.maxX + M.headingGap, y: (middle - count.height / 2).rounded(), width: count.width, height: count.height)
+        chevron.frame = NSRect(x: countField.frame.maxX + M.headingGap, y: (middle - M.chevron / 2).rounded(), width: M.chevron, height: M.chevron)
+    }
+}
+
+/// "Try again" and "Discard" of a failed row, "Restore" and "Delete" of an archived one, as the old list's: the
+/// soft text on `tint`; under the pointer the text on `press`.
+@MainActor
+final class SidebarQuietButton: SidebarButton {
+    private let label: String
+    private let titleFont = SidebarColors.font(Theme.List.buttonSize)
+
+    init(title: String, id: String) {
+        label = title
+        super.init()
+        identifier = NSUserInterfaceItemIdentifier(id)
+        self.title = title
+        setAccessibilityLabel(title)
+        changed(animated: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SidebarQuietButton is made in code")
+    }
+
+    var measuredWidth: CGFloat { shellTextSize(label, font: titleFont).width + 2 * Theme.List.buttonPaddingX }
+
+    override func changed(animated: Bool) {
+        layer?.backgroundColor = (isHovered || isPressed ? SidebarColors.press : SidebarColors.tint).cgColor
+        layer?.cornerRadius = SidebarColors.corner(Theme.List.buttonHeight)
+        attributedTitle = NSAttributedString(
+            string: label, attributes: [.font: titleFont, .foregroundColor: isHovered ? SidebarColors.text : SidebarColors.soft])
+    }
+}
+
+/// One workspace (275): its project's icon with the agent's state on the corner, its name on one line cut with
+/// "…", and at the right "+added −removed" in the colors of the diff. The selected row is on `press`, on `tint`
+/// while Home is on. Under the pointer its name is in the text color, shrinks toward its end and its icon grows.
+/// Ours, as the old list: a workspace that sets up or failed says its step on a second line, a failed one has "Try
+/// again" and "Discard" under the pointer in place of its lines, one whose agent retries says "retrying", and one
+/// that moves or moved has its name in `faint`.
+@MainActor
+final class SidebarWorkspaceRow: SidebarButton {
+    static func height(_ row: WorkspaceRow) -> CGFloat {
+        row.detail.isEmpty ? M.rowHeight : M.detailHeight
+    }
+
+    var onRetry: (() -> Void)?
+    var onDiscard: (() -> Void)?
+
+    let item: SidebarRow
+    let icon: ProjectIconView
+    let nameField: NSTextField
+    private let selected: Bool
+    private let homeOn: Bool
+    private let readOnly: Bool
+    private let detailField: NSTextField?
+    private let addedField: NSTextField?
+    private let removedField: NSTextField?
+    private let retryChip: NSView?
+    private let retryField: NSTextField?
+    private var actions: [SidebarQuietButton] = []
+
+    init(item: SidebarRow, selected: Bool, homeOn: Bool, mark: AgentDot, readOnly: Bool, retrying: Bool) {
+        self.item = item
+        self.selected = selected
+        self.homeOn = homeOn
+        self.readOnly = readOnly
+        let row = item.row
+        icon = ProjectIconView(projectID: item.projectID, state: mark)
+        icon.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowIcon(row.id))
+        nameField = shellLabel(row.name, font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+        nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowName(row.id))
+        nameField.wantsLayer = true
+        detailField = row.detail.isEmpty ? nil : shellLabel(row.detail, font: SidebarColors.font(M.detailSize), color: SidebarColors.faint)
+        detailField?.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowDetail(row.id))
+        if let lines = item.lines {
+            addedField = shellLabel(lines.added, font: SidebarColors.digits(M.linesSize), color: SidebarColors.added)
+            removedField = shellLabel(lines.removed, font: SidebarColors.digits(M.linesSize), color: SidebarColors.removed)
+            addedField?.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowAdded(row.id))
+            removedField?.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowRemoved(row.id))
+        } else {
+            addedField = nil
+            removedField = nil
+        }
+        if retrying {
+            let field = shellLabel("retrying", font: SidebarColors.font(Theme.List.chipSize), color: Theme.Color.amber)
+            field.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowRetrying(row.id))
+            let box = FlippedView()
+            box.wantsLayer = true
+            box.layer?.backgroundColor = Theme.Color.amber.withAlphaComponent(Theme.Stage.washAlpha).cgColor
+            box.layer?.cornerRadius = Theme.List.chipRadius
+            box.toolTip = "An agent of this workspace retries a request"
+            box.addSubview(field)
+            retryChip = box
+            retryField = field
+        } else {
+            retryChip = nil
+            retryField = nil
+        }
+        super.init()
+        identifier = NSUserInterfaceItemIdentifier(SidebarID.row(row.id))
+        toolTip = row.branch.isEmpty ? row.name : "\(row.name), \(row.branch)"
+        let lineWords = item.lines.map { "\($0.added) lines, \($0.removed)" } ?? ""
+        let spoken = [row.name, mark == .idle ? "" : mark.label.lowercased(), retrying ? "retrying" : "", row.detail, lineWords]
+        setAccessibilityLabel(spoken.filter { !$0.isEmpty }.joined(separator: ", "))
+        if selected { setAccessibilitySelected(true) }
+        [icon, nameField].forEach(addSubview)
+        for view in [detailField, addedField, removedField, retryChip] as [NSView?] {
+            if let view { addSubview(view) }
+        }
+        if row.status == .failed {
+            let retry = SidebarQuietButton(title: "Try again", id: SidebarID.retry(row.id))
+            retry.onClick = { [weak self] in self?.onRetry?() }
+            let discard = SidebarQuietButton(title: "Discard", id: SidebarID.discard(row.id))
+            discard.onClick = { [weak self] in self?.onDiscard?() }
+            actions = [retry, discard]
+            actions.forEach(addSubview)
+        }
+        changed(animated: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SidebarWorkspaceRow is made in code")
+    }
+
+    /// Its buttons take their own clicks; anywhere else the row takes it.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        for button in actions where !button.isHidden && button.alphaValue > 0 {
+            if let hit = button.hitTest(convert(point, from: superview)) { return hit }
+        }
+        return super.hitTest(point)
+    }
+
+    override func changed(animated: Bool) {
+        let fill: NSColor? = selected ? (homeOn ? SidebarColors.tint : SidebarColors.press) : isPressed ? SidebarColors.press : nil
+        layer?.backgroundColor = fill?.cgColor
+        layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
+        nameField.textColor = readOnly ? SidebarColors.faint : selected || isHovered ? SidebarColors.text : SidebarColors.soft
+        for button in actions {
+            button.alphaValue = isHovered ? 1 : 0
+        }
+        scale(animated: animated)
+        needsLayout = true
+    }
+
+    /// The name toward its end and the icon about its middle, as the pointer and the press say.
+    private func scale(animated: Bool) {
+        let moves = Motion.moves
+        SidebarScale.set(
+            nameField, SidebarScale.name(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 1, y: 0.5), time: M.shrinkTime,
+            animated: animated && moves)
+        SidebarScale.set(
+            icon, SidebarScale.icon(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 0.5, y: 0.5), time: M.growTime,
+            animated: animated && moves)
+    }
+
+    override func layout() {
+        super.layout()
+        let middle = M.rowHeight / 2
+        icon.frame = NSRect(x: M.rowPaddingX, y: middle - M.iconBox / 2, width: M.iconBox, height: M.iconBox)
+        let left = icon.frame.maxX + M.rowInnerGap
+        var right = bounds.width - M.rowPaddingX
+        let showsActions = isHovered && !actions.isEmpty
+        for button in actions.reversed() {
+            let width = button.measuredWidth
+            button.frame = NSRect(
+                x: right - width, y: (middle - Theme.List.buttonHeight / 2).rounded(), width: width, height: Theme.List.buttonHeight)
+            right -= width + Theme.List.buttonGap
+        }
+        right = showsActions ? right + Theme.List.buttonGap - M.rowInnerGap : bounds.width - M.rowPaddingX
+        for field in [addedField, removedField] {
+            field?.isHidden = showsActions
+        }
+        retryChip?.isHidden = showsActions
+        if let addedField, let removedField, !showsActions {
+            let removed = fittedSize(removedField)
+            removedField.frame = NSRect(x: right - removed.width, y: (middle - removed.height / 2).rounded(), width: removed.width, height: removed.height)
+            let added = fittedSize(addedField)
+            addedField.frame = NSRect(
+                x: removedField.frame.minX - M.linesGap - added.width, y: (middle - added.height / 2).rounded(), width: added.width, height: added.height)
+            right = addedField.frame.minX - M.rowInnerGap
+        }
+        if let retryChip, let retryField, !showsActions {
+            let size = fittedSize(retryField)
+            let width = size.width + 2 * Theme.List.chipPaddingX
+            retryChip.frame = NSRect(x: right - width, y: (middle - Theme.List.chipHeight / 2).rounded(), width: width, height: Theme.List.chipHeight)
+            retryField.frame = NSRect(
+                x: Theme.List.chipPaddingX, y: ((Theme.List.chipHeight - size.height) / 2).rounded(), width: size.width, height: size.height)
+            right = retryChip.frame.minX - M.rowInnerGap
+        }
+        // The name is as wide as its words, never wider than its room: it shrinks toward its own last letter.
+        let name = fittedSize(nameField)
+        nameField.frame = NSRect(x: left, y: (middle - name.height / 2).rounded(), width: max(0, min(name.width, right - left)), height: name.height)
+        if let detailField {
+            let size = fittedSize(detailField)
+            detailField.frame = NSRect(
+                x: left, y: nameField.frame.maxY + M.detailTop, width: max(0, bounds.width - M.rowPaddingX - left), height: size.height)
+        }
+        scale(animated: false)
+    }
+}
+
+/// An archived workspace, in the group "Archived": its project's icon, its name in the soft text, the day of its
+/// archive at the right in `faint`; under the pointer "Restore" and "Delete" in its place, as the old list's. While
+/// a restore or a delete runs the row says so and has no button; a failure is a second line in red, with both
+/// buttons.
+@MainActor
+final class SidebarArchivedRow: SidebarButton {
+    static func height(_ row: ArchivedRow) -> CGFloat {
+        if case .failed = row.state { return M.detailHeight }
+        return M.rowHeight
+    }
+
+    var onRestore: (() -> Void)?
+    var onDelete: (() -> Void)?
+
+    let icon: ProjectIconView
+    let nameField: NSTextField
+    private let metaField: NSTextField?
+    private let failed: Bool
+    private var actions: [SidebarQuietButton] = []
+
+    init(row: ArchivedRow, projectID: String?) {
+        icon = ProjectIconView(projectID: projectID)
+        nameField = shellLabel(row.name.isEmpty ? "New workspace" : row.name, font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+        nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.archivedName(row.id))
+        nameField.wantsLayer = true
+        let meta: String
+        switch row.state {
+        case .archived: meta = row.date
+        case .restoring: meta = "Restoring…"
+        case .deleting: meta = "Deleting…"
+        case .failed(let text): meta = text
+        }
+        if case .failed = row.state {
+            failed = true
+            metaField = shellLabel(meta, font: SidebarColors.font(M.detailSize), color: SidebarColors.red)
+            metaField?.toolTip = meta
+        } else {
+            failed = false
+            metaField = meta.isEmpty ? nil : shellLabel(meta, font: SidebarColors.font(M.linesSize), color: SidebarColors.faint)
+        }
+        metaField?.identifier = NSUserInterfaceItemIdentifier(SidebarID.archivedMeta(row.id))
+        super.init()
+        identifier = NSUserInterfaceItemIdentifier(SidebarID.archived(row.id))
+        toolTip = row.name
+        setAccessibilityLabel(meta.isEmpty ? row.name : "\(row.name), \(meta)")
+        [icon, nameField].forEach(addSubview)
+        if let metaField { addSubview(metaField) }
+        switch row.state {
+        case .archived, .failed:
+            let restore = SidebarQuietButton(title: "Restore", id: SidebarID.restore(row.id))
+            restore.onClick = { [weak self] in self?.onRestore?() }
+            let delete = SidebarQuietButton(title: "Delete", id: SidebarID.delete(row.id))
+            delete.onClick = { [weak self] in self?.onDelete?() }
+            actions = [restore, delete]
+            actions.forEach(addSubview)
+        case .restoring, .deleting:
+            break
+        }
+        changed(animated: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SidebarArchivedRow is made in code")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        for button in actions where !button.isHidden && button.alphaValue > 0 {
+            if let hit = button.hitTest(convert(point, from: superview)) { return hit }
+        }
+        return super.hitTest(point)
+    }
+
+    override func changed(animated: Bool) {
+        layer?.backgroundColor = isPressed ? SidebarColors.press.cgColor : nil
+        layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
+        nameField.textColor = isHovered ? SidebarColors.text : SidebarColors.soft
+        for button in actions {
+            button.alphaValue = isHovered ? 1 : 0
+        }
+        scale(animated: animated)
+        needsLayout = true
+    }
+
+    private func scale(animated: Bool) {
+        let moves = Motion.moves
+        SidebarScale.set(
+            nameField, SidebarScale.name(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 1, y: 0.5), time: M.shrinkTime,
+            animated: animated && moves)
+        SidebarScale.set(
+            icon, SidebarScale.icon(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 0.5, y: 0.5), time: M.growTime,
+            animated: animated && moves)
+    }
+
+    override func layout() {
+        super.layout()
+        let middle = M.rowHeight / 2
+        icon.frame = NSRect(x: M.rowPaddingX, y: middle - M.iconBox / 2, width: M.iconBox, height: M.iconBox)
+        let left = icon.frame.maxX + M.rowInnerGap
+        var right = bounds.width - M.rowPaddingX
+        let showsActions = isHovered && !actions.isEmpty
+        for button in actions.reversed() {
+            let width = button.measuredWidth
+            button.frame = NSRect(
+                x: right - width, y: (middle - Theme.List.buttonHeight / 2).rounded(), width: width, height: Theme.List.buttonHeight)
+            right -= width + Theme.List.buttonGap
+        }
+        right = showsActions ? right + Theme.List.buttonGap - M.rowInnerGap : bounds.width - M.rowPaddingX
+        if let metaField, !failed {
+            metaField.isHidden = showsActions
+            if !showsActions {
+                let size = fittedSize(metaField)
+                metaField.frame = NSRect(x: right - size.width, y: (middle - size.height / 2).rounded(), width: size.width, height: size.height)
+                right = metaField.frame.minX - M.rowInnerGap
+            }
+        }
+        let name = fittedSize(nameField)
+        nameField.frame = NSRect(x: left, y: (middle - name.height / 2).rounded(), width: max(0, min(name.width, right - left)), height: name.height)
+        if let metaField, failed {
+            metaField.frame = NSRect(
+                x: left, y: nameField.frame.maxY + M.detailTop, width: max(0, bounds.width - M.rowPaddingX - left),
+                height: fittedSize(metaField).height)
+        }
+        scale(animated: false)
+    }
+}
+
+// MARK: - The footer
+
+/// The usage at the right of the footer: the words of the status bar's 5-hour item and its tooltip.
+struct SidebarUsage: Equatable {
+    var text: String
+    var tooltip: String
+}
+
+/// The footer (306): the organization's initial in a square on `press` and its name in the soft text, and at the
+/// right "21% used", the 5-hour window of the account in front, hidden while unknown. Under the pointer it is on
+/// `tint`, the name in the text color shrinks toward its end and the initial grows.
+@MainActor
+final class SidebarFooter: SidebarButton {
+    /// The organization. `nil`: there is none, and the footer hides.
+    var name: String? {
+        didSet {
+            guard name != oldValue else { return }
+            nameField.stringValue = name ?? ""
+            initialField.stringValue = name?.first.map { String($0).uppercased() } ?? ""
+            describe()
+        }
+    }
+    var usage: SidebarUsage? {
+        didSet {
+            guard usage != oldValue else { return }
+            usageField.stringValue = usage.map { "\($0.text) used" } ?? ""
+            usageField.isHidden = usage == nil
+            describe()
+        }
+    }
+
+    private let square = FlippedView()
+    private let initialField = shellLabel("", font: SidebarColors.font(M.initialSize, .semibold), color: SidebarColors.text)
+    let nameField = shellLabel("", font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+    private let usageField = shellLabel("", font: SidebarColors.digits(M.usageSize), color: SidebarColors.mute)
+
+    override init() {
+        super.init()
+        identifier = NSUserInterfaceItemIdentifier(SidebarID.footer)
+        nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.footerName)
+        usageField.identifier = NSUserInterfaceItemIdentifier(SidebarID.footerUsage)
+        nameField.wantsLayer = true
+        usageField.isHidden = true
+        square.wantsLayer = true
+        square.addSubview(initialField)
+        [square, nameField, usageField].forEach(addSubview)
+        changed(animated: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SidebarFooter is made in code")
+    }
+
+    private func describe() {
+        toolTip = usage?.tooltip ?? name
+        setAccessibilityLabel([name, usage.map { "\($0.text) of the 5-hour window used" }].compactMap { $0 }.joined(separator: ", "))
+        needsLayout = true
+    }
+
+    override func changed(animated: Bool) {
+        let fill: NSColor? = isPressed ? SidebarColors.press : isHovered ? SidebarColors.tint : nil
+        layer?.backgroundColor = fill?.cgColor
+        layer?.cornerRadius = SidebarColors.corner(M.footerHeight)
+        square.layer?.backgroundColor = SidebarColors.press.cgColor
+        square.layer?.cornerRadius = M.initialRadius
+        initialField.textColor = SidebarColors.text
+        nameField.textColor = isHovered ? SidebarColors.text : SidebarColors.soft
+        usageField.textColor = SidebarColors.mute
+        scale(animated: animated)
+    }
+
+    private func scale(animated: Bool) {
+        let moves = Motion.moves
+        SidebarScale.set(
+            nameField, SidebarScale.name(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 1, y: 0.5), time: M.shrinkTime,
+            animated: animated && moves)
+        SidebarScale.set(
+            square, SidebarScale.icon(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 0.5, y: 0.5), time: M.growTime,
+            animated: animated && moves)
+    }
+
+    override func layout() {
+        super.layout()
+        let middle = bounds.height / 2
+        let side = M.initialSide
+        square.frame = NSRect(x: M.rowPaddingX, y: (middle - side / 2).rounded(), width: side, height: side)
+        let initial = fittedSize(initialField)
+        initialField.frame = NSRect(
+            x: ((side - initial.width) / 2).rounded(), y: ((side - initial.height) / 2).rounded(), width: initial.width, height: initial.height)
+        var right = bounds.width - M.rowPaddingX
+        if !usageField.isHidden {
+            let size = fittedSize(usageField)
+            usageField.frame = NSRect(x: right - size.width, y: (middle - size.height / 2).rounded(), width: size.width, height: size.height)
+            right = usageField.frame.minX - M.rowInnerGap
+        }
+        let left = square.frame.maxX + M.rowInnerGap
+        let size = fittedSize(nameField)
+        nameField.frame = NSRect(x: left, y: (middle - size.height / 2).rounded(), width: max(0, min(size.width, right - left)), height: size.height)
+        scale(animated: false)
+    }
+}
