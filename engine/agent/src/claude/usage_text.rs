@@ -433,8 +433,9 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-/// The civil date of days since 1970-01-01.
-fn civil_from_days(days: i64) -> (i64, u8, u8) {
+/// The civil date of days since 1970-01-01. Also the local time of
+/// `bastion chat raw` (CONTRACTS-12.md section 6).
+pub fn civil_from_days(days: i64) -> (i64, u8, u8) {
     let days = days + 719_468;
     let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
     let day_of_era = days - era * 146_097;

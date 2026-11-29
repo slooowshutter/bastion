@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use pitwall_term::bytelog::{ByteLog, LogError, LogLimits, LogReader};
+use bastion_term::bytelog::{ByteLog, LogError, LogLimits, LogReader};
 
 const DAY: u64 = 86_400;
 /// 11 Nov 2026, 00:00:10 UTC.

@@ -8,20 +8,20 @@
 
 use std::collections::HashMap;
 
-use pitwall_agent::acp::process::{agent_asks, agent_keeps};
-use pitwall_agent::acp::wire::{
+use bastion_agent::acp::process::{agent_asks, agent_keeps};
+use bastion_agent::acp::wire::{
     BUILT_IN_AGENTS, CONFIG_VARIABLE, ConfigNames, OpencodeConfig, PermissionRule, agents_to_check_with, opencode_config,
     opencode_tools_config,
 };
-use pitwall_agent::codex::wire::{ChatArgs, chat_args, chat_args_with_tools, tool_flags};
-use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version};
-use pitwall_agent::journal::{RecordRef, Source};
-use pitwall_agent::notes;
-use pitwall_agent::tools::{ChatToolsInput, Family, HubToolKind, ServerFacts, offered_hub_tools};
-use pitwall_core::limits::{HUB_CALL_MAX, JOURNAL_RECORD_HEAD, SUBAGENTS_ARG_MAX_BYTES};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
-use pitwall_store::{McpToolRow, SubAgentRow};
+use bastion_agent::codex::wire::{ChatArgs, chat_args, chat_args_with_tools, tool_flags};
+use bastion_agent::decode::{AgentKind, AnyDecoder, decoder_version};
+use bastion_agent::journal::{RecordRef, Source};
+use bastion_agent::notes;
+use bastion_agent::tools::{ChatToolsInput, Family, HubToolKind, ServerFacts, offered_hub_tools};
+use bastion_core::limits::{HUB_CALL_MAX, JOURNAL_RECORD_HEAD, SUBAGENTS_ARG_MAX_BYTES};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
+use bastion_store::{McpToolRow, SubAgentRow};
 use serde_json::{Value, json};
 
 // ------------------------------------------------------------ Codex
@@ -36,7 +36,7 @@ fn codex_chat() -> ChatArgs<'static> {
     ChatArgs {
         rest: &[],
         owner_servers: &[],
-        tool: "/opt/pitwall/bin/pitwall",
+        tool: "/opt/bastion/bin/bastion",
         root: "/r",
         chat_id: "c-1",
         profile: &[],
@@ -49,11 +49,11 @@ fn codex_chat() -> ChatArgs<'static> {
 fn part4(args: &[String]) -> Vec<String> {
     let start = args
         .iter()
-        .position(|arg| arg.starts_with("mcp_servers.pitwall.args="))
+        .position(|arg| arg.starts_with("mcp_servers.bastion.args="))
         .expect("the hub's arguments");
     let end = args
         .iter()
-        .position(|arg| arg.starts_with("permissions.pitwall.filesystem="))
+        .position(|arg| arg.starts_with("permissions.bastion.filesystem="))
         .expect("the sandbox table");
     let between = &args[start + 1..end - 1];
     assert!(between.len().is_multiple_of(2), "pairs: {between:?}");
@@ -66,17 +66,17 @@ fn part4(args: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// `-c mcp_servers.pitwall.tool_timeout_sec=<HUB_CALL_MAX in seconds>`
+/// `-c mcp_servers.bastion.tool_timeout_sec=<HUB_CALL_MAX in seconds>`
 /// right after the two flags of the hub entry, and nothing else of part 5
 /// moves (CONTRACTS-4.md 5.4, 22.6).
 #[test]
 fn e417_codex_tool_timeout_flag() {
-    let timeout = format!("mcp_servers.pitwall.tool_timeout_sec={}", HUB_CALL_MAX.as_secs());
+    let timeout = format!("mcp_servers.bastion.tool_timeout_sec={}", HUB_CALL_MAX.as_secs());
     let args = codex_args(&[]);
     assert_eq!(part4(&args), std::slice::from_ref(&timeout));
     let at = args.iter().position(|arg| *arg == timeout).expect("the flag");
-    assert!(args[at - 2].starts_with("mcp_servers.pitwall.args="), "{args:?}");
-    assert!(args[at - 4].starts_with("mcp_servers.pitwall.command="), "{args:?}");
+    assert!(args[at - 2].starts_with("mcp_servers.bastion.args="), "{args:?}");
+    assert!(args[at - 4].starts_with("mcp_servers.bastion.command="), "{args:?}");
     // The value is a TOML integer, as `serde_json` writes it (CONTRACTS-5.md 5.1).
     let value = timeout.rsplit_once('=').expect("a value").1;
     assert_eq!(serde_json::from_str::<u64>(value).expect("an integer"), HUB_CALL_MAX.as_secs());
@@ -86,7 +86,7 @@ fn e417_codex_tool_timeout_flag() {
     let mut wanted = chat_args(&codex_chat()).expect("arguments");
     let place = wanted
         .iter()
-        .position(|arg| arg.starts_with("mcp_servers.pitwall.args="))
+        .position(|arg| arg.starts_with("mcp_servers.bastion.args="))
         .expect("the hub's arguments")
         + 1;
     wanted.insert(place, timeout);
@@ -100,7 +100,7 @@ fn e417_codex_tool_timeout_flag() {
 /// does not list have none; several tools in the order of 10.3.
 #[test]
 fn e417_codex_off_tools_flags() {
-    let timeout = format!("mcp_servers.pitwall.tool_timeout_sec={}", HUB_CALL_MAX.as_secs());
+    let timeout = format!("mcp_servers.bastion.tool_timeout_sec={}", HUB_CALL_MAX.as_secs());
     let rows: [(&str, &[&str]); 10] = [
         ("shell", &["features.shell_tool=false", "features.unified_exec=false"]),
         ("web_search", &[r#"web_search="disabled""#]),
@@ -490,16 +490,18 @@ fn resolved(events: &[pb::AgentEvent]) -> Vec<pb::ApprovalResolved> {
 /// The engine's question, its answer, a nested run and the end of the
 /// process, through the decoder of `kind`, whose version grew by one.
 fn reads_the_notes(kind: AgentKind) {
-    assert_eq!(decoder_version(kind), 2, "{kind:?}");
+    // Codex grew once more for `api_retry` (to-do 24).
+    let version = if kind == AgentKind::Codex { 3 } else { 2 };
+    assert_eq!(decoder_version(kind), version, "{kind:?}");
     let mut live = Live::in_a_turn(kind);
     let state: Value = serde_json::from_str(&live.decoder.state()).expect("the state");
-    assert_eq!(state["decoder_version"], 2);
+    assert_eq!(state["decoder_version"], version);
 
     // The engine asks (CONTRACTS-4.md 9 rule 2): a card with the server, no item.
     let input = json!({"query": "open \"bugs\""});
     let events = live.note(notes::hub_approval(
         ASK_ID,
-        "mcp__pitwall__notion__search",
+        "mcp__bastion__notion__search",
         "notion: search",
         "[notion] Search the pages.",
         &input,
@@ -515,7 +517,7 @@ fn reads_the_notes(kind: AgentKind) {
     let (event, asked) = asked;
     assert_eq!((event.turn_id.as_str(), event.item_id.as_str()), (TURN_ID, ""));
     assert_eq!(asked.request_id, ASK_ID);
-    assert_eq!(asked.tool_name, "mcp__pitwall__notion__search");
+    assert_eq!(asked.tool_name, "mcp__bastion__notion__search");
     assert_eq!(asked.title, "notion: search");
     assert_eq!(asked.server, "notion");
     assert_eq!(serde_json::from_str::<Value>(&asked.input_json).expect("JSON"), input);
@@ -569,11 +571,11 @@ fn reads_the_notes(kind: AgentKind) {
     // A question that waits when the process ends: expired.
     live.note(notes::hub_approval(
         LEFT_ID,
-        "mcp__pitwall__run_agent",
+        "mcp__bastion__run_agent",
         "Run another agent",
         "",
         &json!({}),
-        "pitwall",
+        "bastion",
     ));
     let ended = live.note(notes::exit(Some(0), None, "stopped"));
     assert_eq!(

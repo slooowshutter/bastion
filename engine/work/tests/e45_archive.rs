@@ -13,22 +13,22 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use bastion_core::Paths;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::prompt_block::Block;
+use bastion_protocol::pb::{ErrorCode, LostChoice, LostWhy, SessionState, WorkspaceState, WorkspaceStep};
+use bastion_term::registry::Upper;
+use bastion_work::engine::Engine;
 use common::archive_world::{
     BIG, Work, archive, archive_body, archive_columns, archive_keeping_all, checkpoint_refs, choices, delete, delete_body, in_state, kept,
     open_intents, picture, preview, project, restore, status, stored_when, submodule, work, work_in,
 };
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::{git, write};
-use pitwall_core::Paths;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_protocol::pb::{ErrorCode, LostChoice, LostWhy, SessionState, WorkspaceState, WorkspaceStep};
-use pitwall_term::registry::Upper;
-use pitwall_work::engine::Engine;
 use serde_json::{Value, json};
 
 /// The texts of CONTRACTS-6.md section 7.
@@ -216,7 +216,7 @@ async fn e45_the_preview_lists_what_an_archive_would_lose_and_changes_nothing() 
     // `gen` is a folder that the project builds again.
     let main = w.main("alpha");
     write(
-        &main.join("pitwall.json"),
+        &main.join("bastion.json"),
         r#"{"copyList": [".env*"], "sharedFolders": ["data"], "rebuildable": ["gen"]}"#,
     );
     let work = work_in(&w, &project).await;
@@ -229,7 +229,7 @@ async fn e45_the_preview_lists_what_an_archive_would_lose_and_changes_nothing() 
     write(&folder.join("pkg/x.log"), "four");
     write(&folder.join("gen/out.log"), "built again");
     write(&folder.join("target/huge.log"), "built again");
-    write(&folder.join(".pitwall-write-0123"), "half a write");
+    write(&folder.join(".bastion-write-0123"), "half a write");
     git(&main, &["config", "core.excludesFile", "/dev/null"]);
     write(&folder.join(".env.local"), "only in this workspace\n");
     write(&main.join(".env.same"), "same\n");
@@ -265,7 +265,10 @@ async fn e45_the_preview_lists_what_an_archive_would_lose_and_changes_nothing() 
         "sorted by path, with the bytes of each"
     );
     assert!(seen.lost.iter().all(|entry| entry.count == 0));
-    assert_eq!(seen.live_terminals, std::slice::from_ref(&terminal.terminal_id));
+    // Part 17 (CONTRACTS-17.md 3.3): every new workspace also has its own
+    // live "Setup" terminal, which the archive closes too.
+    assert_eq!(seen.live_terminals.len(), 2, "{:?}", seen.live_terminals);
+    assert!(seen.live_terminals.contains(&terminal.terminal_id));
     assert!(seen.running_chats.is_empty());
 
     // Nothing changed: no file, no index, no status, no ref, no state.
@@ -344,10 +347,10 @@ async fn e45_the_choices_are_checked_before_anything_changes() {
     assert!(text.starts_with("\"cache\" exists in the main folder already"), "{text}");
     std::fs::remove_file(work.main.join("cache/of-the-owner.txt")).expect("remove");
     // The project file cannot be written.
-    write(&work.main.join("pitwall.json"), "{ not json");
+    write(&work.main.join("bastion.json"), "{ not json");
     let text = invalid(shared(&[("cache/", LostChoice::MoveToShared)])).await;
     assert!(text.starts_with("the project file cannot be read"), "{text}");
-    assert_eq!(std::fs::read_to_string(work.main.join("pitwall.json")).expect("read"), "{ not json");
+    assert_eq!(std::fs::read_to_string(work.main.join("bastion.json")).expect("read"), "{ not json");
     assert!(
         std::fs::read_dir(work.main.join("cache"))
             .expect("the empty folder")
@@ -427,7 +430,7 @@ async fn e45_an_archive_keeps_moves_and_deletes_by_the_choices() {
     let refs = checkpoint_refs(&work.main, &id);
     for row in &rows {
         for name in [format!("{}", row.n), format!("index-{}", row.n)] {
-            assert!(refs.contains(&format!("refs/pitwall/cp/{id}/{name}")), "{name} in {refs:?}");
+            assert!(refs.contains(&format!("refs/bastion/cp/{id}/{name}")), "{name} in {refs:?}");
         }
     }
     assert_eq!(refs.len(), rows.len() * 2);
@@ -445,7 +448,7 @@ async fn e45_an_archive_keeps_moves_and_deletes_by_the_choices() {
         "cache two"
     );
     assert_eq!(w.row(&work.project.project_id).settings.shared_folders, ["data", "cache"]);
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(work.main.join("pitwall.json")).expect("read")).expect("json");
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(work.main.join("bastion.json")).expect("read")).expect("json");
     assert_eq!(file["sharedFolders"], json!(["data", "cache"]));
     // Step 6: `.context`.
     assert_eq!(
@@ -554,7 +557,7 @@ async fn e45_a_checkpoint_that_fails_ends_the_archive_with_nothing_moved() {
     let seen = preview(&w, id).await.expect("the preview");
     // A file where the refs of this workspace must be a folder: git cannot
     // write the ref of the checkpoint.
-    let refs = work.main.join(".git/refs/pitwall/cp");
+    let refs = work.main.join(".git/refs/bastion/cp");
     write(&refs.join(id), "in the way\n");
     let text = refused(archive(&w, id, choices(&seen, &[])).await, ErrorCode::ToolFailed);
     assert_eq!(text, CHECKPOINT_FAILED);
@@ -905,7 +908,7 @@ async fn e45_a_restore_brings_every_byte_back_as_work_that_is_not_staged() {
     let project = project(&w).await;
     let main = w.main("alpha");
     write(
-        &main.join("pitwall.json"),
+        &main.join("bastion.json"),
         r#"{"copyList": [".env*"], "sharedFolders": ["data"], "setupCommand": "echo setup > setup.out"}"#,
     );
     let work = work_in(&w, &project).await;
@@ -1083,7 +1086,7 @@ async fn e45_a_kept_folder_at_the_name_of_a_shared_folder_says_what_to_do() {
     let before = picture(&folder);
     archive_keeping_all(&w, &id).await;
     // `build` was kept with the archive. Now the project shares that name.
-    let file = work.main.join("pitwall.json");
+    let file = work.main.join("bastion.json");
     write(&file, r#"{"copyList": [".env*"], "sharedFolders": ["data", "build"]}"#);
 
     let error = restore(&w, &id).await.expect_err("step 4 cannot link it");
@@ -1303,7 +1306,7 @@ async fn e45_a_delete_that_failed_goes_on_at_the_resend_and_no_restore_comes_bet
     let journal = w.top.join("root/state/chats").join(&chat_id);
     assert!(journal.is_dir());
     // The folder of its checkpoint refs cannot be written: git cannot remove them.
-    let refs = work.main.join(".git/refs/pitwall/cp").join(&id);
+    let refs = work.main.join(".git/refs/bastion/cp").join(&id);
     std::fs::set_permissions(&refs, std::fs::Permissions::from_mode(0o555)).expect("mode");
 
     let error = delete(&w, &id, &archived.name).await.expect_err("the refs stay");
@@ -1330,7 +1333,7 @@ async fn e45_a_delete_that_failed_goes_on_at_the_resend_and_no_restore_comes_bet
 }
 
 /// 7.1: nothing else is deleted at a start. Refs and folders that look
-/// orphaned stay, and `pitwall doctor` names them.
+/// orphaned stay, and `bastion doctor` names them.
 #[tokio::test(flavor = "multi_thread")]
 async fn e45_a_start_of_the_engine_deletes_nothing_that_looks_orphaned() {
     let mut w = EngineWorld::new("exit 1").await;
@@ -1339,7 +1342,7 @@ async fn e45_a_start_of_the_engine_deletes_nothing_that_looks_orphaned() {
     archive_keeping_all(&w, &id).await;
     let stranger = new_id();
     let head = git(&work.main, &["rev-parse", "HEAD"]).trim().to_string();
-    git(&work.main, &["update-ref", &format!("refs/pitwall/cp/{stranger}/1"), &head]);
+    git(&work.main, &["update-ref", &format!("refs/bastion/cp/{stranger}/1"), &head]);
     write(
         &w.top.join("root/state/archive").join(&stranger).join("files/kept.bin"),
         "of another store",

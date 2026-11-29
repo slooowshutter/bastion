@@ -20,7 +20,7 @@ Marc's rule: everything is finished to production quality, as if it ships today.
 - The agent's face is affectUI's `Avatar` with `kind="agent"`: a 3 by 3 pixel mark made from the agent's id, that twinkles while it works (`working`). Use it wherever an agent shows. The main agent is called Chief.
 - Type: the interface face is inherited. 13 px body, 12 to 12.5 px secondary, 14 to 15 px titles, one big number where a page has one. Code, commands and paths use `font-[family-name:var(--code-font)]`.
 - The rules of `testing-ui/BRIEF.md` hold: pretty and calm, not techy; few visible controls; hierarchy from type, space and tone; no ALL CAPS labels; no em dash or en dash in any string; no emojis; no meta strings joined with middle dots; no eyebrow label above every block.
-- It must look right in every theme. Check at least Graphite, Midnight, Clay and Affect (the theme picker writes `localStorage["pitwall-themes.variant"]`; the shot script takes `--theme`).
+- It must look right in every theme. Check at least Graphite, Midnight, Clay and Affect (the theme picker writes `localStorage["bastion-themes.variant"]`; the shot script takes `--theme`).
 
 ## Behaviour
 

@@ -1,7 +1,7 @@
 import XCTest
 
 /// A terminal of `p7_host` on the phone (16.1 row 9). The script opens the
-/// terminal (`pitwall term open`) and reads the host's side: what the phone
+/// terminal (`bastion term open`) and reads the host's side: what the phone
 /// types shows in `term read`, and `term list` shows no size change after
 /// typing, a pinch or a double tap, and the phone's size after "Fit to this
 /// phone".

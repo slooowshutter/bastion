@@ -41,7 +41,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use pitwall_core::limits;
+use bastion_core::limits;
 
 /// Sizes of the log. Tests use small ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

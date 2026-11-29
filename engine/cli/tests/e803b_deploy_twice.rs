@@ -24,6 +24,6 @@ fn e803b_programs_folder_is_new_each_deploy() {
         };
         let rm = at("rm -rf ");
         assert!(steps[rm].ends_with("deploy-programs/macos-arm64"));
-        assert!(rm < at("mkdir -p ") && rm < at("pitwalld "));
+        assert!(rm < at("mkdir -p ") && rm < at("bastiond "));
     }
 }

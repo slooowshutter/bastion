@@ -1,5 +1,5 @@
 //! Card E414 (lead). The hub tool `run_agent` (CONTRACTS-4.md section 13):
-//! another agent of Pitwall in the same workspace on one task, as a nested
+//! another agent of Bastion in the same workspace on one task, as a nested
 //! chat, and its last answer as the result.
 //!
 //! One level only (a nested chat gets "A nested chat cannot start another
@@ -10,16 +10,16 @@
 
 use std::sync::Arc;
 
-use pitwall_agent::Source;
-use pitwall_agent::hub::CallOutcome;
-use pitwall_agent::notes;
-use pitwall_core::EngineError;
-use pitwall_core::limits::{PROMPT_TEXT_MAX_BYTES, RUN_AGENT_RESULT_MAX_BYTES};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::prompt_block::Block;
+use bastion_agent::Source;
+use bastion_agent::hub::CallOutcome;
+use bastion_agent::notes;
+use bastion_core::EngineError;
+use bastion_core::limits::{PROMPT_TEXT_MAX_BYTES, RUN_AGENT_RESULT_MAX_BYTES};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::prompt_block::Block;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -39,7 +39,7 @@ struct RunLock<'a> {
 impl<'a> RunLock<'a> {
     /// `None`: another run holds the workspace.
     fn take(engine: &'a Engine, workspace_id: &str) -> Option<RunLock<'a>> {
-        let mut locks = engine.inner.run_locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut locks = crate::helpers::lock(&engine.inner.run_locks);
         locks.insert(workspace_id.to_string()).then(|| RunLock {
             engine,
             workspace_id: workspace_id.to_string(),
@@ -49,12 +49,7 @@ impl<'a> RunLock<'a> {
 
 impl Drop for RunLock<'_> {
     fn drop(&mut self) {
-        let mut locks = self
-            .engine
-            .inner
-            .run_locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut locks = crate::helpers::lock(&self.engine.inner.run_locks);
         locks.remove(&self.workspace_id);
     }
 }
@@ -86,12 +81,8 @@ fn status_name(status: pb::TurnStatus) -> String {
 
 /// The result of a completed turn (13.2 rule 9).
 fn completed_text(text: &str, cut: bool, title: &str) -> String {
-    let mut end = text.len().min(RUN_AGENT_RESULT_MAX_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = text[..end].to_string();
-    if cut || end < text.len() {
+    let mut out = bastion_core::text::head(text, RUN_AGENT_RESULT_MAX_BYTES).to_string();
+    if cut || out.len() < text.len() {
         out.push_str("\n[cut by Bastion]");
     }
     out.push_str(&format!("\n(chat: {title})"));
@@ -162,7 +153,7 @@ impl Engine {
         if task.is_empty() || task.len() > PROMPT_TEXT_MAX_BYTES {
             return error(format!("The task must be 1 to {PROMPT_TEXT_MAX_BYTES} bytes."));
         }
-        if !pitwall_agent::tools::is_model_name(model) {
+        if !bastion_agent::tools::is_model_name(model) {
             return error(not_a_model(model));
         }
         // 4. One run at a time for a workspace.
@@ -344,5 +335,91 @@ mod tests {
         // A text that the decoder cut is said to be cut too.
         assert_eq!(completed_text("short", true, "t"), "short\n[cut by Bastion]\n(chat: t)");
         assert_eq!(status_name(pb::TurnStatus::Interrupted), "interrupted");
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    /// Item 2 of brief "agents-engine": `run_agent` takes every entry of the
+    /// registry, Codex too, and follows its changes. The old list held
+    /// `claude` only.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_run_agent_takes_every_entry_of_the_registry() {
+        let dir = tempfile::Builder::new().prefix("pwae3").tempdir_in("/tmp").expect("temp dir");
+        let paths = bastion_core::Paths::new(dir.path().join("root"));
+        std::fs::create_dir_all(dir.path().join("root/state")).expect("state");
+        let store: bastion_store::SharedStore = Arc::new(Mutex::new(bastion_store::Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = bastion_term::registry::RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = bastion_term::registry::Registry::load(options).await.expect("the registry");
+        let engine = Engine::start(crate::engine::EngineOptions {
+            paths,
+            store,
+            registry,
+            tools: Err(EngineError::not_found("no tools in this test")),
+            home: dir.path().join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine");
+        let chat = pb::Chat {
+            chat_id: new_id(),
+            workspace_id: new_id(),
+            ..Default::default()
+        };
+        assert_eq!(engine.registry_agents(&chat).await, ["claude", "codex", "opencode"]);
+        let entry = pb::Agent {
+            agent_id: "codex-work".into(),
+            kind: pb::AgentKind::Codex as i32,
+            name: "Codex at work".into(),
+            command: vec!["codex".into()],
+            ..Default::default()
+        };
+        engine.upsert_agent(pb::UpsertAgent { agent: Some(entry) }).await.expect("added");
+        assert!(engine.registry_agents(&chat).await.iter().any(|id| id == "codex-work"));
+        engine
+            .remove_agent(pb::RemoveAgent {
+                agent_id: "codex-work".into(),
+            })
+            .await
+            .expect("removed");
+        assert_eq!(engine.registry_agents(&chat).await, ["claude", "codex", "opencode"]);
+
+        // The check of wave 2: changes at once, also while the memory of the
+        // tools loads, all land, and the list is the registry's.
+        let fresh = engine.clone();
+        let upserts: Vec<_> = (0..16)
+            .map(|n| {
+                let engine = fresh.clone();
+                tokio::spawn(async move {
+                    let entry = pb::Agent {
+                        agent_id: format!("codex-{n}"),
+                        kind: pb::AgentKind::Codex as i32,
+                        name: format!("Codex {n}"),
+                        command: vec!["codex".into()],
+                        ..Default::default()
+                    };
+                    engine.upsert_agent(pb::UpsertAgent { agent: Some(entry) }).await.expect("added");
+                })
+            })
+            .collect();
+        for upsert in upserts {
+            upsert.await.expect("the task");
+        }
+        let stored: Vec<String> = engine
+            .store(|s| s.agents())
+            .expect("read")
+            .into_iter()
+            .map(|agent| agent.agent_id)
+            .collect();
+        assert_eq!(stored.len(), 19);
+        assert_eq!(engine.registry_agents(&chat).await, stored);
+        engine.stop_agents().await;
     }
 }

@@ -86,7 +86,7 @@ const friday = watchStarted;
 
 export const watched: WatchedProject[] = [
     {
-        id: "pitwall",
+        id: "bastion",
         name: "Bastion",
         real: true,
         lockFiles: [
@@ -381,7 +381,7 @@ export const startAlerts: Alert[] = [
     },
     {
         id: "bastion-postcss",
-        project: "pitwall",
+        project: "bastion",
         lockFiles: ["testing-ui/package-lock.json", "design/explorer/package-lock.json"],
         pkg: "postcss",
         from: "8.4.31",

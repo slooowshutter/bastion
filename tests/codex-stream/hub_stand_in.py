@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A stand-in for `pitwall mcp --chat <id>` in a recording: a stdio MCP
-server named `pitwall` with the one tool `workspace_info`, with the replies
+"""A stand-in for `bastion mcp --chat <id>` in a recording: a stdio MCP
+server named `bastion` with the one tool `workspace_info`, with the replies
 of the hub (CONTRACTS-3.md section 16.2) and a fixed text. No engine runs.
 It shows what an agent does with the entry of the hub: the item that it
 prints for the call, the name that it gives the tool, and if it asks first.
@@ -35,7 +35,7 @@ def reply(message):
         asked = params.get("protocolVersion")
         version = asked if asked in VERSIONS else "2025-06-18"
         result = {"protocolVersion": version, "capabilities": {"tools": {}},
-                  "serverInfo": {"name": "pitwall", "version": "recording"}}
+                  "serverInfo": {"name": "bastion", "version": "recording"}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

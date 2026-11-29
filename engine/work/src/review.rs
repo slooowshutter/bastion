@@ -7,14 +7,68 @@
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_store::ProjectRow;
+use bastion_core::EngineError;
+use bastion_core::limits::GIT_CAUSE_MAX_BYTES;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_store::ProjectRow;
 
-use crate::engine::{Engine, failed, workspace_env, workspace_folder};
+use crate::engine::{Engine, check_folder_access, failed, workspace_env, workspace_folder};
 use crate::{diff, files, git, pulls, search, shared};
+
+/// The cause of a git failure that the app is told (CONTRACTS-17.md 2.2
+/// rule 3): the last line that is not empty of what git printed, with the
+/// worktree folder written as "the workspace" and the home folder as `~`,
+/// cut to `GIT_CAUSE_MAX_BYTES` at a character boundary. `None` when the
+/// error holds nothing that git printed: a time limit, a git that did not
+/// start, a refusal or an error of the engine.
+///
+/// A git command that ends with a status that is not 0 gives
+/// `TOOL_FAILED` with "<what> failed with status <n>: <what it printed>"
+/// (`ToolRun::ok`, and `diff.rs`, which keeps all of stderr there).
+pub(crate) fn git_cause(error: &EngineError, worktree: &Path, home: &Path) -> Option<String> {
+    if error.code != ErrorCode::ToolFailed {
+        return None;
+    }
+    let (_, after) = error.message.split_once(" failed with status ")?;
+    let (_, said) = after.split_once(": ")?;
+    let line = said.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+    let mut cause = line.to_string();
+    // The worktree first: it can be inside the home folder. A folder with
+    // no parent ("/" or an empty path) would replace every slash or every
+    // gap.
+    for (folder, name) in [(worktree, "the workspace"), (home, "~")] {
+        if folder.parent().is_some() {
+            cause = cause.replace(folder.to_string_lossy().as_ref(), name);
+        }
+    }
+    cause.truncate(cause.floor_char_boundary(GIT_CAUSE_MAX_BYTES));
+    Some(cause)
+}
+
+/// The git folder of the main clone of a workspace's project, found with
+/// no git run: the `.git` file of the worktree names
+/// `<git folder>/worktrees/<name>` (`git worktree add`). Else
+/// `<main folder>/.git`. The file is read only when it is a plain file: an
+/// agent can put a pipe there, whose read would wait for ever.
+async fn main_git_folder(worktree: &Path, project: &ProjectRow) -> PathBuf {
+    let dot_git = worktree.join(".git");
+    let named = match tokio::fs::symlink_metadata(&dot_git).await {
+        Ok(meta) if meta.is_file() => tokio::fs::read_to_string(&dot_git).await.ok(),
+        _ => None,
+    };
+    named
+        .as_deref()
+        .and_then(|text| text.trim().strip_prefix("gitdir:"))
+        .map(|own| worktree.join(own.trim()))
+        .and_then(|own| {
+            let worktrees = own.parent()?;
+            let common = worktrees.parent()?;
+            (worktrees.file_name()? == "worktrees").then(|| common.to_path_buf())
+        })
+        .unwrap_or_else(|| Path::new(&project.main_path).join(".git"))
+}
 
 /// A workspace that a command of part 6 works on.
 struct Ready {
@@ -49,6 +103,19 @@ impl Engine {
             return Err(failed(ErrorCode::FailedPrecondition, "a plain folder has no branch"));
         }
         Ok(ready)
+    }
+
+    /// Before git runs in a workspace of a git project: a look at its
+    /// worktree folder, then at the git folder of its project's main clone,
+    /// with `check_folder_access` (CONTRACTS-17.md 2.2 rule 1). A folder
+    /// that macOS holds back then ends the command within
+    /// `FOLDER_ACCESS_WAIT`, with a text that says where to allow bastiond,
+    /// where git would wait `TOOL_TIMEOUT` for each command (bug 7). The
+    /// caller looks before it waits for the line of the workspace.
+    pub(crate) async fn look_before_git(&self, worktree: &Path, project: &ProjectRow) -> Result<(), EngineError> {
+        let home = &self.inner.options.home;
+        check_folder_access(worktree, home).await?;
+        check_folder_access(&main_git_folder(worktree, project).await, home).await
     }
 
     /// `state/tmp`, made when it is missing (mode 0700: a body of a pull
@@ -131,9 +198,32 @@ impl Engine {
             })
     }
 
+    /// A failure of git in `diff_workspace`: `TOOL_FAILED` with
+    /// `DIFF_FAILED`, then ": " and the cause that git gave, when it gave
+    /// one (CONTRACTS-17.md 2.2 rule 3). The whole error goes to the log.
+    fn diff_failed_with_cause(&self, error: EngineError, ready: &Ready) -> EngineError {
+        match error.code {
+            ErrorCode::ToolFailed | ErrorCode::Internal => {
+                tracing::warn!(%error, workspace = %ready.workspace.workspace_id, "a git command of the diff failed");
+                let text = match git_cause(&error, &ready.folder, &self.inner.options.home) {
+                    Some(cause) => format!("{}: {cause}", diff::DIFF_FAILED),
+                    None => diff::DIFF_FAILED.to_string(),
+                };
+                failed(ErrorCode::ToolFailed, text)
+            }
+            _ => error,
+        }
+    }
+
     pub(crate) async fn diff_workspace(&self, ask: pb::DiffWorkspace) -> Result<pb::WorkspaceDiff, EngineError> {
         let ready = self.ready_git(&ask.workspace_id)?;
-        let tree = self.tree_for_diff(&ready).await?;
+        // Before the wait for the line of the workspace, which a checkpoint
+        // that waits for macOS can hold (CONTRACTS-17.md 2.2 rule 2).
+        self.look_before_git(&ready.folder, &ready.project).await?;
+        let tree = self
+            .worktree_tree(&ready.workspace, &ready.project)
+            .await
+            .map_err(|error| self.diff_failed_with_cause(error, &ready))?;
         let env = self.project_env(&ready.project)?;
         let place = diff::Place {
             tools: self.tools()?,
@@ -143,7 +233,9 @@ impl Engine {
             has_origin: !ready.project.origin_url.is_empty(),
             tmp: &self.tmp_folder()?,
         };
-        diff::diff_workspace(place, &tree).await
+        diff::workspace_diff(place, &tree)
+            .await
+            .map_err(|error| self.diff_failed_with_cause(error, &ready))
     }
 
     pub(crate) async fn diff_file(&self, ask: pb::DiffFile) -> Result<pb::FileDiff, EngineError> {
@@ -224,5 +316,110 @@ impl Engine {
         // The push of step 2 can have worked when a later step failed.
         self.pushed(&ready.project.project_id, &ready.workspace.branch, made.as_ref().ok());
         made
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool_failed(message: &str) -> EngineError {
+        EngineError::new(ErrorCode::ToolFailed, message)
+    }
+
+    #[test]
+    fn e1701_the_cause_is_the_last_line_that_git_printed() {
+        let (worktree, home) = (Path::new("/Users/ana/pw/w/7f3a"), Path::new("/Users/ana"));
+        let cause = |message: &str| git_cause(&tool_failed(message), worktree, home);
+        // `ToolRun::ok` with one line, and with several and blank ones.
+        assert_eq!(
+            cause("git write-tree failed with status 128: fatal: not a git repository").as_deref(),
+            Some("fatal: not a git repository")
+        );
+        assert_eq!(
+            cause("git -c failed with status 1: warning: one\n\nerror: two: three\n  \n").as_deref(),
+            Some("error: two: three")
+        );
+        assert_eq!(cause("git add failed with status signal: killed").as_deref(), Some("killed"));
+        // Nothing that git printed: no cause.
+        assert_eq!(cause("git add failed with status 1: "), None);
+        assert_eq!(cause("git add did not end in 120 seconds"), None);
+        assert_eq!(cause("git did not start: No such file or directory (os error 2)"), None);
+        let refused = EngineError::new(ErrorCode::FailedPrecondition, "a failed with status 1: b");
+        assert_eq!(git_cause(&refused, worktree, home), None);
+    }
+
+    #[test]
+    fn e1701_the_cause_names_the_workspace_and_the_home_folder_and_no_path_of_the_host() {
+        let (worktree, home) = (Path::new("/Users/ana/pw/w/7f3a"), Path::new("/Users/ana"));
+        let message = "git add failed with status 128: fatal: Unable to create '/Users/ana/Documents/Code/demo/.git/worktrees/7f3a/index.lock': File exists. (in /Users/ana/pw/w/7f3a/src)";
+        assert_eq!(
+            git_cause(&tool_failed(message), worktree, home).as_deref(),
+            Some("fatal: Unable to create '~/Documents/Code/demo/.git/worktrees/7f3a/index.lock': File exists. (in the workspace/src)")
+        );
+        // A home folder of "/" or none replaces nothing.
+        let said = "git add failed with status 1: fatal: /a/b";
+        for home in [Path::new("/"), Path::new("")] {
+            assert_eq!(git_cause(&tool_failed(said), Path::new(""), home).as_deref(), Some("fatal: /a/b"));
+        }
+    }
+
+    #[test]
+    fn e1701_the_cause_is_cut_at_a_character_boundary() {
+        let line = format!("fatal: {}", "\u{e9}".repeat(400));
+        let message = format!("git diff failed with status 128: {line}");
+        let cause = git_cause(&tool_failed(&message), Path::new("/w"), Path::new("/h")).expect("a cause");
+        // "fatal: " is 7 bytes, each "é" 2: 146 of them fit.
+        assert_eq!(cause.len(), 299);
+        assert!(line.starts_with(&cause));
+        let short = format!("git diff failed with status 128: {}", "x".repeat(GIT_CAUSE_MAX_BYTES));
+        let cause = git_cause(&tool_failed(&short), Path::new("/w"), Path::new("/h")).expect("a cause");
+        assert_eq!(cause.len(), GIT_CAUSE_MAX_BYTES);
+    }
+
+    #[tokio::test]
+    async fn e1701_the_git_folder_of_the_main_clone_is_read_from_the_worktree() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let worktree = dir.path().join("w");
+        std::fs::create_dir_all(&worktree).expect("folder");
+        let project = ProjectRow {
+            project_id: "p".to_string(),
+            name: "demo".to_string(),
+            organization_id: "o".to_string(),
+            kind: pb::ProjectKind::Git,
+            origin_url: String::new(),
+            main_path: "/Users/ana/Documents/Code/demo".to_string(),
+            settings: pb::ProjectSettings::default(),
+            branch_prefix: String::new(),
+            created_ms: 1,
+        };
+        let fallback = PathBuf::from("/Users/ana/Documents/Code/demo/.git");
+        // No `.git`, and a `.git` folder: the main folder's.
+        assert_eq!(main_git_folder(&worktree, &project).await, fallback);
+        std::fs::create_dir_all(worktree.join(".git")).expect("folder");
+        assert_eq!(main_git_folder(&worktree, &project).await, fallback);
+        std::fs::remove_dir(worktree.join(".git")).expect("remove");
+        // The file of `git worktree add`, also of a main clone that is a
+        // worktree itself, and a relative one.
+        let cases = [
+            ("gitdir: /x/demo/.git/worktrees/7f3a\n", PathBuf::from("/x/demo/.git")),
+            ("gitdir: /x/repo.git/worktrees/w2", PathBuf::from("/x/repo.git")),
+            ("gitdir: ../main/.git/worktrees/w", worktree.join("../main/.git")),
+            ("gitdir: /x/demo/.git/modules/sub", fallback.clone()),
+            ("not a gitdir line", fallback.clone()),
+        ];
+        for (text, found) in cases {
+            std::fs::write(worktree.join(".git"), text).expect("write");
+            assert_eq!(main_git_folder(&worktree, &project).await, found, "{text}");
+        }
+        // A pipe, whose read would wait for a writer, is not read.
+        std::fs::remove_file(worktree.join(".git")).expect("remove");
+        let made = std::process::Command::new("mkfifo")
+            .arg(worktree.join(".git"))
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        let found = tokio::time::timeout(std::time::Duration::from_secs(5), main_git_folder(&worktree, &project)).await;
+        assert_eq!(found.expect("no wait for a writer"), fallback);
     }
 }

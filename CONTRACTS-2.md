@@ -1,4 +1,4 @@
-# Pitwall: contracts of part 2
+# Bastion: contracts of part 2
 
 Date: 12 Nov 2026. Part 2 is projects, workspaces, organizations and GitHub logins, and the Keeper (IMPLEMENTATION.md section 11). This file, `proto/`, `engine/migrations/`, the signature files and the acceptance tests are the contracts of part 2. They rank as `CONTRACTS.md` does, and every rule of `CONTRACTS.md` still holds unless a line here says that it changes.
 
@@ -14,15 +14,15 @@ Only the lead changes this file, in a commit of its own. A builder reads the sec
 | Organization | A named group of projects, for example "Work". It has a GitHub login and a git identity |
 | GitHub login | A name plus one folder of `gh` on this host, `state/gh/<git_login_id>/` |
 | Folder token | An opaque text that stands for one folder of the host. Only the engine that made it can read it |
-| Project file | `pitwall.json` in the main folder: the settings that travel with the repository (section 4) |
-| The store | The SQLite database of the engine, `state/pitwall.db` |
+| Project file | `bastion.json` in the main folder: the settings that travel with the repository (section 4) |
+| The store | The SQLite database of the engine, `state/bastion.db` |
 | Intent | A row of the store, written before the engine changes something on disk, and closed after |
 | Keeper | A small process that keeps one duplicate of each PTY master, so a terminal lives through an engine restart (section 8) |
 | Tools | The programs `git` and `gh` that the engine runs. In a test, `gh` is a script |
 
 ## 2. The store
 
-`state/pitwall.db`, mode 0600. SQLite from the crate `rusqlite` with its bundled SQLite (3.51.3 or later, ARCHITECTURE.md section 4.5). The engine opens it with:
+`state/bastion.db`, mode 0600. SQLite from the crate `rusqlite` with its bundled SQLite (3.51.3 or later, ARCHITECTURE.md section 4.5). The engine opens it with:
 
 ```
 PRAGMA journal_mode = WAL;
@@ -32,9 +32,9 @@ PRAGMA busy_timeout = 5000;
 ```
 
 - The schema is the files `engine/migrations/NNNN_<name>.sql`, in the order of their number. `PRAGMA user_version` holds the number of the last file that ran. A start runs every file with a higher number, each in one transaction with its `user_version`.
-- A database with a `user_version` above the last file of this build stops the engine with an error. The engine never changes a database that a newer build wrote.
+- A database with a `user_version` above the last file of this build is used as it is when every newer file only adds, and stops the engine with an error otherwise (2.1). The engine never changes a database that a newer build wrote.
 - A file that ran once is never changed. A change of the schema is a new file. `0001_part2.sql` is frozen from the first deploy of part 2 (12 Nov 2026) on.
-- One connection behind one lock. Every call of the store is a short blocking call. Async code may make it directly, with the lock held for that one call and never across an `await`. That is the exception to rule 9 of AGENTS.md for the store. No SQL is written outside the crate `pitwall-store`.
+- One connection behind one lock. Every call of the store is a short blocking call. Async code may make it directly, with the lock held for that one call and never across an `await`. That is the exception to rule 9 of AGENTS.md for the store. No SQL is written outside the crate `bastion-store`.
 - Lists (`copy_list`, `shared_folders`, `rebuildable`) are JSON arrays of text in one column.
 - Times are milliseconds since 1970 UTC. IDs are the IDs of CONTRACTS.md section 3.
 
@@ -59,9 +59,24 @@ Not in part 2: chats, checkpoints and usage. Part 3 adds them with its own migra
 
 **The move from the state file (P2.3).** When `state/engine.json` exists and the store has no `host_id`, the engine copies the host ID, the start count, the terminals and the stored results into the store in one transaction, and then renames the file to `engine.json.moved`. From then on the engine never reads it again.
 
+### 2.1 The record of the migrations, and an older build (card E1902, to-do 13)
+
+An update of the engine can be undone without losing data. The gate allows only migrations that add (`scripts/migrations-check.py`), so an older build can use a newer database as it is. No migration is undone.
+
+- **A version is a place.** The version of a migration is its place in the list `MIGRATIONS` of `engine/store/src/lib.rs`, from 1, not the number in its file name. `MIGRATION_FILES` names the file of each place.
+- **The table `schema_migrations`.** One row for each version: `version` (the key), `file` (its file name), `sha256` (of the text of the file, lower-case hex), `additive` (1 when the file only adds, by the rule of `migrations-check.py`), `build` (the build of the engine that ran it), `ran_ms`. STRICT. `Store::open` makes it with `CREATE TABLE IF NOT EXISTS`; it is not a file of `MIGRATIONS`.
+- **The versions before it.** At an open, each version up to `user_version` with no row gets one, with `build` "unknown" and `ran_ms` 0, in one transaction with the table.
+- **A migration and its row.** Each migration that runs writes its row in its own transaction, with the file and its `user_version`. A migration that fails leaves no row and the old version.
+- **The check after a migration.** When a migration ran, `PRAGMA integrity_check` and `PRAGMA foreign_key_check` must pass. When one fails, the open stops with an error that says which, and the backup written before the migration (`<file>.v<version>.bak`, below) is put back in the place of the database: a copy beside it, renamed over it, after the `-wal` and `-shm` files are gone. The backup stays. A new database has no backup to put back, and the error says so.
+- **An older build on a newer database.** When `user_version` is above the version of the build, the build reads the rows of the versions above its own, and changes nothing:
+  - Each of them has its row, and each says `additive` 1: the build uses the database as it is. It runs no migration, writes no row, leaves `user_version` and the newer tables and columns alone, and logs one line that says so. `bastion doctor` is green for the store then, and says that the store is of a newer build.
+  - A version with no row (or no table at all), or a row with `additive` 0: the engine does not start. The error names the version of the database, the version of the build, the first version that fails and why, and the backups beside the database ("The backups beside it: bastion.db.v12.bak, bastion.db.v13.bak." or "There is no backup beside it."). Never a silent start on a schema the build does not know.
+- **The backups.** `Store::open` writes `<file>.v<version>.bak` with `VACUUM INTO` before it migrates a database of a version above 0 and below its own, and keeps the three of highest version (unchanged).
+- **The engine to go back to**: CONTRACTS-8.md 5.6.
+
 ## 3. Data
 
-The messages are in `proto/pitwall/v1/pitwall.proto`, under "part 2". This section says what the schema cannot.
+The messages are in `proto/bastion/v1/bastion.proto`, under "part 2". This section says what the schema cannot.
 
 ### 3.1 Names
 
@@ -70,7 +85,7 @@ The messages are in `proto/pitwall/v1/pitwall.proto`, under "part 2". This secti
 | Organization name, GitHub login name, project name | 1 to 64 characters after trimming. No control character, no `/`. Compared without case for "unique" |
 | Project folder name (for clone and create) | `[A-Za-z0-9._-]{1,64}`, not `.` or `..`, not starting with `.` or `-` |
 | Repository | `owner/name`: exactly two parts, each `[A-Za-z0-9._-]{1,100}`, not `.` or `..`, not starting with `-`. (A leading dot is fine: `owner/.github` is a real repository) |
-| Branch name (`base_branch`, `CreateWorkspace.branch`) | 1 to 255 bytes. Not starting with `-`. No control character, no space, no `..`, and none of `~ ^ : ? * [ \`. A name that breaks this is `INVALID_ARGUMENT`, and in `pitwall.json` it makes the file "cannot be read". Reason: the name goes to `git` as an argument, and a name like `--upload-pack=...` would run a command |
+| Branch name (`base_branch`, `CreateWorkspace.branch`) | 1 to 255 bytes. Not starting with `-`. No control character, no space, no `..`, and none of `~ ^ : ? * [ \`. A name that breaks this is `INVALID_ARGUMENT`, and in `bastion.json` it makes the file "cannot be read". Reason: the name goes to `git` as an argument, and a name like `--upload-pack=...` would run a command |
 | Branch prefix | Empty, or at most 32 characters of `[A-Za-z0-9._/-]`, with no `..`, not starting with `-` or `/` |
 | A path of `copy_list`, `shared_folders` and `rebuildable` | Relative, with `/` between its parts. Not empty, no part that is `..` or `.` or `.git` or empty, no leading `/`, no control character, at most 255 bytes. A path that breaks this is refused with `INVALID_ARGUMENT` |
 | Workspace name | A city of the list, lower case, `[a-z-]+`, with `-2`, `-3`, ... up to `-<NAME_SUFFIX_MAX>` when it was used before in the project |
@@ -92,24 +107,24 @@ States: `CREATING` → `READY`, or `CREATING` → `FAILED` → (`retry_workspace
 
 ### 3.4 The environment of a workspace
 
-Every process that the engine starts in a workspace (a terminal, the setup command, and from part 3 an agent) gets these variables, on top of the environment of CONTRACTS.md 7.1. The four names with `PITWALL_` are a contract with the projects of the owner.
+Every process that the engine starts in a workspace (a terminal, the setup command, and from part 3 an agent) gets these variables, on top of the environment of CONTRACTS.md 7.1. The four names with `BASTION_` are a contract with the projects of the owner.
 
 | Variable | Value |
 |---|---|
-| `PITWALL_PORT` | The first port of the block of the workspace, as a decimal number |
-| `PITWALL_WORKSPACE` | The name of the workspace, for example `caracas` |
-| `PITWALL_PROJECT_ROOT` | The absolute path of the main folder |
-| `PITWALL_BASE_BRANCH` | The base branch of the project |
+| `BASTION_PORT` | The first port of the block of the workspace, as a decimal number |
+| `BASTION_WORKSPACE` | The name of the workspace, for example `caracas` |
+| `BASTION_PROJECT_ROOT` | The absolute path of the main folder |
+| `BASTION_BASE_BRANCH` | The base branch of the project |
 | `GH_CONFIG_DIR` | `<root>/state/gh/<git_login_id>`, when the organization of the project has a login |
 | `GIT_CONFIG_GLOBAL` | `<root>/state/gitconfig/<organization_id>`, always (section 7) |
 
-A workspace of a project of kind `FOLDER` gets `PITWALL_WORKSPACE` (the project name) and `PITWALL_PROJECT_ROOT` only, plus `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL`.
+A workspace of a project of kind `FOLDER` gets `BASTION_WORKSPACE` (the project name) and `BASTION_PROJECT_ROOT` only, plus `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL`.
 
 ## 4. The project file
 
 The owner asked for this on 11 Nov (note 37): the settings of a project also live in one file that is committed in the project, and the app edits it. Private settings stay in the engine.
 
-**The file** is `pitwall.json` at the top of the main folder:
+**The file** is `bastion.json` at the top of the main folder:
 
 ```json
 {
@@ -133,13 +148,13 @@ The owner asked for this on 11 Nov (note 37): the settings of a project also liv
 | A file that cannot be read (not JSON, not an object, a wrong type, a path or a branch name that breaks 3.1, `version` above 1) | The project keeps the last good values, `settings_source` is `FILE_BROKEN`, and `settings_error` says why in one line. `create_workspace` still works, with the last good values. The engine never writes over such a file: it can be a merge that the owner must finish, or the file of a newer build |
 | No file | The values of the store. `settings_source` is `ENGINE` |
 | `update_project` | With `settings` set in the command: writes the file (a new file beside it, then a rename), with the keys in the order above and 2 spaces of indent, and a line end at the end. It also writes the values to the store. It makes the file when there is none. It never runs `git add` or `git commit`: the owner or an agent commits it. With `settings` not set (a new name, organization or branch prefix only): the file is not touched. While the source is `FILE_BROKEN`, an update with `settings` is `FAILED_PRECONDITION` |
-| `settings_source` | `FILE` when `git status --porcelain --ignored -- pitwall.json` of the main folder prints nothing, `FILE_CHANGED` when it prints a line (a change, a file that git does not track, or a file that git ignores). A project of kind `FOLDER` with a file: `FILE` |
+| `settings_source` | `FILE` when `git status --porcelain --ignored -- bastion.json` of the main folder prints nothing, `FILE_CHANGED` when it prints a line (a change, a file that git does not track, or a file that git ignores). A project of kind `FOLDER` with a file: `FILE` |
 | A project of kind `FOLDER` | Has a project file like any other, made only when the owner saves settings. Only `rebuildable` has a use for it in part 2 |
 | Size | At most `PROJECT_FILE_MAX_BYTES`. A bigger file is "cannot be read" |
 
-A new workspace gets `pitwall.json` through git when the file is committed, like every other tracked file. The engine never copies it.
+A new workspace gets `bastion.json` through git when the file is committed, like every other tracked file. The engine never copies it.
 
-**A known limit** (section 12, item 1): the engine never pulls the main folder. A change of `pitwall.json` that a teammate merged reaches this host when the owner pulls in the main folder. And the app sends the settings that it last saw: a save in the app replaces what the file holds at that moment.
+**A known limit** (section 12, item 1): the engine never pulls the main folder. A change of `bastion.json` that a teammate merged reaches this host when the owner pulls in the main folder. And the app sends the settings that it last saw: a save in the app replaces what the file holds at that moment.
 
 ## 5. Commands
 
@@ -170,7 +185,7 @@ A command that runs `git` or `gh` can take a long time. It does not hold the com
 | `check_git_login` | Asks `gh` again (section 7) | `git_login` | `NOT_FOUND` |
 | `open_terminal` with `workspace_id` | A terminal in the folder of the workspace, with the environment of 3.4 | `terminal` | `NOT_FOUND`. `FAILED_PRECONDITION`: the workspace has no folder yet (before the end of the step WORKTREE). `INVALID_ARGUMENT`: more than one of `folder`, `workspace_id`, `folder_token` |
 | `open_terminal` with `folder_token` | A terminal in that folder | `terminal` | `NOT_FOUND` (token) |
-| `open_terminal` with `folder` | As in part 1. On a WebSocket, a `folder` that is not empty is `INVALID_ARGUMENT` from part 2 on: only the tool `pitwall` on the local socket may send a typed path (CONTRACTS.md section 13, item 9) | `terminal` | |
+| `open_terminal` with `folder` | As in part 1. On a WebSocket, a `folder` that is not empty is `INVALID_ARGUMENT` from part 2 on: only the tool `bastion` on the local socket may send a typed path (CONTRACTS.md section 13, item 9) | `terminal` | |
 
 The projects folder of a host is `~/Documents/Code` when that folder exists, else `~/Code`, which the engine makes at the first clone or create. One setting of the engine can name another one: the line `projects_folder` of `state/settings.json`.
 
@@ -190,9 +205,9 @@ No typed field of a message from the host holds an absolute path of the host. Th
 
 ### 5.3b Folders that macOS protects (added 12 Nov)
 
-macOS asks the owner, on the screen of the host, before a program may read `~/Documents` (and the other folders that it protects). A program that touches such a folder waits until the click, and the client sees nothing: a clone into `~/Documents/Code` hung on the 14. So `list_folder`, `open_project`, `clone_project` and `create_project` first read the folder they use, in `FOLDER_ACCESS_WAIT`. No answer in that time: `FAILED_PRECONDITION` with the text "macOS may ask on the screen of the host for access to <folder>: click Allow there. If it asks nothing, allow pitwalld on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again". `<folder>` is "the Documents folder", "the Desktop folder" or "the Downloads folder" when the folder is `~/Documents`, `~/Desktop` or `~/Downloads` or inside it, else "this folder". (Changed 21 Nov, card A978: an engine signed ad hoc is a new program for macOS after each deploy, so the grant of the one before does not hold, and macOS can hold the look back with no question on the screen.) A refusal of macOS: `FAILED_PRECONDITION` that names System Settings > Privacy & Security > Files and Folders. The texts hold no path. A folder that does not exist yet passes.
+macOS asks the owner, on the screen of the host, before a program may read `~/Documents` (and the other folders that it protects). A program that touches such a folder waits until the click, and the client sees nothing: a clone into `~/Documents/Code` hung on the 14. So `list_folder`, `open_project`, `clone_project` and `create_project` first read the folder they use, in `FOLDER_ACCESS_WAIT`. No answer in that time: `FAILED_PRECONDITION` with the text "macOS may ask on the screen of the host for access to <folder>: click Allow there. If it asks nothing, allow bastiond on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again". `<folder>` is "the Documents folder", "the Desktop folder" or "the Downloads folder" when the folder is `~/Documents`, `~/Desktop` or `~/Downloads` or inside it, else "this folder". (Changed 21 Nov, card A978: an engine signed ad hoc is a new program for macOS after each deploy, so the grant of the one before does not hold, and macOS can hold the look back with no question on the screen.) A refusal of macOS: `FAILED_PRECONDITION` that names System Settings > Privacy & Security > Files and Folders. The texts hold no path. A folder that does not exist yet passes.
 
-One look at a time per folder (added 21 Nov, cards A978 and A978b): the thread of a look that macOS holds back stays blocked until macOS answers. While a look at a folder has not ended, a command on the same folder joins it: it starts no new look and no new thread, waits for that look until the same end of `FOLDER_ACCESS_WAIT`, and gets the same answer, at once when that time is over. macOS can keep a read blocked after the owner allowed pitwalld, so a look is joined only until it is `FOLDER_LOOK_MAX_AGE` old: a command after the end of its wait and its age starts a fresh look, which replaces it as the look of the folder. The old look, when it ends, leaves the fresh one in place. A fresh look starts only while fewer than `FOLDER_LOOKS_STUCK_MAX` looks of the engine have not ended; past that, the command joins the newest look of its folder. A folder with no look always gets one. When macOS answers a look, it ends, and the next command on that folder looks again.
+One look at a time per folder (added 21 Nov, cards A978 and A978b): the thread of a look that macOS holds back stays blocked until macOS answers. While a look at a folder has not ended, a command on the same folder joins it: it starts no new look and no new thread, waits for that look until the same end of `FOLDER_ACCESS_WAIT`, and gets the same answer, at once when that time is over. macOS can keep a read blocked after the owner allowed bastiond, so a look is joined only until it is `FOLDER_LOOK_MAX_AGE` old: a command after the end of its wait and its age starts a fresh look, which replaces it as the look of the folder. The old look, when it ends, leaves the fresh one in place. A fresh look starts only while fewer than `FOLDER_LOOKS_STUCK_MAX` looks of the engine have not ended; past that, the command joins the newest look of its folder. A folder with no look always gets one. When macOS answers a look, it ends, and the next command on that folder looks again.
 
 ### 5.4 Folders that are refused
 
@@ -214,7 +229,7 @@ Workspaces of the same project run the steps NAME and WORKTREE one after the oth
 | 4 | `SHARED` | The shared folders (card E21) | `FAILED_PRECONDITION`: git tracks the path. `INTERNAL` |
 | 5 | `CONTEXT` | Makes `.context/` in the worktree, and adds the line `.context/` to the exclude file (6.5) | `INTERNAL` |
 | 6 | `PORTS` | Takes the first free block of `PORT_BLOCK` ports from `PORT_FIRST` up: the lowest multiple that no workspace of this host has, except workspaces in `ARCHIVED` and `MOVED`. Writes `port_base` | `LIMIT_EXCEEDED`: no block is left under `PORT_LAST` |
-| 7 | `SETUP` | When `setup_command` is not empty and the workspace has no "Setup" terminal yet (`setup_terminal_id` is empty, or names a terminal that is gone): opens a terminal with the name "Setup" in the worktree, with the environment of 3.4, writes its ID into the row, and types the command into the login shell. A command that the owner approved on this host gets a line end, so it runs. Any other command (it came with a clone, or a teammate changed it in `pitwall.json`) is typed and not entered: the owner reads it in the Setup tab and presses Return himself. The owner approves a command with `update_project`: when `settings` is set, `approve_setup` is the state of his tick "run it by itself". True stores the approval for the setup command of that request, the one that he saw. False removes a stored approval, so he can take it back. With no `settings`, `approve_setup` set is `INVALID_ARGUMENT`, and nothing changes for the approval. The app sends the tick as it stands each time it sends the settings. Saving another setting never approves a command. `Project.setup_approved` says if the command of now is approved. The step does not wait for the command. A retry never types the command a second time into a terminal that is there | `SPAWN_FAILED` |
+| 7 | `SETUP` | When `setup_command` is not empty and the workspace has no "Setup" terminal yet (`setup_terminal_id` is empty, or names a terminal that is gone): opens a terminal with the name "Setup" in the worktree, with the environment of 3.4, writes its ID into the row, and types the command into the login shell. A command that the owner approved on this host gets a line end, so it runs. Any other command (it came with a clone, or a teammate changed it in `bastion.json`) is typed and not entered: the owner reads it in the Setup tab and presses Return himself. The owner approves a command with `update_project`: when `settings` is set, `approve_setup` is the state of his tick "run it by itself". True stores the approval for the setup command of that request, the one that he saw. False removes a stored approval, so he can take it back. With no `settings`, `approve_setup` set is `INVALID_ARGUMENT`, and nothing changes for the approval. The app sends the tick as it stands each time it sends the settings. Saving another setting never approves a command. `Project.setup_approved` says if the command of now is approved. The step does not wait for the command. A retry never types the command a second time into a terminal that is there | `SPAWN_FAILED` |
 | | | The state becomes `READY`. The intent is closed | |
 
 - The setup command runs in the login shell of the owner, as if he typed it. So a command that fails shows in that tab and does not change the state of the workspace (ARCHITECTURE.md 22.2, step 7).
@@ -269,7 +284,7 @@ Workspaces of the same project run the steps NAME and WORKTREE one after the oth
 ### 6.6 At an engine start
 
 1. Each workspace in `CREATING` becomes `FAILED` at the step of its row, with `INTERNAL` and the message "the engine stopped during this step". Its intent is closed. The owner sends `retry_workspace`.
-2. Orphans: each folder of `<root>/w/` with no workspace row, and each workspace row in `READY` whose folder is missing, is written to the engine log as a warning and shown by `pitwall doctor` in the check `workspaces`. Nothing is deleted.
+2. Orphans: each folder of `<root>/w/` with no workspace row, and each workspace row in `READY` whose folder is missing, is written to the engine log as a warning and shown by `bastion doctor` in the check `workspaces`. Nothing is deleted.
 3. The Keeper: section 8.4.
 
 ## 7. GitHub logins
@@ -295,6 +310,7 @@ Workspaces of the same project run the steps NAME and WORKTREE one after the oth
 - A value of `git_name` or `git_email` with a line end or a control character is `INVALID_ARGUMENT`. The engine writes the values with the quoting of git config (a `"` and a `\` get a `\` before them, and the value stands in quotes).
 - Every tool that the engine runs for a project (`git fetch`, `gh repo clone`, ...) gets `GIT_CONFIG_GLOBAL` of the organization of that project, `GH_CONFIG_DIR` of its login when it has one, and `GIT_TERMINAL_PROMPT=0`.
 - A login belongs to one host.
+- **The login "GitHub on this machine"** (Part 17): the host user's own `gh` (`~/.config/gh`) is offered at each start with a fixed ID, and given to every organization with no login: CONTRACTS-17.md 4.1.
 - Not tested until the home Mac has two logins: ARCHITECTURE.md section 17, item 20. One point of that test is named here, because it decides how the owner logs in: `gh` keeps its token in the Keychain of macOS, and it is not known if two folders of `gh` get two entries there. If they share one, the second login replaces the first. Then the login must be `gh auth login --insecure-storage`, which keeps the token in the folder of the login (mode 0700). The lead tests this with the owner at the first two logins (section 12, item 23).
 - Not in part 2: one SSH key for each organization through `GIT_SSH_COMMAND` (ARCHITECTURE.md 22.7). A project with an SSH origin uses the keys of the host user.
 
@@ -304,9 +320,9 @@ ARCHITECTURE.md section 4.2. Test D5 proved the mechanism on 11 Nov under two La
 
 ### 8.1 The process
 
-- The Keeper is the same program as the engine: `pitwalld --role keeper --root <dir>`. One fixed path and one signature for both.
+- The Keeper is the same program as the engine: `bastiond --role keeper --root <dir>`. One fixed path and one signature for both.
 - It listens on `state/keeper.sock`, mode 0600, inside `state/` with mode 0700: only the user of the host can connect. It never reads or writes a PTY, opens no other file than its log `state/keeper.log`, and has no network.
-- On macOS it is its own LaunchAgent: `dev.pitwall.keeper` for the stable engine of a host, `dev.pitwall.keeper.test` for the test engine, `dev.pitwall.local.keeper` for the Local engine of the app. `deploy/keeper.plist.template` has `KeepAlive` true and `AbandonProcessGroup` true.
+- On macOS it is its own LaunchAgent: `com.marclamy.bastion.keeper` for the stable engine of a host, `com.marclamy.bastion.keeper.test` for the test engine, `com.marclamy.bastion.local.keeper` for the Local engine of the app. `deploy/keeper.plist.template` has `KeepAlive` true and `AbandonProcessGroup` true.
 - The deploy script starts the Keeper when it does not run, and never restarts one that runs. `deploy-host.sh --restart-keeper` does, and it says first that every terminal of that engine ends.
 - A new build of the Keeper starts to run only at the next login or with `--restart-keeper`. So the wire format of 8.2 has a version, and an engine works with a Keeper of an older build.
 - An engine that finds no `state/keeper.sock`, or gets no answer there in `KEEPER_WAIT`, runs as in part 1: its terminals end with it, and a start gives each one a new shell (CONTRACTS.md 7.7). The engine log says which of the two it is, and `welcome.features` holds `keeper` only with a Keeper.
@@ -398,7 +414,7 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `WORKSPACES_CREATING_MAX` | 16 | Workspaces of one host in `CREATING` at one time | L |
 | `COPY_FILES_MAX` | 1,000 | Files that one copy step copies | L |
 | `COPY_FILE_MAX_BYTES` | 10,485,760 (10 MiB) | One file of the copy list | L |
-| `PROJECT_FILE_MAX_BYTES` | 65,536 | `pitwall.json` | L |
+| `PROJECT_FILE_MAX_BYTES` | 65,536 | `bastion.json` | L |
 | `FOLDER_TOKENS_MAX` | 10,000 | Folder tokens in memory | L |
 | `FOLDER_LIST_MAX` | 2,000 | Entries of one `list_folder` | L |
 | `REPO_LIST_MAX` | 1,000 | Repositories of one `list_repos` | L |
@@ -424,7 +440,7 @@ Added to CONTRACTS.md section 9.1:
 <root>/
   w/<workspace_id>/           the worktree of one workspace (mode 0755, as git makes it)
   state/
-    pitwall.db                the store, with pitwall.db-wal and pitwall.db-shm
+    bastion.db                the store, with bastion.db-wal and bastion.db-shm
     settings.json             settings of this engine: {"projects_folder": "<path>"}. Optional
     keeper.sock               the socket of the Keeper
     keeper.log                the log of the Keeper
@@ -433,19 +449,19 @@ Added to CONTRACTS.md section 9.1:
     engine.json.moved         the state file of part 1, after the move to the store
 ```
 
-`pitwall doctor` gets four checks: `store` (the database opens and its version is the one of this build), `keeper` (the Keeper answers `list`, and the detail shows how many descriptors it holds), `workspaces` (no orphan of 6.6), and `tools` (`git` and `gh` are found, and the detail shows their versions. `git` must be 2.31 or later: the engine uses `rev-parse --path-format`).
+`bastion doctor` gets four checks: `store` (the database opens and its version is the one of this build), `keeper` (the Keeper answers `list`, and the detail shows how many descriptors it holds), `workspaces` (no orphan of 6.6), and `tools` (`git` and `gh` are found, and the detail shows their versions. `git` must be 2.31 or later: the engine uses `rev-parse --path-format`).
 
-The tool `pitwall workspace git <id> [--fetched]` prints one state of the `git:` stream, and `pitwall workspace list` shows the Setup terminal of each workspace. The `tools` check of doctor looks in the PATH of the command, not in the PATH of the engine.
+The tool `bastion workspace git <id> [--fetched]` prints one state of the `git:` stream, and `bastion workspace list` shows the Setup terminal of each workspace. The `tools` check of doctor looks in the PATH of the command, not in the PATH of the engine.
 
-The command line: `pitwalld --role keeper --root <dir>`.
+The command line: `bastiond --role keeper --root <dir>`.
 
 ## 12. What the lead decided in P2.0
 
 The plan left these open. The owner can change any of them. Each change is one contract commit.
 
-1. **The project file is `pitwall.json` at the top of the main folder, and the copy in the main folder is the one that counts** (section 4). A workspace on a branch with another `pitwall.json` does not change the settings of the project. Reason: one truth, and the owner sees it in the folder that he chose. The other choice was the file of the start branch at each creation. The price: the engine never pulls the main folder, so a change that a teammate merged counts on this host only after the owner pulls there. And a save in the app replaces what the file holds at that moment.
+1. **The project file is `bastion.json` at the top of the main folder, and the copy in the main folder is the one that counts** (section 4). A workspace on a branch with another `bastion.json` does not change the settings of the project. Reason: one truth, and the owner sees it in the folder that he chose. The other choice was the file of the start branch at each creation. The price: the engine never pulls the main folder, so a change that a teammate merged counts on this host only after the owner pulls there. And a save in the app replaces what the file holds at that moment.
 2. **A key that the file does not have takes its default, not the value of the engine.** So the file alone says what a project does, for everyone who has the repository.
-3. **The engine writes `pitwall.json` and never commits it.** The app shows "not committed" (`FILE_CHANGED`).
+3. **The engine writes `bastion.json` and never commits it.** The app shows "not committed" (`FILE_CHANGED`).
 4. **The branch prefix is private** (in the engine), although decision B6 names it for a team repository: it belongs to the person, not to the repository.
 5. **An organization is a record of one host, with an ID from the client.** The same organization on two hosts has the same ID, and the app makes it on each host. The first organization, "Personal", has one fixed ID on every host. The default host of an organization is data of the app, not of an engine. No command removes an organization in part 2.
 6. **The accounts of an organization are stored with their order and nothing more** in part 2. No process gets a variable from them before part 3.
@@ -453,20 +469,20 @@ The plan left these open. The owner can change any of them. Each change is one c
 8. **A port is "free" when no workspace of the store has it.** The engine does not probe what listens.
 9. **`discard_workspace` exists, for a workspace in `FAILED` only.** A `READY` workspace cannot be removed before part 6 has archive and delete.
 10. **The setup command is typed into the login shell of a "Setup" terminal,** and the step does not wait for it. So the owner sees it and can type into it, and a setup that fails does not block the workspace (ARCHITECTURE.md 22.2, step 7).
-11. **The Keeper is the program `pitwalld` with the role `keeper`,** not a second program: one fixed path and one signature.
+11. **The Keeper is the program `bastiond` with the role `keeper`,** not a second program: one fixed path and one signature.
 12. **An adopted process that ends has the exit status `unknown`,** also when the engine runs at that moment. ARCHITECTURE.md 4.2 wants a kqueue process event for the status. That needs code that is not allowed without `unsafe`, for a number that the app only shows. Add it when a status of an adopted shell matters.
 13. **Adoption needs one `unsafe` line** (`tokio::io::unix::AsyncFd::register` of tokio 1.54, or `pty_process::Pty::from_fd`): tokio has no safe way to watch a descriptor that it did not open. Test D5 showed it. It is allowed in the one file of the Keeper client, with its reason.
 14. **A terminal that goes on after a planned restart keeps its epoch.** A viewer resumes with a `delta`, and sees no mark. After a crash it gets a new epoch and a gap mark.
 15. **The store holds no chats yet.** IMPLEMENTATION.md P2.2 names them. Their columns come from the event model of part 3, so their table comes with P3.0.
-16. **`open_terminal.folder` (a typed path) stays** for the tool `pitwall` on the local socket. The app uses `workspace_id` and `folder_token` from part 2. CONTRACTS.md section 13, item 12 still says when the path of the tool must close.
+16. **`open_terminal.folder` (a typed path) stays** for the tool `bastion` on the local socket. The app uses `workspace_id` and `folder_token` from part 2. CONTRACTS.md section 13, item 12 still says when the path of the tool must close.
 17. **The projects folder** is `~/Documents/Code` when it exists, else `~/Code`, or the line `projects_folder` of `state/settings.json`. No command sets it in part 2.
 18. **The iCloud check** of section 5.4 is the Finder setting plus the path. ARCHITECTURE.md section 17, item 19 called it "not designed".
 19. **`create_project` with a login that fails at GitHub keeps the local project.** The owner has a folder with git and a first commit, and the error says that the repository was not made.
 20. **The `git:` stream fetches only while a client watches,** and at a subscribe when the last fetch is old. ARCHITECTURE.md 22.5 says "when a workspace opens, and every 10 minutes while a client is connected".
 21. **`FolderList.crumbs` and `FolderEntry.name` hold the names of folders of the host.** Seam rule 1 of ARCHITECTURE.md section 12 wants no absolute host path in a typed field, and crumbs are a path in pieces. A folder picker cannot work without names. So the rule for them is: a client shows them, never joins them and never sends them back, and a folder is always named by its token.
-22. **A setup command runs by itself only after the owner approved it on this host,** with an explicit tick in the settings of the project. A save of the settings with the tick off takes the approval back. A command that came with a clone, or that changed in `pitwall.json`, is typed into the "Setup" tab and waits for his Return. Reason: a repository must not run a command on the host unseen (the checker of P2.0 and the security review of the code both named it). The price: the first workspace of a cloned project needs one key press, or one save of its settings.
+22. **A setup command runs by itself only after the owner approved it on this host,** with an explicit tick in the settings of the project. A save of the settings with the tick off takes the approval back. A command that came with a clone, or that changed in `bastion.json`, is typed into the "Setup" tab and waits for his Return. Reason: a repository must not run a command on the host unseen (the checker of P2.0 and the security review of the code both named it). The price: the first workspace of a cloned project needs one key press, or one save of its settings.
 23. **How the owner logs in to GitHub is open until a test with two logins** (section 7): plain `gh auth login`, or with `--insecure-storage` when two folders of `gh` share one Keychain entry.
 24. **A worktree is added without `--relative-paths`,** against ARCHITECTURE.md 4.4. The option changes the format of the main clone of the owner (`extensions.relativeworktrees`), so that older git programs and other tools refuse the repository, and it needs git 2.48. Relative links matter only when a workspace moves to another host: part 8 decides then.
-25. **Not in part 2, against ARCHITECTURE.md:** the links for people at `~/pitwall/<project>/<name>` (4.4), the refusal of new workspaces under 30 GB of free disk (4.5: `doctor` warns, as in part 1), one SSH key for each organization (22.7), and the refusal of a whole host that has iCloud "Desktop & Documents" on (4.4: the folders that it syncs are refused).
+25. **Not in part 2, against ARCHITECTURE.md:** the links for people at `~/bastion/<project>/<name>` (4.4), the refusal of new workspaces under 30 GB of free disk (4.5: `doctor` warns, as in part 1), one SSH key for each organization (22.7), and the refusal of a whole host that has iCloud "Desktop & Documents" on (4.4: the folders that it syncs are refused).
 26. **The git identity is a file of the organization,** `state/gitconfig/<organization_id>`, not of the login as ARCHITECTURE.md 22.7 has it. Two organizations can share one login (B12), and each must still commit with its own name.
 27. **Long commands run beside the others of their connection** (section 5). CONTRACTS.md 8.1 says one at a time. A clone of half an hour would hold every resize of the app.

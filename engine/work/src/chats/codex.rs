@@ -37,21 +37,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_agent::claude::driver::AgentProcess;
-use pitwall_agent::codex::process::{Side, SideError, approval_kind};
-use pitwall_agent::codex::side::{self as codex_side, CodexModel};
-use pitwall_agent::codex::wire::{self, ArgsError, ChatArgs, Input};
-use pitwall_agent::rpc::{self, Shape};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{ATTACHMENT_IMAGE_MAX_BYTES, MODEL_LIST_FRESH, MODEL_LIST_MAX};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::prompt_block::Block;
+use bastion_agent::codex::process::{Side, SideError, approval_kind};
+use bastion_agent::codex::side::{self as codex_side, CodexModel};
+use bastion_agent::codex::wire::{self, ArgsError, ChatArgs, Input};
+use bastion_agent::rpc::{self, Shape};
+use bastion_core::EngineError;
+use bastion_core::limits::{ATTACHMENT_IMAGE_MAX_BYTES, MODEL_LIST_FRESH, MODEL_LIST_MAX};
+use bastion_protocol::pb;
+use bastion_protocol::pb::prompt_block::Block;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use super::nested::NestedRepos;
-use super::project_config::Check;
-use super::{Chat, Failed, IMAGE_TYPES, Recorded, State, attachment_file, hub_tool};
+use super::start::HUB;
+use super::{Chat, Failed, IMAGE_TYPES, Program, Recorded, State, attachment_file, engine_settings, hub_tool};
 use crate::agent_check::{chat_env, engine_env, find_program};
 use crate::engine::{Engine, workspace_env, workspace_folder};
 
@@ -63,13 +62,10 @@ const SERVERS_UNREAD: &str = "Bastion could not read the MCP servers of Codex.";
 
 /// 5.8 rule 2.
 const HUB_NAME_TAKEN: &str =
-    "An MCP server of your Codex config is named pitwall. Bastion needs that name. Rename it in the config of Codex.";
+    "An MCP server of your Codex config is named bastion. Bastion needs that name. Rename it in the config of Codex.";
 
 /// 5.2 step 4 and 6.2: the hub did not get ready in time.
 const HUB_NOT_READY: &str = "The tools of Bastion did not start in this chat.";
-
-/// The name of the hub entry (section 14).
-const HUB: &str = "pitwall";
 
 /// What the session manager keeps of the conversation of one Codex chat.
 #[derive(Default)]
@@ -118,18 +114,20 @@ struct Conversation {
     /// The engine stopped this process for a server that started against
     /// the rule (5.8 rule 5).
     server_stopped: bool,
+    /// The approval mode of the agent at the start of this process
+    /// (CONTRACTS-12.md 9.6): the `approvalPolicy` of its thread, and
+    /// whether the owner's own servers are off (`ASK` only).
+    mode: pb::ApprovalMode,
+    /// The servers that the owner turned off in Bastion at that start
+    /// (9.4): in `AUTO`, rule 5 of 5.8 still holds for these names.
+    bastion_off: Vec<String>,
 }
 
 /// A start of a Codex process, made beside the lock (`codex_prepare`): its
-/// entry, the program with its arguments, its folder, and the whole list of
-/// its variables.
+/// process, and the servers turned off in Bastion that it was made with (9.4).
 pub(crate) struct CodexPrep {
-    agent: pb::Agent,
-    argv: Vec<String>,
-    cwd: PathBuf,
-    env: Vec<(String, String)>,
-    /// The digest of what the tools gave this command line (CONTRACTS-4.md 10.6).
-    digest: u64,
+    program: Program,
+    bastion_off: Vec<String>,
 }
 
 /// Why a handshake failed (5.2).
@@ -198,23 +196,17 @@ pub(crate) struct Sides {
 /// The program of an agent (3.4), by E57's `agent_check::find_program`:
 /// `agent_paths.<agent_id>` of `state/settings.json`, for `claude` also its
 /// `claude_path`, else the first `command[0]` in the `PATH` of the engine.
-/// A settings file that cannot be read, or that is no JSON, counts as none,
-/// with the cause in the log. Blocking: an async caller runs it in
+/// A settings file that cannot be read, or that is no JSON, counts as none
+/// (`engine_settings`). Blocking: an async caller runs it in
 /// `spawn_blocking` (`Engine::agent_program`).
-pub(crate) fn program_of(paths: &pitwall_core::Paths, agent: &pb::Agent) -> Option<PathBuf> {
-    let file = paths.settings_file();
-    let settings = match std::fs::read(&file) {
-        Ok(raw) => serde_json::from_slice::<Value>(&raw)
-            .inspect_err(|error| tracing::warn!(file = %file.display(), %error, "the settings file is not JSON"))
-            .ok(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            tracing::warn!(file = %file.display(), %error, "the settings file cannot be read");
-            None
-        }
-    };
+pub(crate) fn program_of(paths: &bastion_core::Paths, agent: &pb::Agent) -> Option<PathBuf> {
     let command0 = agent.command.first().map_or("", String::as_str);
-    find_program(&agent.agent_id, command0, settings.as_ref(), std::env::var_os("PATH").as_deref())
+    find_program(
+        &agent.agent_id,
+        command0,
+        engine_settings(paths).as_ref(),
+        std::env::var_os("PATH").as_deref(),
+    )
 }
 
 /// The provider of an entry (17.2). Empty: none.
@@ -228,7 +220,7 @@ fn provider_of(agent: &pb::Agent) -> &str {
 /// every flag, the profile is the one that card E62 built and checked.
 /// `None` when the three flags are not where `chat_args` puts them.
 fn with_profile(mut args: Vec<String>, profile: &[String; 3]) -> Option<Vec<String>> {
-    let at = args.iter().position(|arg| arg.starts_with("permissions.pitwall.filesystem="))?;
+    let at = args.iter().position(|arg| arg.starts_with("permissions.bastion.filesystem="))?;
     let flag = |index: usize| args.get(index).map(String::as_str);
     let shape = [flag(at.checked_sub(1)?), flag(at + 1), flag(at + 2), flag(at + 3), flag(at + 4)];
     if shape
@@ -317,13 +309,7 @@ impl Engine {
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
         let folder = workspace_folder(self.paths(), &project, &workspace);
         // 5.10: no program of the agent runs before this, not even a side process.
-        if let Check::Refused(failed) = self
-            .project_config_check(&workspace, &project, pb::AgentKind::Codex, &agent.name)
-            .await
-            .map_err(Failed::retry)?
-        {
-            return Err(failed);
-        }
+        self.config_allowed(&workspace, &project, pb::AgentKind::Codex, &agent.name).await?;
         let program = self
             .agent_program(agent)
             .await
@@ -357,12 +343,23 @@ impl Engine {
         let facts = self
             .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
             .map_err(Failed::retry)?;
-        let tools = self.tool_start_of(&facts).await.map_err(Failed::retry)?;
+        let tools = self.tool_start_with(&facts, &agent.agent_id).await.map_err(Failed::retry)?;
         self.pause_point("codex:tools").await;
+        // CONTRACTS-12.md 9.6: every server of the owner is off in `ASK`; in
+        // `AUTO` only those turned off in Bastion (9.4), in the same form,
+        // so a name that a flag cannot hold refuses the start in both. In
+        // `AUTO` a server of his named `bastion` would still merge with the
+        // hub entry, so that name refuses it too. The mode is the one of the
+        // digest.
+        let mode = tools.mode;
+        if mode == pb::ApprovalMode::Auto && names.iter().any(|name| name == HUB) {
+            return Err(Failed::new(HUB_NAME_TAKEN, "fix_on_host"));
+        }
+        let owner_servers = tools.servers_off(&names);
         let args = wire::chat_args_with_tools(
             &ChatArgs {
                 rest: &rest,
-                owner_servers: &names,
+                owner_servers: &owner_servers,
                 tool: &tool,
                 root: &root,
                 chat_id: &chat.chat_id,
@@ -391,11 +388,15 @@ impl Engine {
         let mut argv = vec![program.to_string_lossy().into_owned()];
         argv.extend(args);
         Ok(CodexPrep {
-            agent: agent.clone(),
-            argv,
-            cwd: folder,
-            env,
-            digest: tools.digest(),
+            program: Program {
+                agent: agent.clone(),
+                argv,
+                cwd: folder,
+                env,
+                digest: tools.digest(),
+                mode,
+            },
+            bastion_off: tools.bastion_off().cloned().collect(),
         })
     }
 
@@ -408,55 +409,19 @@ impl Engine {
     /// `process`, the line of 5.8 rule 6 with the first process of the
     /// chat, and `initialize`. The answer comes to `codex_frame`.
     pub(super) async fn codex_spawn(&self, chat: &Arc<Chat>, st: &mut State, prep: CodexPrep, token: u64) -> Result<(), Failed> {
-        let CodexPrep {
-            agent,
-            argv,
-            cwd,
-            env,
-            digest,
-        } = prep;
+        let CodexPrep { program, bastion_off } = prep;
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
-        let allowed = match self
-            .project_config_check(&workspace, &project, pb::AgentKind::Codex, &agent.name)
-            .await
-            .map_err(Failed::retry)?
-        {
-            Check::Plain => false,
-            Check::Allowed => true,
-            Check::Refused(failed) => return Err(failed),
-        };
+        let agent = &program.agent;
+        let allowed = self.config_allowed(&workspace, &project, pb::AgentKind::Codex, &agent.name).await?;
         self.pause_point("codex:spawn").await;
         if !self.start_holds(chat, st, token)? {
             return Err(Failed::stopped());
         }
-        self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
-        let (process, output) = match AgentProcess::start_command(&argv, &cwd, &env, &chat.chat_id) {
-            Ok(started) => started,
-            Err(error) => {
-                self.free_slot(&chat.chat_id);
-                // The message names the program by its path: the log only.
-                tracing::error!(%error, chat = %chat.chat_id, "a Codex process did not start");
-                return Err(Failed::new(
-                    format!("{} did not start. The log of the engine has the cause.", agent.name),
-                    "retry",
-                ));
-            }
-        };
-        let resume = !st.row.native_session_id.is_empty();
-        let first = !st.had_process;
-        let generation = match self.process_started(chat, st, process, output, String::new(), resume) {
-            Ok(generation) => generation,
-            Err(error) => {
-                // No conversation and no timer would ever end it: it is
-                // stopped, and its slot is free (E59 checker, finding 9).
-                self.begin_stop(chat, st, "stopped");
-                return Err(Failed::retry(error));
-            }
-        };
-        // CONTRACTS-4.md 10.6: what the tools put on its command line.
-        self.keep_digest(chat, st, digest).await;
-        if first {
+        let (generation, first) = self.run_program(chat, st, &program, String::new()).await?;
+        let mode = program.mode;
+        // The line of 5.8 rule 6 says that his servers are off: `ASK` only.
+        if first && mode != pb::ApprovalMode::Auto {
             self.notice(chat, st, pb::NoticeLevel::Info, SERVERS_OFF);
         }
         st.codex.run = Some(Conversation {
@@ -473,10 +438,12 @@ impl Engine {
             allowed_config: allowed,
             warned: HashSet::new(),
             server_stopped: false,
+            mode,
+            bastion_off,
         });
         tokio::spawn(self.clone().codex_init_timer(chat.clone(), generation));
         if let Err(error) = self
-            .codex_send(chat, st, "initialize", |id| wire::initialize(id, pitwall_core::BUILD))
+            .codex_send(chat, st, "initialize", |id| wire::initialize(id, bastion_core::BUILD))
             .await
         {
             self.begin_stop(chat, st, "stopped");
@@ -510,11 +477,11 @@ impl Engine {
     /// requests (5.2 to 5.5), the requests of the agent (5.8, 9.2) and the
     /// start notifications of the MCP servers (5.2 step 4, 5.8 rule 5).
     /// Nothing is written to a process that is being stopped.
-    pub(super) async fn codex_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded, line: &[u8]) {
-        let Ok(message) = serde_json::from_slice::<Value>(line) else {
+    pub(super) async fn codex_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded) {
+        let Some(message) = recorded.frame.as_ref() else {
             return;
         };
-        match rpc::shape(&message) {
+        match rpc::shape(message) {
             Shape::Result { id } => {
                 let id = rpc::id_text(id);
                 let result = message.get("result").cloned().unwrap_or(Value::Null);
@@ -526,7 +493,7 @@ impl Engine {
             }
             Shape::Request { id, .. } => {
                 let id = id.clone();
-                self.codex_agent_request(chat, st, &id, &message, recorded.approval).await;
+                self.codex_agent_request(chat, st, &id, message, recorded.approval).await;
             }
             Shape::Notification {
                 method: "mcpServer/startupStatus/updated",
@@ -554,16 +521,23 @@ impl Engine {
                     self.send_line(chat, st, &wire::initialized(), None).await?;
                     let (cwd, instruction) = self.codex_place(st)?;
                     let (model, thread) = (st.row.model.clone(), st.row.native_session_id.clone());
+                    let mode = st
+                        .codex
+                        .run
+                        .as_ref()
+                        .map_or(pb::ApprovalMode::Ask, |conversation| conversation.mode);
                     match resume {
                         true => {
                             self.codex_send(chat, st, "thread/resume", |id| {
-                                wire::thread_resume(id, &thread, &cwd, &model, &instruction)
+                                wire::thread_resume_with_mode(id, &thread, &cwd, &model, &instruction, mode)
                             })
                             .await
                         }
                         false => {
-                            self.codex_send(chat, st, "thread/start", |id| wire::thread_start(id, &cwd, &model, &instruction))
-                                .await
+                            self.codex_send(chat, st, "thread/start", |id| {
+                                wire::thread_start_with_mode(id, &cwd, &model, &instruction, mode)
+                            })
+                            .await
                         }
                     }
                 };
@@ -592,7 +566,7 @@ impl Engine {
                 conversation.threaded = true;
                 // A `ready` or a `failed` since the start of the process counts (5.2 step 4).
                 match conversation.hub {
-                    Some(_) => self.codex_ready(chat, st).await,
+                    Some(_) => self.process_ready(chat, st).await,
                     None => {
                         let generation = conversation.generation;
                         tokio::spawn(self.clone().codex_hub_timer(chat.clone(), generation));
@@ -640,17 +614,6 @@ impl Engine {
         ))
     }
 
-    /// The process is ready after step 4 of 5.2: the head of the queue is
-    /// delivered.
-    async fn codex_ready(&self, chat: &Arc<Chat>, st: &mut State) {
-        match st.run.as_mut() {
-            Some(run) if !run.ready && st.process.is_some() => run.ready = true,
-            _ => return,
-        }
-        self.set_slot(&chat.chat_id, Some(Instant::now()));
-        self.start_head(chat, st, false).await;
-    }
-
     /// A request of the agent (5.8). An approval of an open turn waits for
     /// the owner (9.1 rule 1: no time limit). An approval that the decoder
     /// did not take (no open turn: a `raw` event) is declined at once, and
@@ -691,12 +654,22 @@ impl Engine {
             if conversation.hub.is_none() {
                 conversation.hub = Some(ready);
                 if conversation.threaded {
-                    self.codex_ready(chat, st).await;
+                    self.process_ready(chat, st).await;
                 }
             }
             return;
         }
-        if conversation.allowed_config {
+        // CONTRACTS-12.md 9.6: in `AUTO` the owner's own servers are on,
+        // so one that starts is expected; one that he turned off in Bastion
+        // (9.4) falls under rule 5 as in `ASK`.
+        let off_in_bastion = conversation.bastion_off.contains(&name);
+        if conversation.mode == pb::ApprovalMode::Auto && !off_in_bastion {
+            return;
+        }
+        // 5.10: an allowed project config makes a server that starts a
+        // warning, but never one turned off in Bastion (card E1203d): a file
+        // of the project must not turn on again what the owner turned off.
+        if conversation.allowed_config && !off_in_bastion {
             if conversation.warned.insert(name.clone()) {
                 let text = format!("The MCP server {name} of the project's Codex config started in this chat.");
                 self.notice(chat, st, pb::NoticeLevel::Warning, &text);
@@ -811,7 +784,7 @@ impl Engine {
             conversation.hub = Some(false);
         }
         self.notice_with(&chat, &mut st, pb::NoticeLevel::Error, HUB_NOT_READY, "retry", "");
-        self.codex_ready(&chat, &mut st).await;
+        self.process_ready(&chat, &mut st).await;
         self.publish_chat(&mut st);
     }
 
@@ -1120,7 +1093,7 @@ impl Engine {
         argv.extend(wire::side_args(&rest, provider_of(agent)));
         // The environment of 5.1 for the account, with no workspace (5.9).
         let env = chat_env(&engine_env(), agent, &self.inner.options.home, account, &[], &[]);
-        let mut side = Side::start_command(&argv, &folder, &env, pitwall_core::BUILD, self.agent_waits().probe)
+        let mut side = Side::start_command(&argv, &folder, &env, bastion_core::BUILD, self.agent_waits().probe)
             .await
             .map_err(|error| error.to_string())?;
         let answer = match ask {
@@ -1174,7 +1147,7 @@ mod tests {
         let args = wire::chat_args(&ChatArgs {
             rest: &[],
             owner_servers: &["alpha".to_string()],
-            tool: "/t/pitwall",
+            tool: "/t/bastion",
             root: "/r",
             chat_id: "c",
             profile: &[],
@@ -1183,9 +1156,9 @@ mod tests {
         .expect("args");
         let table = r#"{":minimal" = "read", "/g" = "write"}"#;
         let profile = [
-            format!("permissions.pitwall.filesystem={table}"),
-            "permissions.pitwall.network.enabled=false".to_string(),
-            "default_permissions=\"pitwall\"".to_string(),
+            format!("permissions.bastion.filesystem={table}"),
+            "permissions.bastion.network.enabled=false".to_string(),
+            "default_permissions=\"bastion\"".to_string(),
         ];
         let joined = with_profile(args.clone(), &profile).expect("the three flags");
         assert_eq!(joined.len(), args.len());
@@ -1193,14 +1166,14 @@ mod tests {
         assert_eq!(
             joined
                 .iter()
-                .filter(|arg| arg.starts_with("permissions.pitwall.filesystem="))
+                .filter(|arg| arg.starts_with("permissions.bastion.filesystem="))
                 .count(),
             1
         );
         // Flags in another shape: no command line rather than a wrong one.
         let other = [
             profile[0].clone(),
-            "permissions.pitwall.network.enabled=true".to_string(),
+            "permissions.bastion.network.enabled=true".to_string(),
             profile[2].clone(),
         ];
         assert!(with_profile(args, &other).is_none());
@@ -1266,11 +1239,11 @@ mod tests {
     #[test]
     fn e59_the_program_of_an_agent() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let paths = pitwall_core::Paths::new(dir.path());
+        let paths = bastion_core::Paths::new(dir.path());
         std::fs::create_dir_all(paths.state()).expect("state");
         let agent = pb::Agent {
             agent_id: "codex-local".to_string(),
-            command: vec!["no-such-program-of-pitwall".to_string()],
+            command: vec!["no-such-program-of-bastion".to_string()],
             ..Default::default()
         };
         assert_eq!(program_of(&paths, &agent), None);

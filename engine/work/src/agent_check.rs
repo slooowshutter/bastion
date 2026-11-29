@@ -16,18 +16,20 @@ use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     AGENT_STATUS_FRESH, AGENT_STATUS_WAIT, CODEX_TESTED_VERSION, EVENT_NAME_MAX_BYTES, OPENCODE_TESTED_VERSION, TOOL_OUTPUT_MAX_BYTES,
 };
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
 use crate::engine::Engine;
+use crate::helpers::Group;
+use crate::helpers::lock;
 
 /// The program of an agent (3.4), in this order:
 ///
@@ -42,10 +44,17 @@ use crate::engine::Engine;
 /// `None` when none of the three gives a program (`settings` `None`: the
 /// file is not there or not JSON; `path` `None`: no `PATH`). The paths of 1
 /// and 2 are given as they are written: whether they run is `found` of
-/// `agent_status`. `command0` is `command[0]` of the entry: a name with no
-/// `/` (3.1); an empty `command0` finds nothing in the `PATH`.
+/// `agent_status`. One that is not absolute is skipped: it would be looked
+/// up from the folder of the engine or of a project. `command0` is
+/// `command[0]` of the entry: a name with no `/` (3.1); an empty `command0`
+/// finds nothing in the `PATH`.
 pub fn find_program(agent_id: &str, command0: &str, settings: Option<&Value>, path: Option<&OsStr>) -> Option<PathBuf> {
-    let named = |value: Option<&Value>| value.and_then(Value::as_str).filter(|text| !text.is_empty()).map(PathBuf::from);
+    let named = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .filter(|program| program.is_absolute())
+    };
     if let Some(settings) = settings {
         if let Some(program) = named(settings.get("agent_paths").and_then(|paths| paths.get(agent_id))) {
             return Some(program);
@@ -261,8 +270,9 @@ pub async fn agent_status(
 
 /// `found` of `agent_status`: an absolute path (a relative one would run
 /// from another folder than the one that was looked at) to a regular file,
-/// after links, with an execute bit.
-async fn is_found(agent_id: &str, program: &Path) -> bool {
+/// after links, with an execute bit. The login line of `open_agent_login`
+/// names a program only when it is found so.
+pub(crate) async fn is_found(agent_id: &str, program: &Path) -> bool {
     if !program.is_absolute() {
         tracing::warn!(agent = %agent_id, program = %program.display(), "the program of an agent is not an absolute path");
         return false;
@@ -315,7 +325,7 @@ async fn run_check(
             return None;
         }
     };
-    let pid = child.id();
+    let mut group = Group::of(&child);
     let stdout = child.stdout.take();
     let ended = tokio::time::timeout(wait, async {
         let line = match stdout {
@@ -326,17 +336,17 @@ async fn run_check(
     })
     .await;
     match ended {
-        Ok((line, Ok(status))) => Some((status, line)),
+        Ok((line, Ok(status))) => {
+            group.ended();
+            Some((status, line))
+        }
         Ok((_, Err(error))) => {
+            group.ended();
             tracing::warn!(agent = %agent_id, command = %what, %error, "a command of check_agent could not be waited for");
             None
         }
         Err(_) => {
-            if let Some(group) = pid.and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
-                && let Err(error) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-            {
-                tracing::warn!(agent = %agent_id, command = %what, %error, "a command of check_agent could not be killed at its limit");
-            }
+            group.kill();
             tracing::warn!(agent = %agent_id, command = %what, wait_ms = wait.as_millis() as u64, "a command of check_agent did not end in time");
             None
         }
@@ -396,7 +406,7 @@ impl StatusCache {
     pub fn get(&self, agent: &pb::Agent, account: &str, now: Instant) -> Option<pb::AgentStatus> {
         // A panic with the lock held cannot leave half an entry: the map
         // is still right.
-        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = lock(&self.kept);
         kept.get(&(agent.agent_id.clone(), account.to_string()))
             .filter(|kept| kept.agent == *agent && now.saturating_duration_since(kept.at) < AGENT_STATUS_FRESH)
             .map(|kept| kept.status.clone())
@@ -406,7 +416,7 @@ impl StatusCache {
     /// `status.account`, put at `now`. It replaces the one kept for the same
     /// `agent_id` and account.
     pub fn put(&self, agent: &pb::Agent, status: pb::AgentStatus, now: Instant) {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = lock(&self.kept);
         // What is no longer fresh goes, so the map holds only what can answer.
         kept.retain(|_, old| now.saturating_duration_since(old.at) < AGENT_STATUS_FRESH);
         let key = (agent.agent_id.clone(), status.account.clone());
@@ -428,23 +438,6 @@ pub fn engine_env() -> Vec<(String, String)> {
     std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .collect()
-}
-
-/// `state/settings.json`, parsed. A file that is not there, or that is not
-/// JSON, is `None`: never an error of the command (the second one is in the
-/// log).
-pub(crate) async fn read_settings(file: &Path) -> Option<Value> {
-    let raw = match tokio::fs::read(file).await {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => {
-            tracing::warn!(file = %file.display(), %error, "the settings file cannot be read");
-            return None;
-        }
-    };
-    serde_json::from_slice(&raw)
-        .inspect_err(|error| tracing::warn!(file = %file.display(), %error, "the settings file is not JSON"))
-        .ok()
 }
 
 impl Engine {
@@ -477,18 +470,27 @@ impl Engine {
         if let Some(status) = self.inner.agent_status.get(&agent, &account, Instant::now()) {
             return Ok(status);
         }
-        let settings = read_settings(&self.inner.options.paths.settings_file()).await;
-        let agent_id = agent.agent_id.clone();
-        let command0 = agent.command.first().cloned().unwrap_or_default();
-        let path = std::env::var_os("PATH");
-        let program = tokio::task::spawn_blocking(move || find_program(&agent_id, &command0, settings.as_ref(), path.as_deref()))
-            .await
-            .map_err(|error| EngineError::internal("the search for the program of an agent", error))?;
+        let program = self.program_of(&agent).await?;
         let home = &self.inner.options.home;
         let env = agent_env(&engine_env(), &agent, home, &account);
         let status = agent_status(&agent, &account, program.as_deref(), &env, home, AGENT_STATUS_WAIT).await;
         self.inner.agent_status.put(&agent, status.clone(), Instant::now());
         Ok(status)
+    }
+
+    /// `find_program` of `agent` with the settings file and the `PATH` of
+    /// now, off the runtime. `check_agent` and `open_agent_login` look with it.
+    pub(crate) async fn program_of(&self, agent: &pb::Agent) -> Result<Option<PathBuf>, EngineError> {
+        let paths = self.inner.options.paths.clone();
+        let agent_id = agent.agent_id.clone();
+        let command0 = agent.command.first().cloned().unwrap_or_default();
+        let path = std::env::var_os("PATH");
+        tokio::task::spawn_blocking(move || {
+            let settings = crate::chats::engine_settings(&paths);
+            find_program(&agent_id, &command0, settings.as_ref(), path.as_deref())
+        })
+        .await
+        .map_err(|error| EngineError::internal("the search for the program of an agent", error))
     }
 
     /// Step 2 of `check_agent`: whether `agent` takes `account` (13.1).
@@ -516,9 +518,9 @@ impl Engine {
 mod tests {
     use std::sync::Arc;
 
-    use pitwall_core::Paths;
-    use pitwall_store::{SharedStore, Store};
-    use pitwall_term::registry::{Registry, RegistryOptions};
+    use bastion_core::Paths;
+    use bastion_store::{SharedStore, Store};
+    use bastion_term::registry::{Registry, RegistryOptions};
     use serde_json::json;
 
     use super::*;
@@ -538,6 +540,26 @@ mod tests {
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
         std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write");
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+
+    /// The check of "chats": a path of the settings that is not absolute
+    /// is skipped, so it is never looked up from the folder of a project;
+    /// the `PATH` is then searched.
+    #[test]
+    fn fix_agents_engine_a_relative_program_of_the_settings_is_skipped() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        script(&dir.path().join("claude"), "exit 0");
+        let relative = json!({"agent_paths": {"claude": "bin/claude"}, "claude_path": "./claude"});
+        assert_eq!(find_program("claude", "claude", Some(&relative), None), None);
+        assert_eq!(
+            find_program("claude", "claude", Some(&relative), Some(dir.path().as_os_str())),
+            Some(dir.path().join("claude"))
+        );
+        let absolute = json!({"agent_paths": {"claude": "bin/claude"}, "claude_path": "/opt/claude"});
+        assert_eq!(
+            find_program("claude", "claude", Some(&absolute), None),
+            Some(PathBuf::from("/opt/claude"))
+        );
     }
 
     #[test]
@@ -603,10 +625,10 @@ mod tests {
     fn e61_chat_env_of_codex_drops_the_codex_variables_of_the_engine() {
         let mut codex = entry("codex", pb::AgentKind::Codex, "codex");
         codex.env = vec![pb::AgentEnv {
-            name: "PITWALL_WORKSPACE".into(),
+            name: "BASTION_WORKSPACE".into(),
             value: "entry".into(),
         }];
-        let workspace = pairs(&[("PITWALL_PORT", "4010"), ("LANG", "C"), ("PITWALL_WORKSPACE", "w")]);
+        let workspace = pairs(&[("BASTION_PORT", "4010"), ("LANG", "C"), ("BASTION_WORKSPACE", "w")]);
         let home = Path::new("/home/ana");
         let env = chat_env(&planted_engine(), &codex, home, "b", &workspace, &[]);
         assert_eq!(
@@ -620,9 +642,9 @@ mod tests {
                 ("OPENCODE_CONFIG_CONTENT", "{\"mcp\":{}}"),
                 ("opencode_lower", "kept: names compare with their case"),
                 ("HOME", "/home/ana"),
-                ("PITWALL_PORT", "4010"),
+                ("BASTION_PORT", "4010"),
                 ("LANG", "C"),
-                ("PITWALL_WORKSPACE", "entry"),
+                ("BASTION_WORKSPACE", "entry"),
                 ("CODEX_HOME", "/home/ana/.codex-b"),
             ])
         );
@@ -649,11 +671,11 @@ mod tests {
                 value: "1".into(),
             },
             pb::AgentEnv {
-                name: "PITWALL_WORKSPACE".into(),
+                name: "BASTION_WORKSPACE".into(),
                 value: "entry".into(),
             },
         ];
-        let workspace = pairs(&[("PITWALL_WORKSPACE", "w"), ("HOME", "/home/ws")]);
+        let workspace = pairs(&[("BASTION_WORKSPACE", "w"), ("HOME", "/home/ws")]);
         let content = pairs(&[("OPENCODE_CONFIG_CONTENT", "{\"permission\":{}}")]);
         let env = chat_env(&planted_engine(), &opencode, Path::new("/home/ana"), "a", &workspace, &content);
         assert_eq!(
@@ -669,7 +691,7 @@ mod tests {
                 ("LANG", "fr"),
                 ("HOME", "/home/ws"),
                 ("LOG", "1"),
-                ("PITWALL_WORKSPACE", "entry"),
+                ("BASTION_WORKSPACE", "entry"),
                 ("OPENCODE_CONFIG_CONTENT", "{\"permission\":{}}"),
             ])
         );
@@ -689,11 +711,11 @@ mod tests {
         let program = dir.path().join("codex");
         script(&program, "env > env.txt; read line");
         let codex = entry("codex", pb::AgentKind::Codex, "codex");
-        let workspace = pairs(&[("PITWALL_WORKSPACE", "lima")]);
+        let workspace = pairs(&[("BASTION_WORKSPACE", "lima")]);
         let env = chat_env(&planted_engine(), &codex, dir.path(), "b", &workspace, &[]);
         let argv = [program.to_string_lossy().into_owned(), "app-server".to_string()];
         let (mut process, mut output) =
-            pitwall_agent::claude::driver::AgentProcess::start_command(&argv, dir.path(), &env, "test").expect("started");
+            bastion_agent::claude::driver::AgentProcess::start_command(&argv, dir.path(), &env, "test").expect("started");
         let file = dir.path().join("env.txt");
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while !std::fs::read_to_string(&file).is_ok_and(|text| text.contains("CODEX_HOME")) {
@@ -703,7 +725,7 @@ mod tests {
         process.stop().await;
         while output.recv().await.is_some() {}
         let text = std::fs::read_to_string(&file).expect("env");
-        assert!(text.lines().any(|line| line == "PITWALL_WORKSPACE=lima"), "{text}");
+        assert!(text.lines().any(|line| line == "BASTION_WORKSPACE=lima"), "{text}");
         let codex_lines: Vec<String> = text.lines().filter(|line| line.starts_with("CODEX_")).map(str::to_string).collect();
         assert_eq!(codex_lines, [format!("CODEX_HOME={}", dir.path().join(".codex-b").display())]);
     }
@@ -747,7 +769,7 @@ mod tests {
             let store = store.lock().expect("the store");
             let mut organization = store.first_organization().expect("an organization");
             organization.accounts.push(pb::AgentAccount {
-                account_id: pitwall_protocol::ids::new_id(),
+                account_id: bastion_protocol::ids::new_id(),
                 agent: "claude".into(),
                 name: "b".into(),
             });

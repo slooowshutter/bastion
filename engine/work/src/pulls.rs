@@ -21,21 +21,23 @@
 //!
 //! `github_repo` is the lead's and is written: the `git:` stream needs it.
 //! Every other function is a stub of card E44.
+//!
+//! Part 17 (CONTRACTS-17.md 8.2), card E1711: `round_with_reviews`, the
+//! round of the `git:` loops, also reads the review of each watched branch.
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{CHECKS_MAX, PR_BODY_MAX_BYTES, PR_LIST_MAX, PR_TITLE_MAX, PUSH_TIMEOUT, TOOL_TIMEOUT};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{CheckState, ErrorCode, PullRequestState};
+use bastion_core::EngineError;
+use bastion_core::limits::{CHECKS_MAX, PR_BODY_MAX_BYTES, PR_LIST_MAX, PR_TITLE_MAX, PUSH_TIMEOUT, TOOL_TIMEOUT};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{CheckState, ErrorCode, PullRequestState};
 use serde_json::Value;
 
 use crate::git::Env;
-use crate::tools::{ToolRun, Tools, run, run_to_file};
+use crate::tools::{ToolRun, Tools, run, run_to_vec};
 
 /// 5.2: origin has commits that the branch does not have. The code is
 /// `FAILED_PRECONDITION`: the app offers "Push with force" by the code.
@@ -65,10 +67,7 @@ pub const GH_FAILED: &str = "gh failed";
 
 /// The start of the name of the body file of `gh pr create`, in `tmp`. The
 /// whole name is this plus a new UUID.
-const BODY_PREFIX: &str = "pitwall-pr-";
-
-/// The start of the name of a file that holds an output of `gh`, in `tmp`.
-const OUTPUT_PREFIX: &str = "pitwall-gh-";
+const BODY_PREFIX: &str = "bastion-pr-";
 
 /// `TOOL_FAILED` with one of the fixed texts.
 fn failed(text: &str) -> EngineError {
@@ -120,23 +119,19 @@ async fn gh_run(tools: &Tools, args: &[&str], cwd: &Path, env: &Env) -> Result<T
     gh_answer(run(&tools.gh, args, cwd, env, TOOL_TIMEOUT).await)
 }
 
-/// One run of `gh` written to a new file of `dir` (`run_to_file`: the
-/// answer can be long), whose text is the answer. The file is removed in
-/// every case, also when the run fails. Pure of GitHub.
-async fn gh_to_file(tools: &Tools, args: &[&str], cwd: &Path, env: &Env, dir: &Path) -> Result<String, EngineError> {
-    let path = dir.join(format!("{OUTPUT_PREFIX}{}", new_id()));
-    let outcome = run_to_file(&tools.gh, args, cwd, env, TOOL_TIMEOUT, &path).await;
-    let answer = match gh_answer(outcome) {
-        Ok(_) => std::fs::read_to_string(&path).map_err(|error| {
-            tracing::warn!(%error, "the output of gh could not be read");
-            failed(GH_FAILED)
-        }),
-        Err(error) => Err(error),
+/// One run of `gh` whose whole stdout (`run_to_vec`: the answer can be
+/// long) is the answer, as text. Pure of GitHub.
+async fn gh_whole(tools: &Tools, args: &[&str], cwd: &Path, env: &Env) -> Result<String, EngineError> {
+    let outcome = run_to_vec(&tools.gh, args, cwd, env, TOOL_TIMEOUT).await;
+    let (run, printed) = match outcome {
+        Ok((run, printed)) => (Ok(run), printed),
+        Err(error) => (Err(error), Vec::new()),
     };
-    if let Err(error) = std::fs::remove_file(&path) {
-        tracing::warn!(%error, "the output file of gh could not be removed");
-    }
-    answer
+    gh_answer(run)?;
+    String::from_utf8(printed).map_err(|error| {
+        tracing::warn!(%error, "the output of gh is not UTF-8");
+        failed(GH_FAILED)
+    })
 }
 
 /// The origin rule of 5.1: `<owner>/<name>` of an origin that is a GitHub
@@ -544,11 +539,11 @@ pub struct Place<'a> {
 ///    in `place.worktree`, with `crate::tools::run` and `TOOL_TIMEOUT`.
 /// 2. `pull_requests_of` of its output; the entry of `place.branch`. None:
 ///    `Ok(None)`.
-/// 3. Else its checks: `gh pr view <number> --repo <repo> --json statusCheckRollup`
-///    with `run_to_file` into a new file `<tmp>/<OUTPUT_PREFIX><uuid>`
-///    (the output can be long; `pitwall_protocol::ids::new_id`), then
+/// 3. Else its checks: `gh pr view <number> --repo <repo> --json statusCheckRollup,mergeable`
+///    read whole with `run_to_vec` (the output can be long), then
 ///    `checks_of`. They fill `checks`, `checks_passed`, `checks_failed` and
-///    `checks_pending` of the pull request.
+///    `checks_pending` of the pull request, and `conflicts_of` fills
+///    `conflicts` (CONTRACTS-6.md 5.6).
 ///
 /// **A run of `gh` that fails**, here and in every function below:
 /// `TOOL_FAILED` with the message `gh_error(status, stderr)` when it ended
@@ -579,12 +574,11 @@ pub async fn open_pull_request(place: Place<'_>) -> Result<Option<pb::PullReques
         return Ok(None);
     };
     let number = pull_request.number.to_string();
-    let json = gh_to_file(
+    let json = gh_whole(
         place.tools,
-        &["pr", "view", &number, "--repo", place.repo, "--json", "statusCheckRollup"],
+        &["pr", "view", &number, "--repo", place.repo, "--json", "statusCheckRollup,mergeable"],
         place.worktree,
         place.env,
-        place.tmp,
     )
     .await?;
     let (checks, counts) = checks_of(&json)?;
@@ -592,6 +586,7 @@ pub async fn open_pull_request(place: Place<'_>) -> Result<Option<pb::PullReques
     pull_request.checks_passed = counts.passed;
     pull_request.checks_failed = counts.failed;
     pull_request.checks_pending = counts.pending;
+    pull_request.conflicts = conflicts_of(&json, pull_request.state);
     Ok(Some(pull_request))
 }
 
@@ -693,8 +688,8 @@ pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::Pul
 ///    start with `https://` and end with `/pull/<digits>`, and the digits
 ///    are the number, above 0. Anything else: `TOOL_FAILED` with
 ///    `GH_FAILED`.
-/// 7. **The read back**: `gh pr view <number> --repo <repo> --json number,url,state,isDraft,statusCheckRollup`
-///    with `run_to_file` into `tmp`. The answer is built from that one
+/// 7. **The read back**: `gh pr view <number> --repo <repo> --json number,url,state,isDraft,statusCheckRollup,mergeable`
+///    read whole with `run_to_vec`. The answer is built from that one
 ///    object: `number`, `url` and the state by the rules of
 ///    `pull_requests_of`, the checks and the counts by `checks_of`.
 ///    `existed` is false. When this read fails after the pull request was
@@ -718,23 +713,9 @@ pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draf
     }
 
     let body_file = place.tmp.join(format!("{BODY_PREFIX}{}", new_id()));
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&body_file)
-    {
-        Ok(mut file) => {
-            if let Err(error) = file.write_all(body.as_bytes()) {
-                tracing::warn!(%error, "the body of a pull request could not be written");
-                let _ = std::fs::remove_file(&body_file);
-                return Err(failed(GH_FAILED));
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, "the body of a pull request could not be made");
-            return Err(failed(GH_FAILED));
-        }
+    if let Err(error) = crate::helpers::write_new(&body_file, 0o600, |file| file.write_all(body.as_bytes())) {
+        tracing::warn!(%error, "the body of a pull request could not be written");
+        return Err(failed(GH_FAILED));
     }
 
     let body_path = body_file.to_string_lossy().into_owned();
@@ -766,7 +747,7 @@ pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draf
         return Err(failed(GH_FAILED));
     };
     let number_text = number.to_string();
-    let json = match gh_to_file(
+    let json = match gh_whole(
         place.tools,
         &[
             "pr",
@@ -775,11 +756,10 @@ pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draf
             "--repo",
             place.repo,
             "--json",
-            "number,url,state,isDraft,statusCheckRollup",
+            "number,url,state,isDraft,statusCheckRollup,mergeable",
         ],
         place.worktree,
         place.env,
-        place.tmp,
     )
     .await
     {
@@ -867,44 +847,91 @@ fn number_from_create(output: &str) -> Option<u32> {
 }
 
 /// Builds the answer of 5.3 step 7 from the object that
-/// `gh pr view … --json number,url,state,isDraft,statusCheckRollup` prints.
-/// Pure.
+/// `gh pr view … --json number,url,state,isDraft,statusCheckRollup,mergeable`
+/// prints. Pure.
 fn view_pull_request(json: &str) -> Result<pb::PullRequest, EngineError> {
     let value: Value = serde_json::from_str(json).map_err(|_| failed(GH_FAILED))?;
     let object = value.as_object().ok_or_else(|| failed(GH_FAILED))?;
     let number = number_of(object.get("number")).ok_or_else(|| failed(GH_FAILED))?;
     let (checks, counts) = checks_of(json)?;
     let is_draft = object.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+    let state = state_of(object.get("state").and_then(Value::as_str), is_draft);
     Ok(pb::PullRequest {
         existed: false,
         number,
         url: safe_url(object.get("url")),
-        state: state_of(object.get("state").and_then(Value::as_str), is_draft),
+        state,
         checks,
         checks_passed: counts.passed,
         checks_failed: counts.failed,
         checks_pending: counts.pending,
+        conflicts: conflicts_of(json, state),
+        // The read back asks for no review (its arguments are those of 5.3
+        // step 7): the next round of the `git:` loops reads it
+        // (`round_with_reviews`), and `Engine::pushed` keeps the last one.
+        review_decision: String::new(),
+        merge_state: String::new(),
     })
+}
+
+/// The words of `reviewDecision` that `PullRequest.review_decision` takes
+/// (CONTRACTS-17.md 6.1).
+const REVIEW_DECISIONS: [&str; 3] = ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"];
+
+/// The words of GitHub's `MergeStateStatus` that `PullRequest.merge_state`
+/// takes (GitHub's GraphQL reference, enum `MergeStateStatus`).
+const MERGE_STATES: [&str; 8] = ["BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNKNOWN", "UNSTABLE"];
+
+/// CONTRACTS-17.md 8.2: `reviewDecision` and `mergeStateStatus` of the
+/// object that `gh pr view` printed, as (`review_decision`, `merge_state`).
+/// A word that GitHub does not list, no value (`gh` prints an empty text
+/// for none), or an output that cannot be read: an empty text, so no other
+/// text of GitHub reaches a client. Pure.
+fn review_of(json: &str) -> (String, String) {
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(json) else {
+        return (String::new(), String::new());
+    };
+    let word = |key: &str, known: &[&str]| {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|word| known.contains(word))
+            .unwrap_or("")
+            .to_string()
+    };
+    (word("reviewDecision", &REVIEW_DECISIONS), word("mergeStateStatus", &MERGE_STATES))
+}
+
+/// CONTRACTS-6.md 5.6 rule 2: true when `mergeable` of the object that
+/// `gh pr view` printed is `CONFLICTING` and the PR is open or a draft.
+/// `UNKNOWN` (GitHub has not computed it yet), no value, or an output that
+/// cannot be read: false, so a doubt never asks the agent for a merge of
+/// the base. Pure.
+fn conflicts_of(json: &str, state: i32) -> bool {
+    let open = state == PullRequestState::Open as i32 || state == PullRequestState::Draft as i32;
+    open && serde_json::from_str::<Value>(json)
+        .ok()
+        .and_then(|value| value.get("mergeable").and_then(Value::as_str).map(|word| word == "CONFLICTING"))
+        .unwrap_or(false)
 }
 
 /// One round of 5.4 for one project: its pull requests, by branch.
 ///
 /// `main` is the main folder of the project: `gh` runs in it, with `env`
 /// (the environment of the project: its login). `branches` are the
-/// branches of the workspaces that a client watches now. `tmp` is a folder
-/// that exists.
+/// branches of the workspaces that a client watches now. `_tmp` is not used
+/// any more: no output goes through a file.
 ///
 /// 1. **The list**: `gh pr list --repo <repo> --state all --limit <PR_LIST_MAX> --json number,url,state,isDraft,headRefName,isCrossRepository,updatedAt`,
-///    with `run_to_file` into a new file `<tmp>/<OUTPUT_PREFIX><uuid>` and
-///    `TOOL_TIMEOUT`. `pull_requests_of` of the file gives the answer.
+///    read whole with `run_to_vec` and `TOOL_TIMEOUT`. `pull_requests_of` of
+///    it gives the answer.
 /// 2. **The checks**, for each branch of `branches` that has a pull request
 ///    in the answer, one after the other:
-///    `gh pr view <number> --repo <repo> --json statusCheckRollup`, with
-///    `run_to_file` too, then `checks_of`. They fill `checks`,
+///    `gh pr view <number> --repo <repo> --json statusCheckRollup,mergeable`, with
+///    `run_to_vec` too, then `checks_of`. They fill `checks`,
 ///    `checks_passed`, `checks_failed` and `checks_pending` of that pull
 ///    request. The pull request of a branch that is not in `branches`
 ///    stays with no checks.
-/// 3. Every file of `tmp` is removed before the function returns.
 ///
 /// The first run that fails ends the round with its error (the rule of
 /// `open_pull_request`): the caller keeps the old state and shows the
@@ -915,10 +942,85 @@ pub async fn round(
     env: &Env,
     repo: &str,
     branches: &[String],
-    tmp: &Path,
+    _tmp: &Path,
 ) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
+    let mut by_branch = listed(tools, main, env, repo).await?;
+    for branch in branches {
+        let Some(pull_request) = by_branch.get_mut(branch) else {
+            continue;
+        };
+        let json = viewed(tools, main, env, repo, pull_request.number, ROUND_VIEW).await?;
+        fill(pull_request, &json)?;
+    }
+    Ok(by_branch)
+}
+
+/// What `round` asks of each watched branch (5.4 rule 2).
+const ROUND_VIEW: &str = "statusCheckRollup,mergeable";
+
+/// What the round of the `git:` loops asks of each watched branch: also its
+/// review (CONTRACTS-17.md 8.2), in the same run of `gh`, so a round costs
+/// no run more for it.
+const REVIEW_VIEW: &str = "statusCheckRollup,mergeable,reviewDecision,mergeStateStatus";
+
+/// Part 17 (CONTRACTS-17.md 8.2), card E1711: the round of the `git:`
+/// loops of the engine. `round` stays as CONTRACTS-6.md 5.4 says it, word
+/// for word, as its acceptance test holds. Here, in the same steps:
+///
+/// - The view of a branch also asks for `reviewDecision` and
+///   `mergeStateStatus`, which fill `review_decision` and `merge_state`
+///   (`review_of`).
+/// - Only an open pull request (or a draft, or one of a state that has no
+///   name) is viewed at each round. A merged or closed one keeps the view
+///   that `known` (the answer of the last round) has of it, the same number
+///   in the same state; with none it is viewed once. Every watched
+///   workspace has its branch here, and the open pull requests are few:
+///   the rounds cost GitHub little.
+/// - The answer holds only the branches of `branches`, each one viewed: a
+///   pull request whose checks were never read is left out rather than
+///   shown with no check.
+pub(crate) async fn round_with_reviews(
+    tools: &Tools,
+    main: &Path,
+    env: &Env,
+    repo: &str,
+    branches: &[String],
+    known: &HashMap<String, pb::PullRequest>,
+    _tmp: &Path,
+) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
+    let listed = listed(tools, main, env, repo).await?;
+    let mut by_branch = HashMap::new();
+    for branch in branches {
+        let Some(mut pull_request) = listed.get(branch).cloned() else {
+            continue;
+        };
+        if by_branch.contains_key(branch) {
+            continue;
+        }
+        let finished = [PullRequestState::Merged as i32, PullRequestState::Closed as i32].contains(&pull_request.state);
+        match known.get(branch) {
+            Some(old) if finished && old.number == pull_request.number && old.state == pull_request.state => {
+                pull_request = pb::PullRequest {
+                    existed: false,
+                    url: pull_request.url,
+                    ..old.clone()
+                };
+            }
+            _ => {
+                let json = viewed(tools, main, env, repo, pull_request.number, REVIEW_VIEW).await?;
+                fill(&mut pull_request, &json)?;
+            }
+        }
+        by_branch.insert(branch.clone(), pull_request);
+    }
+    Ok(by_branch)
+}
+
+/// Step 1 of `round`: the pull requests of the project, by branch, with no
+/// checks.
+async fn listed(tools: &Tools, main: &Path, env: &Env, repo: &str) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
     let limit = PR_LIST_MAX.to_string();
-    let json = gh_to_file(
+    let json = gh_whole(
         tools,
         &[
             "pr",
@@ -934,37 +1036,53 @@ pub async fn round(
         ],
         main,
         env,
-        tmp,
     )
     .await?;
-    let mut by_branch = pull_requests_of(&json)?;
-    for branch in branches {
-        let Some(number) = by_branch.get(branch).map(|pull_request| pull_request.number) else {
-            continue;
-        };
-        let number = number.to_string();
-        let checks_json = gh_to_file(
-            tools,
-            &["pr", "view", &number, "--repo", repo, "--json", "statusCheckRollup"],
-            main,
-            env,
-            tmp,
-        )
-        .await?;
-        let (checks, counts) = checks_of(&checks_json)?;
-        if let Some(pull_request) = by_branch.get_mut(branch) {
-            pull_request.checks = checks;
-            pull_request.checks_passed = counts.passed;
-            pull_request.checks_failed = counts.failed;
-            pull_request.checks_pending = counts.pending;
-        }
-    }
-    Ok(by_branch)
+    pull_requests_of(&json)
+}
+
+/// `gh pr view <number> --repo <repo> --json <fields>`: what it printed.
+async fn viewed(tools: &Tools, main: &Path, env: &Env, repo: &str, number: u32, fields: &str) -> Result<String, EngineError> {
+    let number = number.to_string();
+    gh_whole(tools, &["pr", "view", &number, "--repo", repo, "--json", fields], main, env).await
+}
+
+/// Step 2 of `round`: the checks, `conflicts` and the review of a pull
+/// request, from what its view printed.
+fn fill(pull_request: &mut pb::PullRequest, json: &str) -> Result<(), EngineError> {
+    let (checks, counts) = checks_of(json)?;
+    pull_request.checks = checks;
+    pull_request.checks_passed = counts.passed;
+    pull_request.checks_failed = counts.failed;
+    pull_request.checks_pending = counts.pending;
+    pull_request.conflicts = conflicts_of(json, pull_request.state);
+    (pull_request.review_decision, pull_request.merge_state) = review_of(json);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e44c_conflicts_only_for_an_open_pr_that_github_calls_conflicting() {
+        let open = PullRequestState::Open as i32;
+        let draft = PullRequestState::Draft as i32;
+        assert!(conflicts_of(r#"{"mergeable":"CONFLICTING","statusCheckRollup":[]}"#, open));
+        assert!(conflicts_of(r#"{"mergeable":"CONFLICTING"}"#, draft));
+        for json in [
+            r#"{"mergeable":"MERGEABLE"}"#,
+            r#"{"mergeable":"UNKNOWN"}"#,
+            r#"{"mergeable":null}"#,
+            "{}",
+            "not json",
+        ] {
+            assert!(!conflicts_of(json, open), "{json}");
+        }
+        for state in [PullRequestState::Merged, PullRequestState::Closed, PullRequestState::Unspecified] {
+            assert!(!conflicts_of(r#"{"mergeable":"CONFLICTING"}"#, state as i32));
+        }
+    }
 
     #[test]
     fn e44_the_push_of_a_branch_is_a_list_of_arguments() {
@@ -1074,5 +1192,31 @@ mod tests {
         // A run that did not start is not a time limit.
         let error = EngineError::new(ErrorCode::ToolFailed, "gh pr create did not start: no such file");
         assert_eq!(gh_failure(&error).message, GH_FAILED);
+    }
+
+    /// CONTRACTS-17.md 8.2: the two words of GitHub, and only the words it lists.
+    #[test]
+    fn e1711_the_review_and_the_merge_state_are_words_that_github_lists() {
+        let both = r#"{"statusCheckRollup":[],"reviewDecision":"CHANGES_REQUESTED","mergeStateStatus":"BEHIND"}"#;
+        assert_eq!(review_of(both), ("CHANGES_REQUESTED".to_string(), "BEHIND".to_string()));
+        for word in REVIEW_DECISIONS {
+            let json = serde_json::json!({ "reviewDecision": word }).to_string();
+            assert_eq!(review_of(&json), (word.to_string(), String::new()));
+        }
+        for word in MERGE_STATES {
+            let json = serde_json::json!({ "mergeStateStatus": word }).to_string();
+            assert_eq!(review_of(&json), (String::new(), word.to_string()));
+        }
+        // None (gh prints an empty text), another word, another kind, no JSON.
+        for json in [
+            r#"{"reviewDecision":"","mergeStateStatus":""}"#,
+            r#"{"reviewDecision":"approved","mergeStateStatus":"<b>CLEAN</b>"}"#,
+            r#"{"reviewDecision":null,"mergeStateStatus":3}"#,
+            r#"{"statusCheckRollup":[]}"#,
+            r#"["APPROVED"]"#,
+            "not json",
+        ] {
+            assert_eq!(review_of(json), (String::new(), String::new()), "{json}");
+        }
     }
 }

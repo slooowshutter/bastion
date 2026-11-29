@@ -1,7 +1,7 @@
 //! Card E60 (the lead), round 1. The conversation with one ACP agent
 //! process (CONTRACTS-5.md section 7), and the command lines of an
 //! OpenCode process (7.1). Its environment is `agent_check::chat_env` of
-//! `pitwall-work`, the one rule of the variables of an agent (card E61).
+//! `bastion-work`, the one rule of the variables of an agent (card E61).
 //!
 //! `Conversation` knows the order of the wire: the handshake (7.2, 7.5), a
 //! prompt (7.3), an interrupt (7.4), the requests of the agent (7.6), the
@@ -21,10 +21,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{ACP_PROTOCOL_VERSION, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::{ACP_PROTOCOL_VERSION, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -77,7 +77,7 @@ pub fn command_line(program: &str, command: &[String]) -> Vec<String> {
 
 /// `<program> debug config` (7.1): the resolved config of OpenCode, in the
 /// folder of the workspace, with the environment of the chat and no
-/// `OPENCODE_CONFIG_CONTENT` (`agent_check::chat_env` of `pitwall-work`).
+/// `OPENCODE_CONFIG_CONTENT` (`agent_check::chat_env` of `bastion-work`).
 /// Only after the check of 5.10 passed: it loads the project's config and
 /// runs its plugins.
 pub fn debug_config_command(program: &str) -> Vec<String> {
@@ -224,12 +224,22 @@ pub enum OutputError {
 /// and the answer does not wait for that. Nothing of the output is logged:
 /// `debug config` holds the owner's providers.
 pub async fn command_output(mut process: AgentProcess, mut output: mpsc::Receiver<Output>, wait: Duration) -> Result<Vec<u8>, OutputError> {
+    let ended = read_output(&mut output, wait).await;
+    // Also after its end: what is left of its group goes with it.
+    tokio::spawn(async move { process.stop().await });
+    ended
+}
+
+/// The output of a command as `command_output` reads it, with the process
+/// left to the caller (a stop of the owner can kill it while it runs): its
+/// lines, each with a line end, when it ends with the status 0 within
+/// `wait`.
+pub async fn read_output(output: &mut mpsc::Receiver<Output>, wait: Duration) -> Result<Vec<u8>, OutputError> {
     let deadline = tokio::time::Instant::now() + wait;
-    let mut printed = Vec::new();
-    let mut too_long = false;
-    let ended = loop {
+    let (mut printed, mut too_long) = (Vec::new(), false);
+    loop {
         match tokio::time::timeout_at(deadline, output.recv()).await {
-            Err(_) => break Err(OutputError::Wait(wait)),
+            Err(_) => return Err(OutputError::Wait(wait)),
             Ok(Some(Output::Line(line))) => {
                 printed.extend_from_slice(&line);
                 printed.push(b'\n');
@@ -237,15 +247,12 @@ pub async fn command_output(mut process: AgentProcess, mut output: mpsc::Receive
             Ok(Some(Output::TooLong)) => too_long = true,
             // Nothing is written to it.
             Ok(Some(Output::NotWritten)) => {}
-            Ok(Some(Output::Exit { code: Some(0), .. })) if !too_long => break Ok(printed),
-            Ok(Some(Output::Exit { .. })) if too_long => break Err(OutputError::TooLong),
-            Ok(Some(Output::Exit { code, signal })) => break Err(OutputError::Status { code, signal }),
-            Ok(None) => break Err(OutputError::Status { code: None, signal: None }),
+            Ok(Some(Output::Exit { code: Some(0), .. })) if !too_long => return Ok(printed),
+            Ok(Some(Output::Exit { .. })) if too_long => return Err(OutputError::TooLong),
+            Ok(Some(Output::Exit { code, signal })) => return Err(OutputError::Status { code, signal }),
+            Ok(None) => return Err(OutputError::Status { code: None, signal: None }),
         }
-    };
-    // Also after its end: what is left of its group goes with it.
-    tokio::spawn(async move { process.stop().await });
-    ended
+    }
 }
 
 // ------------------------------------------------------------ the conversation
@@ -511,11 +518,16 @@ impl Conversation {
 
     /// One line of the agent (after its record).
     pub fn on_line(&mut self, line: &[u8], now: Instant) -> Vec<Step> {
-        let Ok(message) = serde_json::from_slice::<Value>(line) else {
-            return Vec::new();
-        };
-        match rpc::shape(&message) {
-            Shape::Request { id, method } => self.agent_request(id, method, &message),
+        match crate::decode::parse(line) {
+            Some(message) => self.on_message(&message, now),
+            None => Vec::new(),
+        }
+    }
+
+    /// `on_line` of a line that `decode::parse` read.
+    pub fn on_message(&mut self, message: &Value, now: Instant) -> Vec<Step> {
+        match rpc::shape(message) {
+            Shape::Request { id, method } => self.agent_request(id, method, message),
             Shape::Result { id } => self.answered(id, Ok(message.get("result").unwrap_or(&Value::Null)), now),
             Shape::Error { id, message: text, .. } => self.answered(id, Err(text), now),
             Shape::Notification { .. } | Shape::Other => Vec::new(),
@@ -1048,7 +1060,7 @@ mod tests {
             name: "OpenCode".to_string(),
             version: "0.1.0".to_string(),
             cwd: "/w".to_string(),
-            mcp_servers: vec![wire::hub_server("/bin/pitwall", "/root", "chat")],
+            mcp_servers: vec![wire::hub_server("/bin/bastion", "/root", "chat")],
             ..Setup::default()
         }
     }
@@ -1259,7 +1271,7 @@ mod tests {
         assert_eq!(sent[0]["id"], 1);
         assert_eq!(
             sent[0]["params"]["clientInfo"],
-            json!({"name":"pitwall","title":"Pitwall","version":"0.1.0"})
+            json!({"name":"bastion","title":"Bastion","version":"0.1.0"})
         );
 
         let steps = fake.agent(initialize_answer(
@@ -1270,7 +1282,7 @@ mod tests {
         assert_eq!(sent[0]["method"], "session/new");
         assert_eq!(sent[0]["id"], 2);
         assert_eq!(sent[0]["params"]["cwd"], "/w");
-        assert_eq!(sent[0]["params"]["mcpServers"][0]["name"], "pitwall");
+        assert_eq!(sent[0]["params"]["mcpServers"][0]["name"], "bastion");
         assert!(fake.conversation.images());
 
         let steps =
@@ -1443,7 +1455,7 @@ mod tests {
         assert_eq!(sent[0]["method"], "session/resume");
         assert_eq!(sent[0]["params"]["sessionId"], "old");
         assert_eq!(sent[0]["params"]["cwd"], "/w");
-        assert_eq!(sent[0]["params"]["mcpServers"][0]["name"], "pitwall");
+        assert_eq!(sent[0]["params"]["mcpServers"][0]["name"], "bastion");
 
         let (_, steps) = first(json!({"loadSession":true,"sessionCapabilities":{}}));
         assert_eq!(written(&steps)[0]["method"], "session/load");
@@ -1543,7 +1555,7 @@ mod tests {
         let first = parsed(&fake.conversation.prompt(&[Block::Text("hi")], None).expect("a prompt").line);
         assert_eq!(
             first["params"]["prompt"],
-            json!([{"type":"text","text":"<pitwall>\nBranch: main\n</pitwall>"},{"type":"text","text":"hi"}])
+            json!([{"type":"text","text":"<bastion>\nBranch: main\n</bastion>"},{"type":"text","text":"hi"}])
         );
         fake.agent(json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}));
         let second = parsed(&fake.conversation.prompt(&[Block::Text("two")], None).expect("a prompt").line);

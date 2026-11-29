@@ -6,17 +6,17 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use pitwall_agent::claude::decode::CUT_INPUT;
-use pitwall_agent::decode::{AgentKind, AnyDecoder};
-use pitwall_agent::usage::{FoldContext, fold};
-use pitwall_agent::{RecordRef, journal, notes};
-use pitwall_core::limits::{READ_EVENTS_MAX_BYTES, SESSION_REPLAY_TURNS, SESSION_RESET_MAX_BYTES};
-use pitwall_core::{EngineError, Paths};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_store::{ChatTurnRow, SharedStore, Store};
-use pitwall_term::registry::SessionSubscription;
+use bastion_agent::claude::decode::CUT_INPUT;
+use bastion_agent::decode::{AgentKind, AnyDecoder};
+use bastion_agent::usage::{FoldContext, fold};
+use bastion_agent::{RecordRef, journal, notes};
+use bastion_core::limits::{READ_EVENTS_MAX_BYTES, SESSION_REPLAY_TURNS, SESSION_RESET_MAX_BYTES};
+use bastion_core::{EngineError, Paths};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::prompt_block::Block;
+use bastion_store::{ChatTurnRow, SharedStore, Store};
+use bastion_term::registry::SessionSubscription;
 use prost::Message;
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -211,13 +211,8 @@ fn reset_state(seq: u64, chat: pb::Chat, queue: Vec<pb::QueuedPrompt>, mut pendi
     for prompt in &mut reset.queue {
         for block in &mut prompt.blocks {
             if let Some(Block::Text(text)) = &mut block.block
-                && text.len() > each
+                && bastion_core::text::shorten(text, each)
             {
-                let mut end = each;
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                text.truncate(end);
                 prompt.cut = true;
             }
         }
@@ -229,6 +224,8 @@ fn reset_state(seq: u64, chat: pb::Chat, queue: Vec<pb::QueuedPrompt>, mut pendi
 /// the journal holds there (section 5.9).
 pub struct RawRecord {
     pub seq: u64,
+    /// When the record was written (CONTRACTS-12.md section 6).
+    pub ts_ms: u64,
     pub native_type: String,
     pub segment: u32,
     pub offset: u64,
@@ -236,7 +233,7 @@ pub struct RawRecord {
 }
 
 /// The records of the `raw` events of a chat, read from its journal. For
-/// `pitwall chat raw`: that is how a new frame kind is found.
+/// `bastion chat raw`: that is how a new frame kind is found.
 pub fn raw_records(paths: &Paths, chat_id: &str) -> Result<Vec<RawRecord>, EngineError> {
     let dir = paths.chat(chat_id);
     // The decoder of the kind of the chat's agent: the store of the root says it.
@@ -254,15 +251,32 @@ pub fn raw_records(paths: &Paths, chat_id: &str) -> Result<Vec<RawRecord>, Engin
     found
         .into_iter()
         .map(|(seq, native_type, at)| {
+            let record = record_at(&dir, at)?;
             Ok(RawRecord {
                 seq,
+                ts_ms: record.ts_ms,
                 native_type,
                 segment: at.segment,
                 offset: at.offset,
-                payload: record_at(&dir, at)?.payload,
+                payload: record.payload,
             })
         })
         .collect()
+}
+
+/// `ms` as a local time with milliseconds, `YYYY-MM-DD HH:MM:SS.mmm`
+/// (CONTRACTS-12.md section 6). `zone` is the TZif file of the local zone
+/// (`/etc/localtime`); with none, or one that does not read, the time is
+/// UTC and ends with `Z`.
+pub fn local_time(ms: u64, zone: Option<&[u8]>) -> String {
+    let utc_ms = i64::try_from(ms).unwrap_or(i64::MAX);
+    let offset = zone.and_then(|zone| bastion_agent::claude::usage_text::utc_offset_seconds(zone, utc_ms));
+    let local_ms = utc_ms.saturating_add(i64::from(offset.unwrap_or(0)) * 1_000);
+    let (days, in_day) = (local_ms.div_euclid(86_400_000), local_ms.rem_euclid(86_400_000));
+    let (year, month, day) = bastion_agent::claude::usage_text::civil_from_days(days);
+    let (hour, minute, second, milli) = (in_day / 3_600_000, in_day / 60_000 % 60, in_day / 1_000 % 60, in_day % 1_000);
+    let utc = if offset.is_none() { "Z" } else { "" };
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{milli:03}{utc}")
 }
 
 /// Removes the usage rows of a chat and folds its journal again (section 9
@@ -429,5 +443,20 @@ impl Engine {
             open: st.open_events(),
             events: chat.events.subscribe(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e1201_a_record_time_is_local_with_milliseconds() {
+        assert_eq!(local_time(1_795_372_987_607, None), "2026-11-22 18:43:07.607Z", "no zone: UTC");
+        assert_eq!(local_time(5, Some(b"not tzif")), "1970-01-01 00:00:00.005Z");
+        // The zone files of the system: Paris is UTC+1 in November, UTC+2 in July.
+        let paris = std::fs::read("/usr/share/zoneinfo/Europe/Paris").expect("the zone file of Paris");
+        assert_eq!(local_time(1_795_372_987_607, Some(&paris)), "2026-11-22 19:43:07.607");
+        assert_eq!(local_time(1_782_864_000_005, Some(&paris)), "2026-07-01 02:00:00.005");
     }
 }

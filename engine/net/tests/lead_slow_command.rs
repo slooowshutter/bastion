@@ -6,15 +6,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use pitwall_core::limits::PING_TIMEOUT;
-use pitwall_core::{EngineError, Paths};
-use pitwall_net::client::{Client, Credentials};
-use pitwall_net::conn::{self, Host, Via};
-use pitwall_net::devices::DeviceStore;
-use pitwall_net::local::LocalListener;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_term::registry::{Registry, RegistryOptions, Upper};
+use bastion_core::limits::PING_TIMEOUT;
+use bastion_core::{EngineError, Paths};
+use bastion_net::client::{Client, Credentials};
+use bastion_net::conn::{self, Host, Via};
+use bastion_net::devices::DeviceStore;
+use bastion_net::local::LocalListener;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_term::registry::{Registry, RegistryOptions, Upper};
 use tokio::sync::watch;
 
 /// An upper engine whose `read_events` answers after `wait`.
@@ -70,7 +70,7 @@ async fn lead_a_command_that_takes_longer_than_the_ping_timeout_gets_its_answer(
     let (stopping, stopped) = watch::channel(false);
     let host = Host {
         name: "Test Host".into(),
-        build: pitwall_core::BUILD.into(),
+        build: bastion_core::BUILD.into(),
         devices,
         registry,
         stopping: stopped,
@@ -85,7 +85,7 @@ async fn lead_a_command_that_takes_longer_than_the_ping_timeout_gets_its_answer(
     let credentials = Credentials {
         device_id,
         token,
-        build: pitwall_core::BUILD.into(),
+        build: bastion_core::BUILD.into(),
     };
     let mut client = Client::connect_local(&paths.socket(), &credentials).await.expect("connect");
 

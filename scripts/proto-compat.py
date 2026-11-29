@@ -828,7 +828,7 @@ def usage(message=None):
 BASE_PROTO = """\
 syntax = "proto3";
 package st;
-option swift_prefix = "PW";
+option swift_prefix = "BN";
 
 message ClientMessage {
   oneof body {
@@ -966,13 +966,13 @@ BREAK_CASES = [
      "enum value Colour.1 changed name from COLOUR_RED to COLOUR_BLUE"),
     ("package changed", [("package st;", "package st2;")],
      "package changed from st to st2"),
-    ("file option changed", [('option swift_prefix = "PW";',
+    ("file option changed", [('option swift_prefix = "BN";',
                               'option swift_prefix = "PX";')],
      "file option"),
-    ("file option removed", [('option swift_prefix = "PW";\n', "")],
+    ("file option removed", [('option swift_prefix = "BN";\n', "")],
      "file option"),
-    ("file option added", [('option swift_prefix = "PW";',
-                            'option swift_prefix = "PW";\n'
+    ("file option added", [('option swift_prefix = "BN";',
+                            'option swift_prefix = "BN";\n'
                             'option java_package = "x";')],
      "file option"),
     ("field json_name changed", [("  int32 gone = 3;\n",

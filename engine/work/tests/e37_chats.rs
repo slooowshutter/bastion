@@ -10,25 +10,25 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{git, repo, with_origin, write};
-use pitwall_agent::claude::decode::{DECODER_VERSION, Decoder};
-use pitwall_agent::{RecordRef, Source, journal, notes};
-use pitwall_core::Paths;
-use pitwall_core::limits::{
+use bastion_agent::claude::decode::{DECODER_VERSION, Decoder};
+use bastion_agent::{RecordRef, Source, journal, notes};
+use bastion_core::Paths;
+use bastion_core::limits::{
     AGENT_INIT_WAIT, AGENT_KILL_WAIT, AGENT_PROCESSES_MAX, AGENT_STOP_WAIT, AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHATS_MAX,
     JOURNAL_SEGMENT_MAX_BYTES, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, READ_EVENTS_MAX_BYTES,
     SESSION_EVENT_MAX_BYTES, SESSION_REPLAY_TURNS, SESSION_RESET_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
 };
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_protocol::pb::{ErrorCode, PromptState, ResetReason, SessionState};
-use pitwall_store::{SharedStore, Store};
-use pitwall_term::registry::{Registry, RegistryOptions, SessionSubscription, Upper};
-use pitwall_work::engine::{Engine, EngineOptions, restart_place};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::prompt_block::Block;
+use bastion_protocol::pb::{ErrorCode, PromptState, ResetReason, SessionState};
+use bastion_store::{SharedStore, Store};
+use bastion_term::registry::{Registry, RegistryOptions, SessionSubscription, Upper};
+use bastion_work::engine::{Engine, EngineOptions, restart_place};
+use common::{git, repo, with_origin, write};
 use prost::Message;
 use serde_json::{Value, json};
 
@@ -162,7 +162,7 @@ impl World {
 
     fn replay(&self, fixture: &str, flags: &str) {
         self.claude(&format!(
-            "#!/bin/sh\nPITWALL_FAKE_ARGV='{top}/argv.jsonl' exec python3 '{REPLAY}' --fixture {fixture} {flags} \"$@\"\n",
+            "#!/bin/sh\nBASTION_FAKE_ARGV='{top}/argv.jsonl' exec python3 '{REPLAY}' --fixture {fixture} {flags} \"$@\"\n",
             top = self.top.display()
         ));
     }
@@ -288,7 +288,7 @@ impl World {
         (workspaces.remove(0), main)
     }
 
-    fn stored<T>(&self, call: impl FnOnce(&Store) -> pitwall_store::Result<T>) -> T {
+    fn stored<T>(&self, call: impl FnOnce(&Store) -> bastion_store::Result<T>) -> T {
         call(&self.store.lock().expect("lock")).expect("the store")
     }
 
@@ -503,6 +503,8 @@ fn kind(event: &pb::AgentEvent) -> String {
         EventBody::Checkpoint(checkpoint) => format!("checkpoint:{}", notes::kind_name(checkpoint.kind())),
         EventBody::Raw(raw) => format!("raw:{}", raw.native_type),
         EventBody::NestedRun(_) => "nested_run".to_string(),
+        EventBody::StartSteps(_) => "start_steps".to_string(),
+        EventBody::ApiRetry(_) => "api_retry".to_string(),
     }
 }
 
@@ -578,6 +580,12 @@ fn fixture_frames(name: &str) -> Vec<Value> {
 #[tokio::test(flavor = "multi_thread")]
 async fn e37_a_whole_turn_of_the_fixture_text() {
     let w = World::new("text", "").await;
+    // CONTRACTS-12.md 9.6: the line of part 3 is the one of the mode ASK.
+    let ask = Body::SetApprovalMode(pb::SetApprovalMode {
+        agent: "claude".into(),
+        mode: pb::ApprovalMode::Ask as i32,
+    });
+    assert!(matches!(w.run(ask).await, Ok(Outcome::ApprovalModes(_))));
     let (workspace, folder) = w.workspace("alpha").await;
     let created = w.chat_with(&workspace.workspace_id, "", "", "").await;
     assert_eq!((created.account.as_str(), created.agent.as_str()), ("a", "claude"));
@@ -605,6 +613,8 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
             "state:running",
             "session_started",
             "ratelimit_updated",
+            // CONTRACTS-12.md 2.3: the steps of the start, before the first reply.
+            "start_steps",
             "item_completed:assistant_text",
             "usage_updated",
             "usage_updated",
@@ -614,9 +624,9 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
         ]
     );
     let turn_started = &events[3];
-    assert!(events[3..14].iter().all(|event| event.turn_id == turn_started.turn_id));
+    assert!(events[3..15].iter().all(|event| event.turn_id == turn_started.turn_id));
     // The two checkpoints are around the turn: no turn is open at their notes.
-    assert!(events[2].turn_id.is_empty() && events[14].turn_id.is_empty());
+    assert!(events[2].turn_id.is_empty() && events[15].turn_id.is_empty());
     assert!(matches!(&turn_started.body, Some(EventBody::TurnStarted(started)) if started.prompt_id == prompt_id));
 
     // The chat row, and the chat on the `host` stream.
@@ -690,19 +700,23 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
     );
     let process = &w.notes(&chat_id)[1];
     assert_eq!(
-        (&process["pitwall"], &process["resume"], &process["account"]),
+        (&process["bastion"], &process["resume"], &process["account"]),
         (&json!("process"), &json!(false), &json!("a"))
     );
 
     // How the process was started.
     let starts = w.starts();
     assert_eq!(starts.len(), 1);
-    let argv: Vec<&str> = starts[0]["argv"]
+    let mut argv: Vec<&str> = starts[0]["argv"]
         .as_array()
         .expect("a list")
         .iter()
         .map(|arg| arg.as_str().expect("text"))
         .collect();
+    // CONTRACTS-12.md 9.6 (card E1203c): `ASK` says `default` right after
+    // `--permission-prompt-tool stdio`; the line of part 3 is the rest.
+    assert_eq!(argv[8..10], ["--permission-mode", "default"]);
+    argv.drain(8..10);
     assert_eq!(
         argv[..9],
         [
@@ -718,16 +732,18 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
         ]
     );
     // CONTRACTS-3.md third version, 16.3: the two flags of the tool hub.
-    assert_eq!(argv.len(), 14, "no model, no effort, no resume: {argv:?}");
+    // CONTRACTS-12.md section 3: the debug flags of the process at the end.
+    assert_eq!(argv.len(), 17, "no model, no effort, no resume: {argv:?}");
+    assert_eq!(argv[14..16], ["--debug=hooks,mcp,startup", "--debug-file"]);
     assert_eq!(argv[10], "--mcp-config");
     let hub: Value = serde_json::from_str(argv[11]).expect("the hub entry is JSON");
-    assert_eq!(hub["mcpServers"]["pitwall"]["type"], "stdio");
-    assert_eq!(argv[12..14], ["--allowedTools", "mcp__pitwall"]);
+    assert_eq!(hub["mcpServers"]["bastion"]["type"], "stdio");
+    assert_eq!(argv[12..14], ["--allowedTools", "mcp__bastion"]);
     assert!(argv[9].starts_with(&format!(
         "You work in a git worktree of the project \"alpha\", on the branch {}, made from origin/main.\n",
         workspace.branch
     )));
-    assert!(argv[9].contains(&format!("$PITWALL_PORT ({})", workspace.port_base)));
+    assert!(argv[9].contains(&format!("$BASTION_PORT ({})", workspace.port_base)));
     assert_eq!(starts[0]["cwd"], json!(folder), "the folder of the workspace");
     assert_eq!(starts[0]["config_dir"], Value::Null, "account a: CLAUDE_CONFIG_DIR is not set");
     w.stop().await;
@@ -736,6 +752,12 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e37_the_account_the_model_and_the_effort_of_a_chat_reach_the_process() {
     let w = World::new("text", "").await;
+    // CONTRACTS-12.md 9.6: the line of part 3 is the one of the mode ASK.
+    let ask = Body::SetApprovalMode(pb::SetApprovalMode {
+        agent: "claude".into(),
+        mode: pb::ApprovalMode::Ask as i32,
+    });
+    assert!(matches!(w.run(ask).await, Ok(Outcome::ApprovalModes(_))));
     let (workspace, _) = w.folder_workspace("plain").await;
     let id = &workspace.workspace_id;
     // No account of the organization: the alias a.
@@ -777,12 +799,15 @@ async fn e37_the_account_the_model_and_the_effort_of_a_chat_reach_the_process() 
     w.send(&chat.chat_id, "go").await;
     w.turns(&chat.chat_id, 1).await;
     let starts = w.starts();
-    let argv: Vec<&str> = starts[0]["argv"]
+    let mut argv: Vec<&str> = starts[0]["argv"]
         .as_array()
         .expect("a list")
         .iter()
         .map(|arg| arg.as_str().expect("text"))
         .collect();
+    // CONTRACTS-12.md 9.6 (card E1203c): `ASK` says `default`.
+    assert_eq!(argv[8..10], ["--permission-mode", "default"]);
+    argv.drain(8..10);
     assert_eq!(argv[8..13], ["--model", "opus", "--effort", "high", "--append-system-prompt"]);
     assert_eq!(
         argv[13],
@@ -895,7 +920,7 @@ async fn e37_an_approval_that_the_owner_allows() {
     // rule 5, section 22; card E61).
     assert_eq!(
         note,
-        json!({ "pitwall": "approval", "request_id": request_id, "outcome": "allow_once", "by": "user", "choice": "" })
+        json!({ "bastion": "approval", "request_id": request_id, "outcome": "allow_once", "by": "user", "choice": "" })
     );
     assert_eq!(
         kinds(&events)
@@ -1003,6 +1028,8 @@ async fn e37_an_interrupt_ends_the_turn_and_a_late_subscriber_gets_the_text_so_f
                 pieces.push_str(&delta.text);
             }
             Some(EventBody::ItemStarted(_)) => assert_eq!(event.seq, 0),
+            // CONTRACTS-12.md 2.3: the steps of the start, transient.
+            Some(EventBody::StartSteps(_)) if event.seq == 0 => {}
             _ => live_stored.push(event),
         }
     }
@@ -1273,7 +1300,7 @@ async fn e37_a_crash_of_the_agent_fails_the_turn_and_the_queue_waits_for_a_retry
         .find_map(|frame| (frame["subtype"] == "init").then(|| frame["session_id"].as_str().expect("an ID").to_string()))
         .expect("an init frame");
     assert_eq!(argv[argv.len() - 2..], ["--resume", session_id.as_str()]);
-    let process: Vec<Value> = w.notes(&chat_id).into_iter().filter(|note| note["pitwall"] == "process").collect();
+    let process: Vec<Value> = w.notes(&chat_id).into_iter().filter(|note| note["bastion"] == "process").collect();
     assert_eq!((&process[0]["resume"], &process[1]["resume"]), (&json!(false), &json!(true)));
     // With no turn and nothing in the queue, a retry does nothing.
     w.done(retry(&chat_id)).await;
@@ -1292,7 +1319,8 @@ async fn e37_a_start_that_fails_is_a_notice_and_the_prompt_stays_accepted() {
     std::fs::remove_file(w.top.join("claude")).expect("remove");
     let prompt_id = w.send(&chat_id, "one").await;
     let events = w.wait(&chat_id, "a notice", |events| has(events, "notice:error")).await;
-    assert_eq!(kinds(&events), ["prompt:accepted", "notice:error"]);
+    // CONTRACTS-12.md 2.3: the steps of the start that failed.
+    assert_eq!(kinds(&events), ["prompt:accepted", "notice:error", "start_steps"]);
     let said = &notices(&events, pb::NoticeLevel::Error)[0];
     assert!(
         said.starts_with("The agent did not start: the agent claude did not start: "),
@@ -1313,8 +1341,14 @@ async fn e37_a_start_that_fails_is_a_notice_and_the_prompt_stays_accepted() {
         .wait(&chat_id, "the end of the process", |events| has(events, "state:exited"))
         .await;
     assert_eq!(
-        kinds(&events)[2..],
-        ["state:starting", "notice:error", "session_exited:crashed", "state:exited"]
+        kinds(&events)[3..],
+        [
+            "state:starting",
+            "notice:error",
+            "start_steps",
+            "session_exited:crashed",
+            "state:exited"
+        ]
     );
     assert!(notices(&events, pb::NoticeLevel::Error)[1].starts_with("The agent ended before it answered"));
     assert_eq!(w.listed(&chat_id).queued, 1);
@@ -1338,7 +1372,7 @@ async fn lead_a_send_stores_the_windows_of_a_limit_probe() {
     let chat_id = w.chat(&workspace.workspace_id).await;
     let usage = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/limit-probe/usage-b.txt");
     w.claude(&format!(
-        "#!/bin/sh\nif [ \"$1\" = -p ]; then echo probe >> '{top}/probes'; PITWALL_FAKE_USAGE='{usage}' exec python3 '{REPLAY}' \"$@\"; fi\nexec python3 '{REPLAY}' --fixture text \"$@\"\n",
+        "#!/bin/sh\nif [ \"$1\" = -p ]; then echo probe >> '{top}/probes'; BASTION_FAKE_USAGE='{usage}' exec python3 '{REPLAY}' \"$@\"; fi\nexec python3 '{REPLAY}' --fixture text \"$@\"\n",
         top = w.top.display(),
         usage = usage.display(),
     ));
@@ -1457,6 +1491,7 @@ async fn e37_an_agent_that_does_not_answer_initialize_is_stopped() {
             "prompt:accepted",
             "state:starting",
             "notice:error",
+            "start_steps",
             "session_exited:stopped",
             "state:exited"
         ]
@@ -1496,7 +1531,7 @@ async fn e37_stop_chat_kills_a_process_that_does_not_listen_and_the_queue_stays(
     let exit = w.notes(&chat_id).pop().expect("a note");
     assert_eq!(
         exit,
-        json!({ "pitwall": "exit", "code": null, "signal": "KILL", "reason": "stopped" })
+        json!({ "bastion": "exit", "code": null, "signal": "KILL", "reason": "stopped" })
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
     let stopped = w.listed(&chat_id);
@@ -1648,7 +1683,7 @@ async fn e37_a_start_after_a_kill_ends_the_process_of_the_journal_and_gives_a_tu
     assert_eq!(after.len(), kept + 1);
     assert_eq!(
         serde_json::from_slice::<Value>(&after[kept].payload).expect("JSON"),
-        json!({ "pitwall": "exit", "code": null, "signal": null, "reason": "crashed" })
+        json!({ "bastion": "exit", "code": null, "signal": null, "reason": "crashed" })
     );
     let now = w.latest(&chat_id).await;
     let tail: Vec<String> = kinds(&now).into_iter().rev().take(3).rev().collect();
@@ -2221,7 +2256,8 @@ async fn e37_one_more_process_than_the_limit_stops_the_one_that_was_idle_the_lon
     let extra = w.chat(&workspace.workspace_id).await;
     let prompt_id = w.send(&extra, "go").await;
     let events = w.wait(&extra, "a notice", |events| has(events, "notice:error")).await;
-    assert_eq!(kinds(&events), ["prompt:accepted", "notice:error"]);
+    // CONTRACTS-12.md 2.3: the steps of the start that failed.
+    assert_eq!(kinds(&events), ["prompt:accepted", "notice:error", "start_steps"]);
     assert_eq!(
         notices(&events, pb::NoticeLevel::Error)[0],
         format!(
@@ -2382,8 +2418,9 @@ async fn e37_no_field_that_the_engine_fills_holds_a_path_of_the_host() {
     assert_eq!(
         notices(&events, pb::NoticeLevel::Warning),
         [
-            "The checkpoint before this prompt could not be made. The log of the engine has the cause.",
-            "The checkpoint at the end of this turn could not be made. The log of the engine has the cause.",
+            // Part 17 (CONTRACTS-17.md 2.2 rule 3): the cause, with no path of the host.
+            "The checkpoint before this prompt could not be made: fatal: not a git repository (or any of the parent directories): .git",
+            "The checkpoint at the end of this turn could not be made: fatal: not a git repository (or any of the parent directories): .git",
         ]
     );
     assert_eq!(completed(&events).len(), 3, "the turn goes on with no checkpoint");
@@ -2467,13 +2504,13 @@ async fn e38_a_turn_has_its_two_checkpoints_and_a_restore_puts_the_files_back() 
     let notes: Vec<Value> = w
         .notes(&chat_id)
         .into_iter()
-        .filter(|note| note["pitwall"] == "checkpoint")
+        .filter(|note| note["bastion"] == "checkpoint")
         .collect();
     assert_eq!(
         notes,
         [
-            json!({ "pitwall": "checkpoint", "n": 1, "kind": "before_prompt", "turn_id": turn_id }),
-            json!({ "pitwall": "checkpoint", "n": 2, "kind": "turn_end", "turn_id": turn_id }),
+            json!({ "bastion": "checkpoint", "n": 1, "kind": "before_prompt", "turn_id": turn_id }),
+            json!({ "bastion": "checkpoint", "n": 2, "kind": "turn_end", "turn_id": turn_id }),
         ]
     );
     let listed = checkpoints(&w, &id).await;
@@ -2486,9 +2523,9 @@ async fn e38_a_turn_has_its_two_checkpoints_and_a_restore_puts_the_files_back() 
     );
     assert_eq!(w.stored(|s| s.checkpoint_seq(&id)), 2);
     // The ref is there, and the checkpoint of the turn end holds the file.
-    let made = git(&folder, &["ls-tree", "-r", "--name-only", &format!("refs/pitwall/cp/{id}/2")]);
+    let made = git(&folder, &["ls-tree", "-r", "--name-only", &format!("refs/bastion/cp/{id}/2")]);
     assert!(made.lines().any(|line| line == "made.txt"));
-    let before = git(&folder, &["ls-tree", "-r", "--name-only", &format!("refs/pitwall/cp/{id}/1")]);
+    let before = git(&folder, &["ls-tree", "-r", "--name-only", &format!("refs/bastion/cp/{id}/1")]);
     assert!(!before.lines().any(|line| line == "made.txt"));
 
     // A turn that changes nothing makes no new checkpoint: it finds the one before.
@@ -2563,7 +2600,7 @@ async fn e38_a_turn_has_its_two_checkpoints_and_a_restore_puts_the_files_back() 
     assert_eq!((restored.restored, restored.n, restored.saved_as), (true, 1, 3));
     assert_eq!(
         w.notes(&chat_id).pop(),
-        Some(json!({ "pitwall": "restore", "n": 1, "saved_as": 3 }))
+        Some(json!({ "bastion": "restore", "n": 1, "saved_as": 3 }))
     );
     // Its result is stored: the same command restores nothing a second time.
     write(&folder.join("after.txt"), "kept\n");
@@ -2611,6 +2648,7 @@ async fn e37_an_error_answer_to_initialize_stops_the_process_and_nothing_hangs()
             "state:starting",
             "notice:error",
             "notice:error",
+            "start_steps",
             "session_exited:stopped",
             "state:exited"
         ]
@@ -2702,12 +2740,14 @@ async fn e37_an_agent_that_does_not_read_holds_no_chat_and_is_stopped() {
     let events = w
         .wait(&chat_id, "the end of the process", |events| has(events, "state:exited"))
         .await;
-    let tail: Vec<String> = kinds(&events).into_iter().rev().take(5).rev().collect();
+    let tail: Vec<String> = kinds(&events).into_iter().rev().take(6).rev().collect();
     assert_eq!(
         tail,
         [
             "state:running",
             "notice:error",
+            // CONTRACTS-12.md 2.2: the start failed at its step `mcp`.
+            "start_steps",
             "turn_completed:failed",
             "session_exited:stopped",
             "state:exited"
@@ -2717,7 +2757,7 @@ async fn e37_an_agent_that_does_not_read_holds_no_chat_and_is_stopped() {
     let exit = w.notes(&chat_id).pop().expect("a note");
     assert_eq!(
         exit,
-        json!({ "pitwall": "exit", "code": null, "signal": "TERM", "reason": "stopped" })
+        json!({ "bastion": "exit", "code": null, "signal": "TERM", "reason": "stopped" })
     );
     // `stop_chat` can take seconds: it runs beside the later commands.
     let stop = pb::Command {
@@ -2734,7 +2774,7 @@ const UNTIL_STDIN_ENDS: &str = "        while sys.stdin.readline():\n           
 
 /// How many processes the chat started.
 fn processes(w: &World, chat_id: &str) -> usize {
-    w.notes(chat_id).iter().filter(|note| note["pitwall"] == "process").count()
+    w.notes(chat_id).iter().filter(|note| note["bastion"] == "process").count()
 }
 
 /// Waits until the script agent has read the user frame of a prompt.
@@ -3103,7 +3143,7 @@ async fn e37_a_reset_with_a_full_queue_and_big_approvals_fits_in_a_message() {
         })),
     };
     assert!(
-        pitwall_protocol::message::encode_host(&message).is_ok(),
+        bastion_protocol::message::encode_host(&message).is_ok(),
         "the reset is {} bytes: it fits in no message frame",
         message.encoded_len()
     );

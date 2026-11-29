@@ -7,11 +7,11 @@
 
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::NOTIFY_MIN_GAP;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_work::push::{Dot, HostDots, Notification, NotifyKind, host_dot, rule};
+use bastion_core::limits::NOTIFY_MIN_GAP;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::host_event::Event;
+use bastion_work::push::{Dot, HostDots, Notification, NotifyKind, host_dot, rule};
 
 const DOTS: [&str; 5] = ["needsYou", "working", "error", "unread", "idle"];
 const KINDS: [&str; 3] = ["needsYou", "finished", "failed"];

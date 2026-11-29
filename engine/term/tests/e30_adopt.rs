@@ -6,10 +6,10 @@ mod common;
 
 use std::time::Duration;
 
+use bastion_term::procinfo;
+use bastion_term::pty::ExitStatus;
+use bastion_term::session::{State, TerminalSession};
 use common::{PATIENCE, log_text, options, sh, wait_exited, wait_for};
-use pitwall_term::procinfo;
-use pitwall_term::pty::ExitStatus;
-use pitwall_term::session::{State, TerminalSession};
 
 /// A shell that prints 1, 2, 3, ... until the file `stop` is in `dir`, then
 /// "END <n>", and then stays.
@@ -127,7 +127,7 @@ async fn e30_an_adopted_shell_that_ends_is_seen_with_the_status_unknown() {
 async fn e30_a_descriptor_that_is_not_a_terminal_is_refused() {
     let dir = tempfile::tempdir().expect("temp dir");
     let file = std::fs::File::create(dir.path().join("plain")).expect("a file");
-    let process = pitwall_term::pty::ProcessIdentity {
+    let process = bastion_term::pty::ProcessIdentity {
         pid: std::process::id(),
         start_time: 1,
     };

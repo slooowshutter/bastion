@@ -9,12 +9,12 @@
 
 use std::collections::BTreeSet;
 
-use pitwall_agent::claude::decode::{DECODER_VERSION, Decoder};
-use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
-use pitwall_agent::journal::{RecordRef, Source};
-use pitwall_agent::notes;
-use pitwall_core::limits::JOURNAL_RECORD_HEAD;
-use pitwall_protocol::pb;
+use bastion_agent::claude::decode::{DECODER_VERSION, Decoder};
+use bastion_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
+use bastion_agent::journal::{RecordRef, Source};
+use bastion_agent::notes;
+use bastion_core::limits::JOURNAL_RECORD_HEAD;
+use bastion_protocol::pb;
 use serde_json::Value;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/claude-stream");
@@ -146,9 +146,9 @@ fn places(records: &[Rec]) -> Vec<Option<RecordRef>> {
 
 #[test]
 fn s5e_each_kind_has_its_decoder_version() {
-    assert_eq!(decoder_version(AgentKind::Claude), 4);
+    assert_eq!(decoder_version(AgentKind::Claude), 6);
     assert_eq!(decoder_version(AgentKind::Claude), DECODER_VERSION);
-    assert_eq!(decoder_version(AgentKind::Codex), 2);
+    assert_eq!(decoder_version(AgentKind::Codex), 3);
     assert_eq!(decoder_version(AgentKind::Acp), 2);
     assert_eq!(
         [AgentKind::Claude, AgentKind::Codex, AgentKind::Acp].map(AgentKind::name),

@@ -10,15 +10,15 @@
 
 use std::collections::BTreeSet;
 
-use pitwall_agent::claude::decode::{DECODER_VERSION, DecodeError, Decoder};
-use pitwall_agent::journal::{RecordRef, Source};
-use pitwall_agent::notes;
-use pitwall_core::limits::{
+use bastion_agent::claude::decode::{DECODER_VERSION, DecodeError, Decoder};
+use bastion_agent::journal::{RecordRef, Source};
+use bastion_agent::notes;
+use bastion_core::limits::{
     ITEM_TEXT_EVENT_MAX_BYTES, JOURNAL_RECORD_HEAD, PROMPT_PREVIEW_MAX_BYTES, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES,
     TOOL_TITLE_MAX,
 };
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use serde_json::{Value, json};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/claude-stream");
@@ -346,6 +346,8 @@ fn kind(event: &pb::AgentEvent) -> &'static str {
         Body::Checkpoint(_) => "checkpoint",
         Body::Raw(_) => "raw",
         Body::NestedRun(_) => "nested_run",
+        Body::StartSteps(_) => "start_steps",
+        Body::ApiRetry(_) => "api_retry",
     }
 }
 
@@ -1552,16 +1554,16 @@ fn e34_a_known_frame_with_values_of_a_wrong_type_does_not_panic() {
     assert!(pushed > 1_000, "{pushed} frames were pushed");
     // Notes with wrong values too.
     for note in [
-        json!({ "pitwall": "prompt", "prompt_id": 5, "blocks": "x" }),
-        json!({ "pitwall": "turn" }),
-        json!({ "pitwall": "turn", "turn_id": [], "blocks": { "type": "text" } }),
-        json!({ "pitwall": "approval", "request_id": null, "outcome": 3, "by": [] }),
-        json!({ "pitwall": "exit", "code": "zero", "signal": 9 }),
-        json!({ "pitwall": "checkpoint", "n": -1, "kind": {} }),
-        json!({ "pitwall": "restore", "n": 1e40, "saved_as": "x" }),
-        json!({ "pitwall": "notice", "level": 5 }),
-        json!({ "pitwall": "process", "pid": "x" }),
-        json!({ "pitwall": 5 }),
+        json!({ "bastion": "prompt", "prompt_id": 5, "blocks": "x" }),
+        json!({ "bastion": "turn" }),
+        json!({ "bastion": "turn", "turn_id": [], "blocks": { "type": "text" } }),
+        json!({ "bastion": "approval", "request_id": null, "outcome": 3, "by": [] }),
+        json!({ "bastion": "exit", "code": "zero", "signal": 9 }),
+        json!({ "bastion": "checkpoint", "n": -1, "kind": {} }),
+        json!({ "bastion": "restore", "n": 1e40, "saved_as": "x" }),
+        json!({ "bastion": "notice", "level": 5 }),
+        json!({ "bastion": "process", "pid": "x" }),
+        json!({ "bastion": 5 }),
     ] {
         live.note(bytes(&note));
     }
@@ -1599,9 +1601,9 @@ fn e34_an_unknown_frame_is_one_raw_event_with_its_native_type() {
     assert_eq!(kinds(&events), ["raw"]);
     assert!(!is_stored(&events[0]));
 
-    let events = live.note(bytes(&json!({ "pitwall": "mystery", "n": 1 })));
+    let events = live.note(bytes(&json!({ "bastion": "mystery", "n": 1 })));
     assert_eq!(kinds(&events), ["raw"]);
-    assert_eq!(body!(events[0], Raw).native_type, "pitwall/mystery");
+    assert_eq!(body!(events[0], Raw).native_type, "bastion/mystery");
 
     let events = live.sent(&json!({ "type": "mystery_line" }));
     assert_eq!(kinds(&events), ["raw"]);
@@ -2370,17 +2372,17 @@ fn hostile_records() -> Vec<(&'static str, Source, Value)> {
         (
             "a notice of the engine",
             Source::Engine,
-            json!({ "pitwall": "notice", "level": "error", "text": huge }),
+            json!({ "bastion": "notice", "level": "error", "text": huge }),
         ),
         (
             "a prompt with long names",
             Source::Engine,
-            json!({ "pitwall": "prompt", "prompt_id": huge, "blocks": [attachment, { "type": "text", "text": huge }] }),
+            json!({ "bastion": "prompt", "prompt_id": huge, "blocks": [attachment, { "type": "text", "text": huge }] }),
         ),
         (
             "a turn with long names",
             Source::Engine,
-            json!({ "pitwall": "turn", "turn_id": huge, "prompt_id": huge, "blocks": [attachment, { "type": "text", "text": huge }] }),
+            json!({ "bastion": "turn", "turn_id": huge, "prompt_id": huge, "blocks": [attachment, { "type": "text", "text": huge }] }),
         ),
         (
             "an error answer",
@@ -2410,7 +2412,7 @@ fn hostile_records() -> Vec<(&'static str, Source, Value)> {
             Source::Agent,
             json!({ "type": "system", "subtype": huge }),
         ),
-        ("a note of an unknown kind", Source::Engine, json!({ "pitwall": huge })),
+        ("a note of an unknown kind", Source::Engine, json!({ "bastion": huge })),
         (
             "init with long lists",
             Source::Agent,
@@ -2505,15 +2507,15 @@ fn hostile_records() -> Vec<(&'static str, Source, Value)> {
         (
             "the end of the process",
             Source::Engine,
-            json!({ "pitwall": "exit", "code": 1, "signal": huge, "reason": huge }),
+            json!({ "bastion": "exit", "code": 1, "signal": huge, "reason": huge }),
         ),
     ]
 }
 
 #[test]
 fn e34_every_event_of_every_fixture_and_of_hostile_frames_fits_in_a_session_event() {
-    use pitwall_core::limits::SESSION_EVENT_MAX_BYTES;
-    const { assert!(SESSION_EVENT_MAX_BYTES < pitwall_protocol::frame::MAX_MESSAGE_FRAME) };
+    use bastion_core::limits::SESSION_EVENT_MAX_BYTES;
+    const { assert!(SESSION_EVENT_MAX_BYTES < bastion_protocol::frame::MAX_MESSAGE_FRAME) };
     let mut largest = 0;
     let mut count = 0;
     for name in ["text", "allow", "deny", "image", "interrupt", "model-change", "no-print"] {
@@ -2558,7 +2560,7 @@ fn e34_every_event_of_every_fixture_and_of_hostile_frames_fits_in_a_session_even
 
 #[test]
 fn e34_what_a_frame_fills_is_cut_at_the_limits_of_an_event() {
-    use pitwall_core::limits::{EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, EVENT_TEXT_MAX_BYTES, ITEM_BLOCKS_EVENT_MAX_BYTES, TOOL_TITLE_MAX};
+    use bastion_core::limits::{EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, EVENT_TEXT_MAX_BYTES, ITEM_BLOCKS_EVENT_MAX_BYTES, TOOL_TITLE_MAX};
     let mut live = Live::in_a_turn();
     let long = "é".repeat(200_000);
 

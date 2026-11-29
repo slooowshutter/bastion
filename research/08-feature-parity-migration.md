@@ -355,7 +355,7 @@ No trademark, domain or App Store check was done. All five are UNVERIFIED for av
 
 | Name | One line |
 |---|---|
-| Pitwall | The place where race engineers watch all cars at the same time |
+| Bastion | The place where race engineers watch all cars at the same time |
 | Paddock | The area where many teams prepare in parallel |
 | Roundhouse | The rail building where many engines stand ready around one turntable |
 | Switchyard | The place that routes many trains to the right track |

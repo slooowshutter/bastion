@@ -7,8 +7,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use pitwall_cli::doctor::{Check, check_secrets};
-use pitwall_core::Paths;
+use bastion_cli::doctor::{Check, check_secrets};
+use bastion_core::Paths;
 
 /// The text of a file that does not parse (section 17).
 const DOES_NOT_PARSE: &str =

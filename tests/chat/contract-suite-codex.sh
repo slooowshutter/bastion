@@ -18,14 +18,14 @@
 # which replaces the home folder, the user name and any e-mail address.
 #
 # Where it works: the engine's root, the project and its workspaces are in
-# a folder under the home folder, $HOME/pitwall-suite-<pid>, never under /tmp
+# a folder under the home folder, $HOME/bastion-suite-<pid>, never under /tmp
 # or $TMPDIR (5.7 rule 4: the sandbox profile makes /tmp writable). The
 # folder is removed at the end. `schema` and the no-model part of `commit`
 # run with a scratch CODEX_HOME inside it, so they need no login; the
 # cases with a model turn use the account's own folder (alias a: ~/.codex,
 # else ~/.codex-<alias>), as the engine does (13.1).
 #
-# What the tool `pitwall` cannot do yet, and what the suite does instead:
+# What the tool `bastion` cannot do yet, and what the suite does instead:
 # `chat new` has no --agent and no --effort, so the suite stops the engine,
 # sets `chat.agent`, `chat.account` and `chat.effort` of the new chat in the
 # store, and starts the engine again (the chat has no process yet). The
@@ -35,7 +35,7 @@ set -euo pipefail
 
 account="${1:-a}"
 repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
-suite="$HOME/pitwall-suite-$$"
+suite="$HOME/bastion-suite-$$"
 root="$suite/root"
 engine=""
 
@@ -137,7 +137,7 @@ def cmd_models():
                 return frame
         raise SystemExit("no answer to request %s" % id_)
     try:
-        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "pitwall-suite", "version": "0"}}})
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "bastion-suite", "version": "0"}}})
         answer(1)
         send({"method": "initialized"})
         send({"id": 2, "method": "model/list", "params": {"includeHidden": False}})
@@ -182,7 +182,7 @@ def usage_rows(db, chat_id):
 def cmd_usage(kind, root):
     """Test 15 on the turns of this run (CONTRACTS-5.md 12.5): the sum of the
     five buckets of each row equals the total of the agent."""
-    db = os.path.join(root, "state", "pitwall.db")
+    db = os.path.join(root, "state", "bastion.db")
     connection = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
     chats = [row[0] for row in connection.execute("SELECT chat_id FROM chat WHERE agent = ? ORDER BY created_ms", (kind,))]
     connection.close()
@@ -229,7 +229,7 @@ if __name__ == "__main__":
 PY
 
 suite_py() { python3 -I "$suite/suite.py" "$@"; }
-tool() { "$suite/bin/pitwall" --root "$root" "$@"; }
+tool() { "$suite/bin/bastion" --root "$root" "$@"; }
 has() { grep "$@" > /dev/null; }
 passed=()
 chat=""
@@ -241,7 +241,7 @@ fail() {
         tool chat read "$chat" 2>&1 | cut -c1-240 | tail -40 | scrub || true
     fi
     echo "--- the log of the engine:"
-    { grep -v "pitwall_net::conn" "$root/state/pitwalld.log" | tail -25 | cut -c1-300 | scrub; } 2>/dev/null || true
+    { grep -v "bastion_net::conn" "$root/state/bastiond.log" | tail -25 | cut -c1-300 | scrub; } 2>/dev/null || true
     exit 1
 }
 ok() { passed+=("$1"); echo "ok    $1"; }
@@ -258,7 +258,7 @@ wait_for() { # what, seconds, command...
 quiet_git() { git -c user.name=test -c user.email=test@example.com -c init.defaultBranch=main "$@"; }
 start_engine() {
     # The account of the run, for a chat of Codex and for the engine alike.
-    SHELL=/bin/sh "$suite/bin/pitwalld" --role local --root "$root" &
+    SHELL=/bin/sh "$suite/bin/bastiond" --role local --root "$root" &
     engine=$!
     wait_for "the start of the engine" 20 tool term list
 }
@@ -311,15 +311,15 @@ new_chat() {
     local id
     id="$(tool chat new "$workspace" ${model:+--model "$model"})"
     stop_engine
-    sqlite3 "$root/state/pitwall.db" "update chat set agent = 'codex', account = '$account', effort = 'low' where chat_id = '$id'"
+    sqlite3 "$root/state/bastion.db" "update chat set agent = 'codex', account = '$account', effort = 'low' where chat_id = '$id'"
     start_engine
     chat="$id"
 }
 
 # ----------------------------------------------------------------- build
 
-(cd "$repo/engine" && cargo build -q -p pitwall-cli)
-cp "$repo/engine/target/debug/pitwalld" "$repo/engine/target/debug/pitwall" "$suite/bin/"
+(cd "$repo/engine" && cargo build -q -p bastion-cli)
+cp "$repo/engine/target/debug/bastiond" "$repo/engine/target/debug/bastion" "$suite/bin/"
 command -v codex > /dev/null || die "no codex in the PATH"
 echo "codex $(codex --version | sed 's/^codex-cli //')"
 
@@ -372,8 +372,8 @@ workspace="$(tool workspace create "$project")"
 ready() { tool workspace list | has "^$workspace  *ready"; }
 wait_for "a ready workspace" 60 ready
 if [ "$account" != a ]; then
-    org="$(sqlite3 "$root/state/pitwall.db" "select organization_id from project where project_id='$project'")"
-    sqlite3 "$root/state/pitwall.db" "insert into agent_account values ('$(uuidgen | tr A-Z a-z)', '$org', 'codex', '$account', 2)"
+    org="$(sqlite3 "$root/state/bastion.db" "select organization_id from project where project_id='$project'")"
+    sqlite3 "$root/state/bastion.db" "insert into agent_account values ('$(uuidgen | tr A-Z a-z)', '$org', 'codex', '$account', 2)"
 fi
 workspace_folder="$root/w/$workspace"
 
@@ -518,15 +518,15 @@ if want hub; then
     new_chat "$model_small"
     answer_with=allow
     approvals_seen=0
-    send_and_wait "Call the tool workspace_info of the MCP server pitwall, then reply with the branch name that it gives, and nothing else."
-    tool chat read "$chat" | has "mcp__pitwall__workspace_info" || fail "hub: the agent did not call workspace_info"
+    send_and_wait "Call the tool workspace_info of the MCP server bastion, then reply with the branch name that it gives, and nothing else."
+    tool chat read "$chat" | has "mcp__bastion__workspace_info" || fail "hub: the agent did not call workspace_info"
     if [ "$approvals_seen" -ge 1 ]; then
         # 19.3: "it is recorded if a question still comes". Not a failure.
         echo "note  hub: a question still came for workspace_info ($approvals_seen) although it has readOnlyHint: record this run with tests/codex-stream/record.py (section 25)"
     fi
     branch="$(git -C "$workspace_folder" branch --show-current)"
     last_text | has "$branch" || fail "hub: the answer does not name the branch $branch"
-    servers="$(suite_py servers "$(chat_dir)" | grep -v '^pitwall$' || true)"
+    servers="$(suite_py servers "$(chat_dir)" | grep -v '^bastion$' || true)"
     [ -z "$servers" ] || fail "hub: a server of the owner started: $servers"
     tool chat read "$chat" | has "cannot turn it off" && fail "hub: the notice of a server that starts against the rule"
     ok "hub: workspace_info called, no server of the owner started"
@@ -539,8 +539,8 @@ if want hub-outside; then
     # 9 and 20 item 1, W2; card E417), in the form of the case hub-outside of
     # tests/chat/contract-suite.sh: two servers of tests/p4/echo_mcp.py over
     # stdio, `echo` (its tool say writes: readOnlyHint false) and `look` (the
-    # same program with --read-only yes), as mcp__pitwall__echo__say and
-    # mcp__pitwall__look__say. Codex asks its own question before a hub tool
+    # same program with --read-only yes), as mcp__bastion__echo__say and
+    # mcp__bastion__look__say. Codex asks its own question before a hub tool
     # with no readOnlyHint (5.2, CONTRACTS-5.md 5.8). The device cli cannot
     # answer an engine question ("Use the app."), so:
     # (a) echo__say in the state "on": the question of Codex, then the one of
@@ -551,7 +551,7 @@ if want hub-outside; then
     #     runs once.
     echo_log="$suite/echo.log"
     look_log="$suite/look.log"
-    db="$root/state/pitwall.db"
+    db="$root/state/bastion.db"
     calls_of() { if [ -f "$1" ]; then grep -c '"tools/call"' "$1" || true; else echo 0; fi; }
     cards() { tool chat read "$chat" | grep -c approval_requested || true; }
     python="$(command -v python3)"
@@ -570,14 +570,14 @@ if want hub-outside; then
     # (a)
     before="$(cards)"
     turns_before="$(turns)"
-    tool chat send "$chat" "Call the tool echo__say of the MCP server pitwall with the text quince-41. Then reply with what it answered, and nothing else." > /dev/null
+    tool chat send "$chat" "Call the tool echo__say of the MCP server bastion with the text quince-41. Then reply with what it answered, and nothing else." > /dev/null
     codex_asks() { local request; request="$(pending)"; [ -n "$request" ] && [ "${request#hub-}" = "$request" ]; }
     wait_for "hub-outside: the question of Codex for echo__say" 180 codex_asks
     tool chat allow "$chat" "$(pending)" > /dev/null
     engine_asks() { pending | has '^hub-'; }
     wait_for "hub-outside: the question of the engine for echo__say" 120 engine_asks
     req="$(pending)"
-    tool chat read "$chat" | grep approval_requested | grep "$req" | has "mcp__pitwall__echo__say" || fail "hub-outside: the question of the engine does not name mcp__pitwall__echo__say"
+    tool chat read "$chat" | grep approval_requested | grep "$req" | has "mcp__bastion__echo__say" || fail "hub-outside: the question of the engine does not name mcp__bastion__echo__say"
     [ "$(cards)" = $((before + 2)) ] || fail "hub-outside: not two cards for one call of a tool that writes ($(( $(cards) - before )))"
     refused="$(tool chat allow "$chat" "$req" 2>&1 || true)"
     printf '%s\n' "$refused" | has "Use the app." || fail "hub-outside: the device cli answered an engine question"
@@ -598,7 +598,7 @@ if want hub-outside; then
     engine_before="$(engine_cards)"
     answer_with=allow
     approvals_seen=0
-    send_and_wait "Call the tool echo__say of the MCP server pitwall with the text quince-42. Then reply with what it answered, and nothing else."
+    send_and_wait "Call the tool echo__say of the MCP server bastion with the text quince-42. Then reply with what it answered, and nothing else."
     [ "$approvals_seen" = 1 ] || fail "hub-outside: a tool that writes, always allowed: $approvals_seen questions, not the one of Codex"
     [ "$(engine_cards)" = "$engine_before" ] || fail "hub-outside: the engine asked for a tool that is always allowed"
     [ "$(calls_of "$echo_log")" = 1 ] || fail "hub-outside: the server echo got $(calls_of "$echo_log") calls, not 1"
@@ -606,7 +606,7 @@ if want hub-outside; then
     last_text | has "quince-42" || fail "hub-outside: the answer does not hold quince-42"
     ok "hub-outside: a tool that writes, always allowed: the question of Codex only, and the tool ran once"
     approvals_seen=0
-    send_and_wait "Call the tool look__say of the MCP server pitwall with the text quince-43. Then reply with what it answered, and nothing else."
+    send_and_wait "Call the tool look__say of the MCP server bastion with the text quince-43. Then reply with what it answered, and nothing else."
     [ "$approvals_seen" = 0 ] || fail "hub-outside: a question came for look__say, which says readOnlyHint ($approvals_seen)"
     [ "$(calls_of "$look_log")" = 1 ] || fail "hub-outside: the server look got $(calls_of "$look_log") calls, not 1"
     last_text | has "quince-43" || fail "hub-outside: the answer does not hold quince-43"
@@ -647,7 +647,7 @@ if want probe; then
     if [ -z "$chat" ]; then new_chat "$model_small"; fi
     answer_with=""
     send_and_wait "Reply with the single word ok."
-    rows() { sqlite3 "$root/state/pitwall.db" "select \"window\", used_percent from limit_sample where agent = 'codex' and account = '$account' and source = 'probe' order by ts_ms"; }
+    rows() { sqlite3 "$root/state/bastion.db" "select \"window\", used_percent from limit_sample where agent = 'codex' and account = '$account' and source = 'probe' order by ts_ms"; }
     have_both() { r="$(rows)"; printf '%s\n' "$r" | has "^codex:primary:300|" && printf '%s\n' "$r" | has "^codex:secondary:10080|"; }
     wait_for "a probe sample with both windows" 60 have_both
     # No new percent is asserted: the probe makes no model request (5.9),
@@ -659,7 +659,7 @@ fi
 # ----------------------------------------------------------------- usage
 
 if want usage; then
-    if [ "$(sqlite3 "$root/state/pitwall.db" "select count(*) from usage_turn")" = 0 ]; then
+    if [ "$(sqlite3 "$root/state/bastion.db" "select count(*) from usage_turn")" = 0 ]; then
         new_chat "$model_small"
         answer_with=""
         send_and_wait "Reply with the single word ok."

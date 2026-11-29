@@ -3,8 +3,8 @@
 Scope: `git diff 6ef51085 026cc2d8` changes only `engine/work/src/move_chats_in.rs`, which the card allows. The public names and signatures (`NEW_SESSION`, `read_rows`, `place_chats`) are unchanged. The builder rewrote only the doc comment of `place_chats` in its own file, to give the order it chose: the notice first, then the open. No `not_built("E807b")` is left. No dependency was added. There is no `unwrap` or `expect` outside the tests: `unwrap_or_default` at :478 and `unwrap_or(Value::Null)` at :459 cannot panic. Disk work runs on `spawn_blocking` (`blocking`, :181), and no store lock is held across an `await`.
 
 Test runs, once each, in the foreground:
-- `cargo test -p pitwall-work --test e807b_chats_in`: `test result: ok. 8 passed; 0 failed`.
-- `cargo test -p pitwall-work e807b_`: my own `grep | tail` filter cut the summary line of the lib unit tests. Cargo still went on to the last test binary (`tests/s5e_new_session.rs`) and printed no `error: test failed`. Without `--no-fail-fast`, cargo stops at the first failing binary, so the 6 unit tests in `move_chats_in::tests` and the acceptance binary passed. I did not run it again, because of the once-each limit.
+- `cargo test -p bastion-work --test e807b_chats_in`: `test result: ok. 8 passed; 0 failed`.
+- `cargo test -p bastion-work e807b_`: my own `grep | tail` filter cut the summary line of the lib unit tests. Cargo still went on to the last test binary (`tests/s5e_new_session.rs`) and printed no `error: test failed`. Without `--no-fail-fast`, cargo stops at the first failing binary, so the 6 unit tests in `move_chats_in::tests` and the acceptance binary passed. I did not run it again, because of the once-each limit.
 - I did not run clippy, fmt or the gate.
 
 What I checked and found sound:
@@ -34,7 +34,7 @@ What I checked and found sound:
    - **Side effect:** step 12 also waits on the lock of every busy chat on the host.
    - **Smallest fix (the lead, `chats/start.rs` belongs to S8):** `load_one_chat` publishes the chat it added: `let chat = self.add_chat(state)?; self.publish_chat(&mut chat.state.lock().await);`. Then `place_chats` drops its loop at :119-134. The builder cannot call `publish_chat` from its own file.
 
-3. **Minor (builder's note 4). Two chats of one account make two identical `.pitwall-kept-<n>` copies of `memory/` at a send back.**
+3. **Minor (builder's note 4). Two chats of one account make two identical `.bastion-kept-<n>` copies of `memory/` at a send back.**
    - **Where:** `move_chats_in.rs:409`.
    - **Evidence:** every Claude chat of the workspace carries the same `memory/`, because the source reads it once per chat from one projects folder. When it differs from the target's copy, each chat's `move_into(…, Beside)` compares only with `MEMORY.md`, not with `-kept-1`, and so makes `-kept-1`, `-kept-2` and so on. That is one copy per chat, and more at each send back. Nothing is lost.
    - **Smallest fix:** place `memory/` only for the first chat in `rows.chats` with that projects folder. Leave the others in the package, where step 14 removes them. This stays the same on a second run, because the choice goes by the order of the rows, not by what is still in the package.

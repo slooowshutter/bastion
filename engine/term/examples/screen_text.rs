@@ -2,7 +2,7 @@
 //! the text of the screen, one line for each row. With a third argument N it
 //! stops after N bytes.
 //!
-//!   cargo run -p pitwall-term --example screen_text -- <recording.bin> [bytes]
+//!   cargo run -p bastion-term --example screen_text -- <recording.bin> [bytes]
 //!
 //! The size comes from the `.json` file beside the recording.
 

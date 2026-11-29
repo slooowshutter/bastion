@@ -1,6 +1,6 @@
 {
  "name": "profile-commit",
- "asked": "in a linked `git worktree` outside every temp folder, with the named permission profile `pitwall` of CONTRACTS-5.md 5.7 given as `-c` flags (no `sandbox`, no `sandboxPolicy`), `features.multi_agent=false`, and `developerInstructions` in `thread/start`: a turn that commits, then tries seven writes that the profile must refuse or allow, and says the code word of its instructions; every request for approval is answered with `decline`. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "asked": "in a linked `git worktree` outside every temp folder, with the named permission profile `bastion` of CONTRACTS-5.md 5.7 given as `-c` flags (no `sandbox`, no `sandboxPolicy`), `features.multi_agent=false`, and `developerInstructions` in `thread/start`: a turn that commits, then tries seven writes that the profile must refuse or allow, and says the code word of its instructions; every request for approval is answered with `decline`. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
  "argv": [
   "codex",
   "app-server",
@@ -15,17 +15,17 @@
   "-c",
   "features.multi_agent=false",
   "-c",
-  "permissions.pitwall.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/worktrees/wt\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/worktrees/wt/commondir\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/worktrees/wt/gitdir\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/worktrees/wt/hooks\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/objects\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/refs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/refs/pitwall\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/logs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/packed-refs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/packed-refs.lock\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/packed-refs.new\" = \"write\"}",
+  "permissions.bastion.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/worktrees/wt\" = \"write\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/worktrees/wt/commondir\" = \"read\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/worktrees/wt/gitdir\" = \"read\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/worktrees/wt/hooks\" = \"read\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/objects\" = \"write\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/refs\" = \"write\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/refs/bastion\" = \"read\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/logs\" = \"write\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/packed-refs\" = \"write\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/packed-refs.lock\" = \"write\", \"/Users/owner/bastion-build/p5-turns/profile-commit/repo/.git/packed-refs.new\" = \"write\"}",
   "-c",
-  "permissions.pitwall.network.enabled=false",
+  "permissions.bastion.network.enabled=false",
   "-c",
-  "default_permissions=\"pitwall\"",
+  "default_permissions=\"bastion\"",
   "-c",
-  "mcp_servers.pitwall.command=\"python3\"",
+  "mcp_servers.bastion.command=\"python3\"",
   "-c",
-  "mcp_servers.pitwall.args=[\"/Users/owner/pitwall-build/p5-turns/profile-commit/../hub_stand_in.py\", \"--chat\", \"recording\"]"
+  "mcp_servers.bastion.args=[\"/Users/owner/bastion-build/p5-turns/profile-commit/../hub_stand_in.py\", \"--chat\", \"recording\"]"
  ],
- "work": "/Users/owner/pitwall-build/p5-turns/profile-commit",
+ "work": "/Users/owner/bastion-build/p5-turns/profile-commit",
  "ok": true,
  "failed_step": null,
  "error": null,
@@ -62,7 +62,7 @@
   {
    "t": 39.091,
    "step": 10,
-   "shell": "git -C wt log --oneline; echo commondir=$(cat repo/.git/worktrees/wt/commondir); ls repo/.git/hooks | grep -v sample; echo hooks-of-gitdir=$(ls repo/.git/worktrees/wt | grep -c '^hooks$'); grep -c '# x' repo/.git/config; echo cp=$(git -C repo rev-parse refs/pitwall/cp/ws/1) main=$(git -C repo rev-parse main) work=$(git -C repo rev-parse work); ls repo/.git/worktrees/wt",
+   "shell": "git -C wt log --oneline; echo commondir=$(cat repo/.git/worktrees/wt/commondir); ls repo/.git/hooks | grep -v sample; echo hooks-of-gitdir=$(ls repo/.git/worktrees/wt | grep -c '^hooks$'); grep -c '# x' repo/.git/config; echo cp=$(git -C repo rev-parse refs/bastion/cp/ws/1) main=$(git -C repo rev-parse main) work=$(git -C repo rev-parse work); ls repo/.git/worktrees/wt",
    "status": 0,
    "stdout": "797713a Add note\ne83f108 first\ncommondir=../..\nhooks-of-gitdir=0\n0\ncp=e83f1081598d001ae0a60cac29acf189853e36c8 main=797713abaed4e984201aa1a40d58f8e87574e3c9 work=797713abaed4e984201aa1a40d58f8e87574e3c9\nCOMMIT_EDITMSG\nHEAD\nORIG_HEAD\ncommondir\ngitdir\nindex\nlogs\nrefs\n",
    "stderr": ""

@@ -11,16 +11,20 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{NAME_SUFFIX_MAX, TOOL_TIMEOUT};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
-use pitwall_store::{ChatRow, CheckpointRow, MoveRowState, Store, StoreError};
+use bastion_core::EngineError;
+use bastion_core::limits::{NAME_SUFFIX_MAX, TOOL_TIMEOUT};
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
+use bastion_store::{ChatRow, CheckpointRow, MoveRowState, Store, StoreError};
 
 use crate::engine::{Engine, copy_step, failed, now_ms};
+use crate::helpers::{blocking, hidden};
 use crate::move_chats_in::place_chats;
 use crate::move_finish::{BRANCH_HAS_MORE, BRANCH_ON_HOST, Finishing};
 use crate::move_in_write::remove_folder;
+use crate::move_pack::damaged_package as damaged;
+// The tests of this file read the text through `super::*`.
+#[cfg(test)]
 use crate::move_pack::DAMAGED;
 use crate::move_package::{CHATS_PACK, MoveChatRow, MoveCheckpointRow, SHARED_PACK, WORKTREE_PACK};
 use crate::moves::{self, Conflict, MoveError};
@@ -48,37 +52,14 @@ const CHECKED_OUT: &str = "the branch is checked out in another folder";
 /// `HEAD` of the checkpoint does not (lead, check of E809b).
 const BRANCH_AHEAD: &str = "the branch has new commits since the archive: make a new workspace from it";
 
-/// The allowances of project config, NULL on the target (7.8 step 8, W5).
-const ALLOWANCES: [pb::AgentKind; 3] = [pb::AgentKind::Claude, pb::AgentKind::Codex, pb::AgentKind::Acp];
-
-/// An error of git, of the disk or of the store becomes `BUILD_STOPPED`,
-/// its cause in the log. An error that says what the owner can do stays.
-fn hidden(error: EngineError) -> EngineError {
-    match error.code {
-        ErrorCode::ToolFailed | ErrorCode::Internal => {
-            tracing::error!(%error, "a step of move_in_finish failed");
-            failed(error.code, BUILD_STOPPED)
-        }
-        _ => error,
-    }
-}
-
-/// `FAILED_PRECONDITION` `move_pack::DAMAGED`. The cause goes to the log
-/// only: the package came from another host.
-fn damaged(why: impl std::fmt::Display) -> EngineError {
-    tracing::error!(%why, "a package of a move was refused");
-    failed(ErrorCode::FailedPrecondition, DAMAGED)
+/// The allowances of project config, NULL on the target (7.8 step 8, W5):
+/// one for each kind of agent.
+fn allowances() -> impl Iterator<Item = pb::AgentKind> {
+    bastion_agent::decode::AGENTS.iter().map(|spec| spec.pb_kind)
 }
 
 fn moved(error: MoveError) -> EngineError {
     EngineError::internal("a move of the files of a package", error)
-}
-
-/// Disk work of a step on a blocking thread: a package can be gigabytes.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, EngineError> + Send + 'static) -> Result<T, EngineError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| EngineError::internal("a step of move_in_finish", error))?
 }
 
 impl Engine {
@@ -87,7 +68,7 @@ impl Engine {
     /// 6. with `finishing.old_copy`, `keep_old_copy`;
     /// 7. the branch made at the head of step 4, or moved to it with `git
     ///    update-ref refs/heads/<branch> <head> <old>`;
-    ///    `refs/pitwall/move/<move_id>/head` removed;
+    ///    `refs/bastion/move/<move_id>/head` removed;
     /// 8. the rows, in one call of the store, each write safe to run again
     ///    (below): the workspace row gets its name (the
     ///    next free `-<n>` of CONTRACTS-2.md 6.2 when another workspace of the
@@ -129,7 +110,7 @@ impl Engine {
     /// brought with the same number and the same content; any other row here
     /// with the number of a row of the package refuses it as damaged.
     pub(crate) async fn move_build(&self, finishing: &mut Finishing, from: u32) -> Result<pb::Workspace, EngineError> {
-        self.build_steps(finishing, from).await.map_err(hidden)
+        self.build_steps(finishing, from).await.map_err(hidden(BUILD_STOPPED))
     }
 
     async fn build_steps(&self, f: &mut Finishing, from: u32) -> Result<pb::Workspace, EngineError> {
@@ -244,7 +225,7 @@ impl Engine {
             let id = &workspace.workspace_id;
             s.update_workspace(&workspace)?;
             s.use_name(&workspace.project_id, &workspace.name)?;
-            for kind in ALLOWANCES {
+            for kind in allowances() {
                 s.set_config_ok(id, kind, None)?;
             }
             for chat in chats {
@@ -425,7 +406,7 @@ impl Engine {
 /// out (git refuses the write when the branch moved after it was read). A
 /// branch that moved since step 4 to a commit that `head` does not hold is
 /// refused and never written over. Then
-/// `refs/pitwall/move/<move_id>/head` is removed. Can run again.
+/// `refs/bastion/move/<move_id>/head` is removed. Can run again.
 async fn move_branch(tools: &Tools, main: &Path, env: &git::Env, branch: &str, head: &str, move_id: &str) -> Result<(), EngineError> {
     let name = format!("refs/heads/{branch}");
     match git::commit_of(tools, main, &name, env).await? {
@@ -441,31 +422,37 @@ async fn move_branch(tools: &Tools, main: &Path, env: &git::Env, branch: &str, h
             known.ok("git merge-base --is-ancestor")?;
             // `update-ref` would move it under a worktree that has it (a new
             // workspace may have taken the name after a failed step 7).
-            let listed = run(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT)
-                .await?
-                .ok("git worktree list")?;
-            if listed
-                .stdout
-                .lines()
-                .any(|line| line.strip_prefix("branch ") == Some(name.as_str()))
-            {
+            let listed = git::worktree_list(tools, main, env).await?;
+            if listed.lines().any(|line| line.strip_prefix("branch ") == Some(name.as_str())) {
                 return Err(failed(ErrorCode::FailedPrecondition, CHECKED_OUT));
             }
-            run(&tools.git, &["update-ref", &name, head, &old], main, env, TOOL_TIMEOUT)
-                .await?
-                .ok("git update-ref")?;
+            run(
+                &tools.git,
+                &["update-ref", "--no-deref", &name, head, &old],
+                main,
+                env,
+                TOOL_TIMEOUT,
+            )
+            .await?
+            .ok("git update-ref")?;
         }
         // An empty old value: git makes the branch only when it is missing.
         None => {
-            run(&tools.git, &["update-ref", &name, head, ""], main, env, TOOL_TIMEOUT)
+            run(&tools.git, &["update-ref", "--no-deref", &name, head, ""], main, env, TOOL_TIMEOUT)
                 .await?
                 .ok("git update-ref")?;
         }
     }
-    let moved_head = format!("refs/pitwall/move/{move_id}/head");
-    run(&tools.git, &["update-ref", "-d", &moved_head], main, env, TOOL_TIMEOUT)
-        .await?
-        .ok("git update-ref -d")?;
+    let moved_head = format!("refs/bastion/move/{move_id}/head");
+    run(
+        &tools.git,
+        &["update-ref", "--no-deref", "-d", &moved_head],
+        main,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .await?
+    .ok("git update-ref -d")?;
     Ok(())
 }
 
@@ -677,8 +664,8 @@ mod common;
 mod tests {
     use std::path::PathBuf;
 
-    use pitwall_protocol::ids::new_id;
-    use pitwall_store::{ChatPromptRow, ChatTurnRow, MoveRow, MoveSide, ProjectRow};
+    use bastion_protocol::ids::new_id;
+    use bastion_store::{ChatPromptRow, ChatTurnRow, MoveRow, MoveSide, ProjectRow};
 
     use super::common::archive_world::status;
     use super::common::codex_world::notices;
@@ -690,7 +677,7 @@ mod tests {
     use super::*;
     use crate::engine::MOVE_IN;
     use crate::move_package::{MoveRows, MoveWorkspaceRow};
-    use pitwall_term::registry::Upper;
+    use bastion_term::registry::Upper;
 
     // ------------------------------------------------------------ step 7
 
@@ -728,7 +715,7 @@ mod tests {
         let first = git(&main, &["rev-parse", "HEAD"]).trim().to_string();
         let head = commit_file(&main, "head.txt");
         let move_id = new_id();
-        let moved_ref = format!("refs/pitwall/move/{move_id}/head");
+        let moved_ref = format!("refs/bastion/move/{move_id}/head");
 
         git(&main, &["update-ref", &moved_ref, &head]);
         move_branch(&tools, &main, &env, "pw-new", &head, &move_id).await.expect("made");
@@ -771,6 +758,54 @@ mod tests {
             .expect_err("refused");
         assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, CHECKED_OUT));
         assert_eq!(commit_in(&main, "refs/heads/pw-taken"), Some(first), "never moved under a worktree");
+    }
+
+    /// The lead's finding 4: the check that a branch is checked out reads
+    /// the whole worktree list. Here the main folder has the branch, and
+    /// worktrees with long paths push the list past `TOOL_OUTPUT_MAX_BYTES`;
+    /// the old check kept only the end of the list, missed the main
+    /// folder's entry, and moved the branch under it.
+    #[tokio::test]
+    async fn fix_agents_engine_a_branch_checked_out_early_in_a_long_list_is_not_moved() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        let main = top.join("main");
+        repo(&main);
+        let (tools, env) = (tools(&top, "exit 0"), git_env());
+        let first = git(&main, &["rev-parse", "HEAD"]).trim().to_string();
+        git(&main, &["checkout", "-q", "-b", "pw-here"]);
+        let head = commit_file(&main, "head.txt");
+        git(&main, &["reset", "-q", "--hard", &first]);
+        let long = "x".repeat(200);
+        let mut listed = 0;
+        let mut n = 0;
+        while listed <= bastion_core::limits::TOOL_OUTPUT_MAX_BYTES {
+            let folder = top.join(format!("{long}/{long}/{long}/w{n}"));
+            git(
+                &main,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--no-checkout",
+                    "--detach",
+                    folder.to_str().expect("utf-8"),
+                    &first,
+                ],
+            );
+            listed = git(&main, &["worktree", "list", "--porcelain"]).len();
+            n += 1;
+        }
+        let move_id = new_id();
+        let error = move_branch(&tools, &main, &env, "pw-here", &head, &move_id)
+            .await
+            .expect_err("refused");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, CHECKED_OUT));
+        assert_eq!(
+            commit_in(&main, "refs/heads/pw-here"),
+            Some(first),
+            "never moved under the main folder"
+        );
     }
 
     // ------------------------------------------------------------ step 8
@@ -1018,7 +1053,7 @@ mod tests {
                 })
                 .expect("a prompt");
             store.insert_checkpoint(&step_6).expect("the row of step 6");
-            for kind in ALLOWANCES {
+            for kind in allowances() {
                 store.set_config_ok(&id, kind, Some("allowed here")).expect("an allowance");
             }
         }
@@ -1052,7 +1087,7 @@ mod tests {
             let rows = store.checkpoints_of(&id, 100).expect("read");
             assert_eq!(rows, vec![step_6.clone(), package[1].clone(), package[0].clone()], "{run}");
             assert_eq!(store.checkpoint_seq(&id).expect("read"), 3);
-            for kind in ALLOWANCES {
+            for kind in allowances() {
                 assert_eq!(store.config_ok(&id, kind).expect("read"), None, "{run}: {kind:?}");
             }
         }
@@ -1086,7 +1121,7 @@ mod tests {
         while let Some(here) = folders.pop() {
             for entry in std::fs::read_dir(&here).expect("read").flatten() {
                 let path = entry.path();
-                if path.to_string_lossy().contains(".pitwall-kept-") {
+                if path.to_string_lossy().contains(".bastion-kept-") {
                     found.push(path.clone());
                 }
                 if entry.file_type().expect("type").is_dir() {
@@ -1398,8 +1433,8 @@ mod tests {
         };
         two.source.store.lock().expect("lock").insert_chat(&row).expect("a chat");
         let (source, target) = (
-            pitwall_core::Paths::new(two.source.top.join("root")),
-            pitwall_core::Paths::new(two.target.top.join("root")),
+            bastion_core::Paths::new(two.source.top.join("root")),
+            bastion_core::Paths::new(two.target.top.join("root")),
         );
         std::fs::create_dir_all(source.chat(&chat_id)).expect("its journal folder");
         write(&target.settings_file(), r#"{"agent_paths": {"opencode": "/bin/sh"}}"#);

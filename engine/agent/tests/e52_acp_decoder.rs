@@ -6,11 +6,11 @@
 
 mod replay;
 
-use pitwall_agent::decode::{AgentKind, AnyDecoder, DecodeError};
-use pitwall_agent::journal::Source;
-use pitwall_agent::notes;
-use pitwall_core::limits::{APPROVAL_CHOICES_MAX, EVENT_NAME_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES};
-use pitwall_protocol::pb;
+use bastion_agent::decode::{AgentKind, AnyDecoder, DecodeError};
+use bastion_agent::journal::Source;
+use bastion_agent::notes;
+use bastion_core::limits::{APPROVAL_CHOICES_MAX, EVENT_NAME_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES};
+use bastion_protocol::pb;
 use replay::*;
 use serde_json::{Value, json};
 
@@ -465,7 +465,7 @@ fn e52_permission_edit_the_write_request_gives_nothing() {
 fn e52_hub_resume_the_hub_tool_is_named_for_the_hub() {
     let (_, run) = run("hub-resume");
     let calls = completions(&run.stored(), "call_9b1adf5307d1464fa94ba279");
-    assert_eq!(calls[0].name, "mcp__pitwall__workspace_info");
+    assert_eq!(calls[0].name, "mcp__bastion__workspace_info");
     assert_eq!(calls[0].tool_kind(), pb::ToolKind::Mcp);
     let done = calls.last().expect("done");
     assert_eq!(done.status(), pb::ToolStatus::Completed);

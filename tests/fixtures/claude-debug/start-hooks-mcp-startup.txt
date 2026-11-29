@@ -1,0 +1,109 @@
+2026-11-22T18:43:07.607Z [DEBUG] [STARTUP] Loading MCP configs...
+2026-11-22T18:43:07.610Z [DEBUG] [STARTUP] Running setup()...
+2026-11-22T18:43:07.686Z [DEBUG] [STARTUP] setup() completed in 76ms
+2026-11-22T18:43:07.689Z [DEBUG] [STARTUP] Loading commands and agents...
+2026-11-22T18:43:07.729Z [DEBUG] [STARTUP] Commands and agents loaded in 40ms
+2026-11-22T18:43:07.740Z [DEBUG] [STARTUP] MCP configs resolved in 109ms (awaited at +133ms)
+2026-11-22T18:43:07.754Z [DEBUG] [MCP] --mcp-config servers running fully async (nonblocking)
+2026-11-22T18:43:07.754Z [DEBUG] [MCP] claude.ai connectors running fully async (nonblocking)
+2026-11-22T18:43:07.766Z [DEBUG] MCP server "notion": Initializing HTTP transport to https://mcp.notion.com/mcp
+2026-11-22T18:43:07.766Z [DEBUG] MCP server "notion": Node version: v26.12.1, Platform: darwin
+2026-11-22T18:43:07.767Z [DEBUG] MCP server "notion": Environment: {"NODE_OPTIONS":"not set","UV_THREADPOOL_SIZE":"default","HTTP_PROXY":"not set","HTTPS_PROXY":"not set","NO_PROXY":"not set"}
+2026-11-22T18:43:07.772Z [DEBUG] MCP server "blend": Initializing HTTP transport to http://127.0.0.1:53076/
+2026-11-22T18:43:07.772Z [DEBUG] MCP server "blend": Node version: v26.12.1, Platform: darwin
+2026-11-22T18:43:07.772Z [DEBUG] MCP server "blend": Environment: {"NODE_OPTIONS":"not set","UV_THREADPOOL_SIZE":"default","HTTP_PROXY":"not set","HTTPS_PROXY":"not set","NO_PROXY":"not set"}
+2026-11-22T18:43:07.772Z [DEBUG] MCP server "posthog": Initializing HTTP transport to https://mcp.posthog.com/mcp
+2026-11-22T18:43:07.772Z [DEBUG] MCP server "posthog": Node version: v26.12.1, Platform: darwin
+2026-11-22T18:43:07.772Z [DEBUG] MCP server "posthog": Environment: {"NODE_OPTIONS":"not set","UV_THREADPOOL_SIZE":"default","HTTP_PROXY":"not set","HTTPS_PROXY":"not set","NO_PROXY":"not set"}
+2026-11-22T18:43:07.773Z [DEBUG] MCP server "notion": HTTP transport options: {"url":"https://mcp.notion.com/mcp","headers":{"User-Agent":"claude-code/2.1.322 (sdk-cli, agent-sdk/0.3.321)","Accept-Encoding":"identity"},"hasAuthProvider":true,"timeoutMs":60000}
+2026-11-22T18:43:07.773Z [DEBUG] MCP server "notion": HTTP transport created successfully
+2026-11-22T18:43:07.773Z [DEBUG] MCP server "blend": HTTP transport options: {"url":"http://127.0.0.1:53076/","headers":{"User-Agent":"claude-code/2.1.322 (sdk-cli, agent-sdk/0.3.321)","Accept-Encoding":"identity"},"hasAuthProvider":true,"timeoutMs":60000}
+2026-11-22T18:43:07.773Z [DEBUG] MCP server "blend": HTTP transport created successfully
+2026-11-22T18:43:07.773Z [DEBUG] MCP server "posthog": HTTP transport options: {"url":"https://mcp.posthog.com/mcp","headers":{"User-Agent":"claude-code/2.1.322 (sdk-cli, agent-sdk/0.3.321)","Accept-Encoding":"identity"},"hasAuthProvider":true,"timeoutMs":60000}
+2026-11-22T18:43:07.773Z [DEBUG] MCP server "posthog": HTTP transport created successfully
+2026-11-22T18:43:07.773Z [DEBUG] MCP server "notion": Starting connection with timeout of 30000ms
+2026-11-22T18:43:07.777Z [DEBUG] MCP server "notion": Testing basic HTTP connectivity to https://mcp.notion.com/mcp
+2026-11-22T18:43:07.777Z [DEBUG] MCP server "notion": Parsed URL: host=mcp.notion.com, port=default, protocol=https:
+2026-11-22T18:43:07.778Z [DEBUG] MCP server "blend": Starting connection with timeout of 30000ms
+2026-11-22T18:43:07.779Z [DEBUG] MCP server "blend": Testing basic HTTP connectivity to http://127.0.0.1:53076/
+2026-11-22T18:43:07.779Z [DEBUG] MCP server "blend": Parsed URL: host=127.0.0.1, port=53076, protocol=http:
+2026-11-22T18:43:07.779Z [DEBUG] MCP server "blend": Using loopback address: 127.0.0.1
+2026-11-22T18:43:07.779Z [DEBUG] MCP server "posthog": Starting connection with timeout of 30000ms
+2026-11-22T18:43:07.779Z [DEBUG] MCP server "posthog": Testing basic HTTP connectivity to https://mcp.posthog.com/mcp
+2026-11-22T18:43:07.779Z [DEBUG] MCP server "posthog": Parsed URL: host=mcp.posthog.com, port=default, protocol=https:
+2026-11-22T18:43:07.780Z [DEBUG] MCP server "notion": Returning tokens
+2026-11-22T18:43:07.781Z [DEBUG] MCP server "notion": Has refresh token [redacted]
+2026-11-22T18:43:07.781Z [DEBUG] MCP server "notion": Expires in: 69028s
+2026-11-22T18:43:07.781Z [DEBUG] MCP server "blend": No token [redacted] found
+2026-11-22T18:43:07.781Z [DEBUG] MCP server "posthog": Returning tokens
+2026-11-22T18:43:07.781Z [DEBUG] MCP server "posthog": Has refresh token [redacted]
+2026-11-22T18:43:07.781Z [DEBUG] MCP server "posthog": Expires in: 157465s
+2026-11-22T18:43:07.796Z [DEBUG] MCP server "notion-personal": Skipping connection (cached needs-auth)
+2026-11-22T18:43:07.796Z [DEBUG] MCP server "notion-marc": Skipping connection (cached needs-auth)
+2026-11-22T18:43:07.796Z [DEBUG] MCP server "notion-personal": Skipping connection (cached needs-auth)
+2026-11-22T18:43:07.796Z [DEBUG] MCP server "notion-marc": Skipping connection (cached needs-auth)
+2026-11-22T18:43:07.798Z [DEBUG] MCP server "pencil": Starting connection with timeout of 30000ms
+2026-11-22T18:43:07.800Z [DEBUG] MCP server "gitnexus": Starting connection with timeout of 30000ms
+2026-11-22T18:43:07.800Z [DEBUG] MCP server "node_repl": Starting connection with timeout of 30000ms
+2026-11-22T18:43:07.803Z [DEBUG] MCP server "pencil": Connection failed after 53ms, 53ms of it awake (ENOENT): ENOENT: no such file or directory, posix_spawn '/Users/owner/.[redacted]/extensions/highagency.pencildev-0.6.28-universal/out/mcp-server-darwin-arm64'
+2026-11-22T18:43:07.804Z [ERROR] MCP server "pencil" Connection failed (ENOENT): ENOENT: no such file or directory, posix_spawn '/Users/owner/.[redacted]/extensions/highagency.pencildev-0.6.28-universal/out/mcp-server-darwin-arm64'
+2026-11-22T18:43:07.805Z [DEBUG] MCP server "node_repl": Connection failed after 50ms, 50ms of it awake (ENOENT): ENOENT: no such file or directory, posix_spawn '[redacted]_repl'
+2026-11-22T18:43:07.805Z [ERROR] MCP server "node_repl" Connection failed (ENOENT): ENOENT: no such file or directory, posix_spawn '[redacted]_repl'
+2026-11-22T18:43:07.849Z [DEBUG] Hooks: Checking first line for async: {"async": true, "asyncTimeout": 180000}
+2026-11-22T18:43:07.849Z [DEBUG] Hooks: Parsed initial response: {"async":true,"asyncTimeout":180000}
+2026-11-22T18:43:07.849Z [DEBUG] Hooks: Detected async hook, backgrounding process async_hook_51111
+2026-11-22T18:43:07.850Z [DEBUG] Hooks: Registering async hook async_hook_51111 (SessionStart:startup) with timeout 180000ms
+2026-11-22T18:43:07.850Z [DEBUG] Hooks: SessionStart:startup [bash "/Users/owner/.claude-b/plugins/cache/claude-plugins-official/security-guidance/2.0.21/hooks/sg-python.sh" "/Users/owner/.claude-b/plugins/cache/claude-plugins-official/security-guidance/2.0.21/hooks/ensure_agent_sdk.py"] (plugin security-guidance@claude-plugins-official) moved to the background (86ms)
+2026-11-22T18:43:07.851Z [DEBUG] Hooks: SessionStart:startup [node "/Users/owner/.claude/plugins/cache/ponytail/ponytail/4.2.0/hooks/ponytail-activate.js"] (plugin ponytail@ponytail) finished with status 0 (87ms)
+2026-11-22T18:43:07.852Z [DEBUG] Hooks: SessionStart:startup [node /Users/owner/.claude/plugins/cache/caveman/caveman/92f892f2b997/hooks/caveman-activate.js] (plugin caveman@caveman) finished with status 0 (88ms)
+2026-11-22T18:43:07.865Z [DEBUG] Hooks: SessionStart:startup [node "/Users/owner/.claude/plugins/cache/openai-codex/codex/1.0.2/scripts/session-lifecycle-hook.mjs" SessionStart] (plugin codex@openai-codex) finished with status 0 (103ms)
+2026-11-22T18:43:07.883Z [DEBUG] MCP server "notion": Successfully connected (transport: http) in 118ms
+2026-11-22T18:43:07.883Z [DEBUG] MCP server "notion": no auto-opened subscriptions/listen on a modern connection; running the listen open through the reopen machinery (no-op if the server advertises no listChanged capability)
+2026-11-22T18:43:07.883Z [DEBUG] MCP server "notion": Connection established with capabilities: {"hasTools":true,"hasPrompts":true,"hasResources":true,"hasResourceSubscribe":false,"serverVersion":{"name":"Notion MCP","icons":[{"src":"https://mcp.notion.com/notion-logo-block-sticker.svg","mimeType":"image/svg+xml"}],"version":"1.2.0","websiteUrl":"https://developers.notion.com/docs/mcp","description":"Notion's official MCP server lets you use your Notion workspace as a system of record for knowledge work and software development. Search questions about the codebase and business, fetch links to pages such as tech specs and PRDs, and track tasks with your team."},"protocolEra":"modern","negotiatedProtocolVersion":"2026-07-28"}
+2026-11-22T18:43:07.883Z [DEBUG] [MCP] Server "notion" connected with subscribe=false
+2026-11-22T18:43:07.885Z [DEBUG] MCP server "notion": Returning tokens
+2026-11-22T18:43:07.885Z [DEBUG] MCP server "notion": Has refresh token [redacted]
+2026-11-22T18:43:07.885Z [DEBUG] MCP server "notion": Expires in: 69028s
+2026-11-22T18:43:07.885Z [DEBUG] MCP server "notion": Returning tokens
+2026-11-22T18:43:07.885Z [DEBUG] MCP server "notion": Has refresh token [redacted]
+2026-11-22T18:43:07.885Z [DEBUG] MCP server "notion": Expires in: 69028s
+2026-11-22T18:43:07.885Z [DEBUG] MCP server "notion": Returning tokens
+2026-11-22T18:43:07.885Z [DEBUG] MCP server "notion": Has refresh token [redacted]
+2026-11-22T18:43:07.885Z [DEBUG] MCP server "notion": Expires in: 69028s
+2026-11-22T18:43:07.888Z [DEBUG] MCP server "claude.ai Claude Docs": Initializing claude.ai proxy transport for server mcpsrv_014Fj7srWvLMyCuRCS8J9W3d
+2026-11-22T18:43:07.888Z [DEBUG] MCP server "claude.ai Claude Docs": Using claude.ai proxy at https://mcp-proxy.anthropic.com/v1/mcp/mcpsrv_014Fj7srWvLMyCuRCS8J9W3d
+2026-11-22T18:43:07.888Z [DEBUG] MCP server "claude.ai Claude Docs": GET notification stream disabled for claude.ai connectors; a GET the SDK sends to the proxy URL is answered locally with 405
+2026-11-22T18:43:07.888Z [DEBUG] MCP server "claude.ai Claude Docs": claude.ai proxy transport created successfully
+2026-11-22T18:43:07.888Z [DEBUG] MCP server "claude.ai Claude Docs": Starting connection with timeout of 30000ms
+2026-11-22T18:43:08.171Z [DEBUG] MCP server "claude.ai Claude Docs": Successfully connected (transport: claudeai-proxy) in 283ms
+2026-11-22T18:43:08.171Z [DEBUG] MCP server "claude.ai Claude Docs": no auto-opened subscriptions/listen on a modern connection; running the listen open through the reopen machinery (no-op if the server advertises no listChanged capability)
+2026-11-22T18:43:08.171Z [DEBUG] MCP server "claude.ai Claude Docs": Connection established with capabilities: {"hasTools":true,"hasPrompts":false,"hasResources":false,"hasResourceSubscribe":false,"serverVersion":{"name":"Claude Docs","version":"0.1.0"},"protocolEra":"modern","negotiatedProtocolVersion":"2026-07-28"}
+2026-11-22T18:43:08.171Z [DEBUG] [MCP] Server "claude.ai Claude Docs" connected with subscribe=false
+2026-11-22T18:43:08.364Z [DEBUG] MCP server "posthog": Successfully connected (transport: http) in 598ms
+2026-11-22T18:43:08.364Z [DEBUG] MCP server "posthog": no auto-opened subscriptions/listen on a modern connection; running the listen open through the reopen machinery (no-op if the server advertises no listChanged capability)
+2026-11-22T18:43:08.364Z [DEBUG] MCP server "posthog": Connection established with capabilities: {"hasTools":true,"hasPrompts":true,"hasResources":true,"hasResourceSubscribe":false,"serverVersion":{"name":"PostHog","version":"1.0.0"},"protocolEra":"modern","negotiatedProtocolVersion":"2026-07-28"}
+2026-11-22T18:43:08.364Z [DEBUG] [MCP] Server "posthog" connected with subscribe=false
+2026-11-22T18:43:08.365Z [DEBUG] MCP server "posthog": Returning tokens
+2026-11-22T18:43:08.365Z [DEBUG] MCP server "posthog": Has refresh token [redacted]
+2026-11-22T18:43:08.365Z [DEBUG] MCP server "posthog": Expires in: 157464s
+2026-11-22T18:43:08.365Z [DEBUG] MCP server "posthog": Returning tokens
+2026-11-22T18:43:08.365Z [DEBUG] MCP server "posthog": Has refresh token [redacted]
+2026-11-22T18:43:08.365Z [DEBUG] MCP server "posthog": Expires in: 157464s
+2026-11-22T18:43:08.365Z [DEBUG] MCP server "posthog": Returning tokens
+2026-11-22T18:43:08.365Z [DEBUG] MCP server "posthog": Has refresh token [redacted]
+2026-11-22T18:43:08.365Z [DEBUG] MCP server "posthog": Expires in: 157464s
+2026-11-22T18:43:08.534Z [DEBUG] Hooks: Found sync response from async_hook_51111: {"metrics":{"sdk_bootstrap":1,"sdk_bootstrap_ms":651,"sdk_hook_py":313,"sdk_no_git":1,"pv":20021}}
+2026-11-22T18:43:08.536Z [DEBUG] Hooks: async_hook_51111 (SessionStart:startup) produced no response payload — skipping attachment
+2026-11-22T18:43:08.596Z [DEBUG] Hooks: Checking first line for async: {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"A newer Stripe CLI version is available. Updating with `npm i -g @stripe/cli@latest` can provide the latest Stripe integration guidance."}}
+2026-11-22T18:43:08.596Z [DEBUG] Hooks: Parsed initial response: {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"A newer Stripe CLI version is available. Updating with `npm i -g @stripe/cli@latest` can provide the latest Stripe integration guidance."}}
+2026-11-22T18:43:08.596Z [DEBUG] Hooks: Initial response is not async, continuing normal processing
+2026-11-22T18:43:08.598Z [DEBUG] Hooks: SessionStart:startup [node /Users/owner/.claude/plugins/cache/claude-plugins-official/stripe/0.11.17/scripts/lifecycle/sessionStart.mjs] (plugin stripe@claude-plugins-official) finished with status 0 (834ms)
+2026-11-22T18:43:09.335Z [DEBUG] MCP server "notion": HTTP connection closed after 1s (cleanly)
+2026-11-22T18:43:09.335Z [DEBUG] MCP server "notion": Cleared connection cache for reconnection
+2026-11-22T18:43:09.335Z [DEBUG] MCP server "posthog": HTTP connection closed after 0s (cleanly)
+2026-11-22T18:43:09.335Z [DEBUG] MCP server "posthog": Cleared connection cache for reconnection
+2026-11-22T18:43:09.335Z [DEBUG] MCP server "claude.ai Claude Docs": CLAUDEAI-PROXY connection closed after 1s (cleanly)
+2026-11-22T18:43:09.336Z [DEBUG] MCP server "claude.ai Claude Docs": Cleared connection cache for reconnection
+2026-11-22T18:43:09.338Z [DEBUG] [MCP] stdio server process 51116 has no established connection at exit; sending SIGINT
+2026-11-22T18:43:09.343Z [DEBUG] MCP server "gitnexus": version negotiation probe closed the stdio server (rmcp-class pre-init hard close); respawning pinned legacy
+2026-11-22T18:43:09.344Z [DEBUG] MCP server "gitnexus": Connection abandoned after 1590ms (Claude Code is shutting down)

@@ -84,7 +84,7 @@
 //!
 //! **Tool calls (8.3):** the table of 8.3 and the kinds of the ACP `kind`.
 //! The `title` of the `tool_call` frame is the name (`bash`, `write`): a
-//! name that starts with `pitwall_` is `mcp__pitwall__<the rest>` with the
+//! name that starts with `bastion_` is `mcp__bastion__<the rest>` with the
 //! kind `MCP`. `output` is the `content.text` of each entry of `content`
 //! whose `type` is `content`, joined with `\n`. A call whose approval the
 //! owner denied (`NoteState::deny_call`) ends `DECLINED`.
@@ -130,17 +130,25 @@
 
 use std::collections::BTreeMap;
 
-use pitwall_core::limits::{
-    APPROVAL_CHOICES_MAX, EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES, TOOL_INPUT_EVENT_MAX_BYTES,
-};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_core::limits::{APPROVAL_CHOICES_MAX, EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES};
+// The tests of this file check the cut of an input and its mark.
+#[cfg(test)]
+use bastion_core::limits::TOOL_INPUT_EVENT_MAX_BYTES;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::decode::DecodeError;
+use crate::decode::{DecodeError, capability};
+use crate::decoder_core::{
+    Events, approval_asked, close_turn, item_completed, item_started, load_state, not_supported, notice, object_of, session_state,
+    tool_item,
+};
+use crate::hub::{MCP_TOOL_PREFIX, OPENCODE_TOOL_PREFIX};
 use crate::journal::{RecordRef, Source};
-use crate::notes_events::{self, CUT_INPUT, NoteState, bound, cut_text, get_str, get_u64, make};
+#[cfg(test)]
+use crate::notes_events::CUT_INPUT;
+use crate::notes_events::{self, AgentApproval, NoteState, OpenTurn, bound, cut_text, get_str, get_u64, input_json_of, make};
 use crate::rpc::{self, Shape};
 
 /// Changes when the same records can give other stored events
@@ -149,8 +157,6 @@ use crate::rpc::{self, Shape};
 /// 2: the notes `hub_approval` and `nested_run` (CONTRACTS-4.md 9 rule 9,
 /// 22.6; card E417), read by `notes_events`.
 pub const DECODER_VERSION: u32 = 2;
-
-type Events = Vec<pb::AgentEvent>;
 
 /// The newest `usage_update` cost of one native session (12.1). It is kept
 /// across processes.
@@ -171,14 +177,6 @@ struct ToolCall {
     kind: i32,
     started: bool,
     declined: bool,
-}
-
-/// A pending approval: the JSON `id` of the agent request and the item ID
-/// of its tool call.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Approval {
-    id: Value,
-    item_id: String,
 }
 
 /// A sent request with no answer yet (4.4 rule 3).
@@ -213,7 +211,7 @@ struct TurnState {
     open: Option<Part>,
     cost_before: Option<f64>,
     tool_calls: BTreeMap<String, ToolCall>,
-    approvals: BTreeMap<String, Approval>,
+    approvals: BTreeMap<String, AgentApproval>,
 }
 
 /// The state of the decoder. The only thing that `state` writes.
@@ -273,18 +271,9 @@ impl Decoder {
     /// `State` for a text that does not parse as a state. `Version` for a
     /// state whose `decoder_version` is not `DECODER_VERSION`.
     pub fn from_state(state: &str) -> Result<Decoder, DecodeError> {
-        let value: Value = serde_json::from_str(state)?;
-        if let Some(found) = value.get("decoder_version").and_then(Value::as_u64)
-            && found != u64::from(DECODER_VERSION)
-        {
-            let found = u32::try_from(found).unwrap_or(u32::MAX);
-            return Err(DecodeError::Version {
-                found,
-                known: DECODER_VERSION,
-            });
-        }
-        let parsed: State = serde_json::from_value(value)?;
-        Ok(Decoder { state: parsed })
+        Ok(Decoder {
+            state: load_state(state, DECODER_VERSION)?,
+        })
     }
 
     /// The state as one JSON object, with the key `decoder_version` =
@@ -315,30 +304,26 @@ impl Decoder {
     /// any bytes: a payload that is not one JSON object gives one `raw`
     /// with the native type `not_json` (4.4 rule 1).
     pub fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
+        self.push_parsed(source, ts_ms, crate::decode::parse(payload).as_ref(), at)
+    }
+
+    /// `push` of a payload that `decode::parse` read.
+    pub fn push_parsed(&mut self, source: Source, ts_ms: u64, parsed: Option<&Value>, at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
         let raw_ref = at.map(pb::RecordRef::from);
-        let parsed: Value = match serde_json::from_slice(payload) {
-            Ok(value) => value,
-            Err(_) => return vec![self.raw(ts_ms, "not_json", raw_ref)],
-        };
-        if !parsed.is_object() {
+        let Some(parsed) = object_of(parsed) else {
             return vec![self.raw(ts_ms, "not_json", raw_ref)];
-        }
+        };
         match source {
-            Source::Engine => return self.push_note(&parsed, ts_ms, raw_ref),
-            Source::Sent => return self.push_sent(&parsed, ts_ms),
+            Source::Engine => return self.push_note(parsed, ts_ms, raw_ref),
+            Source::Sent => return self.push_sent(parsed, ts_ms),
             Source::Agent => {}
         }
-        let mut events = self.push_agent(&parsed, ts_ms, raw_ref);
+        let mut events = self.push_agent(parsed, ts_ms, raw_ref);
         events.iter_mut().for_each(bound);
         events
     }
 
     // ------------------------------------------------------------ helpers
-
-    /// The `turn_id` of the open turn, or empty.
-    fn turn_id(&self) -> String {
-        self.state.turn.as_ref().map(|turn| turn.turn_id.clone()).unwrap_or_default()
-    }
 
     fn turn_open(&self) -> bool {
         self.state.turn.is_some()
@@ -349,7 +334,7 @@ impl Decoder {
     fn raw(&self, ts_ms: u64, native_type: &str, raw_ref: Option<pb::RecordRef>) -> pb::AgentEvent {
         make(
             ts_ms,
-            &self.turn_id(),
+            &self.state.turn_id(),
             "",
             raw_ref,
             Body::Raw(pb::RawEvent {
@@ -360,17 +345,15 @@ impl Decoder {
 
     /// The capabilities of 3.6 that hold now, in their order.
     fn capabilities(&self) -> Vec<String> {
-        let mut caps = Vec::new();
-        if self.state.image {
-            caps.push("images".to_string());
-        }
-        if self.state.has_model {
-            caps.push("model_list".to_string());
-        }
-        if self.state.has_effort {
-            caps.push("effort".to_string());
-        }
-        caps
+        [
+            (self.state.image, capability::IMAGES),
+            (self.state.has_model, capability::MODEL_LIST),
+            (self.state.has_effort, capability::EFFORT),
+        ]
+        .into_iter()
+        .filter(|(holds, _)| *holds)
+        .map(|(_, name)| name.to_string())
+        .collect()
     }
 
     /// A `session_started` with the fields the decoder holds now and the
@@ -423,10 +406,8 @@ impl Decoder {
         if part.text.is_empty() {
             return None;
         }
-        let turn_id = turn.turn_id.clone();
-        let item_id = format!("{}/{}", part.message_id, part.n);
         let item = pb::Item {
-            item_id: item_id.clone(),
+            item_id: format!("{}/{}", part.message_id, part.n),
             kind: if part.reasoning {
                 pb::ItemKind::Reasoning as i32
             } else {
@@ -437,24 +418,13 @@ impl Decoder {
             model: if part.reasoning { String::new() } else { model },
             ..Default::default()
         };
-        Some(make(
-            ts_ms,
-            &turn_id,
-            &item_id,
-            raw_ref,
-            Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-        ))
-    }
-
-    /// The item of a tool call of the open turn, from what the state keeps.
-    fn tool_call_item(&self, item_id: &str, status: pb::ToolStatus, output: &str) -> pb::Item {
-        self.state.call_item_with(item_id, status, output)
+        Some(item_completed(ts_ms, &turn.turn_id, raw_ref, item))
     }
 
     // ------------------------------------------------------------ notes
 
     fn push_note(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let kind = obj.get("pitwall").and_then(Value::as_str);
+        let kind = obj.get("bastion").and_then(Value::as_str);
         let mut events = Vec::new();
         if matches!(kind, Some("turn") | Some("exit"))
             && let Some(mut event) = self.close_part(ts_ms, raw_ref)
@@ -587,7 +557,7 @@ impl Decoder {
             return vec![self.raw(ts_ms, &format!("session/update/chunk/{ctype}"), raw_ref)];
         }
         let text = get_str(content, "text");
-        let turn_id = self.turn_id();
+        let turn_id = self.state.turn_id();
         // A chunk with no `messageId` takes the ID of its turn, so IDs
         // never repeat across turns.
         let given = get_str(update, "messageId");
@@ -622,9 +592,8 @@ impl Decoder {
                 cut: false,
                 total: 0,
             });
-            let item_id = format!("{message_id}/{n}");
             let item = pb::Item {
-                item_id: item_id.clone(),
+                item_id: format!("{message_id}/{n}"),
                 kind: if reasoning {
                     pb::ItemKind::Reasoning as i32
                 } else {
@@ -632,13 +601,8 @@ impl Decoder {
                 },
                 ..Default::default()
             };
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                &item_id,
-                None,
-                Body::ItemStarted(pb::ItemStarted { item: Some(item) }),
-            ));
+            let item_id = item.item_id.clone();
+            events.push(item_started(ts_ms, &turn_id, item));
             item_id
         };
         let (offset, channel) = {
@@ -703,7 +667,7 @@ impl Decoder {
         }
         vec![make(
             ts_ms,
-            &self.turn_id(),
+            &self.state.turn_id(),
             "",
             raw_ref,
             Body::UsageUpdated(pb::UsageUpdated {
@@ -727,7 +691,7 @@ impl Decoder {
             .unwrap_or_default();
         self.state.commands = commands.clone();
         let started = self.session_started(commands);
-        vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::SessionStarted(started))]
+        vec![make(ts_ms, &self.state.turn_id(), "", raw_ref, Body::SessionStarted(started))]
     }
 
     // ------------------------------------------------------------ tool calls
@@ -739,9 +703,8 @@ impl Decoder {
         let id = get_str(update, "toolCallId").to_string();
         let title = get_str(update, "title").to_string();
         let (name, kind) = name_kind(&title, get_str(update, "kind"));
-        let input = update.get("rawInput").cloned().unwrap_or(Value::Null);
-        let (input_json, input_cut) = input_json_of(&input);
-        let turn_id = self.turn_id();
+        let (input_json, input_cut) = raw_input_json(update);
+        let turn_id = self.state.turn_id();
         if let Some(turn) = self.state.turn.as_mut() {
             turn.had_tool_call = true;
             turn.tool_calls.insert(
@@ -755,15 +718,12 @@ impl Decoder {
                 },
             );
         }
-        let mut item = tool_item(&id, &name, kind, &title, pb::ToolStatus::Pending, &input_json, "");
-        item.input_cut = input_cut;
-        vec![make(
-            ts_ms,
-            &turn_id,
-            &id,
-            raw_ref,
-            Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-        )]
+        let item = pb::Item {
+            input_json,
+            input_cut,
+            ..tool_item(&id, &name, kind as i32, &title, pb::ToolStatus::Pending)
+        };
+        vec![item_completed(ts_ms, &turn_id, raw_ref, item)]
     }
 
     fn tool_call_update(&mut self, update: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
@@ -779,7 +739,7 @@ impl Decoder {
         if !known && !matches!(status, "completed" | "failed") {
             return Vec::new();
         }
-        let turn_id = self.turn_id();
+        let turn_id = self.state.turn_id();
         let (name, kept_title, kind, started, declined) = match self.state.turn.as_ref().and_then(|turn| turn.tool_calls.get(&id)) {
             Some(call) => (
                 call.name.clone(),
@@ -806,20 +766,15 @@ impl Decoder {
                     call.started = true;
                     call.title = title.clone();
                 }
-                let input = update.get("rawInput").cloned().unwrap_or(Value::Null);
-                let (input_json, input_cut) = input_json_of(&input);
-                let mut item = tool_item(&id, &name, kind, &title, pb::ToolStatus::Running, &input_json, "");
-                item.input_cut = input_cut;
-                vec![make(
-                    ts_ms,
-                    &turn_id,
-                    &id,
-                    raw_ref,
-                    Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-                )]
+                let (input_json, input_cut) = raw_input_json(update);
+                let item = pb::Item {
+                    input_json,
+                    input_cut,
+                    ..tool_item(&id, &name, kind as i32, &title, pb::ToolStatus::Running)
+                };
+                vec![item_completed(ts_ms, &turn_id, raw_ref, item)]
             }
             "completed" | "failed" => {
-                let output = output_of(update);
                 let status = if declined {
                     pb::ToolStatus::Declined
                 } else if status == "failed" {
@@ -830,14 +785,11 @@ impl Decoder {
                 if let Some(turn) = self.state.turn.as_mut() {
                     turn.tool_calls.remove(&id);
                 }
-                let item = tool_item(&id, &name, kind, &title, status, "", &output);
-                vec![make(
-                    ts_ms,
-                    &turn_id,
-                    &id,
-                    raw_ref,
-                    Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-                )]
+                let item = pb::Item {
+                    output: output_of(update),
+                    ..tool_item(&id, &name, kind as i32, &title, status)
+                };
+                vec![item_completed(ts_ms, &turn_id, raw_ref, item)]
             }
             _ => Vec::new(),
         }
@@ -853,21 +805,10 @@ impl Decoder {
         match method {
             "session/request_permission" => self.request_permission(id, params, ts_ms, raw_ref),
             "fs/write_text_file" | "fs/read_text_file" => Vec::new(),
-            other => {
-                let mut events = vec![self.raw(ts_ms, other, raw_ref)];
-                events.push(make(
-                    ts_ms,
-                    &self.turn_id(),
-                    "",
-                    raw_ref,
-                    Body::Notice(pb::Notice {
-                        level: pb::NoticeLevel::Warning as i32,
-                        text: format!("The agent asked for something that Bastion does not support yet ({other})."),
-                        ..Default::default()
-                    }),
-                ));
-                events
-            }
+            other => vec![
+                self.raw(ts_ms, other, raw_ref),
+                not_supported(ts_ms, &self.state.turn_id(), raw_ref, other),
+            ],
         }
     }
 
@@ -875,65 +816,35 @@ impl Decoder {
         if !self.turn_open() {
             return vec![self.raw(ts_ms, "late/session/request_permission", raw_ref)];
         }
-        let turn_id = self.turn_id();
         let tool = params.get("toolCall").unwrap_or(&Value::Null);
         let item_id = get_str(tool, "toolCallId").to_string();
         let title = get_str(tool, "title").to_string();
-        let input = tool.get("rawInput").cloned().unwrap_or(Value::Null);
-        let (input_json, input_cut) = input_json_of(&input);
+        let (input_json, input_cut) = raw_input_json(tool);
         let request_id = format!("{}:{}", self.state.process_count, rpc::id_text(id));
-        let (tool_name, tool_kind) = match self.state.turn.as_ref().and_then(|turn| turn.tool_calls.get(&item_id)) {
+        let call = self.state.turn.as_ref().and_then(|turn| turn.tool_calls.get(&item_id));
+        let (tool_name, tool_kind) = match call {
             Some(call) => (call.name.clone(), pb::ToolKind::try_from(call.kind).unwrap_or(pb::ToolKind::Other)),
             None => (String::new(), pb::ToolKind::Other),
         };
-        let known = self.state.turn.as_ref().is_some_and(|turn| turn.tool_calls.contains_key(&item_id));
+        // The item of a known call has the title of this request.
+        let item = call.map(|_| tool_item(&item_id, &tool_name, tool_kind as i32, &title, pb::ToolStatus::AwaitingApproval));
         let (choices, options) = approval_choices(params.get("options"));
-        let mut events = vec![make(
-            ts_ms,
-            &turn_id,
-            &item_id,
-            raw_ref,
-            Body::ApprovalRequested(pb::ApprovalRequested {
-                request_id: request_id.clone(),
-                tool_name: tool_name.clone(),
-                title: title.clone(),
-                description: String::new(),
-                input_json,
-                input_cut,
-                options,
-                choices,
-                // The agent asks (CONTRACTS-4.md section 9): no server.
-                server: String::new(),
-            }),
-        )];
-        if known {
-            let item = tool_item(&item_id, &tool_name, tool_kind, &title, pb::ToolStatus::AwaitingApproval, "", "");
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                &item_id,
-                raw_ref,
-                Body::ItemUpdated(pb::ItemUpdated { item: Some(item) }),
-            ));
-        }
+        let requested = pb::ApprovalRequested {
+            request_id: request_id.clone(),
+            tool_name,
+            title,
+            description: String::new(),
+            input_json,
+            input_cut,
+            options,
+            choices,
+            // The agent asks (CONTRACTS-4.md section 9): no server.
+            server: String::new(),
+        };
+        let events = approval_asked(ts_ms, &self.state.turn_id(), raw_ref, &item_id, requested, item);
         if let Some(turn) = self.state.turn.as_mut() {
-            turn.approvals.insert(
-                request_id,
-                Approval {
-                    id: id.clone(),
-                    item_id: item_id.clone(),
-                },
-            );
+            turn.approvals.insert(request_id, AgentApproval { id: id.clone(), item_id });
         }
-        events.push(make(
-            ts_ms,
-            &turn_id,
-            "",
-            raw_ref,
-            Body::SessionState(pb::SessionStateChanged {
-                state: pb::SessionState::RequiresAction as i32,
-            }),
-        ));
         events
     }
 
@@ -962,16 +873,12 @@ impl Decoder {
         };
         match request.method.as_str() {
             "initialize" | "session/new" | "session/resume" | "session/load" | "session/set_config_option" => {
-                vec![make(
+                vec![notice(
                     ts_ms,
-                    &self.turn_id(),
-                    "",
+                    &self.state.turn_id(),
                     raw_ref,
-                    Body::Notice(pb::Notice {
-                        level: pb::NoticeLevel::Error as i32,
-                        text: message.to_string(),
-                        ..Default::default()
-                    }),
+                    pb::NoticeLevel::Error,
+                    message.to_string(),
                 )]
             }
             "session/prompt" => self.finish(&Value::Null, Some(message), ts_ms, raw_ref),
@@ -1000,20 +907,7 @@ impl Decoder {
         self.state.native_session_id = session.unwrap_or_else(|| get_str(result, "sessionId").to_string());
         self.apply_config(result.get("configOptions"));
         let started = self.session_started(Vec::new());
-        let turn_id = self.turn_id();
-        let mut events = vec![make(ts_ms, &turn_id, "", raw_ref, Body::SessionStarted(started))];
-        if !self.turn_open() {
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::SessionState(pb::SessionStateChanged {
-                    state: pb::SessionState::Idle as i32,
-                }),
-            ));
-        }
-        events
+        self.started_events(started, ts_ms, raw_ref)
     }
 
     fn answer_config(&mut self, result: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
@@ -1023,18 +917,15 @@ impl Decoder {
             return Vec::new();
         }
         let started = self.session_started(self.state.commands.clone());
-        let turn_id = self.turn_id();
+        self.started_events(started, ts_ms, raw_ref)
+    }
+
+    /// `session_started`, then `session_state` `IDLE` when no turn is open.
+    fn started_events(&self, started: pb::SessionStarted, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
+        let turn_id = self.state.turn_id();
         let mut events = vec![make(ts_ms, &turn_id, "", raw_ref, Body::SessionStarted(started))];
         if !self.turn_open() {
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::SessionState(pb::SessionStateChanged {
-                    state: pb::SessionState::Idle as i32,
-                }),
-            ));
+            events.push(session_state(ts_ms, &turn_id, raw_ref, pb::SessionState::Idle));
         }
         events
     }
@@ -1044,7 +935,6 @@ impl Decoder {
     /// The end of a turn, from the answer or the error answer to the open
     /// `session/prompt` (8.4).
     fn finish(&mut self, result: &Value, error: Option<&str>, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let turn_id = self.turn_id();
         let (turn_ts, had_tool_call, cost_before, cost_seen) = self
             .state
             .turn
@@ -1052,59 +942,12 @@ impl Decoder {
             .map(|turn| (Some(turn.ts_ms), turn.had_tool_call, turn.cost_before, turn.cost_seen))
             .unwrap_or((None, false, None, false));
         let reason = get_str(result, "stopReason");
-        let mut events = Vec::new();
-        // Every tool call with no last status (8.4).
-        let calls: Vec<String> = self
-            .state
-            .turn
-            .as_ref()
-            .map(|turn| turn.tool_calls.keys().cloned().collect())
-            .unwrap_or_default();
-        for item_id in calls {
-            let item = self.tool_call_item(&item_id, pb::ToolStatus::Cancelled, "");
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                &item_id,
-                raw_ref,
-                Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-            ));
-        }
-        // Every pending approval (8.4).
-        let approvals: Vec<String> = self
-            .state
-            .turn
-            .as_ref()
-            .map(|turn| turn.approvals.keys().cloned().collect())
-            .unwrap_or_default();
-        for request_id in approvals {
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::ApprovalResolved(pb::ApprovalResolved {
-                    request_id,
-                    outcome: pb::ApprovalOutcome::Cancelled as i32,
-                    by: pb::ApprovalBy::Agent as i32,
-                }),
-            ));
-        }
         // The amounts of the turn, left out for the stop reason `cancelled`.
-        if error.is_some() || reason != "cancelled" {
-            let entry = self.turn_usage(result.get("usage"), had_tool_call, cost_before, cost_seen);
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::UsageUpdated(pb::UsageUpdated {
-                    context_used: None,
-                    model: String::new(),
-                    turn: vec![entry],
-                }),
-            ));
-        }
+        let usage = (error.is_some() || reason != "cancelled").then(|| pb::UsageUpdated {
+            context_used: None,
+            model: String::new(),
+            turn: vec![self.turn_usage(result.get("usage"), had_tool_call, cost_before, cost_seen)],
+        });
         let (status, category, message) = if let Some(error) = error {
             (pb::TurnStatus::Failed, "agent".to_string(), error.to_string())
         } else {
@@ -1115,29 +958,15 @@ impl Decoder {
                 other => (pb::TurnStatus::Failed, "agent".to_string(), other.to_string()),
             }
         };
-        events.push(make(
-            ts_ms,
-            &turn_id,
-            "",
-            raw_ref,
-            Body::TurnCompleted(pb::TurnCompleted {
-                status: status as i32,
-                error_category: category,
-                error_message: message,
-                duration_ms: turn_ts.map(|start| ts_ms.saturating_sub(start)),
-                num_turns: None,
-                limit: false,
-            }),
-        ));
-        events.push(make(
-            ts_ms,
-            &turn_id,
-            "",
-            raw_ref,
-            Body::SessionState(pb::SessionStateChanged {
-                state: pb::SessionState::Idle as i32,
-            }),
-        ));
+        let completed = pb::TurnCompleted {
+            status: status as i32,
+            error_category: category,
+            error_message: message,
+            duration_ms: turn_ts.map(|start| ts_ms.saturating_sub(start)),
+            num_turns: None,
+            limit: false,
+        };
+        let events = close_turn(&self.state, ts_ms, raw_ref, usage, completed);
         self.state.turn = None;
         events
     }
@@ -1188,27 +1017,20 @@ impl Default for Decoder {
 }
 
 /// The rows of the notes (`crate::notes_events`) on the state of ACP.
-impl State {
-    /// The item of a tool call of the open turn with this status, from what
-    /// the state keeps of it: its name, its kind and its title. No input.
-    fn call_item_with(&self, item_id: &str, status: pb::ToolStatus, output: &str) -> pb::Item {
-        match self.turn.as_ref().and_then(|turn| turn.tool_calls.get(item_id)) {
-            Some(call) => {
-                let kind = pb::ToolKind::try_from(call.kind).unwrap_or(pb::ToolKind::Other);
-                tool_item(item_id, &call.name, kind, &call.title, status, "", output)
-            }
-            None => tool_item(item_id, "", pb::ToolKind::Other, "", status, "", output),
-        }
-    }
-}
-
 impl NoteState for State {
-    fn turn_id(&self) -> String {
-        self.turn.as_ref().map(|turn| turn.turn_id.clone()).unwrap_or_default()
+    type Call = ToolCall;
+    type Approval = AgentApproval;
+
+    fn turn(&self) -> Option<OpenTurn<'_, ToolCall, AgentApproval>> {
+        self.turn.as_ref().map(|turn| OpenTurn {
+            turn_id: &turn.turn_id,
+            calls: &turn.tool_calls,
+            approvals: &turn.approvals,
+        })
     }
 
-    fn turn_open(&self) -> bool {
-        self.turn.is_some()
+    fn approvals_mut(&mut self) -> Option<&mut BTreeMap<String, AgentApproval>> {
+        self.turn.as_mut().map(|turn| &mut turn.approvals)
     }
 
     fn open_turn(&mut self, turn_id: &str, prompt_id: &str) {
@@ -1234,49 +1056,22 @@ impl NoteState for State {
         self.commands.clear();
     }
 
-    /// An engine question (CONTRACTS-4.md section 9) has no request of the
-    /// agent to answer: its JSON `id` is null.
-    fn add_approval(&mut self, request_id: &str, item_id: &str) {
-        if let Some(turn) = self.turn.as_mut() {
-            turn.approvals.insert(
-                request_id.to_string(),
-                Approval {
-                    id: Value::Null,
-                    item_id: item_id.to_string(),
-                },
-            );
-        }
-    }
-
-    fn take_approval(&mut self, request_id: &str) -> Option<String> {
-        self.turn
-            .as_mut()
-            .and_then(|turn| turn.approvals.remove(request_id))
-            .map(|approval| approval.item_id)
-    }
-
-    fn approvals(&self) -> Vec<String> {
-        self.turn
-            .as_ref()
-            .map(|turn| turn.approvals.keys().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    fn open_calls(&self) -> Vec<String> {
-        self.turn
-            .as_ref()
-            .map(|turn| turn.tool_calls.keys().cloned().collect())
-            .unwrap_or_default()
-    }
-
     fn deny_call(&mut self, item_id: &str) {
         if let Some(call) = self.turn.as_mut().and_then(|turn| turn.tool_calls.get_mut(item_id)) {
             call.declined = true;
         }
     }
 
+    /// From what the state keeps of the call: its name, its kind and its
+    /// title. No input, no output.
     fn call_item(&self, item_id: &str, status: pb::ToolStatus) -> pb::Item {
-        self.call_item_with(item_id, status, "")
+        match self.turn.as_ref().and_then(|turn| turn.tool_calls.get(item_id)) {
+            Some(call) => {
+                let kind = pb::ToolKind::try_from(call.kind).unwrap_or(pb::ToolKind::Other);
+                tool_item(item_id, &call.name, kind as i32, &call.title, status)
+            }
+            None => tool_item(item_id, "", pb::ToolKind::Other as i32, "", status),
+        }
     }
 
     fn limit_wait(&mut self, _resets_at_ms: u64) {}
@@ -1293,10 +1088,10 @@ impl NoteState for State {
 // ------------------------------------------------------------ helpers
 
 /// The name and kind of a tool call: the `title` of the frame is the name,
-/// and `pitwall_` names the hub (8.3).
+/// and `bastion_` names the hub (8.3).
 fn name_kind(title: &str, acp_kind: &str) -> (String, pb::ToolKind) {
-    match title.strip_prefix("pitwall_") {
-        Some(rest) => (format!("mcp__pitwall__{rest}"), pb::ToolKind::Mcp),
+    match title.strip_prefix(OPENCODE_TOOL_PREFIX) {
+        Some(rest) => (format!("{MCP_TOOL_PREFIX}{rest}"), pb::ToolKind::Mcp),
         None => (title.to_string(), tool_kind(acp_kind)),
     }
 }
@@ -1313,17 +1108,13 @@ fn tool_kind(acp_kind: &str) -> pb::ToolKind {
     }
 }
 
-/// The JSON text of a tool input (8.3), cut at `TOOL_INPUT_EVENT_MAX_BYTES`
-/// with the mark of 5.6. Null gives an empty text.
-fn input_json_of(input: &Value) -> (String, bool) {
-    if input.is_null() {
-        return (String::new(), false);
-    }
-    let text = input.to_string();
-    if text.len() > TOOL_INPUT_EVENT_MAX_BYTES {
-        (CUT_INPUT.to_string(), true)
-    } else {
-        (text, false)
+/// The `input_json` of the `rawInput` of a tool call (8.3), cut at
+/// `TOOL_INPUT_EVENT_MAX_BYTES` with the mark of 5.6. None or null gives an
+/// empty text.
+fn raw_input_json(call: &Value) -> (String, bool) {
+    match call.get("rawInput") {
+        None | Some(Value::Null) => (String::new(), false),
+        Some(input) => input_json_of(input),
     }
 }
 
@@ -1341,28 +1132,6 @@ fn output_of(update: &Value) -> String {
                 .join("\n")
         })
         .unwrap_or_default()
-}
-
-fn tool_item(
-    item_id: &str,
-    name: &str,
-    kind: pb::ToolKind,
-    title: &str,
-    status: pb::ToolStatus,
-    input_json: &str,
-    output: &str,
-) -> pb::Item {
-    pb::Item {
-        item_id: item_id.to_string(),
-        kind: pb::ItemKind::ToolCall as i32,
-        name: name.to_string(),
-        tool_kind: kind as i32,
-        title: title.to_string(),
-        input_json: input_json.to_string(),
-        status: status as i32,
-        output: output.to_string(),
-        ..Default::default()
-    }
 }
 
 /// The five buckets of an ACP `usage`: `input_new`, `cache_read`,

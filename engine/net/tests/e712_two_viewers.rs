@@ -6,21 +6,21 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pitwall_core::Paths;
-use pitwall_net::client::{Client, Credentials, Incoming};
-use pitwall_net::conn::{self, Host, Via};
-use pitwall_net::devices::DeviceStore;
-use pitwall_net::local::LocalListener;
-use pitwall_protocol::frame::FLAG_SNAPSHOT;
-use pitwall_protocol::ids::{StreamName, new_id};
-use pitwall_protocol::message::encode_client;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body as Command;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self};
-use pitwall_term::registry::{Registry, RegistryOptions};
+use bastion_core::Paths;
+use bastion_net::client::{Client, Credentials, Incoming};
+use bastion_net::conn::{self, Host, Via};
+use bastion_net::devices::DeviceStore;
+use bastion_net::local::LocalListener;
+use bastion_protocol::frame::FLAG_SNAPSHOT;
+use bastion_protocol::ids::{StreamName, new_id};
+use bastion_protocol::message::encode_client;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body as Command;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self};
+use bastion_term::registry::{Registry, RegistryOptions};
 use tokio::sync::watch;
 
 const PATIENCE: Duration = Duration::from_secs(40);
@@ -48,7 +48,7 @@ impl TestHost {
         let (stopping, stopped) = watch::channel(false);
         let host = Host {
             name: "Test Host".into(),
-            build: pitwall_core::BUILD.into(),
+            build: bastion_core::BUILD.into(),
             devices,
             registry,
             stopping: stopped,
@@ -67,7 +67,7 @@ impl TestHost {
             credentials: Credentials {
                 device_id,
                 token,
-                build: pitwall_core::BUILD.into(),
+                build: bastion_core::BUILD.into(),
             },
         }
     }

@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use pitwall_agent::rpc::{Dialect, Shape, error, id_text, notification, request, result, shape};
+use bastion_agent::rpc::{Dialect, Shape, error, id_text, notification, request, result, shape};
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Value, json};
 
@@ -130,7 +130,7 @@ fn e50_every_frame_of_both_agents_has_a_shape() {
 #[test]
 fn e50_the_four_shapes_of_recorded_frames() {
     // Codex: an agent request (hub, frame 18), a notification, an answer.
-    let elicitation = json!({"method":"mcpServer/elicitation/request","id":0,"params":{"serverName":"pitwall"}});
+    let elicitation = json!({"method":"mcpServer/elicitation/request","id":0,"params":{"serverName":"bastion"}});
     assert_eq!(
         shape(&elicitation),
         Shape::Request {

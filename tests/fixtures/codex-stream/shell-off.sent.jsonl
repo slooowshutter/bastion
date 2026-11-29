@@ -1,4 +1,4 @@
-{"t":0.098,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"pitwall-recorder\",\"title\":\"Pitwall recorder\",\"version\":\"0.1\"}}}"}
+{"t":0.098,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"bastion-recorder\",\"title\":\"Bastion recorder\",\"version\":\"0.1\"}}}"}
 {"t":0.181,"step":4,"p":1,"line":"{\"method\":\"initialized\"}"}
-{"t":0.181,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/Users/owner/pitwall-build/p4/rec-XtnW\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\"}}"}
+{"t":0.181,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/Users/owner/bastion-build/p4/rec-XtnW\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\"}}"}
 {"t":0.389,"step":7,"p":1,"line":"{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a1e658-2e2a-71e1-86a0-f2c696804e1d\",\"input\":[{\"type\":\"text\",\"text\":\"Run the shell command `ls` in the current folder and tell me the file names. If you have no tool to run commands, reply with the single word noshell.\"}],\"effort\":\"low\"}}"}

@@ -6,7 +6,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 from="$root/tests/fixtures/recordings"
-to="$root/apple/MacApp/Sources/PitwallMacUI/Resources/Fixtures"
+to="$root/apple/MacApp/Sources/BastionMacUI/Resources/Fixtures"
 status=0
 for name in shell vim htop; do
     for ext in bin json; do

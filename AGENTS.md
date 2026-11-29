@@ -1,6 +1,6 @@
 # Rules for every builder
 
-You build one card of Pitwall. The card is your prompt. It is also in `tasks/<ID>.md`.
+You build one card of Bastion. The card is your prompt. It is also in `tasks/<ID>.md`.
 
 ## The ten rules
 
@@ -11,8 +11,8 @@ You build one card of Pitwall. The card is your prompt. It is also in `tasks/<ID
 5. No `todo!()`, `unimplemented!()` or `fatalError("TODO")`. No `unwrap()` or `expect()` on input, files, sockets or child processes. No `unsafe` unless the card allows it.
 6. An error is returned or logged with its cause. It is never dropped.
 7. Use the names of the contract exactly. Add no option, no setting and no abstraction that the card does not ask for.
-8. Limits and numbers come from `CONTRACTS.md`, through `engine/core/src/limits.rs` and `apple/PitwallKit/Sources/PitwallKit/Limits.swift`. Never invent one, and never write one a second time.
-9. Rust: `tokio` only, and no blocking call in an async function. Swift: Swift 6 language mode, and no AppKit import in `PitwallKit`.
+8. Limits and numbers come from `CONTRACTS.md`, through `engine/core/src/limits.rs` and `apple/BastionKit/Sources/BastionKit/Limits.swift`. Never invent one, and never write one a second time.
+9. Rust: `tokio` only, and no blocking call in an async function. Swift: Swift 6 language mode, and no AppKit import in `BastionKit`.
 10. Finish only when the gate passes, in the form that your card names under "Done when": `scripts/gate.sh <ID> --rust` for a card that touches only `engine/`, `scripts/gate.sh <ID> --swift` for a card that touches only `apple/`. The lead runs the full gate before the merge. Then write a short report: what you did, what you did not do, and what you are not sure of.
 
 ## The sandbox
@@ -54,7 +54,7 @@ scripts/gate.sh <ID>            the full gate. The lead runs it before the merge
 Rust, in `engine/`:
 
 ```
-cargo test -p <crate> <prefix>              for example: cargo test -p pitwall-protocol e01_
+cargo test -p <crate> <prefix>              for example: cargo test -p bastion-protocol e01_
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
@@ -62,9 +62,9 @@ cargo fmt --all
 Swift. `DEVELOPER_DIR` is already set for you to the release Xcode (the terminal library does not build with the Xcode beta that is the default of this Mac).
 
 ```
-swift test --package-path apple/PitwallKit --filter <prefix>     for example: --filter a01_
+swift test --package-path apple/BastionKit --filter <prefix>     for example: --filter a01_
 swift test --package-path apple/MacApp --filter <prefix>
-swift run --package-path apple/MacApp PitwallApp --fixture --screenshot /tmp/shot.png
+swift run --package-path apple/MacApp BastionApp --fixture --screenshot /tmp/shot.png
 ```
 
 A Swift test that reaches a `notBuilt` call stops the whole test run with "Fatal error: not built yet". That is the sign of a body that you did not replace yet.
@@ -75,6 +75,26 @@ A Swift test that reaches a `notBuilt` call stops the whole test run with "Fatal
 - Swift: 4 spaces. No force unwrap (`!`) and no `try!` outside tests.
 - Comments say why, in plain short sentences. No comment that repeats the code.
 - Keep it small. The shortest code that passes the tests and follows the contract is the right code.
+
+## Shared helpers: use them, never write a second copy
+
+A review on 25 Nov 2026 found the same helper written up to 10 times, once per card. Before you write any of these, use the one that exists. Rule 7 does not forbid using a helper that is already there.
+
+| Need | Use |
+|---|---|
+| Cut a text at a character border | `bastion_core::text::{head, shorten}` |
+| Write a file atomically (temp, fsync, rename, folder fsync) | `helpers::{write_atomic, write_via, write_new}` (`engine/work/src/helpers.rs`) |
+| Make or open a folder without following a link | `helpers::{open_folder, open_below, write_via_at}` |
+| Remove a file, folder or link, "not there" is no error | `helpers::remove_any` |
+| A lock that survives a poisoned mutex | `helpers::lock` |
+| Disk or SQLite work from async code | `helpers::blocking`, or `Engine::store_blocking` for a long store call |
+| Kill a process group, drain its pipes | `helpers::{Group, drain}` |
+| Run a tool and keep all of its output | `tools::run_to_vec` (held in memory, capped), `tools::run_via_file` (no cap) |
+| Mask tokens in a log or text | `logs::redact::{mask, hide}` |
+| What an agent kind can do, its name, its tools | `bastion_agent::decode::AGENTS`, `bastion_agent::tools` tables |
+| Which commands are stored, beside, app-only, protocol 2 | `bastion_protocol::commands` (`Body::rule()`) |
+| Swift: agent kinds and their names | `AgentKinds` (`BastionKit/Chat/AgentKinds.swift`) |
+| Swift: models and efforts | the host's `list_models`, through `ModelLists` (`BastionKit/Chat/ModelLists.swift`); never a model list in the app |
 
 ## Never
 

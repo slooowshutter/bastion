@@ -7,7 +7,7 @@
 //! The engine is on a temp root with a git project. `claude` is a wrapper
 //! around the replay agent of part 3 (`tests/claude-stream/replay_agent.py`)
 //! that writes each start of a chat process into `claude-starts.jsonl`
-//! (`PITWALL_FAKE_ARGV`; a limit probe writes no line), and `codex` is the
+//! (`BASTION_FAKE_ARGV`; a limit probe writes no line), and `codex` is the
 //! wrapper of `common::codex_world`, for a turn of another agent in the same
 //! workspace. No real agent runs.
 
@@ -15,12 +15,12 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+use bastion_core::limits::{AGENT_PROCESSES_MAX, AGENTS_STOP_MAX};
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
 use common::codex_world::{CodexWorld, approvals, notices, turn_completed};
 use common::write;
-use pitwall_core::limits::{AGENT_PROCESSES_MAX, AGENTS_STOP_MAX};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
 use serde_json::{Value, json};
 
 /// The flags of the Codex replay agent (19.2).
@@ -113,7 +113,7 @@ impl World {
         let claude = c.bin.join("claude");
         let replay = format!(
             "#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\n\
-             PITWALL_FAKE_ARGV='{bin}/claude-starts.jsonl' exec python3 '{REPLAY}' --fixture \"$(cat '{bin}/claude-fixture')\" --loop \"$@\"\n",
+             BASTION_FAKE_ARGV='{bin}/claude-starts.jsonl' exec python3 '{REPLAY}' --fixture \"$(cat '{bin}/claude-fixture')\" --loop \"$@\"\n",
             bin = c.bin.display()
         );
         let script = script.map(|script| script.replace("BIN_FOLDER", &c.bin.to_string_lossy()));

@@ -23,7 +23,7 @@
 set -euo pipefail
 
 top=/tmp/pw-t13
-label=dev.pitwall.t13
+label=com.marclamy.bastion.t13
 hours=24
 
 plist() { # plist <label> <program and arguments...>
@@ -42,11 +42,11 @@ case "${1:-}" in
     host="${2:?usage: test13.sh --start <ssh host> [account]}"
     account="${3:-a}"
     repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
-    (cd "$repo/engine" && cargo build -q --release -p pitwall-cli)
+    (cd "$repo/engine" && cargo build -q --release -p bastion-cli)
     ssh "$host" "launchctl bootout gui/\$(id -u)/$label 2>/dev/null; launchctl bootout gui/\$(id -u)/$label.driver 2>/dev/null; rm -rf $top; mkdir -p $top/bin $top/root"
-    scp -q "$repo/engine/target/release/pitwalld" "$repo/engine/target/release/pitwall" "$0" "$host:$top/bin/"
+    scp -q "$repo/engine/target/release/bastiond" "$repo/engine/target/release/bastion" "$0" "$host:$top/bin/"
     ssh "$host" "echo $account > $top/account; $(declare -f plist); top=$top; HOME=\$HOME
-        plist $label $top/bin/pitwalld --role local --root $top/root > $top/$label.plist
+        plist $label $top/bin/bastiond --role local --root $top/root > $top/$label.plist
         plist $label.driver /bin/bash $top/bin/test13.sh --drive > $top/$label.driver.plist
         launchctl bootstrap gui/\$(id -u) $top/$label.plist
         sleep 3
@@ -65,7 +65,7 @@ case "${1:-}" in
     # A loop of a day: a command that fails is logged, never the end of the driver.
     set +e
     root="$top/root"
-    tool() { "$top/bin/pitwall" --root "$root" "$@"; }
+    tool() { "$top/bin/bastion" --root "$root" "$@"; }
     log() { echo "$(date '+%F %T')  $*" >> "$top/log.txt"; }
     account="$(cat "$top/account")"
     for _ in $(seq 60); do tool term list > /dev/null 2>&1 && break; sleep 1; done
@@ -78,8 +78,8 @@ case "${1:-}" in
     for _ in $(seq 120); do tool workspace list | grep -q "^$ws  *ready" && break; sleep 1; done
     if [ "$account" != a ]; then
         # ponytail: the tool has no command for the accounts of an organization yet; the app has. Straight into the store.
-        org="$(sqlite3 "$root/state/pitwall.db" "select organization_id from project where project_id='$project'")"
-        sqlite3 "$root/state/pitwall.db" "insert into agent_account values ('$(uuidgen | tr A-Z a-z)', '$org', 'claude', '$account', 1)"
+        org="$(sqlite3 "$root/state/bastion.db" "select organization_id from project where project_id='$project'")"
+        sqlite3 "$root/state/bastion.db" "insert into agent_account values ('$(uuidgen | tr A-Z a-z)', '$org', 'claude', '$account', 1)"
     fi
     chats=(); next=(); every=()
     start=$(date +%s)

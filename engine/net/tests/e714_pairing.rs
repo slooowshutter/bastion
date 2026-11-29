@@ -5,11 +5,11 @@
 #[path = "support/p7.rs"]
 mod p7;
 
+use bastion_net::pairing::{Ask, AskAnswer, Asker, NewOffer, PairBook, PendingParts, WaitEnd, Waiter};
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::{self, DeviceKind, ErrorCode, PairOutcome};
+use bastion_term::registry::Registry;
 use p7::{Events, MACHINE, PHONE_NAME, Phone, T0, TTL_MS, input, vectors};
-use pitwall_net::pairing::{Ask, AskAnswer, Asker, NewOffer, PairBook, PendingParts, WaitEnd, Waiter};
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::{self, DeviceKind, ErrorCode, PairOutcome};
-use pitwall_term::registry::Registry;
 use prost::Message;
 
 const MAC: &str = "6f1d2c3b-4a59-4e8f-9d7c-1b2a3c4d5e6f";
@@ -112,9 +112,9 @@ fn asker_info(phone: &Phone, asked_ms: u64, connected: bool) -> pb::PairAsker {
 async fn e714_offer_replaces() {
     let mut b = Book::new().await;
     let first = b.begin(T0);
-    assert!(pitwall_protocol::ids::is_valid_id(&first.offer_id));
+    assert!(bastion_protocol::ids::is_valid_id(&first.offer_id));
     assert_eq!(first.expires_ms, T0 + TTL_MS);
-    assert_eq!(pitwall_net::keys::read_code(&first.code).as_deref(), Some(first.code.as_str()));
+    assert_eq!(bastion_net::keys::read_code(&first.code).as_deref(), Some(first.code.as_str()));
     let info = pb::PairOfferInfo {
         offer_id: first.offer_id.clone(),
         expires_ms: T0 + TTL_MS,
@@ -565,7 +565,7 @@ fn assert_secret_free(bytes: &[u8], code: &str) {
 #[tokio::test]
 async fn e714_allow_checks() {
     let mut b = Book::new().await;
-    let never = |_: &Asker| -> Result<(), pitwall_core::EngineError> { panic!("the store must not run") };
+    let never = |_: &Asker| -> Result<(), bastion_core::EngineError> { panic!("the store must not run") };
     let not_found = "No phone asks on this code now.";
     let error = b.book.allow(T0, "nothing", &phone_id(), never, &b.registry).expect_err("no offer");
     assert_eq!((error.code, error.message.as_str()), (ErrorCode::NotFound, not_found));
@@ -579,7 +579,7 @@ async fn e714_allow_checks() {
     let (_, ticket, mut wait) = b.waiting(T0 + 1, &phone.ask(&offer.code, A));
     let error = b
         .book
-        .allow(T0 + 2, &pitwall_protocol::ids::new_id(), &phone.device_id, never, &b.registry)
+        .allow(T0 + 2, &bastion_protocol::ids::new_id(), &phone.device_id, never, &b.registry)
         .expect_err("another offer");
     assert_eq!(error.code, ErrorCode::NotFound);
     let error = b
@@ -596,7 +596,7 @@ async fn e714_allow_checks() {
             &offer.offer_id,
             &phone.device_id,
             |_| {
-                Err(pitwall_core::EngineError::internal(
+                Err(bastion_core::EngineError::internal(
                     "the device file cannot be written",
                     "disk full",
                 ))
@@ -670,7 +670,7 @@ async fn e714_end_pairing() {
     let mut b = Book::new().await;
     let offer = b.begin(T0);
     b.events.drain();
-    b.book.end_pairing(T0 + 1, &pitwall_protocol::ids::new_id(), &b.registry);
+    b.book.end_pairing(T0 + 1, &bastion_protocol::ids::new_id(), &b.registry);
     assert!(b.events.drain().is_empty());
     assert!(b.snapshot_offer().is_some());
     b.book.end_pairing(T0 + 2, &offer.offer_id, &b.registry);

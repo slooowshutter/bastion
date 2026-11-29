@@ -73,7 +73,7 @@ export const copy = {
     of: (at: number, count: number) => `${at} of ${count}`,
     /** The tab the setup closes into the chat (onboarding/v2-checklist.tsx). */
     getStarted: "Get started",
-    setUp: "Set up Pitwall",
+    setUp: "Set up Bastion",
     /** The palette's word: the standings route the agent changed. */
     search: "standings",
     /** The command typed in the terminal: the one the agent ran, as the landing's tests terminal shows it. */

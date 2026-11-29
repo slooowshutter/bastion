@@ -4,13 +4,13 @@
 
 use std::time::Duration;
 
-use pitwall_core::Paths;
-use pitwall_protocol::ids::{is_valid_id, new_id};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_term::registry::{HostSubscription, Registry, RegistryOptions};
+use bastion_core::Paths;
+use bastion_protocol::ids::{is_valid_id, new_id};
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
+use bastion_term::registry::{HostSubscription, Registry, RegistryOptions};
 use prost::Message;
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -195,7 +195,7 @@ async fn e10_errors_of_the_commands() {
         ),
         (
             Body::OpenTerminal(pb::OpenTerminal {
-                folder: "/nonexistent/pitwall-nope".into(),
+                folder: "/nonexistent/bastion-nope".into(),
                 cols: 80,
                 rows: 24,
                 ..Default::default()
@@ -204,7 +204,7 @@ async fn e10_errors_of_the_commands() {
         ),
         (
             Body::OpenTerminal(pb::OpenTerminal {
-                folder: "~/pitwall-no-such-folder-in-home".into(),
+                folder: "~/bastion-no-such-folder-in-home".into(),
                 cols: 80,
                 rows: 24,
                 ..Default::default()

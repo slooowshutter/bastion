@@ -1,13 +1,14 @@
 //! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10, of
 //! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14, of
 //! CONTRACTS-5.md section 20, of CONTRACTS-4.md section 16, of
-//! CONTRACTS-7.md section 14, of CONTRACTS-8.md section 12 and of
-//! CONTRACTS-9.md section 5. Code never writes one of these numbers a second
-//! time. The Swift copy is `Limits.swift` in PitwallKit.
+//! CONTRACTS-7.md section 14, of CONTRACTS-8.md section 12, of
+//! CONTRACTS-9.md section 5, of CONTRACTS-10.md section 1 and of
+//! CONTRACTS-13.md section 1. Code never writes one of these numbers a
+//! second time. The Swift copy is `Limits.swift` in BastionKit.
 
 use std::time::Duration;
 
-pub use pitwall_protocol::frame::{HEADER_LEN, MAX_MESSAGE_FRAME, MAX_TERMINAL_FRAME, MAX_TERMINAL_PAYLOAD};
+pub use bastion_protocol::frame::{HEADER_LEN, MAX_MESSAGE_FRAME, MAX_TERMINAL_FRAME, MAX_TERMINAL_PAYLOAD};
 
 /// A viewer that is at most this far behind gets the exact bytes (32 MiB).
 /// Farther behind, it gets a snapshot.
@@ -46,7 +47,7 @@ pub const LOG_DAY_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
 /// Size of one segment file of a terminal log (8 MiB).
 pub const LOG_SEGMENT_BYTES: u64 = 8 * 1024 * 1024;
 
-/// At a start, `pitwalld.log` or `keeper.log` larger than this (512 MiB)
+/// At a start, `bastiond.log` or `keeper.log` larger than this (512 MiB)
 /// moves to `.log.1`, in place of the older one.
 pub const ENGINE_LOG_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -102,7 +103,7 @@ pub const KEYBOARD_STACK_MAX: usize = 16;
 /// The pong of the wake probe must arrive this soon (client side).
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// `pitwall doctor` warns below this much free disk space (30 GB).
+/// `bastion doctor` warns below this much free disk space (30 GB).
 pub const DISK_LOW_BYTES: u64 = 30_000_000_000;
 
 /// The port of the stable engine on a host, and of the test engine.
@@ -143,7 +144,7 @@ pub const COPY_FILES_MAX: usize = 1_000;
 /// One file of the copy list (10 MiB). A bigger one is left out.
 pub const COPY_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
-/// The project file `pitwall.json`.
+/// The project file `bastion.json`.
 pub const PROJECT_FILE_MAX_BYTES: u64 = 65_536;
 
 /// Folder tokens that an engine keeps in memory.
@@ -168,7 +169,7 @@ pub const TOOL_OUTPUT_MAX_BYTES: usize = 65_536;
 /// process that the tool left behind can hold the pipe open.
 pub const TOOL_DRAIN: Duration = Duration::from_secs(1);
 
-/// Between two looks at `behind` and `ahead` of a workspace that a client watches.
+/// Between two looks at `behind` and `ahead` of a workspace that is not archived (CONTRACTS-17.md 8.1).
 pub const GIT_STATE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Between two fetches of a project.
@@ -401,7 +402,7 @@ pub const PR_TITLE_MAX: usize = 256;
 pub const PR_BODY_MAX_BYTES: usize = 65_536;
 
 /// Between two asks of the pull requests of a project.
-pub const PR_INTERVAL: Duration = Duration::from_secs(60);
+pub const PR_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Pull requests of one ask.
 pub const PR_LIST_MAX: usize = 200;
@@ -419,7 +420,7 @@ pub const LOST_LIST_BYTES: usize = 393_216;
 /// A NUL in these first bytes makes a file binary (the rule of git).
 pub const BINARY_SNIFF_BYTES: usize = 8_000;
 
-/// A `.pitwall-write-*` file older than this is a leftover of a crash.
+/// A `.bastion-write-*` file older than this is a leftover of a crash.
 pub const WRITE_LEFTOVER_AGE: Duration = Duration::from_secs(3_600);
 
 /// Ports listed for one workspace.
@@ -449,6 +450,14 @@ pub const NOTIFY_MIN_GAP: Duration = Duration::from_secs(30);
 /// A limit sample newer than this counts when the engine looks for the
 /// next account at a limit (15 minutes).
 pub const LIMIT_SAMPLE_FRESH: Duration = Duration::from_secs(900);
+
+/// To-do 23 (CONTRACTS-6.md 9.4): a chat that waits at a limit continues
+/// this long after the reset of its account, so that the reset is done.
+pub const LIMIT_RESET_GRACE: Duration = Duration::from_secs(60);
+
+/// To-do 23: the space between two chats that continue at one reset, so
+/// that 20 chats do not start in the same second.
+pub const LIMIT_RESET_SPACING: Duration = Duration::from_secs(30);
 
 /// Rows of one `usage_query`.
 pub const USAGE_ROWS_MAX: usize = 5_000;
@@ -574,7 +583,7 @@ pub const ACP_PROTOCOL_VERSION: u32 = 1;
 // ------------------------------------------------ part 4 (CONTRACTS-4.md 16)
 
 /// A hub name, in characters: 64 for a tool name at the model APIs, less
-/// `mcp__pitwall__` (5.1).
+/// `mcp__bastion__` (5.1).
 pub const HUB_NAME_MAX: usize = 50;
 
 /// Hub tools in one `tools/list`. The OpenAI API took at most 128 tools (not
@@ -589,7 +598,7 @@ pub const HUB_DESCRIPTION_MAX_BYTES: usize = 2_048;
 /// with room for JSON escapes.
 pub const HUB_RESULT_MAX_BYTES: usize = 196_608;
 
-/// Calls of one `pitwall mcp` that wait at once. More parallel calls than an
+/// Calls of one `bastion mcp` that wait at once. More parallel calls than an
 /// agent makes.
 pub const HUB_CALLS_MAX: usize = 8;
 
@@ -743,7 +752,7 @@ pub const DEVICE_PENDING_MAX: usize = 4;
 pub const DEVICE_OUTPUT_MAX_BYTES: usize = 65_536;
 
 // ------------------------------------------------ part 7 (CONTRACTS-7.md 14)
-// `PROTOCOL_VERSION` and `PROTOCOL_VERSION_MIN` stay in `pitwall_protocol`.
+// `PROTOCOL_VERSION` and `PROTOCOL_VERSION_MIN` stay in `bastion_protocol`.
 // `DEVICE_NAME_MAX` and `PORT_STABLE` exist above. The names that are
 // "client only" are in `Limits.swift` alone.
 
@@ -783,7 +792,7 @@ pub const PAIR_TRIES_PER_PEER_MAX: u32 = 2;
 /// byte of CONTRACTS-7.md 3.3.
 pub const PAIR_ADDRESSES_MAX: usize = 8;
 
-/// A pair link `pitwall://pair?...`: fits a QR code of level M
+/// A pair link `bastion://pair?...`: fits a QR code of level M
 /// (CONTRACTS-7.md 5.1).
 pub const PAIR_LINK_MAX_BYTES: usize = 1_024;
 
@@ -867,7 +876,7 @@ pub const MACHINE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// One run of the probe on a machine (CONTRACTS-8.md 4.1).
 pub const MACHINE_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// One copy, or one run of the script, in `pitwall machine install`. It
+/// One copy, or one run of the script, in `bastion machine install`. It
 /// holds `MACHINE_TURN_WAIT` (CONTRACTS-8.md 4.1).
 pub const MACHINE_STEP_TIMEOUT: Duration = Duration::from_secs(900);
 
@@ -896,6 +905,13 @@ pub const MACHINE_OUTPUT_MAX_BYTES: usize = 1_048_576;
 /// The lowest git of a host: the engine uses `rev-parse --path-format`
 /// (CONTRACTS-2.md 11, named in CONTRACTS-8.md 12).
 pub const GIT_MIN_VERSION: (u32, u32) = (2, 31);
+
+/// The engines that an update of a host keeps to go back to (CONTRACTS-8.md
+/// 5.6): one, `<root>/bin/bastiond.prev` and `bastion.prev`. The scripts
+/// hold it in that name, so a change of it is a change of
+/// `deploy/machine.sh` and `deploy/deploy-host.sh` (test
+/// `e1902_one_previous_engine_in_the_scripts`).
+pub const ENGINES_KEPT: usize = 1;
 
 // ------------------------------------------------ search (CONTRACTS-9.md 5)
 // Each is also in `Limits.swift`.
@@ -932,3 +948,552 @@ pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The app: from the last key to the search (app only, CONTRACTS-9.md 4.2).
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
+
+// ------------------------------- ideas and feedback (CONTRACTS-10.md 1)
+// Each is also in `Limits.swift`.
+
+/// The `title` of an idea, in UTF-8 bytes, after the trim (CONTRACTS-10.md 2.2).
+pub const IDEA_TITLE_MAX_BYTES: usize = 300;
+
+/// The `body` of an idea, and its `summary`, each, in UTF-8 bytes.
+pub const IDEA_TEXT_MAX_BYTES: usize = 16_384;
+
+/// The `transcript` of an idea, in UTF-8 bytes.
+pub const IDEA_TRANSCRIPT_MAX_BYTES: usize = 524_288;
+
+/// Ideas in one `ideas` (`list_ideas`).
+pub const IDEA_LIST_MAX: usize = 1_000;
+
+/// Encoded `ideas` of one `ideas` (768 KiB, below `MAX_MESSAGE_FRAME`).
+pub const IDEA_LIST_BYTES: usize = 786_432;
+
+/// The `title` of a feedback, in UTF-8 bytes, after the trim (CONTRACTS-10.md 3).
+pub const FEEDBACK_TITLE_MAX_BYTES: usize = 300;
+
+/// The `details` of a feedback, in UTF-8 bytes.
+pub const FEEDBACK_DETAILS_MAX_BYTES: usize = 16_384;
+
+/// Feedback from one chat in the last 60 minutes: one more is refused.
+pub const FEEDBACK_PER_HOUR: usize = 10;
+
+/// Feedback in one `feedback_list` (`list_feedback`).
+pub const FEEDBACK_LIST_MAX: usize = 500;
+
+/// The call to ElevenLabs of `start_voice`, connect and answer together
+/// (CONTRACTS-10.md section 4).
+pub const VOICE_START_TIMEOUT: Duration = Duration::from_secs(10);
+
+// The voice agent, version 2: CONTRACTS-11.md section 1. Each is also in
+// `Limits.swift`.
+
+/// The `pcm` of one `talk_audio`, in bytes (0.5 s of 16 kHz 16 bit mono).
+pub const TALK_AUDIO_MAX_BYTES: usize = 16_000;
+
+/// Pieces of the agent's audio that wait for the phone; a new one is
+/// dropped when the queue is full (CONTRACTS-11.md 3.4).
+pub const TALK_AUDIO_QUEUE: usize = 64;
+
+/// No `talk_audio` for this long: the phone is gone and the part ends.
+pub const TALK_NO_AUDIO_END: Duration = Duration::from_secs(30);
+
+/// The `text` of one line of a talk, in UTF-8 bytes, cut at a character
+/// boundary.
+pub const TALK_LINE_MAX_BYTES: usize = 16_384;
+
+/// Lines of one talk; later lines are not stored.
+pub const TALK_LINES_MAX: usize = 4_000;
+
+/// `first_line` of a talk in a list, in UTF-8 bytes.
+pub const TALK_FIRST_LINE_MAX_BYTES: usize = 200;
+
+/// Talks in one `talks` (`list_talks`).
+pub const TALK_LIST_MAX: usize = 500;
+
+/// Encoded `talks` of one `talks` (768 KiB, below `MAX_MESSAGE_FRAME`).
+pub const TALK_LIST_BYTES: usize = 786_432;
+
+/// The earlier lines that a resume gives the agent, in UTF-8 bytes: the
+/// newest whole lines that fit (CONTRACTS-11.md 3.7).
+pub const TALK_RESUME_CONTEXT_BYTES: usize = 65_536;
+
+/// After a part ends, when the host asks ElevenLabs for its title and
+/// summary, each counted from the end (CONTRACTS-11.md 3.6).
+pub const TALK_SUMMARY_WAITS: [Duration; 3] = [Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600)];
+
+/// `voice_name` of the voice settings, in UTF-8 bytes, after the trim.
+pub const VOICE_NAME_MAX_BYTES: usize = 100;
+
+/// Voices in one `voices` (one page of ElevenLabs).
+pub const VOICES_MAX: usize = 100;
+
+/// The voice when none is stored (Emma, as `deploy/voice-agent/agent.json`).
+pub const VOICE_DEFAULT_ID: &str = "56bWURjYFHyYyVf490Dp";
+
+/// The name of `VOICE_DEFAULT_ID`.
+pub const VOICE_DEFAULT_NAME: &str = "Emma";
+
+/// The music step when none is stored, as `MusicDuck.standard` of version 1.
+pub const VOICE_DEFAULT_MUSIC: &str = "more";
+
+/// Credits left below which a refusal of ElevenLabs (close 3000) is said to
+/// be credits that ran out (CONTRACTS-11.md 3.2): about one minute of talk,
+/// at the 399 credits of a talk of 25 s measured on 22 Nov 2026. It refused
+/// with 123 left: the Starter plan of 23 Nov carried those 123 over (its
+/// limit is 30,123), so zero left is not the line.
+pub const VOICE_CREDITS_LOW: i64 = 1_000;
+
+/// `web_search` of the voice agent (card EV1): the run of Claude Code that
+/// searches is killed after this long, and the agent hears an error. Below
+/// the 60 s that `deploy/voice-agent/agent.json` gives ElevenLabs to wait.
+pub const VOICE_WEB_SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// The turns that the run of `web_search` may take (`--max-turns`): a
+/// search or two, and the answer.
+pub const VOICE_WEB_SEARCH_TURNS: u32 = 4;
+
+/// The answer of `web_search`, in UTF-8 bytes: more is cut at a character.
+/// Two to four spoken sentences are far below it.
+pub const VOICE_WEB_SEARCH_ANSWER_MAX_BYTES: usize = 2_000;
+
+/// Each git command of the to-do tools of the voice agent (cards EV1,
+/// EV2): the fetch of the to-do file, with the wait for the project's turn,
+/// and each read.
+pub const VOICE_TODO_GIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the text of a project's to-do file is used again before it is
+/// fetched again.
+pub const VOICE_TODO_CACHE: Duration = Duration::from_secs(60);
+
+/// One answer of `list_todos` (card EV2), in UTF-8 bytes: the lines past it
+/// are left out, and a last line says how many and their numbers. About
+/// 200 titles, more than twice the owner's list of 23 Nov.
+pub const VOICE_TODO_LIST_MAX_BYTES: usize = 16_000;
+
+/// The text of one answer of `read_todo`, in UTF-8 bytes: a longer section
+/// is cut at a line, and the agent is told to ask for a part.
+pub const VOICE_TODO_READ_MAX_BYTES: usize = 6_000;
+
+/// `add_todo` and `change_todo` (card EV2): the workspaces, each with a chat
+/// that opens a pull request of the to-do file, that one talk may start in
+/// `VOICE_TODO_STARTS_WINDOW`.
+pub const VOICE_TODO_STARTS_PER_HOUR: usize = 5;
+
+/// The window that `VOICE_TODO_STARTS_PER_HOUR` counts in: an hour.
+pub const VOICE_TODO_STARTS_WINDOW: Duration = Duration::from_secs(3_600);
+
+/// The owner's yes that `add_todo` and `change_todo` need (card EV2): his
+/// newest line of the talk, after the agent's, of at most this many words.
+pub const VOICE_TODO_YES_MAX_WORDS: usize = 6;
+
+/// How long `add_todo` and `change_todo` wait for the name of the new
+/// workspace; past it they answer without the name.
+pub const VOICE_TODO_NAME_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the new workspace of `add_todo` and `change_todo` may take to be
+/// ready; past it, its chat is not started and the log says why.
+pub const VOICE_TODO_READY_WAIT: Duration = Duration::from_secs(600);
+
+// Ideas on the iPhone, version 2: CONTRACTS-15.md section 1. Each is also in
+// `Limits.swift`.
+
+/// `data` of one `put_idea_photo` (896 KiB): one photo is one command, below
+/// `MAX_MESSAGE_FRAME` with room for the rest of the frame.
+pub const IDEA_PHOTO_MAX_BYTES: usize = 917_504;
+
+/// The photos of one idea.
+pub const IDEA_PHOTOS_MAX: usize = 10;
+
+/// `width` and `height` of a photo, each, in pixels.
+pub const IDEA_PHOTO_MAX_EDGE: u32 = 4_096;
+
+/// A photo that no saved idea lists is removed after this (7 days), in
+/// milliseconds (CONTRACTS-15.md 2.2).
+pub const IDEA_PHOTO_UNPLACED_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
+/// `url` of an idea, in UTF-8 bytes.
+pub const IDEA_URL_MAX_BYTES: usize = 2_048;
+
+// ------------------------------- the database browser (CONTRACTS-13.md 1)
+// Each is also in `Limits.swift`. `DATA_HISTORY_MAX` is the app's only. The
+// walk of the finder uses `FILE_LIST_MAX`, and a file it reads
+// `FILE_READ_MAX_BYTES`.
+
+/// Connections in one `data_connections`; more set `cut` (CONTRACTS-13.md
+/// 3.2).
+pub const DATA_CONNECTIONS_MAX: usize = 50;
+
+/// Env files that the finder reads in one workspace (CONTRACTS-13.md 2.1).
+pub const DATA_ENV_FILES_MAX: usize = 50;
+
+/// SQLite files that the finder keeps in one workspace (CONTRACTS-13.md 2.1).
+pub const DATA_SQLITE_FILES_MAX: usize = 50;
+
+/// Tables, views and materialized views in one `data_schema`
+/// (CONTRACTS-13.md 3.5).
+pub const DATA_SCHEMA_OBJECTS_MAX: usize = 5_000;
+
+/// Encoded connections, namespaces, structure or rows of one answer (768
+/// KiB, as `SEARCH_RESULT_BYTES`): it fits in a message frame
+/// (CONTRACTS-13.md 3.1 rule 7).
+pub const DATA_RESULT_BYTES: usize = 786_432;
+
+/// Rows of one `read_data_rows` page (CONTRACTS-13.md 3.7).
+pub const DATA_PAGE_ROWS: usize = 200;
+
+/// Rows of one console result (CONTRACTS-13.md 3.8).
+pub const DATA_QUERY_ROWS_MAX: usize = 1_000;
+
+/// The text of one cell in a page or a console result, cut at a character
+/// boundary (CONTRACTS-13.md 3.11).
+pub const DATA_CELL_MAX_BYTES: usize = 4_096;
+
+/// The text of one cell read with `read_data_cell` (CONTRACTS-13.md 3.9).
+pub const DATA_CELL_FULL_MAX_BYTES: usize = 524_288;
+
+/// One console statement, after trimming (CONTRACTS-13.md 3.8).
+pub const DATA_SQL_MAX_BYTES: usize = 65_536;
+
+/// Filters of one `read_data_rows` (CONTRACTS-13.md 3.7 rule 3).
+pub const DATA_FILTERS_MAX: usize = 10;
+
+/// The value of one filter (CONTRACTS-13.md 3.7 rule 3).
+pub const DATA_FILTER_VALUE_MAX_BYTES: usize = 1_024;
+
+/// Opening one session (CONTRACTS-13.md 3.3).
+pub const DATA_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One statement (from `docs/TODO.md` 12.3, CONTRACTS-13.md 3.3).
+pub const DATA_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A session with no command is closed (CONTRACTS-13.md 3.3).
+pub const DATA_IDLE_CLOSE: Duration = Duration::from_secs(300);
+
+/// SQLite waits this long for a writer's lock (CONTRACTS-13.md 3.3).
+pub const DATA_SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+/// A start longer than this logs one WARN line naming its slowest step
+/// (CONTRACTS-12.md section 5).
+pub const START_SLOW_WARN: Duration = Duration::from_secs(15);
+
+/// A start longer than this: the app names its cause (CONTRACTS-12.md 8.6).
+pub const START_CAUSE_AFTER: Duration = Duration::from_secs(10);
+
+/// The time of the slowest step takes the accent color above this
+/// (CONTRACTS-12.md 8.3).
+pub const START_SLOWEST_ACCENT_AFTER: Duration = Duration::from_secs(2);
+
+/// At most one transient `start_steps` of a chat in this time
+/// (CONTRACTS-12.md 2.3).
+pub const START_STEPS_EVERY: Duration = Duration::from_millis(250);
+
+/// How often the engine reads what Claude added to its debug file during a
+/// start (CONTRACTS-12.md 2.4).
+pub const DEBUG_FILE_POLL: Duration = Duration::from_millis(200);
+
+/// Claude debug files kept for each chat (CONTRACTS-12.md section 3).
+pub const DEBUG_FILES_KEPT: usize = 3;
+
+/// What the engine reads of one debug file during a start (4 MiB).
+pub const DEBUG_FILE_READ_MAX_BYTES: u64 = 4_194_304;
+
+/// Children of one step of a start; more are not sent.
+pub const START_CHILDREN_MAX: usize = 200;
+
+/// `name` and `detail` of a child of a step, each, in UTF-8 bytes.
+pub const START_CHILD_TEXT_MAX_BYTES: usize = 200;
+
+/// Starts in one `chat_starts` (`list_chat_starts`).
+pub const CHAT_STARTS_LIST_MAX: usize = 500;
+
+/// The inventory session waits this long for no `pending` server
+/// (CONTRACTS-12.md 9.1).
+pub const INVENTORY_WAIT: Duration = Duration::from_secs(30);
+
+/// An inventory session with no command for this long ends (9.1).
+pub const INVENTORY_IDLE: Duration = Duration::from_secs(300);
+
+/// Inventory sessions at once on a host (9.1).
+pub const INVENTORY_SESSIONS_MAX: usize = 2;
+
+/// An inventory is read again after this (9.2).
+pub const INVENTORY_FRESH: Duration = Duration::from_secs(600);
+
+/// Items of each list of an `AgentInventory` (9.2).
+pub const INVENTORY_ITEMS_MAX: usize = 1_000;
+
+/// A sign-in flow of an agent's server lives this long (9.3).
+pub const AGENT_SIGN_IN_WAIT: Duration = Duration::from_secs(600);
+
+/// A log file written in this time is `writing` (CONTRACTS-12.md 10.2).
+pub const LOG_WRITING_WINDOW: Duration = Duration::from_secs(60);
+
+/// One `read_log_file`, in bytes (1 MiB).
+pub const LOG_READ_MAX_BYTES: usize = 1_048_576;
+
+/// How often the engine applies the retention of the logs (10.3).
+pub const LOG_SWEEP_EVERY: Duration = Duration::from_secs(3_600);
+
+/// The default limit of the engine's log, in MB (10.1).
+pub const ENGINE_LOG_KEEP_MB: u32 = 50;
+
+/// The default age of a Claude debug file, in days (10.1).
+pub const DEBUG_KEEP_DAYS: u32 = 14;
+
+/// The most the app reads of one log file into its viewer: the last 16 MiB
+/// of the size of the first answer (CONTRACTS-12.md 10.5).
+pub const LOG_VIEW_MAX_BYTES: u64 = 16_777_216;
+
+/// How often the inventory session asks `mcp_status` while a server is
+/// `pending` (CONTRACTS-12.md 9.1).
+pub const INVENTORY_STATUS_EVERY: Duration = Duration::from_secs(1);
+
+// Part 17 (CONTRACTS-17.md 1): the steps of long commands, and waits that say why.
+
+/// At most one `command_steps` of a command in this time; the latest state is
+/// always sent at the end of each period (CONTRACTS-17.md 3.2).
+pub const COMMAND_STEPS_EVERY: Duration = Duration::from_millis(250);
+
+/// `detail` of one `CommandStep`, in bytes (CONTRACTS-17.md 3.2).
+pub const COMMAND_STEP_DETAIL_MAX_BYTES: usize = 200;
+
+/// The cause of a git failure given to the app (the last line of git's
+/// stderr), in bytes, cut at a character boundary (CONTRACTS-17.md 2.2).
+pub const GIT_CAUSE_MAX_BYTES: usize = 300;
+
+/// A wait of the app with no answer yet says what it waits for at once, and
+/// adds how long and why after this time (CONTRACTS-17.md 2.3).
+pub const SLOW_HINT_AFTER: Duration = Duration::from_secs(5);
+
+// Part 17, wave 2 (CONTRACTS-17.md 6.2): where each workspace is, and its tests.
+
+/// At most one `workspace_progress_upserted` of a workspace in this time;
+/// the latest state is always sent at the end of each period.
+pub const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
+/// An Idle workspace shows amber after this time since `idle_since_ms`.
+pub const IDLE_AMBER_AFTER: Duration = Duration::from_secs(3_600);
+
+/// `.context/review.json`, in bytes; a bigger file is read as no items.
+pub const REVIEW_FILE_MAX_BYTES: u64 = 65_536;
+
+/// Test items read from one file; the rest are dropped.
+pub const TEST_ITEMS_MAX: usize = 20;
+
+/// `title`, `url`, `expect` and each step of a test item, each, in bytes.
+pub const TEST_TEXT_MAX_BYTES: usize = 500;
+
+/// The owner's note with "Does not work", in bytes.
+pub const TEST_NOTE_MAX_BYTES: usize = 4_000;
+
+/// "Later" hides a test item from "Needs you" this long.
+pub const TEST_LATER_FOR: Duration = Duration::from_secs(43_200);
+
+// ------------------------------------------ fix wave "net" (25 Nov 2026)
+
+/// The pause of a listener after a connection that it could not take, for
+/// example when the engine has no file handle left: it goes on accepting
+/// after it, and does not spin.
+pub const ACCEPT_RETRY_WAIT: Duration = Duration::from_millis(100);
+
+// Fix wave, brief "chats".
+
+/// A line of a secret with line breaks (a PEM key) shorter than this is not
+/// hidden on its own in `stderr.log`: it would hide ordinary text.
+pub const MCP_SECRET_LINE_MIN_BYTES: usize = 8;
+
+// ---- Fix wave "work" (25 Nov 2026).
+
+/// The most that `tools::run_to_vec` reads of the output of one tool that
+/// is read whole (a list of refs or of tracked paths): about a million ref
+/// names. Past it the run fails: a list is never cut.
+pub const TOOL_WHOLE_OUTPUT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// A log of the engine is judged with this many bytes of the file on each
+/// side of the chunk that `read_log_file` sends: a token cut by the edge of
+/// the chunk is still masked whole.
+pub const LOG_MASK_CONTEXT_BYTES: usize = 16 * 1024;
+
+// ------------------- the Vault, bookmarks from X, Build it (CONTRACTS-18.md 1)
+// Each is also in `Limits.swift`.
+
+/// `name` of a key of the owner's in the Vault, in UTF-8 bytes.
+pub const VAULT_NAME_MAX_BYTES: usize = 64;
+
+/// `value` of any key of the Vault, in UTF-8 bytes.
+pub const VAULT_VALUE_MAX_BYTES: usize = 8_192;
+
+/// Keys of the owner's in the Vault, the built-in rows not counted.
+pub const VAULT_KEYS_MAX: usize = 100;
+
+/// The loopback port of the Mac app during a sign-in to X. The callback is
+/// `http://127.0.0.1:47615/x/callback`, which the owner registers in his X
+/// app (CONTRACTS-18.md 3.1).
+pub const X_LOGIN_PORT: u16 = 47_615;
+
+/// A sign-in to X that was begun and not finished is forgotten after this.
+pub const X_LOGIN_WAIT: Duration = Duration::from_secs(600);
+
+/// `max_results` of the first sync, when the host holds no post.
+pub const X_FIRST_PAGE: u32 = 100;
+
+/// The longest one sync runs; what was read by then is kept.
+pub const X_SYNC_WAIT: Duration = Duration::from_secs(120);
+
+/// The JSON kept for one post; above it, `includes` is cut to the post's
+/// own author and media (CONTRACTS-18.md 4.2).
+pub const X_POST_JSON_MAX_BYTES: usize = 262_144;
+
+/// The posts of one `list_x_posts` answer, their JSON counted.
+pub const X_POST_LIST_BYTES: usize = 786_432;
+
+/// One downloaded photo or video (512 MiB); a larger one is `too_large`.
+pub const X_MEDIA_MAX_BYTES: u64 = 536_870_912;
+
+/// `data` of one `read_x_media` answer (896 KiB).
+pub const X_MEDIA_CHUNK: usize = 917_504;
+
+/// `note` of `start_build`, in UTF-8 bytes.
+pub const BUILD_NOTE_MAX_BYTES: usize = 8_192;
+
+/// How long a Build it waits for its workspace to be ready.
+pub const BUILD_READY_WAIT: Duration = Duration::from_secs(600);
+
+/// Asks in one `list_asks` answer, newest first.
+pub const ASKS_LIST_MAX: usize = 500;
+
+// ------------------------------------------------------------------ part 19
+// A server Mac that comes back by itself (CONTRACTS-8.md section 19).
+
+/// A process of the system that uses at least this share of one CPU, in
+/// percent, is hot (docs/TODO.md 79.2).
+pub const HOT_PROCESS_CPU_PERCENT: u64 = 90;
+
+/// A process of the system hot for this long is a problem: "Restart this
+/// Mac" (79.2).
+pub const HOT_PROCESS_FOR: Duration = Duration::from_secs(3_600);
+
+/// The health says how long a process was hot in weeks from this long on
+/// ("18 weeks"), in days from `HOT_IN_DAYS_FROM` ("12 days"), in hours from
+/// `HOT_IN_HOURS_FROM` ("3 hours"), and "over an hour" below that (79.2).
+pub const HOT_IN_WEEKS_FROM: Duration = Duration::from_secs(14 * 86_400);
+
+/// See `HOT_IN_WEEKS_FROM`.
+pub const HOT_IN_DAYS_FROM: Duration = Duration::from_secs(2 * 86_400);
+
+/// See `HOT_IN_WEEKS_FROM`.
+pub const HOT_IN_HOURS_FROM: Duration = Duration::from_secs(2 * 3_600);
+
+/// A process run by a user below this ID is a process of the system: macOS
+/// gives its daemons IDs below it, and its people 501 and up.
+pub const SYSTEM_UID_BELOW: u32 = 500;
+
+/// How often the engine samples the processes of its machine for the hot
+/// rule. The rule keeps only the last sample and the start of each hot run.
+pub const HOT_SAMPLE_EVERY: Duration = Duration::from_secs(180);
+
+/// A start of the agent this long or longer is a warning: a start fails at
+/// `AGENT_INIT_WAIT` (79.2).
+pub const START_NEAR_LIMIT: Duration = Duration::from_secs(30);
+
+/// The newest starts that the health reads (79.2).
+pub const HEALTH_STARTS_READ: usize = 50;
+
+/// One run of `sysctl`, `ps`, `pmset`, `fdesetup` or `defaults` for the
+/// health and the restart.
+pub const MACHINE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The run of `osascript` that asks loginwindow to restart (79.4): it ends
+/// when loginwindow answered the Apple event, which takes longer than a read
+/// on a Mac that is slow to answer.
+pub const RESTART_SEND_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How often the engine looks whether work runs, for "Keep this Mac awake"
+/// (docs/TODO.md section 2, note 51).
+pub const KEEP_AWAKE_CHECK_EVERY: Duration = Duration::from_secs(30);
+
+/// A Mac whose engine still runs this long after macOS was asked to
+/// restart did not restart: an app stopped it (79.4).
+pub const RESTART_STALL: Duration = Duration::from_secs(300);
+
+/// The app says a Mac that restarts did not come back after this (client
+/// only, 79.4).
+pub const RESTART_BACK_WAIT: Duration = Duration::from_secs(600);
+
+// ------------------------- to-do 24, the retries (CONTRACTS-3.md 5.11)
+// `RETRY_SHOW_DELAY`, `RETRY_SHOW_ATTEMPT` and `RETRY_BANNER_CHATS` are the
+// app's: they are also in `Limits.swift`, and no engine code reads them.
+
+/// `CLAUDE_CODE_MAX_RETRIES` of a Claude process, unless the variables of
+/// the workspace set it: the most that Claude Code takes (it cuts a larger
+/// value to 15).
+pub const CLAUDE_MAX_RETRIES: u32 = 15;
+
+/// The app shows the retry line of a try whose wait is at least this, so a
+/// retry that works in a second does not flash (client too).
+pub const RETRY_SHOW_DELAY: Duration = Duration::from_secs(3);
+
+/// The app shows the retry line from this try on, whatever the wait
+/// (client too).
+pub const RETRY_SHOW_ATTEMPT: u32 = 2;
+
+/// Chats of all hosts that show the retry line at once, from which the
+/// window shows one line at its top (client too).
+pub const RETRY_BANNER_CHATS: usize = 2;
+
+/// The most of `error` and of `message` in `Chat.retry`, in bytes, cut at a
+/// character: every `chat_upserted` and list carries it. The stored
+/// `api_retry` keeps its text, up to `EVENT_TEXT_MAX_BYTES` (5.11 rule 5).
+pub const CHAT_RETRY_TEXT_MAX_BYTES: usize = 512;
+
+// ------------------------- part 20, the speed of the tailnet (CONTRACTS-8.md 20.5)
+
+/// The most zero bytes of one `speed_probe` or `speed_echo` (client too: an
+/// app never echoes more).
+pub const SPEED_CHUNK_BYTES: usize = 256 * 1024;
+
+/// A burst of probes this long gives the speed of its way; a shorter one is
+/// followed by one 4 times larger.
+pub const SPEED_BURST_MIN: Duration = Duration::from_secs(1);
+
+/// The largest burst of one way. A burst stops growing once it takes
+/// `SPEED_BURST_MIN`, so this matters only above about 2 Gbit/s; the data
+/// of a test grows with the speed of the link.
+pub const SPEED_BURST_MAX_BYTES: usize = 512 * 1024 * 1024;
+
+/// The most probes of a burst that are out at once, waiting for their echo:
+/// what a burst holds in the queues of the host and of the app (16 MiB).
+pub const SPEED_WINDOW_CHUNKS: usize = 64;
+
+/// The round trip, the download or the upload of one test stops the test
+/// when it has not ended after this.
+pub const SPEED_WAY_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Empty probes sent one after the other for the round trip of the app's
+/// connection; the shortest counts.
+pub const SPEED_RTT_PROBES: u32 = 3;
+
+/// `tailscale ping --c`: it stops earlier when it finds a direct path.
+pub const SPEED_PINGS: u32 = 5;
+
+/// The whole run of `tailscale ping`.
+pub const SPEED_PING_TIMEOUT: Duration = Duration::from_secs(15);
+
+// ------------------------- part 24, the host updates itself (CONTRACTS-24.md section 4)
+
+/// After the start of a host's engine, before its first look for a release.
+pub const UPDATE_FIRST_LOOK: Duration = Duration::from_secs(120);
+
+/// Between two looks for a release. GitHub answers 60 looks an hour from one
+/// address with no token.
+pub const UPDATE_LOOK_EVERY: Duration = Duration::from_secs(600);
+
+/// One look at GitHub for the newest release.
+pub const UPDATE_LOOK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The download of one file of a release.
+pub const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The largest file of a release that the host downloads.
+pub const UPDATE_DOWNLOAD_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A lock of `bastion update` older than this belongs to a run that died.
+pub const UPDATE_LOCK_STALE: Duration = Duration::from_secs(1800);

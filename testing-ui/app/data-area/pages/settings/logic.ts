@@ -165,7 +165,7 @@ export function readOnlyOf(connection: Connection): ReadOnly {
         case "sqs":
             return { noun: "Read only", how: "The engine only peeks: every message stays in the queue for the app.", always: true };
         case "kafka":
-            return { noun: "Read only", how: "The engine reads with its own consumer group, pitwall-browser, so the app's groups never move.", always: true };
+            return { noun: "Read only", how: "The engine reads with its own consumer group, bastion-browser, so the app's groups never move.", always: true };
     }
 }
 

@@ -1,6 +1,6 @@
 # A808 check (commit 85651f97, `card/A808`)
 
-Checked: `MachineTool.swift` and `A808ExtraTests.swift` against `tasks/A808.md`, CONTRACTS-8.md 4.1, 4.5, 5.1, 5.2, 5.5, and AGENTS.md. Compared with the tool on the lead branch (`engine/cli/src/bin/pitwall.rs`, `machine_ssh.rs`) and with the E801a build (`p8/E801a`, `machine_ssh.rs:370-408`).
+Checked: `MachineTool.swift` and `A808ExtraTests.swift` against `tasks/A808.md`, CONTRACTS-8.md 4.1, 4.5, 5.1, 5.2, 5.5, and AGENTS.md. Compared with the tool on the lead branch (`engine/cli/src/bin/bastion.rs`, `machine_ssh.rs`) and with the E801a build (`p8/E801a`, `machine_ssh.rs:370-408`).
 
 Test run (once, no gate running): `swift test --package-path apple/MacApp --filter a808` passed 11 tests: the 6 acceptance tests and 5 extra tests. Last line: `✔ Test run with 11 tests in 0 suites passed after 2.144 seconds.`
 
@@ -34,7 +34,7 @@ Severity counts: blocker 0, major 1, minor 7.
 3. **minor**: the cancel test cannot see a child of the tool, and does not check that the stream ends. `A808ExtraTests.swift:78-101`.
    - Evidence: the script uses `exec sleep 30`, so the tool has no child. The real tool always has one (ssh or scp).
    - Cancel is in fact enough today. Foundation's `terminate()` signals the tool's process group, and the E801a ssh and scp children stay in that group: no `process_group` or `setsid` (`machine_ssh.rs:370-408`).
-   - But that is undocumented Foundation behavior, and the tool itself does nothing on SIGTERM: `pitwall.rs` installs no handler, and `kill_on_drop(true)` does not run when the process dies of a signal. No test pins this.
+   - But that is undocumented Foundation behavior, and the tool itself does nothing on SIGTERM: `bastion.rs` installs no handler, and `kill_on_drop(true)` does not run when the process dies of a signal. No test pins this.
    - `task` is also never awaited, so "the stream ends" (the doc of `run`) is not checked.
    - Smallest fix:
      - Use the script `sleep 30 & echo $! > child; echo $$ > pid; wait`.
@@ -80,7 +80,7 @@ Severity counts: blocker 0, major 1, minor 7.
 - **Secrets.**
   - No byte of standard output reaches `log`: only lengths, and the "started" line holds `machine <verb>` with no SSH name and no device name.
   - The credential lives only in `state.out` until it is parsed. `MachineRun` has no description and is never printed.
-  - `systemLog` uses `Logger(subsystem: "pitwall", category: "machine")`, like the other loggers of the app, and is `.public` as its doc says.
+  - `systemLog` uses `Logger(subsystem: "bastion", category: "machine")`, like the other loggers of the app, and is `.public` as its doc says.
   - Standard error is logged as it is. The token never goes there: `token()` in the script of 4.3 writes it to standard output.
 - **Order and end.**
   - Lines are yielded under the lock in the order of the stdout handler.

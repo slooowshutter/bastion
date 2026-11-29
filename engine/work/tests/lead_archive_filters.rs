@@ -5,11 +5,11 @@ mod common;
 
 use std::path::PathBuf;
 
+use bastion_protocol::pb;
+use bastion_protocol::pb::LostWhy;
 use common::archive_world::{archive, choices, picture, preview, project, restore};
 use common::engine_world::EngineWorld;
 use common::{git, write};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::LostWhy;
 
 /// A project and a workspace with no work in it yet.
 async fn plain(w: &EngineWorld) -> (pb::Workspace, PathBuf, PathBuf) {

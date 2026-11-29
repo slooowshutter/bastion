@@ -12,12 +12,15 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::MOVE_CHUNK_BYTES;
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
-use pitwall_store::{IntentRow, MoveRow, MoveRowState, MoveSide};
+use bastion_core::EngineError;
+use bastion_core::limits::MOVE_CHUNK_BYTES;
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
+use bastion_store::{IntentRow, MoveRow, MoveRowState, MoveSide};
+
+// The tests of this file encode manifests through `super::*`.
+#[cfg(test)]
 use prost::Message;
 
 use crate::engine::{Engine, MOVE_OUT, failed, now_ms};
@@ -60,15 +63,6 @@ fn out_row(engine: &Engine, move_id: &str) -> Result<MoveRow, EngineError> {
 /// cancelled: its package is whole on the disk.
 fn is_prepared(row: &MoveRow) -> bool {
     row.state == MoveRowState::Open && !row.manifest.is_empty()
-}
-
-/// The open intents `move_out` of a workspace.
-fn out_intents(engine: &Engine, workspace_id: &str) -> Result<Vec<IntentRow>, EngineError> {
-    Ok(engine
-        .store(|s| s.open_intents())?
-        .into_iter()
-        .filter(|intent| intent.kind == MOVE_OUT && intent.subject_id == workspace_id)
-        .collect())
 }
 
 /// At most `MOVE_CHUNK_BYTES` of the file at `path` from `offset`; nothing
@@ -146,8 +140,7 @@ impl Engine {
         if !is_prepared(&row) || !moving {
             return Err(not_prepared());
         }
-        let manifest =
-            pb::MoveManifest::decode(row.manifest.as_slice()).map_err(|error| EngineError::internal("the manifest of a move", error))?;
+        let manifest = crate::move_package::manifest_of(&row)?;
         // The name is compared as text with the names of the manifest; only
         // a name of the manifest is joined to the folder.
         let Some(file) = manifest.files.iter().find(|file| file.name == ask.file) else {
@@ -203,7 +196,7 @@ impl Engine {
             tracing::error!(move_id = %row.move_id, workspace = %id, state = workspace.state, "a prepared move of a workspace that is not moving is not finished");
             return Err(not_prepared());
         }
-        let intent = match out_intents(self, &id)?.into_iter().next() {
+        let intent = match self.open_intent_of(MOVE_OUT, &id)? {
             Some(intent) => intent.intent_id,
             None => self.store(|s| s.open_intent(MOVE_OUT, &id, now_ms()))?,
         };
@@ -328,7 +321,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::common::archive_world::work;
     use super::common::engine_world::EngineWorld;

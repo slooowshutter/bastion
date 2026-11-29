@@ -7,11 +7,11 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::TOOL_TIMEOUT;
-use pitwall_protocol::pb;
+use bastion_core::EngineError;
+use bastion_core::limits::TOOL_TIMEOUT;
+use bastion_protocol::pb;
 
-use crate::tools::{Tools, run};
+use crate::tools::{Tools, run, run_to_vec};
 
 /// The environment of a tool run: pairs of a name and a value.
 pub type Env = [(String, String)];
@@ -88,14 +88,13 @@ pub async fn common_dir(tools: &Tools, folder: &Path, env: &Env) -> Result<PathB
 
 /// Every path that git tracks in this worktree (`git ls-files -z`).
 pub async fn tracked(tools: &Tools, worktree: &Path, env: &Env) -> Result<BTreeSet<String>, EngineError> {
-    let outcome = run(&tools.git, &["ls-files", "-z"], worktree, env, TOOL_TIMEOUT)
-        .await?
-        .ok("git ls-files")?;
-    Ok(outcome
-        .stdout
-        .split('\0')
+    // Whole: `run` keeps only the end of a long list.
+    let (outcome, listed) = run_to_vec(&tools.git, &["ls-files", "-z"], worktree, env, TOOL_TIMEOUT).await?;
+    outcome.ok("git ls-files")?;
+    Ok(listed
+        .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
-        .map(str::to_string)
+        .map(|path| String::from_utf8_lossy(path).into_owned())
         .collect())
 }
 
@@ -199,11 +198,9 @@ pub async fn worktree_add(
 ) -> Result<(), EngineError> {
     let mut create = true;
     if again {
-        let listing = run(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT)
-            .await?
-            .ok("git worktree list")?;
+        let listing = worktree_list(tools, main, env).await?;
         // Only a worktree of ours on exactly this branch may be replaced.
-        create = !worktree_on_branch(&listing.stdout, folder, branch);
+        create = !worktree_on_branch(&listing, folder, branch);
         worktree_remove(tools, main, folder, env).await?;
     }
     let flag = if create { "-b" } else { "-B" };
@@ -220,14 +217,19 @@ pub async fn worktree_add(
     Ok(())
 }
 
+/// `git worktree list --porcelain`, whole: a project with hundreds of
+/// workspaces lists more than `run` keeps.
+pub(crate) async fn worktree_list(tools: &Tools, main: &Path, env: &Env) -> Result<String, EngineError> {
+    let (done, listed) = run_to_vec(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT).await?;
+    done.ok("git worktree list")?;
+    Ok(String::from_utf8_lossy(&listed).into_owned())
+}
+
 /// `git worktree remove --force <folder>` when git knows the folder, then
 /// `git worktree prune`. A folder that git does not know and that exists
 /// on disk is removed from the disk. No error when nothing is there.
 pub async fn worktree_remove(tools: &Tools, main: &Path, folder: &Path, env: &Env) -> Result<(), EngineError> {
-    let listing = run(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT)
-        .await?
-        .ok("git worktree list")?;
-    if worktree_known(&listing.stdout, folder) {
+    if worktree_known(&worktree_list(tools, main, env).await?, folder) {
         let folder_text = folder.to_string_lossy();
         run(
             &tools.git,
@@ -242,15 +244,7 @@ pub async fn worktree_remove(tools: &Tools, main: &Path, folder: &Path, env: &En
     run(&tools.git, &["worktree", "prune"], main, env, TOOL_TIMEOUT)
         .await?
         .ok("git worktree prune")?;
-    if let Ok(metadata) = std::fs::symlink_metadata(folder) {
-        let removed = if metadata.is_dir() {
-            std::fs::remove_dir_all(folder)
-        } else {
-            std::fs::remove_file(folder)
-        };
-        removed.map_err(|error| EngineError::internal("remove the folder of a worktree", error))?;
-    }
-    Ok(())
+    crate::helpers::remove_any(folder).map_err(|error| EngineError::internal("remove the folder of a worktree", error))
 }
 
 /// `(behind, ahead)` of `HEAD` of the worktree against `origin/<base>`:
@@ -305,6 +299,144 @@ pub async fn unpushed(tools: &Tools, worktree: &Path, branch: &str, base: &str, 
         }
     }
     Ok(0)
+}
+
+/// The files of the worktree that git names as changed, untracked ones
+/// included (CONTRACTS-6.md 5.6 rule 3): the records of
+/// `git status --porcelain=v1 -z --untracked-files=all --no-renames`, so a
+/// rename is two records and a path with a newline is one.
+///
+/// It runs every `GIT_STATE_INTERVAL` with no click, so it runs no program
+/// that the config of the repository names: no file monitor and no hook,
+/// as the listings of `chats/project_config.rs`. A clean filter of
+/// `.gitattributes` can still run, as in the `git status` of `files.rs`.
+pub async fn uncommitted(tools: &Tools, worktree: &Path, env: &Env) -> Result<u32, EngineError> {
+    // Whole: `run` keeps only the end of a long list, and a worktree with
+    // thousands of changed files would be counted short.
+    let (outcome, listed) = run_to_vec(
+        &tools.git,
+        &[
+            "-c",
+            "core.fsmonitor=",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ],
+        worktree,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .await?;
+    outcome.ok("git status")?;
+    // Each record ends with a NUL, and a path holds none.
+    let records = listed.iter().filter(|byte| **byte == 0).count();
+    Ok(u32::try_from(records).unwrap_or(u32::MAX))
+}
+
+/// Part 22 (CONTRACTS-22.md 3.2), card E2201: `(added, removed)`, the lines
+/// that the worktree adds and removes against the merge base of `HEAD` and
+/// the base, `refs/remotes/origin/<base>`, or `refs/heads/<base>` when the
+/// project has no origin. One run of
+/// `git diff --numstat -z -M --no-ext-diff --no-textconv --merge-base <base ref> --`
+/// (with several merge bases, `git merge-base` picks one and the diff runs
+/// against it):
+/// the commits of the branch and the changes not committed, of the files
+/// that git tracks, so an untracked file counts no line, and a binary file
+/// none either. `TOOL_FAILED` when the base or a merge base is missing.
+///
+/// As `uncommitted`, it runs every `GIT_STATE_INTERVAL` with no click: no
+/// file monitor, no external diff and no text conversion that the
+/// repository names runs. A clean filter of `.gitattributes` can still run.
+pub async fn lines_changed(tools: &Tools, worktree: &Path, base: &str, has_origin: bool, env: &Env) -> Result<(u32, u32), EngineError> {
+    let base_ref = if has_origin {
+        format!("refs/remotes/origin/{base}")
+    } else {
+        format!("refs/heads/{base}")
+    };
+    // `--merge-base` finds the base in the same process: one git run more
+    // for each look, not two.
+    let listed = match numstat(tools, worktree, env, &["--merge-base", &base_ref]).await {
+        Ok(listed) => listed,
+        // A criss-cross history (the base merged the branch, and the branch
+        // the base) has two best merge bases, and `--merge-base` refuses it.
+        // `git merge-base` picks one, as the contract counts (3.2 rule 1).
+        // Only after that failure: a missing base fails both, and the
+        // first cause is the one given.
+        Err(first) => match merge_base(tools, worktree, env, &base_ref).await {
+            Some(merge_base) => numstat(tools, worktree, env, &[&merge_base]).await?,
+            None => return Err(first),
+        },
+    };
+    let (added, removed) =
+        sum_numstat(&listed).ok_or_else(|| EngineError::internal("git diff --numstat", "a record that cannot be read"))?;
+    Ok((u32::try_from(added).unwrap_or(u32::MAX), u32::try_from(removed).unwrap_or(u32::MAX)))
+}
+
+/// `git diff --numstat -z` of the worktree against `against`, as
+/// `lines_changed` runs it. The output is one record for each changed file,
+/// never the diff itself, and `run_to_vec` caps it.
+async fn numstat(tools: &Tools, worktree: &Path, env: &Env, against: &[&str]) -> Result<Vec<u8>, EngineError> {
+    let mut args = vec![
+        "-c",
+        "core.fsmonitor=",
+        "--no-optional-locks",
+        "diff",
+        "--numstat",
+        "-z",
+        "-M",
+        "--no-ext-diff",
+        "--no-textconv",
+    ];
+    args.extend_from_slice(against);
+    args.push("--");
+    let (outcome, listed) = run_to_vec(&tools.git, &args, worktree, env, TOOL_TIMEOUT).await?;
+    outcome.ok("git diff --numstat")?;
+    Ok(listed)
+}
+
+/// One merge base of `HEAD` and `base_ref` (`git merge-base` picks one when
+/// there are several), or `None` when there is none or git fails.
+async fn merge_base(tools: &Tools, worktree: &Path, env: &Env, base_ref: &str) -> Option<String> {
+    let (outcome, out) = run_to_vec(&tools.git, &["merge-base", "HEAD", base_ref], worktree, env, TOOL_TIMEOUT)
+        .await
+        .ok()?;
+    outcome.ok("git merge-base").ok()?;
+    let hash = std::str::from_utf8(&out).ok()?.trim();
+    (!hash.is_empty() && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hash.to_string())
+}
+
+/// The sums of the two counts of the records of `git diff --numstat -z`.
+/// A record is `<added>\t<removed>\t<path>\0`, and the path can hold a tab
+/// or a newline; a rename or a copy has an empty path, and its two paths
+/// follow, each with its NUL. A binary file has `-` for both counts and
+/// counts nothing. `None` for a record that cannot be read.
+fn sum_numstat(listed: &[u8]) -> Option<(u64, u64)> {
+    let mut sum = (0u64, 0u64);
+    // Every record ends with a NUL: an output with no NUL at its end was cut.
+    let Some(records) = listed.strip_suffix(b"\0") else {
+        return listed.is_empty().then_some(sum);
+    };
+    let count = |text: &[u8]| std::str::from_utf8(text).ok()?.parse::<u64>().ok();
+    let mut fields = records.split(|byte| *byte == 0);
+    while let Some(record) = fields.next() {
+        let mut parts = record.splitn(3, |byte| *byte == b'\t');
+        let (plus, minus, path) = (parts.next()?, parts.next()?, parts.next()?);
+        if path.is_empty() {
+            fields.next()?;
+            fields.next()?;
+        }
+        if plus == b"-" && minus == b"-" {
+            continue;
+        }
+        sum.0 = sum.0.saturating_add(count(plus)?);
+        sum.1 = sum.1.saturating_add(count(minus)?);
+    }
+    Some(sum)
 }
 
 /// True when `git status --porcelain --ignored -- <path>` prints a line:
@@ -406,5 +538,121 @@ mod tests {
         let inside = main.join("deep/er");
         std::fs::create_dir_all(&inside).expect("folders");
         assert_eq!(common_dir(&tools(), &inside, &env()).await.expect("common dir"), main.join(".git"));
+    }
+
+    #[tokio::test]
+    async fn e44c_uncommitted_counts_each_changed_and_untracked_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        repo(&main);
+        std::fs::write(main.join("README.md"), "# test\n").expect("write");
+        std::fs::write(main.join(".gitignore"), "build/\n").expect("write");
+        git(&main, &["add", "README.md", ".gitignore"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("clean"), 0);
+
+        // One changed file, two untracked files in a new folder (each
+        // counts), one with a newline in its name, and an ignored one.
+        std::fs::write(main.join("README.md"), "# changed\n").expect("write");
+        std::fs::create_dir_all(main.join("new")).expect("folder");
+        std::fs::write(main.join("new/a.txt"), "a").expect("write");
+        std::fs::write(main.join("new/b\nc.txt"), "b").expect("write");
+        std::fs::create_dir_all(main.join("build")).expect("folder");
+        std::fs::write(main.join("build/out.o"), "o").expect("write");
+        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("changed"), 3);
+
+        // A file monitor that the repository names never runs. The
+        // control, a plain `git status`, shows that the plant works.
+        let outside = tempfile::tempdir().expect("temp dir");
+        let marker = outside.path().join("monitor-ran");
+        let monitor = outside.path().join("monitor.sh");
+        std::fs::write(&monitor, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display())).expect("write");
+        std::fs::set_permissions(&monitor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+        git(&main, &["config", "core.fsmonitor", monitor.to_str().expect("utf-8")]);
+        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("changed"), 3);
+        assert!(!marker.exists(), "the file monitor ran");
+        git(&main, &["status"]);
+        assert!(marker.exists(), "the control ran no file monitor: the plant does not work");
+    }
+
+    /// An output longer than what `run` keeps is counted to its end.
+    #[tokio::test]
+    async fn e44c_uncommitted_counts_an_output_longer_than_a_tool_keeps() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        repo(&main);
+        // Each record is longer than its name: together they pass the limit.
+        let name = "x".repeat(100);
+        let many = bastion_core::limits::TOOL_OUTPUT_MAX_BYTES / name.len() + 1;
+        std::fs::create_dir_all(main.join("many")).expect("folder");
+        for index in 0..many {
+            std::fs::write(main.join(format!("many/{index}-{name}")), "").expect("write");
+        }
+        let counted = uncommitted(&tools(), &main, &env()).await.expect("counted");
+        assert_eq!(usize::try_from(counted).expect("fits"), many);
+    }
+
+    /// The records of `--numstat -z`: a path with a tab or a newline, a
+    /// rename (two paths after it), a binary file; and what cannot be read.
+    #[test]
+    fn e2201_numstat_records_are_summed_by_their_two_counts() {
+        assert_eq!(sum_numstat(b""), Some((0, 0)));
+        let listed = [
+            &b"2\t1\tREADME.md\0"[..],
+            b"-\t-\tbin.dat\0",
+            b"3\t0\tline\nbreak\t.txt\0",
+            b"0\t4\t\0old.txt\0new\t.txt\0",
+        ]
+        .concat();
+        assert_eq!(sum_numstat(&listed), Some((5, 5)));
+        // A path that is only digits is a path, not a count.
+        assert_eq!(sum_numstat(b"1\t1\t7\0"), Some((1, 1)));
+        for bad in [
+            &b"2\t1\tREADME.md"[..],
+            b"2\t1\0",
+            b"2\tx\tREADME.md\0",
+            b"-\t1\tREADME.md\0",
+            b"1\t1\t\0old.txt\0",
+            b"\0",
+        ] {
+            assert_eq!(sum_numstat(bad), None, "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    /// CONTRACTS-22.md 3.2 rule 1 with no origin: against the local base.
+    /// The commits of the branch and the changes not committed, staged or
+    /// not, are summed; a rename counts its changed lines only; a binary
+    /// file and an untracked file count none; a name with a tab and a
+    /// newline is one record.
+    #[tokio::test]
+    async fn e2201_lines_changed_against_the_local_base() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        repo(&main);
+        std::fs::write(main.join("README.md"), "a\nb\nc\n").expect("write");
+        let fifty: String = (1..=50).map(|line| format!("line {line}\n")).collect();
+        std::fs::write(main.join("big.txt"), &fifty).expect("write");
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        let (tools, env) = (tools(), env());
+        let counted = || lines_changed(&tools, &main, "main", false, &env);
+        assert_eq!(counted().await.expect("at its base"), (0, 0));
+
+        git(&main, &["checkout", "-q", "-b", "ana/caracas"]);
+        std::fs::write(main.join("README.md"), "a\nb\nc\nd\n").expect("write");
+        git(&main, &["commit", "-q", "-am", "d"]);
+        git(&main, &["mv", "big.txt", "big\tmoved.txt"]);
+        std::fs::write(main.join("big\tmoved.txt"), format!("{fifty}line 51\n")).expect("write");
+        std::fs::write(main.join("README.md"), "a\nB\nc\nd\n").expect("write");
+        std::fs::write(main.join("new\nline.txt"), "one\ntwo\n").expect("write");
+        std::fs::write(main.join("bin.dat"), [0u8, 1, 2, 0, 3]).expect("write");
+        git(&main, &["add", "new\nline.txt", "bin.dat"]);
+        std::fs::write(main.join("untracked.txt"), "x\ny\nz\n").expect("write");
+        // README: +1 (d), then +1 -1 (b to B); the rename: +1; the new file: +2.
+        assert_eq!(counted().await.expect("counted"), (5, 1));
+
+        // A base that does not exist is a failure, not a zero.
+        let error = lines_changed(&tools, &main, "main", true, &env).await.expect_err("no origin/main");
+        assert_eq!(error.code, pb::ErrorCode::ToolFailed);
     }
 }

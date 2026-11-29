@@ -1,6 +1,6 @@
 # A920: the tests of design 15
 
-Card A920 deletes design 15's window. Each test of `apple/MacApp/Tests/PitwallMacUITests/` that built it, or a view only it showed, is listed here, one line each:
+Card A920 deletes design 15's window. Each test of `apple/MacApp/Tests/BastionMacUITests/` that built it, or a view only it showed, is listed here, one line each:
 
 - **M** moved: it proves a behavior that the dock window still has. Only how it builds its window and where it finds its views changed; every assertion of behavior stays, but those named "retired" on its line (they checked only a view or a pixel of design 15).
 - **R** retired: it proved only a view or a pixel of design 15. Deleted.
@@ -72,7 +72,7 @@ Counts: 143 moved, 37 retired, 10 kept (test functions; a test with arguments co
 
 ## A16WiringTests.swift (real engine; the rig builds `AppModel` with the dock as its window, views found in its title bar and dock)
 - M `a16_aProjectByItsFolderAWorkspaceAndATerminalInIt`: a project added by its folder, a workspace set up and selected, the model's title, rail and header, a terminal in the workspace with its environment, the terminals of no workspace kept apart. Design 15's rail dot and "+" became what they called (`railClick`, `addTab`, cmd-T). Retired assertions: the list closing after a choice (only design 15's panel; the dock's list stays in its tab, asserted instead).
-- M `a16_theSettingsOfAProjectGoToPitwallJson`: the settings sheet writes pitwall.json, a refused value shows its error; the sheet covers the dock window.
+- M `a16_theSettingsOfAProjectGoToBastionJson`: the settings sheet writes bastion.json, a refused value shows its error; the sheet covers the dock window.
 - M `a16_aSetupCommandRunsByItselfOnlyAfterTheTick`: a setup command runs by itself only once approved; on the dock.
 - M `a16_aCommandThatFailsShowsItsErrorAndLeavesTheSheetOpen`: a refused "Add a project" keeps the sheet with the error; on the dock.
 - M `a16_aFailedWorkspaceHasABarAndIsDiscardedAfterTheQuestion`: a failed workspace's bar, "Try again", "Discard" asked inside the window; on the dock. Retired assertions: the bar under design 15's header and its tab bar under the bar (only design 15's view; the dock's bar under the list: `a910_theBarOfAWorkspaceThatIsNotReadySitsUnderTheListAndItsDiscardAsksOverTheWindow`).

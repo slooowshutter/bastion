@@ -1,32 +1,32 @@
-//! Card E11 (lead). What the commands of the tool `pitwall` share: the root,
+//! Card E11 (lead). What the commands of the tool `bastion` share: the root,
 //! the connection as the device `cli`, and the terminal commands.
 //! CONTRACTS.md section 9.3.
 
 use std::path::PathBuf;
 
-use pitwall_core::{BUILD, Paths};
-use pitwall_net::carrier::CarrierError;
-use pitwall_net::client::{Client, ClientError, Credentials, Incoming};
-use pitwall_net::devices::CLI_DEVICE_ID;
-use pitwall_protocol::frame::FLAG_SNAPSHOT;
-use pitwall_protocol::ids::StreamName;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_term::screen::Screen;
+use bastion_core::{BUILD, Paths};
+use bastion_net::carrier::CarrierError;
+use bastion_net::client::{Client, ClientError, Credentials, Incoming};
+use bastion_net::devices::CLI_DEVICE_ID;
+use bastion_protocol::frame::FLAG_SNAPSHOT;
+use bastion_protocol::ids::StreamName;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_term::screen::Screen;
 
 /// The handle of the one subscription that a command of the tool makes.
 const HANDLE: u16 = 1;
 
-/// The root when `--root` is not given: `/opt/pitwall` when that folder
-/// exists, else `~/.pitwall`.
+/// The root when `--root` is not given: `/opt/bastion` when that folder
+/// exists, else `~/.bastion`.
 pub fn default_root() -> PathBuf {
-    let stable = PathBuf::from("/opt/pitwall");
+    let stable = PathBuf::from("/opt/bastion");
     if stable.is_dir() {
         return stable;
     }
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".pitwall")
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".bastion")
 }
 
 // ponytail: 3 seconds, fixed. An engine writes its token within
@@ -361,6 +361,113 @@ fn item_text(item: &Option<pb::Item>) -> String {
     }
 }
 
+/// Seconds with one decimal.
+fn seconds(ms: u64) -> String {
+    format!("{:.1}", ms as f64 / 1_000.0)
+}
+
+/// The steps of a start in one line: each step and its seconds (`!` for a
+/// failed step, `…` for the one that runs), the total once done, and the
+/// MCP counts.
+fn steps_text(start: &pb::StartSteps) -> String {
+    let steps: Vec<String> = start
+        .steps
+        .iter()
+        .filter(|step| step.state() != pb::StartStepState::Pending)
+        .map(|step| {
+            let time = step.duration_ms.map(seconds).unwrap_or_else(|| "…".to_string());
+            let failed = if step.state() == pb::StartStepState::Failed { "!" } else { "" };
+            format!("{} {time}{failed}", step.id)
+        })
+        .collect();
+    let total = match start.total_ms {
+        Some(total) if start.done => format!("{} s", seconds(total)),
+        _ => "running".to_string(),
+    };
+    format!(
+        "{total}  {}  mcp {}/{}/{}/{}",
+        steps.join(" · "),
+        start.mcp_connected,
+        start.mcp_needs_auth,
+        start.mcp_failed,
+        start.mcp_other
+    )
+}
+
+/// The step ids of a start, in the order of the columns of `chat timings`.
+const STEP_IDS: [&str; 6] = ["prepare", "spawn", "hooks", "checkpoint", "mcp", "first_reply"];
+
+/// `bastion chat timings` (CONTRACTS-12.md section 6): a head line, then one
+/// row per start, oldest first: the start time (`time` gives it), each
+/// step's seconds with one decimal (empty when it has none), the total, the
+/// MCP counts and the outcome.
+pub fn timings_lines(starts: &[pb::ChatStart], time: impl Fn(u64) -> String) -> Vec<String> {
+    let mut sorted: Vec<&pb::ChatStart> = starts.iter().collect();
+    sorted.sort_by_key(|start| start.steps.as_ref().map(|steps| steps.started_ms).unwrap_or(0));
+    let mut lines = vec![format!(
+        "{:<27} {:>7} {:>6} {:>6} {:>10} {:>6} {:>11} {:>7} {:>9} {:>10} {:>6} {:>5}  outcome",
+        "start", "prepare", "spawn", "hooks", "checkpoint", "mcp", "first_reply", "total", "connected", "needs_auth", "failed", "other"
+    )];
+    for start in sorted {
+        let steps = start.steps.clone().unwrap_or_default();
+        let step = |id: &str| {
+            steps
+                .steps
+                .iter()
+                .find(|step| step.id == id)
+                .and_then(|step| step.duration_ms)
+                .map(seconds)
+                .unwrap_or_default()
+        };
+        let [prepare, spawn, hooks, checkpoint, mcp, first_reply] = STEP_IDS.map(step);
+        lines.push(format!(
+            "{:<27} {prepare:>7} {spawn:>6} {hooks:>6} {checkpoint:>10} {mcp:>6} {first_reply:>11} {:>7} {:>9} {:>10} {:>6} {:>5}  {}",
+            time(steps.started_ms),
+            steps.total_ms.map(seconds).unwrap_or_default(),
+            steps.mcp_connected,
+            steps.mcp_needs_auth,
+            steps.mcp_failed,
+            steps.mcp_other,
+            start.outcome
+        ));
+    }
+    lines
+}
+
+/// `bastion starts` (CONTRACTS-12.md section 6): a head line, then one row
+/// per start, the slowest first: the chat, the start time, the total, the
+/// slowest step with its seconds, and the MCP counts.
+pub fn starts_lines(starts: &[pb::ChatStart], time: impl Fn(u64) -> String) -> Vec<String> {
+    let total = |start: &pb::ChatStart| start.steps.as_ref().and_then(|steps| steps.total_ms).unwrap_or(0);
+    let mut sorted: Vec<&pb::ChatStart> = starts.iter().collect();
+    sorted.sort_by_key(|start| std::cmp::Reverse(total(start)));
+    let mut lines = vec![format!(
+        "{:<36}  {:<27} {:>7}  {:<20} {:>9} {:>10} {:>6} {:>5}",
+        "chat", "start", "total", "slowest", "connected", "needs_auth", "failed", "other"
+    )];
+    for start in sorted {
+        let steps = start.steps.clone().unwrap_or_default();
+        let slowest = steps
+            .steps
+            .iter()
+            .filter(|step| step.duration_ms.is_some())
+            .max_by_key(|step| step.duration_ms.unwrap_or(0))
+            .map(|step| format!("{} {}", step.id, seconds(step.duration_ms.unwrap_or(0))))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{:<36}  {:<27} {:>7}  {slowest:<20} {:>9} {:>10} {:>6} {:>5}",
+            start.chat_id,
+            time(steps.started_ms),
+            seconds(total(start)),
+            steps.mcp_connected,
+            steps.mcp_needs_auth,
+            steps.mcp_failed,
+            steps.mcp_other
+        ));
+    }
+    lines
+}
+
 /// One line for one stored event of a chat: its number, its kind, and the
 /// short text that is of use.
 pub fn event_line(event: &pb::AgentEvent) -> String {
@@ -465,6 +572,20 @@ pub fn event_line(event: &pb::AgentEvent) -> String {
         ),
         Some(Event::Raw(raw)) => ("raw", raw.native_type.clone()),
         Some(Event::NestedRun(run)) => ("nested_run", format!("{}  {}  {}", run.chat_id, run.agent, short(&run.title))),
+        // CONTRACTS-12.md section 6: each step with its seconds.
+        Some(Event::StartSteps(start)) => ("start_steps", steps_text(start)),
+        // CONTRACTS-3.md 5.11: the try, its wait, the status and the error.
+        Some(Event::ApiRetry(retry)) => (
+            "api_retry",
+            format!(
+                "{}/{}  in {} s  {}  {}",
+                retry.attempt,
+                retry.max_retries,
+                seconds(retry.retry_delay_ms),
+                retry.error_status,
+                short(if retry.message.is_empty() { &retry.error } else { &retry.message })
+            ),
+        ),
         None => ("empty", String::new()),
     };
     format!("{:>6}  {kind:<18}  {text}", event.seq).trim_end().to_string()
@@ -486,7 +607,7 @@ pub async fn chat_read(client: &mut Client, chat_id: &str, follow: bool, mut pri
     while reset.is_none() || seq < last || (follow && waits && !ended) {
         // The engine closes a client that sends nothing for `PING_TIMEOUT`:
         // while a turn is silent, the tool pings each `PING_INTERVAL`.
-        let next = match tokio::time::timeout(pitwall_core::limits::PING_INTERVAL, client.next()).await {
+        let next = match tokio::time::timeout(bastion_core::limits::PING_INTERVAL, client.next()).await {
             Ok(next) => next,
             Err(_) => {
                 client.ping().await.map_err(text_of)?;
@@ -565,7 +686,7 @@ pub fn pick<'a, T>(items: &'a [T], id_of: impl Fn(&T) -> &str, start: &str, what
 /// Sends one file to `.context/attachments/` of a workspace, in parts
 /// (CONTRACTS-3.md 15.1), and gives the attachment block for a prompt.
 pub async fn upload(client: &mut Client, workspace_id: &str, file: &std::path::Path) -> Result<pb::Attachment, String> {
-    use pitwall_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES};
+    use bastion_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES};
     // The size first: a huge file, a device or a pipe is never read whole.
     let meta = tokio::fs::metadata(file)
         .await
@@ -590,7 +711,7 @@ pub async fn upload(client: &mut Client, workspace_id: &str, file: &std::path::P
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
     };
-    let upload_id = pitwall_protocol::ids::new_id();
+    let upload_id = bastion_protocol::ids::new_id();
     let (mut offset, mut stuck) = (0usize, 0);
     loop {
         let end = (offset + UPLOAD_CHUNK_MAX_BYTES).min(data.len());
@@ -627,6 +748,119 @@ pub async fn upload(client: &mut Client, workspace_id: &str, file: &std::path::P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A start of `chat` at `started_ms`: each step done with its duration
+    /// (`None`: pending), the total, the counts.
+    fn a_start(chat: &str, started_ms: u64, durations: [Option<u64>; 6], outcome: &str) -> pb::ChatStart {
+        let steps = STEP_IDS
+            .iter()
+            .zip(durations)
+            .map(|(id, duration_ms)| pb::StartStep {
+                id: id.to_string(),
+                state: match (duration_ms, *id == "mcp" && outcome == "failed") {
+                    (None, _) => pb::StartStepState::Pending,
+                    (Some(_), true) => pb::StartStepState::Failed,
+                    (Some(_), false) => pb::StartStepState::Done,
+                } as i32,
+                duration_ms,
+                ..Default::default()
+            })
+            .collect();
+        pb::ChatStart {
+            chat_id: chat.into(),
+            outcome: outcome.into(),
+            steps: Some(pb::StartSteps {
+                started_ms,
+                steps,
+                done: true,
+                total_ms: Some(durations.iter().flatten().sum()),
+                mcp_connected: 2,
+                mcp_needs_auth: 34,
+                mcp_failed: 16,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn e1201_chat_timings_are_oldest_first_with_one_decimal_and_empty_steps() {
+        let starts = [
+            a_start(
+                "c1",
+                2_000,
+                [Some(100), Some(300), Some(32_100), Some(700), Some(24_800), Some(12_400)],
+                "ok",
+            ),
+            a_start(
+                "c1",
+                1_000,
+                [Some(60), Some(260), Some(1_000), Some(40), Some(5_000), None],
+                "failed",
+            ),
+        ];
+        let lines = timings_lines(&starts, |ms| format!("t{ms}"));
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("start ") && lines[0].ends_with("outcome"), "{}", lines[0]);
+        let words = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            words(&lines[1]),
+            ["t1000", "0.1", "0.3", "1.0", "0.0", "5.0", "6.4", "2", "34", "16", "0", "failed"],
+            "the empty first_reply leaves its column empty"
+        );
+        assert_eq!(
+            words(&lines[2]),
+            [
+                "t2000", "0.1", "0.3", "32.1", "0.7", "24.8", "12.4", "70.4", "2", "34", "16", "0", "ok"
+            ]
+        );
+        // The columns line up: the total is at the same place in each row.
+        let end = |line: &str, total: &str| line.find(total).expect("the total") + total.len();
+        assert_eq!(end(&lines[1], " 6.4 "), end(&lines[2], " 70.4 "));
+    }
+
+    #[test]
+    fn e1201_starts_are_slowest_first_with_their_slowest_step() {
+        let starts = [
+            a_start("fast", 1, [Some(100), Some(300), Some(500), Some(100), Some(600), Some(400)], "ok"),
+            a_start(
+                "slow",
+                2,
+                [Some(100), Some(300), Some(32_100), Some(700), Some(24_800), Some(12_400)],
+                "ok",
+            ),
+        ];
+        let lines = starts_lines(&starts, |ms| format!("t{ms}"));
+        let words = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(words(&lines[1]), ["slow", "t2", "70.4", "hooks", "32.1", "2", "34", "16", "0"]);
+        assert_eq!(words(&lines[2])[..5], ["fast", "t1", "2.0", "mcp", "0.6"]);
+    }
+
+    #[test]
+    fn e1201_chat_read_prints_the_steps_of_a_start() {
+        let mut start = a_start("c", 0, [Some(100), Some(300), Some(1_500), Some(40), Some(5_000), None], "failed");
+        let mut steps = start.steps.take().expect("steps");
+        let event = pb::AgentEvent {
+            seq: 7,
+            body: Some(pb::agent_event::Body::StartSteps(steps.clone())),
+            ..Default::default()
+        };
+        assert_eq!(
+            event_line(&event),
+            "     7  start_steps         6.9 s  prepare 0.1 · spawn 0.3 · hooks 1.5 · checkpoint 0.0 · mcp 5.0!  mcp 2/34/16/0"
+        );
+        steps.done = false;
+        steps.steps[4].state = pb::StartStepState::Running as i32;
+        steps.steps[4].duration_ms = None;
+        let live = pb::AgentEvent {
+            body: Some(pb::agent_event::Body::StartSteps(steps)),
+            ..Default::default()
+        };
+        assert!(
+            event_line(&live)
+                .ends_with("start_steps         running  prepare 0.1 · spawn 0.3 · hooks 1.5 · checkpoint 0.0 · mcp …  mcp 2/34/16/0")
+        );
+    }
 
     #[test]
     fn e702_unit_a_host_with_no_range_must_be_updated() {

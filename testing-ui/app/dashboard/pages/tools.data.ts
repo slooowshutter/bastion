@@ -2,7 +2,7 @@
 
 // The Tools page's own world: the command-line tools of the owner's three Macs (TODO.md section 21) and his MCP
 // servers (TODO.md section 1). The tools follow the repositories of app/shared/data.ts: fitfight has a supabase/ folder
-// and a vercel.json, voice-agent deploys on Scaleway, pitwall is Rust. What is installed where is kept outside React,
+// and a vercel.json, voice-agent deploys on Scaleway, bastion is Rust. What is installed where is kept outside React,
 // so "Set up this Mac" on the Machines page and "Make this Mac match" here fill the same gaps. A reload starts again.
 
 import { useSyncExternalStore } from "react";
@@ -62,11 +62,11 @@ export type CliTool = {
 };
 
 export const cliTools: CliTool[] = [
-    { id: "gh", name: "GitHub", command: "gh", does: "Pull requests, checks and reviews", group: "projects", usedBy: ["fitfight", "pitwall", "voice-agent", "pitlane"], latest: "2.83.0", install: "brew install gh", login: { who: "slooowshutter", many: true, orgs: { personal: "slooowshutter", work: "marc-blend" } } },
+    { id: "gh", name: "GitHub", command: "gh", does: "Pull requests, checks and reviews", group: "projects", usedBy: ["fitfight", "bastion", "voice-agent", "pitlane"], latest: "2.83.0", install: "brew install gh", login: { who: "slooowshutter", many: true, orgs: { personal: "slooowshutter", work: "marc-blend" } } },
     { id: "supabase", name: "Supabase", command: "supabase", does: "The local database and its migrations", group: "projects", usedBy: ["fitfight"], latest: "2.58.5", install: "brew install supabase/tap/supabase", login: { who: "marc" } },
     { id: "vercel", name: "Vercel", command: "vercel", does: "Deploys of the web app", group: "projects", usedBy: ["fitfight"], latest: "48.2.0", install: "brew install vercel-cli", login: { who: "marc" } },
     { id: "scw", name: "Scaleway", command: "scw", does: "Servers and managed databases", group: "projects", usedBy: ["voice-agent"], latest: "2.41.0", install: "brew install scw", login: { who: "voice-agent-prod", many: true } },
-    { id: "cargo", name: "Rust", command: "cargo", does: "Builds and tests the engine", group: "projects", usedBy: ["pitwall"], latest: "1.91.0", install: "brew install rustup" },
+    { id: "cargo", name: "Rust", command: "cargo", does: "Builds and tests the engine", group: "projects", usedBy: ["bastion"], latest: "1.91.0", install: "brew install rustup" },
     { id: "uv", name: "uv", command: "uv", does: "Python and its packages", group: "projects", usedBy: ["voice-agent"], latest: "0.9.7", install: "brew install uv" },
     { id: "pnpm", name: "pnpm", command: "pnpm", does: "The packages of the web apps", group: "projects", usedBy: ["fitfight", "pitlane"], latest: "10.4.1", install: "brew install pnpm" },
     { id: "claude", name: "Claude Code", command: "claude", does: "The agent behind most chats", group: "installed", usedBy: [], latest: "2.1.322", install: "brew install claude-code" },

@@ -1,7 +1,7 @@
 //! The lead's. The notes of the engine: the payload of a journal record with
 //! the source `Engine` (CONTRACTS-3.md section 4).
 //!
-//! A note is one JSON object. Its key `pitwall` names the kind. The session
+//! A note is one JSON object. Its key `bastion` names the kind. The session
 //! manager makes every note with a function of this file, and a decoder reads
 //! the same keys, so the exact form is written in one place only.
 //!
@@ -15,7 +15,7 @@
 //! `{"type":"attachment","path":…,"media_type":…}`: a note never holds a
 //! picture.
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use serde_json::{Value, json};
 
 fn bytes(note: Value) -> Vec<u8> {
@@ -24,13 +24,13 @@ fn bytes(note: Value) -> Vec<u8> {
 
 /// `send_prompt` was accepted.
 pub fn prompt(prompt_id: &str, blocks: &[pb::PromptBlock]) -> Vec<u8> {
-    bytes(json!({ "pitwall": "prompt", "prompt_id": prompt_id, "blocks": blocks_value(blocks) }))
+    bytes(json!({ "bastion": "prompt", "prompt_id": prompt_id, "blocks": blocks_value(blocks) }))
 }
 
 /// Written just before the engine writes the user frame of that prompt.
 pub fn turn(turn_id: &str, prompt_id: &str, blocks: &[pb::PromptBlock]) -> Vec<u8> {
     bytes(json!({
-        "pitwall": "turn",
+        "bastion": "turn",
         "turn_id": turn_id,
         "prompt_id": prompt_id,
         "blocks": blocks_value(blocks),
@@ -39,20 +39,33 @@ pub fn turn(turn_id: &str, prompt_id: &str, blocks: &[pb::PromptBlock]) -> Vec<u
 
 /// An agent process started.
 pub fn process(pid: u32, version: &str, resume: bool, account: &str) -> Vec<u8> {
-    bytes(json!({ "pitwall": "process", "pid": pid, "version": version, "resume": resume, "account": account }))
+    bytes(json!({ "bastion": "process", "pid": pid, "version": version, "resume": resume, "account": account }))
+}
+
+/// `process`, with the host that runs it: the notice of a login that
+/// failed names it (CONTRACTS-12.md 7.1).
+pub fn process_on_host(pid: u32, version: &str, resume: bool, account: &str, host: &str) -> Vec<u8> {
+    bytes(json!({
+        "bastion": "process",
+        "pid": pid,
+        "version": version,
+        "resume": resume,
+        "account": account,
+        "host": host,
+    }))
 }
 
 /// The agent process ended. `reason` is `stopped`, `crashed`, `idle` or
 /// `engine_stop`.
 pub fn exit(code: Option<i32>, signal: Option<&str>, reason: &str) -> Vec<u8> {
-    bytes(json!({ "pitwall": "exit", "code": code, "signal": signal, "reason": reason }))
+    bytes(json!({ "bastion": "exit", "code": code, "signal": signal, "reason": reason }))
 }
 
 /// The owner answered an approval. Written just before the engine writes
 /// its answer to the agent.
 pub fn approval(request_id: &str, outcome: pb::ApprovalOutcome, by: pb::ApprovalBy) -> Vec<u8> {
     bytes(json!({
-        "pitwall": "approval",
+        "bastion": "approval",
         "request_id": request_id,
         "outcome": outcome_name(outcome),
         "by": by_name(by),
@@ -61,24 +74,24 @@ pub fn approval(request_id: &str, outcome: pb::ApprovalOutcome, by: pb::Approval
 
 /// A prompt left the queue before a turn.
 pub fn cancel(prompt_id: &str) -> Vec<u8> {
-    bytes(json!({ "pitwall": "cancel", "prompt_id": prompt_id }))
+    bytes(json!({ "bastion": "cancel", "prompt_id": prompt_id }))
 }
 
 /// A checkpoint was made or found. `turn_id` is empty for a checkpoint of no turn.
 pub fn checkpoint(n: u32, kind: pb::CheckpointKind, turn_id: &str) -> Vec<u8> {
-    bytes(json!({ "pitwall": "checkpoint", "n": n, "kind": kind_name(kind), "turn_id": turn_id }))
+    bytes(json!({ "bastion": "checkpoint", "n": n, "kind": kind_name(kind), "turn_id": turn_id }))
 }
 
 /// The files were restored to checkpoint `n`. `saved_as` is the number of
 /// the `BEFORE_RESTORE` checkpoint that holds the files as they were.
 pub fn restore(n: u32, saved_as: u32) -> Vec<u8> {
-    bytes(json!({ "pitwall": "restore", "n": n, "saved_as": saved_as }))
+    bytes(json!({ "bastion": "restore", "n": n, "saved_as": saved_as }))
 }
 
 /// The engine has something to say in the chat: a process that did not
 /// start, a checkpoint that failed.
 pub fn notice(level: pb::NoticeLevel, text: &str) -> Vec<u8> {
-    bytes(json!({ "pitwall": "notice", "level": level_name(level), "text": text }))
+    bytes(json!({ "bastion": "notice", "level": level_name(level), "text": text }))
 }
 
 /// A notice with the button that the app shows under it, and what the
@@ -87,7 +100,7 @@ pub fn notice(level: pb::NoticeLevel, text: &str) -> Vec<u8> {
 /// path relative to the folder of the workspace, or empty.
 pub fn notice_action(level: pb::NoticeLevel, text: &str, action: &str, subject: &str) -> Vec<u8> {
     bytes(json!({
-        "pitwall": "notice",
+        "bastion": "notice",
         "level": level_name(level),
         "text": text,
         "action": action,
@@ -96,28 +109,29 @@ pub fn notice_action(level: pb::NoticeLevel, text: &str, action: &str, subject: 
 }
 
 /// The chat goes on under another account, before the next start of a
-/// process (CONTRACTS-6.md 9.1). `by` is `user` or `limit`.
+/// process (CONTRACTS-6.md 9.1). `by` is `user`, `limit`, or `back` when
+/// the chat goes back to the first account after its reset (9.3).
 pub fn account(from: &str, to: &str, by: &str) -> Vec<u8> {
-    bytes(json!({ "pitwall": "account", "from": from, "to": to, "by": by }))
+    bytes(json!({ "bastion": "account", "from": from, "to": to, "by": by }))
 }
 
 /// A turn ended at a usage limit and the chat waits (CONTRACTS-6.md 9.2).
 /// `resets_at_ms`: the earliest reset of a full window of the account of
 /// the chat, or 0 when it is not known.
 pub fn limit_wait(resets_at_ms: u64) -> Vec<u8> {
-    bytes(json!({ "pitwall": "limit_wait", "resets_at_ms": resets_at_ms }))
+    bytes(json!({ "bastion": "limit_wait", "resets_at_ms": resets_at_ms }))
 }
 
 /// The engine asks the owner before an outside tool or `run_agent` runs
-/// (CONTRACTS-4.md section 9 rule 2): `{"pitwall":"hub_approval","request_id":…,
+/// (CONTRACTS-4.md section 9 rule 2): `{"bastion":"hub_approval","request_id":…,
 /// "tool_name":…,"title":…,"description":…,"input":…,"server":…}`. `request_id`
-/// is `hub-<UUID v4>`, `tool_name` `mcp__pitwall__<hub name>`, `server` the
-/// server name or `pitwall` for `run_agent`. The decoder makes
+/// is `hub-<UUID v4>`, `tool_name` `mcp__bastion__<hub name>`, `server` the
+/// server name or `bastion` for `run_agent`. The decoder makes
 /// `approval_requested` from it with the options `ALLOW_ONCE`, `ALLOW_ALWAYS`
 /// and `DENY`.
 pub fn hub_approval(request_id: &str, tool_name: &str, title: &str, description: &str, input: &Value, server: &str) -> Vec<u8> {
     bytes(json!({
-        "pitwall": "hub_approval",
+        "bastion": "hub_approval",
         "request_id": request_id,
         "tool_name": tool_name,
         "title": title,
@@ -128,10 +142,116 @@ pub fn hub_approval(request_id: &str, tool_name: &str, title: &str, description:
 }
 
 /// A `run_agent` call of this chat made a nested chat (CONTRACTS-4.md 13.2
-/// rule 6): `{"pitwall":"nested_run","chat_id":…,"agent":…,"model":…,"title":…}`.
+/// rule 6): `{"bastion":"nested_run","chat_id":…,"agent":…,"model":…,"title":…}`.
 /// The decoder makes the event `nested_run` from it.
 pub fn nested_run(chat_id: &str, agent: &str, model: &str, title: &str) -> Vec<u8> {
-    bytes(json!({ "pitwall": "nested_run", "chat_id": chat_id, "agent": agent, "model": model, "title": title }))
+    bytes(json!({ "bastion": "nested_run", "chat_id": chat_id, "agent": agent, "model": model, "title": title }))
+}
+
+/// A start of a chat ended (CONTRACTS-12.md 2.3): its final steps, as
+/// proto3 JSON with the field names of the proto. A 64-bit number is a
+/// decimal text, a state is the name of its value, an `optional` field
+/// that is not set is left out.
+pub fn start_steps(start: &pb::StartSteps) -> Vec<u8> {
+    let steps: Vec<Value> = start
+        .steps
+        .iter()
+        .map(|step| {
+            let children: Vec<Value> = step
+                .children
+                .iter()
+                .map(|child| {
+                    let mut value = json!({ "name": child.name, "status": child.status, "detail": child.detail });
+                    if let Some(ms) = child.duration_ms {
+                        value["duration_ms"] = json!(ms.to_string());
+                    }
+                    value
+                })
+                .collect();
+            let mut value = json!({
+                "id": step.id,
+                "state": step.state().as_str_name(),
+                "offset_ms": step.offset_ms.to_string(),
+                "detail": step.detail,
+                "children": children,
+            });
+            if let Some(ms) = step.duration_ms {
+                value["duration_ms"] = json!(ms.to_string());
+            }
+            value
+        })
+        .collect();
+    let mut note = json!({
+        "bastion": "start_steps",
+        "start_id": start.start_id,
+        "started_ms": start.started_ms.to_string(),
+        "steps": steps,
+        "done": start.done,
+        "mcp_connected": start.mcp_connected,
+        "mcp_needs_auth": start.mcp_needs_auth,
+        "mcp_failed": start.mcp_failed,
+        "mcp_other": start.mcp_other,
+    });
+    if let Some(ms) = start.total_ms {
+        note["total_ms"] = json!(ms.to_string());
+    }
+    bytes(note)
+}
+
+/// The steps of a `start_steps` note. A key that is missing or of another
+/// form is empty, 0 or not set (a number is taken as a text or as a JSON
+/// number, a state as its name or its number): this never fails, because a
+/// decoder never fails.
+pub fn start_steps_of(note: &Value) -> pb::StartSteps {
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let number = |value: &Value, key: &str| match value.get(key) {
+        Some(Value::String(text)) => text.parse::<u64>().ok(),
+        Some(other) => other.as_u64(),
+        None => None,
+    };
+    let count = |key: &str| number(note, key).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    let list = |value: &Value, key: &str| value.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let steps = list(note, "steps")
+        .iter()
+        .map(|step| {
+            let state = match step.get("state") {
+                Some(Value::String(name)) => pb::StartStepState::from_str_name(name).unwrap_or_default(),
+                Some(other) => other
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .and_then(|n| pb::StartStepState::try_from(n).ok())
+                    .unwrap_or_default(),
+                None => pb::StartStepState::Unspecified,
+            };
+            pb::StartStep {
+                id: text(step, "id"),
+                state: state as i32,
+                offset_ms: number(step, "offset_ms").unwrap_or(0),
+                duration_ms: number(step, "duration_ms"),
+                detail: text(step, "detail"),
+                children: list(step, "children")
+                    .iter()
+                    .map(|child| pb::StartStepChild {
+                        name: text(child, "name"),
+                        status: text(child, "status"),
+                        duration_ms: number(child, "duration_ms"),
+                        detail: text(child, "detail"),
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    pb::StartSteps {
+        start_id: text(note, "start_id"),
+        started_ms: number(note, "started_ms").unwrap_or(0),
+        steps,
+        done: note.get("done").and_then(Value::as_bool).unwrap_or(false),
+        total_ms: number(note, "total_ms"),
+        mcp_connected: count("mcp_connected"),
+        mcp_needs_auth: count("mcp_needs_auth"),
+        mcp_failed: count("mcp_failed"),
+        mcp_other: count("mcp_other"),
+    }
 }
 
 /// Empty for `Unspecified`.
@@ -304,7 +424,7 @@ mod tests {
         assert_eq!(
             parsed(prompt("p1", &blocks())),
             json!({
-                "pitwall": "prompt",
+                "bastion": "prompt",
                 "prompt_id": "p1",
                 "blocks": [
                     { "type": "text", "text": "Line one\nand \"two\" — é" },
@@ -315,7 +435,7 @@ mod tests {
         assert_eq!(
             parsed(turn("t1", "p1", &blocks()[..1])),
             json!({
-                "pitwall": "turn",
+                "bastion": "turn",
                 "turn_id": "t1",
                 "prompt_id": "p1",
                 "blocks": [{ "type": "text", "text": "Line one\nand \"two\" — é" }],
@@ -323,30 +443,94 @@ mod tests {
         );
         assert_eq!(
             parsed(notice(pb::NoticeLevel::Warning, "The checkpoint failed")),
-            json!({ "pitwall": "notice", "level": "warning", "text": "The checkpoint failed" })
+            json!({ "bastion": "notice", "level": "warning", "text": "The checkpoint failed" })
         );
         assert_eq!(
             parsed(process(42, "2.1.322", true, "a")),
-            json!({ "pitwall": "process", "pid": 42, "version": "2.1.322", "resume": true, "account": "a" })
+            json!({ "bastion": "process", "pid": 42, "version": "2.1.322", "resume": true, "account": "a" })
         );
         assert_eq!(
             parsed(exit(None, Some("SIGKILL"), "crashed")),
-            json!({ "pitwall": "exit", "code": null, "signal": "SIGKILL", "reason": "crashed" })
+            json!({ "bastion": "exit", "code": null, "signal": "SIGKILL", "reason": "crashed" })
         );
         assert_eq!(
             parsed(exit(Some(0), None, "idle")),
-            json!({ "pitwall": "exit", "code": 0, "signal": null, "reason": "idle" })
+            json!({ "bastion": "exit", "code": 0, "signal": null, "reason": "idle" })
         );
         assert_eq!(
             parsed(approval("r1", pb::ApprovalOutcome::AllowSession, pb::ApprovalBy::User)),
-            json!({ "pitwall": "approval", "request_id": "r1", "outcome": "allow_session", "by": "user" })
+            json!({ "bastion": "approval", "request_id": "r1", "outcome": "allow_session", "by": "user" })
         );
-        assert_eq!(parsed(cancel("p1")), json!({ "pitwall": "cancel", "prompt_id": "p1" }));
+        assert_eq!(parsed(cancel("p1")), json!({ "bastion": "cancel", "prompt_id": "p1" }));
         assert_eq!(
             parsed(checkpoint(3, pb::CheckpointKind::TurnEnd, "t1")),
-            json!({ "pitwall": "checkpoint", "n": 3, "kind": "turn_end", "turn_id": "t1" })
+            json!({ "bastion": "checkpoint", "n": 3, "kind": "turn_end", "turn_id": "t1" })
         );
-        assert_eq!(parsed(restore(2, 4)), json!({ "pitwall": "restore", "n": 2, "saved_as": 4 }));
+        assert_eq!(parsed(restore(2, 4)), json!({ "bastion": "restore", "n": 2, "saved_as": 4 }));
+    }
+
+    fn start() -> pb::StartSteps {
+        pb::StartSteps {
+            start_id: "7b0e5a52-1c1d-4e7f-9a3b-2f4c5d6e7f80".into(),
+            started_ms: 1_795_000_000_123,
+            steps: vec![
+                pb::StartStep {
+                    id: "prepare".into(),
+                    state: pb::StartStepState::Done as i32,
+                    offset_ms: 0,
+                    duration_ms: Some(120),
+                    detail: String::new(),
+                    children: Vec::new(),
+                },
+                pb::StartStep {
+                    id: "hooks".into(),
+                    state: pb::StartStepState::Failed as i32,
+                    offset_ms: 400,
+                    duration_ms: None,
+                    detail: String::new(),
+                    children: vec![pb::StartStepChild {
+                        name: "stripe".into(),
+                        status: "ok".into(),
+                        duration_ms: Some(834),
+                        detail: String::new(),
+                    }],
+                },
+            ],
+            done: true,
+            total_ms: Some(52_000),
+            mcp_connected: 2,
+            mcp_needs_auth: 34,
+            mcp_failed: 16,
+            mcp_other: 1,
+        }
+    }
+
+    #[test]
+    fn e1201_the_note_process_names_its_host() {
+        assert_eq!(
+            parsed(process_on_host(42, "2.1.322", true, "b", "charlot")),
+            json!({ "bastion": "process", "pid": 42, "version": "2.1.322", "resume": true, "account": "b", "host": "charlot" })
+        );
+    }
+
+    #[test]
+    fn e1201_the_note_start_steps_is_proto3_json_and_round_trips() {
+        let note = parsed(start_steps(&start()));
+        assert_eq!(note["bastion"], "start_steps");
+        assert_eq!(note["started_ms"], "1795000000123", "a 64-bit number is a text");
+        assert_eq!(note["total_ms"], "52000");
+        assert_eq!(note["mcp_needs_auth"], 34);
+        assert_eq!(note["steps"][0]["state"], "START_STEP_STATE_DONE");
+        assert_eq!(note["steps"][0]["duration_ms"], "120");
+        assert!(note["steps"][1].get("duration_ms").is_none(), "an optional field that is not set");
+        assert_eq!(note["steps"][1]["children"][0]["duration_ms"], "834");
+        assert_eq!(start_steps_of(&note), start());
+        // Numbers and state numbers are read too; a wrong form is empty.
+        let odd = json!({ "start_id": 5, "started_ms": 9, "steps": [{ "id": "spawn", "state": 3, "offset_ms": "x" }], "done": "yes" });
+        let read = start_steps_of(&odd);
+        assert_eq!((read.start_id.as_str(), read.started_ms, read.done), ("", 9, false));
+        assert_eq!((read.steps[0].state(), read.steps[0].offset_ms), (pb::StartStepState::Done, 0));
+        assert_eq!(start_steps_of(&json!("no object")), pb::StartSteps::default());
     }
 
     #[test]

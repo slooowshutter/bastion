@@ -3,7 +3,7 @@
 //! the same bytes. If it fails, the schema broke rule 2 of its head (field
 //! order), or the golden frames are stale.
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use prost::Message;
 
 fn frames_dir() -> std::path::PathBuf {

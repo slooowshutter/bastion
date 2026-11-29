@@ -1,6 +1,6 @@
 # Notebook agents: prior art (19 Nov 2026)
 
-Question: what do the best products do today when an AI agent lives inside a notebook, and what should Pitwall take, avoid, and own?
+Question: what do the best products do today when an AI agent lives inside a notebook, and what should Bastion take, avoid, and own?
 
 Tags: **[V]** = VERIFIED, I read the primary source today (docs, source code, issue tracker, changelog). **[U]** = UNVERIFIED, from a secondary source, an older source, or my inference. Every important claim has a URL in the text or in Sources.
 
@@ -8,7 +8,7 @@ Tags: **[V]** = VERIFIED, I read the primary source today (docs, source code, is
 
 1. Put prompts inside the notebook as a layer on each cell (an "intent"), stored in cell metadata, so the `.ipynb` still runs in plain Jupyter. NBI Chatbook and Solveit prove the model works. [V]
 2. Never let the agent write the `.ipynb` file. Route every agent change through a host-side live notebook model as a staged, per-cell change with Keep / Discard (marimo, VS Code, Hex). [V]
-3. Run the official `claude` / `codex` unchanged, add a Pitwall notebook MCP server with `--mcp-config`, and remove `NotebookEdit` with `--disallowedTools`. Claude Code's own notebook issues are mostly closed "not planned". [V]
+3. Run the official `claude` / `codex` unchanged, add a Bastion notebook MCP server with `--mcp-config`, and remove `NotebookEdit` with `--disallowedTools`. Claude Code's own notebook issues are mostly closed "not planned". [V]
 4. Give the agent a scratchpad in the live kernel and transactional multi-cell commits with validation, like marimo pair code mode. [V]
 5. Gate execution in three tiers (Always confirm, Confirm if risky, Auto-run) like NBI Chatbook, with a cost and dependency warning before destructive actions (marimo). [V]
 6. `@` mentions must cover cells (stable names, not numbers), variables with schema, outputs, errors, files and tables in one menu; nobody covers all of these. [V]
@@ -37,7 +37,7 @@ Tags: **[V]** = VERIFIED, I read the primary source today (docs, source code, is
   - Solveit (Answer.AI): dialogs are `.ipynb`; message types code, note, prompt, raw; the AI sees the whole dialog except hidden messages; `$`varname`` injects a variable, `&`tool`` exposes a function as a tool; **H** hides a message from context, **P** pins it. [V] https://www.fast.ai/posts/2025-11-07-solveit-features.html
   - ipyai (Answer.AI): prompt prefix `.` in an IPython session, `$`name`` for live variables, sessions saved as `.ipynb`, `claude_code/` backend prefix. [V] https://github.com/AnswerDotAI/ipyai
   - Jupyter AI `%%ai` magic: interpolates `{var}` from the kernel namespace; format `code` calls `set_next_input` to drop the result into a new cell. [V] https://github.com/jupyter-ai-contrib/jupyter-ai-magic-commands/blob/main/jupyter_ai_magic_commands/magics.py
-- Pitwall twist: allow an intent on any cell kind (code, markdown, SQL), not a separate NL cell type. The materialized cell stays normal nbformat.
+- Bastion twist: allow an intent on any cell kind (code, markdown, SQL), not a separate NL cell type. The materialized cell stays normal nbformat.
 
 ### 3. Scratchpad plus transactional multi-cell commits with validation
 - What: the agent explores in the live kernel without touching the notebook, then commits a batch of cell changes as one transaction. The batch is checked (syntax, a name defined in two cells, dependency cycles, a removed name still used); on failure the whole batch is rejected with the faulty cells named.
@@ -114,10 +114,10 @@ Legend for "Asks": how the user asks. "Refs": how cells and data are referenced,
 
 ## 3. Top complaints and how to avoid them
 
-| # | Complaint | Evidence | How Pitwall avoids it |
+| # | Complaint | Evidence | How Bastion avoids it |
 |---|---|---|---|
 | 1 | **Agent says it edited, editor shows nothing** (stale view, user runs old code) | Claude Code #15379 open since 25 Dec 2025, still reported Aug 2026 ("constantly battling with stale data") [V]; Cursor forum, May 2026 [V]; VS Code Jupyter #17373: edits stick "35% of the time" per one user, agent pastes code into chat instead of the cell [V] | The open notebook view and the agent share one host-side model. Agent tools mutate the model and return the new cell state; the UI updates from the same event stream. No path where the agent writes bytes the view must re-read. |
-| 2 | **No undo / revert for notebook edits** | Cursor "CRITICAL DATA-LOSS BUG", Feb 2026, staff: "known issue", advice "make a Git commit" [V]; Cursor "Only Keep All" Nov 2025 [V]; Claude Code `/rewind` fails on notebooks (#40034, closed not planned) [V] | Pending changes are reversible until kept; a checkpoint per agent turn; Pitwall's own undo stack on the notebook model, independent of the agent's checkpointing. |
+| 2 | **No undo / revert for notebook edits** | Cursor "CRITICAL DATA-LOSS BUG", Feb 2026, staff: "known issue", advice "make a Git commit" [V]; Cursor "Only Keep All" Nov 2025 [V]; Claude Code `/rewind` fails on notebooks (#40034, closed not planned) [V] | Pending changes are reversible until kept; a checkpoint per agent turn; Bastion's own undo stack on the notebook model, independent of the agent's checkpointing. |
 | 3 | **File corruption and noisy diffs** | Cursor `EditNotebook` strips cell ids and stream names, invalid nbformat [V]; Claude Code `NotebookEdit` string `source`, missing final newline, re-serializes untouched cells (#100982 open; #49132 closed not planned) [V] | One nbformat writer that matches `nbformat.write` byte for byte (indent 1, sorted keys, `ensure_ascii=False`, list-of-lines `source`, trailing newline); only touched cells change. Golden-file tests against real Jupyter saves. |
 | 4 | **Wrong cell edited, long cells replaced wholesale, mixed-language notebooks break** | vscode-jupyter #17373 [V] | Address cells by stable id plus a human name; offer surgical in-cell edits (string replace within one cell) as well as whole replace; tag cell language (Python, SQL, R) explicitly in the agent view. |
 | 5 | **Review shows raw JSON** | Cursor 3.0.12, Apr 2026: "The notebook renderer isn't supported yet in the Review diff/files tabs" [V] | Changes panel renders notebook diffs per cell (source, outputs, metadata separately), like nbdime, never JSON. |
@@ -129,14 +129,14 @@ Legend for "Asks": how the user asks. "Refs": how cells and data are referenced,
 
 ---
 
-## 4. Gaps nobody fills well (Pitwall could own)
+## 4. Gaps nobody fills well (Bastion could own)
 
-1. **Official CLI agents with a first-class notebook surface.** Claude Code's notebook support is thin and its tracker closes notebook requests as "not planned" (#49132, #46013, #60844, #40034, #21912) [V]. Codex relies on a skill [V]. Jupyter AI and NBI wrap Claude Code via ACP or the CLI, but inside JupyterLab only [V]. A native Mac IDE that runs `claude` unchanged, adds a Pitwall notebook MCP server (`--mcp-config`) and removes `NotebookEdit` (`--disallowedTools NotebookEdit`) is open ground [V for flags: https://code.claude.com/docs/en/cli-reference].
-2. **Reconciling out-of-band edits into a live notebook.** jupyter-live-content says reconciling an outside notebook edit "with live in-memory state ... is unsolved" and refuses to reload notebooks [V] https://github.com/jupyter-ai-contrib/jupyter-live-content . Agents will still sometimes write the file via Bash. Pitwall's host watcher can turn such writes into a staged per-cell change instead of a silent overwrite.
+1. **Official CLI agents with a first-class notebook surface.** Claude Code's notebook support is thin and its tracker closes notebook requests as "not planned" (#49132, #46013, #60844, #40034, #21912) [V]. Codex relies on a skill [V]. Jupyter AI and NBI wrap Claude Code via ACP or the CLI, but inside JupyterLab only [V]. A native Mac IDE that runs `claude` unchanged, adds a Bastion notebook MCP server (`--mcp-config`) and removes `NotebookEdit` (`--disallowedTools NotebookEdit`) is open ground [V for flags: https://code.claude.com/docs/en/cli-reference].
+2. **Reconciling out-of-band edits into a live notebook.** jupyter-live-content says reconciling an outside notebook edit "with live in-memory state ... is unsolved" and refuses to reload notebooks [V] https://github.com/jupyter-ai-contrib/jupyter-live-content . Agents will still sometimes write the file via Bash. Bastion's host watcher can turn such writes into a staged per-cell change instead of a silent overwrite.
 3. **Agentic prompt cells in plain `.ipynb`.** Chatbook generates one cell per prompt with a dedicated kernel and GPL code [V]; Solveit is a hosted service [V]; marimo's prompt cells are only an idea mentioned by a maintainer on HN [U]. Nobody combines an intent on any cell kind, multi-cell agent plans, run gating and clean nbformat.
 4. **Stable, human `@cell` references.** Numbers shift; VS Code uses hashed ids, NotebookEdit raw `cell_id`, Hex cell names [V]. Nobody offers `@load_data` (auto-named from the def, variable or heading, renameable) that survives reorder and resolves to the nbformat id.
 5. **Provenance and staleness for plain Jupyter.** Deepnote has `contentHash` in its own format [V]; marimo has reactivity in its own format [V]. Nobody shows "this output came from an older version of this cell" in a standard `.ipynb`.
-6. **Remote kernel that survives the client.** Pitwall's host topology means runs continue when the laptop closes and the client catches up. Datalayer advertises "execution survives a disconnect" only for its hosted sandboxes [V]. Local-first tools tie the kernel to the open UI (Databricks: "requires the current tab to remain open to complete multi-step tasks" [V]).
+6. **Remote kernel that survives the client.** Bastion's host topology means runs continue when the laptop closes and the client catches up. Datalayer advertises "execution survives a disconnect" only for its hosted sandboxes [V]. Local-first tools tie the kernel to the open UI (Databricks: "requires the current tab to remain open to complete multi-step tasks" [V]).
 7. **Parallel variants.** Several agents trying different analyses of the same notebook on separate worktrees, then comparing outputs side by side. Not found anywhere [U].
 8. **"Done" means reproducible.** No product makes restart-and-run-all in a clean kernel the agent's default acceptance check [U]; the TianPan post recommends exactly this [V].
 
@@ -144,16 +144,16 @@ Legend for "Asks": how the user asks. "Refs": how cells and data are referenced,
 
 ## 5. Risks and unknowns
 
-- Permission bypass: Claude Code issues report deny rules and PreToolUse hooks on Edit / Write / NotebookEdit not enforced in some modes, and the model routing writes through Bash (#91574, #89251, #94657, all open) [V]. Pitwall cannot rely only on deny rules; the host watcher (gap 2) is the safety net.
+- Permission bypass: Claude Code issues report deny rules and PreToolUse hooks on Edit / Write / NotebookEdit not enforced in some modes, and the model routing writes through Bash (#91574, #89251, #94657, all open) [V]. Bastion cannot rely only on deny rules; the host watcher (gap 2) is the safety net.
 - ACP vs MCP: Jupyter AI, marimo and NBI connect Claude Code via ACP adapters (`@agentclientprotocol/claude-agent-acp`) [V]. Check the compliance research before choosing ACP, since the brief says run the official binary unchanged; the adapter wraps the Agent SDK, not the `claude` CLI [U].
 - Cursor's 2026 notebook state may have improved after 3.0.12; no changelog found [U].
 - Colab consumer UI details (green pending cells, per-step Accept and run) come from secondary sources [U].
-- Kernel protocol on the host: Pitwall needs a Jupyter kernel client (ZMQ messaging) on the host; not researched here.
+- Kernel protocol on the host: Bastion needs a Jupyter kernel client (ZMQ messaging) on the host; not researched here.
 
 ## 6. What to prototype first
 
 1. Host-side notebook model plus byte-stable nbformat writer; round-trip 50 real notebooks and diff against `nbformat.write` output.
-2. Pitwall notebook MCP server with five tools: `notebook_summary`, `read_cells`, `propose_cell_edits` (staged batch), `run_cells` (gated), `read_output` (text, truncated; images). Run `claude --mcp-config pitwall-nb.json --disallowedTools NotebookEdit` against it.
+2. Bastion notebook MCP server with five tools: `notebook_summary`, `read_cells`, `propose_cell_edits` (staged batch), `run_cells` (gated), `read_output` (text, truncated; images). Run `claude --mcp-config bastion-nb.json --disallowedTools NotebookEdit` against it.
 3. Staged per-cell review UI in the Swift client: Keep / Discard per cell, Keep all, Previous / Next, follow mode.
 4. Intent field on cells plus `@` menu (cells by name, variables with schema, last error).
 

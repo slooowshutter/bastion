@@ -7,17 +7,17 @@ mod support;
 
 use std::time::Instant;
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     SUBAGENT_DESCRIPTION_MAX_BYTES, SUBAGENT_MODEL_MAX_BYTES, SUBAGENT_NAME_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENT_TOOLS_MAX,
     SUBAGENTS_MAX, TOOL_KEY_MAX_BYTES,
 };
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event as HostEvent;
-use pitwall_protocol::pb::{ErrorCode, ToolOrigin, ToolScope, ToolState};
-use pitwall_term::registry::HostSubscription;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event as HostEvent;
+use bastion_protocol::pb::{ErrorCode, ToolOrigin, ToolScope, ToolState};
+use bastion_term::registry::HostSubscription;
 use serde_json::Value;
 use support::{P4World, PATIENCE, app};
 
@@ -32,7 +32,7 @@ fn reported_tools() -> Vec<String> {
         .expect("a list")
         .iter()
         .map(|name| name.as_str().expect("text").to_string())
-        .filter(|name| !name.starts_with("mcp__pitwall__"))
+        .filter(|name| !name.starts_with("mcp__bastion__"))
         .collect()
 }
 
@@ -205,7 +205,7 @@ async fn e412_list_for_a_claude_chat() {
     let info = row(&tools, "hub:workspace_info");
     assert_eq!(
         (info.name.as_str(), info.origin(), info.server.as_str()),
-        ("mcp__pitwall__workspace_info", ToolOrigin::Engine, "")
+        ("mcp__bastion__workspace_info", ToolOrigin::Engine, "")
     );
     assert_eq!((info.state(), info.scope()), (ToolState::On, ToolScope::Default));
     assert!(info.locked && !info.asks && info.offered && info.next_prompt, "{info:?}");
@@ -213,7 +213,7 @@ async fn e412_list_for_a_claude_chat() {
     let run_agent = row(&tools, "hub:run_agent");
     assert_eq!(
         (run_agent.name.as_str(), run_agent.origin()),
-        ("mcp__pitwall__run_agent", ToolOrigin::Engine)
+        ("mcp__bastion__run_agent", ToolOrigin::Engine)
     );
     assert!(!run_agent.locked && run_agent.asks && run_agent.next_prompt, "{run_agent:?}");
     w.stop().await;
@@ -859,7 +859,7 @@ async fn e412_always_refused_for_a_hub_name_that_is_no_tool() {
 async fn e412_a_hub_name_is_no_builtin_key() {
     let w = P4World::new().await;
     let organization = w.organization();
-    let key = "builtin:claude:mcp__pitwall__workspace_info";
+    let key = "builtin:claude:mcp__bastion__workspace_info";
     let error = w.refused(&app(), set_body(&organization, "", key, ToolState::Off)).await;
     assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error:?}");
     assert!(stored_states(&w, key).is_empty());

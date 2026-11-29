@@ -16,8 +16,8 @@
 - The std store lock is never held across an await. The only lock held across an await is the async `archive_line`.
 
 **Tests**
-- `cargo test -p pitwall-work --test e806c_move_out_end` ended with `test result: ok. 11 passed; 0 failed` (4.07 s).
-- `cargo test -p pitwall-work e806c_` ran the 6 unit tests in `move_out_end::tests`, all `ok` (3.27 s).
+- `cargo test -p bastion-work --test e806c_move_out_end` ended with `test result: ok. 11 passed; 0 failed` (4.07 s).
+- `cargo test -p bastion-work e806c_` ran the 6 unit tests in `move_out_end::tests`, all `ok` (3.27 s).
 - I did not run the gate.
 
 **Counts:** 0 blocker, 0 major, 7 minor.

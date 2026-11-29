@@ -16,12 +16,12 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::LIMIT_SAMPLE_FRESH;
-use pitwall_store::LimitSampleRow;
-use pitwall_store::usage_query::standard_window;
+use bastion_core::EngineError;
+use bastion_core::limits::LIMIT_SAMPLE_FRESH;
+use bastion_store::LimitSampleRow;
+use bastion_store::usage_query::standard_window;
 
-use pitwall_agent::decode::AgentKind;
+use bastion_agent::decode::AgentKind;
 
 use super::config_dir;
 use crate::engine::{Engine, now_ms};
@@ -135,7 +135,7 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
         return Err(io::Error::new(io::ErrorKind::NotFound, "the new account has no config folder"));
     }
     std::fs::create_dir_all(&target_dir)?;
-    let new_file = target_dir.join(format!(".pitwall-copy-{name}"));
+    let new_file = target_dir.join(format!(".bastion-copy-{name}"));
     remove(&new_file)?;
     std::fs::copy(&source, &new_file)?;
     std::fs::rename(&new_file, &target)?;
@@ -144,8 +144,8 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
     let (source, target) = (source_dir.join(session), target_dir.join(session));
     if is(&source, std::fs::Metadata::is_dir) {
         let (new_folder, old_folder) = (
-            target_dir.join(format!(".pitwall-copy-{session}")),
-            target_dir.join(format!(".pitwall-old-{session}")),
+            target_dir.join(format!(".bastion-copy-{session}")),
+            target_dir.join(format!(".bastion-old-{session}")),
         );
         remove(&new_folder)?;
         remove(&old_folder)?;
@@ -165,15 +165,15 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
 }
 
 /// Of the samples of one account: for each standard window, its newest
-/// samples that are newer than `LIMIT_SAMPLE_FRESH`, of any source. Two
-/// samples of one window at the same moment both stay.
+/// samples, of any source, when they are newer than `LIMIT_SAMPLE_FRESH`,
+/// or when they say that the window is full until a reset still ahead
+/// (9.3): a full window counts until its reset, so no chat tries the
+/// account again before it. Two samples of one window at the same moment
+/// both stay.
 pub(super) fn fresh_windows(samples: Vec<LimitSampleRow>, now_ms: u64) -> Vec<LimitSampleRow> {
     let fresh_ms = u64::try_from(LIMIT_SAMPLE_FRESH.as_millis()).unwrap_or(u64::MAX);
     let mut newest: HashMap<String, Vec<LimitSampleRow>> = HashMap::new();
     for sample in samples {
-        if sample.ts_ms.saturating_add(fresh_ms) <= now_ms {
-            continue;
-        }
         let window = newest.entry(standard_window(&sample.window)).or_default();
         match window.first().map(|kept| kept.ts_ms.cmp(&sample.ts_ms)) {
             Some(std::cmp::Ordering::Greater) => {}
@@ -181,7 +181,14 @@ pub(super) fn fresh_windows(samples: Vec<LimitSampleRow>, now_ms: u64) -> Vec<Li
             _ => *window = vec![sample],
         }
     }
-    newest.into_values().flatten().collect()
+    // A full window whose reset passed says nothing, however fresh: the
+    // window is new (9.4).
+    let reset_passed = |sample: &LimitSampleRow| is_full(sample) && sample.resets_at_ms.is_some_and(|at| at != 0 && at <= now_ms);
+    let counts = |sample: &LimitSampleRow| {
+        !reset_passed(sample)
+            && (sample.ts_ms.saturating_add(fresh_ms) > now_ms || (is_full(sample) && sample.resets_at_ms.is_some_and(|at| at > now_ms)))
+    };
+    newest.into_values().flatten().filter(counts).collect()
 }
 
 /// A sample says that its window is used up: a known percent of 100 or
@@ -190,8 +197,8 @@ fn is_full(sample: &LimitSampleRow) -> bool {
     sample.used_percent.is_some_and(|percent| percent >= 100.0) || matches!(sample.status.as_str(), "rejected" | "limited")
 }
 
-/// An account can take a chat at a limit when no fresh window of it is
-/// full. An account with no fresh sample at all qualifies (9.2).
+/// An account can take a chat when no fresh window of it is full (9.2,
+/// 9.3). An account with no fresh sample at all qualifies.
 pub(super) fn qualifies(fresh: &[LimitSampleRow]) -> bool {
     !fresh.iter().any(is_full)
 }
@@ -203,6 +210,18 @@ pub(super) fn earliest_reset(fresh: &[LimitSampleRow]) -> u64 {
         .filter(|sample| is_full(sample))
         .filter_map(|sample| sample.resets_at_ms.filter(|at| *at != 0))
         .min()
+        .unwrap_or(0)
+}
+
+/// When an account at its limit has room again (9.4): the latest known
+/// reset of its full windows, as every one of them must reset. 0: no full
+/// window with a known reset.
+pub(super) fn ready_at(fresh: &[LimitSampleRow]) -> u64 {
+    fresh
+        .iter()
+        .filter(|sample| is_full(sample))
+        .filter_map(|sample| sample.resets_at_ms.filter(|at| *at != 0))
+        .max()
         .unwrap_or(0)
 }
 
@@ -224,11 +243,29 @@ pub(super) fn next_account(
         .cloned()
 }
 
+/// The account that a chat on `current` goes back to (9.3): the first one
+/// of the order before `current` that is not one of `tried` and that
+/// `qualifies`. `None` when there is none, or when `current` is not in
+/// the list (the owner's alias `a` of an organization that does not name
+/// it): then no account comes before it.
+pub(super) fn earlier_account(
+    accounts: &[String],
+    current: &str,
+    tried: &HashSet<String>,
+    qualifies: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let place = accounts.iter().position(|account| account == current)?;
+    accounts[..place]
+        .iter()
+        .find(|account| !tried.contains(*account) && qualifies(account))
+        .cloned()
+}
+
 /// Card E64. The names of the accounts of `organization` whose `agent` is
 /// `kind` (`claude`, `codex` or `acp`: the kind of 13.1, never the ID of an
 /// agent entry), in their order. An account of another kind is never in
 /// the list, also with the same name.
-pub fn kind_accounts(organization: &pitwall_protocol::pb::Organization, kind: &str) -> Vec<String> {
+pub fn kind_accounts(organization: &bastion_protocol::pb::Organization, kind: &str) -> Vec<String> {
     organization
         .accounts
         .iter()
@@ -238,7 +275,7 @@ pub fn kind_accounts(organization: &pitwall_protocol::pb::Organization, kind: &s
 }
 
 /// Card E64. The fresh samples of one account of one kind (12.3,
-/// CONTRACTS-6.md 9.2): of `samples`, those whose `agent` is `kind` and
+/// CONTRACTS-6.md 9.2 and 9.3): of `samples`, those whose `agent` is `kind` and
 /// whose `account` is `account` (both compared exactly), then
 /// `fresh_windows` of them at `now_ms`. So a full window of Claude `a`
 /// never counts against Codex `a`. The windows of Codex are grouped by
@@ -264,11 +301,8 @@ pub fn account_folder(home: &Path, kind: &str, account: &str) -> Option<PathBuf>
     if account == "a" || account.starts_with("provider:") || account.contains('/') || account == "." || account == ".." {
         return None;
     }
-    match kind {
-        "claude" => Some(home.join(format!(".claude-{account}"))),
-        "codex" => Some(home.join(format!(".codex-{account}"))),
-        _ => None,
-    }
+    let folder = AgentKind::from_name(kind)?.spec().config_folder;
+    (!folder.is_empty()).then(|| home.join(format!("{folder}-{account}")))
 }
 
 /// The config folder of an account of `codex` on the disk (13.1): `a` is
@@ -276,8 +310,8 @@ pub fn account_folder(home: &Path, kind: &str, account: &str) -> Option<PathBuf>
 /// `<home>/.codex-<x>`. `None` for a name that `account_folder` refuses.
 pub(crate) fn codex_folder(home: &Path, account: &str) -> Option<PathBuf> {
     match account {
-        "a" => Some(home.join(".codex")),
-        _ => account_folder(home, "codex", account),
+        "a" => Some(home.join(AgentKind::Codex.spec().config_folder)),
+        _ => account_folder(home, AgentKind::Codex.name(), account),
     }
 }
 
@@ -366,7 +400,7 @@ pub(super) fn copy_codex_session(from: &Path, to: &Path, id: &str) -> io::Result
     let folder = target.parent().ok_or_else(|| io::Error::other("a session file with no folder"))?;
     std::fs::create_dir_all(folder)?;
     let name = target.file_name().ok_or_else(|| io::Error::other("a session file with no name"))?;
-    let new_file = folder.join(format!(".pitwall-copy-{}", name.to_string_lossy()));
+    let new_file = folder.join(format!(".bastion-copy-{}", name.to_string_lossy()));
     remove(&new_file)?;
     std::fs::copy(&source, &new_file)?;
     std::fs::rename(&new_file, &target)?;
@@ -388,15 +422,29 @@ impl Engine {
         Ok((kind_accounts(&organization, kind.name()), automatic))
     }
 
+    /// A chat that waits at a limit continues by itself after the reset
+    /// (9.4): its own choice when it made one, else
+    /// `Organization.continue_at_reset` is not `off`. A store that does not
+    /// answer: on.
+    pub(super) fn continues_at_reset(&self, workspace_id: &str, st: &super::State) -> bool {
+        match st.continue_choice.as_str() {
+            "on" => return true,
+            "off" => return false,
+            _ => {}
+        }
+        let organization = self
+            .workspace(workspace_id)
+            .and_then(|workspace| self.project(&workspace.project_id))
+            .and_then(|project| self.store(|s| s.organization(&project.organization_id)));
+        !matches!(organization, Ok(Some(organization)) if organization.continue_at_reset == "off")
+    }
+
     /// An account of `kind` can take a chat at a limit (9.2): its fresh
     /// samples of that kind `qualify`, and it has a config folder. An
     /// account other than `a` with no config folder never logged in on
     /// this host: the engine never makes that folder to move a chat there.
     pub(super) fn can_take(&self, kind: AgentKind, account: &str) -> bool {
-        let folder = match kind {
-            AgentKind::Claude => Some(config_folder(&self.inner.options.home, account)),
-            _ => account_folder(&self.inner.options.home, kind.name(), account),
-        };
+        let folder = account_folder(&self.inner.options.home, kind.name(), account);
         (account == "a" || folder.is_some_and(|folder| folder.is_dir())) && qualifies(&self.fresh_limits(kind, account))
     }
 
@@ -444,8 +492,8 @@ mod tests {
     #[test]
     fn e46_the_encoded_folder_is_the_one_of_claude() {
         assert_eq!(
-            encoded_folder(Path::new("/Users/ana/pitwall/w/0f3a_b.c d/é")),
-            "-Users-ana-pitwall-w-0f3a-b-c-d--"
+            encoded_folder(Path::new("/Users/ana/bastion/w/0f3a_b.c d/é")),
+            "-Users-ana-bastion-w-0f3a-b-c-d--"
         );
         assert_eq!(config_folder(Path::new("/home/ana"), "a"), PathBuf::from("/home/ana/.claude"));
         assert_eq!(config_folder(Path::new("/home/ana"), "b"), PathBuf::from("/home/ana/.claude-b"));
@@ -507,6 +555,91 @@ mod tests {
         assert_eq!(earliest_reset(&[sample("five_hour", NOW, Some(100.0), "rejected", None)]), 0);
         assert_eq!(earliest_reset(&[sample("five_hour", NOW, Some(100.0), "rejected", Some(0))]), 0);
         assert_eq!(earliest_reset(&[]), 0);
+    }
+
+    #[test]
+    fn t23_an_account_has_room_when_its_last_full_window_resets() {
+        let fresh = fresh_windows(
+            vec![
+                sample("five_hour", NOW, Some(100.0), "rejected", Some(NOW + 7_000)),
+                sample("seven_day", NOW, Some(100.0), "rejected", Some(NOW + 5_000)),
+                sample("seven_day_opus", NOW, Some(10.0), "allowed", Some(NOW + 9_000)),
+            ],
+            NOW,
+        );
+        assert_eq!(ready_at(&fresh), NOW + 7_000);
+        assert_eq!(ready_at(&[sample("five_hour", NOW, Some(100.0), "rejected", None)]), 0);
+        assert_eq!(ready_at(&[]), 0);
+    }
+
+    #[test]
+    fn e46_a_full_window_counts_until_its_reset() {
+        let fresh = |samples: Vec<LimitSampleRow>| fresh_windows(samples, NOW);
+        let old = NOW - fresh_ms() * 2;
+        // Full with a reset ahead: the account is skipped, however old the sample.
+        assert!(!qualifies(&fresh(vec![sample(
+            "five_hour",
+            old,
+            Some(100.0),
+            "rejected",
+            Some(NOW + 1)
+        )])));
+        assert!(!qualifies(&fresh(vec![sample("seven_day", old, None, "limited", Some(NOW + 1))])));
+        // At the reset, or with no reset known, an old sample says nothing.
+        assert!(qualifies(&fresh(vec![sample(
+            "five_hour",
+            old,
+            Some(100.0),
+            "rejected",
+            Some(NOW)
+        )])));
+        assert!(qualifies(&fresh(vec![sample("five_hour", old, Some(100.0), "rejected", None)])));
+        // An old sample with room says nothing either.
+        assert!(fresh(vec![sample("five_hour", old, Some(40.0), "allowed", Some(NOW + 1))]).is_empty());
+        // A newer sample of the window wins over an older full one.
+        let newer = vec![
+            sample("five_hour", old, Some(100.0), "rejected", Some(NOW + 1)),
+            sample("Current session", old + 1, Some(2.0), "ok", Some(NOW + 1)),
+        ];
+        assert!(qualifies(&fresh(newer)));
+        // A fresh full sample whose reset passed says nothing (9.4).
+        assert!(qualifies(&fresh(vec![sample(
+            "five_hour",
+            NOW - 1,
+            Some(100.0),
+            "rejected",
+            Some(NOW)
+        )])));
+        assert!(!qualifies(&fresh(vec![sample(
+            "five_hour",
+            NOW - 1,
+            Some(100.0),
+            "rejected",
+            Some(0)
+        )])));
+        // The wait of a chat gets the reset of an old full window.
+        assert_eq!(
+            earliest_reset(&fresh(vec![sample("five_hour", old, Some(100.0), "rejected", Some(NOW + 9))])),
+            NOW + 9
+        );
+    }
+
+    #[test]
+    fn e46_a_chat_goes_back_to_the_first_account_before_its_own() {
+        let accounts: Vec<String> = ["a", "b", "c"].iter().map(|name| name.to_string()).collect();
+        let tried = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<HashSet<String>>();
+        let all = |_: &str| true;
+        assert_eq!(earlier_account(&accounts, "c", &tried(&[]), all), Some("a".to_string()));
+        assert_eq!(earlier_account(&accounts, "c", &tried(&["a"]), all), Some("b".to_string()));
+        assert_eq!(
+            earlier_account(&accounts, "c", &tried(&[]), |name| name != "a"),
+            Some("b".to_string())
+        );
+        // Never to an account after its own, nor to its own.
+        assert_eq!(earlier_account(&accounts, "a", &tried(&[]), all), None);
+        assert_eq!(earlier_account(&accounts, "b", &tried(&[]), |name| name != "a"), None);
+        // An account that is not in the list has none before it.
+        assert_eq!(earlier_account(&accounts, "x", &tried(&[]), all), None);
     }
 
     #[test]
@@ -820,12 +953,12 @@ mod tests {
 
     #[test]
     fn e64_kind_accounts_keeps_a_repeated_name_in_its_order() {
-        let account = |agent: &str, name: &str, id: &str| pitwall_protocol::pb::AgentAccount {
+        let account = |agent: &str, name: &str, id: &str| bastion_protocol::pb::AgentAccount {
             account_id: id.to_string(),
             agent: agent.to_string(),
             name: name.to_string(),
         };
-        let organization = pitwall_protocol::pb::Organization {
+        let organization = bastion_protocol::pb::Organization {
             accounts: vec![
                 account("codex", "a", "one"),
                 account("codex", "a", "two"),

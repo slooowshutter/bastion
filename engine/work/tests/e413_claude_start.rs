@@ -8,13 +8,13 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::{HUB_CALL_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_ARG_MAX_BYTES, SUBAGENTS_MAX};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{SessionState, ToolOrigin, ToolScope, ToolState};
+use bastion_core::limits::{HUB_CALL_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_ARG_MAX_BYTES, SUBAGENTS_MAX};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{SessionState, ToolOrigin, ToolScope, ToolState};
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, REPLAY};
 
@@ -44,12 +44,23 @@ fn text_tools() -> Vec<String> {
 
 /// The arguments of one start of `claude`.
 fn argv(start: &Value) -> Vec<String> {
-    start["argv"]
+    let mut argv: Vec<String> = start["argv"]
         .as_array()
         .expect("a list")
         .iter()
         .map(|arg| arg.as_str().expect("text").to_string())
-        .collect()
+        .collect();
+    // CONTRACTS-12.md section 3 (tests `e1201_`): the debug flags of each
+    // process, with a new file each time, come before `--resume`.
+    if let Some(at) = argv.iter().position(|arg| arg == "--debug=hooks,mcp,startup") {
+        argv.drain(at..at + 3);
+    }
+    // CONTRACTS-12.md 9.6 (tests `e1203_`): the approval mode right after
+    // `--permission-prompt-tool stdio`, in every mode since card E1203c.
+    if argv.get(8).is_some_and(|arg| arg == "--permission-mode") {
+        argv.drain(8..10);
+    }
+    argv
 }
 
 /// The names of `--disallowedTools`, sorted: 10.5 joins them with ",".
@@ -182,6 +193,7 @@ async fn other_organization(w: &P4World) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_allowed_tools_is_the_server() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let ws = workspace.workspace_id.as_str();
@@ -198,7 +210,7 @@ async fn e413_allowed_tools_is_the_server() {
     // 5.4: the whole hub; no tool off and no sub-agent: the 14 arguments of e37.
     assert_eq!(args.len(), 14, "{args:?}");
     assert_eq!(args[10], "--mcp-config");
-    assert_eq!(args[12..14], ["--allowedTools", "mcp__pitwall"]);
+    assert_eq!(args[12..14], ["--allowedTools", "mcp__bastion"]);
     assert!(!args.iter().any(|arg| arg == "--disallowedTools" || arg == "--agents"), "{args:?}");
     w.stop().await;
 }
@@ -206,6 +218,7 @@ async fn e413_allowed_tools_is_the_server() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_off_builtin_is_disallowed_at_next_start() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let ws = workspace.workspace_id.as_str();
@@ -221,7 +234,7 @@ async fn e413_off_builtin_is_disallowed_at_next_start() {
     turns(&w, &chat.chat_id, 1).await;
     let first = argv(&w.starts()[0]);
     assert_eq!(first.len(), 16, "{first:?}");
-    assert_eq!(first[12..15], ["--allowedTools", "mcp__pitwall", "--disallowedTools"]);
+    assert_eq!(first[12..15], ["--allowedTools", "mcp__bastion", "--disallowedTools"]);
     assert_eq!(names(&first[15]), ["Bash", "WebSearch"]);
 
     // One more tool off: the next start has it, before `--resume` (22.5, row 6.2).
@@ -235,7 +248,7 @@ async fn e413_off_builtin_is_disallowed_at_next_start() {
     assert_eq!(starts.len(), 2);
     let second = argv(&starts[1]);
     assert_eq!(second.len(), 18, "{second:?}");
-    assert_eq!(second[12..15], ["--allowedTools", "mcp__pitwall", "--disallowedTools"]);
+    assert_eq!(second[12..15], ["--allowedTools", "mcp__bastion", "--disallowedTools"]);
     assert_eq!(names(&second[15]), ["Bash", "Read", "WebSearch"]);
     assert_eq!(second[16..18], ["--resume".to_string(), session]);
     w.stop().await;
@@ -244,6 +257,7 @@ async fn e413_off_builtin_is_disallowed_at_next_start() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_agents_flag_holds_the_subagents() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let ws = workspace.workspace_id.as_str();
@@ -272,7 +286,7 @@ async fn e413_agents_flag_holds_the_subagents() {
     assert_eq!(args.len(), 18, "{args:?}");
     assert_eq!(
         args[12..17],
-        ["--allowedTools", "mcp__pitwall", "--disallowedTools", "WebSearch", "--agents"]
+        ["--allowedTools", "mcp__bastion", "--disallowedTools", "WebSearch", "--agents"]
     );
     assert!(!args[17].contains('\n'), "one line: {}", args[17]);
     let agents: Value = serde_json::from_str(&args[17]).expect("the JSON of --agents");
@@ -298,6 +312,7 @@ async fn e413_agents_flag_holds_the_subagents() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_agents_too_large_gives_a_notice() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let chat = w.chat(&workspace.workspace_id).await;
@@ -330,7 +345,7 @@ async fn e413_tool_timeout_in_the_environment() {
     let env_file = w.top.join("env.txt");
     w.claude(&format!(
         "#!/bin/sh\ncase \" $* \" in *\" -p \"*) ;; *) env > '{env}' ;; esac\n\
-         PITWALL_FAKE_ARGV='{top}/argv.jsonl' exec python3 '{REPLAY}' --fixture text \"$@\"\n",
+         BASTION_FAKE_ARGV='{top}/argv.jsonl' exec python3 '{REPLAY}' --fixture text \"$@\"\n",
         env = env_file.display(),
         top = w.top.display(),
     ));
@@ -351,6 +366,7 @@ async fn e413_tool_timeout_in_the_environment() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_idle_process_stops_after_a_change() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let ws = workspace.workspace_id.as_str();
@@ -380,6 +396,7 @@ async fn e413_idle_process_stops_after_a_change() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_running_turn_stops_at_its_end() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let ws = workspace.workspace_id.as_str();

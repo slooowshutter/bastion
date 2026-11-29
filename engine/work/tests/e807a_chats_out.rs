@@ -1,6 +1,6 @@
 //! Card E807a. The files of the chats of a workspace on the source of a
 //! move, as entries of `chats.pack` (CONTRACTS-8.md 7.4, 8.1, 8.3, 8.4, 8.5):
-//! `pitwall_work::move_chats_out`.
+//! `bastion_work::move_chats_out`.
 //!
 //! Real folders under a temp home (`.claude`, `.claude-b`, `.codex`,
 //! `.codex-b`) and a temp root with real journal folders. The entries are
@@ -11,11 +11,11 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::Paths;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::ChatRow;
-use pitwall_work::move_chats_out::{ChatsOut, chats_out, session_id_ok};
-use pitwall_work::move_pack::{PackKind, write_pack};
+use bastion_core::Paths;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::ChatRow;
+use bastion_work::move_chats_out::{ChatsOut, chats_out, session_id_ok};
+use bastion_work::move_pack::{PackKind, write_pack};
 
 const WORKSPACE: &str = "33333333-3333-4333-8333-333333333333";
 const CHAT_A: &str = "44444444-4444-4444-8444-444444444441";

@@ -1,7 +1,7 @@
 //! Card E415b: the hub tool `device_run` on the host (CONTRACTS-4.md 14.3,
 //! 14.7, 5.3 "Every call that waits ends"). The agent of a chat sends its
 //! `hub_call` messages through `Upper::execute_from` with the `Caller` of a
-//! `pitwall mcp` connection; a fake device (a `Caller` with its own device
+//! `bastion mcp` connection; a fake device (a `Caller` with its own device
 //! ID) holds its stream with `Upper::watch_device` and answers with
 //! `answer_device_run`.
 
@@ -10,18 +10,18 @@ mod support;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     DEVICE_COMMAND_MAX_BYTES, DEVICE_CWD_MAX_BYTES, DEVICE_OUTPUT_MAX_BYTES, DEVICE_PENDING_MAX, DEVICE_RUN_DEFAULT_TIMEOUT,
     DEVICE_RUN_MAX_TIMEOUT,
 };
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::device_event::Event as DeviceEvent;
-use pitwall_protocol::pb::{DeviceDecision, ErrorCode};
-use pitwall_term::registry::{Caller, DeviceSubscription, Upper};
-use pitwall_work::engine::Waits;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::device_event::Event as DeviceEvent;
+use bastion_protocol::pb::{DeviceDecision, ErrorCode};
+use bastion_term::registry::{Caller, DeviceSubscription, Upper};
+use bastion_work::engine::Waits;
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, device, log_capture, log_text, mcp, result_text, short_waits, tools_call};
 
@@ -238,7 +238,7 @@ async fn e415b_request_reaches_the_device() {
     });
     let after = now_ms();
     assert!(!reply_text(reply).1);
-    assert!(pitwall_protocol::ids::is_valid_id(&request.request_id), "{}", request.request_id);
+    assert!(bastion_protocol::ids::is_valid_id(&request.request_id), "{}", request.request_id);
     assert_eq!(
         (request.command.as_str(), request.cwd.as_str(), request.timeout_s),
         ("ls -la", "~/Code", 7)

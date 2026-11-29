@@ -49,7 +49,7 @@ import {
 import type { BucketApi, Row, Transfer } from "./use-bucket";
 
 type Side = "left" | "right";
-const dragType = "application/x-pitwall-key";
+const dragType = "application/x-bastion-key";
 
 function otherFor(state: string | null, place: Place): Place {
     if (state === "move") return { bucket: "fitfight-media", prefix: "archive/" };

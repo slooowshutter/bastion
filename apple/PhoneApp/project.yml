@@ -1,6 +1,6 @@
 # XcodeGen file of the iPhone app (part 7). The code is in the Swift package
 # beside it. This file only wraps `App/` in an app bundle for iOS.
-#   xcodegen generate && xcodebuild -scheme PitwallPhone -destination "generic/platform=iOS Simulator" build
+#   xcodegen generate && xcodebuild -scheme BastionPhone -destination "generic/platform=iOS Simulator" build
 # The Simulator build needs no Apple account: the app is signed
 # automatically, which in the Simulator is ad hoc ("Sign to Run Locally"),
 # and the test targets are signed ad hoc by hand. With no signature at all the
@@ -8,7 +8,14 @@
 # 14 Nov. A build for a real phone or TestFlight is signed with the owner's
 # team (C92DPD8ME2) and the App ID com.marclamy.bastion (21 Nov, note tf-2):
 #   apple/PhoneApp/testflight.sh
-name: PitwallPhone
+# Part 15 (card A1502, CONTRACTS-15.md 5.1) adds the share extension
+# `BastionShare` (`ShareExtension/`, bundle ID com.marclamy.bastion.share):
+# "Bastion" in the share sheet of every app, embedded in the app. Its card
+# is in the package (`BastionPhoneUI/Share/`). The app and the extension
+# share the App Group group.com.marclamy.bastion (the inbox of what was
+# shared, a copy of the host records); the extension also reads the device
+# keys of the app from the app's own Keychain group.
+name: BastionPhone
 options:
   bundleIdPrefix: com.marclamy
   deploymentTarget:
@@ -17,8 +24,8 @@ options:
 packages:
   PhoneApp:
     path: .
-  PitwallKit:
-    path: ../PitwallKit
+  BastionKit:
+    path: ../BastionKit
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -30,25 +37,27 @@ settings:
     CODE_SIGN_STYLE: Manual
     DEVELOPMENT_TEAM: C92DPD8ME2
 targets:
-  PitwallPhone:
+  BastionPhone:
     type: application
     platform: iOS
     sources:
       - path: App
     dependencies:
       - package: PhoneApp
-        product: PitwallPhoneUI
+        product: BastionPhoneUI
+      - target: BastionShare
     info:
       path: Info.plist
       properties:
-        # The name people see is Bastion; the code keeps Pitwall (owner, 21 Nov).
+        # The name people see is Bastion (owner, 21 Nov).
         CFBundleName: Bastion
         CFBundleDisplayName: Bastion
         # testflight.sh gives each upload the time of its build as its number.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Graphite's window color, so the launch opens into the app's own background.
         UILaunchScreen:
-          UIColorName: ""
+          UIColorName: LaunchBackground
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -56,68 +65,125 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.marclamy.bastion.pair
             CFBundleURLSchemes:
-              - pitwall
+              - bastion
         NSCameraUsageDescription: Bastion uses the camera to read the pairing code that your Mac shows.
+        # Card A1001 (CONTRACTS-10.md 5.5): the talk with the voice agent uses
+        # the mic, and goes on with the screen off.
+        NSMicrophoneUsageDescription: Bastion listens while you talk to your voice agent.
+        UIBackgroundModes:
+          - audio
         # As in the Mac app: WebSocketDialer.isPlainAllowed, TailnetCheck and
         # the address rule are the checks that hold.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         # Push through Apple, on since 21 Nov (CONTRACTS-7.md 16.2 point 3).
-        PitwallPush: true
+        BastionPush: true
         # Only exempt encryption: TLS of the system and signatures for
         # pairing. No export question at each TestFlight upload.
         ITSAppUsesNonExemptEncryption: false
     entitlements:
-      path: App/Pitwall.entitlements
+      path: App/Bastion.entitlements
       properties:
         # An App Store export turns this into production.
         aps-environment: development
+        # Part 15: the folder that the share extension writes into (5.4).
+        com.apple.security.application-groups:
+          - group.com.marclamy.bastion
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion
-        PRODUCT_NAME: Pitwall
+        PRODUCT_NAME: Bastion
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: Apple Development
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
+  # Card A1502 (CONTRACTS-15.md 5.1): the share extension. It takes one web
+  # link, up to IDEA_PHOTOS_MAX (10) images, or a text. The share sheet shows
+  # the icon of the app that holds it.
+  BastionShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+    dependencies:
+      - package: PhoneApp
+        product: BastionPhoneUI
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleName: Bastion
+        CFBundleDisplayName: Bastion
+        # The same version and build as the app, as the App Store asks.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIUserInterfaceStyle: Dark
+        # As the app: WebSocketDialer.isPlainAllowed, TailnetCheck and the
+        # address rule are the checks that hold.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsText: true
+    entitlements:
+      path: ShareExtension/ShareExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.marclamy.bastion
+        # The group where the app keeps its device keys today (its App ID,
+        # the default group): the extension reads them with no new pairing.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)com.marclamy.bastion
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion.share
+        PRODUCT_NAME: BastionShare
+        # The signing of the app.
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        TARGETED_DEVICE_FAMILY: "1"
   # Taps in the Simulator (xcodebuild test).
-  PitwallPhoneUITests:
+  BastionPhoneUITests:
     type: bundle.ui-testing
     platform: iOS
     sources:
       - path: UITests
     dependencies:
-      - target: PitwallPhone
+      - target: BastionPhone
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion.uitests
         GENERATE_INFOPLIST_FILE: "YES"
-        TEST_TARGET_NAME: PitwallPhone
+        TEST_TARGET_NAME: BastionPhone
   # Tests that need the real Keychain of the Simulator: hosted by the app,
   # whose ad hoc signature gives it one (xcodebuild test).
-  PitwallPhoneSimTests:
+  BastionPhoneSimTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - path: SimTests
     dependencies:
-      - target: PitwallPhone
-      - package: PitwallKit
-        product: PitwallKit
+      - target: BastionPhone
+      - package: BastionKit
+        product: BastionKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion.simtests
         GENERATE_INFOPLIST_FILE: "YES"
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pitwall.app/Pitwall"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Bastion.app/Bastion"
         BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
-  PitwallPhone:
+  BastionPhone:
     build:
       targets:
-        PitwallPhone: all
-        PitwallPhoneUITests: [test]
-        PitwallPhoneSimTests: [test]
+        BastionPhone: all
+        BastionPhoneUITests: [test]
+        BastionPhoneSimTests: [test]
     test:
       targets:
-        - PitwallPhoneUITests
-        - PitwallPhoneSimTests
+        - BastionPhoneUITests
+        - BastionPhoneSimTests

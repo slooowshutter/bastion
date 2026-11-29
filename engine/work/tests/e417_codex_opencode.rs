@@ -20,17 +20,17 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use bastion_agent::Source;
+use bastion_agent::tools::{Family, offered_hub_tools};
+use bastion_core::limits::{HUB_CALL_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_MAX};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_store::{McpServerRow, McpToolRow, Store, SubAgentRow};
+use bastion_work::tool_memory::{ChatFacts, ToolMemory};
 use common::codex_world::{CodexWorld, notices, turn_completed};
 use common::write;
-use pitwall_agent::Source;
-use pitwall_agent::tools::{Family, offered_hub_tools};
-use pitwall_core::limits::{HUB_CALL_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_MAX};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_store::{McpServerRow, McpToolRow, Store, SubAgentRow};
-use pitwall_work::tool_memory::{ChatFacts, ToolMemory};
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, device, mcp, tools_list};
 
@@ -152,9 +152,19 @@ async fn e417_read_only_hint_only_on_tools_that_read() {
     let tools = hub_list(&w, &chat.chat_id).await;
     let mut listed: Vec<&str> = tools.keys().map(String::as_str).collect();
     listed.sort_unstable();
+    // `send_feedback` is in the hub list of every chat since part 10
+    // (CONTRACTS-10.md section 3, card E1001; its hint is tested there).
     assert_eq!(
         listed,
-        ["device_run", "ro__look", "ro__plain", "ro__write", "run_agent", "workspace_info"]
+        [
+            "device_run",
+            "ro__look",
+            "ro__plain",
+            "ro__write",
+            "run_agent",
+            "send_feedback",
+            "workspace_info"
+        ]
     );
     for name in ["workspace_info", "ro__look"] {
         assert_eq!(tools[name]["annotations"], json!({"readOnlyHint": true}), "{name}");
@@ -290,9 +300,9 @@ async fn e417_codex_chat_starts_with_its_tool_flags() {
     let argv = CodexWorld::argv(starts.last().expect("a start of the chat"));
     let at = argv
         .iter()
-        .position(|arg| arg.starts_with("mcp_servers.pitwall.args="))
+        .position(|arg| arg.starts_with("mcp_servers.bastion.args="))
         .expect("the hub's arguments");
-    let timeout = format!("mcp_servers.pitwall.tool_timeout_sec={}", HUB_CALL_MAX.as_secs());
+    let timeout = format!("mcp_servers.bastion.tool_timeout_sec={}", HUB_CALL_MAX.as_secs());
     assert_eq!(
         argv[at + 1..at + 9],
         [
@@ -307,7 +317,7 @@ async fn e417_codex_chat_starts_with_its_tool_flags() {
         ],
         "{argv:?}"
     );
-    assert!(argv[at + 10].starts_with("permissions.pitwall.filesystem="), "{argv:?}");
+    assert!(argv[at + 10].starts_with("permissions.bastion.filesystem="), "{argv:?}");
     assert!(
         !argv.iter().any(|arg| arg.contains("view_image")),
         "the workspace turned it on: {argv:?}"
@@ -319,7 +329,7 @@ async fn e417_codex_chat_starts_with_its_tool_flags() {
 
 /// The program of `opencode` in these tests. It finds the files of its
 /// test beside the root of the engine (`<top>/bin`, from
-/// `PITWALL_PROJECT_ROOT`), writes each start with its
+/// `BASTION_PROJECT_ROOT`), writes each start with its
 /// `OPENCODE_CONFIG_CONTENT` into `e417-starts.jsonl`, answers `debug
 /// config` with the file `debug-config` (with the file `hold-config`, once
 /// the file `go` is there), answers `debug agent <name>` as
@@ -334,7 +344,7 @@ args = sys.argv[1:]
 if args[:1] == ["--version"]:
     print("1.18.28")
     sys.exit(0)
-root = os.environ.get("PITWALL_PROJECT_ROOT", "")
+root = os.environ.get("BASTION_PROJECT_ROOT", "")
 here = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(root))), "bin")
 def read(name, default=""):
     try:
@@ -499,6 +509,7 @@ async fn opencode_tool(o: &OpenCode, workspace_id: &str, key: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn e417_opencode_chat_starts_with_its_deny_rules_and_subagents() {
     let o = OpenCode::new().await;
+    o.c.ask_mode("opencode").await;
     let workspace = o.c.workspace.workspace_id.clone();
     opencode_tool(&o, "", "builtin:opencode:websearch").await;
     opencode_tool(&o, &workspace, "builtin:opencode:bash").await;
@@ -572,6 +583,7 @@ async fn e417_opencode_subagents_too_large_gives_a_notice() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e417_opencode_wildcard_check_runs_on_the_new_entries() {
     let o = OpenCode::new().await;
+    o.c.ask_mode("opencode").await;
     o.c.set("debug-config", r#"{"mcp": {}, "agent": {}, "permission": {"*": "allow"}}"#);
     opencode_tool(&o, "", "builtin:opencode:websearch").await;
     o.upsert("reviewer", "", &[], "Review.").await;
@@ -634,7 +646,7 @@ for line in sys.stdin:
         emit({"id": id_, "result": {"userAgent": "stand-in"}})
     elif method in ("thread/start", "thread/resume"):
         emit({"id": id_, "result": {"thread": {"id": THREAD, "cliVersion": "0.153.4"}, "model": "gpt-5.6-luna", "approvalPolicy": "on-request"}})
-        emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "pitwall", "status": "ready"}})
+        emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "bastion", "status": "ready"}})
     elif method == "turn/start":
         turns += 1
         turn = "turn-%d" % turns
@@ -750,12 +762,13 @@ async fn panel(c: &CodexWorld, chat_id: &str) -> pb::ChatTools {
 
 /// The family of an OpenCode chat comes from the entry of its agent: its
 /// panel lists the built-in tools of OpenCode (10.3) with their switches
-/// and names its hub tools `pitwall_<hub name>` (5.1). A switch turned off
+/// and names its hub tools `bastion_<hub name>` (5.1). A switch turned off
 /// there stops the idle process (10.6), and the next start has its `deny`
 /// rule (10.5).
 #[tokio::test(flavor = "multi_thread")]
 async fn e417_opencode_panel_lists_its_tools_and_a_switch_counts_at_the_next_start() {
     let o = OpenCode::new().await;
+    o.c.ask_mode("opencode").await;
     o.c.play("hub-resume", &[]);
     let create = Body::CreateChat(pb::CreateChat {
         workspace_id: o.c.workspace.workspace_id.clone(),
@@ -782,7 +795,7 @@ async fn e417_opencode_panel_lists_its_tools_and_a_switch_counts_at_the_next_sta
         .iter()
         .find(|row| row.key == "hub:workspace_info")
         .expect("the row of workspace_info");
-    assert_eq!(info.name, "pitwall_workspace_info");
+    assert_eq!(info.name, "bastion_workspace_info");
 
     o.c.send(&chat.chat_id, &prompt_of("hub-resume", 1)).await;
     o.c.turns(&chat.chat_id, 1).await;
@@ -824,6 +837,7 @@ async fn e417_opencode_panel_lists_its_tools_and_a_switch_counts_at_the_next_sta
 #[tokio::test(flavor = "multi_thread")]
 async fn e417_opencode_tool_change_while_its_start_runs() {
     let o = OpenCode::new().await;
+    o.c.ask_mode("opencode").await;
     // Two processes: the first starts and stops with no prompt, the second
     // resumes its session and takes the prompt.
     o.c.play("hub-resume", &[]);
@@ -1002,6 +1016,7 @@ async fn e417_opencode_subagents_refuse_placeholders_and_built_in_names() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e417_opencode_start_leaves_out_old_rows_that_break_the_rules() {
     let o = OpenCode::new().await;
+    o.c.ask_mode("opencode").await;
     let row = |name: &str, prompt: &str, model: &str| SubAgentRow {
         subagent_id: new_id(),
         organization_id: o.c.project.organization_id.clone(),

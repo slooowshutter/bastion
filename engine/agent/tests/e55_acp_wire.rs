@@ -6,16 +6,16 @@
 //! (`tests/fixtures/opencode-acp/*.sent.jsonl`, but `session/list`, which
 //! the engine never sends) is rebuilt from the values that it holds and
 //! compared as parsed JSON, with `params.clientInfo` of `initialize`
-//! replaced (the recorder named itself `pitwall-recorder`).
+//! replaced (the recorder named itself `bastion-recorder`).
 
-use pitwall_agent::acp::wire::{
+use bastion_agent::acp::wire::{
     BUILT_IN_AGENTS, Block, CONFIG_VARIABLE, ConfigNames, ConfigOption, OpencodeConfig, PermissionRule, agents_to_check, config_models,
     config_option, hub_server, initialize, instruction_text, last_rules_ask, not_supported, opencode_config, opencode_config_plain,
     parse_config_names, pattern_matches, permission_cancelled, permission_selected, session_cancel, session_load, session_new,
     session_prompt, session_resume, set_config_option,
 };
-use pitwall_core::limits::{MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES};
-use pitwall_protocol::pb;
+use bastion_core::limits::{MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES};
+use bastion_protocol::pb;
 use serde_json::{Value, json};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/opencode-acp");
@@ -84,7 +84,7 @@ fn e55_every_sent_line_of_the_seven_recordings_is_rebuilt() {
             let line = text(&entry["line"]);
             let mut recorded: Value = serde_json::from_str(line).expect("JSON");
             if recorded["method"] == "initialize" {
-                recorded["params"]["clientInfo"] = json!({"name": "pitwall", "title": "Pitwall", "version": BUILD});
+                recorded["params"]["clientInfo"] = json!({"name": "bastion", "title": "Bastion", "version": BUILD});
             }
             let Some(built) = rebuild(&recorded) else { continue };
             assert_eq!(json_of(&built), recorded, "{name}: {line}");
@@ -98,16 +98,16 @@ fn e55_every_sent_line_of_the_seven_recordings_is_rebuilt() {
 fn e55_the_exact_line_of_initialize() {
     assert_eq!(
         initialize(1, "1.2.3"),
-        br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"pitwall","title":"Pitwall","version":"1.2.3"},"protocolVersion":1}}"#
+        br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"bastion","title":"Bastion","version":"1.2.3"},"protocolVersion":1}}"#
     );
 }
 
 #[test]
 fn e55_the_hub_entry_and_a_session_with_it() {
-    let hub = hub_server("/opt/pitwall/bin/pitwall", "/r", "c-1");
+    let hub = hub_server("/opt/bastion/bin/bastion", "/r", "c-1");
     assert_eq!(
         hub,
-        json!({"name":"pitwall","command":"/opt/pitwall/bin/pitwall","args":["--root","/r","mcp","--chat","c-1"],"env":[]})
+        json!({"name":"bastion","command":"/opt/bastion/bin/bastion","args":["--root","/r","mcp","--chat","c-1"],"env":[]})
     );
     assert_eq!(
         json_of(&session_new(2, "/w", std::slice::from_ref(&hub))),
@@ -118,7 +118,7 @@ fn e55_the_hub_entry_and_a_session_with_it() {
 #[test]
 fn e55_a_prompt_with_a_picture_and_the_instruction_block() {
     let first = instruction_text("Work on the branch b.");
-    assert_eq!(first, "<pitwall>\nWork on the branch b.\n</pitwall>");
+    assert_eq!(first, "<bastion>\nWork on the branch b.\n</bastion>");
     let blocks = [
         Block::Text(&first),
         Block::Text("Look"),
@@ -131,7 +131,7 @@ fn e55_a_prompt_with_a_picture_and_the_instruction_block() {
     assert_eq!(
         json_of(&session_prompt(4, "s", &blocks)),
         json!({"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s","prompt":[
-            {"type":"text","text":"<pitwall>\nWork on the branch b.\n</pitwall>"},
+            {"type":"text","text":"<bastion>\nWork on the branch b.\n</bastion>"},
             {"type":"text","text":"Look"},
             {"type":"image","mimeType":"image/png","data":"iVBORw0K"},
             {"type":"text","text":".context/attachments/1/a.png"}]}})
@@ -328,6 +328,7 @@ fn option_of_bytes(total: usize) -> Value {
             id: id.into(),
             name: name.into(),
             is_default: false,
+            note: String::new(),
         })
     };
     let mut values = Vec::new();

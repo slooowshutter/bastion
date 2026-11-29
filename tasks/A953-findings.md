@@ -1,10 +1,10 @@
 # A953 What the style check found (20 Nov)
 
-The check (`apple/MacApp/Tests/PitwallMacUITests/A953StyleCheckTests.swift`) draws the main screens off screen in three themes of the catalog, `ember`, `ultraviolet` and `terminal`. They share one shape (`cursor`), so every screen has one layout in the three, and each of their six colors (window, sheet, raised, text, soft, accent) differs by at least 14 in one channel between any two. A region whose color is the same in the three was not drawn from the theme.
+The check (`apple/MacApp/Tests/BastionMacUITests/A953StyleCheckTests.swift`) draws the main screens off screen in three themes of the catalog, `ember`, `ultraviolet` and `terminal`. They share one shape (`cursor`), so every screen has one layout in the three, and each of their six colors (window, sheet, raised, text, soft, accent) differs by at least 14 in one channel between any two. A region whose color is the same in the three was not drawn from the theme.
 
 Screens: the dock window of the fixture (chats, a terminal, Changes, the workspaces, the status bar), with Files, with Checks and with the command bar open; part 8's dialogs (the move sheet, "Add a machine" ready and failing, the old copy's question over the moved rows); the Get started tab; the Settings window on each built page (Appearance, Theme, Status bar, Chat, Editor, Terminal, Notifications, Keyboard shortcuts).
 
-A second check scans `apple/MacApp/Sources/PitwallMacUI` for colors written in a view (`NSColor(red:` and its kin, `Color(red:`, `#colorLiteral`, `NSColor.systemX`, `NSColor.white`, `NSColor.black`, SwiftUI's `Color.white` and the like), outside the files that make the colors (`Theme.swift`, `Style/`, the metrics files).
+A second check scans `apple/MacApp/Sources/BastionMacUI` for colors written in a view (`NSColor(red:` and its kin, `Color(red:`, `#colorLiteral`, `NSColor.systemX`, `NSColor.white`, `NSColor.black`, SwiftUI's `Color.white` and the like), outside the files that make the colors (`Theme.swift`, `Style/`, the metrics files).
 
 Each finding below is in a named list of the test, with its reason. A new one fails the test. One that is fixed prints a note to take it off its list.
 

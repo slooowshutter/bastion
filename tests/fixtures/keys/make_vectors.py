@@ -141,15 +141,15 @@ def build_inputs():
         fail("a nonce is 32 bytes")
     if read_code(TYPED) != CODE:
         fail("the typed code does not read as the code")
-    pair_key_input = domain("pitwall-v2-pair-key", 19) + CODE.encode("ascii")
+    pair_key_input = domain("bastion-v2-pair-key", 19) + CODE.encode("ascii")
     rows = {
-        "request_proof": domain("pitwall-v2-pair-request", 23)
+        "request_proof": domain("bastion-v2-pair-request", 23)
         + ident(DEVICE_ID)
         + bytes([KIND])
         + device_key
         + CLIENT_NONCE
         + block_n(NAME),
-        "pending_proof": domain("pitwall-v2-pair-pending", 23)
+        "pending_proof": domain("bastion-v2-pair-pending", 23)
         + ident(HOST_ID)
         + host_key
         + ident(DEVICE_ID)
@@ -159,30 +159,30 @@ def build_inputs():
         + EXPIRES_MS.to_bytes(8, "big")
         + block_a(ADDRESSES)
         + block_n(HOST_NAME),
-        "cancel_proof": domain("pitwall-v2-pair-cancel", 22)
+        "cancel_proof": domain("bastion-v2-pair-cancel", 22)
         + ident(HOST_ID)
         + ident(DEVICE_ID)
         + CLIENT_NONCE
         + HOST_NONCE,
-        "pair_result": domain("pitwall-v2-pair-result", 22)
+        "pair_result": domain("bastion-v2-pair-result", 22)
         + ident(HOST_ID)
         + ident(DEVICE_ID)
         + device_key
         + CLIENT_NONCE
         + HOST_NONCE
         + bytes([OUTCOME]),
-        "host_proof": domain("pitwall-v2-host-proof", 21)
+        "host_proof": domain("bastion-v2-host-proof", 21)
         + ident(HOST_ID)
         + CLIENT_NONCE
         + HOST_NONCE
         + block_a(ADDRESSES),
-        "device_proof": domain("pitwall-v2-device-proof", 23)
+        "device_proof": domain("bastion-v2-device-proof", 23)
         + ident(HOST_ID)
         + host_key
         + ident(DEVICE_ID)
         + CLIENT_NONCE
         + HOST_NONCE,
-        "reject": domain("pitwall-v2-reject", 17)
+        "reject": domain("bastion-v2-reject", 17)
         + ident(HOST_ID)
         + CLIENT_NONCE
         + HOST_NONCE

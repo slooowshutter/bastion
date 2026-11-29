@@ -4,9 +4,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use pitwall_term::bytelog::LogLimits;
-use pitwall_term::pty::SpawnSpec;
-use pitwall_term::session::{SessionOptions, State, TerminalSession};
+use bastion_term::bytelog::LogLimits;
+use bastion_term::pty::SpawnSpec;
+use bastion_term::session::{SessionOptions, State, TerminalSession};
 
 /// The laptop can be very busy. No test waits longer than this for one step.
 pub const PATIENCE: Duration = Duration::from_secs(30);

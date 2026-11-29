@@ -1,15 +1,14 @@
-//! Card E22. The project file `pitwall.json` and the rules of a settings
+//! Card E22. The project file `bastion.json` and the rules of a settings
 //! path (CONTRACTS-2.md sections 4 and 3.1). Only the disk.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::PROJECT_FILE_MAX_BYTES;
-use pitwall_protocol::pb::{self, ErrorCode};
+use bastion_core::EngineError;
+use bastion_core::limits::PROJECT_FILE_MAX_BYTES;
+use bastion_protocol::pb::{self, ErrorCode};
 
 /// The name of the file, at the top of the main folder.
-pub const PROJECT_FILE: &str = "pitwall.json";
+pub const PROJECT_FILE: &str = "bastion.json";
 
 /// The six keys the engine writes, in the order of the contract (section 4).
 /// Every other key of an old file is kept.
@@ -83,7 +82,7 @@ pub fn check_branch_name(name: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Reads `<main>/pitwall.json`. Never an error: a file that cannot be read
+/// Reads `<main>/bastion.json`. Never an error: a file that cannot be read
 /// is `Broken` (section 4 lists the cases, and `check_settings` is one).
 pub fn read(main: &Path) -> FileState {
     let path = main.join(PROJECT_FILE);
@@ -106,7 +105,7 @@ pub fn read(main: &Path) -> FileState {
     }
 }
 
-/// Writes the five settings into `<main>/pitwall.json`: `version` 1, the
+/// Writes the five settings into `<main>/bastion.json`: `version` 1, the
 /// keys in the order of the contract, 2 spaces of indent, a line end at the
 /// end. A key of the old file that the engine does not know stays, after the
 /// known ones, in the order of the names. An old file that `read` calls `Broken` is
@@ -260,19 +259,10 @@ fn indent_pretty(value: &serde_json::Value) -> String {
 }
 
 /// A new file beside the target, then a rename. No temp file stays behind.
+/// Mode 0666 less the umask, as a file that an editor makes.
 fn write_atomically(main: &Path, text: &str) -> Result<(), EngineError> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = main.join(format!(".{PROJECT_FILE}.tmp.{}.{unique}", std::process::id()));
-    if let Err(error) = std::fs::write(&temp, text) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(EngineError::internal("the project file cannot be written", error));
-    }
-    if let Err(error) = std::fs::rename(&temp, main.join(PROJECT_FILE)) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(EngineError::internal("the project file cannot be written", error));
-    }
-    Ok(())
+    crate::helpers::write_atomic(&main.join(PROJECT_FILE), 0o666, text.as_bytes())
+        .map_err(|error| EngineError::internal("the project file cannot be written", error))
 }
 
 /// One line: every line end becomes a space, and the ends are trimmed.

@@ -32,14 +32,14 @@ Answer: PR #61 was already merged into main (17 Nov, 00:56 UTC). This workspace 
 
 > good night!
 
-Answer: point 6 of `docs/SWIFT-PORT.md` section 6 is settled: every view of design 15, "Focus", goes, and a lead card retires its tests as each view is replaced, each behavior proved again in the new view. Work started the same night, one builder at a time, with the usage of the Claude account checked after each agent and a stop before 97 percent: card A901 (the 21 themes as values in PitwallKit, checked against values generated from the web's own code) and card A902 (a spike of the dock in AppKit, with a report and pictures).
+Answer: point 6 of `docs/SWIFT-PORT.md` section 6 is settled: every view of design 15, "Focus", goes, and a lead card retires its tests as each view is replaced, each behavior proved again in the new view. Work started the same night, one builder at a time, with the usage of the Claude account checked after each agent and a stop before 97 percent: card A901 (the 21 themes as values in BastionKit, checked against values generated from the web's own code) and card A902 (a spike of the dock in AppKit, with a report and pictures).
 
 ## Note 86: the commands did not run
 
-> marclamy ➜  swift-ui-transfer-plan git:(ndjamena-v1/swift-ui-transfer-plan) PitwallApp --dock
-> zsh: command not found: PitwallApp
+> marclamy ➜  swift-ui-transfer-plan git:(ndjamena-v1/swift-ui-transfer-plan) BastionApp --dock
+> zsh: command not found: BastionApp
 
-Answer: `PitwallApp` is a product of SwiftPM, not a command on the PATH. From the repo root, with `DEVELOPER_DIR` set to the release Xcode: `swift run --package-path apple/MacApp PitwallApp --fixture --dock` for the sample, and `… PitwallApp --engine-bin engine/target/debug --root /tmp/pitwall-try --dock` for a real engine in a try folder. The description of PR #64 says the same.
+Answer: `BastionApp` is a product of SwiftPM, not a command on the PATH. From the repo root, with `DEVELOPER_DIR` set to the release Xcode: `swift run --package-path apple/MacApp BastionApp --fixture --dock` for the sample, and `… BastionApp --engine-bin engine/target/debug --root /tmp/bastion-try --dock` for a real engine in a try folder. The description of PR #64 says the same.
 
 ## Note 87: go on
 
@@ -57,7 +57,7 @@ Answer: the work goes on with the next cards of `docs/SWIFT-PORT.md`, one builde
 > marclamy ➜  swift-ui-transfer-plan git:(ndjamena-v1/swift-ui-transfer-plan) claude-lb move ndjamena-v1
 > No open chat in ndjamena-v1 is on another account.
 
-Answer: every account of `claude-lb` shares the chats (its `projects` folder is a link to account a's), and Conductor keeps one Claude process per chat whose account is fixed when it starts. `claude-lb move` ends the idle process of a chat so that the next message starts it again on the account in front, on the same conversation. The owner built it; this chat moved from account b (94 percent of its week) to account a (17 percent) and went on. Pitwall's part 6 does the same by itself.
+Answer: every account of `claude-lb` shares the chats (its `projects` folder is a link to account a's), and Conductor keeps one Claude process per chat whose account is fixed when it starts. `claude-lb move` ends the idle process of a chat so that the next message starts it again on the account in front, on the same conversation. The owner built it; this chat moved from account b (94 percent of its week) to account a (17 percent) and went on. Bastion's part 6 does the same by itself.
 
 ## Note 89: delete the old design
 
@@ -115,13 +115,13 @@ Answer: the lead cleared the local Time Machine snapshots (`tmutil thinlocalsnap
 
 > I want to use the app tonight on this Mac. Build this branch's engine and app, update this Mac's local engine to it (say the database version before and after, and where the backup is), and open the app on the real local engine, not the sample data. Then tell me what to click to see: a project, a new workspace, a Claude chat, a Codex chat, a terminal and the review.
 
-Answer: done with build 2e3c670c6578. The local database went from version 2 to 7, backed up in `~/Library/Application Support/Pitwall Backups/2026-11-20 before engine 2e3c670c6578/`, and the keeper was kept.
+Answer: done with build 2e3c670c6578. The local database went from version 2 to 7, backed up in `~/Library/Application Support/Bastion Backups/2026-11-20 before engine 2e3c670c6578/`, and the keeper was kept.
 
 ## Note 97: deploy to the 14 (20 Nov)
 
-> Deploy the same build this Mac runs to the 14: the engine at /opt/pitwall, port 7433. Back up its database first and say the version before and after. Keep the keeper running so its terminals survive. Then check that this Mac's app shows the 14 as connected. Tell me what you did with the test engine at /opt/pitwall-test.
+> Deploy the same build this Mac runs to the 14: the engine at /opt/bastion, port 7433. Back up its database first and say the version before and after. Keep the keeper running so its terminals survive. Then check that this Mac's app shows the 14 as connected. Tell me what you did with the test engine at /opt/bastion-test.
 
-Answer: the 14 went from f4e284411cd4 (database version 3) to 2e3c670c6578 (version 7), backed up on the 14 in `~/pitwall-backups/`. The keeper was kept, and the app connected. /opt/pitwall-test was left untouched.
+Answer: the 14 went from f4e284411cd4 (database version 3) to 2e3c670c6578 (version 7), backed up on the 14 in `~/bastion-backups/`. The keeper was kept, and the app connected. /opt/bastion-test was left untouched.
 
 ## Note 98: fix them (20 Nov)
 

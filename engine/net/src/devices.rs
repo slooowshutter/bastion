@@ -8,17 +8,18 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::P256_PUBLIC_KEY_BYTES;
-use pitwall_protocol::pb::{self, ErrorCode};
+use bastion_core::EngineError;
+use bastion_core::limits::P256_PUBLIC_KEY_BYTES;
+use bastion_protocol::pb::{self, ErrorCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::keys::HostKey;
+use crate::links::Links;
 use crate::pairing::PairBook;
 
-/// The device of the tool `pitwall` (CONTRACTS.md section 9.1). It works on
+/// The device of the tool `bastion` (CONTRACTS.md section 9.1). It works on
 /// the local socket only.
 pub const CLI_DEVICE_ID: &str = "00000000-0000-4000-8000-00000000c11d";
 
@@ -104,7 +105,7 @@ struct Found {
 }
 
 /// One device of `devices.json`, as `list` gives it (CONTRACTS-7.md 8.2,
-/// `pitwall token list`).
+/// `bastion token list`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceEntry {
     pub device_id: String,
@@ -156,6 +157,9 @@ pub struct DeviceStore {
     file: PathBuf,
     host_key: Arc<OnceLock<HostKey>>,
     pair_book: Arc<PairBook>,
+    /// Part 20 (CONTRACTS-8.md 20.3): the connections over the tailnet and
+    /// the tests of their links.
+    links: Arc<Links>,
 }
 
 impl DeviceStore {
@@ -167,6 +171,7 @@ impl DeviceStore {
             file: file.to_path_buf(),
             host_key: Arc::new(OnceLock::new()),
             pair_book: Arc::new(PairBook::new()),
+            links: Arc::default(),
         };
         store.read()?;
         Ok(store)
@@ -192,7 +197,12 @@ impl DeviceStore {
         &self.pair_book
     }
 
-    /// Every device of the file, in the order of the file (for `pitwall
+    /// The tailnet links of this engine (part 20, CONTRACTS-8.md section 20).
+    pub fn links(&self) -> &Arc<Links> {
+        &self.links
+    }
+
+    /// Every device of the file, in the order of the file (for `bastion
     /// token list`, CONTRACTS-7.md 8.2). A file that cannot be read or does
     /// not parse is an error.
     pub fn list(&self) -> Result<Vec<DeviceEntry>, EngineError> {
@@ -318,7 +328,7 @@ impl DeviceStore {
     /// byte for byte, and a later `issue` or `revoke` keeps the four keys of
     /// a keyed device.
     pub fn store_paired(&self, device: &PairedDevice) -> Result<(), EngineError> {
-        if !pitwall_protocol::ids::is_valid_id(&device.device_id) {
+        if !bastion_protocol::ids::is_valid_id(&device.device_id) {
             return Err(EngineError::invalid(format!("not a device ID: {}", device.device_id)));
         }
         // The tool's ID has its own rules in `conn.rs` and `fwd.rs`; a phone must not carry it.
@@ -364,7 +374,7 @@ impl DeviceStore {
     /// bytes as 64 hex characters. This is the only moment when the token is
     /// visible.
     pub fn issue(&self, device_id: &str, name: &str) -> Result<String, EngineError> {
-        if !pitwall_protocol::ids::is_valid_id(device_id) {
+        if !bastion_protocol::ids::is_valid_id(device_id) {
             return Err(EngineError::invalid(format!("not a device ID: {device_id}")));
         }
         let token = hex::encode(rand::random::<[u8; 32]>());
@@ -403,7 +413,7 @@ impl DeviceStore {
     }
 
     /// Reads the file, changes it and writes it, under a lock on
-    /// `devices.lock`. The engine and the tool `pitwall token` are two
+    /// `devices.lock`. The engine and the tool `bastion token` are two
     /// processes that change this file: without the lock, one of two changes
     /// at the same moment is lost.
     fn change(&self, change: impl FnOnce(&mut File) -> Result<(), EngineError>) -> Result<(), EngineError> {
@@ -427,7 +437,7 @@ impl DeviceStore {
     }
 
     /// Checks a token in constant time. It reads the file at each call, so
-    /// `pitwall token` works on a running engine. A file that cannot be read
+    /// `bastion token` works on a running engine. A file that cannot be read
     /// refuses every device, and the cause goes to the log.
     // ponytail: one small file read for each handshake. Cache it by its
     // change time when handshakes become frequent.
@@ -549,7 +559,7 @@ mod tests {
             0o700
         );
 
-        // A second store on the same file sees the device: a running engine sees `pitwall token new`.
+        // A second store on the same file sees the device: a running engine sees `bastion token new`.
         let second = DeviceStore::open(&file).expect("open again");
         assert_eq!(second.check(DEVICE, &token), DeviceCheck::Ok);
 

@@ -5,13 +5,13 @@
 
 use std::sync::Arc;
 
-use pitwall_agent::hub::{self, CallOutcome, HubContext, HubStep};
-use pitwall_agent::tools::{self, HubToolKind};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{HUB_MESSAGE_MAX_BYTES, PORT_BLOCK};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_term::registry::Caller;
+use bastion_agent::hub::{self, CallOutcome, HubContext, HubStep};
+use bastion_agent::tools::{self, HubToolKind};
+use bastion_core::EngineError;
+use bastion_core::limits::{HUB_MESSAGE_MAX_BYTES, PORT_BLOCK};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_term::registry::Caller;
 
 use crate::attachments;
 use crate::chats::Chat;
@@ -52,8 +52,10 @@ impl Engine {
         // (2) The tools of the chat, from memory (4.2 rule 8).
         let chat_facts = self.chat_facts(&chat)?;
         let input = self.tool_memory().await?.input_for(&chat_facts);
-        // (3)
-        let tools = tools::offered_hub_tools(&input);
+        // (3) With `send_feedback` beside `workspace_info` (CONTRACTS-10.md
+        // section 3), in every chat.
+        let mut tools = tools::offered_hub_tools(&input);
+        tools.insert(tools.len().min(1), hub::send_feedback_tool());
         // (4)
         let (id, tool, arguments) = match hub::step(&call.message, &context, &tools) {
             HubStep::Reply(reply) => {
@@ -71,8 +73,11 @@ impl Engine {
         let Some(guard) = self.inner.hub_calls.register(caller.connection, &id, &chat.chat_id) else {
             return Ok(empty());
         };
-        // (6) The engine question (section 9).
-        if tool.asks {
+        // (6) The engine question (section 9). In the mode `AUTO` of the
+        // chat (CONTRACTS-12.md 9.6), an outside tool in state `ON` runs as
+        // one in state `ALWAYS`; the agent of the snapshot of (1).
+        let unasked = matches!(tool.kind, HubToolKind::Outside { .. }) && self.runs_unasked(&chat_facts, &chat.agent);
+        if tool.asks && !unasked {
             match hub_approval::ask(self, &chat.chat_id, &tool, &arguments, &guard).await {
                 // An end that came while the answer was handed over wins: the tool does not run.
                 Asked::Run if guard.is_ended() => return Ok(empty()),
@@ -90,6 +95,7 @@ impl Engine {
             HubToolKind::Outside { server, tool } => self.call_outside_tool(server, tool, arguments, &guard).await,
             HubToolKind::RunAgent => self.run_agent(&chat, arguments, &guard).await,
             HubToolKind::DeviceRun => self.device_run(&chat, arguments, &guard).await,
+            HubToolKind::SendFeedback => Some(self.send_feedback(&chat, &arguments)),
             // `step` answers `workspace_info` itself.
             HubToolKind::WorkspaceInfo => Some(CallOutcome::Text {
                 text: "internal: workspace_info is answered by the hub".to_string(),
@@ -105,7 +111,7 @@ impl Engine {
         })
     }
 
-    /// The `pitwall mcp` connection of `caller` ended (5.3, rule 4 of the
+    /// The `bastion mcp` connection of `caller` ended (5.3, rule 4 of the
     /// end): every call of it ends.
     pub(crate) fn hub_connection_closed(&self, caller: &Caller) {
         self.inner.hub_calls.end_connection(caller.connection);
@@ -122,7 +128,7 @@ impl Engine {
         let workspace = self.workspace(&chat.workspace_id)?;
         let project = self.project(&workspace.project_id)?;
         let context = HubContext {
-            engine_build: pitwall_core::BUILD.to_string(),
+            engine_build: bastion_core::BUILD.to_string(),
             project: project.name.clone(),
             host: rustix::system::uname().nodename().to_string_lossy().into_owned(),
             folder: workspace_folder(self.paths(), &project, &workspace).to_string_lossy().into_owned(),

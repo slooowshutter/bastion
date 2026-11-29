@@ -5,11 +5,11 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use pitwall_cli::doctor::run_checks_part5;
-use pitwall_core::Paths;
-use pitwall_core::limits::{CODEX_TESTED_VERSION, OPENCODE_TESTED_VERSION};
-use pitwall_protocol::pb;
-use pitwall_store::Store;
+use bastion_cli::doctor::run_checks_part5;
+use bastion_core::Paths;
+use bastion_core::limits::{CODEX_TESTED_VERSION, OPENCODE_TESTED_VERSION};
+use bastion_protocol::pb;
+use bastion_store::Store;
 use serde_json::json;
 
 fn script(folder: &Path, name: &str, body: &str) -> PathBuf {
@@ -46,7 +46,7 @@ async fn e58_codex_and_opencode_with_the_login_of_each_account() {
     let mut organization = store.first_organization().expect("the first organization");
     for (agent, name) in [("codex", "b"), ("claude", "c"), ("codex", "d")] {
         organization.accounts.push(pb::AgentAccount {
-            account_id: pitwall_protocol::ids::new_id(),
+            account_id: bastion_protocol::ids::new_id(),
             agent: agent.into(),
             name: name.into(),
         });

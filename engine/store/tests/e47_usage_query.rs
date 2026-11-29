@@ -1,11 +1,11 @@
 //! Acceptance tests of card E47: `usage_query` and `limit_history`
 //! (CONTRACTS-6.md section 10), on a store that each test fills by hand.
 
-use pitwall_core::limits::{LIMIT_REPORT_BYTES, USAGE_REPORT_BYTES, USAGE_ROWS_MAX};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::UsageKey;
-use pitwall_store::usage_query::{UNKNOWN_WORKSPACE, standard_window};
-use pitwall_store::{ChatRow, LimitSampleRow, ProjectRow, Store, StoreError, ToolCallRow, UsageRows, UsageTurnRow};
+use bastion_core::limits::{LIMIT_REPORT_BYTES, USAGE_REPORT_BYTES, USAGE_ROWS_MAX};
+use bastion_protocol::pb;
+use bastion_protocol::pb::UsageKey;
+use bastion_store::usage_query::{UNKNOWN_WORKSPACE, standard_window};
+use bastion_store::{ChatRow, LimitSampleRow, ProjectRow, Store, StoreError, ToolCallRow, UsageRows, UsageTurnRow};
 use prost::Message;
 
 /// Thursday 12 November 2026, 09:30:00 UTC.
@@ -555,7 +555,7 @@ fn e47_a_query_with_tool_or_source_reads_the_tool_calls() {
     let mut declined = tool("chat-1", "item-3", "Bash", T + 2 * MINUTE);
     declined.status = "declined".into();
     let mut mcp = tool("chat-gone", "item-4", "search", T + DAY);
-    mcp.source = "mcp:pitwall".into();
+    mcp.source = "mcp:bastion".into();
     let store = store_with_chat("ws-1");
     store
         .insert_usage(&UsageRows {
@@ -597,10 +597,10 @@ fn e47_a_query_with_tool_or_source_reads_the_tool_calls() {
     );
     let calls =
         |ask: &pb::UsageQuery| -> Vec<(String, u64)> { rows(&store, ask).iter().map(|row| (row.keys.join("|"), row.calls)).collect() };
-    assert_eq!(calls(&query(&[UsageKey::Source])), pairs(&[("builtin", 3), ("mcp:pitwall", 1)]));
+    assert_eq!(calls(&query(&[UsageKey::Source])), pairs(&[("builtin", 3), ("mcp:bastion", 1)]));
     assert_eq!(
         calls(&query(&[UsageKey::Source, UsageKey::Day])),
-        pairs(&[("builtin|2026-11-12", 3), ("mcp:pitwall|2026-11-13", 1)])
+        pairs(&[("builtin|2026-11-12", 3), ("mcp:bastion|2026-11-13", 1)])
     );
     // The workspace comes from the row of the chat. A chat that is gone: unknown.
     assert_eq!(UNKNOWN_WORKSPACE, "unknown");
@@ -664,7 +664,7 @@ fn e47_what_the_contract_does_not_allow_is_invalid() {
     }];
     invalid(filtered);
     // The error is an INVALID_ARGUMENT for the client.
-    let error: pitwall_core::EngineError = store.usage_query(&query(&[UsageKey::Unspecified])).expect_err("refused").into();
+    let error: bastion_core::EngineError = store.usage_query(&query(&[UsageKey::Unspecified])).expect_err("refused").into();
     assert_eq!(error.code, pb::ErrorCode::InvalidArgument);
     // The keys that both families have are fine in both.
     for key in [

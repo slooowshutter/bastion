@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{AGENT_KILL_WAIT, AGENT_STDERR_LINE_MAX, AGENT_STOP_WAIT, JOURNAL_RECORD_MAX_BYTES, TOOL_DRAIN};
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::{AGENT_KILL_WAIT, AGENT_STDERR_LINE_MAX, AGENT_STOP_WAIT, JOURNAL_RECORD_MAX_BYTES, TOOL_DRAIN};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{mpsc, watch};
@@ -21,7 +22,8 @@ pub struct Spec {
     /// The folder of the workspace.
     pub cwd: PathBuf,
     /// Variables on top of the environment of the engine. Of the engine's
-    /// own, `CLAUDECODE` and every `CLAUDE_CODE_*` are removed.
+    /// own, `CLAUDECODE` and every `CLAUDE_CODE_*` that this list does not
+    /// set are removed.
     pub env: Vec<(String, String)>,
     /// `CLAUDE_CONFIG_DIR`. `None`: the default folder of the agent, and
     /// the variable is not set at all (CONTRACTS-3.md 3.2).
@@ -44,23 +46,40 @@ pub struct Spec {
     /// The JSON of `--agents`: the sub-agents of the chat's organization
     /// (CONTRACTS-4.md 12.3). Empty: no flag. `arguments` reads it from card E413.
     pub agents_json: String,
+    /// The debug file of this process, which the engine made empty before
+    /// the spawn (CONTRACTS-12.md section 3). `None`: no debug flags.
+    pub debug_file: Option<PathBuf>,
+    /// The approval mode of the agent (CONTRACTS-12.md 9.6): `AUTO` gives
+    /// `--permission-mode auto`. `ASK`, and `UNSPECIFIED` (the default
+    /// here), give `--permission-mode default`: Claude asks, whatever the
+    /// owner's own `permissions.defaultMode` says.
+    pub approval_mode: pb::ApprovalMode,
 }
+
+/// The flags of the stream form of `claude`, JSON lines on stdin and
+/// stdout: the start of the arguments of a chat (CONTRACTS-3.md 6.2) and of
+/// the limit probe (17.1).
+pub(crate) const STREAM_FLAGS: [&str; 5] = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
+
+/// The categories of Claude's debug file: the hook and server lines of
+/// CONTRACTS-12.md 2.4 and the `[STARTUP]` lines, and a small file.
+const DEBUG_CATEGORIES: &str = "--debug=hooks,mcp,startup";
 
 /// The arguments after the program, in the order of CONTRACTS-3.md 6.2.
 pub fn arguments(spec: &Spec) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--permission-prompt-tool",
-        "stdio",
-    ]
-    .iter()
-    .map(|arg| arg.to_string())
-    .collect();
+    let mut args: Vec<String> = STREAM_FLAGS
+        .iter()
+        .chain(&["--include-partial-messages", "--permission-prompt-tool", "stdio"])
+        .map(|arg| arg.to_string())
+        .collect();
+    // CONTRACTS-12.md 9.6: right after `--permission-prompt-tool stdio`,
+    // which stays, so a question that Claude still asks is a card. Only
+    // `AUTO` runs unasked.
+    let mode = match spec.approval_mode {
+        pb::ApprovalMode::Auto => "auto",
+        pb::ApprovalMode::Ask | pb::ApprovalMode::Unspecified => "default",
+    };
+    args.extend(["--permission-mode".to_string(), mode.to_string()]);
     for (flag, value) in [("--model", &spec.model), ("--effort", &spec.effort)] {
         if !value.is_empty() {
             args.extend([flag.to_string(), value.clone()]);
@@ -78,6 +97,15 @@ pub fn arguments(spec: &Spec) -> Vec<String> {
     }
     if !spec.agents_json.is_empty() {
         args.extend(["--agents".to_string(), spec.agents_json.clone()]);
+    }
+    // CONTRACTS-12.md section 3: after the flags of CONTRACTS-3.md 6.2,
+    // before `--resume`.
+    if let Some(file) = &spec.debug_file {
+        args.extend([
+            DEBUG_CATEGORIES.to_string(),
+            "--debug-file".to_string(),
+            file.to_string_lossy().into_owned(),
+        ]);
     }
     if !spec.resume.is_empty() {
         args.extend(["--resume".to_string(), spec.resume.clone()]);
@@ -121,18 +149,7 @@ impl AgentProcess {
             .args(arguments(spec))
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
-        // An engine that was started inside another agent must not pass
-        // the settings of that agent on.
-        for (name, _) in std::env::vars_os() {
-            let text = name.to_string_lossy();
-            if text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_") {
-                command.env_remove(&name);
-            }
-        }
-        match &spec.config_dir {
-            Some(dir) => command.env("CLAUDE_CONFIG_DIR", dir),
-            None => command.env_remove("CLAUDE_CONFIG_DIR"),
-        };
+        clean_env(&mut command, spec.config_dir.as_deref(), &spec.env);
         spawn(command, program, chat_id)
     }
 
@@ -193,16 +210,8 @@ impl AgentProcess {
         }
         // The leader ended, by itself or by `SIGTERM`. A background command
         // of the agent can live on in its group: it ends with the agent.
-        if !self.signal(rustix::process::Signal::TERM) {
-            return;
-        }
-        let deadline = tokio::time::Instant::now() + AGENT_KILL_WAIT;
-        while self.group_lives() {
-            if tokio::time::Instant::now() >= deadline {
-                self.signal(rustix::process::Signal::KILL);
-                return;
-            }
-            tokio::time::sleep(GROUP_LOOK).await;
+        if self.signal(rustix::process::Signal::TERM) {
+            kill_rest_of_group(self.pid).await;
         }
     }
 
@@ -229,26 +238,61 @@ impl AgentProcess {
     }
 
     /// A signal to the group of the process. False: the group has no member.
-    ///
-    /// Also after the end of the leader: the number of a group is not given
-    /// to another process while the group has a member.
     fn signal(&self, signal: rustix::process::Signal) -> bool {
-        let Some(group) = rustix::process::Pid::from_raw(self.pid as i32) else {
-            return false;
-        };
-        match rustix::process::kill_process_group(group, signal) {
-            Ok(()) => true,
-            Err(rustix::io::Errno::SRCH) => false,
-            Err(error) => {
-                tracing::warn!(%error, pid = self.pid, "a signal to the group of an agent process failed");
-                false
-            }
+        signal_group(self.pid, signal)
+    }
+}
+
+/// The environment of a `claude` process: of the engine's own variables,
+/// `CLAUDECODE` and every `CLAUDE_CODE_*` are removed (an engine that was
+/// started inside another agent must not pass the settings of that agent
+/// on), but for those that `keep` sets: the engine's choice, or the
+/// workspace's (`CLAUDE_CODE_MAX_RETRIES`, CONTRACTS-3.md 5.11 rule 6). And
+/// `CLAUDE_CONFIG_DIR` is `config_dir`, or not set at all.
+pub(crate) fn clean_env(command: &mut Command, config_dir: Option<&Path>, keep: &[(String, String)]) {
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        let kept = keep.iter().any(|(key, _)| *key == text);
+        if (text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_")) && !kept {
+            command.env_remove(&name);
         }
     }
+    match config_dir {
+        Some(dir) => command.env("CLAUDE_CONFIG_DIR", dir),
+        None => command.env_remove("CLAUDE_CONFIG_DIR"),
+    };
+}
 
-    /// True while the group of the process has a member.
-    fn group_lives(&self) -> bool {
-        rustix::process::Pid::from_raw(self.pid as i32).is_some_and(|group| rustix::process::test_kill_process_group(group).is_ok())
+/// A signal to the process group `pid`. False: the group has no member.
+///
+/// Also after the end of the leader: the number of a group is not given
+/// to another process while the group has a member.
+pub(crate) fn signal_group(pid: u32, signal: rustix::process::Signal) -> bool {
+    let Some(group) = rustix::process::Pid::from_raw(pid as i32) else {
+        return false;
+    };
+    match rustix::process::kill_process_group(group, signal) {
+        Ok(()) => true,
+        Err(rustix::io::Errno::SRCH) => false,
+        Err(error) => {
+            tracing::warn!(%error, pid, "a signal to the group of an agent process failed");
+            false
+        }
+    }
+}
+
+/// After a `SIGTERM` to the group `pid`: `SIGKILL` to what is left of it
+/// once `AGENT_KILL_WAIT` has passed. Returns when the group has no member
+/// or got the `SIGKILL`.
+pub(crate) async fn kill_rest_of_group(pid: u32) {
+    let deadline = tokio::time::Instant::now() + AGENT_KILL_WAIT;
+    let lives = || rustix::process::Pid::from_raw(pid as i32).is_some_and(|group| rustix::process::test_kill_process_group(group).is_ok());
+    while lives() {
+        if tokio::time::Instant::now() >= deadline {
+            signal_group(pid, rustix::process::Signal::KILL);
+            return;
+        }
+        tokio::time::sleep(GROUP_LOOK).await;
     }
 }
 
@@ -475,23 +519,23 @@ mod tests {
         assert_eq!(
             arguments(&spec).join(" "),
             "--input-format stream-json --output-format stream-json --verbose --include-partial-messages \
-             --permission-prompt-tool stdio --append-system-prompt start"
+             --permission-prompt-tool stdio --permission-mode default --append-system-prompt start"
         );
         spec.model = "sonnet".to_string();
         spec.effort = "high".to_string();
         spec.resume = "abc".to_string();
         let args = arguments(&spec);
         assert_eq!(
-            args[8..].join(" "),
+            args[10..].join(" "),
             "--model sonnet --effort high --append-system-prompt start --resume abc"
         );
         // The hub (third version of the contract, 16.3): after the start instruction.
         spec.mcp_config = "{}".to_string();
-        spec.allowed_tools = "mcp__pitwall__workspace_info".to_string();
+        spec.allowed_tools = "mcp__bastion__workspace_info".to_string();
         assert_eq!(
-            arguments(&spec)[8..].join(" "),
+            arguments(&spec)[10..].join(" "),
             "--model sonnet --effort high --append-system-prompt start --mcp-config {} \
-             --allowedTools mcp__pitwall__workspace_info --resume abc"
+             --allowedTools mcp__bastion__workspace_info --resume abc"
         );
         assert!(!args.contains(&"-p".to_string()) && !args.contains(&"--replay-user-messages".to_string()));
     }
@@ -500,13 +544,13 @@ mod tests {
     fn e413_tools_off_and_subagents_come_before_resume() {
         let mut spec = spec("");
         spec.mcp_config = "{}".to_string();
-        spec.allowed_tools = "mcp__pitwall".to_string();
+        spec.allowed_tools = "mcp__bastion".to_string();
         spec.resume = "abc".to_string();
         spec.disallowed_tools = vec!["Bash".to_string(), "WebSearch".to_string()];
         spec.agents_json = r#"{"a":{"description":"d","prompt":"p"}}"#.to_string();
         assert_eq!(
-            arguments(&spec)[8..].join(" "),
-            "--append-system-prompt start --mcp-config {} --allowedTools mcp__pitwall \
+            arguments(&spec)[10..].join(" "),
+            "--append-system-prompt start --mcp-config {} --allowedTools mcp__bastion \
              --disallowedTools Bash,WebSearch --agents {\"a\":{\"description\":\"d\",\"prompt\":\"p\"}} --resume abc"
         );
         // None of them: no flag.
@@ -514,6 +558,47 @@ mod tests {
         spec.agents_json.clear();
         let args = arguments(&spec);
         assert!(!args.iter().any(|arg| arg == "--disallowedTools" || arg == "--agents"), "{args:?}");
+    }
+
+    #[test]
+    fn e1201_the_debug_flags_come_before_resume_and_only_with_a_file() {
+        let mut spec = spec("");
+        spec.agents_json = "{}".to_string();
+        spec.resume = "abc".to_string();
+        assert!(!arguments(&spec).iter().any(|arg| arg.starts_with("--debug")));
+        spec.debug_file = Some(PathBuf::from("/root/state/chats/c1/claude-4.txt"));
+        assert_eq!(
+            arguments(&spec)[10..].join(" "),
+            "--append-system-prompt start --agents {} --debug=hooks,mcp,startup \
+             --debug-file /root/state/chats/c1/claude-4.txt --resume abc"
+        );
+    }
+
+    /// CONTRACTS-12.md 9.6 (card E1203c): `ASK` says `default`, so the
+    /// owner's own `permissions.defaultMode` cannot make the chat run
+    /// unasked; `UNSPECIFIED` is `ASK`.
+    #[test]
+    fn e1203_auto_comes_right_after_the_prompt_tool_and_ask_says_default() {
+        let mut spec = spec("");
+        spec.model = "sonnet".to_string();
+        spec.resume = "abc".to_string();
+        let unspecified = arguments(&spec);
+        spec.approval_mode = pb::ApprovalMode::Ask;
+        let ask = arguments(&spec);
+        assert_eq!(unspecified, ask, "UNSPECIFIED is ASK");
+        assert_eq!(
+            ask[6..].join(" "),
+            "--permission-prompt-tool stdio --permission-mode default --model sonnet \
+             --append-system-prompt start --resume abc"
+        );
+        spec.approval_mode = pb::ApprovalMode::Auto;
+        let auto = arguments(&spec);
+        assert_eq!(
+            auto[6..].join(" "),
+            "--permission-prompt-tool stdio --permission-mode auto --model sonnet \
+             --append-system-prompt start --resume abc"
+        );
+        assert_eq!(auto.len(), ask.len());
     }
 
     #[tokio::test]
@@ -632,7 +717,7 @@ mod tests {
                 signal: None
             })
         );
-        assert!(started.elapsed() < pitwall_core::limits::TOOL_DRAIN + Duration::from_secs(3));
+        assert!(started.elapsed() < bastion_core::limits::TOOL_DRAIN + Duration::from_secs(3));
         // A stop after the end returns at once.
         tokio::time::timeout(Duration::from_secs(1), process.stop()).await.expect("stop");
     }

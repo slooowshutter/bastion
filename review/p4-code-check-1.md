@@ -7,7 +7,7 @@ Weights: **blocker** means part 4 cannot meet its done-when, or a boundary of se
 ## Findings
 
 ### 1. Blocker. A408 never wired in the engine question card or the nested chats (11.5, 11.6)
-- **Where:** `apple/MacApp/Sources/PitwallMacUI/Chat/ChatBlockViews.swift` and `Chat/ChatListView.swift` are unchanged, although card A408 lists them and its goal says "the engine question and the nested chats". `Chat/ChatController.swift:685-689` still sends only `.allowOnce` or `.deny`.
+- **Where:** `apple/MacApp/Sources/BastionMacUI/Chat/ChatBlockViews.swift` and `Chat/ChatListView.swift` are unchanged, although card A408 lists them and its goal says "the engine question and the nested chats". `Chat/ChatController.swift:685-689` still sends only `.allowOnce` or `.deny`.
 - **What is wrong:** nothing in `MacApp/Sources` uses `NestedRunRowView`, `EngineQuestionButtons`, `NestedRuns.ordered`, `parentChatID` or the `nested_run` event. I checked this with grep: no hit outside `NestedRunViews.swift`.
 - **Case:** a Claude chat calls `notion__search`, whose state is `ON`. The card shows the two old buttons, with no server name and no "Always", so `ALLOW_ALWAYS` can never be sent. A `run_agent` call shows no row "<agent> · <model> — <title>". The nested chat is not indented under its parent. "Started by …" is not shown anywhere. Done-when 1 ("Allow once" on the engine card, with the server shown) and done-when 4 ("the nested run shows in the app") cannot be done by hand as section 11 describes them.
 - **Change:** a new card (A408b) or a round 2 of A408 is needed:
@@ -17,7 +17,7 @@ Weights: **blocker** means part 4 cannot meet its done-when, or a boundary of se
   - The head of a nested chat says "Started by <parent title>", with a link back.
 
 ### 2. Major. The catcher takes a redirect with the wrong `state` when it comes before `redirect(forState:)` (8.5 rule 3)
-- **Where:** `apple/PitwallKit/Sources/PitwallKit/Tools/OAuthCatcher.swift:339-348` (`accept`) and `:169-174` (`waitForRedirect` returns `buffered` without comparing its state).
+- **Where:** `apple/BastionKit/Sources/BastionKit/Tools/OAuthCatcher.swift:339-348` (`accept`) and `:169-174` (`waitForRedirect` returns `buffered` without comparing its state).
 - **What is wrong:** while `expectedState` is `nil`, `accept` buffers any `GET /callback`, answers `200` and closes the listener. `McpLoginFlow.run` (`AppModel.swift:1123-1132`) calls `catcher.start()`, then `begin_mcp_login`, which runs discovery and registration over the network and takes seconds. Only after that does it call `redirect(forState:)`. During that window any local process, or a web page in the browser that requests `http://127.0.0.1:<port>/callback`, ends the login.
 - **Case (run):** in a standalone build of the file, `start()`, then `GET /callback?code=evil&state=not-the-flow` returned **200**. Then `redirect(forState: "the-real-state")` returned `state=not-the-flow code=evil`. The app would send `finish_mcp_login` with the wrong state. The engine refuses it (`INVALID_ARGUMENT`, and the flow stays), but the catcher is already closed, so the owner's real redirect finds no listener. The engine's constant-time state check means this is not an injection, but it does break the contract text "Another `state`: `400` and it keeps waiting".
 - **Change:** give the expected state before any request can be accepted. Either:
@@ -48,8 +48,8 @@ Weights: **blocker** means part 4 cannot meet its done-when, or a boundary of se
 
 ### 6. Major. On the device, requests are keyed by `request_id` alone, across hosts (14.4 rules 2 and 11; 15, "A device … cannot answer a request of another device")
 - **Where:**
-  - `apple/PitwallKit/Sources/PitwallKit/Tools/DeviceRequests.swift:116` (`running`), `:118` (`timers`), `:379-384` (`findCard` takes the first host that has the ID, in dictionary order) and `:265` (`answer(requestID:decision:)`).
-  - `apple/MacApp/Sources/PitwallMacUI/AppModel.swift:1079`, `:1635`, `:1638` (`deviceHosts[requestID] = hostID`, last writer wins), `:1672-1686` (`devicePanels[requestID]`) and `:1712`.
+  - `apple/BastionKit/Sources/BastionKit/Tools/DeviceRequests.swift:116` (`running`), `:118` (`timers`), `:379-384` (`findCard` takes the first host that has the ID, in dictionary order) and `:265` (`answer(requestID:decision:)`).
+  - `apple/MacApp/Sources/BastionMacUI/AppModel.swift:1079`, `:1635`, `:1638` (`deviceHosts[requestID] = hostID`, last writer wins), `:1672-1686` (`devicePanels[requestID]`) and `:1712`.
 - **What is wrong:** the contract does not fix the form of a device `request_id` (14.3 rule 4 says only "gets a `request_id`"; E415b is not merged). Two hosts can therefore send the same ID: two engines with a counter, or a taken-over host that reuses an ID.
 - **Case:** host A sends `r1` = `ls` and host B sends `r1` = another command.
   - `deviceHosts["r1"]` becomes B, so A's output goes to host B.
@@ -122,8 +122,8 @@ Found by a sub-agent; this is a gap in the contract.
 
 ### 18. Minor. Other small points that sub-agents found and I read
 - `store/src/tools.rs:168`: `now_ms` is thrown away, so `changed_ms` of a reset row keeps its old time. A rename onto an existing key fails with a raw `INTERNAL` (`:213-220`).
-- `agent/src/tools.rs:316-331`: OFF names are added for every family (10.3 says Claude), and `builtin:claude:mcp__pitwall__…` is not filtered.
-- `agent/src/hub.rs:459-460`: `[Pitwall cut this result: <n> bytes left out]` counts text only. An image of 300 KB gives `0 bytes left out`.
+- `agent/src/tools.rs:316-331`: OFF names are added for every family (10.3 says Claude), and `builtin:claude:mcp__bastion__…` is not filtered.
+- `agent/src/hub.rs:459-460`: `[Bastion cut this result: <n> bytes left out]` counts text only. An image of 300 KB gives `0 bytes left out`.
 - `hub.rs`: `step` refuses non-object `arguments` for `workspace_info`, where `handle` answers. 5.3 contradicts itself here.
 - `mcp_client.rs:461-465`: one line that is too large fails every waiting call, but 6.2 rule 5 says only the call it answers fails. The unit variant `TooLarge` cannot carry the `id`: a gap in the contract.
 - `cli/src/mcp.rs:116`: `read_until` holds a whole stdin line before the size check (inherited from E40).
@@ -174,7 +174,7 @@ Found by a sub-agent; this is a gap in the contract.
   - No `not_built`/`notBuilt` is left for these cards.
   - No `unwrap()` or `expect()` before `#[cfg(test)]` in the changed Rust files.
   - No `try!` or force unwrap in the changed Swift sources. The `fatalError` calls are all `init(coder:)`.
-  - No AppKit in PitwallKit.
+  - No AppKit in BastionKit.
 - **Test changes:**
   - `e416_device_run.rs` was changed, and the lead allowed it.
   - `A402ToolsDrawerTests.swift` was changed as card A402f allows.
@@ -182,14 +182,14 @@ Found by a sub-agent; this is a gap in the contract.
   - None of the new tests mocks what it tests.
 
 ## Checked by running
-- `cargo test -p pitwall-work e409_`: 8 acceptance + 4 unit tests ok. `e416_`: 14 + 2 ok.
-- `cargo test -p pitwall-net e407_`: 15 + 5 ok. `e408_`: 23 + 5 ok.
-- `cargo test -p pitwall-cli e405_`: 7 ok. `e409_`: 1 ok.
-- `cargo test -p pitwall-agent e403_`: 25 ok. `e404_`: 14 ok. `e406_`: 12 ok. Sub-agents also ran `e40_` (ok).
-- `cargo test -p pitwall-store e401_`: 12 ok. `e402_`: 10 ok.
-- `cargo test -p pitwall-core e409_`: 1 ok.
+- `cargo test -p bastion-work e409_`: 8 acceptance + 4 unit tests ok. `e416_`: 14 + 2 ok.
+- `cargo test -p bastion-net e407_`: 15 + 5 ok. `e408_`: 23 + 5 ok.
+- `cargo test -p bastion-cli e405_`: 7 ok. `e409_`: 1 ok.
+- `cargo test -p bastion-agent e403_`: 25 ok. `e404_`: 14 ok. `e406_`: 12 ok. Sub-agents also ran `e40_` (ok).
+- `cargo test -p bastion-store e401_`: 12 ok. `e402_`: 10 ok.
+- `cargo test -p bastion-core e409_`: 1 ok.
 - Sub-agents ran `clippy -D warnings` and `fmt --check` on the agent, cli and store crates: clean.
-- `swift test --package-path apple/PitwallKit` with the filters `a401_` (11), `a403_` (9), `a404_` (13), `a406_` (22), `a407_` (6): all passed.
+- `swift test --package-path apple/BastionKit` with the filters `a401_` (11), `a403_` (9), `a404_` (13), `a406_` (22), `a407_` (6): all passed.
 - `swift test --package-path apple/MacApp` with the filters `a402_` (16), `A402` (18), `a403_` (7), `a405_` (15), `a406_` (2), `a407_` (2), `a408_` (4): all passed.
 - Experiments, with the results given in findings 2 to 5 and 7 to 8:
   - the catcher with an early wrong state;

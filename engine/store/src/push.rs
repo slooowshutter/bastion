@@ -5,7 +5,7 @@
 //! `pb::PushEnvironment::Sandbox` or `Production`. `UNSPECIFIED` is never
 //! stored.
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use rusqlite::params;
 use rusqlite::types::Value;
 

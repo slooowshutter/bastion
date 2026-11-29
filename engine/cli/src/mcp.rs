@@ -1,28 +1,28 @@
-//! Card E40. `pitwall mcp --chat <chat_id>`: the program that an agent
+//! Card E40. `bastion mcp --chat <chat_id>`: the program that an agent
 //! starts as a stdio MCP server. It only carries lines between the agent
 //! and the tool hub of the engine (CONTRACTS-3.md section 16.1, and
 //! CONTRACTS-4.md 5.5 for the calls side by side).
 //!
 //! ```text
-//! claude ──stdio── pitwall mcp --chat <chat_id> ──local socket── engine (the hub)
+//! claude ──stdio── bastion mcp --chat <chat_id> ──local socket── engine (the hub)
 //! ```
 //!
-//! The command line (`pitwall.rs`, the lead) connects to the engine with
+//! The command line (`bastion.rs`, the lead) connects to the engine with
 //! `tool::connect`, calls `run` with its stdin and stdout, prints an `Err`
 //! on stderr and then ends with the exit status 1.
 
 use std::collections::HashMap;
 use std::time::Instant;
 
-use pitwall_core::limits::{AGENT_STOP_WAIT, HUB_CALLS_MAX, HUB_MESSAGE_MAX_BYTES, PING_INTERVAL};
-use pitwall_net::client::{Client, ClientError, Incoming};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::message::encode_client;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
+use bastion_core::limits::{AGENT_STOP_WAIT, HUB_CALLS_MAX, HUB_MESSAGE_MAX_BYTES, PING_INTERVAL};
+use bastion_net::client::{Client, ClientError, Incoming};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::message::encode_client;
+use bastion_protocol::pb;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The line that `run` writes for a line of its input that it does not

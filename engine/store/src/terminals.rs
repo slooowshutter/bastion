@@ -142,7 +142,8 @@ const UPSERT_TERMINAL: &str = "INSERT INTO terminal \
 impl Store {
     /// Every terminal, in the order of `created_ms`, then of the ID.
     pub fn terminals(&self) -> Result<Vec<TerminalRow>> {
-        let mut statement = self.conn().prepare(SELECT_TERMINALS)?;
+        // Cached, as the writes below: each write of the registry runs them.
+        let mut statement = self.conn().prepare_cached(SELECT_TERMINALS)?;
         let rows = statement.query_map([], |row| {
             Ok(RawTerminal {
                 terminal_id: row.get(0)?,
@@ -175,42 +176,63 @@ impl Store {
         let state = if terminal.running { "running" } else { "exited" };
         let what = format!("terminal {}", terminal.terminal_id);
         self.conn()
-            .execute(
-                UPSERT_TERMINAL,
-                params![
-                    terminal.terminal_id,
-                    terminal.workspace_id,
-                    terminal.name,
-                    terminal.folder,
-                    i64::from(terminal.folder_private),
-                    terminal.git_login_id,
-                    i64::from(terminal.cols),
-                    i64::from(terminal.rows),
-                    created_ms,
-                    i64::from(terminal.restarts),
-                    state,
-                    i64::from(terminal.pid),
-                    pid_start,
-                ],
-            )
+            .prepare_cached(UPSERT_TERMINAL)?
+            .execute(params![
+                terminal.terminal_id,
+                terminal.workspace_id,
+                terminal.name,
+                terminal.folder,
+                i64::from(terminal.folder_private),
+                terminal.git_login_id,
+                i64::from(terminal.cols),
+                i64::from(terminal.rows),
+                created_ms,
+                i64::from(terminal.restarts),
+                state,
+                i64::from(terminal.pid),
+                pid_start,
+            ])
             .map_err(|error| sqlite_error(error, &what))?;
         Ok(())
     }
 
     /// Removes the row. A terminal that is not there is no error.
     pub fn remove_terminal(&self, terminal_id: &str) -> Result<()> {
-        self.conn().execute("DELETE FROM terminal WHERE terminal_id = ?1", [terminal_id])?;
+        self.conn()
+            .prepare_cached("DELETE FROM terminal WHERE terminal_id = ?1")?
+            .execute([terminal_id])?;
+        Ok(())
+    }
+
+    /// Makes the table hold exactly `terminals`, and stores each of
+    /// `results` (`command_id`, `at_ms`, the bytes) as `store_result` does,
+    /// in one transaction. A row that is the same already is not written.
+    pub fn sync_terminals(&self, terminals: &[TerminalRow], results: &[(String, u64, Vec<u8>)]) -> Result<()> {
+        let transaction = self.conn().unchecked_transaction()?;
+        let old = self.terminals()?;
+        for terminal in terminals.iter().filter(|terminal| !old.contains(terminal)) {
+            self.put_terminal(terminal)?;
+        }
+        for gone in old
+            .iter()
+            .filter(|row| !terminals.iter().any(|terminal| terminal.terminal_id == row.terminal_id))
+        {
+            self.remove_terminal(&gone.terminal_id)?;
+        }
+        for (command_id, at_ms, result) in results {
+            self.store_result(command_id, *at_ms, result)?;
+        }
+        transaction.commit()?;
         Ok(())
     }
 
     /// The stored result of a command: the bytes of its `CommandResult`.
     /// `None` when there is none, or when it is older than `ttl_ms` at `now_ms`.
     pub fn stored_result(&self, command_id: &str, now_ms: u64, ttl_ms: u64) -> Result<Option<Vec<u8>>> {
-        let found = self.conn().query_row(
-            "SELECT at_ms, result FROM command_result WHERE command_id = ?1",
-            [command_id],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
-        );
+        let found = self
+            .conn()
+            .prepare_cached("SELECT at_ms, result FROM command_result WHERE command_id = ?1")?
+            .query_row([command_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)));
         match found {
             Ok((at_ms, result)) => {
                 let at_ms = to_u64(at_ms, "at_ms")?;
@@ -229,10 +251,9 @@ impl Store {
     /// Stores a result. A second call with the same ID keeps the first result.
     pub fn store_result(&self, command_id: &str, at_ms: u64, result: &[u8]) -> Result<()> {
         let at_ms = into_i64(at_ms, "at_ms")?;
-        self.conn().execute(
-            "INSERT OR IGNORE INTO command_result (command_id, at_ms, result) VALUES (?1, ?2, ?3)",
-            params![command_id, at_ms, result],
-        )?;
+        self.conn()
+            .prepare_cached("INSERT OR IGNORE INTO command_result (command_id, at_ms, result) VALUES (?1, ?2, ?3)")?
+            .execute(params![command_id, at_ms, result])?;
         Ok(())
     }
 
@@ -309,7 +330,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     fn store() -> Store {
         Store::open_in_memory(1_000).expect("open")
@@ -371,6 +392,36 @@ mod tests {
         // The same line for the prune: exactly the limit keeps it.
         assert_eq!(store.prune_results(1_500, 500).expect("prune at the limit"), 0);
         assert_eq!(store.prune_results(1_501, 500).expect("prune past the limit"), 1);
+    }
+
+    #[test]
+    fn e18_sync_terminals_writes_only_what_changed() {
+        let store = store();
+        let (kept, changed, gone) = (terminal(&new_id(), 1_000), terminal(&new_id(), 2_000), terminal(&new_id(), 3_000));
+        for row in [&kept, &changed, &gone] {
+            store.put_terminal(row).expect("put");
+        }
+        let mut now = changed.clone();
+        now.cols = 90;
+        let added = terminal(&new_id(), 4_000);
+        let result = (new_id(), 5_000u64, vec![1u8, 2]);
+
+        let before = store.conn().total_changes();
+        store
+            .sync_terminals(&[kept.clone(), now.clone(), added.clone()], std::slice::from_ref(&result))
+            .expect("sync");
+        // One update, one insert, one delete and one result: the same row is not written.
+        assert_eq!(store.conn().total_changes() - before, 4);
+        assert_eq!(store.terminals().expect("list"), [kept.clone(), now.clone(), added.clone()]);
+        assert_eq!(store.stored_result(&result.0, 5_000, 10).expect("read"), Some(vec![1, 2]));
+
+        // The same again changes nothing, and a stored result keeps its first bytes.
+        let before = store.conn().total_changes();
+        store
+            .sync_terminals(&[kept, now, added], &[(result.0.clone(), 6_000, vec![9])])
+            .expect("again");
+        assert_eq!(store.conn().total_changes() - before, 0);
+        assert_eq!(store.stored_result(&result.0, 5_000, 10).expect("read"), Some(vec![1, 2]));
     }
 
     #[test]

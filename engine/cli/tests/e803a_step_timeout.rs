@@ -11,18 +11,18 @@ mod machine_fakes;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use bastion_cli::machine_install::{InstallArgs, install_within};
+use bastion_cli::machine_ssh::MachineArgs;
+use bastion_core::BUILD;
+use bastion_core::limits::{MACHINE_STEP_TIMEOUT, MACHINE_TURN_WAIT};
 use machine_fakes::{FakeMachine, NAME, client_status, gone_soon, linux_lines, script, temp};
-use pitwall_cli::machine_install::{InstallArgs, install_within};
-use pitwall_cli::machine_ssh::MachineArgs;
-use pitwall_core::BUILD;
-use pitwall_core::limits::{MACHINE_STEP_TIMEOUT, MACHINE_TURN_WAIT};
 
 /// A folder for `--programs` with the programs of a Linux arm64 machine.
 fn programs_folder(top: &Path) -> PathBuf {
     let folder = top.join("programs/linux-arm64");
     std::fs::create_dir_all(&folder).expect("folder");
-    script(&folder.join("pitwalld"), "exit 0");
-    script(&folder.join("pitwall"), "exit 0");
+    script(&folder.join("bastiond"), "exit 0");
+    script(&folder.join("bastion"), "exit 0");
     std::fs::write(folder.join("BUILD"), format!("{BUILD}\n")).expect("write BUILD");
     top.join("programs")
 }
@@ -67,7 +67,7 @@ async fn e803a_step_timeout() {
     let dir = temp();
     let fake = machine(dir.path());
     fake.hang("install");
-    let tool = dir.path().join("pitwall");
+    let tool = dir.path().join("bastion");
     let (mut out, mut log) = (Vec::new(), Vec::new());
     let started = Instant::now();
     let passed = install_within(

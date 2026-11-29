@@ -1,6 +1,6 @@
 # A902 report: the dock in AppKit, a spike
 
-Date: 17 Nov 2026. Package: `apple/DockSpike` (AppKit, Foundation, PitwallKit by path; no new dependency).
+Date: 17 Nov 2026. Package: `apple/DockSpike` (AppKit, Foundation, BastionKit by path; no new dependency).
 
 Short answer: a VS Code style dock in AppKit is our own code of about 1,600 lines, and it is not risky. The model and the drag took the time I expected. The look took longest, because CSS `box-shadow`, tab sizes and the hover rules of the web each need care in AppKit. What the spike skips (real panels as views, keyboard, VoiceOver, motion) is about as much work again.
 
@@ -43,7 +43,7 @@ I compared each picture with the web's (`v11-wide`, `-drag-right`, `-drag-bottom
 - **The hidden close button.** On the web a tab not in front has its close button at opacity 0: it takes no room and catches no click until hovered. My first version counted a press there as a close, which broke the drag of a short tab such as "Files". A test caught it.
 - **Activation.** I first brought a tab forward on the press. Dockview does it on the click, so dragging a background tab leaves the group as it was. Seen only by comparing pictures.
 - **`layout` is taken.** `NSView.layout()` clashes with a property `layout`: the dock's model is `model`.
-- **Geometry in the model** needs `CoreGraphics` for `CGRect`. That is fine for PitwallKit (it is on iOS too), and rule 9 forbids only AppKit.
+- **Geometry in the model** needs `CoreGraphics` for `CGRect`. That is fine for BastionKit (it is on iOS too), and rule 9 forbids only AppKit.
 - **Offscreen events.** `NSWindow.sendEvent` would try to make an offscreen window key. `Pointer` does what the window does instead: it hit-tests the frame view and sends the drags and the release to the view that got the press, as `A41ClickTests` in the Mac app already does.
 - **Differently in the real card:** keep sizes of the side columns in points, not fractions, so a wider window grows the chats and not the sides (VS Code and Dockview do this); bring back the tab used before on close (most recently used), not the neighbor; and host each panel as a real `NSView` moved between groups, never rebuilt, so a terminal keeps its state. That last one is the biggest part the spike does not touch.
 
@@ -66,7 +66,7 @@ I compared each picture with the web's (`v11-wide`, `-drag-right`, `-drag-bottom
 
 In this order, each one with tests and pictures in the kept themes:
 
-1. **The dock model in PitwallKit**: `Layout` from this spike, plus sides in points, most recently used on close, edges of the whole dock, a versioned saved format per workspace. Plain values, Sonnet can build it. 1 day.
+1. **The dock model in BastionKit**: `Layout` from this spike, plus sides in points, most recently used on close, edges of the whole dock, a versioned saved format per workspace. Plain values, Sonnet can build it. 1 day.
 2. **The dock view**: groups, tab bars in all six shapes, sashes, maximize, the "+", panels hosted as real views (empty tabs with their titles, as step 2 asks). 2 days.
 3. **The tab drag**: targets, highlight, the lifted tab, Escape, drops on the edges of the whole dock, the event tests. 1 day.
 4. **Saving and reset**: per workspace, a bad file logged and replaced, "Reset the layout" in the "+" menu and the Dev menu, the pictures `-reset` and `-reloaded`. Half a day; it can join card 1.
@@ -91,5 +91,5 @@ Each is a named constant in one place, `Metrics` in `Sources/DockUI/Look.swift`,
 
 - The three window buttons in the pictures are grey: an offscreen window of an app that is not active draws them so. Making the window or the app claim to be active did not change them, so they stay grey. A window on the screen has its own, in color.
 - I did not open the program on the screen (the rule for this run: never take the screen). The window, its menu, the hover states, the cursor over sashes and the "+" menu are built but seen only through tests and pictures.
-- A clean build of the package also builds PitwallKit, which prints one warning of its own (`Tools/OAuthCatcher.swift:410`, a Sendable capture). DockSpike's own code builds with no warning. I did not touch PitwallKit.
+- A clean build of the package also builds BastionKit, which prints one warning of its own (`Tools/OAuthCatcher.swift:410`, a Sendable capture). DockSpike's own code builds with no warning. I did not touch BastionKit.
 - The theme faces (Geist for Cursor, Newsreader for Clay's headlines) are not bundled: the spike uses the system font everywhere.

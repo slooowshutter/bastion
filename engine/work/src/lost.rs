@@ -11,10 +11,10 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{LOST_LIST_BYTES, LOST_LIST_MAX, REBUILD_FOLDERS};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{LostChoice, LostWhy};
+use bastion_core::EngineError;
+use bastion_core::limits::{LOST_LIST_BYTES, LOST_LIST_MAX, REBUILD_FOLDERS};
+use bastion_protocol::pb;
+use bastion_protocol::pb::{LostChoice, LostWhy};
 use prost::Message;
 
 use crate::copy::matches;
@@ -197,7 +197,7 @@ pub fn entries(worktree: &Path, main: &Path, settings: &pb::ProjectSettings, pri
         // Only here: a folder that git ignores and that has the name of a
         // build folder is made again. A file that git shows as its own
         // work is never left out for a name.
-        if bare == b".context" || name.starts_with(b".pitwall-write-") || rebuilt(bare, settings) {
+        if bare == b".context" || name.starts_with(b".bastion-write-") || rebuilt(bare, settings) {
             continue;
         }
         let text = std::str::from_utf8(bare).ok();
@@ -644,7 +644,7 @@ mod tests {
         write(&worktree.join("build/out/o.bin"), "12345");
         write(&worktree.join("build/out/p.bin"), "123");
         write(&worktree.join("top.log"), "log");
-        write(&worktree.join(".pitwall-write-123"), "half");
+        write(&worktree.join(".bastion-write-123"), "half");
         write(&worktree.join("node_modules/m/i.js"), "js");
         write(&worktree.join("pkg/node_modules/m/i.js"), "js");
         write(&worktree.join("pkg/gen/x"), "x");
@@ -665,7 +665,7 @@ mod tests {
             "! .env",
             "! .env.new",
             "! .env.same",
-            "! .pitwall-write-123",
+            "! .bastion-write-123",
             "! build/",
             "! data",
             "! gone.log",

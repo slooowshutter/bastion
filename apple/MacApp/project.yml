@@ -1,10 +1,10 @@
 # XcodeGen file of the Mac app (ARCHITECTURE.md section 3). The code is in
 # the Swift package beside it. This file only wraps the program in an app
 # bundle and puts the two engine programs inside.
-#   xcodegen generate && xcodebuild -scheme Pitwall build
-name: Pitwall
+#   xcodegen generate && xcodebuild -scheme Bastion build
+name: Bastion
 options:
-  bundleIdPrefix: dev.pitwall
+  bundleIdPrefix: com.marclamy.bastion
   deploymentTarget:
     macOS: "14.0"
   createIntermediateGroups: true
@@ -20,14 +20,14 @@ settings:
     CODE_SIGN_STYLE: Manual
     ENABLE_HARDENED_RUNTIME: NO
 targets:
-  Pitwall:
+  Bastion:
     type: application
     platform: macOS
     sources:
-      - path: Sources/PitwallApp
+      - path: Sources/BastionApp
     dependencies:
       - package: MacApp
-        product: PitwallMacUI
+        product: BastionMacUI
     info:
       path: Info.plist
       properties:
@@ -49,9 +49,9 @@ targets:
           NSAllowsArbitraryLoads: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.mac
-        PRODUCT_NAME: Pitwall
-        # Sources/PitwallApp/AppIcon.icon (Icon Composer): the Bastion mark of
+        PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion.mac
+        PRODUCT_NAME: Bastion
+        # Sources/BastionApp/AppIcon.icon (Icon Composer): the Bastion mark of
         # design/brand on its dark tile, as the iPhone icon. actool also makes
         # the flat icon for macOS 14 and 15.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -62,19 +62,28 @@ targets:
           set -e
           bin="${SRCROOT}/../../engine/target/release"
           # Not in MacOS: on a disk that does not tell upper case from lower
-          # case, the tool `pitwall` would replace the program `Pitwall`.
+          # case, the tool `bastion` would replace the program `Bastion`.
           dest="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
           mkdir -p "$dest"
-          for program in pitwalld pitwall; do
+          # The certificate of deploy/signing-keychain.sh, when this Mac has
+          # it, keeps macOS's privacy grants of the local engine from one
+          # build to the next. Else (CI) ad-hoc.
+          keychain="$HOME/Library/Keychains/bastion-signing.keychain-db"
+          for program in bastiond bastion; do
             if [ -x "$bin/$program" ]; then
               cp -f "$bin/$program" "$dest/$program"
-              codesign --force --sign - "$dest/$program"
+              if [ -f "$keychain" ]; then
+                security unlock-keychain -p "" "$keychain"
+                codesign --force --sign "Bastion Engine Signing" --identifier "com.marclamy.bastion.$program" --timestamp=none "$dest/$program"
+              else
+                codesign --force --sign - "$dest/$program"
+              fi
             else
               echo "warning: $bin/$program is not built. Local terminals need it: cargo build --release"
             fi
           done
 schemes:
-  Pitwall:
+  Bastion:
     build:
       targets:
-        Pitwall: all
+        Bastion: all

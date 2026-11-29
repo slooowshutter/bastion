@@ -31,10 +31,10 @@ cleanup() {
 trap cleanup EXIT
 cleanup
 
-(cd "$repo/engine" && cargo build -q -p pitwall-cli)
+(cd "$repo/engine" && cargo build -q -p bastion-cli)
 mkdir -p "$top/bin" "$root" "$top/home"
-cp "$repo/engine/target/debug/pitwalld" "$repo/engine/target/debug/pitwall" "$top/bin/"
-tool() { "$top/bin/pitwall" --root "$root" "$@"; }
+cp "$repo/engine/target/debug/bastiond" "$repo/engine/target/debug/bastion" "$top/bin/"
+tool() { "$top/bin/bastion" --root "$root" "$@"; }
 has() { grep "$@" > /dev/null; }
 passed=()
 fail() {
@@ -43,7 +43,7 @@ fail() {
     echo "--- the chat:"
     tool chat read "$chat" 2>&1 | cut -c1-240 | tail -40 || true
     echo "--- the log of the engine:"
-    grep -v "pitwall_net::conn" "$root/state/pitwalld.log" | tail -25 | cut -c1-300 || true
+    grep -v "bastion_net::conn" "$root/state/bastiond.log" | tail -25 | cut -c1-300 || true
     exit 1
 }
 ok() { passed+=("$1"); echo "ok    $1"; }
@@ -58,7 +58,7 @@ wait_for() { # what, seconds, command...
     done
 }
 start_engine() {
-    SHELL=/bin/sh "$top/bin/pitwalld" --role local --root "$root" &
+    SHELL=/bin/sh "$top/bin/bastiond" --role local --root "$root" &
     engine=$!
     wait_for "the start of the engine" 20 tool term list
 }
@@ -85,8 +85,8 @@ workspace="$(tool workspace create "$project")"
 ready() { tool workspace list | has "^$workspace  *ready"; }
 wait_for "a ready workspace" 30 ready
 if [ "$account" != a ]; then
-    org="$(sqlite3 "$root/state/pitwall.db" "select organization_id from project where project_id='$project'")"
-    sqlite3 "$root/state/pitwall.db" "insert into agent_account values ('$(uuidgen | tr A-Z a-z)', '$org', 'claude', '$account', 1)"
+    org="$(sqlite3 "$root/state/bastion.db" "select organization_id from project where project_id='$project'")"
+    sqlite3 "$root/state/bastion.db" "insert into agent_account values ('$(uuidgen | tr A-Z a-z)', '$org', 'claude', '$account', 1)"
 fi
 chat="$(tool chat new "$workspace" --model haiku --account "$account")"
 n=0
@@ -171,9 +171,9 @@ fi
 
 if want hub; then
 # 7. The tool hub.
-tool chat send "$chat" "Call the tool workspace_info of the MCP server pitwall, then reply with the branch name that it gives, and nothing else." > /dev/null
+tool chat send "$chat" "Call the tool workspace_info of the MCP server bastion, then reply with the branch name that it gives, and nothing else." > /dev/null
 n=$((n + 1)); wait_for "turn $n" 120 turns_done $n
-tool chat read "$chat" | has "mcp__pitwall__workspace_info" || fail "hub: the agent did not call workspace_info"
+tool chat read "$chat" | has "mcp__bastion__workspace_info" || fail "hub: the agent did not call workspace_info"
 tool chat read "$chat" | has "approval_requested.*workspace_info" && fail "hub: workspace_info asked the owner"
 branch="$(git -C "$root/w/$workspace" branch --show-current)"
 tool chat read "$chat" | grep assistant_text | tail -1 | has "$branch" || fail "hub: the answer does not name the branch $branch"
@@ -200,14 +200,14 @@ fi
 if want hub-outside; then
 # 10. A tool of an outside server through the hub (CONTRACTS-4.md sections
 # 5, 9 and 20 item 1; card E418): the server echo of tests/p4/echo_mcp.py
-# over stdio, its tool say as mcp__pitwall__echo__say. The device cli cannot
+# over stdio, its tool say as mcp__bastion__echo__say. The device cli cannot
 # answer an engine question ("Use the app."), so: (a) the state "on" gives
 # one card and nothing runs without an answer; (b) the state "always", the
 # row that the owner's "Always" writes, runs the tool once with no card.
 # The same case for Codex and OpenCode is in their suites
 # (contract-suite-codex.sh, contract-suite-acp.sh; card E417).
 echo_log="$top/echo.log"
-db="$root/state/pitwall.db"
+db="$root/state/bastion.db"
 calls() { if [ -f "$echo_log" ]; then grep -c '"tools/call"' "$echo_log" || true; else echo 0; fi; }
 lists() { if [ -f "$echo_log" ]; then grep -c '"tools/list"' "$echo_log" || true; else echo 0; fi; }
 cards() { tool chat read "$chat" | grep -c approval_requested || true; }
@@ -224,12 +224,12 @@ stored() { [ "$(sqlite3 "$db" "select hub_name from mcp_tool where tool = 'say'"
 wait_for "hub-outside: echo__say in the store" 30 stored
 # (a)
 before="$(cards)"
-tool chat send "$chat" "Call the tool echo__say of the MCP server pitwall with the text quince-41. Then reply with what it answered, and nothing else." > /dev/null
-hub_card() { tool chat read "$chat" | grep approval_requested | has "mcp__pitwall__echo__say"; }
+tool chat send "$chat" "Call the tool echo__say of the MCP server bastion with the text quince-41. Then reply with what it answered, and nothing else." > /dev/null
+hub_card() { tool chat read "$chat" | grep approval_requested | has "mcp__bastion__echo__say"; }
 wait_for "the card of echo__say" 120 hub_card
 sleep 3
 [ "$(cards)" = $((before + 1)) ] || fail "hub-outside: not one card for one call ($(( $(cards) - before )))"
-req="$(tool chat read "$chat" | grep approval_requested | grep "mcp__pitwall__echo__say" | tail -1 | grep -oE 'hub-[0-9a-f-]{36}' | head -1)"
+req="$(tool chat read "$chat" | grep approval_requested | grep "mcp__bastion__echo__say" | tail -1 | grep -oE 'hub-[0-9a-f-]{36}' | head -1)"
 [ -n "$req" ] || fail "hub-outside: the card is not a question of the engine (no hub- request ID)"
 refused="$(tool chat allow "$chat" "$req" 2>&1 || true)"
 printf '%s\n' "$refused" | has "Use the app." || fail "hub-outside: the device cli answered an engine question"
@@ -245,10 +245,10 @@ sqlite3 "$db" "insert or replace into tool_state (organization_id, workspace_id,
 start_engine
 wait_for "the server echo again after the restart" 30 listed 2
 before="$(cards)"
-tool chat send "$chat" "Call the tool echo__say of the MCP server pitwall with the text quince-42. Then reply with what it answered, and nothing else." > /dev/null
+tool chat send "$chat" "Call the tool echo__say of the MCP server bastion with the text quince-42. Then reply with what it answered, and nothing else." > /dev/null
 n=$((n + 1)); wait_for "turn $n" 120 turns_done $n
 [ "$(cards)" = "$before" ] || fail "hub-outside: a card came for a tool that is always allowed"
-tool chat read "$chat" | grep item_completed | has "tool_call  mcp__pitwall__echo__say completed.*quince-42" || fail "hub-outside: the call of echo__say did not complete with its text"
+tool chat read "$chat" | grep item_completed | has "tool_call  mcp__bastion__echo__say completed.*quince-42" || fail "hub-outside: the call of echo__say did not complete with its text"
 [ "$(calls)" = 1 ] || fail "hub-outside: the server got $(calls) calls, not 1"
 grep '"tools/call"' "$echo_log" | has -E '"name": ?"say"' || fail "hub-outside: the server did not get its own tool name"
 tool chat read "$chat" | grep assistant_text | tail -1 | has "quince-42" || fail "hub-outside: the answer does not hold quince-42"
@@ -257,5 +257,5 @@ fi
 
 echo "--- frames with no rule (raw):"
 tool chat raw "$chat" | awk '{print $2}' | sort | uniq -c | sort -rn | head -10 || true
-sqlite3 -readonly "$root/state/pitwall.db" "select 'total cost USD', round(sum(cost_reported_usd), 4) from usage_turn" || true
+sqlite3 -readonly "$root/state/bastion.db" "select 'total cost USD', round(sum(cost_reported_usd), 4) from usage_turn" || true
 echo "CONTRACT SUITE PASSED: ${passed[*]}"

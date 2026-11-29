@@ -7,19 +7,20 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bastion_core::{EngineError, limits};
+use bastion_protocol::commands::Answerer;
+use bastion_protocol::frame;
+use bastion_protocol::ids::StreamName;
+use bastion_protocol::message::{ClientFrame, decode_client, encode_host};
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self, ErrorCode};
+use bastion_term::registry::{Caller, Registry, TalkEvents, TalkInput, TalkLetGo, TalkOut};
+use bastion_term::resume;
+use bastion_term::session::TerminalSession;
 use bytes::Bytes;
 use futures_util::FutureExt;
-use pitwall_core::{EngineError, limits};
-use pitwall_protocol::frame;
-use pitwall_protocol::ids::StreamName;
-use pitwall_protocol::message::{ClientFrame, decode_client, encode_host};
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self, ErrorCode};
-use pitwall_term::registry::{Caller, Registry};
-use pitwall_term::resume;
-use pitwall_term::session::TerminalSession;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -88,6 +89,28 @@ struct Subscription {
     task: JoinHandle<()>,
     /// Set for a `term:` stream: where input of this handle goes.
     session: Option<TerminalSession>,
+    /// Set for a `talk:` stream: where `talk_audio` of this handle goes.
+    talk: Option<TalkLink>,
+}
+
+/// The connection's hold on a talk that runs in the upper engine
+/// (CONTRACTS-11.md 3.1). The talk owns its end; this says why the
+/// connection let go: `unsubscribe` is Stop, the end of the connection is a
+/// lost phone, or the engine stopping. After `unsubscribe` the phone gets no
+/// `ended`: it took Stop as the end.
+struct TalkLink {
+    mic: mpsc::Sender<Vec<u8>>,
+    let_go: oneshot::Sender<TalkLetGo>,
+}
+
+impl Subscription {
+    /// Ends the subscription; a talk learns why before its handle goes.
+    fn end(self, why: Option<TalkLetGo>) {
+        if let (Some(talk), Some(why)) = (self.talk, why) {
+            let _ = talk.let_go.send(why);
+        }
+        self.task.abort();
+    }
 }
 
 /// Serves one connection until it ends: waits for `hello`, answers `welcome`
@@ -126,8 +149,11 @@ pub async fn serve_from<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer_info:
         via,
     };
     let end = run(&mut rx, &outbox, &commands, start, host, &mut subscriptions, caller_tx).await;
+    // A talk of this connection ends with it: as `engine_stopped` when the
+    // engine stops, else the phone is lost (CONTRACTS-11.md 3.5).
+    let engine_stops = matches!(&end, Err(error) if error.code == ErrorCode::ShuttingDown);
     for (_, subscription) in subscriptions.live.drain() {
-        subscription.task.abort();
+        subscription.end(engine_stops.then_some(TalkLetGo::EngineStopped));
     }
     // The commands that wait still run, but nobody waits for their results.
     drop(commands);
@@ -196,12 +222,24 @@ async fn command_loop(host: Host, caller: oneshot::Receiver<(Caller, u32)>, mut 
             send_result(&outbox, refused, version).await;
             continue;
         }
+        // Part 20 (CONTRACTS-8.md 20.1): only the connections know which
+        // device is connected from where. A test runs beside.
+        if matches!(command.body, Some(Body::ReadTailnet(_) | Body::TestLink(_))) {
+            let (links, devices, outbox, caller) = (host.devices.links().clone(), host.devices.clone(), outbox.clone(), caller.clone());
+            tokio::spawn(async move {
+                let result = links.execute(command, &caller, &devices).await;
+                send_result(&outbox, result, version).await;
+            });
+            continue;
+        }
         // The commands of an approver run here, before the upper engine
         // (CONTRACTS-7.md 8.1).
-        if matches!(
-            command.body,
-            Some(Body::BeginPairing(_) | Body::EndPairing(_) | Body::AnswerPair(_))
-        ) {
+        if command
+            .body
+            .as_ref()
+            .map(Body::rule)
+            .is_some_and(|rule| rule.answerer == Answerer::Connection)
+        {
             let command_id = command.command_id.clone();
             let result = match guarded(pair_answer::execute(command, &caller, &host.name, &host.devices, &host.registry)).await {
                 Ok(result) => result,
@@ -355,6 +393,20 @@ async fn run<R: CarrierRx>(
     // The command loop ends at once when it is gone, and then nothing waits.
     let _ = caller_tx.send((caller.clone(), version));
     send(outbox, FromHost::Welcome(welcome(&host, version))).await?;
+    // Part 20 (CONTRACTS-8.md 20.3): a device over the tailnet can have its
+    // link tested, with probes when its `hello` asked for them. After the
+    // `welcome`: a probe before it would break the handshake of the app.
+    let _joined = match (via, start.peer.address) {
+        (Via::Tailnet, Some(address)) => {
+            let echoes = hello.echoes && version >= 2;
+            Some(
+                host.devices
+                    .links()
+                    .join(caller.connection, address, &caller.device_id, echoes, outbox),
+            )
+        }
+        _ => None,
+    };
     for subscribe in resume {
         subscribe_to(subscribe, &host, &caller, version, outbox, subscriptions).await?;
     }
@@ -481,7 +533,7 @@ async fn serve_ready<R: CarrierRx>(
                 Some(FromClient::Subscribe(subscribe)) => subscribe_to(subscribe, host, caller, version, outbox, subscriptions).await?,
                 Some(FromClient::Unsubscribe(unsubscribe)) => {
                     if let Some(subscription) = u16::try_from(unsubscribe.handle).ok().and_then(|h| subscriptions.live.remove(&h)) {
-                        subscription.task.abort();
+                        subscription.end(Some(TalkLetGo::Stopped));
                     }
                 }
                 Some(FromClient::Command(command)) => {
@@ -495,6 +547,20 @@ async fn serve_ready<R: CarrierRx>(
                 Some(FromClient::PairRequest(_) | FromClient::KeyProof(_) | FromClient::PairCancel(_)) => {
                     return Err(bad_frame("a frame of a handshake after welcome"));
                 }
+                // Part 11 (CONTRACTS-11.md 3.3): to the talk of its handle.
+                // An unknown handle drops it, and so does a full queue: this
+                // loop never waits for a talk.
+                Some(FromClient::TalkAudio(audio)) => {
+                    let talk = u16::try_from(audio.handle)
+                        .ok()
+                        .and_then(|handle| subscriptions.live.get(&handle))
+                        .and_then(|subscription| subscription.talk.as_ref());
+                    if let Some(talk) = talk {
+                        let _ = talk.mic.try_send(audio.pcm);
+                    }
+                }
+                // Part 20 (CONTRACTS-8.md 20.3): to the test that waits for it.
+                Some(FromClient::SpeedEcho(echo)) => host.devices.links().echoed(caller.connection, echo.id),
                 None => return Err(bad_frame("a message with no body")),
             },
         }
@@ -541,14 +607,17 @@ async fn subscribe_to(
         StreamName::Host => Subscription {
             task: tokio::spawn(host_stream(host.registry.clone(), handle, version, outbox.clone())),
             session: None,
+            talk: None,
         },
         StreamName::Device => Subscription {
             task: tokio::spawn(device_stream(host.registry.clone(), caller.clone(), handle, outbox.clone())),
             session: None,
+            talk: None,
         },
         StreamName::Git(id) => Subscription {
-            task: tokio::spawn(git_stream(host.registry.clone(), id, handle, outbox.clone())),
+            task: tokio::spawn(git_stream(host.registry.clone(), id, handle, version, outbox.clone())),
             session: None,
+            talk: None,
         },
         StreamName::Session(id) => Subscription {
             task: tokio::spawn(session_stream(
@@ -560,6 +629,7 @@ async fn subscribe_to(
                 outbox.clone(),
             )),
             session: None,
+            talk: None,
         },
         StreamName::Terminal(id) => {
             let Some(session) = host.registry.session(&id) else {
@@ -589,6 +659,36 @@ async fn subscribe_to(
             Subscription {
                 task,
                 session: Some(session),
+                talk: None,
+            }
+        }
+        // Part 11 (CONTRACTS-11.md 3.1): one part of a talk, from an app
+        // device on protocol 2. The upper engine runs it.
+        StreamName::Talk(talk_id) => {
+            // An agent on the host can speak as `cli` (CONTRACTS-10.md 2.2).
+            if caller.device_id == CLI_DEVICE_ID {
+                return send(outbox, refuse(EngineError::new(ErrorCode::FailedPrecondition, "Use the app."))).await;
+            }
+            if version < 2 {
+                return send(outbox, refuse(EngineError::invalid("This command needs protocol 2."))).await;
+            }
+            let Some(upper) = host.registry.upper() else {
+                return send(outbox, refuse(EngineError::not_found("no talk on this engine"))).await;
+            };
+            let (mic, heard) = mpsc::channel(limits::TALK_AUDIO_QUEUE);
+            let (let_go, letting_go) = oneshot::channel();
+            let events = upper.talk(
+                caller,
+                talk_id,
+                TalkInput {
+                    mic: heard,
+                    let_go: letting_go,
+                },
+            );
+            Subscription {
+                task: tokio::spawn(talk_stream(events, host.registry.epoch(), handle, outbox.clone())),
+                session: None,
+                talk: Some(TalkLink { mic, let_go }),
             }
         }
     };
@@ -656,7 +756,7 @@ async fn host_stream(registry: Registry, handle: u16, version: u32, outbox: Outb
 
 /// The `git:` stream of one subscriber: the state of now, then each new
 /// state (CONTRACTS-2.md section 9).
-async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbox: Outbox) {
+async fn git_stream(registry: Registry, workspace_id: String, handle: u16, version: u32, outbox: Outbox) {
     let handle = u32::from(handle);
     let ended = |error: EngineError| {
         FromHost::StreamError(pb::StreamError {
@@ -677,7 +777,8 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbo
         }
     };
     let mut seq = 0;
-    let state = states.borrow_and_update().clone();
+    let mut state = states.borrow_and_update().clone();
+    version::rewrite_git_state(version, &mut state);
     let reset = pb::ResumeReset {
         handle,
         epoch: registry.epoch(),
@@ -689,7 +790,8 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbo
     }
     while states.changed().await.is_ok() {
         seq += 1;
-        let state = states.borrow_and_update().clone();
+        let mut state = states.borrow_and_update().clone();
+        version::rewrite_git_state(version, &mut state);
         let event = pb::GitEvent {
             handle,
             seq,
@@ -761,6 +863,46 @@ async fn device_stream(registry: Registry, caller: Caller, handle: u16, outbox: 
     }
 }
 
+/// The `talk:` stream of one subscriber (CONTRACTS-11.md 3.1): what the
+/// talk gives for the phone, in order, until its end. It has no position.
+async fn talk_stream(mut events: TalkEvents, epoch: u32, handle: u16, outbox: Outbox) {
+    let handle = u32::from(handle);
+    while let Some(out) = events.recv().await {
+        let (body, last) = match out {
+            TalkOut::Reset(reset) => (
+                FromHost::ResumeReset(pb::ResumeReset {
+                    handle,
+                    epoch,
+                    reason: pb::ResetReason::SnapshotOnly as i32,
+                    state: Some(pb::resume_reset::State::Talk(reset)),
+                }),
+                false,
+            ),
+            TalkOut::Event(event) => {
+                let last = matches!(event, pb::talk_event::Event::Ended(_));
+                (
+                    FromHost::TalkEvent(pb::TalkEvent {
+                        handle,
+                        event: Some(event),
+                    }),
+                    last,
+                )
+            }
+            TalkOut::Refused(error) => (
+                FromHost::StreamError(pb::StreamError {
+                    handle,
+                    error: Some(error.to_pb()),
+                    ended: true,
+                }),
+                true,
+            ),
+        };
+        if send(&outbox, body).await.is_err() || last {
+            return;
+        }
+    }
+}
+
 /// The `session:` stream of one subscriber (CONTRACTS-3.md section 11.2):
 /// a reset or `resume_current`, the stored events that it does not hold,
 /// then each event as it comes. Each event is as the version of the
@@ -781,12 +923,13 @@ async fn session_stream(
             ended: true,
         })
     };
+    // `None`: the version of the connection does not get this event.
     let event = |mut event: pb::AgentEvent| {
-        version::rewrite_agent_event(version, &mut event);
-        FromHost::SessionEvent(pb::SessionEvent {
+        let sent = version::rewrite_agent_event(version, &mut event);
+        sent.then_some(FromHost::SessionEvent(pb::SessionEvent {
             handle,
             event: Some(event),
-        })
+        }))
     };
     // Sends one message of the stream. False: the stream is over. A message
     // that fits in no frame ends it with an error: after a gap that the
@@ -815,11 +958,14 @@ async fn session_stream(
             }
         };
         let first = match subscription.reset {
-            Some((reason, state)) => FromHost::ResumeReset(pb::ResumeReset {
+            Some((reason, mut state)) => FromHost::ResumeReset(pb::ResumeReset {
                 handle,
                 epoch: subscription.epoch,
                 reason: reason as i32,
-                state: Some(pb::resume_reset::State::Session(state)),
+                state: Some(pb::resume_reset::State::Session({
+                    version::rewrite_session_reset(version, &mut state);
+                    state
+                })),
             }),
             None => FromHost::ResumeCurrent(pb::ResumeCurrent { handle }),
         };
@@ -828,7 +974,10 @@ async fn session_stream(
         }
         while let Some(stored) = subscription.replay.recv().await {
             let sent = match stored {
-                Ok(stored) => deliver(event(stored)).await,
+                Ok(stored) => match event(stored) {
+                    Some(body) => deliver(body).await,
+                    None => true,
+                },
                 Err(error) => {
                     let _ = send(&outbox, ended(error)).await;
                     return;
@@ -839,14 +988,18 @@ async fn session_stream(
             }
         }
         for open in subscription.open {
-            if !deliver(event(open)).await {
+            if let Some(body) = event(open)
+                && !deliver(body).await
+            {
                 return;
             }
         }
         loop {
             match subscription.events.recv().await {
                 Ok(live) => {
-                    if !deliver(event(live)).await {
+                    if let Some(body) = event(live)
+                        && !deliver(body).await
+                    {
                         return;
                     }
                 }
@@ -863,8 +1016,8 @@ fn welcome(host: &Host, version: u32) -> pb::Welcome {
     pb::Welcome {
         host_id: host.registry.host_id(),
         build: host.build.clone(),
-        os: pitwall_core::OS.to_string(),
-        arch: pitwall_core::ARCH.to_string(),
+        os: bastion_core::OS.to_string(),
+        arch: bastion_core::ARCH.to_string(),
         // "keeper": the terminals of this engine live through its restart
         // (CONTRACTS-2.md section 8.1). "move": it takes the commands of a
         // move, which exist from protocol 2 on (CONTRACTS-8.md 3.3, 3.4).
@@ -930,14 +1083,14 @@ mod s8_tests {
     use std::pin::Pin;
     use std::sync::Arc;
 
-    use pitwall_core::Paths;
-    use pitwall_protocol::ids::new_id;
-    use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-    use pitwall_protocol::pb::agent_event::Body as EventBody;
-    use pitwall_protocol::pb::command_result::Result as Outcome;
-    use pitwall_protocol::pb::host_event::Event;
-    use pitwall_protocol::pb::{CheckpointKind, WorkspaceState, WorkspaceStep};
-    use pitwall_term::registry::{RegistryOptions, SessionSubscription, Upper};
+    use bastion_core::Paths;
+    use bastion_protocol::ids::new_id;
+    use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+    use bastion_protocol::pb::agent_event::Body as EventBody;
+    use bastion_protocol::pb::command_result::Result as Outcome;
+    use bastion_protocol::pb::host_event::Event;
+    use bastion_protocol::pb::{CheckpointKind, WorkspaceState, WorkspaceStep};
+    use bastion_term::registry::{RegistryOptions, SessionSubscription, Upper};
 
     use super::*;
     use crate::carrier::{CarrierRx, CarrierTx};
@@ -1122,7 +1275,7 @@ mod s8_tests {
             let (stopping, stopped) = watch::channel(false);
             let host = Host {
                 name: "Test Host".into(),
-                build: pitwall_core::BUILD.into(),
+                build: bastion_core::BUILD.into(),
                 devices,
                 registry: registry.clone(),
                 stopping: stopped,

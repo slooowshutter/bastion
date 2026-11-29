@@ -1,0 +1,538 @@
+import AppKit
+import BastionKit
+
+// Card A1712. What the "Needs you" page keeps of its own for the test items and
+// the to-dos (CONTRACTS-17.md 10), beside the agents' (NeedsYouModel.swift):
+// the hosts' progress as last read, the answers on their way, and what they
+// cleared ("Done today"). One store for each Dashboard (`NeedsYouWork.of`),
+// reading the real app, the fixture's sample or a test's hosts.
+//
+// An answer keeps the rules of the A959 blocker: its card is armed by the
+// page's own clock (`DashboardModel.needsYouArmed`, the same delay, view and
+// cover rules as an approval's), and a click goes only if the host, read
+// again, still lists that very item with the same words. The answered item
+// is pinned in front with "Sending…" until the host answers `done`, also when
+// the host already took it from its list; then it goes to "Done today" and
+// the next one comes in front. An error puts the card back, with the error,
+// waiting its delay again. Everything is keyed by host, workspace and item.
+
+/// What the page reads of the app, and what its buttons do there: the app's (`app`), the fixture's
+/// (A1712Fixture.swift), or a test's.
+struct NeedsYouWorkSource {
+    /// The hosts in their order, with their work and the progress of each workspace.
+    var hosts: @MainActor () -> [WorkHost]
+    /// The machines of the app, in their order: the ones that need an update are a to-do.
+    var machines: @MainActor () -> [NeedsYouMachine] = { [] }
+    /// The ports that listen in a workspace of a host, the lowest first (part 6).
+    var ports: @MainActor (_ hostID: String, _ workspaceID: String) -> [BNListeningPort] = { _, _ in [] }
+    /// Sends a command to a host. Nil once the host answered `done`; else what went wrong, in the chat's words.
+    var run: @MainActor (_ hostID: String, _ command: BNCommand.OneOf_Body) async -> String?
+    /// Opens a path of a workspace's dev server in the browser, through the forward of its port. Nil, or why not.
+    var openPage: @MainActor (_ hostID: String, _ workspaceID: String, _ port: UInt16, _ path: String) async -> String? = { _, _, _, _ in nil }
+    /// Opens a full address in the browser.
+    var openAddress: @MainActor (URL) -> Void = { _ in }
+    /// Starts the dev server of a workspace: the workspace in front, with a new terminal in its folder. Nil, or why not.
+    var startDevServer: @MainActor (_ hostID: String, _ workspaceID: String) async -> String? = { _, _ in nil }
+    /// Shows a workspace that has no chat, as a click in the list of workspaces does.
+    var openWorkspace: @MainActor (_ hostID: String, _ workspaceID: String) -> Void = { _, _ in }
+    /// "Update…" of a machine: "Add a machine", which updates Bastion there (CONTRACTS-17.md 2.4).
+    var update: @MainActor (_ hostID: String) -> Void = { _ in }
+    /// Calls `changed` after each change of the app from now on.
+    var follow: @MainActor (_ changed: @escaping @MainActor () -> Void) -> Void = { _ in }
+}
+
+extension NeedsYouWorkSource {
+    /// Nothing: a Dashboard whose window is not the app's yet.
+    static var none: NeedsYouWorkSource { NeedsYouWorkSource(hosts: { [] }, run: { _, _ in "not connected yet" }) }
+
+    /// The real app's: its hosts and machines, its connections, its forwards and its terminals.
+    @MainActor
+    static func app(_ app: AppModel) -> NeedsYouWorkSource {
+        NeedsYouWorkSource(
+            hosts: { [weak app] in app?.work.hosts() ?? [] },
+            machines: { [weak app] in
+                // Card A1702's facts: a host that needs an update stays so while card A977 tries it again, with its
+                // reason line. One newer than this Mac is none: this Mac is the one to update.
+                guard let app else { return [] }
+                return MachinesFeed.of(app).current.map { facts in
+                    NeedsYouMachine(
+                        id: facts.id, name: facts.name,
+                        needsUpdate: facts.connection == .rejected(.updateRequired) && facts.reason != MachineEntry.olderMacLine,
+                        reason: facts.reason)
+                }
+            },
+            ports: { [weak app] hostID, workspaceID in app?.review.ports(hostID).byWorkspace[workspaceID] ?? [] },
+            run: { [weak app] hostID, command in await NeedsYouWorkSource.run(command, on: app?.work.connection(hostID)) },
+            openPage: { [weak app] hostID, workspaceID, port, path in
+                guard let review = app?.review else { return "the app is not connected yet" }
+                return await NeedsYouWorkSource.open(path, port: port, of: workspaceID, onHost: hostID, review: review)
+            },
+            openAddress: { [weak app] url in app?.review.openURL(url) },
+            startDevServer: { [weak app] hostID, workspaceID in
+                guard let app else { return "the app is not connected yet" }
+                app.work.show(workspaceID: workspaceID, onHost: hostID)
+                do {
+                    try await app.newTerminal(onHost: hostID, workspaceID: workspaceID)
+                    return nil
+                } catch {
+                    return ChatController.text(of: error)
+                }
+            },
+            openWorkspace: { [weak app] hostID, workspaceID in app?.work.show(workspaceID: workspaceID, onHost: hostID) },
+            update: { [weak app] _ in app?.openAddMachine() },
+            follow: { [weak app] changed in app?.followChanges(changed) })
+    }
+
+    /// A command on a connection: nil once the host answered `done`; else its error, or the connection's.
+    @MainActor
+    static func run(_ command: BNCommand.OneOf_Body, on connection: Connection?) async -> String? {
+        guard let connection else { return "no connection to this host" }
+        do {
+            switch try await connection.run(command).result {
+            case .done?: return nil
+            case .error(let error)?: return error.message
+            default: return "the host answered with a result of another kind"
+            }
+        } catch {
+            return ChatController.text(of: error)
+        }
+    }
+
+    /// A path of a workspace's dev server in the browser: through the forward of its port, the very forward the
+    /// header's link opens (CONTRACTS-6.md 11.2: `PortForwarder` keeps one for each workspace and port); a port of this
+    /// Mac needs none. Nil once the page opened, else why not.
+    @MainActor
+    static func open(_ path: String, port: UInt16, of workspaceID: String, onHost hostID: String, review: ReviewController) async -> String? {
+        if let problem = review.forwardProblem(hostID) { return problem }
+        guard let target = review.forwardTarget(hostID, workspaceID, port) else {
+            guard let url = NeedsYouWorkSource.address(port: port, path: path) else { return "\(path) is not an address" }
+            review.openURL(url)
+            return nil
+        }
+        do {
+            let info = try await review.forwarder.open(target)
+            review.keepForward(info.localPort, port: port, of: ReviewController.Key(hostID: hostID, workspaceID: workspaceID))
+            guard let url = NeedsYouWorkSource.address(port: info.localPort, path: path) else { return "\(path) is not an address" }
+            review.openURL(url)
+            return nil
+        } catch is CancellationError {
+            return "the forward was closed while it opened"
+        } catch {
+            switch error as? ForwardError {
+            case .tooManyForwards: return "\(Limits.forwardsMax) forwards are open already. Stop one first."
+            case .noFreePort: return "no port is free on this Mac"
+            case .badHost: return "the address of the host is not a WebSocket address"
+            case nil: return "the forward did not open: \(error)"
+            }
+        }
+    }
+
+    /// "http://localhost:<port><path>", the path's spaces and other such characters escaped.
+    static func address(port: UInt16, path: String) -> URL? {
+        let base = "http://localhost:\(port)"
+        return URL(string: base + path) ?? path.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap { URL(string: base + $0) }
+    }
+}
+
+/// One line of the list: an agent stopped on the owner (card A959), a test item, or a to-do.
+enum NeedsYouEntry: Equatable, Identifiable {
+    case agent(NeedsYouItem)
+    case test(NeedsYouTest)
+    case todo(NeedsYouToDo)
+
+    var id: String {
+        switch self {
+        case .agent(let item): item.id
+        case .test(let test): test.id
+        case .todo(let todo): todo.id
+        }
+    }
+
+    @MainActor var title: String {
+        switch self {
+        case .agent(let item): item.title
+        case .test(let test): test.title
+        case .todo(let todo): todo.title
+        }
+    }
+
+    /// Every line, in the owner's order (the web's): what stops an agent (those that ask, then those that failed,
+    /// each the longest wait first), then To test (the oldest first), then To do.
+    @MainActor
+    static func all(model: DashboardModel, work: NeedsYouWork) -> [NeedsYouEntry] {
+        model.needsYouItems.map(NeedsYouEntry.agent) + work.tests.map(NeedsYouEntry.test) + work.todos.map(NeedsYouEntry.todo)
+    }
+
+    /// The line after `id`, else the one before: what comes in front once `id` leaves.
+    static func next(after id: String, in entries: [NeedsYouEntry]) -> String? {
+        guard let at = entries.firstIndex(where: { $0.id == id }) else { return entries.first?.id }
+        if at + 1 < entries.count { return entries[at + 1].id }
+        return at > 0 ? entries[at - 1].id : nil
+    }
+}
+
+/// The page's own state for the test items and the to-dos.
+@MainActor
+final class NeedsYouWork: ObservableObject {
+    /// An answer on its way: the line as its card was drawn, its place in its group then, what "Done today" will say,
+    /// and which send it is.
+    struct Sending: Equatable {
+        let entry: NeedsYouEntry
+        let place: Int
+        let how: String
+        let at: Date
+        let tag: Int
+    }
+
+    /// The words of a click that sends nothing: those of the A959 blocker.
+    static let notYet = "Not sent: it just came in front. Read it, then click again."
+    static let changed = "Not sent: it changed, or was answered elsewhere. Read it again."
+    static let noNote = "Say what does not work first: your note goes to the agent."
+
+    let source: NeedsYouWorkSource
+    private weak var model: DashboardModel?
+    /// The hosts' progress as last read.
+    @Published private(set) var state = NeedsYouWorkState()
+    /// When this app first saw each test item, in ms of the Mac's clock: the order "oldest first".
+    private(set) var firstSeen: [String: UInt64] = [:]
+    /// The answers on their way, by key.
+    @Published private(set) var sending: [String: Sending] = [:]
+    /// The answers the host did not take: the error, by key, until the next answer.
+    @Published private(set) var failed: [String: String] = [:]
+    /// What was answered from here, the newest first.
+    @Published private(set) var done: [NeedsYouDone] = []
+    /// Why a test's link did not open or its dev server did not start, by key.
+    @Published private(set) var linkError: [String: String] = [:]
+    /// The tests whose dev server is being started, by key.
+    @Published private(set) var starting: Set<String> = []
+    /// The note of each test whose "Does not work" is open, by key: kept here, so a card drawn anew (the tab crossed
+    /// 820 wide) keeps what the owner typed.
+    @Published var notes: [String: String] = [:]
+    /// A test answered and taken by the host, with its workspace and the `updated_ms` of that workspace's progress
+    /// then: it stays out of the list until a newer progress of that workspace says what became of it (the host may
+    /// answer `done` before its new progress comes, CONTRACTS-17.md 6.2 `PROGRESS_EVERY`).
+    private var answered: [String: (workspace: String, updatedMs: UInt64)] = [:]
+    private var tag = 0
+    /// The fixture's picture of the stages: the list starts at its foot.
+    var startsAtStages = false
+
+    init(model: DashboardModel?, source: NeedsYouWorkSource) {
+        self.model = model
+        self.source = source
+        read()
+        // At every change, also while no page shows it: the Dashboard's header counts its items on every page
+        // (CONTRACTS-17.md 10.4).
+        source.follow { [weak self] in self?.refresh() }
+    }
+
+    /// The tests the list shows: the host's open ones, and an answer on its way kept in its place for the owner, also
+    /// once the host took it from its list: the list does not move under the pointer.
+    var tests: [NeedsYouTest] {
+        var tests = state.tests
+        for sent in sending.values.sorted(by: { $0.place < $1.place }) {
+            guard case .test(let test) = sent.entry, !tests.contains(where: { $0.id == test.id }) else { continue }
+            tests.insert(test, at: min(sent.place, tests.count))
+        }
+        return tests
+    }
+
+    /// The to-dos the list shows, with one on its way kept in its place as well.
+    var todos: [NeedsYouToDo] {
+        var todos = state.todos
+        for sent in sending.values.sorted(by: { $0.place < $1.place }) {
+            guard case .todo(let todo) = sent.entry, !todos.contains(where: { $0.id == todo.id }) else { continue }
+            todos.insert(todo, at: min(sent.place, todos.count))
+        }
+        return todos
+    }
+
+    /// "Done today": what was answered from here today, the newest first.
+    var doneToday: [NeedsYouDone] {
+        guard let model else { return done }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = model.timeZone
+        let today = model.clock()
+        return done.filter { calendar.isDate($0.at, inSameDayAs: today) }
+    }
+
+    /// The progress of a workspace of a host, as last read.
+    func progress(_ hostID: String, _ workspaceID: String) -> BNWorkspaceProgress? {
+        state.progress[NeedsYouStageRow.key(hostID, workspaceID)]
+    }
+
+    /// A page shows it, or stops showing it. Shown, it reads the app again.
+    func watch(_ on: Bool) {
+        if on { refresh() }
+    }
+
+    /// Reads the hosts again; a change draws the page again, and the Dashboard's count.
+    func refresh() {
+        guard read() else { return }
+        model?.objectWillChange.send()
+    }
+
+    /// Reads the hosts: true when what the page shows changed.
+    @discardableResult
+    private func read() -> Bool {
+        var next = NeedsYouWorkState.make(hosts: source.hosts(), machines: source.machines(), ports: source.ports)
+        answered = answered.filter { _, mark in next.progress[mark.workspace]?.updatedMs == mark.updatedMs }
+        next.tests.removeAll { answered[$0.id] != nil }
+        let now = model.map { UInt64(max(0, $0.clock().timeIntervalSince1970 * 1000)) } ?? 0
+        let open = Set(next.tests.map(\.id))
+        firstSeen = firstSeen.filter { open.contains($0.key) || sending[$0.key] != nil }
+        for test in next.tests where firstSeen[test.id] == nil { firstSeen[test.id] = now }
+        next.tests = NeedsYouTest.oldestFirst(next.tests, seen: firstSeen)
+        guard next != state else { return false }
+        state = next
+        return true
+    }
+
+    // MARK: The answers
+
+    /// An answer to the test item drawn in front as `drawn` (`note` with "Does not work"). It goes only once the card
+    /// has been in front for the delay, in view and uncovered, and only if the host, read again now, lists that very
+    /// item, open, with the same words. True: it was sent.
+    @discardableResult
+    func answer(_ drawn: NeedsYouTest, _ answer: BNTestAnswer, note: String = "") -> Bool {
+        let key = drawn.id
+        guard let model, sending[key] == nil else { return false }
+        guard model.needsYouArmed(key, card: .test(drawn.card)) else {
+            refuse(key, Self.notYet)
+            return false
+        }
+        let words = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if answer == .doesNotWork, words.isEmpty {
+            refuse(key, Self.noNote)
+            return false
+        }
+        read()
+        guard let live = state.tests.first(where: { $0.id == key }), live.card == drawn.card else {
+            refuse(key, Self.changed)
+            model.objectWillChange.send()
+            return false
+        }
+        var command = BNAnswerTestItem()
+        command.workspaceID = live.workspaceID
+        command.itemID = live.item.id
+        command.answer = answer
+        if answer == .doesNotWork { command.note = Self.cut(words, toBytes: Limits.testNoteMaxBytes) }
+        send(.test(live), how: Self.how(answer, note: words), to: live.hostID, .answerTestItem(command))
+        return true
+    }
+
+    /// "Try again" of a setup that failed, drawn in front as `drawn`: `retry_workspace`, as the workspace's bar sends
+    /// it. The same rules as an answer. True: it was sent.
+    @discardableResult
+    func retry(_ drawn: NeedsYouToDo) -> Bool {
+        guard case .setup(let workspaceID, _) = drawn.kind else { return false }
+        let key = drawn.id
+        guard let model, sending[key] == nil else { return false }
+        guard model.needsYouArmed(key, card: .todo(drawn)) else {
+            refuse(key, Self.notYet)
+            return false
+        }
+        read()
+        guard let live = state.todos.first(where: { $0.id == key }), live == drawn else {
+            refuse(key, Self.changed)
+            model.objectWillChange.send()
+            return false
+        }
+        var retry = BNRetryWorkspace()
+        retry.workspaceID = workspaceID
+        send(.todo(live), how: "Tried again", to: live.hostID, .retryWorkspace(retry))
+        return true
+    }
+
+    /// "Update…" of a machine drawn in front as `drawn`: once its card is armed, as every button of a card.
+    @discardableResult
+    func update(_ drawn: NeedsYouToDo) -> Bool {
+        guard case .update = drawn.kind, let model else { return false }
+        guard model.needsYouArmed(drawn.id, card: .todo(drawn)) else {
+            refuse(drawn.id, Self.notYet)
+            return false
+        }
+        source.update(drawn.hostID)
+        return true
+    }
+
+    /// The line goes to the host: pinned in front with "Sending…" until the host answers.
+    private func send(_ entry: NeedsYouEntry, how: String, to hostID: String, _ command: BNCommand.OneOf_Body) {
+        guard let model else { return }
+        tag += 1
+        let mine = tag
+        let key = entry.id
+        sending[key] = Sending(entry: entry, place: place(of: entry), how: how, at: model.clock(), tag: mine)
+        failed[key] = nil
+        model.needsYou.refusal = nil
+        model.needsYou.picked = key
+        model.objectWillChange.send()
+        let source = source
+        Task { [weak self] in
+            let error = await source.run(hostID, command)
+            self?.finish(key, tag: mine, error: error)
+        }
+    }
+
+    /// The host answered the send `tag` of `key`: done, it goes to "Done today" and the next line comes in front;
+    /// an error puts its card back with the error, waiting its delay again. The reply of an older send is dropped.
+    private func finish(_ key: String, tag: Int, error: String?) {
+        guard let sent = sending[key], sent.tag == tag, let model else { return }
+        if let error {
+            sending[key] = nil
+            failed[key] = error
+            model.restartNeedsYouDelays()
+        } else {
+            let next = NeedsYouEntry.next(after: key, in: NeedsYouEntry.all(model: model, work: self))
+            sending[key] = nil
+            notes[key] = nil
+            if case .test(let test) = sent.entry {
+                let workspace = NeedsYouStageRow.key(test.hostID, test.workspaceID)
+                answered[key] = (workspace, state.progress[workspace]?.updatedMs ?? 0)
+            }
+            // One line for each answer: an item answered twice today ("Does not work", then "Works") has two.
+            done.insert(NeedsYouDone(id: "\(key)#\(sent.tag)", title: sent.entry.title, how: sent.how, at: sent.at), at: 0)
+            if model.needsYou.picked == key { model.needsYou.picked = next }
+        }
+        read()
+        model.objectWillChange.send()
+    }
+
+    /// The fixture's picture of an answer on its way: `entry` is pinned in front with "Sending…", and no host answers.
+    func showSending(_ entry: NeedsYouEntry, how: String) {
+        guard let model else { return }
+        tag += 1
+        sending[entry.id] = Sending(entry: entry, place: place(of: entry), how: how, at: model.clock(), tag: tag)
+        model.needsYou.picked = entry.id
+    }
+
+    /// The place of a line in its group now.
+    private func place(of entry: NeedsYouEntry) -> Int {
+        switch entry {
+        case .test(let test): tests.firstIndex { $0.id == test.id } ?? tests.count
+        case .todo(let todo): todos.firstIndex { $0.id == todo.id } ?? todos.count
+        case .agent: 0
+        }
+    }
+
+    private func refuse(_ key: String, _ text: String) {
+        model?.objectWillChange.send()
+        model?.needsYou.refusal = (key, text)
+    }
+
+    /// "Works", "Does not work: the chart stays empty", "Later, back in 12 h": what "Done today" says of an answer.
+    static func how(_ answer: BNTestAnswer, note: String) -> String {
+        switch answer {
+        case .works: return "Works"
+        case .doesNotWork:
+            let line = note.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init) ?? ""
+            return line.isEmpty ? "Does not work" : "Does not work: \(line)"
+        case .later: return "Later, back in \(NeedsYouWords.span(Limits.testLaterFor))"
+        case .open, .unspecified, .UNRECOGNIZED: return "Open again"
+        }
+    }
+
+    /// `text` cut to at most `max` bytes of UTF-8, at a character boundary.
+    static func cut(_ text: String, toBytes max: Int) -> String {
+        guard text.utf8.count > max else { return text }
+        var out = ""
+        var bytes = 0
+        for character in text {
+            let size = String(character).utf8.count
+            guard bytes + size <= max else { break }
+            out.append(character)
+            bytes += size
+        }
+        return out
+    }
+
+    // MARK: The links
+
+    /// The link of a test: its page in the browser (a full address as it is, a path through the forward of its
+    /// workspace's port), or its workspace's dev server started.
+    func open(_ test: NeedsYouTest) {
+        let key = test.id
+        linkError[key] = nil
+        switch test.link {
+        case .address(let url, _):
+            source.openAddress(url)
+        case .page(let path, let port):
+            let source = source
+            Task { [weak self] in
+                let error = await source.openPage(test.hostID, test.workspaceID, port, path)
+                self?.linkError[key] = error
+            }
+        case .start:
+            guard !starting.contains(key) else { return }
+            starting.insert(key)
+            let source = source
+            Task { [weak self] in
+                let error = await source.startDevServer(test.hostID, test.workspaceID)
+                self?.starting.remove(key)
+                self?.linkError[key] = error
+            }
+        case .none, .held:
+            break
+        }
+    }
+
+    /// Opens a workspace: its first chat, as a click on its agent does; else the workspace alone.
+    func openWorkspace(_ hostID: String, _ workspaceID: String) {
+        if let model, let lead = model.state.leads.first(where: { $0.hostID == hostID && $0.workspaceID == workspaceID }) {
+            model.openChat(lead)
+        } else {
+            source.openWorkspace(hostID, workspaceID)
+        }
+    }
+
+    // MARK: Which store a Dashboard reads
+
+    private struct Kept {
+        weak var model: DashboardModel?
+        let work: NeedsYouWork
+    }
+
+    private static var kept: [ObjectIdentifier: Kept] = [:]
+
+    /// What a Dashboard reads before its window is the app's: nothing.
+    static let empty = NeedsYouWork(model: nil, source: .none)
+
+    /// A test's store for `model`'s page.
+    static func register(_ work: NeedsYouWork, for model: DashboardModel) {
+        kept = kept.filter { $0.value.model != nil }
+        kept[ObjectIdentifier(model)] = Kept(model: model, work: work)
+    }
+
+    /// The store of `model`'s page: the one registered for it; else, for the window whose Dashboard it is, the app's
+    /// when that window is the real app's (`DashboardModel.registeredApp`), or the fixture's sample, only where the
+    /// model says it is the fixture's (card A974). Nil until then, and that nil is never kept: the app may come later.
+    static func of(_ model: DashboardModel) -> NeedsYouWork? {
+        if let kept = kept[ObjectIdentifier(model)], kept.model === model { return kept.work }
+        let owner = NSApplication.shared.windows.lazy.compactMap { $0.windowController as? DockWindowController }.first { $0.dashboard?.model === model }
+        guard let work = owner?.work else { return nil }
+        let store: NeedsYouWork
+        if let app = model.registeredApp(), app.work === work {
+            store = NeedsYouWork(model: model, source: .app(app))
+        } else if model.isFixture {
+            store = NeedsYouWork(model: model, source: A1712Fixture.source(work: work))
+            A1712Fixture.show(A1712Fixture.choice(), in: store, model: model)
+        } else {
+            return nil
+        }
+        register(store, for: model)
+        return store
+    }
+}
+
+extension DashboardModel {
+    /// Card A1712. The count of the "Needs you" page (CONTRACTS-17.md 10.4): the agents that need you, as the status
+    /// bar counts them, with the test items and the to-dos.
+    var needsYouPageCount: Int {
+        let work = NeedsYouWork.of(self)
+        return waitingCount + (work?.tests.count ?? 0) + (work?.todos.count ?? 0)
+    }
+
+    /// Card A1712. The line in front: the one pinned there (picked, or drawn in front first), else the first.
+    func needsYouFrontEntry(in entries: [NeedsYouEntry]) -> NeedsYouEntry? {
+        entries.first { $0.id == needsYou.picked } ?? entries.first
+    }
+}

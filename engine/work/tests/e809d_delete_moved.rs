@@ -8,8 +8,8 @@
 mod common;
 mod e809_world;
 
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
-use pitwall_store::MoveRowState;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
+use bastion_store::MoveRowState;
 
 use common::move_world::{Two, assert_error, in_finish, move_folder, refused};
 use common::{git, write};
@@ -46,7 +46,7 @@ async fn e809d_delete_old_copy() {
     );
     assert!(!move_folder(&two.source, &manifest.move_id).exists(), "its move folder is gone");
     assert!(
-        refs_under(&main, &format!("refs/pitwall/cp/{id}/")).is_empty(),
+        refs_under(&main, &format!("refs/bastion/cp/{id}/")).is_empty(),
         "its checkpoint refs are gone"
     );
     assert!(
@@ -177,7 +177,7 @@ async fn e809d_delete_half_made() {
     assert!(!two.target.folder(&id).exists(), "no folder of it");
     assert_eq!(move_row(&two.target, &manifest.move_id).state, MoveRowState::Cancelled);
     assert!(
-        !refs_under(&main, &format!("refs/pitwall/cp/{id}/")).is_empty(),
+        !refs_under(&main, &format!("refs/bastion/cp/{id}/")).is_empty(),
         "the checkpoint refs stay (7.9)"
     );
     assert!(main.join("README.md").exists(), "the project and its main folder stay");

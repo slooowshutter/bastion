@@ -2,7 +2,7 @@
 //! (CONTRACTS-2.md section 6.2). No disk, no git: the caller says which
 //! names are taken.
 
-use pitwall_core::limits::{CITY_COUNT, NAME_SUFFIX_MAX, NAME_TRIES};
+use bastion_core::limits::{CITY_COUNT, NAME_SUFFIX_MAX, NAME_TRIES};
 
 /// The cities of `cities.txt`, in the order of the file: `CITY_COUNT` lines.
 pub fn cities() -> Vec<&'static str> {
@@ -41,7 +41,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::{cities, pick_name};
-    use pitwall_core::limits::{CITY_COUNT, NAME_SUFFIX_MAX, NAME_TRIES};
+    use bastion_core::limits::{CITY_COUNT, NAME_SUFFIX_MAX, NAME_TRIES};
 
     #[test]
     fn e19_the_suffixes_stay_between_two_and_the_max() {

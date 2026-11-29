@@ -1,4 +1,4 @@
-//! Acceptance tests of card E405: `pitwall mcp` carries `tools/call` side
+//! Acceptance tests of card E405: `bastion mcp` carries `tools/call` side
 //! by side (CONTRACTS-4.md 5.5), against the fake engine of
 //! `support/fake_hub.rs` over `UnixStream::pair()` (5.5 rule 8).
 //!
@@ -13,9 +13,9 @@ mod fake_hub;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+use bastion_cli::mcp::run;
+use bastion_core::limits::{AGENT_STOP_WAIT, HUB_CALLS_MAX, PING_INTERVAL};
 use fake_hub::{Answers, FakeHub, Seen};
-use pitwall_cli::mcp::run;
-use pitwall_core::limits::{AGENT_STOP_WAIT, HUB_CALLS_MAX, PING_INTERVAL};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 

@@ -1,19 +1,19 @@
-//! Cards E7 and E8 (lead). A client of the protocol in Rust. The `pitwall`
+//! Cards E7 and E8 (lead). A client of the protocol in Rust. The `bastion`
 //! tool and the conformance tests use it. The Mac app has its own in Swift.
 
 use std::collections::VecDeque;
 use std::path::Path;
 
+use bastion_core::limits;
+use bastion_protocol::frame::{self, FLAG_INPUT, TerminalHeader};
+use bastion_protocol::ids::{StreamName, new_id};
+use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self};
+use bastion_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use pitwall_core::limits;
-use pitwall_protocol::frame::{self, FLAG_INPUT, TerminalHeader};
-use pitwall_protocol::ids::{StreamName, new_id};
-use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self};
-use pitwall_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -97,6 +97,8 @@ impl Client {
                 session_id: new_id(),
                 resume: Vec::new(),
                 client_nonce: Vec::new(),
+                // This client answers no `speed_probe` (CONTRACTS-8.md 20.3).
+                echoes: false,
             }))
             .await?;
         let first = tokio::time::timeout(limits::HANDSHAKE_TIMEOUT, client.read())
@@ -338,7 +340,7 @@ impl CarrierTx for WsClientTx {
 
 #[cfg(test)]
 mod tests {
-    use pitwall_protocol::message::{ClientFrame, decode_client, encode_host};
+    use bastion_protocol::message::{ClientFrame, decode_client, encode_host};
 
     use super::*;
 

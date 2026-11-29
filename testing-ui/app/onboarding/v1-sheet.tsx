@@ -44,7 +44,7 @@ const repoName = (flow: Flow) => repos.find((repo) => repo.id === flow.repo)?.na
 function Head({ title, body, mark = false }: { title: string; body: string; mark?: boolean }) {
     return (
         <div className="flex flex-col items-center text-center">
-            {mark ? <AgentMark seed="pitwall" size={60} className="mb-6" /> : null}
+            {mark ? <AgentMark seed="bastion" size={60} className="mb-6" /> : null}
             <h1 className="text-[28px] font-semibold leading-[1.15] tracking-[-0.02em]" style={{ color: o.text }}>
                 {title}
             </h1>

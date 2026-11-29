@@ -8,10 +8,10 @@
 //! The plain rules of the files are the builders' (`codex::side::
 //! codex_config_plain`, `acp::wire::opencode_config_plain`), the digest is
 //! `config_digest::project_config_digest`. The places of Claude Code and
-//! their rules are card E66: `claude_places`; the prompt folders of the
-//! main folder of the project are card E66b (`main_places`), and the
-//! `.claude/skills/` folders below the workspace folder, listed at each
-//! check, card E66c (`Engine::below`, `below_places`).
+//! their rules are card E66: `place_names` and `claude_plain`; the prompt
+//! folders of the main folder of the project are card E66b (`main_places`),
+//! and the `.claude/skills/` folders below the workspace folder, listed at
+//! each check, card E66c (`Engine::below`, `below_places`).
 //!
 //! **A security gate**: the engine opens each entry without following a
 //! link and without blocking, and reads at most what a rule needs.
@@ -23,19 +23,19 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pitwall_agent::acp::wire::opencode_config_plain;
-use pitwall_agent::codex::side::{codex_config_plain, codex_server_lines};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_agent::acp::wire::opencode_config_plain;
+use bastion_agent::codex::side::{codex_config_plain, codex_server_lines};
+use bastion_core::EngineError;
+use bastion_core::limits::{
     FILE_READ_MAX_BYTES, PROJECT_CONFIG_FILE_MAX_BYTES, PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_SHOW_BYTES, PROJECT_CONFIG_TOTAL_MAX_BYTES,
 };
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::ProjectRow;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::ProjectRow;
 use prost::Message;
 
-use pitwall_agent::decode::AgentKind;
+use bastion_agent::decode::AgentKind;
 
 use super::Failed;
 use crate::config_digest::{ConfigEntry, EntryKind, project_config_digest};
@@ -633,19 +633,6 @@ fn claude_plain(rel: &str, kind: EntryKind, content: &[u8], bytes: u64) -> bool 
     }
 }
 
-/// Card E66: the places of Claude Code in `folder` (5.10 rule 1:
-/// `.claude/` and `.mcp.json`), walked into `walk` as `Walk::place` walks
-/// one, with the plain rule of each entry (rule 2: the settings files with
-/// the keys of the safe list, `CLAUDE.md` and `rules/`, the prompt folders
-/// whose files pass the line rule, an `.mcp.json` with no server; a file of
-/// `.claude/` whose name ends with `.lock` is in the walk, and the digest
-/// leaves it out).
-fn claude_places(folder: &Path, walk: &mut Walk) {
-    for name in [".claude", ".mcp.json"] {
-        walk.place(folder, name, &[], &claude_plain);
-    }
-}
-
 /// The word in the place of the path of the main folder of the project, in
 /// the relative path of an entry of its places (5.10, card E66b):
 /// `<main>/.claude/skills/…`.
@@ -913,12 +900,11 @@ pub(crate) fn too_long() -> Failed {
 /// in this workspace cannot be read: the folders below it."
 const BELOW_UNLISTED: &str = "the folders below it";
 
-/// The listing of 5.10 for Claude Code (card E66c), run in the workspace
-/// folder: every file and link below it that the index holds or that git
-/// does not ignore, `git ls-files -z --cached --others --exclude-standard`,
-/// with no hook, no file monitor, no global excludes file (only the ignore
-/// files of the repository skip a folder) and no optional lock.
-const LISTING: [&str; 12] = [
+/// The start of both listings of 5.10 for Claude Code (card E66c), run in
+/// the workspace folder: `git ls-files -z` with no hook, no file monitor, no
+/// global excludes file (only the ignore files of the repository skip a
+/// folder) and no optional lock.
+const LS_FILES: [&str; 9] = [
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
@@ -928,33 +914,19 @@ const LISTING: [&str; 12] = [
     "--no-optional-locks",
     "ls-files",
     "-z",
-    "--cached",
-    "--others",
-    "--exclude-standard",
 ];
 
-/// The second listing of 5.10 for Claude Code (card E66c), run in the
-/// workspace folder with the options of `LISTING`: every entry below it
-/// that git ignores, a folder that git ignores as one entry with `/` at its
-/// end, `git ls-files -z --others --ignored --exclude-standard
-/// --directory`. Claude Code asks git only whether `D`, the folder that
-/// holds `.claude`, is ignored: a `.claude/` line hides `<D>/.claude/` from
-/// `LISTING`, not from Claude Code.
-const IGNORED: [&str; 13] = [
-    "-c",
-    "core.hooksPath=/dev/null",
-    "-c",
-    "core.fsmonitor=",
-    "-c",
-    "core.excludesFile=",
-    "--no-optional-locks",
-    "ls-files",
-    "-z",
-    "--others",
-    "--ignored",
-    "--exclude-standard",
-    "--directory",
-];
+/// The rest of the listing of 5.10 for Claude Code (card E66c): every file
+/// and link below the workspace folder that the index holds or that git
+/// does not ignore.
+const LISTING: [&str; 3] = ["--cached", "--others", "--exclude-standard"];
+
+/// The rest of the second listing of 5.10 for Claude Code (card E66c): every
+/// entry below the workspace folder that git ignores, a folder that git
+/// ignores as one entry with `/` at its end. Claude Code asks git only
+/// whether `D`, the folder that holds `.claude`, is ignored: a `.claude/`
+/// line hides `<D>/.claude/` from `LISTING`, not from Claude Code.
+const IGNORED: [&str; 4] = ["--others", "--ignored", "--exclude-standard", "--directory"];
 
 /// The program of the look into a folder (5.10, card E66c): the system's
 /// `find`, by its full path.
@@ -1356,7 +1328,7 @@ fn unsearchable(folder: &Path) -> bool {
 
 /// The output of a tool is cut: its start may be gone (`ToolRun`).
 fn cut(text: &str) -> bool {
-    text.len() >= pitwall_core::limits::TOOL_OUTPUT_MAX_BYTES
+    text.len() >= bastion_core::limits::TOOL_OUTPUT_MAX_BYTES
 }
 
 /// The look ended with the status 1 of `find` and its errors on stderr: it
@@ -1467,37 +1439,30 @@ async fn look(tmp: &Path, base: Arc<Base>, rel: &[u8], deadline: std::time::Inst
         Err(error) => return Err(EngineError::internal("a nested repository", error)),
     }
     let from = rel.to_vec();
-    let whole = |run: &crate::tools::ToolRun| run.success() || (run.status == Some(1) && find_skipped_only(&run.stderr, &inside));
     let take = move |path: &[u8], below: &mut Below| take_looked(&base, &from, path, below);
-    list_with(
-        Path::new(FIND),
-        &LOOK,
-        &inside,
-        &look_env(),
-        deadline,
-        tmp,
-        "find",
-        below,
-        whole,
-        take,
-    )
-    .await
+    find_in(&inside, &LOOK, deadline, tmp, below, take).await
 }
 
-/// The look `NAMED` over the workspace folder of `base`, ended at
-/// `deadline` (5.10, card E66c): a folder whose name holds a control
-/// character makes the places of `below` not known. A folder below that the
-/// engine cannot search is skipped, as in `look`.
-async fn look_for_names(tmp: &Path, base: &Base, deadline: std::time::Instant, below: Below) -> Result<Below, EngineError> {
-    let inside = base.folder.clone();
-    let whole = |run: &crate::tools::ToolRun| run.success() || (run.status == Some(1) && find_skipped_only(&run.stderr, &inside));
-    let take = |_: &[u8], below: &mut Below| {
-        *below = unlisted("a folder that the look printed", &"a control character in its name");
-    };
+/// `find` with `args` (`LOOK`, `NAMED`) in the folder `inside`, ended at
+/// `deadline`, what it printed read into `below` with `take`. A folder below
+/// that the engine cannot search is skipped (`find_skipped_only`): Claude
+/// Code cannot reach below it either.
+async fn find_in<F>(
+    inside: &Path,
+    args: &[&str],
+    deadline: std::time::Instant,
+    tmp: &Path,
+    below: Below,
+    take: F,
+) -> Result<Below, EngineError>
+where
+    F: FnMut(&[u8], &mut Below) + Send + 'static,
+{
+    let whole = |run: &crate::tools::ToolRun| run.success() || (run.status == Some(1) && find_skipped_only(&run.stderr, inside));
     list_with(
         Path::new(FIND),
-        &NAMED,
-        &inside,
+        args,
+        inside,
         &look_env(),
         deadline,
         tmp,
@@ -1512,7 +1477,7 @@ async fn look_for_names(tmp: &Path, base: &Base, deadline: std::time::Instant, b
 /// The places below the workspace folder of `base` in a repository (5.10,
 /// card E66c): `LISTING` and `IGNORED`; when git warned that it could not
 /// open a folder, the look for a name with a control character over the
-/// workspace folder (`look_for_names`) before its warnings are taken as
+/// workspace folder (`NAMED`) before its warnings are taken as
 /// skips; then the look into each folder that they found to look into, all
 /// ended at `deadline`. `git` and `env` are the engine's git and the
 /// environment of the project; `top` the top folder of the repository,
@@ -1538,7 +1503,7 @@ async fn listed_below(
     let listed = move |path: &[u8], below: &mut Below| take_listed(&from, path, below);
     let mut below = list_with(
         git,
-        &LISTING,
+        &[&LS_FILES[..], &LISTING].concat(),
         &folder,
         env,
         deadline,
@@ -1554,9 +1519,15 @@ async fn listed_below(
     }
     let from = base.clone();
     let ignored = move |path: &[u8], below: &mut Below| take_ignored(&from, path, below);
-    below = list_with(git, &IGNORED, &folder, env, deadline, tmp, "git ls-files", below, whole, ignored).await?;
+    let args = [&LS_FILES[..], &IGNORED].concat();
+    below = list_with(git, &args, &folder, env, deadline, tmp, "git ls-files", below, whole, ignored).await?;
     if warned.load(std::sync::atomic::Ordering::Relaxed) && !below.unlisted {
-        below = look_for_names(tmp, &base, deadline, below).await?;
+        // `NAMED` over the workspace folder: a folder whose name holds a
+        // control character makes the places of `below` not known.
+        let take = |_: &[u8], below: &mut Below| {
+            *below = unlisted("a folder that the look printed", &"a control character in its name");
+        };
+        below = find_in(&base.folder, &NAMED, deadline, tmp, below, take).await?;
     }
     for rel in std::mem::take(&mut below.looks) {
         if below.unlisted {
@@ -1607,15 +1578,16 @@ fn below_places(folder: &Path, below: &Below, walk: &mut Walk) {
 /// The places of rule 1 of `kind` in one folder, walked into `walk`. Not
 /// async.
 fn places(folder: &Path, kind: pb::AgentKind, walk: &mut Walk) {
-    match kind {
-        pb::AgentKind::Codex => walk.place(folder, ".codex", &[], &codex_plain),
-        pb::AgentKind::Acp => {
-            for name in ["opencode.json", "opencode.jsonc", ".opencode"] {
-                walk.place(folder, name, &[".opencode/node_modules"], &opencode_plain);
-            }
-        }
-        pb::AgentKind::Claude => claude_places(folder, walk),
-        pb::AgentKind::Unspecified => {}
+    let (skip, plain): (&[&str], &PlainRule) = match kind {
+        pb::AgentKind::Codex => (&[], &codex_plain),
+        pb::AgentKind::Acp => (&[".opencode/node_modules"], &opencode_plain),
+        // Card E66: a file of `.claude/` whose name ends with `.lock` is in
+        // the walk, and the digest leaves it out.
+        pb::AgentKind::Claude => (&[], &claude_plain),
+        pb::AgentKind::Unspecified => return,
+    };
+    for name in place_names(kind) {
+        walk.place(folder, name, skip, plain);
     }
 }
 
@@ -1701,13 +1673,13 @@ fn above_not_plain(folder: &Path, home: &Path, kind: pb::AgentKind) -> Option<St
     None
 }
 
-/// The names of the places of a kind, for a text.
-fn place_names(kind: pb::AgentKind) -> Vec<&'static str> {
+/// The names of the places of rule 1 of a kind, in a folder.
+fn place_names(kind: pb::AgentKind) -> &'static [&'static str] {
     match kind {
-        pb::AgentKind::Codex => vec![".codex"],
-        pb::AgentKind::Acp => vec!["opencode.json", "opencode.jsonc", ".opencode"],
-        pb::AgentKind::Claude => vec![".claude", ".mcp.json"],
-        pb::AgentKind::Unspecified => Vec::new(),
+        pb::AgentKind::Codex => &[".codex"],
+        pb::AgentKind::Acp => &["opencode.json", "opencode.jsonc", ".opencode"],
+        pb::AgentKind::Claude => &[".claude", ".mcp.json"],
+        pb::AgentKind::Unspecified => &[],
     }
 }
 
@@ -1883,6 +1855,10 @@ impl Engine {
             let workspace = self.workspace(workspace_id)?;
             let project = self.project(&workspace.project_id)?;
             let folder = workspace_folder(self.paths(), &project, &workspace);
+            // Part 17 (CONTRACTS-17.md 2.2 rule 1): a folder that macOS holds
+            // back fails the start in `FOLDER_ACCESS_WAIT`, with what to allow,
+            // instead of a listing that waits `TOOL_TIMEOUT`.
+            self.look_before_git(&folder, &project).await?;
             let (row, home, place) = (project.clone(), self.inner.options.home.clone(), folder.clone());
             let around = tokio::task::spawn_blocking(move || Around::of(&place, &row, &home))
                 .await
@@ -2091,6 +2067,27 @@ impl Engine {
         self.config_check(workspace, project, kind, name, false, None).await
     }
 
+    /// `project_config_check` for a start of Codex or OpenCode: true when
+    /// the owner allowed the place, false when it is plain; `Refused` is the
+    /// failed start, and an error of the engine is `Failed::retry`.
+    pub(super) async fn config_allowed(
+        &self,
+        workspace: &pb::Workspace,
+        project: &ProjectRow,
+        kind: pb::AgentKind,
+        name: &str,
+    ) -> Result<bool, Failed> {
+        match self
+            .project_config_check(workspace, project, kind, name)
+            .await
+            .map_err(Failed::retry)?
+        {
+            Check::Plain => Ok(false),
+            Check::Allowed => Ok(true),
+            Check::Refused(failed) => Err(failed),
+        }
+    }
+
     /// `project_config_check`, with the places below the workspace folder
     /// of `listed` for Claude Code; `below_first` is the subject rule of
     /// `claude_checked`.
@@ -2202,7 +2199,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitwall_core::limits::TOOL_TIMEOUT;
+    use bastion_core::limits::TOOL_TIMEOUT;
     use serde_json::json;
 
     const HOOKS: &str = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch x"}]}]}}"#;
@@ -2216,6 +2213,21 @@ mod tests {
             std::fs::create_dir_all(parent).expect("folders");
         }
         std::fs::write(path, text).expect("write");
+    }
+
+    /// Brief "chats", item 11: the two listings run git with the same words
+    /// as before they shared `LS_FILES`.
+    #[test]
+    fn fix_chats_the_listings_keep_their_git_words() {
+        let start = "-c core.hooksPath=/dev/null -c core.fsmonitor= -c core.excludesFile= --no-optional-locks ls-files -z";
+        assert_eq!(
+            [&LS_FILES[..], &LISTING].concat().join(" "),
+            format!("{start} --cached --others --exclude-standard")
+        );
+        assert_eq!(
+            [&LS_FILES[..], &IGNORED].concat().join(" "),
+            format!("{start} --others --ignored --exclude-standard --directory")
+        );
     }
 
     #[test]

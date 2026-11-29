@@ -140,7 +140,7 @@ const sizes = {
 /** Each repository has a page icon, as a Notion page has: a glyph in one of Notion's colors. */
 const repoLook: Record<string, { Icon: LucideIcon; color: string }> = {
     fitfight: { Icon: Trophy, color: ink.yellow },
-    pitwall: { Icon: Castle, color: ink.blue },
+    bastion: { Icon: Castle, color: ink.blue },
     "voice-agent": { Icon: AudioLines, color: ink.purple },
     pitlane: { Icon: Gauge, color: ink.red },
     blend: { Icon: Blend, color: ink.pink },

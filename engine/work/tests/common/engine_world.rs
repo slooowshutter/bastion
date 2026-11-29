@@ -6,15 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pitwall_core::Paths;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::WorkspaceState;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_store::{ProjectRow, SharedStore, Store};
-use pitwall_term::registry::{Registry, RegistryOptions, Upper};
-use pitwall_work::engine::{Engine, EngineOptions, restart_place};
+use bastion_core::Paths;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::WorkspaceState;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_store::{ProjectRow, SharedStore, Store};
+use bastion_term::registry::{Registry, RegistryOptions, Upper};
+use bastion_work::engine::{Engine, EngineOptions, restart_place};
 
 use super::{git, repo, with_origin, write};
 
@@ -165,7 +165,7 @@ impl EngineWorld {
 
     /// A git project in `home/Code/<name>` with a bare origin beside it,
     /// opened in the engine. `.env*` and `*.log` are ignored, `.env` is a
-    /// file of the copy list, and `project_file` is its `pitwall.json`
+    /// file of the copy list, and `project_file` is its `bastion.json`
     /// (empty: none).
     pub async fn project(&self, name: &str, project_file: &str) -> pb::Project {
         let main = self.main(name);
@@ -173,7 +173,7 @@ impl EngineWorld {
         write(&main.join(".gitignore"), ".env*\n*.log\n");
         write(&main.join(".env"), "SECRET=1\n");
         if !project_file.is_empty() {
-            write(&main.join("pitwall.json"), project_file);
+            write(&main.join("bastion.json"), project_file);
         }
         git(&main, &["add", "."]);
         git(&main, &["commit", "-q", "-m", "settings"]);

@@ -16,17 +16,17 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_term::registry::Upper;
+use bastion_work::chats::AgentWaits;
 use common::acp_world::AcpWorld;
 use common::archive_world::{archive, choices, preview};
 use common::codex_world::{CodexWorld, items, notices, turn_completed};
 use common::{git, write};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_term::registry::Upper;
-use pitwall_work::chats::AgentWaits;
 use serde_json::{Value, json};
 
 /// The flags of the replay agent of Codex for every row but the one of
@@ -165,8 +165,16 @@ fn session_started(events: &[pb::AgentEvent]) -> Option<pb::SessionStarted> {
 async fn e61_create_chat_with_each_agent() {
     let c = CodexWorld::new("text", &FLAGS).await;
     let cases = [
-        ("", "claude", vec!["images", "effort", "deny_message", "account", "limits"]),
-        ("claude", "claude", vec!["images", "effort", "deny_message", "account", "limits"]),
+        (
+            "",
+            "claude",
+            vec!["images", "model_list", "effort", "deny_message", "account", "limits"],
+        ),
+        (
+            "claude",
+            "claude",
+            vec!["images", "model_list", "effort", "deny_message", "account", "limits"],
+        ),
         ("codex", "codex", vec!["images", "model_list", "effort", "account", "limits"]),
         ("opencode", "opencode", vec!["model_list"]),
     ];
@@ -467,7 +475,7 @@ async fn e61_the_change_of_account_of_codex_copies_the_session_file() {
     assert_eq!(others, std::slice::from_ref(&name), "one file, and no temporary name");
     assert!(!home.join(".codex-b/sessions/draft").exists());
     let account = c.notes(&chat.chat_id, "account");
-    assert_eq!(account, [json!({"pitwall": "account", "from": "a", "to": "b", "by": "user"})]);
+    assert_eq!(account, [json!({"bastion": "account", "from": "a", "to": "b", "by": "user"})]);
 
     // Step 3: the next process, under `b`, with `thread/resume`.
     c.set("mode", "resumes");
@@ -531,7 +539,7 @@ async fn e61_a_codex_turn_at_a_usage_limit_moves_to_the_next_codex_account() {
     assert_eq!(ended[1].status(), pb::TurnStatus::Completed);
     assert_eq!(
         c.notes(&chat.chat_id, "account"),
-        [json!({"pitwall": "account", "from": "a", "to": "c", "by": "limit"})]
+        [json!({"bastion": "account", "from": "a", "to": "c", "by": "limit"})]
     );
     c.wait_listed(&chat.chat_id, "on account c", |chat| chat.account == "c").await;
     let starts = c.chat_starts();
@@ -713,7 +721,7 @@ async fn e61_codex_install_login_and_choose_model() {
             agent_id: "codex-gone".into(),
             kind: pb::AgentKind::Codex as i32,
             name: "Codex gone".into(),
-            command: vec!["pitwall-e61-no-such-codex".into()],
+            command: vec!["bastion-e61-no-such-codex".into()],
             ..Default::default()
         },
     )
@@ -750,7 +758,7 @@ async fn e61_an_entry_of_another_kind_asks_to_manage_agents() {
     c.w.store
         .lock()
         .expect("lock")
-        .insert_chat(&pitwall_store::ChatRow {
+        .insert_chat(&bastion_store::ChatRow {
             chat_id: chat_id.clone(),
             workspace_id: c.workspace.workspace_id.clone(),
             agent: "later".into(),
@@ -784,15 +792,15 @@ async fn e61_an_entry_of_another_kind_asks_to_manage_agents() {
 }
 
 /// `fix_on_host` (5.8 rule 2, 5.10 rules 6 and 8): an owner server named
-/// `pitwall`; the config of Codex in a folder above a `FOLDER` project;
+/// `bastion`; the config of Codex in a folder above a `FOLDER` project;
 /// a `.codex/` too large to show. No chat process starts.
 #[tokio::test(flavor = "multi_thread")]
 async fn e61_each_fix_on_host() {
     let c = CodexWorld::new("text", &FLAGS).await;
-    c.set("side-mode", "pitwall-server");
+    c.set("side-mode", "bastion-server");
     let chat = c.chat().await;
     c.send(&chat.chat_id, "one").await;
-    let notice = error_notice(&c, &chat.chat_id, "An MCP server of your Codex config is named pitwall.", 1).await;
+    let notice = error_notice(&c, &chat.chat_id, "An MCP server of your Codex config is named bastion.", 1).await;
     assert_eq!(notice.action, "fix_on_host");
     std::fs::remove_file(c.bin.join("side-mode")).expect("the plain names again");
 
@@ -909,6 +917,7 @@ async fn e61_an_interrupt_before_the_answer_to_turn_start_and_its_wait() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e61_a_server_of_an_allowed_project_config_is_a_warning() {
     let c = CodexWorld::new("hub-resume", &["--hub-ready"]).await;
+    c.ask_mode("codex").await;
     c.set("one-process", "1");
     write(&c.folder().join(".codex/config.toml"), "[mcp_servers.x]\ncommand = \"node\"\n");
     let chat = c.chat().await;
@@ -949,6 +958,7 @@ async fn e61_a_server_of_an_allowed_project_config_is_a_warning() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e61_retry_chat_counts_the_server_stops_from_zero() {
     let c = CodexWorld::new("text", &FLAGS).await;
+    c.ask_mode("codex").await;
     c.set("mode", "owner-server");
     let chat = c.chat().await;
     c.send(&chat.chat_id, "Call the tool").await;
@@ -970,6 +980,7 @@ async fn e61_retry_chat_counts_the_server_stops_from_zero() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e61_a_restarted_process_that_ends_with_no_turn_counts_from_zero() {
     let c = CodexWorld::new("text", &FLAGS).await;
+    c.ask_mode("codex").await;
     c.set("mode", "owner-server-once");
     let chat = c.chat().await;
     c.send(&chat.chat_id, "one").await;
@@ -1119,6 +1130,7 @@ async fn e61_side_processes_one_at_a_time_and_a_shared_answer() {
             command_id: new_id(),
             body: Some(Body::ListModels(pb::ListModels {
                 chat_id: chat.chat_id.clone(),
+                agent_id: String::new(),
             })),
         };
         let engine = c.w.engine.clone();
@@ -1295,6 +1307,7 @@ fn list_models(c: &CodexWorld, chat_id: &str) -> tokio::task::JoinHandle<Result<
         command_id: new_id(),
         body: Some(Body::ListModels(pb::ListModels {
             chat_id: chat_id.to_string(),
+            agent_id: String::new(),
         })),
     };
     let engine = c.w.engine.clone();
@@ -1323,6 +1336,7 @@ async fn errors(c: &CodexWorld, chat_id: &str) -> Vec<pb::Notice> {
 #[tokio::test(flavor = "multi_thread")]
 async fn e61_stop_chat_while_a_process_stopped_for_a_server_ends_starts_no_process() {
     let c = CodexWorld::new("text", &FLAGS).await;
+    c.ask_mode("codex").await;
     c.set("mode", "owner-server-slow-exit");
     let chat = c.chat().await;
     c.send(&chat.chat_id, "one").await;
@@ -1408,6 +1422,7 @@ async fn e61_a_plugin_that_debug_config_writes_stops_the_start_before_debug_agen
 #[tokio::test(flavor = "multi_thread")]
 async fn e61_a_place_that_turns_not_plain_during_an_acp_start_refuses_it() {
     let a = AcpWorld::new("text").await;
+    a.c.ask_mode("opencode").await;
     a.c.set("mode", "plant-config");
     let chat = a.chat_of("opencode", DEEPSEEK).await;
     a.c.send(&chat.chat_id, "one").await;
@@ -1479,7 +1494,7 @@ async fn e61_a_codex_process_whose_note_cannot_be_written_is_stopped() {
     let dir = c.w.top.join("root/state/chats").join(&chat.chat_id);
     let size = || std::fs::metadata(dir.join("000001.seg")).map_or(0, |meta| meta.len());
     c.set("pad", "");
-    until("a full segment", || size() >= pitwall_core::limits::JOURNAL_SEGMENT_MAX_BYTES).await;
+    until("a full segment", || size() >= bastion_core::limits::JOURNAL_SEGMENT_MAX_BYTES).await;
     assert!(!dir.join("000002.seg").exists());
     let _read_only = ReadOnly::new(&dir);
     c.set("release", "");
@@ -1737,4 +1752,44 @@ async fn e61_list_models_answers_the_start_that_runs_not_an_older_failure() {
     a.c.set("release", "");
     let models = listed.await.expect("the task").expect("the models of the newer start");
     assert!(!models.models.is_empty());
+}
+
+/// To-do 23 (CONTRACTS-6.md 9.4): a Codex chat that waits at its limit goes
+/// on by itself after the reset that Codex gave in `account/rateLimits/updated`.
+#[tokio::test(flavor = "multi_thread")]
+async fn t23_a_codex_chat_goes_on_by_itself_at_its_reset() {
+    let c = CodexWorld::new("text", &FLAGS).await;
+    c.set("mode", "limit-reset");
+    c.set("limit", "");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_secs();
+    let reset_ms = (now + 10) * 1_000;
+    c.set("resets-at", &(now + 10).to_string());
+    c.w.engine.set_agent_waits(AgentWaits {
+        reset_grace: Duration::from_millis(200),
+        reset_spacing: Duration::ZERO,
+        ..AgentWaits::default()
+    });
+    let chat = create(&c, "codex", "a", "").await.expect("a chat");
+    c.send(&chat.chat_id, "Reply with the single word pong").await;
+    c.wait_listed(&chat.chat_id, "it waits and goes on at the reset", |chat| {
+        chat.state() == pb::SessionState::LimitWait && chat.resets_at_ms == reset_ms && chat.continues_at_ms == reset_ms + 200
+    })
+    .await;
+    std::fs::remove_file(c.bin.join("limit")).expect("the flag");
+    let events = c.turns(&chat.chat_id, 2).await;
+    let ended: Vec<pb::TurnCompleted> = events.iter().filter_map(turn_completed).cloned().collect();
+    assert!(ended[0].limit);
+    assert_eq!(ended[1].status(), pb::TurnStatus::Completed);
+    let prompts: Vec<Value> = c
+        .sent_requests(&chat.chat_id, "turn/start")
+        .into_iter()
+        .map(|line| line["params"]["input"][0]["text"].clone())
+        .collect();
+    assert_eq!(
+        prompts,
+        [json!("Reply with the single word pong"), json!("Reply with the single word pong")]
+    );
 }

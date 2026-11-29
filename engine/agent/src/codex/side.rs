@@ -14,8 +14,8 @@
 //! Pure: no I/O, no clock, no log. Nothing here panics, for any value and
 //! any bytes.
 
-use pitwall_core::limits::{EVENT_TEXT_MAX_BYTES, MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES};
-use pitwall_protocol::pb;
+use bastion_core::limits::{EVENT_TEXT_MAX_BYTES, MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES};
+use bastion_protocol::pb;
 use serde_json::Value;
 
 pub use crate::claude::usage_text::ProbeWindow;
@@ -214,6 +214,7 @@ pub fn model_list(models: &[CodexModel], chat_model: &str, cut: bool) -> pb::Mod
             id: model.id.clone(),
             name: model.name.clone(),
             is_default: model.is_default,
+            note: String::new(),
         };
         let size = prost::Message::encoded_len(&choice);
         if bytes + size > MODEL_LIST_BYTES {
@@ -253,6 +254,7 @@ pub fn provider_models(provider: &pb::ModelProvider) -> pb::ModelList {
             id: name.clone(),
             name: name.clone(),
             is_default: index == 0,
+            note: String::new(),
         })
         .collect();
     pb::ModelList {
@@ -267,7 +269,7 @@ pub fn provider_models(provider: &pb::ModelProvider) -> pb::ModelList {
 /// in the order of the keys. `None` when the answer has no such object
 /// (5.8 rule 3: the start fails); an empty object gives `Some` of an empty
 /// list. The names are given as they are: the caller checks them
-/// (`codex::wire::server_name_ok`, and the name `pitwall`).
+/// (`codex::wire::server_name_ok`, and the name `bastion`).
 pub fn parse_mcp_names(result: &Value) -> Option<Vec<String>> {
     let servers = result.get("config")?.get("mcp_servers")?.as_object()?;
     Some(servers.keys().cloned().collect())
@@ -388,12 +390,7 @@ pub fn codex_server_lines(bytes: &[u8]) -> String {
         }
     }
 
-    let joined = kept.join("\n");
-    let mut end = EVENT_TEXT_MAX_BYTES.min(joined.len());
-    while end > 0 && !joined.is_char_boundary(end) {
-        end -= 1;
-    }
-    joined[..end].to_string()
+    bastion_core::text::head(&kept.join("\n"), EVENT_TEXT_MAX_BYTES).to_string()
 }
 
 /// True when a line after its leading spaces and tabs starts with `command`

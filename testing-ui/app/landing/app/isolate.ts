@@ -1,7 +1,7 @@
 // The app inside the landing page keeps its own layouts and settings, so a tour never rearranges the owner's real testing UI.
 // Only the theme is shared with the page around it. Storage.prototype belongs to this window, so nothing outside the frame changes.
 
-const SHARED = new Set(["pitwall-themes.variant"]);
+const SHARED = new Set(["bastion-themes.variant"]);
 const key = (name: string) => (SHARED.has(name) ? name : `landing.${name}`);
 
 if (typeof window !== "undefined" && !(window as unknown as { __isolated?: boolean }).__isolated) {

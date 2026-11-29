@@ -2,12 +2,18 @@
 //! `run_agent` runs (CONTRACTS-4.md section 9).
 //!
 //! The question is the note `hub_approval` in the journal of the chat
-//! (`request_id` `hub-<UUID v4>`, `tool_name` `mcp__pitwall__<hub name>`,
+//! (`request_id` `hub-<UUID v4>`, `tool_name` `mcp__bastion__<hub name>`,
 //! `title` `<server name>: <tool name as the server gave it>` or `Run another
 //! agent`, `description`, `input`, `server`). The decoder makes
 //! `approval_requested` from it with the options `ALLOW_ONCE`,
 //! `ALLOW_ALWAYS` and `DENY`. The answer writes the note `approval` and no
 //! line to the agent.
+//!
+//! In the approval mode `AUTO` of the chat (CONTRACTS-12.md 9.6, card
+//! E1203; `Engine::runs_unasked`), an outside tool of a chat of Claude,
+//! Codex or OpenCode asks nothing: it runs as in `ALWAYS`, and the hub
+//! (`hub_call_steps`) does not come here. `run_agent` still asks, and
+//! `device_run` keeps the device's card.
 //!
 //! A question that waits has a waiter in `Inner::questions`, by its
 //! `request_id`. Whoever takes the waiter first decides: the answer of the
@@ -16,17 +22,17 @@
 //! (the decoder already ended it at a turn end or a process end).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
-use pitwall_agent::hub::CallOutcome;
-use pitwall_agent::journal::Source;
-use pitwall_agent::notes;
-use pitwall_agent::tools::{HubTool, HubToolKind};
-use pitwall_core::EngineError;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_store::ToolStateRow;
+use bastion_agent::hub::{CallOutcome, MCP_TOOL_PREFIX};
+use bastion_agent::journal::Source;
+use bastion_agent::notes;
+use bastion_agent::tools::{HubTool, HubToolKind};
+use bastion_core::EngineError;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::host_event::Event;
+use bastion_store::ToolStateRow;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -79,7 +85,7 @@ impl Questions {
     /// A poisoned lock only means that another thread panicked while it
     /// held it; the map is still whole.
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Waiter>> {
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::helpers::lock(&self.waiting)
     }
 
     /// Takes the waiter of a question: true for the one that decides.
@@ -140,7 +146,7 @@ pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, argument
     let request_id = format!("hub-{}", new_id());
     let (title, server) = match &tool.kind {
         HubToolKind::Outside { server, tool } => (format!("{server}: {tool}"), server.clone()),
-        _ => ("Run another agent".to_string(), "pitwall".to_string()),
+        _ => ("Run another agent".to_string(), "bastion".to_string()),
     };
     let (sender, mut answer) = oneshot::channel();
     let questions = &engine.inner.questions;
@@ -156,7 +162,7 @@ pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, argument
     };
     let note = notes::hub_approval(
         &request_id,
-        &format!("mcp__pitwall__{}", tool.hub_name),
+        &format!("{MCP_TOOL_PREFIX}{}", tool.hub_name),
         &title,
         &tool.description,
         arguments,

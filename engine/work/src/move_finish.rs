@@ -20,26 +20,33 @@ use std::collections::HashSet;
 use std::fs::{DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{CLONE_TIMEOUT, TOOL_TIMEOUT};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, MoveLackKind, WorkspaceState, WorkspaceStep};
-use pitwall_store::{ChatRow, IntentRow, MoveRow, MoveRowState, MoveSide, ProjectRow};
+use bastion_core::EngineError;
+use bastion_core::limits::{CLONE_TIMEOUT, TOOL_TIMEOUT};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, MoveLackKind, WorkspaceState, WorkspaceStep};
+use bastion_store::{ChatRow, IntentRow, MoveRow, MoveRowState, MoveSide, ProjectRow};
+
+// The tests of this file encode manifests through `super::*`.
+#[cfg(test)]
 use prost::Message;
 
 use crate::add_clone::clone_project;
 use crate::add_open::{AddContext, check_main_folder, open_project};
 use crate::checkpoint::git_fed;
 use crate::engine::{Engine, MOVE_IN, failed, now_ms, organization_env};
+use crate::helpers::{blocking, hidden};
 use crate::move_chats_in::read_rows;
 use crate::move_chats_out::session_id_ok;
 use crate::move_in::{LackCall, Lacks, ProjectSource};
 use crate::move_in_write::{NOT_OPEN, move_lock, remove_folder};
-use crate::move_pack::{DAMAGED, PackKind, read_pack};
-use crate::move_package::{CHATS_PACK, MoveRows, REPO_BUNDLE, ROWS_JSON, SHARED_PACK, WORKTREE_PACK, file_sha256};
+use crate::move_pack::damaged_package as damaged;
+// The tests of this file read the text through `super::*`.
+#[cfg(test)]
+use crate::move_pack::DAMAGED;
+use crate::move_pack::{PackKind, read_pack};
+use crate::move_package::{CHATS_PACK, MoveRows, REPO_BUNDLE, ROWS_JSON, SHARED_PACK, WORKTREE_PACK, file_sha256, manifest_of};
 use crate::tools::{Tools, run};
 
 /// The texts of 7.8 that a client reads.
@@ -106,7 +113,7 @@ pub(crate) struct Finishing {
     /// The workspace was here as `MOVED` before step 5: step 6 keeps its old
     /// copy (7.11, card E809c).
     pub old_copy: bool,
-    /// The commit of `refs/pitwall/move/<move_id>/head` (step 4).
+    /// The commit of `refs/bastion/move/<move_id>/head` (step 4).
     pub head: String,
 }
 
@@ -115,36 +122,6 @@ enum Found {
     Open(MoveRow),
     /// A finished move: the workspace as it is.
     Finished(pb::Workspace),
-}
-
-/// `FAILED_PRECONDITION` `move_pack::DAMAGED`. The cause goes to the log
-/// only: the package came from another host.
-fn damaged(why: impl std::fmt::Display) -> EngineError {
-    tracing::error!(%why, "a package of a move was refused");
-    failed(ErrorCode::FailedPrecondition, DAMAGED)
-}
-
-/// An error of git, `gh` or the disk becomes `text` for the client, its
-/// cause in the log. An error that says what the owner can do stays.
-fn hidden(text: &'static str) -> impl Fn(EngineError) -> EngineError {
-    move |error| match error.code {
-        ErrorCode::ToolFailed | ErrorCode::Internal => {
-            tracing::error!(%error, "a step of move_in_finish failed");
-            failed(error.code, text)
-        }
-        _ => error,
-    }
-}
-
-/// Disk work of a step on a blocking thread: a package can be gigabytes.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, EngineError> + Send + 'static) -> Result<T, EngineError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| EngineError::internal("a step of move_in_finish", error))?
-}
-
-fn manifest_of(row: &MoveRow) -> Result<pb::MoveManifest, EngineError> {
-    pb::MoveManifest::decode(row.manifest.as_slice()).map_err(|error| EngineError::internal("the manifest of a move", error))
 }
 
 fn disk(what: &'static str) -> impl Fn(std::io::Error) -> EngineError {
@@ -333,7 +310,10 @@ impl Repo<'_> {
         .and_then(|done| done.ok("git fetch origin"));
         match fetched {
             Ok(_) => tracing::info!("git fetch origin for the commits of a package"),
-            Err(error) => tracing::warn!(%error, "git fetch origin failed: the package is checked with the commits here"),
+            Err(error) => tracing::warn!(
+                error = %crate::logs::redact::hide(&error.to_string()),
+                "git fetch origin failed: the package is checked with the commits here"
+            ),
         }
     }
 
@@ -434,11 +414,11 @@ impl Engine {
     ///    project row as `open_project` makes it;
     /// 4. `git bundle verify` (a missing prerequisite after one `git fetch
     ///    origin`: `FAILED_PRECONDITION` `ORIGIN_LACKS`); `git fetch <bundle>
-    ///    +refs/pitwall/cp/<id>/*:refs/pitwall/cp/<id>/*`, with
-    ///    `+refs/heads/<branch>:refs/pitwall/move/<move_id>/head` only when
+    ///    +refs/bastion/cp/<id>/*:refs/bastion/cp/<id>/*`, with
+    ///    `+refs/heads/<branch>:refs/bastion/move/<move_id>/head` only when
     ///    `git bundle list-heads` names `refs/heads/<branch>` (a branch with
     ///    no commit of its own drops out of a thin bundle); else
-    ///    `refs/pitwall/move/<move_id>/head` is set to
+    ///    `refs/bastion/move/<move_id>/head` is set to
     ///    `manifest.head_commit` once `git cat-file -e
     ///    <head_commit>^{commit}` passes (after `git fetch origin`; else
     ///    `ORIGIN_LACKS`). Either way that head must equal
@@ -505,10 +485,7 @@ impl Engine {
     async fn finish_open(&self, row: MoveRow) -> Result<pb::Workspace, EngineError> {
         let manifest = manifest_of(&row)?;
         let id = row.workspace_id.clone();
-        let intent = self
-            .store(|s| s.open_intents())?
-            .into_iter()
-            .find(|intent| intent.kind == MOVE_IN && intent.subject_id == id);
+        let intent = self.open_intent_of(MOVE_IN, &id)?;
         if let Some(intent) = &intent
             && intent.step >= ROW_STEP
             && let Some(workspace) = self.row_of_move(&id, &row.move_id)?
@@ -546,7 +523,7 @@ impl Engine {
             // once the intent is open: when the lock is free, no write is
             // under way, and the lengths stay.
             let lock = move_lock(&barrier);
-            drop(lock.lock().unwrap_or_else(PoisonError::into_inner));
+            drop(crate::helpers::lock(&lock));
             complete(&barrier, &files)?;
             // What an earlier run unpacked is not counted by the lack `DISK`:
             // step 2 makes it again.
@@ -799,7 +776,7 @@ impl Engine {
             }
         }
         let branch = format!("refs/heads/{}", manifest.branch);
-        let head_ref = format!("refs/pitwall/move/{}/head", manifest.move_id);
+        let head_ref = format!("refs/bastion/move/{}/head", manifest.move_id);
         let heads = repo
             .must(&["bundle", "list-heads", bundle, &branch], "git bundle list-heads", TOOL_TIMEOUT)
             .await?;
@@ -808,7 +785,7 @@ impl Engine {
         // (the checkpoint of an old copy that "Remove the half-made copy"
         // left, whose number a later move meets) is kept under another name
         // before the fetch writes over it (7.11 c).
-        let prefix = format!("refs/pitwall/cp/{}/", manifest.workspace_id);
+        let prefix = format!("refs/bastion/cp/{}/", manifest.workspace_id);
         let here = repo
             .must(
                 &["for-each-ref", "--format=%(objectname) %(refname)", &prefix],
@@ -825,8 +802,9 @@ impl Engine {
                 continue;
             };
             if old != object {
-                let kept = format!("refs/pitwall/kept/{}/{n}-{}", manifest.workspace_id, manifest.move_id);
-                repo.must(&["update-ref", &kept, old], "git update-ref", TOOL_TIMEOUT).await?;
+                let kept = format!("refs/bastion/kept/{}/{n}-{}", manifest.workspace_id, manifest.move_id);
+                repo.must(&["update-ref", "--no-deref", &kept, old], "git update-ref", TOOL_TIMEOUT)
+                    .await?;
                 tracing::warn!(%name, %kept, "a checkpoint ref here names another commit than the package's: it is kept");
             }
         }
@@ -851,8 +829,12 @@ impl Engine {
                     return Err(failed(ErrorCode::FailedPrecondition, ORIGIN_LACKS));
                 }
             }
-            repo.must(&["update-ref", &head_ref, &manifest.head_commit], "git update-ref", TOOL_TIMEOUT)
-                .await?;
+            repo.must(
+                &["update-ref", "--no-deref", &head_ref, &manifest.head_commit],
+                "git update-ref",
+                TOOL_TIMEOUT,
+            )
+            .await?;
         }
         let head = crate::git::commit_of(repo.tools, repo.main, &head_ref, repo.env)
             .await
@@ -1104,7 +1086,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::common::engine_world::EngineWorld;
     use super::common::move_world::{
@@ -1563,7 +1545,7 @@ mod tests {
         through_step_5(&two.target, &manifest.move_id).await;
         assert_eq!(projects_at(&two.target, &main), made, "the same project, not a second one");
         assert_row_of_step_5(&two.target, &id, &manifest.move_id, &made[0].project_id);
-        let checkpoints = git(&main, &["for-each-ref", "--format=%(refname)", &format!("refs/pitwall/cp/{id}/")]);
+        let checkpoints = git(&main, &["for-each-ref", "--format=%(refname)", &format!("refs/bastion/cp/{id}/")]);
         assert!(!checkpoints.trim().is_empty(), "the checkpoint refs of step 4");
     }
 

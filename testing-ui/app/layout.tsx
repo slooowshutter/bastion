@@ -38,7 +38,7 @@ const f13 = Figtree({ subsets: ["latin"], variable: "--nf-figtree" });
 const f14 = Instrument_Sans({ subsets: ["latin"], variable: "--nf-instrument-sans" });
 const f15 = Nunito({ subsets: ["latin"], variable: "--nf-nunito" });
 
-export const metadata: Metadata = { title: "Pitwall, testing UI" };
+export const metadata: Metadata = { title: "Bastion, testing UI" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
     return (

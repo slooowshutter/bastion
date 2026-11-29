@@ -13,19 +13,23 @@ use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use pitwall_agent::journal::{self, Journal, JournalError};
-use pitwall_agent::{RecordRef, Source, notes};
-use pitwall_core::limits::MOVE_ROWS_MAX_BYTES;
-use pitwall_core::{EngineError, Paths};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_agent::journal::{self, Journal, JournalError};
+use bastion_agent::{RecordRef, Source, notes};
+use bastion_core::limits::MOVE_ROWS_MAX_BYTES;
+use bastion_core::{EngineError, Paths};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use serde_json::Value;
 
 use crate::chats::accounts::{account_folder, codex_folder, config_folder, encoded_folder};
 use crate::engine::{Engine, now_ms};
+use crate::helpers::blocking;
 use crate::move_chats_out::session_id_ok;
 use crate::move_in::host_name;
+use crate::move_pack::damaged_package as damaged;
+// The tests of this file read the text through `super::*`.
+#[cfg(test)]
 use crate::move_pack::DAMAGED;
 use crate::move_package::{MoveChatRow, MoveRows};
 use crate::moves::{Conflict, MoveError, move_into};
@@ -198,12 +202,6 @@ enum Session {
     Codex { from: PathBuf, to: PathBuf },
 }
 
-/// `FAILED_PRECONDITION` `DAMAGED`. The cause goes to the log only.
-fn damaged(why: impl std::fmt::Display) -> EngineError {
-    tracing::error!(%why, "the chats of a package were refused");
-    EngineError::new(ErrorCode::FailedPrecondition, DAMAGED)
-}
-
 fn disk(what: &str, path: &Path) -> impl FnOnce(io::Error) -> EngineError {
     let what = format!("{what} {}", path.display());
     move |error| EngineError::internal(&what, error)
@@ -215,12 +213,6 @@ fn moved(error: MoveError) -> EngineError {
 
 fn journal_failed(error: JournalError) -> EngineError {
     EngineError::internal("the journal of a moved chat", error)
-}
-
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, EngineError> + Send + 'static) -> Result<T, EngineError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| EngineError::internal("the chats of a move", error))?
 }
 
 /// The entries of a folder with their kinds, no link followed. A folder
@@ -526,7 +518,7 @@ fn said_already(folder: &Path) -> Result<bool, EngineError> {
             continue;
         }
         let note: Value = serde_json::from_slice(&record.payload).unwrap_or(Value::Null);
-        match note["pitwall"].as_str() {
+        match note["bastion"].as_str() {
             Some("notice") if note["text"].as_str() == Some(NEW_SESSION) => said = true,
             Some("process") => said = false,
             _ => {}
@@ -597,7 +589,7 @@ fn copy_folder(from: &Path, to: &Path) -> Result<(), EngineError> {
 /// older copy is replaced in one step (CONTRACTS-6.md 9.1). The new file of
 /// a run before that stopped is removed first.
 fn replace_file(from: &Path, to: &Path) -> Result<(), EngineError> {
-    let new = beside(to, ".pitwall-copy-");
+    let new = beside(to, ".bastion-copy-");
     remove(&new)?;
     copy_new(from, &new).map_err(|error| undo(&new, error))?;
     std::fs::rename(&new, to).map_err(|error| undo(&new, disk("rename over", to)(error)))
@@ -607,7 +599,7 @@ fn replace_file(from: &Path, to: &Path) -> Result<(), EngineError> {
 /// one aside (a folder with files is not renamed over), the new one in its
 /// place, then the old one removed.
 fn replace_folder(from: &Path, to: &Path) -> Result<(), EngineError> {
-    let (new, old) = (beside(to, ".pitwall-copy-"), beside(to, ".pitwall-old-"));
+    let (new, old) = (beside(to, ".bastion-copy-"), beside(to, ".bastion-old-"));
     remove(&new)?;
     remove(&old)?;
     copy_folder(from, &new).map_err(|error| undo(&new, error))?;
@@ -634,8 +626,8 @@ mod world;
 mod tests {
     use std::collections::BTreeMap;
 
-    use pitwall_protocol::ids::new_id;
-    use pitwall_store::ChatRow;
+    use bastion_protocol::ids::new_id;
+    use bastion_store::ChatRow;
 
     use super::world::engine_world::EngineWorld;
     use super::world::write;
@@ -807,7 +799,7 @@ mod tests {
             .map(|record| record.expect("a record"))
             .filter(|record| {
                 let note: Value = serde_json::from_slice(&record.payload).unwrap_or(Value::Null);
-                record.source == Source::Engine && note["pitwall"] == "notice" && note["text"] == NEW_SESSION
+                record.source == Source::Engine && note["bastion"] == "notice" && note["text"] == NEW_SESSION
             })
             .count()
     }
@@ -919,11 +911,11 @@ mod tests {
         );
         let (home, chats) = (agent_files(&t), files(&t.w.top.join("root/state/chats")));
         assert_eq!(home[&format!(".codex/sessions/{session_file}")], b"the rollout\n");
-        let kept: Vec<&String> = home.keys().filter(|path| path.contains("MEMORY.md.pitwall-kept-")).collect();
+        let kept: Vec<&String> = home.keys().filter(|path| path.contains("MEMORY.md.bastion-kept-")).collect();
         assert_eq!(kept.len(), 1, "the package's memory beside the target's: {kept:?}");
         assert!(
             home.keys()
-                .all(|path| !path.contains(".pitwall-copy-") && !path.contains(".pitwall-old-")),
+                .all(|path| !path.contains(".bastion-copy-") && !path.contains(".bastion-old-")),
             "no half-made file: {:?}",
             home.keys()
         );

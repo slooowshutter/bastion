@@ -4,7 +4,7 @@
 //! manager (`chats.rs`) calls each function below at the same moment as
 //! its Codex twin, for a chat whose agent entry has the kind `ACP`; round 2
 //! of E60 filled the bodies with the ACP conversation of
-//! `pitwall_agent::acp::process` (round 1), with no change to `chats.rs` or
+//! `bastion_agent::acp::process` (round 1), with no change to `chats.rs` or
 //! `start.rs`. The fix round of 16 Nov added two calls in `chats.rs`:
 //! `acp_answer_check` before the note of an answer, and
 //! `acp_before_prompt` before the head of the queue is given.
@@ -49,22 +49,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pitwall_agent::acp::process::{self, Configured, Conversation, OutputError, Setup, Step, Waits};
-use pitwall_agent::acp::wire::{self, Block, OpencodeConfig};
-use pitwall_agent::claude::driver::{AgentProcess, Output};
-use pitwall_agent::tools::Family;
-use pitwall_agent::{Source, rpc};
-use pitwall_core::EngineError;
-use pitwall_core::limits::APPROVAL_CHOICES_MAX;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::prompt_block::Block as PromptBlock;
-use pitwall_store::ProjectRow;
+use bastion_agent::acp::process::{self, Configured, Conversation, Setup, Step, Waits};
+use bastion_agent::acp::wire::{self, Block, OpencodeConfig};
+use bastion_agent::claude::driver::AgentProcess;
+use bastion_agent::tools::Family;
+use bastion_agent::{Source, rpc};
+use bastion_core::EngineError;
+use bastion_core::limits::APPROVAL_CHOICES_MAX;
+use bastion_protocol::pb;
+use bastion_protocol::pb::prompt_block::Block as PromptBlock;
+use bastion_store::ProjectRow;
 use serde_json::Value;
-use tokio::sync::mpsc;
 
-use super::project_config::Check;
-use super::start::AGENTS_TOO_LARGE;
-use super::{Chat, Failed, IMAGE_TYPES, Picture, Recorded, State, approval_note, hub_tool, start_instruction};
+use super::start::{AGENTS_TOO_LARGE, ToolStart};
+use super::{Chat, Failed, IMAGE_TYPES, Picture, Program, Recorded, State, approval_note, hub_tool, start_instruction};
 use crate::agent_check::{chat_env, engine_env};
 use crate::engine::{Engine, workspace_env, workspace_folder};
 
@@ -138,20 +136,16 @@ struct AcpRun {
 }
 
 /// A start of an ACP process, made beside the lock (`acp_prepare`): its
-/// entry, its command line, its whole environment, its folder, and the
-/// start instruction of a plain ACP agent (15.3; empty for OpenCode).
+/// process (for OpenCode its approval mode says whether the owner's own
+/// servers are off, `ASK` only), and the start instruction of a plain ACP
+/// agent (15.3; empty for OpenCode).
 pub(crate) struct AcpPrep {
+    program: Program,
     /// The owner allowed the project's own config of OpenCode (5.10).
     allowed: bool,
     /// The sub-agents were too large for the variable of OpenCode, so they
     /// are off in this chat (CONTRACTS-4.md 12.4): the notice of 12.3.
     subagents_cut: bool,
-    /// The digest of what the tools gave this start (CONTRACTS-4.md 10.6).
-    digest: u64,
-    agent: pb::Agent,
-    argv: Vec<String>,
-    env: Env,
-    folder: std::path::PathBuf,
     instruction: String,
 }
 
@@ -272,31 +266,6 @@ struct SidePlace<'a> {
     plain: bool,
 }
 
-/// What a side command printed, as `process::command_output` reads it,
-/// with the process left to the caller, so that a stop of the owner can
-/// kill it while it runs: its lines, each with a line end, when it ends
-/// with the status 0 within `wait`.
-async fn side_output(output: &mut mpsc::Receiver<Output>, wait: Duration) -> Result<Vec<u8>, OutputError> {
-    let deadline = tokio::time::Instant::now() + wait;
-    let (mut printed, mut too_long) = (Vec::new(), false);
-    loop {
-        match tokio::time::timeout_at(deadline, output.recv()).await {
-            Err(_) => return Err(OutputError::Wait(wait)),
-            Ok(Some(Output::Line(line))) => {
-                printed.extend_from_slice(&line);
-                printed.push(b'\n');
-            }
-            Ok(Some(Output::TooLong)) => too_long = true,
-            // Nothing is written to it.
-            Ok(Some(Output::NotWritten)) => {}
-            Ok(Some(Output::Exit { code: Some(0), .. })) if !too_long => return Ok(printed),
-            Ok(Some(Output::Exit { .. })) if too_long => return Err(OutputError::TooLong),
-            Ok(Some(Output::Exit { code, signal })) => return Err(OutputError::Status { code, signal }),
-            Ok(None) => return Err(OutputError::Status { code: None, signal: None }),
-        }
-    }
-}
-
 impl Engine {
     /// What the start of an ACP process does before its program runs, with
     /// no lock of the chat (7.1; lead additions 2 and 20 of card E61). In
@@ -364,24 +333,14 @@ impl Engine {
     /// config` loads the project's config and its plugins, and `debug
     /// agent` would run what it wrote (E61 round 2, items 2 and 3).
     pub(super) async fn acp_prepare(&self, chat: &Chat, token: u64, agent: &pb::Agent) -> Result<AcpPrep, Failed> {
-        let opencode = agent.flavor == "opencode";
+        // The flavor of the agent table whose built-in tools are OpenCode's.
+        let opencode = super::family_of(agent) == Some(Family::OpenCode);
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         self.not_archived(&workspace).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
         let folder = workspace_folder(self.paths(), &project, &workspace);
         // 5.10: no program of the agent runs before this, not even `debug config`.
-        let allowed = match opencode {
-            false => false,
-            true => match self
-                .project_config_check(&workspace, &project, pb::AgentKind::Acp, &agent.name)
-                .await
-                .map_err(Failed::retry)?
-            {
-                Check::Plain => false,
-                Check::Allowed => true,
-                Check::Refused(failed) => return Err(failed),
-            },
-        };
+        let allowed = opencode && self.config_allowed(&workspace, &project, pb::AgentKind::Acp, &agent.name).await?;
         // 3.4 reads the settings file and looks along `PATH`: off the runtime.
         let program = self
             .agent_program(agent)
@@ -410,7 +369,9 @@ impl Engine {
         let facts = self
             .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
             .map_err(Failed::retry)?;
-        let tools = self.tool_start_of(&facts).await.map_err(Failed::retry)?;
+        let tools = self.tool_start_with(&facts, &agent.agent_id).await.map_err(Failed::retry)?;
+        // CONTRACTS-12.md 9.6: the mode of the digest.
+        let mode = tools.mode;
         let mut subagents_cut = false;
         let content = match opencode {
             false => None,
@@ -422,9 +383,7 @@ impl Engine {
                     project: &project,
                     plain: !allowed,
                 };
-                let config = self
-                    .acp_owner_config(chat, token, agent, &program, &side, &env_of, &tools.disallowed)
-                    .await?;
+                let config = self.acp_owner_config(chat, token, agent, &program, &side, &env_of, &tools).await?;
                 subagents_cut = config.subagents_cut;
                 let content = config.content;
                 tokio::task::spawn_blocking({
@@ -447,13 +406,16 @@ impl Engine {
             }
         };
         Ok(AcpPrep {
+            program: Program {
+                agent: agent.clone(),
+                argv: process::command_line(&program, &agent.command),
+                cwd: folder,
+                env: env_of(content.as_deref()),
+                digest: tools.digest(),
+                mode,
+            },
             allowed,
             subagents_cut,
-            digest: tools.digest(),
-            agent: agent.clone(),
-            argv: process::command_line(&program, &agent.command),
-            env: env_of(content.as_deref()),
-            folder,
             // 15.2: OpenCode has it in its file; 15.3: a plain agent in a block.
             instruction: if opencode { String::new() } else { instruction },
         })
@@ -473,31 +435,20 @@ impl Engine {
     /// counts `Chat::stops` before it waits for this lock (item 9).
     pub(super) async fn acp_spawn(&self, chat: &Arc<Chat>, st: &mut State, prep: AcpPrep, token: u64) -> Result<(), Failed> {
         let AcpPrep {
+            program,
             allowed,
             subagents_cut,
-            digest,
-            agent,
-            argv,
-            env,
-            folder,
             instruction,
         } = prep;
-        let opencode = agent.flavor == "opencode";
-        let allowed = match opencode && !allowed {
-            false => allowed,
-            true => {
-                let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
-                let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
-                match self
-                    .project_config_check(&workspace, &project, pb::AgentKind::Acp, &agent.name)
-                    .await
-                    .map_err(Failed::retry)?
-                {
-                    Check::Plain => false,
-                    Check::Allowed => true,
-                    Check::Refused(failed) => return Err(failed),
-                }
-            }
+        let agent = &program.agent;
+        // The flavor of the agent table whose built-in tools are OpenCode's.
+        let opencode = super::family_of(agent) == Some(Family::OpenCode);
+        let allowed = if opencode && !allowed {
+            let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
+            let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
+            self.config_allowed(&workspace, &project, pb::AgentKind::Acp, &agent.name).await?
+        } else {
+            allowed
         };
         self.pause_point("acp:spawn").await;
         if !self.start_holds(chat, st, token)? {
@@ -505,34 +456,9 @@ impl Engine {
         }
         let models_only = std::mem::take(&mut st.acp.models_only);
         st.acp.change_waits = false;
-        self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
-        let (child, output) = match AgentProcess::start_command(&argv, &folder, &env, &chat.chat_id) {
-            Ok(started) => started,
-            Err(error) => {
-                self.free_slot(&chat.chat_id);
-                // The message names the program by its path: the log only.
-                tracing::error!(%error, chat = %chat.chat_id, "an ACP process did not start");
-                return Err(Failed::new(
-                    format!("{} did not start. The log of the engine has the cause.", agent.name),
-                    "retry",
-                ));
-            }
-        };
-        let resume = !st.row.native_session_id.is_empty();
-        let first = !st.had_process;
-        let model = st.row.model.clone();
-        let generation = match self.process_started(chat, st, child, output, model, resume) {
-            Ok(generation) => generation,
-            Err(error) => {
-                // No conversation and no timer would ever end it: it is
-                // stopped, and its slot is free.
-                self.begin_stop(chat, st, "stopped");
-                return Err(Failed::retry(error));
-            }
-        };
-        // CONTRACTS-4.md 10.6: what the tools gave this process.
-        self.keep_digest(chat, st, digest).await;
-        if first && opencode {
+        let (generation, first) = self.run_program(chat, st, &program, st.row.model.clone()).await?;
+        // The line of 7.1 says that his servers are off: `ASK` only (9.6).
+        if first && opencode && program.mode != pb::ApprovalMode::Auto {
             self.notice(chat, st, pb::NoticeLevel::Info, process::SERVERS_OFF);
         }
         if subagents_cut {
@@ -541,8 +467,8 @@ impl Engine {
         let waits = self.agent_waits();
         let setup = Setup {
             name: agent.name.clone(),
-            version: pitwall_core::BUILD.to_string(),
-            cwd: folder.to_string_lossy().into_owned(),
+            version: bastion_core::BUILD.to_string(),
+            cwd: program.cwd.to_string_lossy().into_owned(),
             mcp_servers: vec![wire::hub_server(
                 &hub_tool().to_string_lossy(),
                 &self.paths().root().to_string_lossy(),
@@ -590,6 +516,13 @@ impl Engine {
     /// built-in tools that are off for the chat (`off`, 10.5) and the
     /// sub-agents of OpenCode of its organization (12.4). Nothing that they
     /// print is logged: it holds the owner's providers.
+    ///
+    /// The approval mode `AUTO` of `tools` (CONTRACTS-12.md 9.6): the
+    /// variable of `wire::opencode_mode_config`, with no forced `ask`, and
+    /// of the owner's servers only those turned off in Bastion (9.4) off.
+    /// Its entries keep the `deny` of each tool that is off, and the check
+    /// above still runs for each entry that holds one; an entry with no
+    /// rule of Bastion (no tool off) has nothing to keep.
     #[allow(clippy::too_many_arguments)]
     async fn acp_owner_config(
         &self,
@@ -599,7 +532,7 @@ impl Engine {
         program: &str,
         place: &SidePlace<'_>,
         env_of: &(dyn Fn(Option<&str>) -> Env + Sync),
-        off: &[String],
+        tools: &ToolStart,
     ) -> Result<wire::ToolsConfig, Failed> {
         let wait = self.agent_waits().status;
         let env = env_of(None);
@@ -622,31 +555,35 @@ impl Engine {
             }
             allowed
         });
-        let tools = wire::opencode_tools_config(
+        let servers_off = tools.servers_off(&names.servers);
+        let tools = wire::opencode_mode_config(
             &OpencodeConfig {
                 servers: &names.servers,
                 agents: &names.agents,
                 instruction_file: &self.instruction_file(&chat.chat_id).to_string_lossy(),
             },
-            off,
+            &tools.disallowed,
             &subagents,
+            tools.mode,
+            &servers_off,
         );
         let env = env_of(Some(&tools.content));
         for name in wire::agents_to_check_with(&names, &tools) {
-            if place.plain
-                && let Check::Refused(failed) = self
-                    .project_config_check(place.workspace, place.project, pb::AgentKind::Acp, &agent.name)
-                    .await
-                    .map_err(Failed::retry)?
-            {
-                return Err(failed);
-            }
-            self.pause_point("acp:debug-agent").await;
             let wanted = tools
                 .agents
                 .iter()
                 .find(|(agent, _)| *agent == name)
                 .map(|(_, rules)| rules.as_slice());
+            // `AUTO` with no tool off for this agent: no rule to keep. In
+            // `ASK` an entry always holds the two `ask` rules.
+            if wanted.is_some_and(<[wire::PermissionRule]>::is_empty) {
+                continue;
+            }
+            if place.plain {
+                self.config_allowed(place.workspace, place.project, pb::AgentKind::Acp, &agent.name)
+                    .await?;
+            }
+            self.pause_point("acp:debug-agent").await;
             let keeps = match (process::debug_agent_command(program, &name), wanted) {
                 (Some(argv), Some(wanted)) => self
                     .acp_command(chat, token, &argv, place.folder, &env, wait)
@@ -696,7 +633,7 @@ impl Engine {
                 }
             }
         };
-        let printed = side_output(&mut output, wait).await;
+        let printed = process::read_output(&mut output, wait).await;
         // Also after its end: what is left of its group is killed before
         // the lock is free, so a stop, an archive or a retry that comes next
         // finds nothing of it. A stop of the owner took it out already, and
@@ -758,7 +695,7 @@ impl Engine {
                     if std::mem::take(&mut st.acp.change_waits) && !due {
                         steps.extend(self.acp_change(chat, st));
                     } else {
-                        self.acp_ready(chat, st).await;
+                        self.process_ready(chat, st).await;
                     }
                 }
                 Step::Failed(failure) => {
@@ -821,17 +758,6 @@ impl Engine {
         {
             st.acp.options = run.conversation.config_options().clone();
         }
-    }
-
-    /// The process takes a prompt: the head of the queue is delivered, as
-    /// `codex_ready` does.
-    async fn acp_ready(&self, chat: &Arc<Chat>, st: &mut State) {
-        match st.run.as_mut() {
-            Some(run) if st.process.is_some() => run.ready = true,
-            _ => return,
-        }
-        self.set_slot(&chat.chat_id, Some(Instant::now()));
-        self.start_head(chat, st, false).await;
     }
 
     /// A change of the model and the effort of the chat (11.3) on an idle
@@ -909,7 +835,7 @@ impl Engine {
                 }
                 self.set_slot(&chat.chat_id, Some(Instant::now()));
             }
-            false => self.acp_ready(chat, st).await,
+            false => self.process_ready(chat, st).await,
         }
         None
     }
@@ -984,20 +910,20 @@ impl Engine {
     /// wait sets the row to what the agent has (11.3), and an error answer
     /// to `session/prompt` with the words of 7.2 gets the notice "<name> is
     /// not logged in." with `login` (7.3).
-    pub(super) async fn acp_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded, line: &[u8]) {
+    pub(super) async fn acp_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded) {
         if st.process.is_none() {
             return;
         }
         let Some(run) = st.acp.run.as_mut() else { return };
-        let mut steps = run.conversation.on_line(line, Instant::now());
+        let Some(message) = recorded.frame.as_ref() else { return };
+        let mut steps = run.conversation.on_message(message, Instant::now());
         // A request that the conversation keeps for the owner, and for which
         // the decoder made no card, would wait for ever: it is answered now.
         if !recorded.approval
-            && let Ok(message) = serde_json::from_slice::<Value>(line)
             && let rpc::Shape::Request {
                 id,
                 method: "session/request_permission",
-            } = rpc::shape(&message)
+            } = rpc::shape(message)
             && let Some(answer) = run.conversation.answer(&rpc::id_text(id), None)
         {
             steps.push(Step::Write(answer));

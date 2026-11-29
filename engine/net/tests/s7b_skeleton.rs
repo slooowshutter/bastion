@@ -9,13 +9,13 @@ mod p7;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use bastion_net::pairing::PairBook;
+use bastion_net::ws;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body as Command;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self, command_result::Result as Outcome};
 use p7::{Phone, TestHost, random_bytes};
-use pitwall_net::pairing::PairBook;
-use pitwall_net::ws;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body as Command;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self, command_result::Result as Outcome};
 
 /// 15.2: a `pair_request` and a keyed `hello` end at most their own
 /// connection, whatever the cards behind them do; an open token connection
@@ -34,7 +34,7 @@ async fn s7b_pairing_and_keyed_hello_end_one_connection() {
                 protocol: 2,
                 protocol_min: 2,
                 build: p7::BUILD.into(),
-                session_id: pitwall_protocol::ids::new_id(),
+                session_id: bastion_protocol::ids::new_id(),
                 client_nonce: random_bytes(32),
                 ..Default::default()
             }))
@@ -112,7 +112,7 @@ async fn s7b_listeners_set_addresses() {
     assert_eq!(address, SocketAddr::from(([127, 0, 0, 1], port)));
     assert_eq!(host.book().listen_addresses(), vec![address]);
     let url = format!("ws://{address}{}", ws::SOCKET_PATH);
-    pitwall_net::client::dial_ws(&url).await.expect("it listens");
+    bastion_net::client::dial_ws(&url).await.expect("it listens");
 }
 
 /// 3.1: `ws::serve` gives the addresses of its listeners to the book of its

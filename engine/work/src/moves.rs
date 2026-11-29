@@ -18,7 +18,7 @@ pub enum Conflict {
     /// The move stops with `MoveError::Taken`. Nothing is written over.
     Refuse,
     /// The file that moves gets a name beside the one that is there:
-    /// `<name>.pitwall-kept-<n>`. Both stay.
+    /// `<name>.bastion-kept-<n>`. Both stay.
     Beside,
     /// The file that moves takes the place. Only for a target that the
     /// engine itself just made from something that it still holds: the
@@ -58,7 +58,7 @@ fn look(path: &Path) -> Result<Option<std::fs::Metadata>, MoveError> {
 /// already.
 ///
 /// With nothing at `dest`: a rename. Across two disks: a copy to a new file
-/// beside `dest` (`<name>.pitwall-part-<random>`, made new, never an old
+/// beside `dest` (`<name>.bastion-part-<random>`, made new, never an old
 /// file), `fsync`, a rename to `dest`, and only then the removal of the
 /// source, file by file. A kill in the middle can leave such a part file.
 ///
@@ -125,12 +125,12 @@ fn merge(src: &Path, dest: &Path, conflict: Conflict, rename: Rename<'_>) -> Res
     std::fs::remove_dir(src).map_err(io("remove the moved folder", src))
 }
 
-/// The first name `<dest>.pitwall-kept-<n>` that nothing has.
+/// The first name `<dest>.bastion-kept-<n>` that nothing has.
 fn free_beside(dest: &Path) -> Result<PathBuf, MoveError> {
     let name = dest.file_name().unwrap_or_default().to_os_string();
     for n in 1u32.. {
         let mut beside = name.clone();
-        beside.push(format!(".pitwall-kept-{n}"));
+        beside.push(format!(".bastion-kept-{n}"));
         let candidate = dest.with_file_name(beside);
         if look(&candidate)?.is_none() {
             return Ok(candidate);
@@ -202,24 +202,16 @@ fn copy_over(src: &Path, from: &std::fs::Metadata, dest: &Path, conflict: Confli
         // A new file with a name that nothing has: `create_new` never
         // writes into a file that is there, and never follows a link.
         let mut part = dest.file_name().unwrap_or_default().to_os_string();
-        part.push(format!(".pitwall-part-{:032x}", rand::random::<u128>()));
+        part.push(format!(".bastion-part-{:032x}", rand::random::<u128>()));
         let part = dest.with_file_name(part);
-        let written = (|| -> std::io::Result<()> {
-            let mut reader = std::fs::File::open(src)?;
-            let mut file = std::fs::File::options().write(true).create_new(true).open(&part)?;
-            std::io::copy(&mut reader, &mut file)?;
-            file.set_permissions(from.permissions())?;
-            file.set_modified(from.modified()?)?;
-            file.sync_all()?;
-            std::fs::rename(&part, dest)
-        })();
-        if let Err(error) = written {
-            // Only when this call made it: a name that was taken is not ours.
-            if error.kind() != ErrorKind::AlreadyExists {
-                let _ = std::fs::remove_file(&part);
-            }
-            return Err(io("copy", src)(error));
-        }
+        let written = std::fs::File::open(src).and_then(|mut reader| {
+            crate::helpers::write_via(&part, dest, 0o600, |file| {
+                std::io::copy(&mut reader, file)?;
+                file.set_permissions(from.permissions())?;
+                file.set_modified(from.modified()?)
+            })
+        });
+        written.map_err(io("copy", src))?;
     } else {
         // A socket or a pipe holds no bytes to keep.
         tracing::info!(path = %src.display(), "a special file is not kept: it has no content");
@@ -339,7 +331,7 @@ mod tests {
             .expect("read")
             .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
             .collect();
-        assert!(names.iter().all(|name| !name.contains("pitwall-part")), "{names:?}");
+        assert!(names.iter().all(|name| !name.contains("bastion-part")), "{names:?}");
     }
 
     /// A crash between the copy and the removal of the source leaves both.
@@ -354,7 +346,7 @@ mod tests {
         write(&dest.join("done.txt"), "done");
         write(&dest.join("gone-from-source.txt"), "moved before");
         // A part file that the crash left: it is never opened again.
-        let part = dest.join("not-yet.txt.pitwall-part-000102030405060708090a0b0c0d0e0f");
+        let part = dest.join("not-yet.txt.bastion-part-000102030405060708090a0b0c0d0e0f");
         write(&part, "half");
         move_tree(&src, &dest, Conflict::Refuse, &other_disk).expect("move");
         assert!(!src.exists());
@@ -379,14 +371,14 @@ mod tests {
         // `Beside`: both stay, the one that moves under a new name.
         move_into(&src, &dest, Conflict::Beside).expect("beside");
         assert_eq!(read(&dest.join("a.txt")), "of the owner");
-        assert_eq!(read(&dest.join("a.txt.pitwall-kept-1")), "of the workspace");
+        assert_eq!(read(&dest.join("a.txt.bastion-kept-1")), "of the workspace");
         assert_eq!(read(&dest.join("b.txt")), "b");
         assert!(!src.exists());
         // A third version gets the next number.
         write(&src.join("a.txt"), "a third");
         move_into(&src, &dest, Conflict::Beside).expect("beside again");
-        assert_eq!(read(&dest.join("a.txt.pitwall-kept-2")), "a third");
-        assert_eq!(read(&dest.join("a.txt.pitwall-kept-1")), "of the workspace");
+        assert_eq!(read(&dest.join("a.txt.bastion-kept-2")), "a third");
+        assert_eq!(read(&dest.join("a.txt.bastion-kept-1")), "of the workspace");
     }
 
     #[test]
@@ -478,7 +470,7 @@ mod tests {
     }
 
     /// The checker of card E45, finding 8. Across two disks a file is
-    /// copied to `<name>.pitwall-part` beside its target, with no look at
+    /// copied to `<name>.bastion-part` beside its target, with no look at
     /// what has that name: a file of the owner with that name is written
     /// over, and then renamed away.
     #[test]
@@ -486,8 +478,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp");
         let (src, dest) = (dir.path().join("w/data"), dir.path().join("main/data"));
         write(&src.join("a"), "of the workspace");
-        write(&dest.join("a.pitwall-part"), "of the owner, in the main folder");
+        write(&dest.join("a.bastion-part"), "of the owner, in the main folder");
         move_tree(&src, &dest, Conflict::Refuse, &other_disk).expect("move");
-        assert_eq!(read(&dest.join("a.pitwall-part")), "of the owner, in the main folder");
+        assert_eq!(read(&dest.join("a.bastion-part")), "of the owner, in the main folder");
     }
 }

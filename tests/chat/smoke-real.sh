@@ -28,17 +28,17 @@ cleanup() {
 trap cleanup EXIT
 cleanup
 
-(cd "$repo/engine" && cargo build -q -p pitwall-cli)
+(cd "$repo/engine" && cargo build -q -p bastion-cli)
 mkdir -p "$top/bin" "$root" "$top/home"
-cp "$repo/engine/target/debug/pitwalld" "$repo/engine/target/debug/pitwall" "$top/bin/"
-tool() { "$top/bin/pitwall" --root "$root" "$@"; }
+cp "$repo/engine/target/debug/bastiond" "$repo/engine/target/debug/bastion" "$top/bin/"
+tool() { "$top/bin/bastion" --root "$root" "$@"; }
 has() { grep "$@" > /dev/null; }
 fail() {
     echo "CHAT SMOKE FAILED: $1"
     echo "--- the chat:"
     tool chat read "$chat" 2>&1 | cut -c1-300 | tail -40 || true
     echo "--- the log of the engine:"
-    grep -v "pitwall_net::conn" "$root/state/pitwalld.log" | tail -25 | cut -c1-300 || true
+    grep -v "bastion_net::conn" "$root/state/bastiond.log" | tail -25 | cut -c1-300 || true
     exit 1
 }
 chat=""
@@ -52,7 +52,7 @@ wait_for() { # what, seconds, command...
     done
 }
 start_engine() {
-    SHELL=/bin/sh "$top/bin/pitwalld" --role local --root "$root" &
+    SHELL=/bin/sh "$top/bin/bastiond" --role local --root "$root" &
     engine=$!
     wait_for "the start of the engine" 20 tool term list
 }
@@ -108,8 +108,8 @@ tool chat read "$chat" | tail -8 | has -i "kiwi" || fail "the agent does not kno
 echo "--- the frames that the engine has no rule for"
 tool chat raw "$chat" | cut -c1-160 | sort | uniq -c | sort -rn | head -20 || true
 echo "--- usage rows (model, input_new, cache_read, cache_write, output, cost, status)"
-sqlite3 -readonly "$root/state/pitwall.db" "select model, input_new, cache_read, cache_write, output, round(cost_reported_usd, 5), status from usage_turn order by ts_ms" || true
-sqlite3 -readonly "$root/state/pitwall.db" "select 'total cost USD', round(sum(cost_reported_usd), 4) from usage_turn" || true
-sqlite3 -readonly "$root/state/pitwall.db" "select 'tool calls', tool, status, approval from tool_call" || true
-sqlite3 -readonly "$root/state/pitwall.db" "select 'limit', account, window, used_percent, status from limit_sample" || true
+sqlite3 -readonly "$root/state/bastion.db" "select model, input_new, cache_read, cache_write, output, round(cost_reported_usd, 5), status from usage_turn order by ts_ms" || true
+sqlite3 -readonly "$root/state/bastion.db" "select 'total cost USD', round(sum(cost_reported_usd), 4) from usage_turn" || true
+sqlite3 -readonly "$root/state/bastion.db" "select 'tool calls', tool, status, approval from tool_call" || true
+sqlite3 -readonly "$root/state/bastion.db" "select 'limit', account, window, used_percent, status from limit_sample" || true
 echo "CHAT SMOKE PASSED: an answer, an approved tool with checkpoints, and a resume after an engine restart"

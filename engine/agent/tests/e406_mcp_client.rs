@@ -10,8 +10,8 @@ use std::pin::pin;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use pitwall_agent::mcp_client::{McpClient, McpClientError, ServerEvent, ServerTool, StdioTransport};
-use pitwall_core::limits::{MCP_MESSAGE_MAX_BYTES, MCP_SERVER_TOOLS_MAX};
+use bastion_agent::mcp_client::{McpClient, McpClientError, ServerEvent, ServerTool, StdioTransport};
+use bastion_core::limits::{MCP_MESSAGE_MAX_BYTES, MCP_SERVER_TOOLS_MAX};
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc::Receiver;
@@ -159,7 +159,7 @@ async fn e406_handshake_and_list() {
             "params": {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "pitwall", "version": "test-build"}
+                "clientInfo": {"name": "bastion", "version": "test-build"}
             }
         })
     );

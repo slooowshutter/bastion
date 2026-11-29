@@ -5,7 +5,7 @@
       "entries": [
         [
           "user_message",
-          "Write pitwall-v1 into pitwall-v1.txt."
+          "Write bastion-v1 into bastion-v1.txt."
         ],
         [
           "assistant_text",
@@ -17,11 +17,11 @@
         ],
         [
           "assistant_text",
-          "Done: pitwall-v1.txt holds pitwall-v1."
+          "Done: bastion-v1.txt holds bastion-v1."
         ]
       ],
       "state": "idle",
-      "title": "Write pitwall-v1 into pitwall-v1.txt.",
+      "title": "Write bastion-v1 into bastion-v1.txt.",
       "workspace_id": "<id:6>"
     }
   ],
@@ -29,11 +29,11 @@
     {
       "log": {
         "bytes": 138,
-        "sha256": "04606b547c51f88638904dcbf008f3889b601d0eed2cdf9e22d8c7a34756924a"
+        "sha256": "d20ffe130a0c5ddd4fde81a2b068fd9ea55abdf1578eb0c4cbd3229489b092a0"
       },
       "snapshot": {
         "bytes": 121,
-        "sha256": "7841521b4b51ba05f01a68a0ce3a2f0b45340290ac0470a1b3e74d5d73e835ff"
+        "sha256": "f346efdd27a6caec80f8641f33db95ac1685301be8f8651c5655704bcd233980"
       },
       "terminal_id": "<id:8>"
     }

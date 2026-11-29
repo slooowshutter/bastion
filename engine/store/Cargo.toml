@@ -1,5 +1,5 @@
 [package]
-name = "pitwall-store"
+name = "bastion-store"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,11 +10,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-pitwall-core.workspace = true
-pitwall-protocol.workspace = true
+bastion-core.workspace = true
+bastion-protocol.workspace = true
 prost.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
+# The SHA-256 of each migration file in `schema_migrations` (card E1902).
+sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

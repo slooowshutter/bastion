@@ -1,6 +1,6 @@
-//! Acceptance tests of card E717 for the tool: `pitwall push key <file>
-//! --team <id> [--key-id <id>]` and `pitwall push off` (CONTRACTS-7.md 7.5,
-//! 8.2), against a real `pitwalld` on a temp root. The key is the device key
+//! Acceptance tests of card E717 for the tool: `bastion push key <file>
+//! --team <id> [--key-id <id>]` and `bastion push off` (CONTRACTS-7.md 7.5,
+//! 8.2), against a real `bastiond` on a temp root. The key is the device key
 //! of the test vectors (made by `openssl`, the form of Apple's `.p8` file).
 //!
 //! `s7d_push_entries_are_commands` is of the shared change S7d: the command
@@ -11,8 +11,8 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_pitwalld");
-const TOOL: &str = env!("CARGO_BIN_EXE_pitwall");
+const ENGINE: &str = env!("CARGO_BIN_EXE_bastiond");
+const TOOL: &str = env!("CARGO_BIN_EXE_bastion");
 const KEY_ID: &str = "ABCDE12345";
 const TEAM_ID: &str = "TEAM123456";
 
@@ -51,7 +51,7 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// One `pitwalld --role local` on its own root, killed at the end.
+/// One `bastiond --role local` on its own root, killed at the end.
 struct Engine {
     child: Child,
     root: tempfile::TempDir,
@@ -78,7 +78,7 @@ impl Engine {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("pitwalld starts");
+            .expect("bastiond starts");
         let engine = Engine { child, root };
         let started = Instant::now();
         while !engine.tool(&["term", "list"]).status.success() {
@@ -104,7 +104,7 @@ impl Engine {
         let output = self.tool(args);
         assert!(
             output.status.success(),
-            "pitwall {args:?}: {}",
+            "bastion {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(
@@ -120,7 +120,7 @@ impl Engine {
         assert_eq!(
             output.status.code(),
             Some(1),
-            "pitwall {args:?}: {}",
+            "bastion {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -150,14 +150,14 @@ fn s7d_push_entries_are_commands() {
         let output = Command::new(TOOL).args(&args).output().expect("the tool runs");
         assert!(
             output.status.success(),
-            "pitwall {args:?}: {}",
+            "bastion {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
     // `push key` needs the file and the team.
     for args in [vec!["push", "key"], vec!["push", "key", "AuthKey_ABCDE12345.p8"]] {
         let output = Command::new(TOOL).args(&args).output().expect("the tool runs");
-        assert_eq!(output.status.code(), Some(1), "pitwall {args:?}");
+        assert_eq!(output.status.code(), Some(1), "bastion {args:?}");
     }
 }
 
@@ -195,15 +195,15 @@ fn e717_push_key_errors() {
     let unnamed = engine.key_file("key.p8", &key);
     assert_eq!(
         engine.fails(&["push", "key", &unnamed, "--team", TEAM_ID]),
-        "pitwall: the file name is not AuthKey_<KEY_ID>.p8: give --key-id"
+        "bastion: the file name is not AuthKey_<KEY_ID>.p8: give --key-id"
     );
     let missing = engine.root.path().join(format!("AuthKey_{KEY_ID}.p8")).display().to_string();
     let line = engine.fails(&["push", "key", &missing, "--team", TEAM_ID]);
-    assert!(line.starts_with(&format!("pitwall: {missing}: ")), "{line}");
+    assert!(line.starts_with(&format!("bastion: {missing}: ")), "{line}");
     let bad = engine.key_file(&format!("AuthKey_{KEY_ID}.p8"), "not a key");
     assert_eq!(
         engine.fails(&["push", "key", &bad, "--team", TEAM_ID]),
-        "pitwall: This is not a push key of Apple."
+        "bastion: This is not a push key of Apple."
     );
     let good = engine.key_file("AuthKey_ABCDE12345.p8", &key);
     let line = engine.fails(&["push", "key", &good, "--team", "team"]);

@@ -9,10 +9,10 @@
 import type { Chapter } from "./tour";
 
 export const brand = {
-    name: "Pitwall",
+    name: "Bastion",
     tagline: "Every agent. One window.",
     /** The seed of the pixel mark that stands for the product, drawn like an agent's face. */
-    mark: "pitwall",
+    mark: "bastion",
     primary: "Download for Mac",
     secondary: "Take the tour",
     requirement: "macOS 26 on Apple Silicon",
@@ -26,7 +26,7 @@ export const brand = {
     takeControls: "Try it yourself",
     giveBack: "Back to the tour",
     freeHint: "The app is yours. Click anything. Esc returns to the tour.",
-    footer: "Pitwall is built by one person, for people who run more agents than they have screens.",
+    footer: "Bastion is built by one person, for people who run more agents than they have screens.",
 };
 
 const group = (panel: string) => `[data-demo='panel-${panel}'] ^ .dv-groupview`;
@@ -37,9 +37,9 @@ const usual = ["chat:tie-rule", "changes", "term:tests"];
 export const chapters: Chapter[] = [
     {
         id: "hero",
-        nav: "Pitwall",
+        nav: "Bastion",
         title: "Every agent.\nOne window.",
-        body: "Pitwall is a Mac app that runs many AI coding agents in parallel, on your own Macs, with a real editor, real terminals and your data one tab away.",
+        body: "Bastion is a Mac app that runs many AI coding agents in parallel, on your own Macs, with a real editor, real terminals and your data one tab away.",
         points: ["Claude Code, Codex and OpenCode, on your own subscriptions", "One git worktree for each workspace", "It runs on a Mac you own and follows you to any screen"],
         screens: 2,
         beats: [
@@ -165,7 +165,7 @@ export const chapters: Chapter[] = [
         id: "data",
         nav: "Data",
         title: "Your data,\none tab away.",
-        body: "Pitwall reads the .env files, the compose file and the ORM config of a workspace and finds what it talks to. Each connection is tagged Local, Remote or Production, and only Local lets you edit.",
+        body: "Bastion reads the .env files, the compose file and the ORM config of a workspace and finds what it talks to. Each connection is tagged Local, Remote or Production, and only Local lets you edit.",
         points: ["Postgres, Redis, buckets, queues, documents, vectors, a warehouse", "Found in your project, no setup", "Production is read-only, and framed in red"],
         screens: 3.2,
         beats: [
@@ -247,7 +247,7 @@ export const chapters: Chapter[] = [
         id: "finale",
         nav: "Download",
         title: "Start your first agent\ntonight.",
-        body: "Pitwall is a native Mac app for Apple Silicon. Your agents, your Macs, your subscriptions.",
+        body: "Bastion is a native Mac app for Apple Silicon. Your agents, your Macs, your subscriptions.",
         screens: 2,
         beats: [{ at: 0, shot: { workspace: "tie-break", front: usual } }],
     },

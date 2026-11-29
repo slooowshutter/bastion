@@ -10,8 +10,8 @@
 //!   there (mode 0600) with each secret replaced by `<secret>`, lines cut at
 //!   `AGENT_STDERR_LINE_MAX`, moved to `stderr.log.1` at
 //!   `MCP_STDERR_LOG_BYTES`; the stop sequence of an agent.
-//! - An HTTP server (6.3): `pitwall_net::mcp_http::HttpTransport`, with the
-//!   OAuth of `pitwall_net::oauth`.
+//! - An HTTP server (6.3): `bastion_net::mcp_http::HttpTransport`, with the
+//!   OAuth of `bastion_net::oauth`.
 //! - States (6.4): `OFF`, `CONNECTING`, `READY`, `NEEDS_LOGIN`, `FAILED`
 //!   with a fixed text of section 18; retry from `FAILED` with `Retry`.
 //! - The `PATH` of the login shell (6.2 rule 8) is a lazy item of
@@ -36,26 +36,26 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use pitwall_agent::hub::CallOutcome;
-use pitwall_agent::mcp_client::{McpClient, McpClientError, McpTransport, ServerEvent, ServerTool, StdioTransport};
-use pitwall_agent::tools::assign_hub_names;
-use pitwall_core::limits::{
+use bastion_agent::hub::CallOutcome;
+use bastion_agent::mcp_client::{McpClient, McpClientError, McpTransport, ServerEvent, ServerTool, StdioTransport};
+use bastion_agent::tools::assign_hub_names;
+use bastion_core::limits::{
     AGENT_KILL_WAIT, AGENT_STDERR_LINE_MAX, AGENT_STOP_WAIT, MCP_COMMAND_ARG_MAX_BYTES, MCP_COMMAND_ARGS_MAX, MCP_ENV_MAX,
-    MCP_ENV_NAME_MAX, MCP_HEADER_NAME_MAX, MCP_SERVER_NAME_MAX, MCP_SERVERS_MAX, MCP_STDERR_LOG_BYTES, MCP_URL_MAX_BYTES,
-    OAUTH_REFRESH_EARLY, SECRET_MAX_BYTES,
+    MCP_ENV_NAME_MAX, MCP_HEADER_NAME_MAX, MCP_SECRET_LINE_MIN_BYTES, MCP_SERVER_NAME_MAX, MCP_SERVERS_MAX, MCP_STDERR_LOG_BYTES,
+    MCP_URL_MAX_BYTES, OAUTH_REFRESH_EARLY, SECRET_MAX_BYTES,
 };
-use pitwall_core::{EngineError, Secret};
-use pitwall_net::mcp_http::{HttpError, HttpTransport, HttpWaits, LoginHeader, TokenSource};
-use pitwall_net::oauth::{self, Discovery, Flows, OAuthClient, OAuthError, Token};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::McpServerState as State;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_store::{McpServerRow, McpToolRow};
+use bastion_core::{EngineError, Secret};
+use bastion_net::mcp_http::{HttpError, HttpTransport, HttpWaits, LoginHeader, TokenSource};
+use bastion_net::oauth::{self, Discovery, Flows, OAuthClient, OAuthError, Token};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::McpServerState as State;
+use bastion_protocol::pb::host_event::Event;
+use bastion_store::{McpServerRow, McpToolRow};
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -69,7 +69,7 @@ use crate::secrets::SecretStore;
 /// The MCP version of `initialize` (6.4 rule 1): the `MCP-Protocol-Version` of each later request.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The text before the `PATH` in the output of the login shell (6.2 rule 8).
-const PATH_MARKER: &str = "@@PITWALL-PATH@@";
+const PATH_MARKER: &str = "@@BASTION-PATH@@";
 /// The variables of the engine that a stdio server gets (6.2 rule 2).
 const PASSED_VARIABLES: &[&str] = &["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"];
 /// The header names that `HEADER` may not take (6.1).
@@ -95,13 +95,13 @@ const REFUSED: &str = "The server refused the login.";
 const REDIRECT: &str = "The server answered with a redirect.";
 const LOG_IN: &str = "Log in to use this server.";
 const LOGIN_EXPIRED: &str = "The login expired. Log in again.";
+/// `set_mcp_secret` whose `seen_target` is no longer the server's (7.2).
+const SERVER_CHANGED: &str = "This server changed on another device. Check where it points, then enter the secret again.";
 
 /// The running servers of the engine.
 pub(crate) struct Servers {
-    /// What the engine knows of each server beside its row, by `server_id`.
-    entries: Mutex<HashMap<String, Entry>>,
-    /// The last generation given to a runner.
-    generation: Mutex<u64>,
+    /// What the engine knows of each server beside its row.
+    entries: Mutex<Entries>,
     /// The `PATH` of the login shell, computed at the first start of a stdio server.
     login_path: tokio::sync::OnceCell<String>,
     /// The login flows (8.2), made with the wait of the engine at the first login.
@@ -109,10 +109,46 @@ pub(crate) struct Servers {
     /// One list of the snapshot at a time, so an older list never replaces a newer one.
     publishing: Mutex<()>,
     /// One change of what a server trusts at a time (6.1): `upsert_mcp_server`
-    /// from its checks to its write (with the secrets that it removes), and
+    /// from its checks to its write (with the secrets that it removes),
+    /// `set_mcp_secret` from its read of the row to its write, and
     /// `finish_mcp_login` from its last check of the row to its secrets. So no
     /// write of another connection comes between a check and what it allows.
     trust: tokio::sync::Mutex<()>,
+}
+
+/// Each server by `server_id`, and the last generation given to a runner,
+/// under one lock: a generation is given with the write of its entry.
+#[derive(Default)]
+struct Entries {
+    by_id: HashMap<String, Entry>,
+    generation: u64,
+}
+
+impl Entries {
+    /// The entry of a server, made `OFF` when it is new; its name follows the row.
+    fn ensure(&mut self, server_id: &str, name: &str) -> &mut Entry {
+        let entry = self.by_id.entry(server_id.to_string()).or_insert_with(|| Entry {
+            name: name.to_string(),
+            state: State::Off,
+            error: String::new(),
+            generation: 0,
+            client: None,
+            stop: None,
+            task: None,
+        });
+        entry.name = name.to_string();
+        entry
+    }
+
+    /// The entry of a server with the next generation: from now on only a
+    /// runner of that generation writes its state.
+    fn next(&mut self, server_id: &str) -> Option<&mut Entry> {
+        self.generation += 1;
+        let generation = self.generation;
+        let entry = self.by_id.get_mut(server_id)?;
+        entry.generation = generation;
+        Some(entry)
+    }
 }
 
 /// One server: its state, and the runner that holds its connection.
@@ -130,8 +166,7 @@ struct Entry {
 impl Servers {
     pub(crate) fn new() -> Servers {
         Servers {
-            entries: Mutex::new(HashMap::new()),
-            generation: Mutex::new(0),
+            entries: Mutex::new(Entries::default()),
             login_path: tokio::sync::OnceCell::new(),
             flows: OnceLock::new(),
             publishing: Mutex::new(()),
@@ -139,36 +174,23 @@ impl Servers {
         }
     }
 
-    fn entries(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn next_generation(&self) -> u64 {
-        let mut generation = self.generation.lock().unwrap_or_else(PoisonError::into_inner);
-        *generation += 1;
-        *generation
+    fn entries(&self) -> MutexGuard<'_, Entries> {
+        crate::helpers::lock(&self.entries)
     }
 
     /// Tells the runner of a server to stop, and takes its right to write the
     /// state; its task stays, so the next runner waits for its end.
     fn signal_stop(&self, server_id: &str) {
-        let generation = self.next_generation();
-        let mut entries = self.entries();
-        if let Some(entry) = entries.get_mut(server_id) {
-            entry.generation = generation;
-            if let Some(stop) = entry.stop.take() {
-                let _ = stop.send(true);
-            }
+        if let Some(stop) = self.entries().next(server_id).and_then(|entry| entry.stop.take()) {
+            let _ = stop.send(true);
         }
     }
 
     /// Ends the runner of a server: a new generation, the stop sign, and the
     /// handle of the old task (its end is the end of its process).
     fn halt(&self, server_id: &str, state: State) -> Option<JoinHandle<()>> {
-        let generation = self.next_generation();
         let mut entries = self.entries();
-        let entry = entries.get_mut(server_id)?;
-        entry.generation = generation;
+        let entry = entries.next(server_id)?;
         entry.state = state;
         entry.error.clear();
         entry.client = None;
@@ -240,37 +262,39 @@ impl Failure {
     }
 }
 
-/// The stored name of a transport or an auth (4.2 rule 1).
-fn transport_name(transport: pb::McpTransport) -> &'static str {
-    match transport {
-        pb::McpTransport::Http => "http",
-        _ => "stdio",
-    }
+/// The stored names of the transports and the auths (4.2 rule 1), the
+/// first one also for a value that `check_server` lets through no more.
+const TRANSPORTS: [(pb::McpTransport, &str); 2] = [(pb::McpTransport::Stdio, "stdio"), (pb::McpTransport::Http, "http")];
+const AUTHS: [(pb::McpAuth, &str); 3] = [
+    (pb::McpAuth::None, "none"),
+    (pb::McpAuth::Header, "header"),
+    (pb::McpAuth::Oauth, "oauth"),
+];
+
+/// The stored name of a value of `table`.
+fn name_in<T: PartialEq>(table: &[(T, &'static str)], value: T) -> &'static str {
+    table.iter().find(|(known, _)| *known == value).unwrap_or(&table[0]).1
 }
 
-fn auth_name(auth: pb::McpAuth) -> &'static str {
-    match auth {
-        pb::McpAuth::Header => "header",
-        pb::McpAuth::Oauth => "oauth",
-        _ => "none",
-    }
+/// The value of a stored name; `UNSPECIFIED` for another name.
+fn value_in<T: Copy + Default>(table: &[(T, &str)], name: &str) -> T {
+    table
+        .iter()
+        .find(|(_, known)| *known == name)
+        .map_or_else(T::default, |(value, _)| *value)
 }
 
 fn transport_of(name: &str) -> pb::McpTransport {
-    match name {
-        "http" => pb::McpTransport::Http,
-        "stdio" => pb::McpTransport::Stdio,
-        _ => pb::McpTransport::Unspecified,
-    }
+    value_in(&TRANSPORTS, name)
 }
 
 fn auth_of(name: &str) -> pb::McpAuth {
-    match name {
-        "none" => pb::McpAuth::None,
-        "header" => pb::McpAuth::Header,
-        "oauth" => pb::McpAuth::Oauth,
-        _ => pb::McpAuth::Unspecified,
-    }
+    value_in(&AUTHS, name)
+}
+
+/// A server with an OAuth login (8.1).
+fn takes_oauth(row: &McpServerRow) -> bool {
+    (transport_of(&row.transport), auth_of(&row.auth)) == (pb::McpTransport::Http, pb::McpAuth::Oauth)
 }
 
 /// The parts of a URL that 6.1 looks at.
@@ -329,7 +353,7 @@ fn is_token_char(c: char) -> bool {
 }
 
 /// The checks of the table of 6.1, else `INVALID_ARGUMENT`.
-fn check_server(server: &pb::McpServer) -> Result<(pb::McpTransport, pb::McpAuth), EngineError> {
+pub(crate) fn check_server(server: &pb::McpServer) -> Result<(pb::McpTransport, pb::McpAuth), EngineError> {
     let invalid = |what: &str| Err(EngineError::invalid(what.to_string()));
     if !is_valid_id(&server.server_id) {
         return invalid("the ID of a server is a UUID v4 in lower case");
@@ -343,8 +367,8 @@ fn check_server(server: &pb::McpServer) -> Result<(pb::McpTransport, pb::McpAuth
             "the name of a server is 1 to {MCP_SERVER_NAME_MAX} characters of a-z, 0-9 and -, the first a letter"
         ));
     }
-    if name == "pitwall" {
-        return invalid("pitwall is the name of the hub");
+    if name == "bastion" {
+        return invalid("bastion is the name of the hub");
     }
     let transport = pb::McpTransport::try_from(server.transport).unwrap_or(pb::McpTransport::Unspecified);
     let auth = pb::McpAuth::try_from(server.auth).unwrap_or(pb::McpAuth::Unspecified);
@@ -432,7 +456,8 @@ fn lost_trust(old: &McpServerRow, new: &McpServerRow, slots: &[String]) -> (Vec<
     let old_url = url_parts(&old.url);
     let new_url = url_parts(&new.url);
     let new_origin = old_url.as_ref().map(|u| &u.origin) != new_url.as_ref().map(|u| &u.origin);
-    if old.transport == "http" {
+    let transport = transport_of(&old.transport);
+    if transport == pb::McpTransport::Http {
         if new_origin {
             reset_always = true;
         }
@@ -443,7 +468,7 @@ fn lost_trust(old: &McpServerRow, new: &McpServerRow, slots: &[String]) -> (Vec<
         }
     }
     let new_program = old.command.first() != new.command.first();
-    if old.transport == "stdio" && new_program {
+    if transport == pb::McpTransport::Stdio && new_program {
         reset_always = true;
     }
     for slot in slots {
@@ -478,7 +503,7 @@ impl Engine {
                 ));
             }
             if let Some(old) = &existing
-                && old.transport != transport_name(transport)
+                && transport_of(&old.transport) != transport
             {
                 return Err(EngineError::new(
                     ErrorCode::FailedPrecondition,
@@ -500,11 +525,11 @@ impl Engine {
         let row = McpServerRow {
             server_id: server.server_id.clone(),
             name: server.name.clone(),
-            transport: transport_name(transport).to_string(),
+            transport: name_in(&TRANSPORTS, transport).to_string(),
             command: server.command.clone(),
             env_names: server.env_names.clone(),
             url: server.url.clone(),
-            auth: auth_name(auth).to_string(),
+            auth: name_in(&AUTHS, auth).to_string(),
             header_name: server.header_name.clone(),
             enabled: server.enabled,
             oauth_issuer: existing.as_ref().map(|old| old.oauth_issuer.clone()).unwrap_or_default(),
@@ -554,21 +579,20 @@ impl Engine {
             Err(error) => {
                 // The old row stays: its runner, stopped above, starts again.
                 if let Some(old) = existing.as_ref().filter(|old| old.enabled && (connect || !row.enabled)) {
-                    self.inner.servers.ensure(&old.server_id, &old.name);
-                    self.launch(&old.server_id, memory);
+                    self.launch(old, memory);
                 }
                 return Err(error);
             }
         };
         drop(trust);
 
-        self.inner.servers.ensure(&row.server_id, &row.name);
+        self.inner.servers.entries().ensure(&row.server_id, &row.name);
         if !row.enabled {
             // The old runner stops its process by itself; nobody waits for it.
             drop(self.inner.servers.halt(&row.server_id, State::Off));
             memory.set_server_state(&row.server_id, State::Off);
         } else if connect {
-            self.launch(&row.server_id, memory);
+            self.launch(&row, memory);
         }
         let made = self.publish_server(&row.server_id, true).await?;
         // A new name or a switch changes the hub names that a chat gets (10.6).
@@ -580,20 +604,24 @@ impl Engine {
     /// `remove_mcp_server`: stops it, removes its row, its tools, its keys,
     /// its secrets and its folder. `NOT_FOUND`.
     pub(crate) async fn remove_mcp_server(&self, server_id: &str) -> Result<(), EngineError> {
-        let row = self
-            .store(|s| s.mcp_server(server_id))?
-            .ok_or_else(|| EngineError::not_found(format!("no server {server_id}")))?;
+        let row = self.server_row(server_id)?;
+        let memory = self.tool_memory().await?;
+        // From the stop of the runner to the removal of the secrets: a
+        // `set_mcp_secret` comes whole before (its secret is removed, the
+        // runner it started is stopped) or after (no row), never leaving a
+        // secret that a new server with the same ID would get, nor a
+        // process of a deleted server.
+        let trust = self.inner.servers.trust.lock().await;
         if let Some(task) = self.inner.servers.halt(server_id, State::Off) {
             end_runner(task, &row.name, runner_deadline()).await;
         }
-        let memory = self.tool_memory().await?;
         self.store(|s| {
             s.remove_mcp_server(server_id)?;
             memory.remove_server(server_id);
             memory.set_tool_states(s.tool_states()?);
             Ok(())
         })?;
-        self.inner.servers.entries().remove(server_id);
+        self.inner.servers.entries().by_id.remove(server_id);
         match self.secrets().await {
             Ok(secrets) => {
                 if let Err(error) = secrets.remove_server(server_id).await {
@@ -602,15 +630,17 @@ impl Engine {
             }
             Err(error) => tracing::error!(%error, server = %row.name, "the secrets of a removed server were not removed"),
         }
+        drop(trust);
         let folder = self.server_folder(server_id);
         match tokio::fs::remove_dir_all(&folder).await {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => tracing::warn!(%error, server = %row.name, "the folder of a removed server was not removed"),
         }
-        let list = self.server_list(self.inner.secrets.get())?;
         {
-            let _one = self.inner.servers.publishing.lock().unwrap_or_else(PoisonError::into_inner);
+            // The list is made under the lock: a state published meanwhile is in it.
+            let _one = crate::helpers::lock(&self.inner.servers.publishing);
+            let list = self.server_list(self.inner.secrets.get())?;
             self.registry().publish(|snapshot| {
                 snapshot.mcp_servers = list;
                 Some(Event::McpServerRemoved(pb::Removed { id: server_id.to_string() }))
@@ -625,17 +655,19 @@ impl Engine {
     /// `INVALID_ARGUMENT`. An empty value removes the slot. A running server
     /// connects again.
     pub(crate) async fn set_mcp_secret(&self, set: pb::SetMcpSecret) -> Result<(), EngineError> {
-        let row = self
-            .store(|s| s.mcp_server(&set.server_id))?
-            .ok_or_else(|| EngineError::not_found(format!("no server {}", set.server_id)))?;
+        // From the read of the row to the write: an upsert that points the
+        // server elsewhere comes whole before or after, so no header of the
+        // old site and no `env:` value of the old program is kept for it.
+        let trust = self.inner.servers.trust.lock().await;
+        let row = self.server_row(&set.server_id)?;
         let slot = set.slot.as_str();
-        let allowed = match (row.transport.as_str(), row.auth.as_str()) {
-            ("stdio", _) => slot
+        let allowed = match (transport_of(&row.transport), auth_of(&row.auth)) {
+            (pb::McpTransport::Stdio, _) => slot
                 .strip_prefix("env:")
                 .is_some_and(|env| row.env_names.iter().any(|name| name == env)),
-            ("http", "header") => slot == "header",
+            (pb::McpTransport::Http, pb::McpAuth::Header) => slot == "header",
             // The engine writes the token; the owner can only log out (7.2).
-            ("http", "oauth") => slot == "oauth" && set.value.is_empty(),
+            (pb::McpTransport::Http, pb::McpAuth::Oauth) => slot == "oauth" && set.value.is_empty(),
             _ => false,
         };
         if !allowed {
@@ -647,17 +679,25 @@ impl Engine {
         if set.value.contains('\0') {
             return Err(EngineError::invalid("a secret holds no NUL"));
         }
+        // Where the client saw the secret going, checked on the row of now.
+        let target = match slot.strip_prefix("env:") {
+            Some(_) => row.command.first().map_or("", String::as_str),
+            None => row.url.as_str(),
+        };
+        if !set.seen_target.is_empty() && set.seen_target != target {
+            return Err(EngineError::new(ErrorCode::FailedPrecondition, SERVER_CHANGED));
+        }
         let secrets = self.secrets().await?;
         if set.value.is_empty() {
             secrets.remove(&row.server_id, slot).await?;
         } else {
             secrets.put(&row.server_id, slot, &Secret::new(set.value)).await?;
         }
+        // Under `trust` too: a remove waits for it, then stops this runner.
         if row.enabled {
-            let memory = self.tool_memory().await?;
-            self.inner.servers.ensure(&row.server_id, &row.name);
-            self.launch(&row.server_id, memory);
+            self.launch(&row, self.tool_memory().await?);
         }
+        drop(trust);
         self.publish_server(&row.server_id, true).await?;
         Ok(())
     }
@@ -665,10 +705,8 @@ impl Engine {
     /// `begin_mcp_login` (8.1, 8.2): discovery, registration when needed (the
     /// new client kept in the flow only), and the flow.
     pub(crate) async fn begin_mcp_login(&self, begin: pb::BeginMcpLogin) -> Result<pb::McpLogin, EngineError> {
-        let row = self
-            .store(|s| s.mcp_server(&begin.server_id))?
-            .ok_or_else(|| EngineError::not_found(format!("no server {}", begin.server_id)))?;
-        if row.transport != "http" || row.auth != "oauth" {
+        let row = self.server_row(&begin.server_id)?;
+        if !takes_oauth(&row) {
             return Err(EngineError::new(ErrorCode::FailedPrecondition, "this server has no OAuth login"));
         }
         if begin.redirect_port == 0 || begin.redirect_port > u32::from(u16::MAX) {
@@ -701,9 +739,7 @@ impl Engine {
     /// `oauth-client` and the two columns (store row, then secrets), then the
     /// server connects.
     pub(crate) async fn finish_mcp_login(&self, finish: pb::FinishMcpLogin) -> Result<pb::McpServer, EngineError> {
-        let row = self
-            .store(|s| s.mcp_server(&finish.server_id))?
-            .ok_or_else(|| EngineError::not_found(format!("no server {}", finish.server_id)))?;
+        let row = self.server_row(&finish.server_id)?;
         let secrets = self.secrets().await?;
         if secrets.is_corrupt() {
             return Err(crate::secrets::SecretError::Corrupt.into());
@@ -719,7 +755,7 @@ impl Engine {
         // the login of the server changed is not one of this server now.
         let of_this_site = |row: &McpServerRow| {
             let resource = &row.url[..row.url.find(['?', '#']).unwrap_or(row.url.len())];
-            row.transport == "http" && row.auth == "oauth" && flow.discovery.resource == resource
+            takes_oauth(row) && flow.discovery.resource == resource
         };
         if !of_this_site(&row) {
             tracing::info!(server = %row.name, "a login that began before the server changed is refused");
@@ -737,9 +773,7 @@ impl Engine {
         // while: the same check again on the row of now, with no upsert
         // between it and the writes.
         let trust = self.inner.servers.trust.lock().await;
-        let row = self
-            .store(|s| s.mcp_server(&finish.server_id))?
-            .ok_or_else(|| EngineError::not_found(format!("no server {}", finish.server_id)))?;
+        let row = self.server_row(&finish.server_id)?;
         if !of_this_site(&row) {
             tracing::info!(server = %row.name, "a login whose server changed during its exchange is refused");
             return Err(EngineError::not_found(OAuthError::FlowNotFound.to_string()));
@@ -759,8 +793,7 @@ impl Engine {
         secrets.put(&row.server_id, "oauth", &token.to_secret()).await?;
         drop(trust);
         if row.enabled {
-            self.inner.servers.ensure(&row.server_id, &row.name);
-            self.launch(&row.server_id, memory);
+            self.launch(&row, memory);
         }
         self.publish_server(&row.server_id, true).await
     }
@@ -768,15 +801,11 @@ impl Engine {
     /// `reconnect_mcp_server`: connects at once. `FAILED_PRECONDITION` for a
     /// server that is off.
     pub(crate) async fn reconnect_mcp_server(&self, server_id: &str) -> Result<pb::McpServer, EngineError> {
-        let row = self
-            .store(|s| s.mcp_server(server_id))?
-            .ok_or_else(|| EngineError::not_found(format!("no server {server_id}")))?;
+        let row = self.server_row(server_id)?;
         if !row.enabled {
             return Err(EngineError::new(ErrorCode::FailedPrecondition, "this server is off"));
         }
-        let memory = self.tool_memory().await?;
-        self.inner.servers.ensure(&row.server_id, &row.name);
-        self.launch(&row.server_id, memory);
+        self.launch(&row, self.tool_memory().await?);
         self.publish_server(&row.server_id, true).await
     }
 
@@ -788,9 +817,10 @@ impl Engine {
             let started = async {
                 let memory = engine.tool_memory().await?;
                 for row in engine.store(|s| s.mcp_servers())? {
-                    engine.inner.servers.ensure(&row.server_id, &row.name);
                     if row.enabled {
-                        engine.launch(&row.server_id, memory);
+                        engine.launch(&row, memory);
+                    } else {
+                        engine.inner.servers.entries().ensure(&row.server_id, &row.name);
                     }
                 }
                 Ok::<(), EngineError>(())
@@ -807,6 +837,7 @@ impl Engine {
             .inner
             .servers
             .entries()
+            .by_id
             .iter()
             .map(|(id, entry)| (id.clone(), entry.name.clone()))
             .collect();
@@ -834,6 +865,7 @@ impl Engine {
         let client = {
             let entries = self.inner.servers.entries();
             entries
+                .by_id
                 .values()
                 .find(|entry| entry.name == server && entry.state == State::Ready)
                 .and_then(|entry| entry.client.clone())
@@ -898,23 +930,6 @@ impl Engine {
                 tracing::warn!(%error, server = %row.name, "a server was not published with its slots");
             }
         }
-    }
-}
-
-impl Servers {
-    /// The entry of a server, made `OFF` when it is new; its name follows the row.
-    fn ensure(&self, server_id: &str, name: &str) {
-        let mut entries = self.entries();
-        let entry = entries.entry(server_id.to_string()).or_insert_with(|| Entry {
-            name: name.to_string(),
-            state: State::Off,
-            error: String::new(),
-            generation: 0,
-            client: None,
-            stop: None,
-            task: None,
-        });
-        entry.name = name.to_string();
     }
 }
 
@@ -1083,12 +1098,12 @@ fn http_cause(error: &HttpError) -> &str {
 }
 
 fn http_failure(seen: &Seen, error: &McpClientError) -> Failure {
-    let login = *seen.login.lock().unwrap_or_else(PoisonError::into_inner);
+    let login = *crate::helpers::lock(&seen.login);
     match login {
         Some(LoginFault::Expired) => Failure::waits_for_owner(State::NeedsLogin, LOGIN_EXPIRED),
         Some(LoginFault::Unreachable) => Failure::failed(UNREACHABLE),
         None => {
-            let recorded = seen.error.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let recorded = crate::helpers::lock(&seen.error).clone();
             let text = recorded.unwrap_or_else(|| client_error_text(error, true));
             if text == LOG_IN {
                 Failure::waits_for_owner(State::NeedsLogin, LOG_IN)
@@ -1116,7 +1131,7 @@ impl<T: McpTransport> McpTransport for Watched<T> {
         async move {
             let got = self.inner.recv().await;
             if let Err(error) = &got {
-                *self.seen.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(client_error_text(error, true));
+                *crate::helpers::lock(&self.seen.error) = Some(client_error_text(error, true));
             }
             got
         }
@@ -1124,21 +1139,22 @@ impl<T: McpTransport> McpTransport for Watched<T> {
 }
 
 impl Engine {
-    /// Starts a new runner of the server (state `CONNECTING`). The old
-    /// runner is told to stop; the new one waits for its end.
-    fn launch(&self, server_id: &str, memory: &crate::tool_memory::ToolMemory) {
-        let generation = self.inner.servers.next_generation();
+    /// Starts a new runner of the server of `row` (state `CONNECTING`),
+    /// its entry made when it is new. The old runner is told to stop; the
+    /// new one waits for its end.
+    fn launch(&self, row: &McpServerRow, memory: &crate::tool_memory::ToolMemory) {
         let (stop_tx, stop_rx) = watch::channel(false);
         let mut entries = self.inner.servers.entries();
+        entries.ensure(&row.server_id, &row.name);
         // A stop of the engine set its flag before it halts the servers under
         // this lock: a launch that comes after it (the start task, an upsert)
         // starts nothing, and one that came before is halted by it.
         if self.chats_stopping() {
-            tracing::info!(server = %entries.get(server_id).map_or("", |entry| entry.name.as_str()), "the engine stops: the server is not started");
+            tracing::info!(server = %row.name, "the engine stops: the server is not started");
             return;
         }
-        let Some(entry) = entries.get_mut(server_id) else { return };
-        entry.generation = generation;
+        let Some(entry) = entries.next(&row.server_id) else { return };
+        let generation = entry.generation;
         entry.state = State::Connecting;
         entry.error.clear();
         entry.client = None;
@@ -1146,9 +1162,9 @@ impl Engine {
             let _ = old.send(true);
         }
         let previous = entry.task.take();
-        memory.set_server_state(server_id, State::Connecting);
+        memory.set_server_state(&row.server_id, State::Connecting);
         let engine = self.clone();
-        let id = server_id.to_string();
+        let id = row.server_id.clone();
         entry.task = Some(tokio::spawn(
             async move { engine.run_server(id, generation, stop_rx, previous).await },
         ));
@@ -1260,7 +1276,7 @@ impl Engine {
     }
 
     async fn connect(&self, row: &McpServerRow) -> Result<Link, Failure> {
-        if row.transport == "http" {
+        if transport_of(&row.transport) == pb::McpTransport::Http {
             self.connect_http(row).await
         } else {
             self.connect_stdio(row).await
@@ -1324,7 +1340,7 @@ impl Engine {
         tokio::spawn(copy_stderr(stderr, log, hidden));
         match McpClient::start(
             StdioTransport::new(stdin, stdout),
-            pitwall_core::BUILD,
+            bastion_core::BUILD,
             self.inner.waits.mcp_connect,
         )
         .await
@@ -1358,15 +1374,15 @@ impl Engine {
                 None
             })
         };
-        let login = match row.auth.as_str() {
-            "header" => match slot("header").await {
+        let login = match auth_of(&row.auth) {
+            pb::McpAuth::Header => match slot("header").await {
                 Some(value) => LoginHeader::Header {
                     name: row.header_name.clone(),
                     value,
                 },
                 None => LoginHeader::None,
             },
-            "oauth" => match slot("oauth").await {
+            pb::McpAuth::Oauth => match slot("oauth").await {
                 Some(_) => LoginHeader::Bearer(Arc::new(OAuthTokens {
                     engine: self.clone(),
                     server_id: row.server_id.clone(),
@@ -1391,7 +1407,7 @@ impl Engine {
             inner: transport,
             seen: seen.clone(),
         };
-        match McpClient::start(watched, pitwall_core::BUILD, self.inner.waits.mcp_connect).await {
+        match McpClient::start(watched, bastion_core::BUILD, self.inner.waits.mcp_connect).await {
             Ok((client, tools, events)) => Ok(Link {
                 client,
                 tools,
@@ -1420,6 +1436,7 @@ impl Engine {
                 .inner
                 .servers
                 .entries()
+                .by_id
                 .get(&row.server_id)
                 .is_some_and(|entry| entry.generation == generation);
             if !current {
@@ -1479,7 +1496,9 @@ impl Engine {
         };
         {
             let mut entries = self.inner.servers.entries();
-            let Some(entry) = entries.get_mut(server_id) else { return false };
+            let Some(entry) = entries.by_id.get_mut(server_id) else {
+                return false;
+            };
             if entry.generation != generation {
                 return false;
             }
@@ -1507,7 +1526,7 @@ impl Engine {
                 None
             }
         };
-        let _one = self.inner.servers.publishing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one = crate::helpers::lock(&self.inner.servers.publishing);
         let list = self.server_list(secrets)?;
         let server = list
             .iter()
@@ -1533,7 +1552,7 @@ impl Engine {
         Ok(rows
             .iter()
             .map(|row| {
-                let (state, error) = match entries.get(&row.server_id) {
+                let (state, error) = match entries.by_id.get(&row.server_id) {
                     Some(entry) => (entry.state, entry.error.clone()),
                     None if row.enabled => (State::Connecting, String::new()),
                     None => (State::Off, String::new()),
@@ -1562,6 +1581,12 @@ impl Engine {
                 }
             })
             .collect())
+    }
+
+    /// The row of a server. `NOT_FOUND` for none.
+    fn server_row(&self, server_id: &str) -> Result<McpServerRow, EngineError> {
+        self.store(|s| s.mcp_server(server_id))?
+            .ok_or_else(|| EngineError::not_found(format!("no server {server_id}")))
     }
 
     fn organization_ids(&self) -> Result<Vec<String>, EngineError> {
@@ -1620,9 +1645,10 @@ impl Engine {
     }
 
     async fn read_login_path(&self) -> Result<String, String> {
-        let shell = tokio::task::spawn_blocking(login_shell)
+        let shell = tokio::task::spawn_blocking(crate::helpers::login_shell)
             .await
-            .map_err(|error| error.to_string())??;
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
         let child = tokio::process::Command::new(shell)
             .arg("-l")
             .arg("-c")
@@ -1645,23 +1671,6 @@ impl Engine {
             Some((_, path)) if !path.is_empty() => Ok(path.to_string()),
             _ => Err("the login shell printed no PATH".to_string()),
         }
-    }
-}
-
-/// The login shell of the user from the user database, as a terminal finds
-/// it (CONTRACTS.md 8.2). It blocks: called on a blocking thread.
-fn login_shell() -> Result<PathBuf, String> {
-    let uid = rustix::process::getuid().as_raw().to_string();
-    let lookup = if cfg!(target_os = "macos") {
-        std::process::Command::new("id").arg("-P").arg(&uid).output()
-    } else {
-        std::process::Command::new("getent").arg("passwd").arg(&uid).output()
-    }
-    .map_err(|error| format!("the user database lookup failed: {error}"))?;
-    let entry = String::from_utf8_lossy(&lookup.stdout);
-    match entry.trim().rsplit(':').next() {
-        Some(shell) if lookup.status.success() && !shell.is_empty() => Ok(PathBuf::from(shell)),
-        _ => Err(format!("the user database gave no shell ({})", lookup.status)),
     }
 }
 
@@ -1721,6 +1730,7 @@ async fn open_log(path: &Path, truncate: bool) -> std::io::Result<tokio::fs::Fil
 /// replaced, each line cut at `AGENT_STDERR_LINE_MAX` (6.2 rule 4). At most
 /// a line and `SECRET_MAX_BYTES` are held in memory.
 async fn copy_stderr(stderr: tokio::process::ChildStderr, mut log: StderrLog, hidden: Vec<Secret>) {
+    let hidden = with_lines(hidden);
     let keep = AGENT_STDERR_LINE_MAX + SECRET_MAX_BYTES;
     let mut reader = BufReader::new(stderr);
     let mut line: Vec<u8> = Vec::new();
@@ -1757,16 +1767,31 @@ async fn copy_stderr(stderr: tokio::process::ChildStderr, mut log: StderrLog, hi
     }
 }
 
+/// The secrets, and each line of a secret of two lines or more (a PEM
+/// key): `stderr.log` is read in lines, so no line holds such a secret
+/// whole. A line shorter than `MCP_SECRET_LINE_MIN_BYTES` stays out: it
+/// would hide ordinary text. A secret of one line and a line break
+/// (`abc1234\n`) is that one line, hidden whatever its length.
+fn with_lines(secrets: Vec<Secret>) -> Vec<Secret> {
+    let mut lines = Vec::new();
+    for secret in secrets.iter().filter(|secret| secret.expose().contains('\n')) {
+        let own: Vec<&str> = secret.expose().lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        let short_too = own.len() == 1;
+        lines.extend(
+            own.into_iter()
+                .filter(|line| short_too || line.len() >= MCP_SECRET_LINE_MIN_BYTES)
+                .map(|line| Secret::new(line.to_string())),
+        );
+    }
+    secrets.into_iter().chain(lines).collect()
+}
+
 /// Writes one line, its secrets replaced and cut; `read_end` becomes the
 /// tail of the next line. False: the log failed.
 async fn emit(log: &mut StderrLog, tail: &mut Vec<u8>, line: &mut Vec<u8>, read_end: &mut Vec<u8>, hidden: &[Secret]) -> bool {
     let clean = redact(tail, line, hidden);
     let text = String::from_utf8_lossy(&clean);
-    let mut end = text.len().min(AGENT_STDERR_LINE_MAX);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = text[..end].as_bytes().to_vec();
+    let mut out = bastion_core::text::head(&text, AGENT_STDERR_LINE_MAX).as_bytes().to_vec();
     out.push(b'\n');
     *tail = std::mem::take(read_end);
     line.clear();
@@ -1888,7 +1913,7 @@ impl OAuthTokens {
     }
 
     fn fault(&self, fault: LoginFault) {
-        *self.seen.login.lock().unwrap_or_else(PoisonError::into_inner) = Some(fault);
+        *crate::helpers::lock(&self.seen.login) = Some(fault);
     }
 
     /// One refresh at a time. The token is read again after the wait: a
@@ -2021,6 +2046,24 @@ mod tests {
         assert_eq!(unless_ended(std::future::pending(), async { 7 }).await, Some(7));
     }
 
+    /// Brief "chats", item 10: the tables give the names and the values of
+    /// the four `match`es that they replace.
+    #[test]
+    fn fix_chats_the_stored_names_of_transports_and_auths() {
+        assert_eq!(name_in(&TRANSPORTS, pb::McpTransport::Http), "http");
+        assert_eq!(name_in(&TRANSPORTS, pb::McpTransport::Stdio), "stdio");
+        assert_eq!(name_in(&TRANSPORTS, pb::McpTransport::Unspecified), "stdio");
+        assert_eq!(name_in(&AUTHS, pb::McpAuth::Header), "header");
+        assert_eq!(name_in(&AUTHS, pb::McpAuth::Oauth), "oauth");
+        assert_eq!(name_in(&AUTHS, pb::McpAuth::Unspecified), "none");
+        assert_eq!(transport_of("http"), pb::McpTransport::Http);
+        assert_eq!(transport_of("stdio"), pb::McpTransport::Stdio);
+        assert_eq!(transport_of("ftp"), pb::McpTransport::Unspecified);
+        assert_eq!(auth_of("none"), pb::McpAuth::None);
+        assert_eq!(auth_of("oauth"), pb::McpAuth::Oauth);
+        assert_eq!(auth_of(""), pb::McpAuth::Unspecified);
+    }
+
     #[test]
     fn e410_url_origin_has_its_port() {
         let a = url_parts("https://Example.com/mcp").expect("valid");
@@ -2063,6 +2106,35 @@ mod tests {
         assert_eq!(redact(b"abcdef", b"plain", &hidden), b"plain".to_vec());
     }
 
+    /// Brief "chats", item 3: each line of a secret with line breaks is
+    /// hidden, its spaces and `\r` trimmed; a short line is not, so the
+    /// text around it stays.
+    #[test]
+    fn fix_chats_each_long_line_of_a_secret_is_hidden() {
+        let hidden = with_lines(vec![
+            Secret::new("one-long-line\r\nend\n  second-long-line  \n".to_string()),
+            Secret::new("plain-token".to_string()),
+        ]);
+        let shown = |line: &str| String::from_utf8(redact(b"", line.as_bytes(), &hidden)).expect("UTF-8");
+        assert_eq!(shown("key one-long-line\r"), "key <secret>\r");
+        assert_eq!(shown("second-long-line"), "<secret>");
+        assert_eq!(shown("the end of plain-token"), "the end of <secret>");
+        assert_eq!(hidden.len(), 4);
+    }
+
+    /// The check of "chats": a secret of one line and a line break is that
+    /// line, hidden whatever its length. The old code kept out its line as
+    /// shorter than `MCP_SECRET_LINE_MIN_BYTES`, so it was written in clear.
+    #[test]
+    fn fix_agents_engine_a_one_line_secret_with_a_line_break_is_hidden_whole() {
+        let hidden = with_lines(vec![Secret::new("abc1234\n".to_string())]);
+        let shown = |line: &str| String::from_utf8(redact(b"", line.as_bytes(), &hidden)).expect("UTF-8");
+        assert_eq!(shown("key abc1234"), "key <secret>");
+        // Two short lines are still not hidden one by one.
+        let hidden = with_lines(vec![Secret::new("abc\ndef\n".to_string())]);
+        assert_eq!(String::from_utf8(redact(b"", b"abc def", &hidden)).expect("UTF-8"), "abc def");
+    }
+
     /// Code check 3, finding 9: a line full of one secret is kept up to
     /// `AGENT_STDERR_LINE_MAX + SECRET_MAX_BYTES`, so its last copy there is
     /// cut and never matches. The old code wrote the text cut at the limit
@@ -2088,10 +2160,280 @@ mod tests {
         );
     }
 
+    /// An engine on a temp root, with no tools.
+    async fn engine(dir: &Path) -> Engine {
+        let paths = bastion_core::Paths::new(dir.join("root"));
+        std::fs::create_dir_all(dir.join("root/state")).expect("state");
+        let store: bastion_store::SharedStore = Arc::new(Mutex::new(bastion_store::Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = bastion_term::registry::RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = bastion_term::registry::Registry::load(options).await.expect("the registry");
+        Engine::start(crate::engine::EngineOptions {
+            paths,
+            store,
+            registry,
+            tools: Err(EngineError::not_found("no tools in this test")),
+            home: dir.join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine")
+    }
+
+    /// A stdio server that is off, so no runner starts.
+    fn off_server(name: &str, env: &[&str]) -> pb::McpServer {
+        pb::McpServer {
+            server_id: bastion_protocol::ids::new_id(),
+            name: name.into(),
+            transport: pb::McpTransport::Stdio as i32,
+            command: vec!["/bin/cat".into()],
+            env_names: env.iter().map(|e| e.to_string()).collect(),
+            auth: pb::McpAuth::None as i32,
+            enabled: false,
+            ..Default::default()
+        }
+    }
+
+    /// Brief "chats", item 1: `set_mcp_secret` checks its slot against the
+    /// row that it reads under `trust`, so an upsert that holds `trust`
+    /// (here: the test, which changes the row meanwhile) comes whole before
+    /// or after it. The old code wrote `env:A` for a row that no longer
+    /// takes it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_chats_a_secret_is_checked_against_the_row_under_trust() {
+        let dir = tempfile::Builder::new().prefix("pwfc1").tempdir_in("/tmp").expect("temp dir");
+        let engine = engine(dir.path()).await;
+        let server = off_server("one", &["A"]);
+        engine
+            .upsert_mcp_server(pb::UpsertMcpServer {
+                server: Some(server.clone()),
+            })
+            .await
+            .expect("made");
+        let trust = engine.inner.servers.trust.lock().await;
+        let set = tokio::spawn({
+            let engine = engine.clone();
+            let server_id = server.server_id.clone();
+            async move {
+                engine
+                    .set_mcp_secret(pb::SetMcpSecret {
+                        server_id,
+                        slot: "env:A".into(),
+                        value: "value".into(),
+                        seen_target: String::new(),
+                    })
+                    .await
+            }
+        });
+        // Time for the old code to read the row, check it and write.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut row = engine.store(|s| s.mcp_server(&server.server_id)).expect("read").expect("the row");
+        row.env_names = vec!["B".into()];
+        engine.store(|s| s.upsert_mcp_server(&row, false, now_ms())).expect("written");
+        drop(trust);
+        let refused = set.await.expect("the task").expect_err("env:A is not a slot of the row of now");
+        assert_eq!(refused.code, ErrorCode::InvalidArgument);
+        let slots = engine.secrets().await.expect("secrets").slots(&server.server_id);
+        assert!(slots.is_empty(), "{slots:?}");
+        engine.stop_agents().await;
+    }
+
+    /// Brief "chats", item 2: `remove_mcp_server` makes the list of the
+    /// snapshot under `publishing`, so a state written meanwhile (here: by
+    /// the test, which holds `publishing`) is not put back to an older one.
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::await_holding_lock)] // The test holds `publishing` on purpose while the remove waits for it.
+    async fn fix_chats_a_remove_publishes_the_states_of_now() {
+        let dir = tempfile::Builder::new().prefix("pwfc2").tempdir_in("/tmp").expect("temp dir");
+        let engine = engine(dir.path()).await;
+        let (gone, stays) = (off_server("gone", &[]), off_server("stays", &[]));
+        for server in [&gone, &stays] {
+            engine
+                .upsert_mcp_server(pb::UpsertMcpServer {
+                    server: Some(server.clone()),
+                })
+                .await
+                .expect("made");
+        }
+        let publishing = crate::helpers::lock(&engine.inner.servers.publishing);
+        let remove = tokio::spawn({
+            let engine = engine.clone();
+            let server_id = gone.server_id.clone();
+            async move { engine.remove_mcp_server(&server_id).await }
+        });
+        // Time for the old code to make its list before it waits.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if let Some(entry) = engine.inner.servers.entries().by_id.get_mut(&stays.server_id) {
+            entry.state = State::Failed;
+            entry.error = SERVER_STOPPED.to_string();
+        }
+        drop(publishing);
+        remove.await.expect("the task").expect("removed");
+        let snapshot = engine.registry().host_snapshot();
+        let listed: Vec<(&str, i32)> = snapshot.mcp_servers.iter().map(|s| (s.name.as_str(), s.state)).collect();
+        assert_eq!(listed, [("stays", State::Failed as i32)]);
+        engine.stop_agents().await;
+    }
+
+    /// The check of "chats": a secret whose `seen_target` is no longer
+    /// where the server points is refused with the text of CONTRACTS-4.md;
+    /// the same target or an empty one is taken.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_a_secret_for_a_target_that_changed_is_refused() {
+        let dir = tempfile::Builder::new().prefix("pwae1").tempdir_in("/tmp").expect("temp dir");
+        let engine = engine(dir.path()).await;
+        let program = off_server("program", &["A"]);
+        let site = pb::McpServer {
+            server_id: bastion_protocol::ids::new_id(),
+            name: "site".into(),
+            transport: pb::McpTransport::Http as i32,
+            url: "https://a.example.com/mcp".into(),
+            auth: pb::McpAuth::Header as i32,
+            header_name: "X-Api-Key".into(),
+            enabled: false,
+            ..Default::default()
+        };
+        for server in [&program, &site] {
+            engine
+                .upsert_mcp_server(pb::UpsertMcpServer {
+                    server: Some(server.clone()),
+                })
+                .await
+                .expect("made");
+        }
+        let set = |server: &pb::McpServer, slot: &str, seen: &str| pb::SetMcpSecret {
+            server_id: server.server_id.clone(),
+            slot: slot.into(),
+            value: "value".into(),
+            seen_target: seen.into(),
+        };
+        for (server, slot, other, same) in [
+            (&program, "env:A", "/bin/other", "/bin/cat"),
+            (&site, "header", "https://b.example.com/mcp", "https://a.example.com/mcp"),
+        ] {
+            let refused = engine.set_mcp_secret(set(server, slot, other)).await.expect_err("it changed");
+            assert_eq!(refused.code, ErrorCode::FailedPrecondition, "{slot}");
+            assert_eq!(refused.message, SERVER_CHANGED);
+            let slots = engine.secrets().await.expect("secrets").slots(&server.server_id);
+            assert!(slots.is_empty(), "{slot}: {slots:?}");
+            engine.set_mcp_secret(set(server, slot, same)).await.expect("the same target");
+            engine.set_mcp_secret(set(server, slot, "")).await.expect("not checked");
+        }
+        engine.stop_agents().await;
+    }
+
+    /// The check of "chats": `remove_mcp_server` holds `trust` from the
+    /// delete of the row to the removal of its secrets, so a secret written
+    /// under `trust` meanwhile (here: by the test, as `set_mcp_secret` does)
+    /// is removed too. The old code removed them before that write, and
+    /// the secret stayed for a new server with the same ID.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_a_secret_set_during_a_remove_does_not_stay() {
+        let dir = tempfile::Builder::new().prefix("pwae2").tempdir_in("/tmp").expect("temp dir");
+        let engine = engine(dir.path()).await;
+        let server = off_server("gone", &["A"]);
+        engine
+            .upsert_mcp_server(pb::UpsertMcpServer {
+                server: Some(server.clone()),
+            })
+            .await
+            .expect("made");
+        let trust = engine.inner.servers.trust.lock().await;
+        let remove = tokio::spawn({
+            let engine = engine.clone();
+            let server_id = server.server_id.clone();
+            async move { engine.remove_mcp_server(&server_id).await }
+        });
+        // Time for the old code to remove the row and the secrets.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let secrets = engine.secrets().await.expect("secrets");
+        secrets
+            .put(&server.server_id, "env:A", &Secret::new("value".to_string()))
+            .await
+            .expect("written");
+        drop(trust);
+        remove.await.expect("the task").expect("removed");
+        let slots = engine.secrets().await.expect("secrets").slots(&server.server_id);
+        assert!(slots.is_empty(), "{slots:?}");
+        engine.stop_agents().await;
+    }
+
+    /// The check of wave 2, nit 5: `set_mcp_secret` starts the server
+    /// under `trust`, and `remove_mcp_server` stops the runner under it,
+    /// so a remove that waited for a secret leaves no process of the
+    /// deleted server.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_a_server_started_by_a_secret_is_stopped_by_a_remove() {
+        let dir = tempfile::Builder::new().prefix("pwae4").tempdir_in("/tmp").expect("temp dir");
+        let engine = engine(dir.path()).await;
+        let pids = dir.path().join("pids");
+        let program = dir.path().join("server.sh");
+        std::fs::write(&program, format!("#!/bin/sh\necho $$ >> '{}'\nexec sleep 30\n", pids.display())).expect("script");
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+        let server = pb::McpServer {
+            command: vec![program.to_string_lossy().into_owned()],
+            enabled: true,
+            ..off_server("live", &["A"])
+        };
+        engine
+            .upsert_mcp_server(pb::UpsertMcpServer {
+                server: Some(server.clone()),
+            })
+            .await
+            .expect("made");
+        let trust = engine.inner.servers.trust.lock().await;
+        let set = tokio::spawn({
+            let engine = engine.clone();
+            let server_id = server.server_id.clone();
+            async move {
+                engine
+                    .set_mcp_secret(pb::SetMcpSecret {
+                        server_id,
+                        slot: "env:A".into(),
+                        value: "value".into(),
+                        seen_target: String::new(),
+                    })
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let remove = tokio::spawn({
+            let engine = engine.clone();
+            let server_id = server.server_id.clone();
+            async move { engine.remove_mcp_server(&server_id).await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(trust);
+        let _ = set.await.expect("the task");
+        remove.await.expect("the task").expect("removed");
+        assert!(!engine.inner.servers.entries().by_id.contains_key(&server.server_id));
+        // Every process the server ran ends.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let alive: Vec<i32> = std::fs::read_to_string(&pids)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|pid| pid.trim().parse().ok())
+                .filter(|pid| rustix::process::test_kill_process(rustix::process::Pid::from_raw(*pid).expect("a pid")).is_ok())
+                .collect();
+            if alive.is_empty() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a process of the deleted server runs: {alive:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        engine.stop_agents().await;
+    }
+
     #[test]
     fn e410_header_name_checks() {
         let base = pb::McpServer {
-            server_id: pitwall_protocol::ids::new_id(),
+            server_id: bastion_protocol::ids::new_id(),
             name: "web".into(),
             transport: pb::McpTransport::Http as i32,
             url: "https://example.com/mcp".into(),

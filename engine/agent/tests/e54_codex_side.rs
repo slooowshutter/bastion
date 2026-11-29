@@ -3,11 +3,11 @@
 //! `config-read` and `config-read-two`, and the line rule of the project's
 //! own Codex config (5.10 rules 2 and 3) with a table of files.
 
-use pitwall_agent::codex::side::{
+use bastion_agent::codex::side::{
     CodexModel, codex_config_plain, codex_server_lines, model_list, parse_mcp_names, parse_models, parse_rate_limits, provider_models,
 };
-use pitwall_core::limits::{EVENT_TEXT_MAX_BYTES, MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES};
-use pitwall_protocol::pb;
+use bastion_core::limits::{EVENT_TEXT_MAX_BYTES, MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES};
+use bastion_protocol::pb;
 use serde_json::{Value, json};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/codex-stream");
@@ -127,7 +127,8 @@ fn e54_the_answer_of_list_models_and_the_efforts_of_the_chat_model() {
         pb::ModelChoice {
             id: "gpt-6-astra".into(),
             name: "GPT-6-Astra".into(),
-            is_default: true
+            is_default: true,
+            note: String::new(),
         }
     );
     assert_eq!(list.efforts, ["low", "medium", "high", "xhigh", "max"]);
@@ -162,6 +163,7 @@ fn choice_len(model: &CodexModel) -> usize {
         id: model.id.clone(),
         name: model.name.clone(),
         is_default: model.is_default,
+        note: String::new(),
     })
 }
 
@@ -212,12 +214,14 @@ fn e54_the_models_of_a_model_provider() {
             pb::ModelChoice {
                 id: "qwen-coder".into(),
                 name: "qwen-coder".into(),
-                is_default: true
+                is_default: true,
+                note: String::new(),
             },
             pb::ModelChoice {
                 id: "llama".into(),
                 name: "llama".into(),
-                is_default: false
+                is_default: false,
+                note: String::new(),
             },
         ]
     );

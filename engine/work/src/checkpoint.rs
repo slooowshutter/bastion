@@ -1,5 +1,5 @@
 //! Card E38 (lead). Checkpoints of a workspace: a commit that no branch
-//! points at, under `refs/pitwall/cp/<workspace_id>/<n>` (ARCHITECTURE.md
+//! points at, under `refs/bastion/cp/<workspace_id>/<n>` (ARCHITECTURE.md
 //! section 22.4, CONTRACTS-3.md section 10). This file is the git part. The
 //! caller keeps the rows of the store, and lets one checkpoint or restore
 //! of a workspace run at a time.
@@ -10,14 +10,17 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{CHECKPOINT_FILE_MAX_BYTES, CHECKPOINT_SKIPPED_MAX, TOOL_TIMEOUT};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::{CHECKPOINT_FILE_MAX_BYTES, CHECKPOINT_SKIPPED_MAX, TOOL_TIMEOUT};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+
+use tracing::Instrument;
 
 use crate::git::Env;
-use crate::tools::{ToolRun, Tools, run, run_to_file};
+use crate::helpers::Group;
+use crate::tools::{ToolRun, Tools, run, run_to_file, run_to_vec};
 
 /// What `take` made or found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,17 +42,20 @@ fn failed(code: ErrorCode, message: impl Into<String>) -> EngineError {
 }
 
 fn ref_of(workspace_id: &str, n: u32) -> String {
-    format!("refs/pitwall/cp/{workspace_id}/{n}")
+    format!("refs/bastion/cp/{workspace_id}/{n}")
 }
 
 fn index_ref_of(workspace_id: &str, n: u32) -> String {
-    format!("refs/pitwall/cp/{workspace_id}/index-{n}")
+    format!("refs/bastion/cp/{workspace_id}/index-{n}")
 }
 
 /// One git command in the worktree. Status not 0 is `TOOL_FAILED`.
 async fn git(tools: &Tools, worktree: &Path, env: &Env, args: &[&str]) -> Result<String, EngineError> {
     let what = format!("git {}", args.first().copied().unwrap_or(""));
+    // A span for each git command: timed in the step `checkpoint` of a
+    // start (CONTRACTS-12.md section 5).
     Ok(run(&tools.git, args, worktree, env, TOOL_TIMEOUT)
+        .instrument(tracing::info_span!("git", command = %what))
         .await?
         .ok(&what)?
         .stdout
@@ -63,8 +69,14 @@ async fn git(tools: &Tools, worktree: &Path, env: &Env, args: &[&str]) -> Result
 /// bytes stay as they are. The environment, the time limit and the errors
 /// are those of `run`; the command starts no other program.
 pub(crate) async fn git_fed(tools: &Tools, worktree: &Path, env: &Env, args: &[&str], input: &[u8]) -> Result<Vec<u8>, EngineError> {
-    use tokio::io::AsyncWriteExt;
     let what = format!("git {}", args.first().copied().unwrap_or(""));
+    let span = tracing::info_span!("git", command = %what);
+    fed(tools, worktree, env, args, input, what).instrument(span).await
+}
+
+/// `git_fed` in its span.
+async fn fed(tools: &Tools, worktree: &Path, env: &Env, args: &[&str], input: &[u8], what: String) -> Result<Vec<u8>, EngineError> {
+    use tokio::io::AsyncWriteExt;
     // The one builder of the engine: its environment and argument rules.
     let mut child = crate::tools::command(&tools.git, args, worktree, env)
         .stdin(Stdio::piped())
@@ -136,7 +148,7 @@ async fn tree_of(tools: &Tools, worktree: &Path, env: &Env, commit: &str) -> Res
 /// never the engine's, and it must not stop every later checkpoint or an
 /// archive (section 16 rule 5).
 async fn update_ref(tools: &Tools, worktree: &Path, env: &Env, name: &str, rest: &[&str]) -> Result<(), EngineError> {
-    let args: Vec<&str> = ["update-ref", name].into_iter().chain(rest.iter().copied()).collect();
+    let args: Vec<&str> = ["update-ref", "--no-deref", name].into_iter().chain(rest.iter().copied()).collect();
     let Err(first) = git(tools, worktree, env, &args).await else {
         return Ok(());
     };
@@ -170,7 +182,7 @@ async fn update_ref(tools: &Tools, worktree: &Path, env: &Env, name: &str, rest:
     }
     for planted in &planted {
         tracing::warn!(%planted, "a ref in the way of a checkpoint ref: deleted");
-        git(tools, worktree, env, &["update-ref", "-d", planted]).await?;
+        git(tools, worktree, env, &["update-ref", "--no-deref", "-d", planted]).await?;
     }
     git(tools, worktree, env, &args).await.map(|_| ())
 }
@@ -179,9 +191,9 @@ async fn update_ref(tools: &Tools, worktree: &Path, env: &Env, name: &str, rest:
 /// `restore`, the functions of the old tests only: the engine never reads
 /// a number from a ref name (CONTRACTS-5.md section 16 rule 5).
 async fn highest_ref(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str) -> Result<u32, EngineError> {
-    let prefix = format!("refs/pitwall/cp/{workspace_id}/");
-    let refs = git(tools, worktree, env, &["for-each-ref", "--format=%(refname)", &prefix]).await?;
-    Ok(refs
+    let prefix = format!("refs/bastion/cp/{workspace_id}/");
+    let refs = list_refs(tools, worktree, env, &prefix).await?;
+    Ok(String::from_utf8_lossy(&refs)
         .lines()
         .filter_map(|name| name.strip_prefix(&prefix)?.parse::<u32>().ok())
         .max()
@@ -201,7 +213,7 @@ struct Scratch {
 }
 
 /// The name starts of the files of a `Scratch`.
-const SCRATCH: [&str; 3] = ["pitwall-index-", "pitwall-list-", "pitwall-keep-"];
+const SCRATCH: [&str; 3] = ["bastion-index-", "bastion-list-", "bastion-keep-"];
 
 /// Removes the scratch files that an engine left in the git folder when it
 /// was killed in a checkpoint: in `<gitdir>/info`, and in `<gitdir>` where
@@ -235,9 +247,9 @@ impl Scratch {
             .map_err(|error| EngineError::internal("the folder of the scratch files of a checkpoint", error))?;
         let id = new_id();
         Ok(Scratch {
-            index: folder.join(format!("pitwall-index-{id}")),
-            list: folder.join(format!("pitwall-list-{id}")),
-            keep: folder.join(format!("pitwall-keep-{id}")),
+            index: folder.join(format!("bastion-index-{id}")),
+            list: folder.join(format!("bastion-list-{id}")),
+            keep: folder.join(format!("bastion-keep-{id}")),
         })
     }
 }
@@ -423,17 +435,45 @@ pub async fn checkout(tools: &Tools, worktree: &Path, env: &Env, n: u32, commit_
     Ok(())
 }
 
-/// Removes every checkpoint ref of a workspace (`refs/pitwall/cp/<id>/*`),
+/// Removes every checkpoint ref of a workspace (`refs/bastion/cp/<id>/*`),
 /// for `delete_workspace` (CONTRACTS-6.md 7.6). `main` is the main folder
 /// of the project. No ref there is no error. The commits go at the next
-/// `git gc` of the owner. No other ref is touched.
+/// `git gc` of the owner. No other ref is touched: a checkpoint ref that an
+/// agent made symbolic is removed itself, never the branch it points at.
 pub async fn remove_refs(tools: &Tools, main: &Path, env: &Env, workspace_id: &str) -> Result<(), EngineError> {
-    let prefix = format!("refs/pitwall/cp/{workspace_id}/");
-    let refs = git(tools, main, env, &["for-each-ref", "--format=%(refname)", &prefix]).await?;
-    for name in refs.lines().filter(|name| name.starts_with(&prefix)) {
-        git(tools, main, env, &["update-ref", "-d", name]).await?;
+    let prefix = format!("refs/bastion/cp/{workspace_id}/");
+    let mut input = Vec::new();
+    for name in list_refs(tools, main, env, &prefix).await?.split(|byte| *byte == b'\n') {
+        if name.starts_with(prefix.as_bytes()) {
+            input.extend_from_slice(b"delete ");
+            input.extend_from_slice(name);
+            input.push(b'\n');
+        }
     }
-    Ok(())
+    if input.is_empty() {
+        return Ok(());
+    }
+    // One git for every ref: a workspace can have thousands.
+    git_fed(tools, main, env, &["update-ref", "--no-deref", "--stdin"], &input)
+        .await
+        .map(|_| ())
+}
+
+/// `git for-each-ref --format=%(refname) <prefix>`, whole: `run` keeps only
+/// the end of a long list.
+async fn list_refs(tools: &Tools, folder: &Path, env: &Env, prefix: &str) -> Result<Vec<u8>, EngineError> {
+    let what = "git for-each-ref";
+    let (done, listed) = run_to_vec(
+        &tools.git,
+        &["for-each-ref", "--format=%(refname)", prefix],
+        folder,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .instrument(tracing::info_span!("git", command = %what))
+    .await?;
+    done.ok(what)?;
+    Ok(listed)
 }
 
 /// What `tree_now` made.
@@ -634,7 +674,7 @@ async fn clear_marks(tools: &Tools, worktree: &Path, own: &Env, paths: &[&[u8]])
 }
 
 /// Keeps what the owner's index holds, under
-/// `refs/pitwall/cp/<workspace_id>/index-<n>`, beside checkpoint `n`: a
+/// `refs/bastion/cp/<workspace_id>/index-<n>`, beside checkpoint `n`: a
 /// commit whose tree is the index. Work comes back unstaged after an
 /// archive (CONTRACTS-6.md 7.5), but the bytes that only the index held
 /// (a staged version that was edited again, a staged file that was removed
@@ -675,12 +715,12 @@ pub async fn keep_index(tools: &Tools, worktree: &Path, env: &Env, workspace_id:
     let head = git(tools, worktree, env, &["rev-parse", "HEAD"]).await?;
     let mut author: Vec<(String, String)> = env.to_vec();
     for key in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
-        author.push((key.to_string(), "Pitwall".to_string()));
+        author.push((key.to_string(), "Bastion".to_string()));
     }
     for key in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
-        author.push((key.to_string(), "pitwall@localhost".to_string()));
+        author.push((key.to_string(), "bastion@localhost".to_string()));
     }
-    let message = format!("pitwall index of checkpoint {n}");
+    let message = format!("bastion index of checkpoint {n}");
     let mut args = vec!["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", &head];
     if let Some(kept) = &kept {
         args.extend(["-p", kept.as_str()]);
@@ -750,6 +790,7 @@ async fn take_all(
     )
     .await?;
     let branch = run(&tools.git, &["symbolic-ref", "--short", "-q", "HEAD"], worktree, env, TOOL_TIMEOUT)
+        .instrument(tracing::info_span!("git", command = "git symbolic-ref"))
         .await?
         .stdout
         .trim()
@@ -795,7 +836,7 @@ async fn take_all(
     let skipped_json = serde_json::to_string(&skipped.iter().map(|s| (&s.path, s.bytes)).collect::<Vec<_>>())
         .map_err(|error| EngineError::internal("the skipped list", error))?;
     let message = format!(
-        "pitwall checkpoint {n} {}\n\nbranch: {branch}\nturn: {turn_id}\nskipped: {skipped_json}",
+        "bastion checkpoint {n} {}\n\nbranch: {branch}\nturn: {turn_id}\nskipped: {skipped_json}",
         kind.as_str_name().trim_start_matches("CHECKPOINT_KIND_").to_lowercase()
     );
     let mut args = vec!["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", &head_id];
@@ -805,10 +846,10 @@ async fn take_all(
     args.extend(["-m", &message]);
     let mut author: Vec<(String, String)> = env.to_vec();
     for key in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
-        author.push((key.to_string(), "Pitwall".to_string()));
+        author.push((key.to_string(), "Bastion".to_string()));
     }
     for key in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
-        author.push((key.to_string(), "pitwall@localhost".to_string()));
+        author.push((key.to_string(), "bastion@localhost".to_string()));
     }
     let commit_id = git(tools, worktree, &author, &args).await?;
     // With no old value: a ref at this number has no row, so it is not ours.
@@ -830,21 +871,15 @@ async fn held_by(tools: &Tools, worktree: &Path, env: &Env, commit: &str, left_o
     if left_out.is_empty() {
         return Ok(None);
     }
-    let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
-    let scratch = Scratch::new(&git_dir).await?;
-    run_to_file(
+    let (done, listed) = run_to_vec(
         &tools.git,
         &["ls-tree", "-r", "-z", "--name-only", commit],
         worktree,
         env,
         TOOL_TIMEOUT,
-        &scratch.list,
     )
-    .await?
-    .ok("git ls-tree")?;
-    let listed = tokio::fs::read(&scratch.list)
-        .await
-        .map_err(|error| EngineError::internal("the list of files of a checkpoint", error))?;
+    .await?;
+    done.ok("git ls-tree")?;
     let files: HashSet<&[u8]> = listed.split(|byte| *byte == 0).collect();
     let held = left_out.iter().find(|path| match path.strip_suffix(b"/") {
         // A repository of its own: the checkpoint has it as a link entry,
@@ -987,20 +1022,20 @@ pub fn damaged_text(n: u32) -> String {
 }
 
 /// True when `message` (a commit as `git cat-file commit` prints it) has a
-/// message whose first line is `pitwall checkpoint <n> <kind>`.
+/// message whose first line is `bastion checkpoint <n> <kind>`.
 fn is_checkpoint_message(commit: &str, n: u32) -> bool {
     let Some((_, message)) = commit.split_once("\n\n") else {
         return false;
     };
     let first = message.lines().next().unwrap_or("");
     first
-        .strip_prefix(&format!("pitwall checkpoint {n} "))
+        .strip_prefix(&format!("bastion checkpoint {n} "))
         .is_some_and(|kind| !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
 }
 
 /// Checks the commit of a row before it is used (CONTRACTS-5.md section 16
 /// rule 5): the object exists, is a commit, and its message starts with
-/// the line `pitwall checkpoint <n> <kind>`. Else `FAILED_PRECONDITION`
+/// the line `bastion checkpoint <n> <kind>`. Else `FAILED_PRECONDITION`
 /// with `gone_text`. Git runs with replace objects off (the git helper),
 /// so the bytes are those of that name.
 pub async fn verify(tools: &Tools, folder: &Path, env: &Env, n: u32, commit_id: &str) -> Result<(), EngineError> {
@@ -1096,33 +1131,6 @@ pub async fn check_objects_within(
                 wait.as_secs()
             ),
         )),
-    }
-}
-
-/// The process group of one git command of a check, killed when this is
-/// dropped: at the limit of `check_objects`, or when a damaged object ends
-/// the check while git still runs. Each command runs in a group of its own.
-struct Group(Option<rustix::process::Pid>);
-
-impl Group {
-    fn of(child: &tokio::process::Child) -> Group {
-        Group(child.id().and_then(|pid| rustix::process::Pid::from_raw(pid as i32)))
-    }
-
-    /// The command ended and was waited for: nothing is left to kill.
-    fn ended(mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        if let Some(group) = self.0
-            && let Err(error) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-            && error != rustix::io::Errno::SRCH
-        {
-            tracing::warn!(%error, "a git command of the check of a checkpoint could not be killed");
-        }
     }
 }
 
@@ -1331,112 +1339,25 @@ impl<const N: usize> Drop for AbortOnDrop<N> {
 }
 
 /// The hash of a git object: SHA-1 or SHA-256, by the format of the
-/// repository.
-enum ObjectHasher {
-    Sha1(Sha1),
-    Sha256(sha2::Sha256),
-}
+/// repository. SHA-1 is git's own name of an object here, never a secret.
+struct ObjectHasher(ring::digest::Context);
 
 impl ObjectHasher {
     fn new(sha256: bool) -> ObjectHasher {
-        if sha256 {
-            ObjectHasher::Sha256(<sha2::Sha256 as sha2::Digest>::new())
+        let algorithm = if sha256 {
+            &ring::digest::SHA256
         } else {
-            ObjectHasher::Sha1(Sha1::new())
-        }
+            &ring::digest::SHA1_FOR_LEGACY_USE_ONLY
+        };
+        ObjectHasher(ring::digest::Context::new(algorithm))
     }
 
     fn update(&mut self, bytes: &[u8]) {
-        match self {
-            ObjectHasher::Sha1(state) => state.update(bytes),
-            ObjectHasher::Sha256(state) => sha2::Digest::update(state, bytes),
-        }
+        self.0.update(bytes);
     }
 
     fn hex(self) -> String {
-        let bytes: Vec<u8> = match self {
-            ObjectHasher::Sha1(state) => state.finish().to_vec(),
-            ObjectHasher::Sha256(state) => sha2::Digest::finalize(state).to_vec(),
-        };
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-}
-
-/// SHA-1 (FIPS 180-4), for the IDs of a git repository of that format.
-/// The crate has `sha2` and no SHA-1, and AGENTS.md rule 4 allows no new
-/// dependency. Not for any secret: git's own name of an object.
-struct Sha1 {
-    state: [u32; 5],
-    block: [u8; 64],
-    filled: usize,
-    length: u64,
-}
-
-impl Sha1 {
-    fn new() -> Sha1 {
-        Sha1 {
-            state: [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0],
-            block: [0; 64],
-            filled: 0,
-            length: 0,
-        }
-    }
-
-    fn update(&mut self, mut bytes: &[u8]) {
-        self.length = self.length.wrapping_add(bytes.len() as u64);
-        while !bytes.is_empty() {
-            let take = (64 - self.filled).min(bytes.len());
-            self.block[self.filled..self.filled + take].copy_from_slice(&bytes[..take]);
-            self.filled += take;
-            bytes = &bytes[take..];
-            if self.filled == 64 {
-                let block = self.block;
-                self.compress(&block);
-                self.filled = 0;
-            }
-        }
-    }
-
-    fn finish(mut self) -> [u8; 20] {
-        let bits = self.length.wrapping_mul(8);
-        self.update(&[0x80]);
-        while self.filled != 56 {
-            self.update(&[0]);
-        }
-        self.update(&bits.to_be_bytes());
-        let mut out = [0u8; 20];
-        for (place, word) in out.chunks_mut(4).zip(self.state) {
-            place.copy_from_slice(&word.to_be_bytes());
-        }
-        out
-    }
-
-    fn compress(&mut self, block: &[u8; 64]) {
-        let mut w = [0u32; 80];
-        for (i, word) in block.chunks(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = self.state;
-        for (i, word) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | (!b & d), 0x5A82_7999),
-                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
-                _ => (b ^ c ^ d, 0xCA62_C1D6),
-            };
-            let next = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*word);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = next;
-        }
-        for (place, value) in self.state.iter_mut().zip([a, b, c, d, e]) {
-            *place = place.wrapping_add(value);
-        }
+        self.0.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
     }
 }
 
@@ -1445,7 +1366,7 @@ impl Sha1 {
 /// Sets the checkpoint refs of a workspace back to its rows, at the end of
 /// a turn (CONTRACTS-5.md section 16 rule 5). `rows` are the number and the
 /// commit of every row of the workspace. Reads the refs under
-/// `refs/pitwall/cp/<workspace_id>/` once: a ref whose value is not the
+/// `refs/bastion/cp/<workspace_id>/` once: a ref whose value is not the
 /// commit of its row is set back to it, a ref with no row is deleted, and a
 /// row whose ref is missing gets it again when its commit is still there.
 /// The refs `index-<n>` of an archive are not checkpoints, and stay.
@@ -1460,7 +1381,7 @@ pub async fn repair_refs(
     workspace_id: &str,
     rows: &[(u32, String)],
 ) -> Result<Vec<String>, EngineError> {
-    let prefix = format!("refs/pitwall/cp/{workspace_id}/");
+    let prefix = format!("refs/bastion/cp/{workspace_id}/");
     // Read whole: `run` keeps only the end of a long output.
     let listed = git_fed(
         tools,
@@ -1483,7 +1404,7 @@ pub async fn repair_refs(
                 continue;
             }
             // Not a name of the engine (`<n>/x` would stop checkpoint `n`).
-            let done = git(tools, folder, env, &["update-ref", "-d", name, value])
+            let done = git(tools, folder, env, &["update-ref", "--no-deref", "-d", name, value])
                 .await
                 .map(|_| format!("a ref that no checkpoint has, {name} at {value}: deleted"));
             repairs.push(done.unwrap_or_else(|error| format!("the ref {name} could not be deleted: {error}")));
@@ -1492,10 +1413,10 @@ pub async fn repair_refs(
         seen.insert(n);
         let done = match rows.iter().find(|(row_n, _)| *row_n == n) {
             Some((_, commit)) if commit == value => continue,
-            Some((_, commit)) => git(tools, folder, env, &["update-ref", name, commit])
+            Some((_, commit)) => git(tools, folder, env, &["update-ref", "--no-deref", name, commit])
                 .await
                 .map(|_| format!("the ref of checkpoint {n} was moved to {value}: set back to {commit}")),
-            None => git(tools, folder, env, &["update-ref", "-d", name, value])
+            None => git(tools, folder, env, &["update-ref", "--no-deref", "-d", name, value])
                 .await
                 .map(|_| format!("a ref of checkpoint {n} with no row, at {value}: deleted")),
         };
@@ -1519,9 +1440,14 @@ pub async fn repair_refs(
             }
         }
         let zero = "0".repeat(commit.len());
-        let done = git(tools, folder, env, &["update-ref", &ref_of(workspace_id, *n), commit, &zero])
-            .await
-            .map(|_| format!("the ref of checkpoint {n} was missing: made again at {commit}"));
+        let done = git(
+            tools,
+            folder,
+            env,
+            &["update-ref", "--no-deref", &ref_of(workspace_id, *n), commit, &zero],
+        )
+        .await
+        .map(|_| format!("the ref of checkpoint {n} was missing: made again at {commit}"));
         repairs.push(done.unwrap_or_else(|error| format!("the ref of checkpoint {n} could not be made again: {error}")));
     }
     Ok(repairs)
@@ -1558,6 +1484,16 @@ mod tests {
         assert_eq!(hasher.hex(), "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
     }
 
+    /// Fix wave "work", item 5: `ring` in the place of the hand-written
+    /// SHA-1 gives git's IDs in both formats.
+    #[test]
+    fn fix_work_the_object_hasher_gives_the_ids_of_both_formats() {
+        let mut sha256 = ObjectHasher::new(true);
+        sha256.update(b"blob 0\0");
+        assert_eq!(sha256.hex(), "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813");
+        assert_eq!(sha1_hex(b"blob 6\0hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
+    }
+
     #[test]
     fn e62_the_gitlinks_of_an_index_list_are_read_by_mode() {
         let listed = [
@@ -1576,12 +1512,12 @@ mod tests {
 
     #[test]
     fn e62_only_the_first_line_of_the_engine_names_a_checkpoint() {
-        let commit = "tree t\nparent p\nauthor A\ncommitter C\n\npitwall checkpoint 3 turn_end\n\nbranch: x\n";
+        let commit = "tree t\nparent p\nauthor A\ncommitter C\n\nbastion checkpoint 3 turn_end\n\nbranch: x\n";
         assert!(is_checkpoint_message(commit, 3));
         assert!(!is_checkpoint_message(commit, 4));
-        assert!(!is_checkpoint_message("tree t\n\npitwall checkpoint 3 \n", 3));
+        assert!(!is_checkpoint_message("tree t\n\nbastion checkpoint 3 \n", 3));
         assert!(!is_checkpoint_message(
-            "tree t\n\nsomething else\npitwall checkpoint 3 turn_end\n",
+            "tree t\n\nsomething else\nbastion checkpoint 3 turn_end\n",
             3
         ));
         assert!(!is_checkpoint_message("tree t\n", 3));
@@ -1697,5 +1633,87 @@ mod tests {
             }
             assert_eq!(git(&["ls-files", "-v"]), marks, "{kind:?}: the marks of the owner stay");
         }
+    }
+
+    /// A repo with one commit on `main` and the checkpoint ref `<ws>/2`
+    /// made symbolic to `refs/heads/main`, as any agent can make it.
+    fn repo_with_a_symbolic_checkpoint_ref(folder: &Path, workspace_id: &str) -> (impl Fn(&[&str]) -> String, String) {
+        let folder = folder.to_path_buf();
+        let git = move |args: &[&str]| {
+            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            String::from_utf8(git_bytes(&folder, &args)).expect("utf-8")
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "one",
+        ]);
+        let main = git(&["rev-parse", "refs/heads/main"]).trim().to_string();
+        git(&["symbolic-ref", &format!("refs/bastion/cp/{workspace_id}/2"), "refs/heads/main"]);
+        (git, main)
+    }
+
+    fn git_tools() -> Tools {
+        Tools {
+            git: git_program(),
+            gh: PathBuf::from("/no/such/gh"),
+        }
+    }
+
+    /// The lead's finding 1: a symbolic checkpoint ref is removed itself;
+    /// the branch it points at stays. The old `update-ref --stdin` deleted
+    /// `main`.
+    #[tokio::test]
+    async fn fix_agents_engine_removing_the_refs_never_follows_a_symbolic_ref() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let workspace_id = "33333333-3333-4333-8333-333333333333";
+        let (git, main) = repo_with_a_symbolic_checkpoint_ref(dir.path(), workspace_id);
+        remove_refs(&git_tools(), dir.path(), &env(), workspace_id).await.expect("removed");
+        assert_eq!(
+            git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+            format!("refs/heads/main {main}\n")
+        );
+    }
+
+    /// The same for the repair of the refs: a symbolic ref that is not a
+    /// checkpoint of a row is deleted itself, and one of a row is set back
+    /// itself, never the branch it points at.
+    #[tokio::test]
+    async fn fix_agents_engine_the_repair_of_the_refs_never_follows_a_symbolic_ref() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let workspace_id = "33333333-3333-4333-8333-333333333333";
+        let (git, main) = repo_with_a_symbolic_checkpoint_ref(dir.path(), workspace_id);
+        repair_refs(&git_tools(), dir.path(), &env(), workspace_id, &[])
+            .await
+            .expect("repaired");
+        assert_eq!(
+            git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+            format!("refs/heads/main {main}\n")
+        );
+
+        let other = git(&[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit-tree",
+            "-m",
+            "two",
+            &format!("{main}^{{tree}}"),
+        ]);
+        let other = other.trim().to_string();
+        git(&["symbolic-ref", &format!("refs/bastion/cp/{workspace_id}/2"), "refs/heads/main"]);
+        repair_refs(&git_tools(), dir.path(), &env(), workspace_id, &[(2, other.clone())])
+            .await
+            .expect("repaired");
+        assert_eq!(git(&["rev-parse", "refs/heads/main"]).trim(), main, "the branch stays");
+        assert_eq!(git(&["rev-parse", &format!("refs/bastion/cp/{workspace_id}/2")]).trim(), other);
     }
 }

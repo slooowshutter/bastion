@@ -17,7 +17,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FRAMES = ROOT / "tests" / "fixtures" / "frames"
-PROTO = "pitwall/v1/pitwall.proto"
+PROTO = "bastion/v1/bastion.proto"
 
 # name, flags, stream, epoch, offset, payload
 TERMINAL = [
@@ -28,7 +28,7 @@ TERMINAL = [
     ("term_unknown_flag", 0x84, 7, 3, 1, b"x"),
 ]
 
-# Values that `pitwall frames --json` must show, as JSON pointers (card E12).
+# Values that `bastion frames --json` must show, as JSON pointers (card E12).
 EXPECT = {
     "client_hello": {"/message/hello/deviceId": "0b9f1c5e-6a1d-4c58-9d0e-2f6f3a7b8c91", "/message/hello/resume/1/position/at": "123456789"},
     "client_ping": {"/message/ping/nonce": "18446744073709551615"},
@@ -43,7 +43,7 @@ EXPECT = {
 def encode(name: str, text: str) -> bytes:
     kind = "ClientMessage" if name.startswith("client_") else "HostMessage"
     done = subprocess.run(
-        ["protoc", f"--encode=pitwall.v1.{kind}", "-I", str(ROOT / "proto"), PROTO],
+        ["protoc", f"--encode=bastion.v1.{kind}", "-I", str(ROOT / "proto"), PROTO],
         input=text.encode(), capture_output=True, check=False,
     )
     if done.returncode != 0:

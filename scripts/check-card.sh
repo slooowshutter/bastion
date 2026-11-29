@@ -10,12 +10,12 @@
 # that, inside the sandbox.
 #
 # What it trusts comes from the lead: the card text is the copy in this
-# repository, and the base commit is in ~/pitwall-build/logs, where a builder
+# repository, and the base commit is in ~/bastion-build/logs, where a builder
 # cannot write. Git runs in the folder of the card with hooks and helpers off.
 set -uo pipefail
 id="${1:?usage: scripts/check-card.sh <ID>}"
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
-build="${PITWALL_BUILD:-$HOME/pitwall-build}"
+build="${BASTION_BUILD:-$HOME/bastion-build}"
 tree="$build/$id"
 card="$root/tasks/$id.md"
 [ -f "$card" ] || { echo "no card $card" >&2; exit 2; }

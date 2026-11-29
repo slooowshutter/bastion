@@ -1,5 +1,5 @@
 [package]
-name = "pitwall-agent"
+name = "bastion-agent"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,9 +10,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-pitwall-core.workspace = true
-pitwall-protocol.workspace = true
-pitwall-store.workspace = true
+bastion-core.workspace = true
+bastion-protocol.workspace = true
+bastion-store.workspace = true
 prost.workspace = true
 rustix.workspace = true
 serde.workspace = true

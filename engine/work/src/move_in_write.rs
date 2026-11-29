@@ -14,19 +14,23 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{MOVE_CHUNK_BYTES, TOOL_TIMEOUT};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::{IntentRow, MoveRow, MoveRowState, MoveSide};
+use bastion_core::EngineError;
+use bastion_core::limits::{MOVE_CHUNK_BYTES, TOOL_TIMEOUT};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::{IntentRow, MoveRow, MoveRowState, MoveSide};
+
+// The tests of this file encode manifests through `super::*`.
+#[cfg(test)]
 use prost::Message;
 
 use crate::engine::{Engine, MOVE_IN, failed, now_ms};
 use crate::move_in::normalized_origin;
 use crate::move_out_end::FINISHED;
+use crate::move_package::manifest_of;
 use crate::tools::run;
 
 /// The text of a cancel from step 5 of `move_in_finish` on (7.9).
@@ -50,7 +54,7 @@ const ROW_STEP: u32 = 5;
 pub(crate) fn move_lock(folder: &Path) -> Arc<Mutex<()>> {
     static LOCKS: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
     // Each change of the map is one call: a panic leaves it whole.
-    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut locks = crate::helpers::lock(&LOCKS);
     // A lock that no call holds any more goes.
     locks.retain(|_, lock| lock.strong_count() > 0);
     if let Some(lock) = locks.get(folder).and_then(Weak::upgrade) {
@@ -59,20 +63,6 @@ pub(crate) fn move_lock(folder: &Path) -> Arc<Mutex<()>> {
     let lock = Arc::new(Mutex::new(()));
     locks.insert(folder.to_path_buf(), Arc::downgrade(&lock));
     lock
-}
-
-/// The open intents `move_in` of a workspace: `move_in_finish` began, and
-/// the highest step says where it stands. Empty when it has none.
-fn finish_intents(engine: &Engine, workspace_id: &str) -> Result<Vec<IntentRow>, EngineError> {
-    Ok(engine
-        .store(|s| s.open_intents())?
-        .into_iter()
-        .filter(|intent| intent.kind == MOVE_IN && intent.subject_id == workspace_id)
-        .collect())
-}
-
-fn manifest_of(row: &MoveRow) -> Result<pb::MoveManifest, EngineError> {
-    pb::MoveManifest::decode(row.manifest.as_slice()).map_err(|error| EngineError::internal("the manifest of a move", error))
 }
 
 /// Appends `data` to the file at `path` when the file holds `offset` bytes
@@ -191,11 +181,11 @@ impl Engine {
         let lock = move_lock(&folder);
         // A panic while it was held left at most part of a chunk, which the
         // length on the disk says: a poisoned lock is taken as it is.
-        let _one = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one = crate::helpers::lock(&lock);
         let row = self
             .store(|s| s.move_row(&ask.move_id))?
             .ok_or_else(|| EngineError::not_found(NO_MOVE))?;
-        if row.side != MoveSide::In || row.state != MoveRowState::Open || !finish_intents(self, &row.workspace_id)?.is_empty() {
+        if row.side != MoveSide::In || row.state != MoveRowState::Open || !self.open_intents_of(MOVE_IN, &row.workspace_id)?.is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, NOT_OPEN));
         }
         let manifest = manifest_of(&row)?;
@@ -233,7 +223,7 @@ impl Engine {
 
     /// `move_cancel` of a move whose row here is of the side `in` (7.9).
     /// Open and `move_in_finish` not at step 5: `state/moves/<move_id>/` and
-    /// `refs/pitwall/move/<move_id>/head` (in the main folder of the project,
+    /// `refs/bastion/move/<move_id>/head` (in the main folder of the project,
     /// when one is known) removed, the row `cancelled`, an intent `move_in`
     /// of the move closed; a project made in step 3 and the checkpoint refs
     /// of step 4 stay. From step 5 on: `FAILED_PRECONDITION` `PAST_CANCEL`.
@@ -255,7 +245,8 @@ impl Engine {
             MoveRowState::Finished => return Err(failed(ErrorCode::FailedPrecondition, FINISHED)),
             MoveRowState::Open => {}
         }
-        let intents = finish_intents(self, &row.workspace_id)?;
+        // `move_in_finish` began: the highest step says where it stands.
+        let intents = self.open_intents_of(MOVE_IN, &row.workspace_id)?;
         if intents.iter().any(|intent| intent.step >= ROW_STEP) {
             return Err(failed(ErrorCode::FailedPrecondition, PAST_CANCEL));
         }
@@ -290,7 +281,7 @@ impl Engine {
     fn drop_move(&self, move_id: &str, intents: &[IntentRow]) -> Result<(), EngineError> {
         let folder = self.paths().move_folder(move_id);
         let lock = move_lock(&folder);
-        let _one = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one = crate::helpers::lock(&lock);
         remove_folder(&folder).map_err(|error| {
             tracing::error!(%error, %move_id, "the folder of a cancelled move could not be removed: the move stays open");
             EngineError::internal("remove the folder of a move", error)
@@ -303,7 +294,7 @@ impl Engine {
         })
     }
 
-    /// Removes `refs/pitwall/move/<move_id>/head` (7.8 step 4) in each git
+    /// Removes `refs/bastion/move/<move_id>/head` (7.8 step 4) in each git
     /// project here that step 3 can have taken (7.7): the project of the
     /// workspace row here, the chosen one, one with the same normalized
     /// origin; with no origin, one with no origin (made from the bundle). A
@@ -347,12 +338,12 @@ impl Engine {
                 return Ok(());
             }
         };
-        let name = format!("refs/pitwall/move/{}/head", row.move_id);
+        let name = format!("refs/bastion/move/{}/head", row.move_id);
         for project in &projects {
             let removed = match self.project_env(project) {
                 Ok(env) => run(
                     &tools.git,
-                    &["update-ref", "-d", &name],
+                    &["update-ref", "--no-deref", "-d", &name],
                     Path::new(&project.main_path),
                     &env,
                     TOOL_TIMEOUT,
@@ -378,7 +369,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::common::engine_world::EngineWorld;
     use super::common::move_world::{PERSONAL, assert_error, begin, cancel, move_folder, ok, refused, write};
@@ -446,7 +437,7 @@ mod tests {
         let (free_tx, free_rx) = std::sync::mpsc::channel::<()>();
         let holder = std::thread::spawn(move || {
             let lock = move_lock(&folder);
-            let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let _held = crate::helpers::lock(&lock);
             held_tx.send(()).expect("held");
             free_rx.recv().ok();
         });
@@ -717,7 +708,7 @@ mod tests {
         w.registry.shutdown().await;
     }
 
-    /// 7.9: a stray `refs/pitwall/move/<move_id>/head` in the project of the
+    /// 7.9: a stray `refs/bastion/move/<move_id>/head` in the project of the
     /// move (here the chosen one) goes with a cancel; the checkpoint refs of
     /// step 4 and the project stay.
     #[tokio::test(flavor = "multi_thread")]
@@ -727,14 +718,14 @@ mod tests {
         let m = manifest(&[("repo.bundle", 6)]);
         open(&w, &m, &project.project_id).await;
         let main = w.main("gamma");
-        let head = format!("refs/pitwall/move/{}/head", m.move_id);
-        let checkpoint = format!("refs/pitwall/cp/{}/1", m.workspace_id);
+        let head = format!("refs/bastion/move/{}/head", m.move_id);
+        let checkpoint = format!("refs/bastion/cp/{}/1", m.workspace_id);
         super::common::git(&main, &["update-ref", &head, "HEAD"]);
         super::common::git(&main, &["update-ref", &checkpoint, "HEAD"]);
 
         ok("move_cancel", cancel(&w, &m.move_id).await);
 
-        let refs = super::common::git(&main, &["for-each-ref", "--format=%(refname)", "refs/pitwall/"]);
+        let refs = super::common::git(&main, &["for-each-ref", "--format=%(refname)", "refs/bastion/"]);
         assert_eq!(refs.lines().collect::<Vec<_>>(), vec![checkpoint.as_str()]);
         assert_eq!(stored_row(&w, &m.move_id).state, MoveRowState::Cancelled);
         assert!(w.store.lock().expect("lock").project(&project.project_id).expect("read").is_some());

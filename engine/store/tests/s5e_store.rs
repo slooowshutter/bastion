@@ -1,9 +1,9 @@
 //! Tests of card S5e: migration 0004 and the new columns of the store
 //! (CONTRACTS-5.md section 21).
 
-use pitwall_protocol::pb;
-use pitwall_store::chats::CLAUDE_CAPABILITIES;
-use pitwall_store::{ChatRow, SCHEMA_VERSION, Store, StoreError};
+use bastion_protocol::pb;
+use bastion_store::chats::CLAUDE_CAPABILITIES;
+use bastion_store::{ChatRow, SCHEMA_VERSION, Store, StoreError};
 use rusqlite::Connection;
 
 const PART2: &str = include_str!("../../migrations/0001_part2.sql");
@@ -37,12 +37,12 @@ fn claude_capabilities() -> Vec<String> {
 #[test]
 fn s5e_a_store_of_version_3_moves_to_4_and_its_chats_get_the_claude_capabilities() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     store_of_version_3(&path);
 
     let store = Store::open(&path, 9_000).expect("open");
-    assert_eq!(SCHEMA_VERSION, 7);
-    assert_eq!(store.version().expect("version"), 7);
+    assert_eq!(SCHEMA_VERSION, 17);
+    assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
     // The chats are kept as they were.
     let chat = store.chat("c1").expect("read").expect("the chat");
     assert_eq!(
@@ -56,7 +56,10 @@ fn s5e_a_store_of_version_3_moves_to_4_and_its_chats_get_the_claude_capabilities
     );
     assert_eq!(store.chats().expect("all").len(), 2);
     // Rule 3: each chat of before has the list of 3.6 for `claude`.
-    assert_eq!(CLAUDE_CAPABILITIES, ["images", "effort", "deny_message", "account", "limits"]);
+    assert_eq!(
+        CLAUDE_CAPABILITIES,
+        ["images", "model_list", "effort", "deny_message", "account", "limits"]
+    );
     for chat_id in ["c1", "c2"] {
         assert_eq!(store.chat_capabilities(chat_id).expect("read"), claude_capabilities());
     }
@@ -69,7 +72,7 @@ fn s5e_a_store_of_version_3_moves_to_4_and_its_chats_get_the_claude_capabilities
 
     // A second start runs nothing again and changes no list.
     let store = Store::open(&path, 9_001).expect("open again");
-    assert_eq!(store.version().expect("version"), 7);
+    assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
     store.set_chat_capabilities("c2", &[]).expect("write");
     drop(store);
     let store = Store::open(&path, 9_002).expect("open again");
@@ -80,7 +83,7 @@ fn s5e_a_store_of_version_3_moves_to_4_and_its_chats_get_the_claude_capabilities
 #[test]
 fn s5e_the_table_agent_exists_and_is_empty() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     drop(Store::open(&path, 1).expect("open"));
     let conn = Connection::open(&path).expect("raw");
     let (count, strict): (i64, i64) = conn
@@ -121,9 +124,9 @@ fn s5e_the_table_agent_exists_and_is_empty() {
 /// the API of the store.
 fn store_with_chat() -> Store {
     let store = Store::open_in_memory(1).expect("open");
-    let project_id = pitwall_protocol::ids::new_id();
+    let project_id = bastion_protocol::ids::new_id();
     store
-        .insert_project(&pitwall_store::ProjectRow {
+        .insert_project(&bastion_store::ProjectRow {
             project_id: project_id.clone(),
             name: "app".into(),
             organization_id: store.first_organization_id().expect("an organization"),

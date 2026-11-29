@@ -8,18 +8,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pitwall_core::{EngineError, Paths, limits};
-use pitwall_protocol::ids::{is_valid_id, new_id};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
+use bastion_core::{EngineError, Paths, limits};
+use bastion_protocol::ids::{is_valid_id, new_id};
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch::Receiver as WatchReceiver;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
-use pitwall_store::{SharedStore, TerminalRow};
+use bastion_store::{SharedStore, TerminalRow};
 
 use crate::keeper::KeeperClient;
 use crate::procinfo;
@@ -91,7 +91,7 @@ impl RegistryOptions {
 }
 
 /// The engine above the registry: it runs the commands of part 2
-/// (CONTRACTS-2.md section 5). The crate `pitwall-work` has it. The registry
+/// (CONTRACTS-2.md section 5). The crate `bastion-work` has it. The registry
 /// only knows that it can be there.
 pub trait Upper: Send + Sync + 'static {
     /// True when the upper engine runs this command, and not the registry.
@@ -165,6 +165,126 @@ pub trait Upper: Send + Sync + 'static {
     }
     /// The connection of `caller` ended. Called once, after its last command.
     fn connection_closed(&self, _caller: &Caller) {}
+    /// A client subscribes to `talk:<talk_id>` (CONTRACTS-11.md 3.1): the
+    /// upper engine starts or resumes that talk in a task of its own, which
+    /// owns the end of the part (3.5), and returns at once. `input` is what
+    /// the phone says on the handle; the answer is what goes to the phone,
+    /// in order. An upper engine with no talks refuses it.
+    fn talk(&self, _caller: &Caller, _talk_id: String, _input: TalkInput) -> TalkEvents {
+        let (phone, events) = talk_channel();
+        let refused = EngineError::new(pb::ErrorCode::FailedPrecondition, "no talk on this engine");
+        phone.send(TalkOut::Refused(refused));
+        events
+    }
+}
+
+/// Why a connection lets go of its talk (CONTRACTS-11.md 3.5). A
+/// connection that drops `TalkInput::let_go` with no word lost its phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TalkLetGo {
+    /// `unsubscribe`: Stop on the phone.
+    Stopped,
+    /// The engine stops, and its connections with it.
+    EngineStopped,
+}
+
+/// What the phone says to a talk, through its connection.
+pub struct TalkInput {
+    /// The `pcm` of each `talk_audio` on the handle, as it came.
+    pub mic: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    /// Why the connection let go of the talk. Closed with no word: the
+    /// connection of the phone ended.
+    pub let_go: tokio::sync::oneshot::Receiver<TalkLetGo>,
+}
+
+/// One thing for the phone on a `talk:` handle.
+pub enum TalkOut {
+    /// The part runs: `resume_reset` with this state (3.2 step 7).
+    Reset(pb::TalkReset),
+    /// One `talk_event`. `ended` is the last.
+    Event(pb::talk_event::Event),
+    /// The part did not start: `stream_error` with `ended` true, the last.
+    Refused(EngineError),
+}
+
+/// Only the kind: an event holds audio and the words of a talk.
+impl std::fmt::Debug for TalkOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use pb::talk_event::Event;
+        f.write_str(match self {
+            TalkOut::Reset(_) => "Reset",
+            TalkOut::Event(Event::Audio(_)) => "Audio",
+            TalkOut::Event(Event::Line(_)) => "Line",
+            TalkOut::Event(Event::Interruption(_)) => "Interruption",
+            TalkOut::Event(Event::IdeaSaved(_)) => "IdeaSaved",
+            TalkOut::Event(Event::Ended(_)) => "Ended",
+            TalkOut::Refused(_) => "Refused",
+        })
+    }
+}
+
+/// The upper engine's side of what goes to the phone. It never waits: the
+/// agent's audio waits in a queue of `TALK_AUDIO_QUEUE` pieces and a new
+/// piece is dropped when it is full; everything else is never dropped
+/// (CONTRACTS-11.md 3.4). One queue for both, so the order holds: an
+/// interruption comes after the audio before it.
+#[derive(Clone)]
+pub struct TalkSender {
+    queue: tokio::sync::mpsc::UnboundedSender<TalkOut>,
+    audio: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// The connection's side of the same queue.
+pub struct TalkEvents {
+    queue: tokio::sync::mpsc::UnboundedReceiver<TalkOut>,
+    audio: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// A new queue to a phone.
+pub fn talk_channel() -> (TalkSender, TalkEvents) {
+    let (queue, taken) = tokio::sync::mpsc::unbounded_channel();
+    let audio = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    (
+        TalkSender {
+            queue,
+            audio: audio.clone(),
+        },
+        TalkEvents { queue: taken, audio },
+    )
+}
+
+impl TalkSender {
+    /// Queues a piece of the agent's speech. False: `TALK_AUDIO_QUEUE`
+    /// pieces wait already, and this one is dropped. A phone that is gone
+    /// takes it and nothing comes of it.
+    pub fn audio(&self, pcm: Vec<u8>) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.audio.fetch_add(1, Ordering::AcqRel) >= limits::TALK_AUDIO_QUEUE {
+            self.audio.fetch_sub(1, Ordering::AcqRel);
+            return false;
+        }
+        if self.queue.send(TalkOut::Event(pb::talk_event::Event::Audio(pcm))).is_err() {
+            self.audio.fetch_sub(1, Ordering::AcqRel);
+        }
+        true
+    }
+
+    /// Queues anything but audio: never dropped while the phone is there.
+    pub fn send(&self, out: TalkOut) {
+        // A phone that is gone needs nothing more.
+        let _ = self.queue.send(out);
+    }
+}
+
+impl TalkEvents {
+    /// The next thing for the phone. `None`: the talk let go of the phone.
+    pub async fn recv(&mut self) -> Option<TalkOut> {
+        let out = self.queue.recv().await?;
+        if matches!(out, TalkOut::Event(pb::talk_event::Event::Audio(_))) {
+            self.audio.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+        Some(out)
+    }
 }
 
 /// Who sent a command or a subscribe (CONTRACTS-4.md 21.2).
@@ -243,6 +363,8 @@ struct Terminal {
 struct StoredResult {
     at_ms: u64,
     result: pb::CommandResult,
+    /// The store has it. A result is written there once.
+    saved: bool,
 }
 
 /// Everything that one lock guards.
@@ -299,7 +421,12 @@ impl Registry {
     /// an empty state.
     pub async fn load(options: RegistryOptions) -> Result<Registry, EngineError> {
         let (loaded, starts, host_id) = match &options.store {
-            Some(store) => load_from_store(store, &options)?,
+            Some(store) => {
+                let (store, paths, ttl) = (store.clone(), options.paths.clone(), options.result_ttl);
+                tokio::task::spawn_blocking(move || load_from_store(&store, &paths, ttl))
+                    .await
+                    .map_err(|error| EngineError::internal("the start of the store did not run", error))??
+            }
             None => {
                 let (loaded, existed) = read_state_file(&options.paths.state_file()).await?;
                 let starts = if existed { loaded.starts.saturating_add(1) } else { 1 };
@@ -325,6 +452,7 @@ impl Registry {
                         StoredResult {
                             at_ms: record.at_ms,
                             result,
+                            saved: true,
                         },
                     );
                 }
@@ -424,13 +552,13 @@ impl Registry {
                 return stored.result.clone();
             }
         }
-        if let Some(stored) = self.stored_in_store(&command_id) {
+        if let Some(stored) = self.stored_in_store(&command_id).await {
             return stored;
         }
         let Some(body) = command.body else {
             return error_result(command_id, EngineError::invalid("the command has no body"));
         };
-        let stored = matches!(&body, Body::OpenTerminal(_) | Body::CloseTerminal(_));
+        let stored = body.rule().registry_stored;
         let result = match body {
             Body::OpenTerminal(open) => self.open_terminal(command_id.clone(), open).await,
             Body::ResizeTerminal(resize) => self.resize_terminal(command_id.clone(), resize).await,
@@ -459,6 +587,7 @@ impl Registry {
                     StoredResult {
                         at_ms: now_ms(),
                         result: result.clone(),
+                        saved: false,
                     },
                 );
             }
@@ -487,6 +616,17 @@ impl Registry {
             },
             // Subscribed while the lock is held, so no event can pass unseen.
             events: state.host_tx.subscribe(),
+        }
+    }
+
+    /// The host snapshot as it is now, with no subscription: a reader of
+    /// the engine itself (the retention of the logs, CONTRACTS-12.md 10.3)
+    /// is not a client, so `host_watchers` does not count it.
+    pub fn host_snapshot(&self) -> pb::HostSnapshot {
+        let state = self.lock_state();
+        pb::HostSnapshot {
+            terminals: state.host_terminals.clone(),
+            ..state.extra.clone()
         }
     }
 
@@ -527,7 +667,7 @@ impl Registry {
     /// the next start gives it a new shell.
     pub async fn shutdown(&self) {
         let _gate = self.inner.gate.lock().await;
-        let (sessions, data) = {
+        let (sessions, terminals) = {
             let mut state = self.lock_state();
             state.shutting_down = true;
             let sessions: Vec<(TerminalSession, bool)> = state
@@ -535,7 +675,7 @@ impl Registry {
                 .values()
                 .map(|terminal| (terminal.session.clone(), terminal.kept))
                 .collect();
-            (sessions, collect(&state))
+            (sessions, terminal_records(&state))
         };
         // With a Keeper that holds a terminal: no signal. The session stops
         // reading, logs what it read with the clean-stop marker, and the
@@ -559,7 +699,7 @@ impl Registry {
         while stops.join_next().await.is_some() {}
         // The state from before the stop: a terminal that ran then is
         // adopted at the next start, or gets a new process.
-        self.write(Some(data)).await;
+        self.write(Some(terminals)).await;
     }
 
     async fn open_terminal(&self, command_id: String, open: pb::OpenTerminal) -> pb::CommandResult {
@@ -994,20 +1134,20 @@ impl Registry {
         self.write(None).await;
     }
 
-    /// Writes `data`, or the state of this moment when there is none: to the
-    /// store when the registry has one, else to the state file.
-    async fn write(&self, data: Option<StateFileData>) {
+    /// Writes `terminals`, or those of this moment when there are none, with
+    /// the stored results: to the store when the registry has one, else to
+    /// the state file.
+    async fn write(&self, terminals: Option<Vec<TerminalRecord>>) {
         let _writing = self.inner.write_lock.lock().await;
-        let data = data.unwrap_or_else(|| {
-            let state = self.lock_state();
-            collect(&state)
-        });
-        if let Some(store) = &self.inner.options.store {
-            if let Err(error) = write_to_store(store, &data) {
-                tracing::error!(%error, "the terminals cannot be written to the store");
-            }
+        if let Some(store) = self.inner.options.store.clone() {
+            self.write_to_store(store, terminals).await;
             return;
         }
+        let data = {
+            let state = self.lock_state();
+            let terminals = terminals.unwrap_or_else(|| terminal_records(&state));
+            collect(&state, terminals)
+        };
         let bytes = match serde_json::to_vec_pretty(&data) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -1025,19 +1165,64 @@ impl Registry {
         }
     }
 
-    /// A result that an engine before this one stored.
-    fn stored_in_store(&self, command_id: &str) -> Option<pb::CommandResult> {
-        let store = self.inner.options.store.as_ref()?;
-        let ttl = self.inner.options.result_ttl.as_millis() as u64;
-        let bytes = match store.lock() {
-            Ok(store) => store.stored_result(command_id, now_ms(), ttl),
-            Err(_) => return None,
+    /// Makes the store hold the terminals, and the results that it does not
+    /// have yet. On a blocking thread: SQLite waits for the disk.
+    async fn write_to_store(&self, store: SharedStore, terminals: Option<Vec<TerminalRecord>>) {
+        let (rows, results) = {
+            let state = self.lock_state();
+            let terminals = terminals.unwrap_or_else(|| terminal_records(&state));
+            let rows: Vec<TerminalRow> = terminals.iter().map(TerminalRecord::to_row).collect();
+            let results: Vec<(String, u64, Vec<u8>)> = state
+                .results
+                .iter()
+                .filter(|(_, stored)| !stored.saved)
+                .map(|(command_id, stored)| (command_id.clone(), stored.at_ms, stored.result.encode_to_vec()))
+                .collect();
+            (rows, results)
         };
-        match bytes {
-            Ok(Some(bytes)) => pb::CommandResult::decode(bytes.as_slice()).ok(),
-            Ok(None) => None,
-            Err(error) => {
+        let written = tokio::task::spawn_blocking(move || {
+            let store = store
+                .lock()
+                .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
+            store.sync_terminals(&rows, &results)?;
+            Ok::<_, EngineError>(results)
+        })
+        .await;
+        match written {
+            Ok(Ok(results)) => {
+                let mut state = self.lock_state();
+                for (command_id, ..) in results {
+                    if let Some(stored) = state.results.get_mut(&command_id) {
+                        stored.saved = true;
+                    }
+                }
+            }
+            Ok(Err(error)) => tracing::error!(%error, "the terminals cannot be written to the store"),
+            Err(error) => tracing::error!(%error, "the write of the terminals to the store did not run"),
+        }
+    }
+
+    /// A result that an engine before this one stored.
+    async fn stored_in_store(&self, command_id: &str) -> Option<pb::CommandResult> {
+        let store = self.inner.options.store.clone()?;
+        let ttl = self.inner.options.result_ttl.as_millis() as u64;
+        let command_id = command_id.to_string();
+        let read = tokio::task::spawn_blocking(move || {
+            let store = store
+                .lock()
+                .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
+            Ok::<_, EngineError>(store.stored_result(&command_id, now_ms(), ttl)?)
+        })
+        .await;
+        match read {
+            Ok(Ok(Some(bytes))) => pb::CommandResult::decode(bytes.as_slice()).ok(),
+            Ok(Ok(None)) => None,
+            Ok(Err(error)) => {
                 tracing::warn!(%error, "a stored command result cannot be read from the store");
+                None
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the read of a stored command result did not run");
                 None
             }
         }
@@ -1178,7 +1363,7 @@ impl Registry {
         let lang_set = env.iter().any(|(name, _)| name == "LANG");
         set(&mut env, "TERM", "xterm-256color");
         set(&mut env, "COLORTERM", "truecolor");
-        set(&mut env, "TERM_PROGRAM", "Pitwall");
+        set(&mut env, "TERM_PROGRAM", "Bastion");
         if !lang_set {
             env.push(("LANG".to_string(), "en_US.UTF-8".to_string()));
         }
@@ -1246,10 +1431,11 @@ async fn read_state_file(path: &Path) -> Result<(StateFileData, bool), EngineErr
 /// The start of an engine with a store (CONTRACTS-2.md section 2): moves the
 /// state file of part 1 into the store one time, counts the start, and
 /// gives the terminals of the store. The stored results stay in the store.
-fn load_from_store(store: &SharedStore, options: &RegistryOptions) -> Result<(StateFileData, u32, String), EngineError> {
+/// It reads and moves files: the caller runs it on a blocking thread.
+fn load_from_store(store: &SharedStore, paths: &Paths, result_ttl: Duration) -> Result<(StateFileData, u32, String), EngineError> {
     let poisoned = || EngineError::internal("the store", "its lock is poisoned");
     let store = store.lock().map_err(|_| poisoned())?;
-    let state_file = options.paths.state_file();
+    let state_file = paths.state_file();
     if store.engine_value("host_id")?.is_none() {
         match std::fs::read(&state_file) {
             Ok(raw) => {
@@ -1270,7 +1456,7 @@ fn load_from_store(store: &SharedStore, options: &RegistryOptions) -> Result<(St
                 if store.import_state(&data.host_id, u64::from(data.starts), &terminals, &results)? {
                     // From now on the store is the truth. The file stays
                     // under another name, and is never read again.
-                    std::fs::rename(&state_file, options.paths.state_file_moved())
+                    std::fs::rename(&state_file, paths.state_file_moved())
                         .map_err(|error| EngineError::internal("the state file could not be moved aside", error))?;
                     tracing::info!(terminals = terminals.len(), "the state file of part 1 moved into the store");
                 }
@@ -1288,8 +1474,7 @@ fn load_from_store(store: &SharedStore, options: &RegistryOptions) -> Result<(St
         }
     };
     let starts = u32::try_from(store.count_start()?).unwrap_or(u32::MAX);
-    let ttl = options.result_ttl.as_millis() as u64;
-    store.prune_results(now_ms(), ttl)?;
+    store.prune_results(now_ms(), result_ttl.as_millis() as u64)?;
     let terminals = store.terminals()?.into_iter().map(TerminalRecord::from_row).collect();
     let data = StateFileData {
         version: 1,
@@ -1299,29 +1484,6 @@ fn load_from_store(store: &SharedStore, options: &RegistryOptions) -> Result<(St
         results: Vec::new(),
     };
     Ok((data, starts, host_id))
-}
-
-/// Makes the store hold exactly the terminals of `data`, and its results.
-// ponytail: every write puts every terminal and every result again. Fine for
-// tens of terminals. Write only what changed if an engine ever holds thousands.
-fn write_to_store(store: &SharedStore, data: &StateFileData) -> Result<(), EngineError> {
-    let store = store
-        .lock()
-        .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
-    for record in &data.terminals {
-        store.put_terminal(&record.to_row())?;
-    }
-    for old in store.terminals()? {
-        if !data.terminals.iter().any(|record| record.terminal_id == old.terminal_id) {
-            store.remove_terminal(&old.terminal_id)?;
-        }
-    }
-    for record in &data.results {
-        if let Some(bytes) = b64_decode(&record.result) {
-            store.store_result(&record.command_id, record.at_ms, &bytes)?;
-        }
-    }
-    Ok(())
 }
 
 /// The task of one terminal: the status changes of section 6.4.
@@ -1584,7 +1746,8 @@ struct ResultRecord {
     result: String,
 }
 
-fn collect(state: &State) -> StateFileData {
+/// The terminals of `state` as the state file and the store keep them.
+fn terminal_records(state: &State) -> Vec<TerminalRecord> {
     let mut terminals: Vec<TerminalRecord> = state
         .terminals
         .values()
@@ -1608,6 +1771,11 @@ fn collect(state: &State) -> StateFileData {
         })
         .collect();
     terminals.sort_by(|a, b| (a.created_ms, &a.terminal_id).cmp(&(b.created_ms, &b.terminal_id)));
+    terminals
+}
+
+/// The state file with `terminals`.
+fn collect(state: &State, terminals: Vec<TerminalRecord>) -> StateFileData {
     let results = state
         .results
         .iter()
@@ -1716,6 +1884,54 @@ fn b64_value(byte: u8) -> Option<u8> {
 }
 
 #[cfg(test)]
+mod talk_tests {
+    use super::*;
+
+    /// A phone that does not read: past `TALK_AUDIO_QUEUE` pieces the
+    /// audio is dropped, never a line, and the order holds.
+    #[tokio::test]
+    async fn e1101_a_full_queue_drops_audio_and_no_line() {
+        let (phone, mut events) = talk_channel();
+        for n in 0..limits::TALK_AUDIO_QUEUE + 10 {
+            let queued = phone.audio(vec![n as u8]);
+            assert_eq!(queued, n < limits::TALK_AUDIO_QUEUE, "piece {n}");
+        }
+        for seq in 1..=3 {
+            phone.send(TalkOut::Event(pb::talk_event::Event::Line(pb::TalkLine {
+                seq,
+                ..Default::default()
+            })));
+        }
+        let mut seen = Vec::new();
+        for _ in 0..limits::TALK_AUDIO_QUEUE + 3 {
+            match events.recv().await {
+                Some(TalkOut::Event(pb::talk_event::Event::Audio(pcm))) => seen.push(format!("a{}", pcm[0])),
+                Some(TalkOut::Event(pb::talk_event::Event::Line(line))) => seen.push(format!("l{}", line.seq)),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(seen[0], "a0");
+        assert_eq!(seen[limits::TALK_AUDIO_QUEUE - 1], format!("a{}", limits::TALK_AUDIO_QUEUE - 1));
+        assert_eq!(seen[limits::TALK_AUDIO_QUEUE..], ["l1", "l2", "l3"]);
+        // Once read, the queue takes audio again.
+        assert!(phone.audio(vec![1]));
+        drop(phone);
+        assert!(matches!(events.recv().await, Some(TalkOut::Event(pb::talk_event::Event::Audio(_)))));
+        assert!(events.recv().await.is_none());
+    }
+
+    #[test]
+    fn e1101_a_talk_out_prints_its_kind_only() {
+        let line = TalkOut::Event(pb::talk_event::Event::Line(pb::TalkLine {
+            text: "a secret line".into(),
+            ..Default::default()
+        }));
+        assert_eq!(format!("{line:?}"), "Line");
+        assert_eq!(format!("{:?}", TalkOut::Event(pb::talk_event::Event::Audio(vec![7; 3]))), "Audio");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1792,6 +2008,58 @@ mod tests {
         let decoded =
             pb::CommandResult::decode(b64_decode(&back.results[0].result).expect("base64").as_slice()).expect("the stored result parses");
         assert_eq!(decoded, result);
+    }
+
+    #[tokio::test]
+    async fn e1204_reading_the_host_snapshot_is_no_client() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let registry = Registry::load(options(dir.path())).await.expect("load");
+        let base = registry.host_watchers();
+        let snapshot = registry.host_snapshot();
+        assert_eq!(registry.host_watchers(), base, "a read is not a client");
+        let subscribed = registry.subscribe_host();
+        assert_eq!(registry.host_watchers(), base + 1);
+        assert_eq!(snapshot, subscribed.snapshot, "the same snapshot");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e10_a_result_goes_to_the_store_once_and_answers_the_next_engine() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store: SharedStore = Arc::new(Mutex::new(bastion_store::Store::open_in_memory(1).expect("store")));
+        let mut with_store = options(dir.path());
+        with_store.store = Some(store.clone());
+        let registry = Registry::load(with_store.clone()).await.expect("load");
+        let command = pb::Command {
+            command_id: new_id(),
+            body: Some(Body::OpenTerminal(pb::OpenTerminal {
+                folder: String::new(),
+                cols: 80,
+                rows: 24,
+                ..Default::default()
+            })),
+        };
+        let answer = registry.execute(command.clone()).await;
+        assert!(matches!(answer.result, Some(Outcome::Terminal(_))), "{answer:?}");
+        assert!(
+            registry.lock_state().results[&command.command_id].saved,
+            "written with its terminal"
+        );
+        let bytes = store
+            .lock()
+            .expect("lock")
+            .stored_result(&command.command_id, now_ms(), 60_000)
+            .expect("read")
+            .expect("in the store");
+        assert_eq!(pb::CommandResult::decode(bytes.as_slice()).expect("parses"), answer);
+        assert_eq!(store.lock().expect("lock").terminals().expect("rows").len(), 1);
+        registry.shutdown().await;
+        drop(registry);
+
+        // The next engine answers the same command from the store, and makes no terminal for it.
+        let next = Registry::load(with_store).await.expect("load again");
+        assert_eq!(next.execute(command).await, answer);
+        assert_eq!(next.lock_state().terminals.len(), 1, "only the one of before, with a new shell");
+        next.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

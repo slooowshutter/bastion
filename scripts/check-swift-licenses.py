@@ -8,7 +8,7 @@ import sys
 root = pathlib.Path(__file__).resolve().parent.parent
 listed = set(re.findall(r"^\| ([a-z0-9-]+) \| [0-9]", (root / "LICENSES.md").read_text(), flags=re.M))
 missing = []
-for package in ("PitwallKit", "MacApp", "PhoneApp"):
+for package in ("BastionKit", "MacApp", "PhoneApp"):
     if package == "PhoneApp" and not (root / "apple" / package).exists():
         continue  # part 7 adds it
     resolved = root / "apple" / package / "Package.resolved"

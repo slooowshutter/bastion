@@ -125,24 +125,14 @@ impl Store {
     pub fn subagents(&self) -> Result<Vec<SubAgentRow>> {
         let sql = format!("SELECT {SUBAGENT_LIST_COLUMNS} FROM subagent ORDER BY organization_id, family, name");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(subagent_without_prompt_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then([], subagent_without_prompt_of)?.collect()
     }
 
     /// The sub-agents of one organization and family, with their prompts, by name.
     pub fn subagents_of(&self, organization_id: &str, family: &str) -> Result<Vec<SubAgentRow>> {
         let sql = format!("SELECT {SUBAGENT_COLUMNS} FROM subagent WHERE organization_id = ?1 AND family = ?2 ORDER BY name");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(params![organization_id, family])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(subagent_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then(params![organization_id, family], subagent_of)?.collect()
     }
 
     /// One sub-agent with its prompt. `None` when no row has that ID.
@@ -208,12 +198,7 @@ impl Store {
     pub fn device_tools(&self) -> Result<Vec<DeviceToolRow>> {
         let sql = format!("SELECT {DEVICE_COLUMNS} FROM device_tool ORDER BY name COLLATE NOCASE");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(device_of(row)?);
-        }
-        Ok(out)
+        stmt.query_and_then([], device_of)?.collect()
     }
 
     /// Insert or replace. `Exists` for a name of another device (with no case).
@@ -270,12 +255,8 @@ impl Store {
         let mut stmt = self
             .conn()
             .prepare("SELECT chat_id, parent_chat_id FROM chat WHERE parent_chat_id <> ''")?;
-        let mut rows = stmt.query([])?;
-        let mut out = HashMap::new();
-        while let Some(row) = rows.next()? {
-            out.insert(row.get("chat_id")?, row.get("parent_chat_id")?);
-        }
-        Ok(out)
+        stmt.query_and_then([], |row| Ok((row.get("chat_id")?, row.get("parent_chat_id")?)))?
+            .collect()
     }
 
     /// Writes only when the column is ''. The same value again: Ok. Another value: `Refused`.
@@ -320,7 +301,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::*;
     use crate::FIRST_ORGANIZATION_ID;

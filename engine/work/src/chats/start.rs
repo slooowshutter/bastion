@@ -1,6 +1,6 @@
 //! Card E37. What the engine does for each chat at its start
 //! (CONTRACTS-3.md section 6.5), and the read-only look at a journal for
-//! `pitwall doctor`. Card E413: what the tools put on the command line of
+//! `bastion doctor`. Card E413: what the tools put on the command line of
 //! a Claude process, and its stop when that changes (CONTRACTS-4.md 10.6);
 //! card E417: the same for Codex and OpenCode, and the family of a chat
 //! from the entry of its agent.
@@ -8,16 +8,17 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use pitwall_agent::decode::{AnyDecoder, decoder_version};
-use pitwall_agent::journal::{self, Journal};
-use pitwall_agent::tools::Family;
-use pitwall_agent::{RecordRef, Source, notes};
-use pitwall_core::limits::JOURNAL_RECORD_HEAD;
-use pitwall_core::limits::SUBAGENTS_ARG_MAX_BYTES;
-use pitwall_core::{EngineError, Paths};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, SharedStore, Store, SubAgentRow};
+use bastion_agent::decode::{AnyDecoder, capability, decoder_version};
+use bastion_agent::hub::MCP_TOOL_PREFIX;
+use bastion_agent::journal::{self, Journal};
+use bastion_agent::tools::Family;
+use bastion_agent::{RecordRef, Source, notes};
+use bastion_core::limits::JOURNAL_RECORD_HEAD;
+use bastion_core::limits::SUBAGENTS_ARG_MAX_BYTES;
+use bastion_core::{EngineError, Paths};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_store::{ChatPromptRow, ChatRow, ChatTurnRow, SharedStore, Store, SubAgentRow};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
@@ -28,6 +29,9 @@ use crate::tool_memory::ChatFacts;
 
 /// The notice of a stop after a change of the tools (CONTRACTS-4.md 10.6).
 pub(super) const TOOLS_CHANGED: &str = "The tools changed. They count from the next prompt.";
+
+/// The name of the hub entry of a chat's agent (CONTRACTS-3.md 16.3).
+pub(super) const HUB: &str = "bastion";
 
 /// The notice of 12.3.
 pub(super) const AGENTS_TOO_LARGE: &str = "The sub-agents are too large for one command line. They are off in this chat.";
@@ -49,6 +53,16 @@ pub(super) struct ToolStart {
     /// The offered hub names that say `readOnlyHint` (5.2): a mark that
     /// changes restarts the process too (10.6).
     read_only: Vec<String>,
+    /// Claude, Codex and OpenCode: the owner's server choices of the chat's
+    /// agent, for every account of it (CONTRACTS-12.md 9.4), which a Claude
+    /// start sends as `mcp_toggle` and a Codex or OpenCode start in `AUTO`
+    /// turns off (9.6): a change restarts the process too. Else empty.
+    pub(super) server_choices: Vec<(String, bool)>,
+    /// The approval mode that the chat runs in (CONTRACTS-12.md 9.6, card
+    /// E1203; `Engine::chat_approval_mode`): what the start gives the
+    /// agent, and a part of the digest, so a change restarts a live process
+    /// of every kind.
+    pub(super) mode: pb::ApprovalMode,
 }
 
 impl ToolStart {
@@ -60,11 +74,30 @@ impl ToolStart {
         self.hash(&mut hasher);
         hasher.finish()
     }
+
+    /// The names of `configured` (the owner's servers that the agent's own
+    /// config has now) that a Codex or OpenCode start turns off
+    /// (CONTRACTS-12.md 9.6): in `AUTO` those turned off in Bastion (9.4)
+    /// and the one named `bastion`, beside the hub entry; else every one
+    /// (CONTRACTS-5.md 5.8 and 7.1). A Codex start refuses that name
+    /// before (5.8 rule 2).
+    pub(super) fn servers_off(&self, configured: &[String]) -> Vec<String> {
+        configured
+            .iter()
+            .filter(|name| self.mode != pb::ApprovalMode::Auto || *name == HUB || self.bastion_off().any(|off| off == *name))
+            .cloned()
+            .collect()
+    }
+
+    /// The names that the owner turned off in Bastion (9.4).
+    pub(super) fn bastion_off(&self) -> impl Iterator<Item = &String> {
+        self.server_choices.iter().filter(|(_, off)| *off).map(|(name, _)| name)
+    }
 }
 
 /// The built-in list of a `session_started`, without the hub (10.3).
 pub(super) fn builtins_of(tools: &[String]) -> Vec<String> {
-    tools.iter().filter(|name| !name.starts_with("mcp__pitwall__")).cloned().collect()
+    tools.iter().filter(|name| !name.starts_with(MCP_TOOL_PREFIX)).cloned().collect()
 }
 
 /// The JSON of `--agents` (12.3): `model` and `tools` are left out when empty.
@@ -96,7 +129,7 @@ fn disallowed(organization: &HashMap<String, pb::ToolState>, workspace: &HashMap
         .filter(|key| workspace.get(*key).or_else(|| organization.get(*key)) == Some(&pb::ToolState::Off))
         .filter_map(|key| key.strip_prefix("builtin:claude:"))
         // A tool of the hub is never a built-in name (10.2 rule 4, 10.3).
-        .filter(|name| !name.starts_with("mcp__pitwall__"))
+        .filter(|name| !name.starts_with(MCP_TOOL_PREFIX))
         .map(str::to_string)
         .collect()
 }
@@ -184,7 +217,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
         };
         let prompt_id = note["prompt_id"].as_str().unwrap_or_default();
         let state_of = |prompt_id: &str| Ok::<_, EngineError>(store.chat_prompt(chat_id, prompt_id)?.map(|prompt| prompt.state));
-        match note["pitwall"].as_str() {
+        match note["bastion"].as_str() {
             // A `turn` note that has no row gets its row now.
             Some("turn") => {
                 if known != Some(record.at) {
@@ -337,12 +370,24 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         let preview = preview_of(&prompt.prompt_id, &blocks_at(&dir, at)?);
         queue.push(Queued { row: prompt, preview });
     }
-    let capabilities = store.chat_capabilities(&chat_id)?;
+    let mut capabilities = store.chat_capabilities(&chat_id)?;
+    let continue_choice = store.chat_continue_at_reset(&chat_id)?;
     let kind = decoder.kind();
+    // A chat of a kind whose list the host holds (Claude since 25 Nov 2026)
+    // has `model_list`, also one stored before: the picker asks the host.
+    if !kind.spec().models.is_empty() && !capabilities.iter().any(|name| name == capability::MODEL_LIST) {
+        let at = capabilities
+            .iter()
+            .position(|name| name == capability::IMAGES)
+            .map_or(0, |images| images + 1);
+        capabilities.insert(at, capability::MODEL_LIST.to_string());
+        store.set_chat_capabilities(&chat_id, &capabilities)?;
+    }
     let mut state = State::new(row, journal, kind);
     state.had_process = had_process;
     state.model_provider = model_provider;
     state.capabilities = capabilities;
+    state.continue_choice = continue_choice;
     state.decoder = decoder;
     state.turn_no = turn_no;
     state.queue = queue;
@@ -357,7 +402,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
 /// Reads a journal to its end and changes nothing. The answer: how many
 /// records it holds, and how many bytes follow the last whole record of
 /// the newest segment (a torn end, which the next start of the engine
-/// cuts). For `pitwall doctor`, beside an engine that runs.
+/// cuts). For `bastion doctor`, beside an engine that runs.
 pub fn check_journal(dir: &Path) -> Result<(u64, u64), EngineError> {
     check_journal_with(dir, || ())
 }
@@ -424,7 +469,19 @@ impl Engine {
     /// What the tools give the next start of the process of a chat.
     pub(super) async fn tool_start(&self, row: &ChatRow) -> Result<ToolStart, EngineError> {
         let facts = self.facts_of(row)?;
-        self.tool_start_of(&facts).await
+        self.tool_start_with(&facts, &row.agent).await
+    }
+
+    /// `tool_start_of`, with the server choices of the agent entry `agent`
+    /// for a chat of Claude, Codex or OpenCode, for every account of it
+    /// (CONTRACTS-12.md 9.4). The start of each kind makes its tools with
+    /// this, so its digest is the one that `tool_start` makes again.
+    pub(super) async fn tool_start_with(&self, facts: &ChatFacts, agent: &str) -> Result<ToolStart, EngineError> {
+        let mut tools = self.tool_start_of(facts, agent).await?;
+        if facts.family.is_some() {
+            tools.server_choices = self.server_choices(agent)?;
+        }
+        Ok(tools)
     }
 
     /// What the tools give a start of the process of a chat with these
@@ -435,7 +492,10 @@ impl Engine {
     /// `SUBAGENTS_ARG_MAX_BYTES`; OpenCode: the same JSON of its rows, for
     /// the digest only, since `acp::wire` makes the entries of 12.4), and
     /// the offered hub names. A chat with no family has the hub names only.
-    pub(super) async fn tool_start_of(&self, facts: &ChatFacts) -> Result<ToolStart, EngineError> {
+    /// Every chat: the approval mode that it runs in, of its agent entry
+    /// `agent` and, for a nested chat, of its caller (9.6,
+    /// `chat_approval_mode`).
+    pub(super) async fn tool_start_of(&self, facts: &ChatFacts, agent: &str) -> Result<ToolStart, EngineError> {
         let memory = self.tool_memory().await?;
         let (disallowed, subagents) = match facts.family {
             Some(Family::Claude) => {
@@ -461,18 +521,22 @@ impl Engine {
             too_large,
             offered: memory.offered_names(facts),
             read_only: memory.read_only_names(facts),
+            server_choices: Vec::new(),
+            mode: self.chat_approval_mode(&facts.chat_id, agent)?,
         })
     }
 
     /// Keeps on the run of a Codex or ACP process, under the lock of the
     /// chat, the digest of 10.6 that its start built beside the lock
-    /// (`given`). The tools may have changed while that start ran its side
-    /// commands, and then the hook saw no process: so the digest of now is
-    /// made again here, and when it differs (or cannot be made) the run is
-    /// stale, with the notice of 10.6. The process then stops before its
-    /// first prompt, and the next one starts with the tools of now (check of
-    /// E417, finding 1). Claude builds its tools under the lock already.
-    pub(super) async fn keep_digest(&self, chat: &Chat, st: &mut State, given: u64) {
+    /// (`given`), and the approval mode that it started in (`mode`,
+    /// CONTRACTS-12.md 9.6). The tools may have changed while that start ran
+    /// its side commands, and then the hook saw no process: so the digest of
+    /// now is made again here, and when it differs (or cannot be made) the
+    /// run is stale, with the notice of 10.6. The process then stops before
+    /// its first prompt, and the next one starts with the tools of now
+    /// (check of E417, finding 1). Claude builds its tools under the lock
+    /// already.
+    pub(super) async fn keep_digest(&self, chat: &Chat, st: &mut State, given: u64, mode: pb::ApprovalMode) {
         let now = match self.tool_start(&st.row).await {
             Ok(tools) => Some(tools.digest()),
             Err(error) => {
@@ -482,6 +546,7 @@ impl Engine {
         };
         let Some(run) = st.run.as_mut() else { return };
         run.digest = given;
+        run.mode = mode;
         if now != Some(given) {
             run.stale = true;
             self.notice(chat, st, pb::NoticeLevel::Info, TOOLS_CHANGED);
@@ -492,8 +557,10 @@ impl Engine {
     /// process of the organization (empty: every one) or the workspace
     /// (empty: all of the organization) whose digest changed stops, an idle
     /// one now, one in a turn or one that starts when no turn runs. Every
-    /// kind: each start sets the digest of what it gave its process.
-    pub(super) async fn restart_for_tools(&self, organization_id: &str, workspace_id: &str) {
+    /// kind: each start sets the digest of what it gave its process. A
+    /// digest that cannot be made again counts as changed (CONTRACTS-12.md
+    /// 9.6): what the process holds may be what the owner just took away.
+    pub(crate) async fn restart_for_tools(&self, organization_id: &str, workspace_id: &str) {
         let chats: Vec<Arc<Chat>> = match self.chats().all.lock() {
             Ok(all) => all.values().cloned().collect(),
             Err(_) => return tracing::error!("the tools changed, and the list of chats could not be read: its lock is poisoned"),
@@ -513,18 +580,18 @@ impl Engine {
             }
             let tools = match self.facts_of(&st.row) {
                 Ok(facts) if !organization_id.is_empty() && facts.organization_id != organization_id => continue,
-                Ok(facts) => self.tool_start_of(&facts).await,
+                Ok(facts) => self.tool_start_with(&facts, &st.row.agent).await,
                 Err(error) => Err(error),
             };
             let digest = match tools {
-                Ok(tools) => tools.digest(),
+                Ok(tools) => Some(tools.digest()),
                 Err(error) => {
-                    tracing::error!(%error, chat = %chat.chat_id, "the tools changed, and the digest of a chat could not be made");
-                    continue;
+                    tracing::error!(%error, chat = %chat.chat_id, "the tools changed, and the digest of a chat could not be made: its process stops when idle");
+                    None
                 }
             };
             let Some(run) = st.run.as_mut() else { continue };
-            let was = std::mem::replace(&mut run.stale, run.digest != digest);
+            let was = std::mem::replace(&mut run.stale, digest != Some(run.digest));
             let (stale, ready) = (run.stale, run.ready);
             if stale && !was {
                 self.notice(&chat, &mut st, pb::NoticeLevel::Info, TOOLS_CHANGED);
@@ -594,6 +661,8 @@ impl Engine {
             }
         }
         self.sweep_uploads().await;
+        // To-do 23 (CONTRACTS-6.md 9.4): the waits continue at their reset.
+        self.arm_waits_at_start().await;
         Ok(())
     }
 
@@ -645,7 +714,7 @@ impl Engine {
         let swept = tokio::task::spawn_blocking(move || {
             let now = std::time::SystemTime::now();
             for folder in folders {
-                match crate::attachments::sweep_parts(&folder, now, pitwall_core::limits::UPLOAD_PART_MAX_AGE) {
+                match crate::attachments::sweep_parts(&folder, now, bastion_core::limits::UPLOAD_PART_MAX_AGE) {
                     Ok(0) => {}
                     Ok(count) => tracing::info!(count, "old uploads that did not end were removed"),
                     Err(error) => tracing::warn!(%error, "old uploads of a workspace could not be removed"),
@@ -680,11 +749,11 @@ mod tests {
 
     /// Code check 2, finding 15: a `builtin:claude:` key with the name of a
     /// tool of the hub never reaches `--disallowedTools`. The old code gave
-    /// `mcp__pitwall__workspace_info`, a locked tool.
+    /// `mcp__bastion__workspace_info`, a locked tool.
     #[test]
     fn e413_a_hub_name_is_never_disallowed() {
         let organization = HashMap::from([
-            ("builtin:claude:mcp__pitwall__workspace_info".to_string(), pb::ToolState::Off),
+            ("builtin:claude:mcp__bastion__workspace_info".to_string(), pb::ToolState::Off),
             ("builtin:claude:Bash".to_string(), pb::ToolState::Off),
         ]);
         assert_eq!(disallowed(&organization, &HashMap::new()), ["Bash"]);
@@ -698,13 +767,15 @@ mod tests {
             too_large: false,
             offered: offered.iter().map(|name| name.to_string()).collect(),
             read_only: Vec::new(),
+            server_choices: Vec::new(),
+            mode: pb::ApprovalMode::Auto,
         };
         assert_eq!(start(&["workspace_info"]).digest(), start(&["workspace_info"]).digest());
         assert_ne!(
             start(&["workspace_info"]).digest(),
             start(&["run_agent", "workspace_info"]).digest()
         );
-        assert_eq!(builtins_of(&["Bash".to_string(), "mcp__pitwall__run_agent".to_string()]), ["Bash"]);
+        assert_eq!(builtins_of(&["Bash".to_string(), "mcp__bastion__run_agent".to_string()]), ["Bash"]);
     }
 
     /// Check of E417, finding 2: the same hub names with another read-only
@@ -718,10 +789,51 @@ mod tests {
             too_large: false,
             offered: vec!["srv__x_y".to_string(), "workspace_info".to_string()],
             read_only: read_only.iter().map(|name| name.to_string()).collect(),
+            server_choices: Vec::new(),
+            mode: pb::ApprovalMode::Auto,
         };
         let marked = start(&["srv__x_y", "workspace_info"]).digest();
         assert_eq!(marked, start(&["srv__x_y", "workspace_info"]).digest());
         assert_ne!(marked, start(&["workspace_info"]).digest());
+    }
+
+    /// CONTRACTS-12.md 9.4: a server turned off or back on in Bastion gives
+    /// another digest, so a live Claude process starts again and sends it.
+    #[test]
+    fn e1202_the_digest_follows_the_server_choices() {
+        let start = |choices: &[(&str, bool)]| ToolStart {
+            disallowed: Vec::new(),
+            agents_json: String::new(),
+            too_large: false,
+            offered: vec!["workspace_info".to_string()],
+            read_only: Vec::new(),
+            server_choices: choices.iter().map(|(name, off)| (name.to_string(), *off)).collect(),
+            mode: pb::ApprovalMode::Auto,
+        };
+        let off = start(&[("pencil", true)]).digest();
+        assert_eq!(off, start(&[("pencil", true)]).digest());
+        assert_ne!(off, start(&[]).digest());
+        assert_ne!(off, start(&[("pencil", false)]).digest(), "turned back on");
+        assert_ne!(off, start(&[("notion", true), ("pencil", true)]).digest());
+    }
+
+    /// CONTRACTS-12.md 9.6: the same tools in another approval mode give
+    /// another digest, so a live process of any kind started in `AUTO` stops
+    /// when the owner chooses `ASK`.
+    #[test]
+    fn e1203_the_digest_follows_the_approval_mode() {
+        let start = |mode: pb::ApprovalMode| ToolStart {
+            disallowed: vec!["WebSearch".to_string()],
+            agents_json: String::new(),
+            too_large: false,
+            offered: vec!["workspace_info".to_string()],
+            read_only: vec!["workspace_info".to_string()],
+            server_choices: Vec::new(),
+            mode,
+        };
+        let auto = start(pb::ApprovalMode::Auto).digest();
+        assert_eq!(auto, start(pb::ApprovalMode::Auto).digest());
+        assert_ne!(auto, start(pb::ApprovalMode::Ask).digest());
     }
 
     #[test]

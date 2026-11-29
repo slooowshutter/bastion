@@ -1,6 +1,6 @@
 //! The error of the engine. CONTRACTS.md section 10 lists the codes.
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 
 /// An error with a code of the protocol and a text for people and logs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

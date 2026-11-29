@@ -7,11 +7,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use base64::Engine as _;
-use pitwall_core::Paths;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_term::registry::Caller;
-use pitwall_work::push_key::{IDS_FILE, KEY_FILE, KeyFileError, LOCAL_ONLY, NOT_A_KEY, read_key, set_push_key};
+use bastion_core::Paths;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_term::registry::Caller;
+use bastion_work::push_key::{IDS_FILE, KEY_FILE, KeyFileError, LOCAL_ONLY, NOT_A_KEY, read_key, set_push_key};
 use ring::rand::SystemRandom;
 use ring::signature::{
     ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair,
@@ -75,7 +75,7 @@ fn state_files(paths: &Paths) -> Vec<String> {
     names
 }
 
-fn refused(result: Result<(), pitwall_core::EngineError>, code: ErrorCode, key: &str) -> String {
+fn refused(result: Result<(), bastion_core::EngineError>, code: ErrorCode, key: &str) -> String {
     let error = result.expect_err("refused");
     assert_eq!(error.code, code, "{}", error.message);
     // The key is a secret: never in an error text (13).
