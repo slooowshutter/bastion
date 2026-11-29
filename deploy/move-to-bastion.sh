@@ -175,7 +175,8 @@ fi
 backups="$support/Bastion Backups"
 if [ -d "$support/$Old Backups" ] && [ ! -e "$backups" ]; then mv "$support/$Old Backups" "$backups"; fi
 # The settings of the app follow its new bundle ID.
-if defaults export "$old_prefix.mac" - > /dev/null 2>&1 && ! defaults export com.marclamy.bastion.mac - > /dev/null 2>&1; then
+# `defaults export` succeeds for a domain that does not exist: `read` tells.
+if defaults read "$old_prefix.mac" > /dev/null 2>&1 && ! defaults read com.marclamy.bastion.mac > /dev/null 2>&1; then
     defaults export "$old_prefix.mac" - | defaults import com.marclamy.bastion.mac -
     defaults delete "$old_prefix.mac"
 fi
