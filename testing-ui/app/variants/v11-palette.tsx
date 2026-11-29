@@ -1344,7 +1344,7 @@ function AccountSection({ flash }: { flash?: string }) {
                         {name}
                     </p>
                     <p className="text-[12.5px]" style={{ color: c.mute }}>
-                        Pitwall 0.5.0 on {hosts.this.name}
+                        Bastion 0.5.0 on {hosts.this.name}
                     </p>
                 </div>
             </div>
@@ -1494,7 +1494,7 @@ function ProjectsSection({ flash }: { flash?: string }) {
                         Project
                     </p>
                     <p className="mt-0.5 text-[12.5px] leading-[1.5]" style={{ color: c.mute }}>
-                        Saved in <code className="font-[family-name:var(--code-font)] text-[12px]">pitwall.json</code> in its main folder, so the settings travel with the repository.
+                        Saved in <code className="font-[family-name:var(--code-font)] text-[12px]">bastion.json</code> in its main folder, so the settings travel with the repository.
                     </p>
                 </div>
                 <Select options={repos.map((name) => ({ value: name, label: name, note: name === workspace.repo ? "This workspace" : undefined }))} value={repo} label="Project" onChange={setRepo} />

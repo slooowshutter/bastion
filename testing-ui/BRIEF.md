@@ -1,4 +1,4 @@
-# Brief: ten beautiful designs of Pitwall
+# Brief: ten beautiful designs of Bastion
 
 You design and build ONE of ten designs. Your prompt names your file and your art direction. This file holds what all ten share.
 
@@ -6,7 +6,7 @@ You design and build ONE of ten designs. Your prompt names your file and your ar
 
 ## Why this exists
 
-Marc is building **Pitwall**, a Mac app to run many AI coding agents in parallel (like the app Conductor), with a real code editor. He works in it all day: he talks with agents, reads their answers, allows or denies commands, and glances at diffs, files, checks and terminals.
+Marc is building **Bastion**, a Mac app to run many AI coding agents in parallel (like the app Conductor), with a real code editor. He works in it all day: he talks with agents, reads their answers, allows or denies commands, and glances at diffs, files, checks and terminals.
 
 He rejected the last design. Look at it first: `shots/v00-chat.png` (code: `app/variants/v00-dark-modern.tsx`). His words:
 

@@ -7,7 +7,7 @@ Word for word, as PLAN.md section 7 asks. Numbered ro-1, so that they do not col
 > Fix a security hole in the database browser (part 13): its Postgres console can write to the database.
 >
 > ## Where
-> - Repo: ide (Pitwall; the app's visible name is Bastion). Work on a new branch from origin/develop.
+> - Repo: ide (Bastion; the app's visible name is Bastion). Work on a new branch from origin/develop.
 > - The code came in with PR #101, commit fd219dcd ("Part 13, the database browser: contract and cards (Postgres and SQLite, read only)").
 > - Open the PR against develop: `gh pr create --base develop`.
 > - Main file: engine/work/src/data/postgres.rs. The functions:

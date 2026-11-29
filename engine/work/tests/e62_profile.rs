@@ -6,7 +6,7 @@
 //! writable or none is.
 //!
 //! The suite test `tests/codex-stream/test_profile.py` gets its profile
-//! from `e62_suite_profile`: with `PITWALL_E62_PROFILE_OUT` set it writes
+//! from `e62_suite_profile`: with `BASTION_E62_PROFILE_OUT` set it writes
 //! the three values of `sandbox_profile` there as a JSON list. Without it,
 //! that test does nothing.
 
@@ -14,11 +14,11 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+use bastion_protocol::pb;
+use bastion_store::ProjectRow;
+use bastion_work::codex_profile::{GitFolders, filesystem_table, git_folders, profile_args, sandbox_profile, shared_folders};
+use bastion_work::tools::Tools;
 use common::{git, git_env, repo, write};
-use pitwall_protocol::pb;
-use pitwall_store::ProjectRow;
-use pitwall_work::codex_profile::{GitFolders, filesystem_table, git_folders, profile_args, sandbox_profile, shared_folders};
-use pitwall_work::tools::Tools;
 
 /// A folder under the target folder of the card: outside every temp folder.
 fn card_dir() -> tempfile::TempDir {
@@ -140,12 +140,12 @@ async fn e62_every_path_of_the_profile_is_the_one_that_git_gives() {
     let w = World::new();
     let row = project(pb::ProjectKind::Git, &w.main, &["data", "later"]);
     let [filesystem, network, default] = sandbox_profile(&w.tools, &git_env(), &w.tree, &row).await.expect("the profile");
-    assert_eq!(network, "permissions.pitwall.network.enabled=false");
-    assert_eq!(default, "default_permissions=\"pitwall\"");
+    assert_eq!(network, "permissions.bastion.network.enabled=false");
+    assert_eq!(default, "default_permissions=\"bastion\"");
     for value in [&filesystem, &network, &default] {
         assert!(!value.contains('\n'), "one line: {value}");
     }
-    let table = filesystem.strip_prefix("permissions.pitwall.filesystem=").expect("the key");
+    let table = filesystem.strip_prefix("permissions.bastion.filesystem=").expect("the key");
     let found = entries(table);
 
     let git_dir = w.rev_parse(&["rev-parse", "--absolute-git-dir"]);
@@ -167,7 +167,7 @@ async fn e62_every_path_of_the_profile_is_the_one_that_git_gives() {
         (path_key(&common, "/objects"), "write"),
         (path_key(&common, "/refs"), "write"),
         (path_key(&common, "/logs"), "write"),
-        (path_key(&common, "/refs/pitwall"), "read"),
+        (path_key(&common, "/refs/bastion"), "read"),
         (path_key(&common, "/packed-refs"), "write"),
         (path_key(&common, "/packed-refs.lock"), "write"),
         (path_key(&common, "/packed-refs.new"), "write"),
@@ -236,7 +236,7 @@ async fn e62_a_shared_folder_outside_the_project_is_left_out() {
 }
 
 fn entries_of_profile(filesystem: &str) -> Vec<(String, String)> {
-    entries(filesystem.strip_prefix("permissions.pitwall.filesystem=").expect("the key"))
+    entries(filesystem.strip_prefix("permissions.bastion.filesystem=").expect("the key"))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -248,7 +248,7 @@ async fn e62_a_folder_project_gets_the_first_four_entries_only() {
     let row = project(pb::ProjectKind::Folder, &folder, &["data"]);
     let tools = common::tools(dir.path(), "exit 1");
     let [filesystem, _, _] = sandbox_profile(&tools, &git_env(), &folder, &row).await.expect("the profile");
-    let found = entries(filesystem.strip_prefix("permissions.pitwall.filesystem=").expect("the key"));
+    let found = entries(filesystem.strip_prefix("permissions.bastion.filesystem=").expect("the key"));
     let keys: Vec<&str> = found.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(keys, [":minimal", ":root", ":project_roots", ":tmpdir"]);
 }
@@ -272,25 +272,25 @@ fn e62_the_table_is_a_value_that_needs_no_git() {
     let table = filesystem_table(Some(&git), &[PathBuf::from("/r/data")]).expect("the table");
     let found = entries(&table);
     assert_eq!(found.len(), 18);
-    assert_eq!(found[13], ("/r/.git/refs/pitwall".to_string(), "read".to_string()));
+    assert_eq!(found[13], ("/r/.git/refs/bastion".to_string(), "read".to_string()));
     assert_eq!(found[17], ("/r/data".to_string(), "write".to_string()));
-    assert_eq!(profile_args(&table)[0], format!("permissions.pitwall.filesystem={table}"));
+    assert_eq!(profile_args(&table)[0], format!("permissions.bastion.filesystem={table}"));
 }
 
 /// Writes the profile of a worktree for the suite test, when it asks.
-/// `PITWALL_E62_PROFILE_OUT`: the file to write; `PITWALL_E62_WORKSPACE`:
-/// the worktree; `PITWALL_E62_SHARED`: the shared folders of the project,
-/// one for each line (optional); `PITWALL_E62_KIND`: `git` or `folder`.
+/// `BASTION_E62_PROFILE_OUT`: the file to write; `BASTION_E62_WORKSPACE`:
+/// the worktree; `BASTION_E62_SHARED`: the shared folders of the project,
+/// one for each line (optional); `BASTION_E62_KIND`: `git` or `folder`.
 /// The main folder is the one of the worktree (`folder`: the worktree).
 #[tokio::test(flavor = "multi_thread")]
 async fn e62_suite_profile() {
-    let (Ok(out), Ok(tree)) = (std::env::var("PITWALL_E62_PROFILE_OUT"), std::env::var("PITWALL_E62_WORKSPACE")) else {
+    let (Ok(out), Ok(tree)) = (std::env::var("BASTION_E62_PROFILE_OUT"), std::env::var("BASTION_E62_WORKSPACE")) else {
         return;
     };
     let tree = PathBuf::from(tree);
-    let shared = std::env::var("PITWALL_E62_SHARED").unwrap_or_default();
+    let shared = std::env::var("BASTION_E62_SHARED").unwrap_or_default();
     let shared: Vec<&str> = shared.lines().filter(|line| !line.is_empty()).collect();
-    let folder_kind = std::env::var("PITWALL_E62_KIND").is_ok_and(|kind| kind == "folder");
+    let folder_kind = std::env::var("BASTION_E62_KIND").is_ok_and(|kind| kind == "folder");
     let (kind, main) = if folder_kind {
         (pb::ProjectKind::Folder, tree.clone())
     } else {

@@ -1,5 +1,5 @@
 [package]
-name = "pitwall-cli"
+name = "bastion-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,20 +10,20 @@ publish.workspace = true
 workspace = true
 
 [[bin]]
-name = "pitwalld"
-path = "src/bin/pitwalld.rs"
+name = "bastiond"
+path = "src/bin/bastiond.rs"
 
 [[bin]]
-name = "pitwall"
-path = "src/bin/pitwall.rs"
+name = "bastion"
+path = "src/bin/bastion.rs"
 
 [dependencies]
-pitwall-core.workspace = true
-pitwall-net.workspace = true
-pitwall-protocol.workspace = true
-pitwall-store.workspace = true
-pitwall-term.workspace = true
-pitwall-work.workspace = true
+bastion-core.workspace = true
+bastion-net.workspace = true
+bastion-protocol.workspace = true
+bastion-store.workspace = true
+bastion-term.workspace = true
+bastion-work.workspace = true
 clap.workspace = true
 prost.workspace = true
 prost-reflect.workspace = true

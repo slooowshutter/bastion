@@ -3,9 +3,9 @@
 //! photos, the unplaced cleanup with a fake clock, and the lists and reads
 //! that carry the photos with no bytes.
 
-use pitwall_core::limits::{IDEA_LIST_BYTES, IDEA_PHOTO_UNPLACED_MS, IDEA_PHOTOS_MAX};
-use pitwall_protocol::pb;
-use pitwall_store::{SCHEMA_VERSION, Store, StoreError};
+use bastion_core::limits::{IDEA_LIST_BYTES, IDEA_PHOTO_UNPLACED_MS, IDEA_PHOTOS_MAX};
+use bastion_protocol::pb;
+use bastion_store::{SCHEMA_VERSION, Store, StoreError};
 use prost::Message;
 use rusqlite::Connection;
 
@@ -92,7 +92,7 @@ fn e1501_a_store_of_part_11_moves_to_10_and_keeps_every_idea() {
         include_str!("../../migrations/0009_part11.sql"),
     ];
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let conn = Connection::open(&path).expect("raw");
     conn.execute_batch("PRAGMA foreign_keys = ON;").expect("keys");
     for sql in PART_11 {
@@ -273,7 +273,7 @@ fn e1501_a_store_of_part_11_moves_to_10_and_keeps_every_idea() {
 #[test]
 fn e1501_an_edit_changes_the_title_body_link_and_photos_and_nothing_else() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let store = Store::open(&path, 1).expect("open");
     store.start_talk_part(TALK, "phone", 10).expect("a talk");
     store.add_talk_line(TALK, 1, "owner", "a walk app", 11).expect("a line");
@@ -330,7 +330,7 @@ fn e1501_an_edit_changes_the_title_body_link_and_photos_and_nothing_else() {
 #[test]
 fn e1501_an_edit_keeps_the_source_and_the_shared_mark() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let store = Store::open(&path, 1).expect("open");
     store
         .save_idea(&idea(IDEA, "shared", 0, "https://x.com/a", &[]), NOW)

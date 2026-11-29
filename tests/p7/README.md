@@ -11,7 +11,7 @@ Each script runs alone, from the root of a checkout, with one command, and ends 
 | `done-chat.sh` | 7, 8 (part), 9, 11, 12, older events, the row of a host that stopped | `p7_host` |
 | `done-push.sh` | 13 | `p7_host` |
 
-What a script does: it builds `p7_host` and `pitwall` (cargo) and the app with its UI tests (`xcodegen`, `xcodebuild build-for-testing`, derived data in `apple/PhoneApp/.build/xcode`). It boots the Simulator device "Pitwall p7", and makes it (an iPhone 17 Pro) when it is missing. It starts `p7_host` on the first free loopback port from 49000, runs one UI test at a time (`-only-testing:PitwallPhoneUITests/A718SimTests/test_<name>`), checks the host's side with `pitwall`, and stops every process it started when it ends, also when it fails.
+What a script does: it builds `p7_host` and `bastion` (cargo) and the app with its UI tests (`xcodegen`, `xcodebuild build-for-testing`, derived data in `apple/PhoneApp/.build/xcode`). It boots the Simulator device "Bastion p7", and makes it (an iPhone 17 Pro) when it is missing. It starts `p7_host` on the first free loopback port from 49000, runs one UI test at a time (`-only-testing:BastionPhoneUITests/A718SimTests/test_<name>`), checks the host's side with `bastion`, and stops every process it started when it ends, also when it fails.
 
 The script and the running UI test talk through a folder (`TEST_RUNNER_SYNC`). `P7_SHOTS=<folder>` saves the screenshots of row 14 there. While they are taken the status bar shows a fixed time; the script clears that override when it ends.
 

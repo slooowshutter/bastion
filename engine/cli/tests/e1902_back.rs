@@ -6,7 +6,7 @@
 //!   with fakes for `uname`, `launchctl`, `systemctl`, `codesign` and
 //!   `sleep`, and small programs in `<root>/bin/` that say which engine they
 //!   are.
-//! - `pitwall machine back` (`back_with`) against the fake machine of
+//! - `bastion machine back` (`back_with`) against the fake machine of
 //!   `support/machine_fakes.rs`.
 //! - `deploy/deploy-host.sh --back`: dry runs for an SSH host, and a real
 //!   run of `--back --local --test` with a temp `HOME` and a fake
@@ -20,9 +20,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use bastion_cli::machine_install::back_with;
+use bastion_cli::machine_ssh::{MachineArgs, SCRIPT};
 use machine_fakes::{FakeMachine, NAME, repo, temp};
-use pitwall_cli::machine_install::back_with;
-use pitwall_cli::machine_ssh::{MachineArgs, SCRIPT};
 
 /// The names of CONTRACTS-8.md 4.2, in their order.
 const NAMES: [&str; 15] = [
@@ -43,10 +43,10 @@ const NAMES: [&str; 15] = [
     "PW_KEEPER_PAUSE",
 ];
 
-const ENGINE: &str = "dev.pitwall.engine.e1902";
-const KEEPER: &str = "dev.pitwall.keeper.e1902";
-const UNIT_ENGINE: &str = "pitwall-engine-e1902.service";
-const UNIT_KEEPER: &str = "pitwall-keeper-e1902.service";
+const ENGINE: &str = "com.marclamy.bastion.engine.e1902";
+const KEEPER: &str = "com.marclamy.bastion.keeper.e1902";
+const UNIT_ENGINE: &str = "bastion-engine-e1902.service";
+const UNIT_KEEPER: &str = "bastion-keeper-e1902.service";
 
 /// What the script prints after it started an engine that answers.
 const STARTED: [&str; 4] = ["check ok engine", "check ok keeper", "step started", "end ok"];
@@ -184,7 +184,7 @@ impl World {
 
     /// The two programs of the engine `who` at `bin/<name><suffix>`.
     fn programs(&self, who: &str, suffix: &str) {
-        for name in ["pitwalld", "pitwall"] {
+        for name in ["bastiond", "bastion"] {
             executable(&self.bin(&format!("{name}{suffix}")), &engine_program(who, name));
         }
     }
@@ -193,7 +193,7 @@ impl World {
     /// two service files of a Mac.
     fn stage(&self, who: &str) {
         let staged = self.root.join("state/tmp/install");
-        for name in ["pitwalld", "pitwall"] {
+        for name in ["bastiond", "bastion"] {
             executable(&staged.join(name), &engine_program(who, name));
         }
         std::fs::write(staged.join("engine.plist"), "<plist/>\n").expect("a plist");
@@ -273,7 +273,7 @@ fn installed(shell: &str, linux: bool) -> World {
 fn e1902_an_install_keeps_the_engine_it_replaces() {
     for shell in shells() {
         let world = installed(shell, false);
-        for name in ["pitwalld", "pitwall"] {
+        for name in ["bastiond", "bastion"] {
             assert_eq!(who(&world.bin(name)), "new", "{shell}: {name}");
             assert_eq!(who(&world.bin(&format!("{name}.prev"))), "old", "{shell}: {name}.prev");
         }
@@ -282,9 +282,9 @@ fn e1902_an_install_keeps_the_engine_it_replaces() {
         world.stage("new");
         let (lines, status) = world.run(shell, "install", "new-build", &[]);
         assert_eq!(status, Some(0), "{shell}: {lines:?}");
-        assert_eq!(who(&world.bin("pitwalld")), "new", "{shell}");
+        assert_eq!(who(&world.bin("bastiond")), "new", "{shell}");
         assert_eq!(
-            who(&world.bin("pitwalld.prev")),
+            who(&world.bin("bastiond.prev")),
             "old",
             "{shell}: the same build replaced the previous one"
         );
@@ -294,7 +294,7 @@ fn e1902_an_install_keeps_the_engine_it_replaces() {
         world.stage("new");
         let (lines, status) = world.run(shell, "install", "new-build", &[]);
         assert_eq!(status, Some(0), "{shell}: {lines:?}");
-        assert!(!world.bin("pitwalld.prev").exists(), "{shell}");
+        assert!(!world.bin("bastiond.prev").exists(), "{shell}");
     }
 }
 
@@ -307,7 +307,7 @@ fn e1902_back_puts_the_previous_engine_back_and_starts_it() {
         let mut expected = vec!["step programs", "step services"];
         expected.extend(STARTED);
         assert_eq!(lines, expected, "{shell}");
-        for name in ["pitwalld", "pitwall"] {
+        for name in ["bastiond", "bastion"] {
             assert_eq!(who(&world.bin(name)), "old", "{shell}: {name}");
             assert_eq!(who(&world.bin(&format!("{name}.prev"))), "new", "{shell}: {name}.prev");
             assert!(!world.bin(&format!("{name}.back")).exists(), "{shell}");
@@ -327,10 +327,10 @@ fn e1902_back_puts_the_previous_engine_back_and_starts_it() {
                 .unwrap_or_else(|| panic!("{shell}: no call {call:?} in {calls:#?}"))
         };
         let order = [
-            at(&format!("new-pitwall --root {root} chat list")),
+            at(&format!("new-bastion --root {root} chat list")),
             at(&format!("launchctl bootout gui/{uid}/{ENGINE}")),
             at(&format!("launchctl bootstrap gui/{uid} {services}/{ENGINE}.plist")),
-            at(&format!("old-pitwall --root {root} doctor")),
+            at(&format!("old-bastion --root {root} doctor")),
         ];
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{shell}: {calls:#?}");
         assert!(
@@ -343,8 +343,8 @@ fn e1902_back_puts_the_previous_engine_back_and_starts_it() {
         // A second back goes forward again.
         let (lines, status) = world.run(shell, "back", "", &[]);
         assert_eq!(status, Some(0), "{shell}: {lines:?}");
-        assert_eq!(who(&world.bin("pitwalld")), "new", "{shell}");
-        assert_eq!(who(&world.bin("pitwalld.prev")), "old", "{shell}");
+        assert_eq!(who(&world.bin("bastiond")), "new", "{shell}");
+        assert_eq!(who(&world.bin("bastiond.prev")), "old", "{shell}");
     }
 }
 
@@ -356,18 +356,18 @@ fn e1902_back_with_no_previous_engine_is_refused_and_changes_nothing() {
         let (lines, status) = world.run(shell, "back", "", &[]);
         assert_eq!(lines, ["fail no_previous"], "{shell}");
         assert_eq!(status, Some(1), "{shell}");
-        assert_eq!(who(&world.bin("pitwalld")), "new", "{shell}");
+        assert_eq!(who(&world.bin("bastiond")), "new", "{shell}");
         assert!(
-            world.calls_of(&["launchctl", "new-pitwall", "systemctl"]).is_empty(),
+            world.calls_of(&["launchctl", "new-bastion", "systemctl"]).is_empty(),
             "{shell}: {:?}",
             world.calls()
         );
 
         // Half a previous engine is none.
-        executable(&world.bin("pitwalld.prev"), &engine_program("old", "pitwalld"));
+        executable(&world.bin("bastiond.prev"), &engine_program("old", "bastiond"));
         let (lines, _) = world.run(shell, "back", "", &[]);
         assert_eq!(lines, ["fail no_previous"], "{shell}");
-        assert_eq!(who(&world.bin("pitwalld.prev")), "old", "{shell}");
+        assert_eq!(who(&world.bin("bastiond.prev")), "old", "{shell}");
     }
 }
 
@@ -379,13 +379,13 @@ fn e1902_back_waits_for_turns_as_an_install() {
         let (lines, status) = world.run(shell, "back", "", &[]);
         assert_eq!(lines, ["wait 1", "wait 1", "fail turns"], "{shell}");
         assert_eq!(status, Some(1), "{shell}");
-        assert_eq!(who(&world.bin("pitwalld")), "new", "{shell}: the programs moved");
+        assert_eq!(who(&world.bin("bastiond")), "new", "{shell}: the programs moved");
         assert!(world.calls_of(&["launchctl"]).is_empty(), "{shell}");
 
         // --now does not ask.
         let (lines, status) = world.run(shell, "back", "", &[("PW_NOW", "1")]);
         assert_eq!(status, Some(0), "{shell}: {lines:?}");
-        assert_eq!(who(&world.bin("pitwalld")), "old", "{shell}");
+        assert_eq!(who(&world.bin("bastiond")), "old", "{shell}");
     }
 }
 
@@ -406,13 +406,13 @@ fn e1902_back_on_linux_restarts_the_engine_unit() {
             ],
             "{shell}"
         );
-        assert_eq!(who(&world.bin("pitwall")), "old", "{shell}");
+        assert_eq!(who(&world.bin("bastion")), "old", "{shell}");
     }
 }
 
 /// A previous engine that does not run here: its `--build` prints nothing
 /// and fails, as a program of another machine would.
-const BROKEN: &str = "#!/bin/sh\nprintf '%s\\n' \"broken-pitwalld $*\" >> \"$E1902_CALLS\"\nexit 1\n";
+const BROKEN: &str = "#!/bin/sh\nprintf '%s\\n' \"broken-bastiond $*\" >> \"$E1902_CALLS\"\nexit 1\n";
 
 /// Puts first on the PATH (`fakes`) a `mv` that fails once, for the source
 /// `source`, and else is the real one.
@@ -447,37 +447,37 @@ exec {real} "$@"
 fn e1902_back_to_a_previous_engine_that_does_not_run_is_refused() {
     for shell in shells() {
         let world = installed(shell, false);
-        executable(&world.bin("pitwalld.prev"), BROKEN);
+        executable(&world.bin("bastiond.prev"), BROKEN);
         let (lines, status) = world.run(shell, "back", "", &[]);
         assert_eq!(lines, ["fail no_previous"], "{shell}");
         assert_eq!(status, Some(1), "{shell}");
-        for name in ["pitwalld", "pitwall"] {
+        for name in ["bastiond", "bastion"] {
             assert_eq!(who(&world.bin(name)), "new", "{shell}: {name}");
         }
-        assert_eq!(who(&world.bin("pitwalld.prev")), "broken", "{shell}");
-        assert_eq!(who(&world.bin("pitwall.prev")), "old", "{shell}");
+        assert_eq!(who(&world.bin("bastiond.prev")), "broken", "{shell}");
+        assert_eq!(who(&world.bin("bastion.prev")), "old", "{shell}");
         assert!(
-            world.calls_of(&["launchctl", "systemctl", "new-pitwall"]).is_empty(),
+            world.calls_of(&["launchctl", "systemctl", "new-bastion"]).is_empty(),
             "{shell}: {:?}",
             world.calls()
         );
     }
 }
 
-/// Review fix: the two programs trade as a pair. When a move of `pitwall`
-/// fails, at any of its three steps, `pitwalld` trades back: the engine and
+/// Review fix: the two programs trade as a pair. When a move of `bastion`
+/// fails, at any of its three steps, `bastiond` trades back: the engine and
 /// its tool stay of one build, no `.back` stays, and nothing starts.
 #[test]
 fn e1902_back_that_cannot_move_the_tool_puts_the_engine_back() {
     for shell in shells() {
-        for fails in ["pitwall.prev", "pitwall", "pitwall.back"] {
+        for fails in ["bastion.prev", "bastion", "bastion.back"] {
             let world = installed(shell, false);
             failing_mv(&world.fakes, &world.control, &world.bin(fails));
             let (lines, status) = world.run(shell, "back", "", &[]);
             assert_eq!(lines.last().map(String::as_str), Some("fail program"), "{shell} {fails}: {lines:?}");
             assert_eq!(status, Some(1), "{shell} {fails}");
             assert!(!world.control.join("mv-fails").exists(), "{shell} {fails}: the move never failed");
-            for name in ["pitwalld", "pitwall"] {
+            for name in ["bastiond", "bastion"] {
                 assert_eq!(who(&world.bin(name)), "new", "{shell} {fails}: {name}");
                 assert_eq!(who(&world.bin(&format!("{name}.prev"))), "old", "{shell} {fails}: {name}.prev");
                 assert!(!world.bin(&format!("{name}.back")).exists(), "{shell} {fails}: {name}.back");
@@ -487,7 +487,7 @@ fn e1902_back_that_cannot_move_the_tool_puts_the_engine_back() {
     }
 }
 
-/// 5.6: `pitwall machine back` runs the script in the mode `back` as one
+/// 5.6: `bastion machine back` runs the script in the mode `back` as one
 /// step, passes `--now`, and turns the words of the mode into its texts.
 #[tokio::test]
 async fn e1902_the_tool_runs_the_mode_back() {
@@ -588,7 +588,7 @@ fn e1902_deploy_back_of_a_host_is_the_tool_line() {
         .find(|step| step.contains(" machine back build-box"))
         .unwrap_or_else(|| panic!("no tool line in {out}"));
     let words: Vec<&str> = line.split_whitespace().collect();
-    assert!(words[0].ends_with("/pitwall"), "{line}");
+    assert!(words[0].ends_with("/bastion"), "{line}");
     assert_eq!(words[1..], ["machine", "back", "build-box"], "{line}");
     assert!(
         !all.iter().any(|step| step.starts_with("ssh ") || step.starts_with("scp ")),
@@ -602,7 +602,7 @@ fn e1902_deploy_back_of_a_host_is_the_tool_line() {
         .find(|step| step.contains(" machine back build-box"))
         .expect("the tool line");
     assert!(
-        line.ends_with(" machine back build-box --now --root /opt/pitwall-test --port 7434 --label-suffix test"),
+        line.ends_with(" machine back build-box --now --root /opt/bastion-test --port 7434 --label-suffix test"),
         "{line}"
     );
 
@@ -632,7 +632,7 @@ impl LocalHost {
         let dir = temp();
         let top = dir.path().to_path_buf();
         let (home, fakes, control) = (top.join("home"), top.join("fakes"), top.join("control"));
-        let root = home.join(".pitwall-test");
+        let root = home.join(".bastion-test");
         for folder in [&fakes, &root.join("bin"), &control.join("jobs")] {
             std::fs::create_dir_all(folder).expect("a folder");
         }
@@ -656,7 +656,7 @@ impl LocalHost {
     }
 
     fn programs(&self, who: &str, suffix: &str) {
-        for name in ["pitwalld", "pitwall"] {
+        for name in ["bastiond", "bastion"] {
             executable(&self.root.join(format!("bin/{name}{suffix}")), &engine_program(who, name));
         }
     }
@@ -693,12 +693,12 @@ fn e1902_deploy_back_local_puts_the_previous_engine_back() {
 
     let (status, out, stderr) = host.deploy(&["--test", "--back", "--local"]);
     assert_eq!(status, Some(0), "{out}\n{stderr}");
-    for name in ["pitwalld", "pitwall"] {
+    for name in ["bastiond", "bastion"] {
         assert_eq!(who(&host.root.join(format!("bin/{name}"))), "old", "{name}");
         assert_eq!(who(&host.root.join(format!("bin/{name}.prev"))), "new", "{name}.prev");
     }
     let launchctl = host.launchctl();
-    let label = "dev.pitwall.engine.test";
+    let label = "com.marclamy.bastion.engine.test";
     let bootout = launchctl
         .iter()
         .position(|call| call.starts_with("launchctl bootout ") && call.ends_with(label));
@@ -707,7 +707,7 @@ fn e1902_deploy_back_local_puts_the_previous_engine_back() {
         .position(|call| call.starts_with("launchctl bootstrap ") && call.ends_with(&format!("{label}.plist")));
     assert!(matches!((bootout, bootstrap), (Some(a), Some(b)) if a < b), "{launchctl:#?}");
     let calls = read(&host.calls);
-    assert!(calls.contains("old-pitwall --root"), "the old tool checks the old engine: {calls}");
+    assert!(calls.contains("old-bastion --root"), "the old tool checks the old engine: {calls}");
     assert!(out.contains("the Keeper holds"), "{out}");
     assert!(
         host.home.join(format!("Library/LaunchAgents/{label}.plist")).exists(),
@@ -716,7 +716,7 @@ fn e1902_deploy_back_local_puts_the_previous_engine_back() {
 
     let (status, out, stderr) = host.deploy(&["--test", "--back", "--local"]);
     assert_eq!(status, Some(0), "{out}\n{stderr}");
-    assert_eq!(who(&host.root.join("bin/pitwalld")), "new");
+    assert_eq!(who(&host.root.join("bin/bastiond")), "new");
 }
 
 #[test]
@@ -730,18 +730,18 @@ fn e1902_deploy_back_local_with_no_previous_engine_is_refused() {
         let (status, out, stderr) = host.deploy(args);
         assert_eq!(status, Some(1), "{args:?}: {out}");
         assert!(
-            stderr.contains("there is no previous engine to go back to") && stderr.contains("pitwalld.prev is missing"),
+            stderr.contains("there is no previous engine to go back to") && stderr.contains("bastiond.prev is missing"),
             "{stderr}"
         );
         assert!(steps(&out).is_empty(), "{out}");
     }
     assert!(host.launchctl().is_empty());
-    assert_eq!(who(&host.root.join("bin/pitwalld")), "new");
+    assert_eq!(who(&host.root.join("bin/bastiond")), "new");
 }
 
 /// 5.6 for `--local`: a deploy over another build keeps it as `.prev`
 /// before the new files take the fixed paths; over the same build it keeps
-/// nothing. Seen in the dry run, which runs `pitwalld --build` only.
+/// nothing. Seen in the dry run, which runs `bastiond --build` only.
 #[test]
 fn e1902_deploy_local_keeps_the_engine_of_another_build() {
     let build = Command::new("git")
@@ -762,13 +762,13 @@ fn e1902_deploy_local_keeps_the_engine_of_another_build() {
             .position(|line| line == step)
             .unwrap_or_else(|| panic!("no step {step:?} in {out}"))
     };
-    let keep = at(&format!("mv -f {bin}/pitwalld {bin}/pitwalld.prev"));
-    at(&format!("mv -f {bin}/pitwall {bin}/pitwall.prev"));
-    let replace = at(&format!("mv -f {bin}/pitwalld.new {bin}/pitwalld"));
+    let keep = at(&format!("mv -f {bin}/bastiond {bin}/bastiond.prev"));
+    at(&format!("mv -f {bin}/bastion {bin}/bastion.prev"));
+    let replace = at(&format!("mv -f {bin}/bastiond.new {bin}/bastiond"));
     assert!(keep < replace, "{out}");
 
     // The installed engine is of the build of this commit: nothing is kept.
-    executable(&host.root.join("bin/pitwalld"), &format!("#!/bin/sh\necho {build}\n"));
+    executable(&host.root.join("bin/bastiond"), &format!("#!/bin/sh\necho {build}\n"));
     let (status, out, stderr) = host.deploy(&["--dry-run", "--test", "--local"]);
     assert_eq!(status, Some(0), "{stderr}");
     assert!(!out.contains(".prev"), "{out}");
@@ -777,23 +777,23 @@ fn e1902_deploy_local_keeps_the_engine_of_another_build() {
 /// `ENGINES_KEPT` is 1, and the scripts hold it in the name `.prev`.
 #[test]
 fn e1902_one_previous_engine_in_the_scripts() {
-    assert_eq!(pitwall_core::limits::ENGINES_KEPT, 1);
+    assert_eq!(bastion_core::limits::ENGINES_KEPT, 1);
     for script in ["deploy/machine.sh", "deploy/deploy-host.sh"] {
         let text = read(&repo().join(script));
-        assert!(text.contains("pitwalld.prev") && text.contains("pitwall.prev"), "{script}");
+        assert!(text.contains("bastiond.prev") && text.contains("bastion.prev"), "{script}");
         assert!(text.contains("ENGINES_KEPT") || text.contains("CONTRACTS-8.md 5.6"), "{script}");
     }
 }
 
 /// Review fix, for `deploy-host.sh --back --local`: a previous engine that
-/// does not run is refused, in a dry run too; and when a move of `pitwall`
-/// fails, `pitwalld` trades back, so the pair stays of one build.
+/// does not run is refused, in a dry run too; and when a move of `bastion`
+/// fails, `bastiond` trades back, so the pair stays of one build.
 #[test]
 fn e1902_deploy_back_local_refuses_an_engine_that_does_not_run_and_trades_as_a_pair() {
     let host = LocalHost::new();
     host.programs("new", "");
     host.programs("old", ".prev");
-    executable(&host.root.join("bin/pitwalld.prev"), BROKEN);
+    executable(&host.root.join("bin/bastiond.prev"), BROKEN);
     for args in [
         ["--test", "--back", "--local"].as_slice(),
         ["--dry-run", "--test", "--back", "--local"].as_slice(),
@@ -804,9 +804,9 @@ fn e1902_deploy_back_local_refuses_an_engine_that_does_not_run_and_trades_as_a_p
         assert!(steps(&out).is_empty(), "{out}");
     }
     assert!(host.launchctl().is_empty());
-    assert_eq!(who(&host.root.join("bin/pitwalld")), "new");
+    assert_eq!(who(&host.root.join("bin/bastiond")), "new");
 
-    for fails in ["pitwall.prev", "pitwall", "pitwall.back"] {
+    for fails in ["bastion.prev", "bastion", "bastion.back"] {
         let host = LocalHost::new();
         host.programs("new", "");
         host.programs("old", ".prev");
@@ -822,7 +822,7 @@ fn e1902_deploy_back_local_refuses_an_engine_that_does_not_run_and_trades_as_a_p
             "{fails}: {stderr}"
         );
         assert!(!host.control.join("mv-fails").exists(), "{fails}: the move never failed");
-        for name in ["pitwalld", "pitwall"] {
+        for name in ["bastiond", "bastion"] {
             assert_eq!(who(&host.root.join(format!("bin/{name}"))), "new", "{fails}: {name}");
             assert_eq!(who(&host.root.join(format!("bin/{name}.prev"))), "old", "{fails}: {name}.prev");
             assert!(!host.root.join(format!("bin/{name}.back")).exists(), "{fails}: {name}.back");

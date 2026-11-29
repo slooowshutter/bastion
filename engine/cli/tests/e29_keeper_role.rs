@@ -1,4 +1,4 @@
-//! Tests of card E29 (lead): `pitwalld --role keeper` as a real process.
+//! Tests of card E29 (lead): `bastiond --role keeper` as a real process.
 //! CONTRACTS-2.md section 8.1.
 
 use std::os::fd::AsFd;
@@ -7,10 +7,10 @@ use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use pitwall_core::Paths;
-use pitwall_term::keeper::KeeperClient;
+use bastion_core::Paths;
+use bastion_term::keeper::KeeperClient;
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_pitwalld");
+const ENGINE: &str = env!("CARGO_BIN_EXE_bastiond");
 
 fn start(root: &std::path::Path) -> Child {
     Command::new(ENGINE)
@@ -20,7 +20,7 @@ fn start(root: &std::path::Path) -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("pitwalld starts")
+        .expect("bastiond starts")
 }
 
 async fn connect(paths: &Paths) -> KeeperClient {
@@ -73,7 +73,7 @@ async fn e29_the_role_keeper_holds_a_descriptor_and_ends_clean_on_sigterm() {
     let second = start(root.path()).wait_with_output().expect("the second one ends");
     assert_eq!(second.status.code(), Some(1));
     let said = String::from_utf8_lossy(&second.stderr);
-    assert!(said.starts_with("pitwalld: another Keeper runs on "), "{said}");
+    assert!(said.starts_with("bastiond: another Keeper runs on "), "{said}");
     assert_eq!(client.list().await.expect("the first one still holds it"), ["t1"]);
 
     signal(&keeper, "-TERM");

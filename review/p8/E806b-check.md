@@ -2,7 +2,7 @@
 
 Work: `git diff 477a9b3b..5400ae2d`. One file changed, `engine/work/src/move_package.rs` (+773 −10). Nothing outside "You may change". No acceptance test changed. No new dependency. No `not_built("E806b")` left. No `unwrap`/`expect` outside the tests, no dropped error. The skeleton's types, constants, signatures and doc comments are unchanged.
 
-Tests: `cargo test -p pitwall-work e806b_` → the 6 unit tests passed (`test result: ok. 6 passed`). My first run piped through `head`, which cut it off before the acceptance binary ran. So I also ran that one already-built binary, `cargo test -p pitwall-work --test e806b_package e806b_` → `test result: ok. 9 passed; 0 failed`. I did not run the gate.
+Tests: `cargo test -p bastion-work e806b_` → the 6 unit tests passed (`test result: ok. 6 passed`). My first run piped through `head`, which cut it off before the acceptance binary ran. So I also ran that one already-built binary, `cargo test -p bastion-work --test e806b_package e806b_` → `test result: ok. 9 passed; 0 failed`. I did not run the gate.
 
 Counts: 0 blocker, 1 major, 10 minor.
 
@@ -98,7 +98,7 @@ Counts: 0 blocker, 1 major, 10 minor.
 ## Checked and found right
 
 - **Bundle:**
-  - Its input is revisions only, on stdin: the branch, every `refs/pitwall/cp/<id>/` ref, then the base branch (with no origin or with `full_bundle`) or one `^<object>` line for each object of `refs/remotes/origin/`.
+  - Its input is revisions only, on stdin: the branch, every `refs/bastion/cp/<id>/` ref, then the base branch (with no origin or with `full_bundle`) or one `^<object>` line for each object of `refs/remotes/origin/`.
   - It is thin only when `pb_project`'s `origin_url` is not empty.
   - `head_commit` is `refs/heads/<branch>` in the main folder.
   - Every git argument built from a value starts with `refs/`, comes from a valid ID, or is an absolute path. `move_id` is checked with `is_valid_id` before the folder is made.

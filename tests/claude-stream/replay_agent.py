@@ -16,7 +16,7 @@ frame. Two things are changed in what it prints:
 
 `--die-after N` exits with status 3 after N printed frames (a crash).
 `--deaf` ignores the end of stdin and SIGTERM (a process that must be killed).
-The flags of `claude` are accepted and ignored. When PITWALL_FAKE_ARGV names a
+The flags of `claude` are accepted and ignored. When BASTION_FAKE_ARGV names a
 file, the arguments and CLAUDE_CONFIG_DIR are written there as JSON, one
 line for each start. With `-p` it is the limit probe (see `probe`).
 """
@@ -49,10 +49,10 @@ def load(name):
 def probe():
     """`-p` is the limit probe of the engine (CONTRACTS-3.md 17.1): one
     `/usage` line in, one `result` frame out. Its text is the file that
-    PITWALL_FAKE_USAGE names, else empty. A probe is not a start of a chat:
-    PITWALL_FAKE_ARGV does not get a line."""
+    BASTION_FAKE_USAGE names, else empty. A probe is not a start of a chat:
+    BASTION_FAKE_ARGV does not get a line."""
     sys.stdin.readline()
-    path = os.environ.get("PITWALL_FAKE_USAGE")
+    path = os.environ.get("BASTION_FAKE_USAGE")
     text = open(path, encoding="utf-8").read() if path else ""
     print(json.dumps({"type": "result", "subtype": "success", "result": text}), flush=True)
 
@@ -83,7 +83,7 @@ def main():
             i += 1
     if fixture is None:
         sys.exit("replay_agent.py: --fixture is needed")
-    record = os.environ.get("PITWALL_FAKE_ARGV")
+    record = os.environ.get("BASTION_FAKE_ARGV")
     if record:
         with open(record, "a", encoding="utf-8") as f:
             f.write(json.dumps({"argv": rest, "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"), "cwd": os.getcwd()}) + "\n")

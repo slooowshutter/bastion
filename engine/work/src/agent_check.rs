@@ -19,11 +19,11 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     AGENT_STATUS_FRESH, AGENT_STATUS_WAIT, CODEX_TESTED_VERSION, EVENT_NAME_MAX_BYTES, OPENCODE_TESTED_VERSION, TOOL_OUTPUT_MAX_BYTES,
 };
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
@@ -518,9 +518,9 @@ impl Engine {
 mod tests {
     use std::sync::Arc;
 
-    use pitwall_core::Paths;
-    use pitwall_store::{SharedStore, Store};
-    use pitwall_term::registry::{Registry, RegistryOptions};
+    use bastion_core::Paths;
+    use bastion_store::{SharedStore, Store};
+    use bastion_term::registry::{Registry, RegistryOptions};
     use serde_json::json;
 
     use super::*;
@@ -625,10 +625,10 @@ mod tests {
     fn e61_chat_env_of_codex_drops_the_codex_variables_of_the_engine() {
         let mut codex = entry("codex", pb::AgentKind::Codex, "codex");
         codex.env = vec![pb::AgentEnv {
-            name: "PITWALL_WORKSPACE".into(),
+            name: "BASTION_WORKSPACE".into(),
             value: "entry".into(),
         }];
-        let workspace = pairs(&[("PITWALL_PORT", "4010"), ("LANG", "C"), ("PITWALL_WORKSPACE", "w")]);
+        let workspace = pairs(&[("BASTION_PORT", "4010"), ("LANG", "C"), ("BASTION_WORKSPACE", "w")]);
         let home = Path::new("/home/ana");
         let env = chat_env(&planted_engine(), &codex, home, "b", &workspace, &[]);
         assert_eq!(
@@ -642,9 +642,9 @@ mod tests {
                 ("OPENCODE_CONFIG_CONTENT", "{\"mcp\":{}}"),
                 ("opencode_lower", "kept: names compare with their case"),
                 ("HOME", "/home/ana"),
-                ("PITWALL_PORT", "4010"),
+                ("BASTION_PORT", "4010"),
                 ("LANG", "C"),
-                ("PITWALL_WORKSPACE", "entry"),
+                ("BASTION_WORKSPACE", "entry"),
                 ("CODEX_HOME", "/home/ana/.codex-b"),
             ])
         );
@@ -671,11 +671,11 @@ mod tests {
                 value: "1".into(),
             },
             pb::AgentEnv {
-                name: "PITWALL_WORKSPACE".into(),
+                name: "BASTION_WORKSPACE".into(),
                 value: "entry".into(),
             },
         ];
-        let workspace = pairs(&[("PITWALL_WORKSPACE", "w"), ("HOME", "/home/ws")]);
+        let workspace = pairs(&[("BASTION_WORKSPACE", "w"), ("HOME", "/home/ws")]);
         let content = pairs(&[("OPENCODE_CONFIG_CONTENT", "{\"permission\":{}}")]);
         let env = chat_env(&planted_engine(), &opencode, Path::new("/home/ana"), "a", &workspace, &content);
         assert_eq!(
@@ -691,7 +691,7 @@ mod tests {
                 ("LANG", "fr"),
                 ("HOME", "/home/ws"),
                 ("LOG", "1"),
-                ("PITWALL_WORKSPACE", "entry"),
+                ("BASTION_WORKSPACE", "entry"),
                 ("OPENCODE_CONFIG_CONTENT", "{\"permission\":{}}"),
             ])
         );
@@ -711,11 +711,11 @@ mod tests {
         let program = dir.path().join("codex");
         script(&program, "env > env.txt; read line");
         let codex = entry("codex", pb::AgentKind::Codex, "codex");
-        let workspace = pairs(&[("PITWALL_WORKSPACE", "lima")]);
+        let workspace = pairs(&[("BASTION_WORKSPACE", "lima")]);
         let env = chat_env(&planted_engine(), &codex, dir.path(), "b", &workspace, &[]);
         let argv = [program.to_string_lossy().into_owned(), "app-server".to_string()];
         let (mut process, mut output) =
-            pitwall_agent::claude::driver::AgentProcess::start_command(&argv, dir.path(), &env, "test").expect("started");
+            bastion_agent::claude::driver::AgentProcess::start_command(&argv, dir.path(), &env, "test").expect("started");
         let file = dir.path().join("env.txt");
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while !std::fs::read_to_string(&file).is_ok_and(|text| text.contains("CODEX_HOME")) {
@@ -725,7 +725,7 @@ mod tests {
         process.stop().await;
         while output.recv().await.is_some() {}
         let text = std::fs::read_to_string(&file).expect("env");
-        assert!(text.lines().any(|line| line == "PITWALL_WORKSPACE=lima"), "{text}");
+        assert!(text.lines().any(|line| line == "BASTION_WORKSPACE=lima"), "{text}");
         let codex_lines: Vec<String> = text.lines().filter(|line| line.starts_with("CODEX_")).map(str::to_string).collect();
         assert_eq!(codex_lines, [format!("CODEX_HOME={}", dir.path().join(".codex-b").display())]);
     }
@@ -769,7 +769,7 @@ mod tests {
             let store = store.lock().expect("the store");
             let mut organization = store.first_organization().expect("an organization");
             organization.accounts.push(pb::AgentAccount {
-                account_id: pitwall_protocol::ids::new_id(),
+                account_id: bastion_protocol::ids::new_id(),
                 agent: "claude".into(),
                 name: "b".into(),
             });

@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use pitwall_core::limits::FILE_READ_MAX_BYTES;
+use bastion_core::limits::FILE_READ_MAX_BYTES;
 
 /// One env file, read by the rules of 2.2. Reading is linear in the size of
 /// the file: a hostile file of a cloned project costs one pass.

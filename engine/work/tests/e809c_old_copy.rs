@@ -7,15 +7,15 @@
 mod common;
 mod e809_world;
 
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{CheckpointKind, WorkspaceState, WorkspaceStep};
+use bastion_protocol::pb;
+use bastion_protocol::pb::{CheckpointKind, WorkspaceState, WorkspaceStep};
 
 use common::move_world::{Two, host_id, in_finish, move_folder, refused};
 use common::{git, write};
 use e809_world::{checkpoints, commit_of, file_in_commit, files_under, first_move, move_with, opened, row, settled};
 
 /// The one checkpoint of the kind `BEFORE_MOVE_IN` of a workspace on `w`.
-fn old_copy_checkpoint(w: &common::engine_world::EngineWorld, workspace_id: &str) -> pitwall_store::CheckpointRow {
+fn old_copy_checkpoint(w: &common::engine_world::EngineWorld, workspace_id: &str) -> bastion_store::CheckpointRow {
     let mut found: Vec<_> = checkpoints(w, workspace_id)
         .into_iter()
         .filter(|row| row.kind == CheckpointKind::BeforeMoveIn)
@@ -128,7 +128,7 @@ async fn e809c_old_copy_number_above_package() {
     let main = two.source.main("alpha");
     for row in &rows {
         assert_eq!(
-            commit_of(&main, &format!("refs/pitwall/cp/{id}/{}", row.n)).as_deref(),
+            commit_of(&main, &format!("refs/bastion/cp/{id}/{}", row.n)).as_deref(),
             Some(row.commit_id.as_str()),
             "the ref of checkpoint {}",
             row.n
@@ -232,7 +232,7 @@ async fn e809c_send_back_after_old_copy_removed() {
     let a = two.source.folder(&id);
     git(&main_a, &["worktree", "remove", "--force", a.to_str().expect("utf-8")]);
     git(&main_a, &["worktree", "prune"]);
-    for name in e809_world::refs_under(&main_a, &format!("refs/pitwall/cp/{id}/")) {
+    for name in e809_world::refs_under(&main_a, &format!("refs/bastion/cp/{id}/")) {
         git(&main_a, &["update-ref", "-d", &name]);
     }
     {

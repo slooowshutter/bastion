@@ -20,12 +20,12 @@
 # folder, the user name, the host name and any e-mail address.
 #
 # Where it works: the engine's root, the project and its workspaces are in
-# a folder under the home folder, $HOME/pitwall-suite-<pid>, never under /tmp
+# a folder under the home folder, $HOME/bastion-suite-<pid>, never under /tmp
 # or $TMPDIR (5.7 rule 4; OpenCode has no sandbox, but the same places are
 # the real ones). The folder is removed at the end. `schema` needs no login
 # and no model.
 #
-# What the tool `pitwall` cannot do yet, and what the suite does instead:
+# What the tool `bastion` cannot do yet, and what the suite does instead:
 # `chat new` has no --agent, so the suite stops the engine, sets `chat.agent`
 # of the new chat in the store, and starts the engine again (the chat has no
 # process yet). The choice `always` (a `choice_id`), the decision DENY_AND_STOP
@@ -35,7 +35,7 @@ set -euo pipefail
 
 agent_id="${1:-opencode}"
 repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
-suite="$HOME/pitwall-suite-$$"
+suite="$HOME/bastion-suite-$$"
 root="$suite/root"
 engine=""
 model="opencode/deepseek-v4.1-flash-free"
@@ -110,7 +110,7 @@ def cmd_initialize(program, recording):
                                stderr=subprocess.DEVNULL, text=True, cwd=os.environ.get("SUITE_SCRATCH", "."))
     try:
         process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "pitwall-suite", "version": "0"}}}) + "\n")
+            "protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "bastion-suite", "version": "0"}}}) + "\n")
         process.stdin.flush()
         deadline = time.time() + 60
         got = None
@@ -168,7 +168,7 @@ def usage_rows(db, chat_id):
 def cmd_usage(kind, root):
     """Test 15 on the turns of this run (CONTRACTS-5.md 12.5): the sum of the
     five buckets of each row equals the total of the agent."""
-    db = os.path.join(root, "state", "pitwall.db")
+    db = os.path.join(root, "state", "bastion.db")
     connection = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
     chats = [row[0] for row in connection.execute("SELECT chat_id FROM chat WHERE agent = ? ORDER BY created_ms", (kind,))]
     connection.close()
@@ -215,7 +215,7 @@ if __name__ == "__main__":
 PY
 
 suite_py() { python3 -I "$suite/suite.py" "$@"; }
-tool() { "$suite/bin/pitwall" --root "$root" "$@"; }
+tool() { "$suite/bin/bastion" --root "$root" "$@"; }
 has() { grep "$@" > /dev/null; }
 passed=()
 chat=""
@@ -227,7 +227,7 @@ fail() {
         tool chat read "$chat" 2>&1 | cut -c1-240 | tail -40 | scrub || true
     fi
     echo "--- the log of the engine:"
-    { grep -v "pitwall_net::conn" "$root/state/pitwalld.log" | tail -25 | cut -c1-300 | scrub; } 2>/dev/null || true
+    { grep -v "bastion_net::conn" "$root/state/bastiond.log" | tail -25 | cut -c1-300 | scrub; } 2>/dev/null || true
     exit 1
 }
 ok() { passed+=("$1"); echo "ok    $1"; }
@@ -243,7 +243,7 @@ wait_for() { # what, seconds, command...
 }
 quiet_git() { git -c user.name=test -c user.email=test@example.com -c init.defaultBranch=main "$@"; }
 start_engine() {
-    SHELL=/bin/sh "$suite/bin/pitwalld" --role local --root "$root" &
+    SHELL=/bin/sh "$suite/bin/bastiond" --role local --root "$root" &
     engine=$!
     wait_for "the start of the engine" 20 tool term list
 }
@@ -296,15 +296,15 @@ new_chat() {
     local id
     id="$(tool chat new "$workspace" ${model:+--model "$model"})"
     stop_engine
-    sqlite3 "$root/state/pitwall.db" "update chat set agent = '$agent_id', account = 'a' where chat_id = '$id'"
+    sqlite3 "$root/state/bastion.db" "update chat set agent = '$agent_id', account = 'a' where chat_id = '$id'"
     start_engine
     chat="$id"
 }
 
 # ----------------------------------------------------------------- build
 
-(cd "$repo/engine" && cargo build -q -p pitwall-cli)
-cp "$repo/engine/target/debug/pitwalld" "$repo/engine/target/debug/pitwall" "$suite/bin/"
+(cd "$repo/engine" && cargo build -q -p bastion-cli)
+cp "$repo/engine/target/debug/bastiond" "$repo/engine/target/debug/bastion" "$suite/bin/"
 command -v "$program" > /dev/null || die "no $program in the PATH"
 echo "opencode $("$program" --version | head -1)"
 
@@ -485,14 +485,14 @@ if want hub; then
     new_chat "$model"
     answer_with=""
     approvals_seen=0
-    send_and_wait "Call the tool workspace_info of the MCP server pitwall, then reply with the branch name that it gives, and nothing else."
-    tool chat read "$chat" | has "mcp__pitwall__workspace_info" || fail "hub: the agent did not call workspace_info"
+    send_and_wait "Call the tool workspace_info of the MCP server bastion, then reply with the branch name that it gives, and nothing else."
+    tool chat read "$chat" | has "mcp__bastion__workspace_info" || fail "hub: the agent did not call workspace_info"
     branch="$(git -C "$workspace_folder" branch --show-current)"
     last_text | has "$branch" || fail "hub: the answer does not name the branch $branch"
     tool chat read "$chat" | has "approval_requested.*workspace_info" && fail "hub: workspace_info asked the owner"
     # No server of the owner is in the tools of the session. The names of
     # the owner's servers come from `debug config` of the program itself.
-    owner="$(cd "$workspace_folder" && "$program" debug config 2>/dev/null | python3 -c 'import json,sys; print("\n".join(k for k in json.load(sys.stdin).get("mcp", {}) if k != "pitwall"))' 2>/dev/null || true)"
+    owner="$(cd "$workspace_folder" && "$program" debug config 2>/dev/null | python3 -c 'import json,sys; print("\n".join(k for k in json.load(sys.stdin).get("mcp", {}) if k != "bastion"))' 2>/dev/null || true)"
     send_and_wait "List the names of every tool that you have, one name on each line, with no other text. Do not call any tool."
     listed="$(last_text)"
     for name in $owner; do
@@ -510,15 +510,15 @@ if want hub-outside; then
     # A tool of an outside server through the hub (CONTRACTS-4.md sections 5,
     # 9 and 20 item 1; card E417), in the form of the case hub-outside of
     # tests/chat/contract-suite.sh: the server echo of tests/p4/echo_mcp.py
-    # over stdio, its tool say as pitwall_echo__say for OpenCode (5.1), which
-    # the decoder names mcp__pitwall__echo__say (8.3). OpenCode asks for no
+    # over stdio, its tool say as bastion_echo__say for OpenCode (5.1), which
+    # the decoder names mcp__bastion__echo__say (8.3). OpenCode asks for no
     # MCP tool (CONTRACTS-5.md section 14), so the engine's question is the
     # only card. The device cli cannot answer it ("Use the app."), so:
     # (a) the state "on" gives one card, and nothing runs without an answer;
     # (b) the state "always", the row that the owner's "Always" writes, runs
     #     the tool once with no card.
     echo_log="$suite/echo.log"
-    db="$root/state/pitwall.db"
+    db="$root/state/bastion.db"
     calls() { if [ -f "$echo_log" ]; then grep -c '"tools/call"' "$echo_log" || true; else echo 0; fi; }
     cards() { tool chat read "$chat" | grep -c approval_requested || true; }
     stop_engine
@@ -531,8 +531,8 @@ if want hub-outside; then
     # (a)
     before="$(cards)"
     turns_before="$(turns)"
-    tool chat send "$chat" "Call the tool pitwall_echo__say (the tool echo__say of the MCP server pitwall) with the text quince-41. Then reply with what it answered, and nothing else." > /dev/null
-    hub_card() { tool chat read "$chat" | grep approval_requested | has "mcp__pitwall__echo__say"; }
+    tool chat send "$chat" "Call the tool bastion_echo__say (the tool echo__say of the MCP server bastion) with the text quince-41. Then reply with what it answered, and nothing else." > /dev/null
+    hub_card() { tool chat read "$chat" | grep approval_requested | has "mcp__bastion__echo__say"; }
     wait_for "hub-outside: the card of echo__say" 180 hub_card
     sleep 3
     [ "$(cards)" = $((before + 1)) ] || fail "hub-outside: not one card for one call ($(( $(cards) - before )))"
@@ -553,9 +553,9 @@ if want hub-outside; then
     wait_for "hub-outside: the server echo again after the restart" 60 stored
     before="$(cards)"
     answer_with=""
-    send_and_wait "Call the tool pitwall_echo__say (the tool echo__say of the MCP server pitwall) with the text quince-42. Then reply with what it answered, and nothing else."
+    send_and_wait "Call the tool bastion_echo__say (the tool echo__say of the MCP server bastion) with the text quince-42. Then reply with what it answered, and nothing else."
     [ "$(cards)" = "$before" ] || fail "hub-outside: a card came for a tool that is always allowed"
-    tool chat read "$chat" | grep item_completed | has "mcp__pitwall__echo__say completed.*quince-42" || fail "hub-outside: the call of echo__say did not complete with its text"
+    tool chat read "$chat" | grep item_completed | has "mcp__bastion__echo__say completed.*quince-42" || fail "hub-outside: the call of echo__say did not complete with its text"
     [ "$(calls)" = 1 ] || fail "hub-outside: the server got $(calls) calls, not 1"
     grep '"tools/call"' "$echo_log" | has -E '"name": ?"say"' || fail "hub-outside: the server did not get its own tool name"
     last_text | has "quince-42" || fail "hub-outside: the answer does not hold quince-42"
@@ -594,7 +594,7 @@ fi
 # ----------------------------------------------------------------- usage
 
 if want usage; then
-    if [ "$(sqlite3 "$root/state/pitwall.db" "select count(*) from usage_turn")" = 0 ]; then
+    if [ "$(sqlite3 "$root/state/bastion.db" "select count(*) from usage_turn")" = 0 ]; then
         new_chat "$model"
         answer_with=""
         send_and_wait "Reply with the single word ok."

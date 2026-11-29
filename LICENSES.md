@@ -59,11 +59,11 @@ authorization of the copyright holder.
 
 ## Swift
 
-Every package that `Package.resolved` of `apple/PitwallKit` or `apple/MacApp` pins must be in this table.
+Every package that `Package.resolved` of `apple/BastionKit` or `apple/MacApp` pins must be in this table.
 
 | Package | Version | License | Used by |
 |---|---|---|---|
-| swift-protobuf | 1.39.0 | Apache 2.0 | PitwallKit |
+| swift-protobuf | 1.39.0 | Apache 2.0 | BastionKit |
 | swiftterm | 1.99.3 | MIT | MacApp |
 | swift-argument-parser | 1.8.2 | Apache 2.0 | Pinned by SwiftTerm for its own tools. Not linked into the app |
 | swift-png | 4.5.2 | Apache 2.0 | Pinned by SwiftTerm for Linux and Windows. Not linked on a Mac |

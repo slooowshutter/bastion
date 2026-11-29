@@ -1,4 +1,4 @@
-# Notebooks in Pitwall: a Rust Jupyter server in the engine? (19 Nov 2026)
+# Notebooks in Bastion: a Rust Jupyter server in the engine? (19 Nov 2026)
 
 Question from the owner: could we write a faster Jupyter server in Rust, inside the engine, so an agent can work in `.ipynb` cells? Does the Jupyter project have tests and benchmarks we can reuse to learn how it works and to check our version?
 
@@ -6,7 +6,7 @@ Tags: VERIFIED means I read the source or ran the measurement today (19 Nov 2026
 
 ## 1. Recommendation (10 lines)
 
-1. Do not clone `jupyter_server`. Build a small kernel supervisor inside the engine that speaks the kernel wire protocol (ZeroMQ, five channels) straight to `ipykernel`. The Swift client never sees Jupyter's REST or WebSocket API, only Pitwall's one WebSocket.
+1. Do not clone `jupyter_server`. Build a small kernel supervisor inside the engine that speaks the kernel wire protocol (ZeroMQ, five channels) straight to `ipykernel`. The Swift client never sees Jupyter's REST or WebSocket API, only Bastion's one WebSocket.
 2. Speed is not the reason. Measured today: 2.0 ms per execute round trip over ZeroMQ, about 0.6 s from kernel launch to ready, 0.64 s to import numpy and pandas. The time is in Python, which Rust cannot touch. The real wins: outputs survive a closed laptop, one protocol, agent tools in the hub, no Python server to run.
 3. Build on `jupyter-protocol` 2.0.3 (BSD-3-Clause) and `zeromq` 0.7.0 (MIT, pure Rust). Write launch and supervision yourselves (about 1,500 to 2,500 lines). `jupyter-zmq-client` 3.0.1 would save about 1,000 lines, but it pulls `option-ext` (MPL-2.0), which fails `engine/deny.toml`.
 4. Use the IPC transport (Unix sockets), not TCP. That means no port races and no other process can connect. nteract does this for Python kernels.
@@ -85,7 +85,7 @@ Evidence from the Jupyter projects (all VERIFIED):
 | Kernel startup (about 0.6 s) | No. It is Python importing ipykernel. The engine can prewarm one kernel per workspace instead (nteract prewarms environments) [S28] |
 | User code and imports | No |
 | Round trip over ZeroMQ (2 ms) | Hardly. It is already fast |
-| WebSocket hop latency (45 ms with Nagle) | Only because of the bug. Pitwall must set `TCP_NODELAY` on its own socket: a grep of `engine/*/src` finds no `set_nodelay` today (VERIFIED, `engine/net/src/ws.rs` accepts with `TcpListener::accept` then hyper `http1`). Whether this hurts Pitwall's own traffic is UNVERIFIED |
+| WebSocket hop latency (45 ms with Nagle) | Only because of the bug. Bastion must set `TCP_NODELAY` on its own socket: a grep of `engine/*/src` finds no `set_nodelay` today (VERIFIED, `engine/net/src/ws.rs` accepts with `TcpListener::accept` then hyper `http1`). Whether this hurts Bastion's own traffic is UNVERIFIED |
 | Re-serializing each message and the rate limiter | Yes, cheap in Rust. Bounded memory is still needed |
 | Huge output streams, many displays | Kernel side: no. Engine side: yes, if outputs go to a blob store and the client fetches them lazily |
 | Opening big `.ipynb` files | Yes for parsing (serde_json) and for streaming cells first and outputs later. Most of the visible time is rendering, which is client work |
@@ -94,12 +94,12 @@ Evidence from the Jupyter projects (all VERIFIED):
 
 ### 2.3 Existing Rust work
 
-| Project | What it is | Maintainer, license | Maturity and size (VERIFIED today) | Use for Pitwall |
+| Project | What it is | Maintainer, license | Maturity and size (VERIFIED today) | Use for Bastion |
 |---|---|---|---|---|
 | `jupyter-protocol` 2.0.3 | Typed Jupyter messages (`JupyterMessage`, `ExecuteRequest`, ...), `ConnectionInfo`, media types. No transport [S25] [S26] | runtimed org, Kyle Kelley (Anaconda), 765 of the repo's commits. BSD-3-Clause | 4,515 lines (`messaging.rs` 2,837). 660,670 downloads. Used by Zed, nteract and nb-cli | **Take it.** All dependencies pass `deny.toml` |
 | `jupyter-zmq-client` 3.0.1 (was `runtimelib`, now a deprecated shim at 5.0.0) | Kernelspec discovery, Jupyter dirs, connection files, the five socket helpers, HMAC with `ring` or `aws-lc-rs`, `wait_for_iopub_welcome`, `peer_identity_for_session`, and a mock `TestKernel` [S25] | Same, BSD-3-Clause | 2,750 lines (928 of them the test kernel). Majors 1.0 to 3.0 between May and Oct 2026. PR #332 (28 Oct 2026) fixed a panic on truncated multipart messages before HMAC checking [S27] | Read it, copy its patterns, or depend on it with an exception. `cargo tree` shows 1 crate outside our list: `option-ext` 0.2.0 (MPL-2.0) via `dirs` 6.0.0 and `dirs-sys` 0.5.0 (VERIFIED). It does not launch or supervise processes |
 | `nbformat` 3.0.0 (crate) | Parse and write `.ipynb` v4.5. Keeps a "legacy" type for 4.1 to 4.4 and repairs "quirks". Sorts keys and indents by 1 like Python [S25] | Same, BSD-3-Clause | 2,859 lines. `tests/conformance.rs` (1,488 lines) uses the Python nbformat test notebooks | Take it. It refuses to serialize legacy 4.1 to 4.4 notebooks, so those must be upgraded to 4.5 (this adds cell ids) |
-| `jupyter-websocket-client` 3.0.1 | Client for a running `jupyter_server` [S25] | Same, BSD-3-Clause | 835 lines | Only if Pitwall must attach to someone else's Jupyter server |
+| `jupyter-websocket-client` 3.0.1 | Client for a running `jupyter_server` [S25] | Same, BSD-3-Clause | 835 lines | Only if Bastion must attach to someone else's Jupyter server |
 | `zeromq` 0.7.0 (zmq.rs) | Pure Rust ZMTP. TCP and IPC. REQ, REP, DEALER, ROUTER, PUB, SUB, XPUB, XSUB, PUSH, PULL. Runs on tokio [S36] | zeromq org, co-authored by Kyle Kelley. MIT | 8,686 lines, 49 open issues, active (commits on 15 Nov 2026). README: "does not implement all of ZeroMQ's feature set". No CURVE (issue #131, open since 2021). A fork, `rustzmq2`, claims CURVE, PLAIN and ZAP, but its GitHub repo and crate were not found today | **Take it.** Dependencies pass `deny.toml`: `scc`/`sdd`/`saa` are Apache-2.0, `asynchronous-codec` is MIT |
 | `zmq` 0.10.0 (rust-zmq) | Bindings to the C libzmq [S37] | MIT/Apache-2.0, but libzmq is MPL-2.0 | Last release 4 Nov 2022. libzmq 4.3.5 (Oct 2023) | No. C build, and MPL-2.0 |
 | Zed REPL (`crates/repl`) | REPL in the editor, plus a notebook view behind `NotebookFeatureFlag`. Uses `jupyter-protocol`, `jupyter-zmq-client`, `jupyter-websocket-client` and `nbformat`. Has native, remote, SSH and WSL kernels [S30] | GPL-3.0-or-later: documentation only | About 460 KB of source. `native_kernel.rs` is 460 lines on top of the crates. Renders HTML by converting it to Markdown (`outputs/html.rs`), so JavaScript outputs do not work. No widgets in its docs | Shows how small the kernel side can be on top of the crates |
@@ -114,10 +114,10 @@ Evidence from the Jupyter projects (all VERIFIED):
 
 Other 2026 work found by a GitHub search for "jupyter language:Rust" (VERIFIED as listed, not read in depth): `samox73/jotter` (Apache-2.0, TUI), `wurli/jet` (MIT, terminal client), `Subbok/CellForge` (AGPL-3.0, Rust and React). Agent-facing servers: `datalayer/jupyter-mcp-server` (BSD-3-Clause, 1,328 stars) and nteract's `nteract mcp`. nteract's MCP tool names (VERIFIED in `crates/runt-mcp`): `create_cell`, `set_cell`, `get_cell`, `get_all_cells`, `execute_cell`, `run_all_cells`, `move_cell`, `delete_cell`, `interrupt_kernel`, `restart_kernel`, `add_dependency`.
 
-### 2.4 The architecture for Pitwall: engine to kernel directly
+### 2.4 The architecture for Bastion: engine to kernel directly
 
 ```
-Swift client ──(Pitwall WebSocket, protobuf, seq numbers)── engine ──(ZeroMQ over IPC, HMAC)── ipykernel
+Swift client ──(Bastion WebSocket, protobuf, seq numbers)── engine ──(ZeroMQ over IPC, HMAC)── ipykernel
 agents (claude, codex) ──(hub MCP tools)──┘           └── .ipynb on disk (single writer, revision)
 ```
 
@@ -137,9 +137,9 @@ Minimum the engine must do. "Who does it" names the existing code to read.
 | Restart and shutdown | `shutdown_request` on control (`restart: true` or `false`), wait, `SIGTERM`, then `SIGKILL`. `jupyter_client` waits up to `shutdown_wait_time` | [S50] |
 | Crash | `tokio::process::Child::wait` sees exit at once. The heartbeat only catches a frozen process, not busy user code | `heartbeat.py` [S51] |
 | Comms | `comm_open`, `comm_msg`, `comm_close`, `comm_info_request`. Without a widget frontend, close unknown targets (spec: "immediately reply with a comm_close") | [S10] |
-| Durability | Log every IOPub message with a Pitwall sequence number. Reconnecting clients catch up from the log. After an engine restart, reconnect to the kernel from the saved connection file and record a gap: ZeroMQ PUB drops messages while nobody is subscribed | Pitwall Keeper design (ARCHITECTURE.md 4.2) |
+| Durability | Log every IOPub message with a Bastion sequence number. Reconnecting clients catch up from the log. After an engine restart, reconnect to the kernel from the saved connection file and record a gap: ZeroMQ PUB drops messages while nobody is subscribed | Bastion Keeper design (ARCHITECTURE.md 4.2) |
 | Outputs | Decode base64 images into binary blobs. Store large outputs by content hash and fetch them lazily. Keep memory bounded per execution (Kallichore keeps 4 KiB per execution in its history; nteract has an inline threshold and a blob store) | [S28] [S31] |
-| Notebook file | Read and write with the `nbformat` crate, using byte-identical Jupyter formatting. Save with a revision, the existing Pitwall rule. Watch for outside edits (`notify`) | [S4] |
+| Notebook file | Read and write with the `nbformat` crate, using byte-identical Jupyter formatting. Save with a revision, the existing Bastion rule. Watch for outside edits (`notify`) | [S4] |
 | Agents | Hub tools such as `notebook_read` (compact text like nb-cli's `@@cell`), `cell_set`, `cell_insert`, `cell_run`, `kernel_interrupt`, `kernel_restart`. The user sees the same live outputs. Claude Code 2.1.322 has `--disallowedTools` (VERIFIED locally) if chats in notebook workspaces should not write `.ipynb` behind the engine's back with `NotebookEdit` | ARCHITECTURE.md section 19 (tool hub), [S39] [S40] |
 
 **What breaks without comms and widgets (VERIFIED in source):**
@@ -157,7 +157,7 @@ Minimum the engine must do. "Who does it" names the existing code to read.
 | `jupyter_client` tests (5,386 lines) [S2] | `test_session.py` (signing, serialization), `test_kernelmanager.py`, `test_restarter.py`, `test_provisioning.py`, `test_transport_security.py`. Fixture kernels `signalkernel.py` (child processes and signals, `NO_SIGTERM_REPLY`, `NO_SHUTDOWN_REPLY`) and `problemkernel.py` | The Python tests do not run against us. **The fixture kernels do**: they are ordinary kernels, so our engine can launch them to test interrupt, ignored SIGTERM, no shutdown reply and crash. `test_session.py` gives HMAC test vectors | BSD-3-Clause |
 | runtimed `TestKernel` (`test-kernel` feature) [S25] | A mock kernel in Rust, "no Python, no ipykernel", echo mode and canned responses | Yes. Fast deterministic engine tests in `cargo test`. Copy the idea, or depend on it only in dev-dependencies | BSD-3-Clause |
 | `pytest-jupyter` 0.11.0 [S43] | Fixtures (`jp_serverapp`, `jp_fetch`, `jp_ws_fetch`, `jp_start_kernel`) and a tiny `echo_kernel.py` | The server fixtures run an in-process Tornado app, so no. `echo_kernel.py` is a usable fixture kernel | BSD-3-Clause |
-| `jupyter_server` tests (13,587 lines) and `services/api/api.yaml` [S44] | The REST API (Swagger 2.0, 18 paths: contents, checkpoints, sessions, kernels, interrupt, restart, kernelspecs, config, terminals, me, status) and the kernel WebSocket | Only matters if Pitwall ever exposes a Jupyter-compatible server so JupyterLab or VS Code can attach. The tests depend on in-process fixtures and would need rewriting | BSD-3-Clause |
+| `jupyter_server` tests (13,587 lines) and `services/api/api.yaml` [S44] | The REST API (Swagger 2.0, 18 paths: contents, checkpoints, sessions, kernels, interrupt, restart, kernelspecs, config, terminals, me, status) and the kernel WebSocket | Only matters if Bastion ever exposes a Jupyter-compatible server so JupyterLab or VS Code can attach. The tests depend on in-process fixtures and would need rewriting | BSD-3-Clause |
 | nbformat test notebooks and schemas [S4] | `tests/*.ipynb` (v1 to v4.5, invalid ones, many tracebacks, custom metadata) and `nbformat.v4.0` to `v4.5` JSON schemas | Yes. The Rust `nbformat` crate already uses them. Add byte-for-byte round-trip tests against Python `nbformat.write` | BSD-3-Clause |
 | JEP 105 and JEP 106 schemas [S46] | `kernelspec.schema.json` and `connectionfile.schema.json` (transport `tcp`, `ipc` or `inproc`, signature schemes `hmac-md5`, `hmac-sha256`, `hmac-sha512`) | Yes. Validate the files we write in tests | BSD-3-Clause |
 | `jupyterlab/benchmarks` [S23] | Browser UI timings (open, switch, search, debugger, close) and memory leaks. Generators and ready notebooks: `codeNotebook`, `mdNotebook`, `largePlotly`, `longOutput`, `manyOutputs`, `errorOutputs` (`50000-errors.ipynb`), `fixedDataTable`, `generated-1000cells` | The browser harness, no. **The notebooks, yes**, as load fixtures for the Swift view and the engine parser. Last push June 2023 | BSD-3-Clause |
@@ -181,7 +181,7 @@ Size comparisons (VERIFIED line counts today):
 | Python `jupyter_client` | 9,803 |
 | Python `jupyter_server` | 20,628 |
 
-Estimate for Pitwall (UNVERIFIED):
+Estimate for Bastion (UNVERIFIED):
 
 | Part | Lines (estimate) |
 |---|---|
@@ -201,8 +201,8 @@ Estimate for Pitwall (UNVERIFIED):
 | A. Stock `jupyter_server` on the host, engine as a proxy | `uv tool run jupyter server` per host. The engine forwards REST and the kernel WebSocket | Least code. Extensions, terminals and contents for free | A Python server to install and keep running. Tokens and ports. A second protocol behind ours. Outputs are still lost unless the engine also subscribes. Nagle (#1721) and the rate limiter. Two layers of state | 1,000 to 2,000 lines |
 | **B. Engine speaks the kernel protocol (recommended)** | `jupyter-protocol` 2.0.3 plus `zeromq` 0.7.0, our own launch and supervision code, IPC transport | One protocol and one WebSocket. Durable outputs. Hub tools. All licenses on our list. The same code works on a Linux host. VS Code, Zed, Positron and nteract all do this locally | We own edge cases: stdin identity, slow IOPub joiners, restart races, wrappers like `uv run`. Comms and widgets are our job | 5,000 to 8,000 lines in the engine |
 | C. B, but with `jupyter-zmq-client` 3.0.1 | Its kernelspec, dirs and socket helpers | About 1,000 fewer lines. A Rust mock kernel included | Fails `cargo deny` (`option-ext`, MPL-2.0) without an exception that the owner must approve. One main maintainer. Three major versions in 6 months | 4,000 to 7,000 lines |
-| D. Full Rust clone of `jupyter_server` | REST (`api.yaml`), kernel WebSocket (both subprotocols), contents, sessions | JupyterLab, VS Code or `nb-cli` could attach to a Pitwall host | Large. The Swift client does not need it. Can be added on top of B later, the way Kallichore did | 15,000 lines or more |
-| E. Sidecar: nteract `runtimed` | Run their daemon on the host | Kernels, environments, widgets state and MCP already done | 150,000 lines with its own Automerge document model, sync protocol and installer. Duplicates Pitwall's engine | n/a |
+| D. Full Rust clone of `jupyter_server` | REST (`api.yaml`), kernel WebSocket (both subprotocols), contents, sessions | JupyterLab, VS Code or `nb-cli` could attach to a Bastion host | Large. The Swift client does not need it. Can be added on top of B later, the way Kallichore did | 15,000 lines or more |
+| E. Sidecar: nteract `runtimed` | Run their daemon on the host | Kernels, environments, widgets state and MCP already done | 150,000 lines with its own Automerge document model, sync protocol and installer. Duplicates Bastion's engine | n/a |
 | E2. Sidecar: Kallichore | Posit's supervisor | Mature and durable | Elastic License 2.0: not allowed | n/a |
 | F. B with our own ZMTP instead of `zeromq` | About 800 lines, as Deno did | Fewest dependencies, full control | Interop bugs are ours (Deno #35585) | +800 lines |
 
@@ -218,7 +218,7 @@ Estimate for Pitwall (UNVERIFIED):
 8. **Output volume.** A cell can print gigabytes. Bound memory per execution, spill large outputs to disk, and summarize for the client and for the agent (nb-cli externalizes large outputs to files).
 9. **Dependency bus factor.** The runtimed crates and much of `zeromq` come from one maintainer (765 commits in runtimed). Pin exact versions. B only needs `jupyter-protocol`, which is mostly plain data types, easy to fork.
 10. **Unix socket paths.** 104 bytes on macOS. Use a short directory owned by the engine user with mode 0700, and clean up stale sockets (nteract's `cleanup_ipc_sockets`).
-11. **Nagle on Pitwall's own WebSocket.** No `set_nodelay` call in the engine today (VERIFIED by grep). Whether it adds latency to small round trips (the jupyter_server #1721 effect) is UNVERIFIED. A one-line fix if it does.
+11. **Nagle on Bastion's own WebSocket.** No `set_nodelay` call in the engine today (VERIFIED by grep). Whether it adds latency to small round trips (the jupyter_server #1721 effect) is UNVERIFIED. A one-line fix if it does.
 12. **Security.** A kernel is arbitrary code execution as the host user. Keep the key out of logs. Keep connection files at 0600 and socket directories at 0700. Never bind TCP on a non-loopback address.
 
 ## 5. What to prototype first

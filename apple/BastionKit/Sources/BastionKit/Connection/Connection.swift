@@ -1,0 +1,1695 @@
+import Foundation
+import os
+
+// Card A4 (lead). One connection to one host, on any transport: the
+// handshake, the pings, the positions, resume and the "catching up" mark.
+// CONTRACTS.md sections 4, 6.3 and 12.
+
+/// What `hello` needs.
+public struct Credentials: Equatable, Sendable {
+    public var deviceID: String
+    public var token: String
+    public var build: String
+
+    public init(deviceID: String, token: String, build: String) {
+        self.deviceID = deviceID
+        self.token = token
+        self.build = build
+    }
+}
+
+/// What a keyed `hello` needs (CONTRACTS-7.md 9.2): a device that paired by
+/// approval proves itself with its device key at every connection (3.2).
+public struct KeyedCredentials: Sendable {
+    /// The device ID of this phone at this host (a lower-case UUID v4).
+    public var deviceID: String
+    public var build: String
+    /// The ID of the host record, for the log.
+    public var hostRecordID: String
+    /// The account of the device key in `keys`: the record ID, or
+    /// "<record id>.new" for the keyed `hello` of `finishing` in "Pair again".
+    public var account: String
+    /// The `host_id` that the host must say: the `firstHostID` of the record.
+    public var hostID: String
+    /// The pinned host key, 65 bytes (SEC1 uncompressed).
+    public var hostKey: Data
+    public var keys: any DeviceKeys
+    /// Whether an interface of this device holds a tailnet address (5.2
+    /// step 0), asked by `KeyedHandshake.beforeDial` before each dial to a
+    /// tailnet address. The app keeps the default; tests give their answer.
+    public var hasTailnet: @Sendable () -> Bool
+
+    public init(
+        deviceID: String, build: String, hostRecordID: String, account: String, hostID: String, hostKey: Data, keys: any DeviceKeys,
+        hasTailnet: @escaping @Sendable () -> Bool = TailnetCheck.hasTailnetAddress
+    ) {
+        self.deviceID = deviceID
+        self.build = build
+        self.hostRecordID = hostRecordID
+        self.account = account
+        self.hostID = hostID
+        self.hostKey = hostKey
+        self.keys = keys
+        self.hasTailnet = hasTailnet
+    }
+}
+
+/// The states of CONTRACTS.md section 4.4.
+public enum ConnectionState: Equatable, Sendable {
+    case disconnected
+    case connecting
+    case handshaking
+    case ready
+    /// The host refused. No retry until the owner acts.
+    case rejected(BNRejectCode)
+    /// Part 7, a keyed connection only: the host failed a check of
+    /// CONTRACTS-7.md 3.2 (device rule 2 or 4). The connection keeps dialing
+    /// with the waits of CONTRACTS.md 4.4. A token connection never gets here.
+    case unverified
+    /// Part 7, a keyed connection only: the device key is gone (3.2 device
+    /// rule 3). No retry until the owner acts. A token connection never gets here.
+    case keyMissing
+}
+
+/// What a connection tells the app.
+public enum ConnectionEvent: Sendable {
+    case state(ConnectionState)
+    /// `welcome` arrived.
+    case welcome(BNWelcome)
+    /// The `host` stream: a reset or an event, in order and with no gap, for
+    /// `HostStore.reduce`.
+    case host(BNHostMessage)
+    /// A terminal view must start again with this size (`resume_reset`).
+    case terminalReset(terminalID: String, cols: Int, rows: Int)
+    /// Bytes for a terminal view, in order: snapshot bytes, then output.
+    case terminalOutput(terminalID: String, bytes: Data)
+    /// A terminal stream is behind (`true`) or current (`false`).
+    case terminalCatchingUp(terminalID: String, Bool)
+    /// The host closed this terminal. Nothing more will come for it.
+    case terminalClosed(terminalID: String)
+    /// The host ended the stream of a terminal with an error that does not
+    /// say that the terminal is gone (any code but `NOT_FOUND`). The terminal
+    /// is still watched, and its stream is behind. The connection subscribes
+    /// again one time, and at each new connection. `message` is for people
+    /// and logs.
+    case terminalStreamFailed(terminalID: String, code: BNErrorCode, message: String)
+    /// A notice for the person, for example dropped keys.
+    case notice(terminalID: String?, text: String)
+}
+
+/// What a connection tells about the chats that the app watches: the
+/// `session:` streams of CONTRACTS-3.md section 11.2.
+public enum ChatEvent: Sendable {
+    /// The stream of a chat starts, or starts again: for `ChatStore.reset`.
+    /// The events that follow are those after `reset.seq`.
+    case reset(chatID: String, BNSessionReset)
+    /// One event of a chat, for `ChatStore.apply`. A stored event (`seq`
+    /// above 0) comes one time, in order and with no gap. A transient one
+    /// (`seq` 0) comes between them, where the host sent it.
+    case event(chatID: String, BNAgentEvent)
+    /// The host ended the stream of a chat with an error. `NOT_FOUND`: the
+    /// chat does not exist, and it is not watched any more. Any other code:
+    /// the chat stays watched, and its stream is subscribed again at the
+    /// next connection. `message` is for people and logs.
+    case streamFailed(chatID: String, code: BNErrorCode, message: String)
+    /// The stream of a chat is behind (`true`) or current (`false`)
+    /// (CONTRACTS.md 4.4). While it is behind, what the reader holds may be
+    /// old: the phone turns Send and the buttons of an approval off
+    /// (CONTRACTS-7.md section 10). It comes only when the state changes:
+    /// within one watch, never two `true` or two `false` in a row for a
+    /// chat. An `unwatchChat` then a `watchChat` starts a new watch, which
+    /// starts with its own `true`.
+    ///
+    /// `true` comes at `watchChat` (also while the connection is not
+    /// ready), when the connection is lost (for each watched chat that was
+    /// current), when an event is missing and the stream is subscribed
+    /// again, and when the host ended the stream with a code other than
+    /// `NOT_FOUND` (before that `streamFailed`). It comes before any event
+    /// of the new subscribe. After such a `streamFailed` the chat stays
+    /// behind until the next connection, or until the reader unwatches and
+    /// watches it again: nothing subscribes it before.
+    ///
+    /// `false` comes, for each answer of the host:
+    /// - A `reset`: the host then replays the stored events up to
+    ///   `Chat.last_seq` of the reset. `false` comes right after the event
+    ///   with that number, before any later event; at once after the
+    ///   `reset` when its `seq` is at that number or past it.
+    /// - `resume_current`: at once. This answer carries no number, so the
+    ///   stored events above the position of the reader may still follow
+    ///   the `false`. A reader that must know compares the `seq` that it
+    ///   applied with `Chat.last_seq` of the `host` stream.
+    ///
+    /// A reset that the host sends by itself (the subscriber was too slow,
+    /// CONTRACTS-3.md 11.2 rule 6) to a chat that is current: with a
+    /// replay after it, `true` comes before the `reset` and `false` at the
+    /// end of the replay, as above; with none, the `reset` comes alone and
+    /// the chat stays current. After `unwatchChat`, or a `streamFailed`
+    /// with `NOT_FOUND`, nothing more comes for the chat.
+    case catchingUp(chatID: String, Bool)
+}
+
+/// The times of a connection. The app uses `standard`. Tests use short ones.
+/// What the `git:` stream of a watched workspace tells (card A35,
+/// CONTRACTS-2.md section 9 and CONTRACTS-6.md 5.4).
+public enum GitStreamEvent: Sendable {
+    /// The state of the branch, always whole: after a subscribe, and at
+    /// each change.
+    case state(workspaceID: String, BNGitState)
+    /// The host ended the stream (a workspace that is not ready, a project
+    /// of a plain folder). The workspace is not watched any more.
+    case ended(workspaceID: String, code: BNErrorCode, message: String)
+}
+
+/// What the `device` stream of a connection tells (card A406,
+/// CONTRACTS-4.md 14.2 and 14.4). Only for a host whose device tool is on
+/// (`Connection.setDeviceTool`).
+public enum DeviceStreamEvent: Sendable {
+    /// The `DeviceReset` of a subscribe: the requests that wait, and the
+    /// clock of the host minus the clock of this Mac in seconds, measured
+    /// from `Welcome.host_time_ms` at this connect. For
+    /// `DeviceRequests.reset`.
+    case reset(pending: [BNDeviceRunRequest], hostOffset: TimeInterval)
+    /// One `device_event`, for `DeviceRequests.receive`.
+    case event(BNDeviceEvent)
+    /// The connection that carried the stream ended. For
+    /// `DeviceRequests.disconnected`.
+    case disconnected
+    /// `Welcome.host_id` is not the one that the host record saw first: the
+    /// app did not register and did not subscribe. It shows "This host says
+    /// it is another host. The device tool is off for it." (14.2 rule 6).
+    case otherHost(hostID: String)
+    /// The host ended the stream (`stream_error` with `ended`), or refused
+    /// `register_device`. `message` is for people and logs.
+    case ended(code: BNErrorCode, message: String)
+}
+
+/// What the `talk:` stream of one talk tells (card A1101, CONTRACTS-11.md
+/// 3.1). After `failed`, `lost` or the event `ended`, nothing more comes and
+/// the stream of the talk ends.
+public enum TalkStreamEvent: Sendable {
+    /// `resume_reset` with `TalkReset`: the part runs.
+    case reset(BNTalkReset)
+    /// One `TalkEvent` of the part, in order: the agent's audio, a line, an
+    /// interruption, an idea saved, or `ended`, the last one.
+    case event(BNTalkEvent.OneOf_Event)
+    /// The host ended the stream before the reset (`stream_error`): the part
+    /// did not start. `message` is for people.
+    case failed(code: BNErrorCode, message: String)
+    /// The connection ended while the talk ran, or was not ready when the
+    /// talk was asked. A talk is never subscribed again by itself: a resume
+    /// is always the owner's tap.
+    case lost
+}
+
+/// One talk on a connection (`Connection.talk`): its events, the mic and Stop.
+public struct TalkLink: Sendable {
+    /// Every event of the talk, in order. One reader.
+    public let events: AsyncStream<TalkStreamEvent>
+    /// One `talk_audio` with this PCM on the handle of the talk. It never
+    /// waits, so the audio thread calls it; a piece for a talk that ended is
+    /// dropped.
+    public let send: @Sendable (Data) -> Void
+    /// Stop: the stream is unsubscribed and `events` ends.
+    public let stop: @Sendable () -> Void
+
+    public init(events: AsyncStream<TalkStreamEvent>, send: @escaping @Sendable (Data) -> Void, stop: @escaping @Sendable () -> Void) {
+        self.events = events
+        self.send = send
+        self.stop = stop
+    }
+}
+
+public struct ConnectionTiming: Sendable {
+    public var pingInterval: TimeInterval
+    public var handshakeTimeout: TimeInterval
+    public var probeTimeout: TimeInterval
+    /// Waits before each new connection attempt. The last one repeats.
+    public var reconnectDelays: [TimeInterval]
+    /// A connection that stayed ready this long was a good one: the waits
+    /// start again from the first. One that ended sooner goes on with the
+    /// next wait, so a host that welcomes and then closes is not dialed in a
+    /// loop.
+    public var stableAfter: TimeInterval
+
+    public static let standard = ConnectionTiming(
+        pingInterval: Limits.pingInterval, handshakeTimeout: Limits.handshakeTimeout, probeTimeout: Limits.probeTimeout,
+        reconnectDelays: Limits.reconnectDelays)
+
+    public init(
+        pingInterval: TimeInterval, handshakeTimeout: TimeInterval, probeTimeout: TimeInterval, reconnectDelays: [TimeInterval],
+        stableAfter: TimeInterval = Limits.stableAfter
+    ) {
+        self.pingInterval = pingInterval
+        self.handshakeTimeout = handshakeTimeout
+        self.probeTimeout = probeTimeout
+        self.reconnectDelays = reconnectDelays
+        self.stableAfter = stableAfter
+    }
+}
+
+public enum ConnectionError: Error, Equatable {
+    /// `stop` was called, or the host refused this client, before the result came.
+    case stopped
+    case handshakeTimeout
+    /// The first frame of the host was not `welcome` or `reject`.
+    case badHandshake
+    /// `Limits.commandsWaitingMax` commands wait for their result already:
+    /// one more would make the host close the connection. Nothing of the
+    /// command was sent or kept.
+    case tooManyCommands
+}
+
+/// One connection to one host. It connects again by itself.
+public actor Connection {
+    /// What the connection knows about one terminal that the app watches.
+    private struct Watch {
+        /// `nil`: the app holds no copy, or a snapshot is on its way.
+        var cursor: TermCursor?
+        /// The epoch of the last reset that this client saw. It stays when
+        /// the cursor goes, so input for an old process is known as old also
+        /// after a snapshot that was cut.
+        var lastEpoch: UInt32?
+        /// The handle of this connection. `nil` while the stream has no subscription.
+        var handle: UInt16?
+        var catchingUp = true
+        /// True after the host ended the stream with an error and one new
+        /// subscribe went out for it. False again when the stream is current.
+        var subscribedAfterFailure = false
+        /// After `resume_delta`: current when the cursor reaches this offset.
+        var deltaTo: UInt64?
+        /// After `resume_reset`: the position that holds once all snapshot bytes arrived.
+        var afterSnapshot: TermCursor?
+        var snapshotLeft: UInt64 = 0
+        var snapshotSeen: UInt64 = 0
+        var input = InputQueue()
+    }
+
+    /// What the connection knows about one chat that the app watches
+    /// (CONTRACTS-3.md section 11.2).
+    private struct ChatWatch {
+        /// The epoch of the last reset. `nil`: no reset came yet, and the
+        /// app holds nothing.
+        var epoch: UInt32?
+        /// The last stored event that went to the app.
+        var cursor = SeqCursor(seq: 0)
+        /// The handle of this connection. `nil` while the stream has no subscription.
+        var handle: UInt16?
+        /// What the reader was told last: `watchChat` tells `true`.
+        var catchingUp = true
+        /// After a reset: the `last_seq` of its chat, the end of the replay
+        /// that follows it. The chat is current when the cursor reaches it.
+        var replayEnd: UInt64?
+    }
+
+    /// One talk that the app runs on this connection (card A1101).
+    private struct TalkWatch {
+        /// Its place among the talks of this connection object: a handle is
+        /// used again on the next connection, the number never.
+        var number: Int
+        var emit: AsyncStream<TalkStreamEvent>.Continuation
+        /// The pieces of the mic, from the audio thread to the task that sends them.
+        var mic: AsyncStream<Data>.Continuation
+    }
+
+    private struct PendingCommand {
+        /// Its place among all commands of this connection object. Commands
+        /// that wait are sent again in this order (CONTRACTS.md section 8.1).
+        var number: UInt64
+        /// The frame of the command, made once: it is the same at each send.
+        var frame: Data
+        var waiter: CheckedContinuation<BNCommandResult, any Error>
+    }
+
+    /// How this connection proves itself: a token (the Mac, the tool) or a
+    /// device key (the phone, CONTRACTS-7.md section 3).
+    private enum Proof {
+        case token(Credentials)
+        case keyed(KeyedCredentials)
+    }
+
+    private let dialer: any TransportDialer
+    private let proof: Proof
+    private let timing: ConnectionTiming
+    /// Random for each start of the app, for the host log.
+    private let sessionID = BastionID.make()
+
+    /// Everything that happens, in order, but the events of the chats
+    /// (`chatEvents`). One reader. The reader takes the
+    /// bytes of a `terminalOutput` event when it asks for the event after
+    /// it. While it does not ask, the connection stops reading its socket at
+    /// `Limits.clientOutputHeldBytes` (CONTRACTS.md section 12).
+    public nonisolated let events: AsyncStream<ConnectionEvent>
+    private let emit: AsyncStream<ConnectionEvent>.Continuation
+    private let hold = OutputHold()
+    /// The events of the watched chats, in the order of each stream. One
+    /// reader, beside the one of `events`.
+    // ponytail: this queue has no limit, as the one of `events` has for
+    // terminal output. An event is small and a turn is slow next to a
+    // terminal. If a view that does not read ever holds too much, stop
+    // reading the socket here too.
+    public nonisolated let chatEvents: AsyncStream<ChatEvent>
+    private let emitChat: AsyncStream<ChatEvent>.Continuation
+    /// The states of the watched `git:` streams. One reader.
+    public nonisolated let gitEvents: AsyncStream<GitStreamEvent>
+    private let emitGit: AsyncStream<GitStreamEvent>.Continuation
+    /// The `device` stream of this connection (card A406). One reader.
+    public nonisolated let deviceEvents: AsyncStream<DeviceStreamEvent>
+    private let emitDevice: AsyncStream<DeviceStreamEvent>.Continuation
+
+    private var state: ConnectionState = .disconnected
+
+    /// Why the last try to connect failed, for people: the error of the
+    /// socket as the system gave it (its domain and code too). `nil` while
+    /// ready, and before any failure. Found on 12 Nov: the app showed a grey
+    /// menu item and no reason when the 14 did not answer.
+    public private(set) var lastFailure: String?
+    /// The last `reject` of the host (CONTRACTS-7.md 2.2), set before the
+    /// state turns `rejected`. With `UPDATE_REQUIRED` its range says which
+    /// side is too old. `nil` again at the next `welcome`.
+    public private(set) var lastReject: BNReject?
+    /// The protocol version of the connection that is ready: its
+    /// `welcome.protocol`, 1 or 2 (CONTRACTS-7.md section 2). `nil` while
+    /// not ready. On 1, the caller sends nothing that is new in 2 (2.4).
+    public private(set) var connectionVersion: UInt32?
+    /// A keyed connection only: the row of CONTRACTS-7.md 5.3 that the last
+    /// failure shows (2, 3, 5, 13, 15, 19 to 24). It stays across the dials
+    /// that follow, and is `nil` again at `welcome`. Always `nil` for a token
+    /// connection.
+    public private(set) var hostRow: HostRow?
+    private var runner: Task<Void, Never>?
+    /// Card A977. The wait of the run loop before its next connection
+    /// attempt, while it waits: `dialNow` ends it.
+    private var reconnectWait: Task<Void, Never>?
+    /// Grows at each `start` and each `stop`. A run loop holds the number of
+    /// its start. With an older number it touches nothing that is shared:
+    /// a `stop` or a newer `start` owns that now.
+    private var runNumber = 0
+    /// The transport of the current run loop, from its dial to its end.
+    private var transport: (any Transport)?
+    /// Frames leave through one queue, so their order is the order of the calls.
+    private var outbox: AsyncStream<Data>.Continuation?
+    private var writer: Task<Void, Never>?
+    private var pinger: Task<Void, Never>?
+    /// Grows at each connection. A timer of an old connection sees that it is old.
+    private var generation = 0
+
+    /// A handle is used one time in a connection (CONTRACTS.md section 6.2).
+    private var nextHandle: UInt16 = 1
+    private var handles: [UInt16: String] = [:]
+    private var watches: [String: Watch] = [:]
+    /// The handles of the `session:` streams, and the watched chats by their ID.
+    private var chatHandles: [UInt16: String] = [:]
+    private var chats: [String: ChatWatch] = [:]
+    /// The watched `git:` streams: the handle of each workspace ID (`nil`
+    /// while it has no subscription), and the workspace of each handle.
+    private var gits: [String: UInt16?] = [:]
+    private var gitHandles: [UInt16: String] = [:]
+    private var hostHandle: UInt16?
+    private var hostSeq: SeqCursor?
+    /// The pieces of the mic that may wait for this actor: 2 seconds of
+    /// 100 ms. Older ones are dropped: late speech is worse than a gap, as
+    /// for the agent's audio (CONTRACTS-11.md 3.4). The number is the lead's
+    /// (review of card A1101); the contract has none for the phone.
+    private static let micWaiting = 20
+    /// The talks that run, by the handle of their `talk:` stream.
+    private var talks: [UInt16: TalkWatch] = [:]
+    private var talksMade = 0
+    private var commands: [String: PendingCommand] = [:]
+    private var commandsMade: UInt64 = 0
+
+    /// What `setDeviceTool` asked. `nil`: never called, and the connection
+    /// sends nothing of the device tool.
+    private var deviceConfig: DeviceConfig?
+    /// What this connection did for the device tool so far. `nil` at each
+    /// new connection.
+    private var deviceHave: DeviceWant?
+    /// True while `syncDevice` works through a command.
+    private var deviceSyncing = false
+    private var deviceHandle: UInt16?
+    /// `Welcome.host_id` and the clock of the host minus the clock of this
+    /// Mac, both from the `welcome` of this connection.
+    private var welcomeHostID = ""
+    private var hostOffset: TimeInterval = 0
+    private var unansweredPings = 0
+    private var pongCount = 0
+    /// The pauses of the read loop that the last ping tick knew of.
+    private var readPausesAtLastTick = 0
+
+    public init(dialer: any TransportDialer, credentials: Credentials, timing: ConnectionTiming = .standard) {
+        self.init(dialer: dialer, proof: .token(credentials), timing: timing)
+    }
+
+    /// A keyed connection (CONTRACTS-7.md 9.2): before each dial it calls
+    /// `KeyedHandshake.beforeDial` with the endpoint of the dialer, and its
+    /// handshake is the one of 3.2. Everything after `welcome` is as for a
+    /// token connection.
+    public init(dialer: any TransportDialer, keyed: KeyedCredentials, timing: ConnectionTiming = .standard) {
+        self.init(dialer: dialer, proof: .keyed(keyed), timing: timing)
+    }
+
+    private init(dialer: any TransportDialer, proof: Proof, timing: ConnectionTiming) {
+        self.dialer = dialer
+        self.proof = proof
+        self.timing = timing
+        let (queued, emit) = AsyncStream<ConnectionEvent>.makeStream()
+        self.emit = emit
+        (chatEvents, emitChat) = AsyncStream<ChatEvent>.makeStream()
+        (gitEvents, emitGit) = AsyncStream<GitStreamEvent>.makeStream()
+        (deviceEvents, emitDevice) = AsyncStream<DeviceStreamEvent>.makeStream()
+        // The reader pulls each event through the taker, so the connection
+        // knows what the reader took. The queue itself has no limit: the
+        // read loop stops before it grows.
+        let taker = EventTaker(queued, hold: hold)
+        events = AsyncStream { await taker.next() }
+    }
+
+    // MARK: - What the app calls
+
+    /// Starts to connect, and keeps the connection up until `stop`. After a
+    /// `rejected` state, it tries again.
+    public func start() {
+        guard runner == nil else { return }
+        runNumber += 1
+        let mine = runNumber
+        runner = Task { await self.keepConnected(mine) }
+    }
+
+    /// Ends the connection and the attempts. Commands that wait fail with
+    /// `stopped`. It returns when the run loop of the last `start` is over,
+    /// so nothing of the old connection is left to run.
+    public func stop() async {
+        let old = runner
+        runner = nil
+        runNumber += 1
+        old?.cancel()
+        let transport = endConnection()
+        set(.disconnected)
+        failCommands()
+        // A run loop that waits for the app to take output must end too.
+        hold.release()
+        // A `receive` that waits does not end when its task is cancelled. Closing the transport ends it.
+        await transport?.close()
+        // ponytail: this also waits for a dial that is on its way. The local
+        // socket answers at once and the WebSocket dial returns at once. A
+        // dialer that can wait long needs a way to cancel its dial.
+        await old?.value
+    }
+
+    /// The commands that wait for their result, sent or not yet: a command
+    /// made while the host refuses waits here for the next connection.
+    public var waitingCommands: Int { commands.count }
+
+    /// Card A977. "Connect again" of a host that is down: the run loop ends
+    /// its wait and tries at once. The commands that wait stay, and nothing
+    /// else changes. With no wait on its way it does nothing.
+    public func dialNow() {
+        reconnectWait?.cancel()
+    }
+
+    /// The device tool of this Mac for the host of this connection (card
+    /// A406, CONTRACTS-4.md 14.2). The app calls it before `start`, and
+    /// again when the owner changes a switch or the name.
+    ///
+    /// At each connection, after `welcome`:
+    /// - `expectedHostID` not empty and not `Welcome.host_id`: nothing is
+    ///   sent, `deviceEvents` gets `.otherHost`, and the fact is logged
+    ///   (14.2 rule 6). Empty: the first connection of the record; any ID.
+    /// - `switches.enabled`: `register_device { name }`, then a subscribe
+    ///   to the stream `device` (no position). Its reset gives `.reset`,
+    ///   each `device_event` gives `.event`, a `stream_error` with `ended`
+    ///   gives `.ended`. No `device` subscribe without a register that
+    ///   answered.
+    /// - Off: `unregister_device`, and no subscribe (14.2 rule 2), so a
+    ///   registration that a lost connection left on the host goes.
+    ///
+    /// A call while the connection is ready does the same at once: on
+    /// registers and subscribes; off unsubscribes and unregisters; a new
+    /// name registers again. A `device_event` or a device reset that comes
+    /// while the tool is off is dropped. The end of a connection that had
+    /// the stream gives `.disconnected`.
+    public func setDeviceTool(_ switches: DeviceToolSwitches, name: String, expectedHostID: String) {
+        deviceConfig = DeviceConfig(enabled: switches.enabled, name: name, expectedHostID: expectedHostID)
+        syncDevice()
+    }
+
+    /// The wake probe of CONTRACTS.md section 4.3: one ping now. With no pong
+    /// in `probeTimeout`, the socket is taken for dead.
+    public func probe() {
+        guard state == .ready else { return }
+        let (current, seen, pauses) = (generation, pongCount, hold.pauses)
+        sendPing()
+        let wait = timing.probeTimeout
+        Task {
+            try? await Task.sleep(for: .seconds(wait))
+            self.dropIfSilent(generation: current, pongsBefore: seen, pausesBefore: pauses)
+        }
+    }
+
+    /// Sends a command and waits for its result. It keeps the command ID
+    /// over a reconnect, so the host runs it one time. A command whose frame
+    /// would pass `Limits.maxMessageFrame` throws `FrameError.tooLarge` at
+    /// once, and nothing of it is sent or kept. With
+    /// `Limits.commandsWaitingMax` commands waiting already it throws
+    /// `ConnectionError.tooManyCommands` at once, the same way. A caller that
+    /// is cancelled gets `CancellationError`, and its command is dropped: it
+    /// is not sent again after a reconnect. `id` is the command's
+    /// `command_id`: a caller that follows the command's live steps (part 17,
+    /// `HostState.commandSteps`) makes it first.
+    public func run(_ command: BNCommand.OneOf_Body, id: String = BastionID.make()) async throws -> BNCommandResult {
+        var message = BNClientMessage()
+        message.command.commandID = id
+        message.command.body = command
+        // Made before the command waits: a frame that cannot leave gets no
+        // result, so a waiter for it would wait until `stop`.
+        let frame = try FrameCodec.encode(message)
+        // The engine closes a connection that has one more waiting, and the
+        // burst of `becomeReady` would then close every new connection too.
+        guard commands.count < Limits.commandsWaitingMax else { throw ConnectionError.tooManyCommands }
+        commandsMade += 1
+        let number = commandsMade
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { waiter in
+                // Cancelled before it could wait: nothing is kept.
+                guard !Task.isCancelled else { return waiter.resume(throwing: CancellationError()) }
+                commands[id] = PendingCommand(number: number, frame: frame, waiter: waiter)
+                if state == .ready { sendCommand(id) }
+            }
+        } onCancel: {
+            Task { await self.dropCommand(id) }
+        }
+    }
+
+    /// The caller of a command was cancelled: it waits no more, and the
+    /// command is not sent again. A result that comes later is dropped.
+    private func dropCommand(_ id: String) {
+        commands.removeValue(forKey: id)?.waiter.resume(throwing: CancellationError())
+    }
+
+    /// Follows the output of a terminal, and resumes it after each reconnect.
+    public func watchTerminal(_ terminalID: String) {
+        guard watches[terminalID] == nil else { return }
+        watches[terminalID] = Watch()
+        if state == .ready { subscribe(terminalID) }
+    }
+
+    public func unwatchTerminal(_ terminalID: String) {
+        guard let watch = watches.removeValue(forKey: terminalID) else { return }
+        if let handle = watch.handle {
+            handles[handle] = nil
+            sendUnsubscribe(handle)
+        }
+    }
+
+    /// Follows the events of a chat, and resumes the stream from the last
+    /// event that the app got after each reconnect. `chatEvents` then gives
+    /// a reset, and the events of the chat.
+    public func watchChat(_ chatID: String) {
+        guard chats[chatID] == nil else { return }
+        chats[chatID] = ChatWatch()
+        emitChat.yield(.catchingUp(chatID: chatID, true))
+        if state == .ready { subscribeChat(chatID) }
+    }
+
+    public func unwatchChat(_ chatID: String) {
+        guard let watch = chats.removeValue(forKey: chatID) else { return }
+        if let handle = watch.handle {
+            chatHandles[handle] = nil
+            sendUnsubscribe(handle)
+        }
+    }
+
+    /// Follows the `git:` stream of a workspace, and subscribes again after
+    /// each reconnect. `gitEvents` then gives its state, whole, at each change.
+    public func watchGit(_ workspaceID: String) {
+        guard gits[workspaceID] == nil else { return }
+        gits[workspaceID] = .some(nil)
+        if state == .ready { subscribeGit(workspaceID) }
+    }
+
+    public func unwatchGit(_ workspaceID: String) {
+        guard let handle = gits.removeValue(forKey: workspaceID) else { return }
+        if let handle {
+            gitHandles[handle] = nil
+            sendUnsubscribe(handle)
+        }
+    }
+
+    /// Input for a terminal, under the rules of CONTRACTS.md section 12.
+    public func sendInput(_ bytes: Data, to terminalID: String) {
+        guard watches[terminalID] != nil else { return }
+        watches[terminalID]?.input.enqueue(bytes, now: Self.now())
+        flushInput(terminalID)
+    }
+
+    /// Card A1101 (CONTRACTS-11.md 3.1). One part of a talk: subscribes
+    /// `talk:<talkID>` with no position on a new handle. A new ID starts a
+    /// talk, the ID of a past talk resumes it. The reset and each
+    /// `TalkEvent` of that handle go to `events`; `stream_error` gives
+    /// `failed`, the end of the connection `lost`. The talk is never put back
+    /// at the next connection. On a connection that is not ready, `events`
+    /// gives `lost` at once and nothing is sent.
+    public func talk(_ talkID: String) -> TalkLink {
+        let (events, emit) = AsyncStream<TalkStreamEvent>.makeStream()
+        let (pieces, mic) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(Self.micWaiting))
+        guard state == .ready, let handle = takeHandle() else {
+            emit.yield(.lost)
+            emit.finish()
+            mic.finish()
+            return TalkLink(events: events, send: { _ in }, stop: {})
+        }
+        talksMade += 1
+        let number = talksMade
+        // The mic comes from the audio thread, which must never wait for this actor.
+        Task { [weak self] in
+            for await pcm in pieces { await self?.sendTalkAudio(pcm, handle: handle, number: number) }
+        }
+        talks[handle] = TalkWatch(number: number, emit: emit, mic: mic)
+        var message = BNClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = StreamName.talk(talkID).name
+        send(message)
+        return TalkLink(
+            events: events, send: { mic.yield($0) },
+            stop: { [weak self] in Task { await self?.stopTalk(handle: handle, number: number) } })
+    }
+
+    // MARK: - The life of one connection
+
+    /// The loop of one `start`: wait, dial, serve the connection to its end,
+    /// and again. `mine` is the number of that start. After each wait the
+    /// loop looks if it is still the current one (`runNumber`).
+    private func keepConnected(_ mine: Int) async {
+        var attempt = 0
+        while mine == runNumber {
+            let delay = timing.reconnectDelays.isEmpty ? 0 : timing.reconnectDelays[min(attempt, timing.reconnectDelays.count - 1)]
+            if delay > 0 {
+                // A wait that `dialNow` can end. `stop` cancels the run loop, and so the wait.
+                let wait = Task { _ = try? await Task.sleep(for: .seconds(delay)) }
+                reconnectWait = wait
+                await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
+                if mine == runNumber { reconnectWait = nil }
+            }
+            guard mine == runNumber else { return }
+            attempt += 1
+            set(.connecting)
+            var dialed: (any Transport)?
+            var readySince: ContinuousClock.Instant?
+            var refusal: BNRejectCode?
+            /// A keyed failure that stops the loop until the owner acts, with
+            /// the state to show: `keyMissing`, or `disconnected` for rows 2 and 13.
+            var stopIn: ConnectionState?
+            var unverified = false
+            do {
+                if case .keyed(let keyed) = proof { try KeyedHandshake.beforeDial(try keyedEndpoint(), hasTailnet: keyed.hasTailnet) }
+                let transport = try await dialer.dial()
+                dialed = transport
+                guard mine == runNumber else { throw ConnectionError.stopped }
+                self.transport = transport
+                set(.handshaking)
+                let welcome: BNWelcome
+                switch proof {
+                case .token: welcome = try await handshake(on: transport)
+                case .keyed(let keyed):
+                    welcome = try await KeyedHandshake.run(
+                        on: transport, credentials: keyed, endpoint: try keyedEndpoint(), sessionID: sessionID, timeout: timing.handshakeTimeout)
+                }
+                try checkVersion(welcome)
+                guard mine == runNumber else { throw ConnectionError.stopped }
+                becomeReady(on: transport, welcome: welcome)
+                readySince = .now
+                while mine == runNumber {
+                    // A slow view slows the socket: nothing is read while too much output waits for the app.
+                    await hold.untilUnderLimit()
+                    guard mine == runNumber, let frame = try await transport.receive(), mine == runNumber else { break }
+                    handle(frame)
+                }
+            } catch let refused as Refused {
+                if mine == runNumber { lastReject = refused.reject }
+                refusal = refused.reject.code
+            } catch let failure as KeyedHandshakeFailure {
+                if mine == runNumber {
+                    note(failure.cause)
+                    hostRow = failure.row
+                    switch failure.row {
+                    case .unverified: unverified = true
+                    case .keyMissing: stopIn = .keyMissing
+                    case .noTailnet, .secureStorage: stopIn = .disconnected
+                    case .updateThisApp, .updateHost, .refusedUnknownCode, .unknownDevice, .revoked:
+                        lastReject = failure.reject
+                        refusal = failure.reject?.code ?? Self.code(of: failure.row)
+                    case .forbidden, .unreachable: break
+                    }
+                }
+            } catch {
+                // A dead socket, a bad frame, a timeout, a stop: all end here.
+                if mine == runNumber, !(error is CancellationError) {
+                    note(Self.describe(error))
+                    if case .keyed = proof { hostRow = error as? TransportError == .httpStatus(403) ? .forbidden : .unreachable }
+                }
+            }
+            guard mine == runNumber else {
+                // `stop` ended the connection already. Only the transport of this loop can still be open.
+                await dialed?.close()
+                return
+            }
+            endConnection()
+            if let stop = refusal.map(ConnectionState.rejected) ?? stopIn {
+                set(stop)
+                failCommands()
+                // From here a `start` makes a new run loop. This one only closes its transport.
+                runner = nil
+                await dialed?.close()
+                return
+            }
+            set(unverified ? .unverified : .disconnected)
+            // Only a connection that held starts the waits again.
+            if let readySince, ContinuousClock.now - readySince >= .seconds(timing.stableAfter) { attempt = 0 }
+            await dialed?.close()
+        }
+    }
+
+    private struct Refused: Error {
+        var reject: BNReject
+    }
+
+    /// Keeps the cause of a failed try for people, and logs it once.
+    private func note(_ text: String) {
+        if text != lastFailure { NSLog("Bastion: a connection failed: %@", text) }
+        lastFailure = text
+    }
+
+    /// The URL that a keyed connection dials. A dialer with none cannot pass
+    /// the address rule of CONTRACTS-7.md 3.2, so the try fails and is retried.
+    private func keyedEndpoint() throws -> URL {
+        guard let endpoint = dialer.endpoint else {
+            throw KeyedHandshakeFailure(row: .unreachable, reject: nil, cause: "a keyed connection needs a dialer with an address")
+        }
+        return endpoint
+    }
+
+    /// The code of `rejected` for a keyed row that came with no reject.
+    private static func code(of row: HostRow) -> BNRejectCode {
+        switch row {
+        case .unknownDevice: return .unknownDevice
+        case .revoked: return .revoked
+        case .updateThisApp, .updateHost: return .updateRequired
+        default: return .unspecified
+        }
+    }
+
+    /// A `welcome` whose version is outside the range that this client sent
+    /// is a bad handshake (CONTRACTS-7.md 2.2, client rule 1).
+    private func checkVersion(_ welcome: BNWelcome) throws {
+        let lowest: UInt32
+        switch proof {
+        case .token: lowest = Limits.protocolVersionMin
+        case .keyed: lowest = KeyedHandshake.protocolMin
+        }
+        guard (lowest...Limits.protocolVersion).contains(welcome.protocol) else {
+            throw OutsideRange(chosen: welcome.protocol, lowest: lowest)
+        }
+    }
+
+    /// A bad handshake whose cause people can read in `lastFailure`.
+    private struct OutsideRange: Error, CustomStringConvertible {
+        var chosen: UInt32
+        var lowest: UInt32
+        var description: String { "a bad handshake: the host chose protocol \(chosen), outside the range \(lowest) to \(Limits.protocolVersion) of this client" }
+    }
+
+    /// Output for the app. It is counted until the reader of `events` took it.
+    private func emitOutput(_ terminalID: String, _ payload: Data) {
+        hold.add(payload.count)
+        emit.yield(.terminalOutput(terminalID: terminalID, bytes: Data(payload)))
+    }
+
+    /// Sends `hello` and waits for the answer. `handshakeTimeout` covers both
+    /// steps: on a WebSocket that is not open yet, the send itself waits.
+    private func handshake(on transport: any Transport) async throws -> BNWelcome {
+        guard case .token(let credentials) = proof else { throw ConnectionError.badHandshake }
+        var message = BNClientMessage()
+        message.hello.protocol = Limits.protocolVersion
+        message.hello.protocolMin = Limits.protocolVersionMin
+        message.hello.build = credentials.build
+        message.hello.deviceID = credentials.deviceID
+        message.hello.token = credentials.token
+        message.hello.sessionID = sessionID
+        // Part 20 (CONTRACTS-8.md 20.3): this client answers `speed_probe`.
+        message.hello.echoes = true
+        let hello = try FrameCodec.encode(message)
+
+        // The first result counts: the answer, an error of the transport, or the end of the time.
+        let (results, result) = AsyncStream<Result<Data?, any Error>>.makeStream()
+        // A send or a receive that waits does not end when its task is
+        // cancelled. So this function does not wait for it: the run loop
+        // closes the transport after an error, and that ends it.
+        // ponytail: a transport whose send ignores its close keeps this task
+        // for ever. Both transports of BastionKit end a send at the close.
+        let exchange = Task {
+            do {
+                try await transport.send(hello)
+                result.yield(.success(try await transport.receive()))
+            } catch {
+                result.yield(.failure(error))
+            }
+        }
+        let timeout = timing.handshakeTimeout
+        let timer = Task {
+            try await Task.sleep(for: .seconds(timeout))
+            result.yield(.failure(ConnectionError.handshakeTimeout))
+        }
+        defer {
+            exchange.cancel()
+            timer.cancel()
+        }
+        // With no result at all, the task of the run loop was cancelled: `stop`.
+        var first: Result<Data?, any Error> = .failure(ConnectionError.stopped)
+        for await one in results {
+            first = one
+            break
+        }
+        guard let frame = try first.get(), case .message(let answer) = try FrameCodec.decodeFromHost(frame) else { throw ConnectionError.badHandshake }
+        switch answer.body {
+        case .welcome(let welcome): return welcome
+        case .reject(let reject): throw Refused(reject: reject)
+        default: throw ConnectionError.badHandshake
+        }
+    }
+
+    /// An error as a person can read it, with the domain and code of a
+    /// system error (for example `NSURLErrorDomain -1004`).
+    static func describe(_ error: Error) -> String {
+        // The status of a refused upgrade reads better than the name of the case.
+        if case TransportError.httpStatus(let code) = error { return "the host answered HTTP \(code)" }
+        let system = error as NSError
+        guard system.domain == NSURLErrorDomain || system.domain == NSPOSIXErrorDomain || system.domain == "kNWErrorDomainPOSIX" else {
+            return "\(error)"
+        }
+        var text = "\(system.localizedDescription) (\(system.domain) \(system.code))"
+        if let underlying = system.userInfo[NSUnderlyingErrorKey] as? NSError {
+            text += ", from \(underlying.domain) \(underlying.code)"
+        }
+        return text
+    }
+
+    private func becomeReady(on transport: any Transport, welcome: BNWelcome) {
+        lastFailure = nil
+        lastReject = nil
+        hostRow = nil
+        connectionVersion = welcome.protocol
+        generation += 1
+        let current = generation
+        nextHandle = 1
+        unansweredPings = 0
+
+        let (frames, outbox) = AsyncStream<Data>.makeStream()
+        self.outbox = outbox
+        writer = Task {
+            for await frame in frames {
+                do { try await transport.send(frame) } catch {
+                    await transport.close()
+                    return
+                }
+            }
+        }
+        let interval = timing.pingInterval
+        pinger = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(interval))
+                if Task.isCancelled { return }
+                self.pingTick(generation: current)
+            }
+        }
+
+        // Measured once for each connect (CONTRACTS-4.md 14.4 rule 10). A
+        // host that sends no time gives no offset.
+        welcomeHostID = welcome.hostID
+        hostOffset = welcome.hostTimeMs == 0 ? 0 : Double(welcome.hostTimeMs) / 1000 - Date().timeIntervalSince1970
+        deviceHave = nil
+
+        set(.ready)
+        emit.yield(.welcome(welcome))
+        subscribeHost()
+        for terminalID in watches.keys.sorted() { subscribe(terminalID) }
+        for chatID in chats.keys.sorted() { subscribeChat(chatID) }
+        for workspaceID in gits.keys.sorted() { subscribeGit(workspaceID) }
+        // At most `Limits.commandsWaitingMax`: `run` keeps no more, so the
+        // host never gets more than its queue holds.
+        for (id, _) in commands.sorted(by: { $0.value.number < $1.value.number }) { sendCommand(id) }
+        syncDevice()
+    }
+
+    /// The end of a connection, in one step with no wait in it, so that
+    /// nothing is sent into a connection that is half gone: every stream is
+    /// behind until its next resume answer. Returns the transport. The caller
+    /// closes it afterwards.
+    @discardableResult
+    private func endConnection() -> (any Transport)? {
+        pinger?.cancel()
+        pinger = nil
+        outbox?.finish()
+        outbox = nil
+        writer?.cancel()
+        writer = nil
+        hostHandle = nil
+        hostSeq = nil
+        connectionVersion = nil
+        for terminalID in watches.keys.sorted() {
+            streamEnded(terminalID)
+            watches[terminalID]?.subscribedAfterFailure = false
+        }
+        handles.removeAll()
+        // A chat keeps its position: the next subscribe sends it.
+        for chatID in chatHandles.values { chats[chatID]?.handle = nil }
+        chatHandles.removeAll()
+        for chatID in chats.keys.sorted() { chatBehind(chatID) }
+        for workspaceID in gitHandles.values { gits[workspaceID] = .some(nil) }
+        gitHandles.removeAll()
+        if deviceHandle != nil { emitDevice.yield(.disconnected) }
+        deviceHandle = nil
+        deviceHave = nil
+        // A talk ends with its connection (CONTRACTS-11.md 3.5): Resume is the owner's tap.
+        for handle in talks.keys.sorted() { endTalk(handle, with: .lost) }
+        let ended = transport
+        transport = nil
+        return ended
+    }
+
+    /// The stream of a terminal ended, with its connection or alone. It has
+    /// no handle, and it is behind until its next resume answer.
+    private func streamEnded(_ terminalID: String) {
+        guard var watch = watches[terminalID] else { return }
+        if let handle = watch.handle { handles[handle] = nil }
+        watch.handle = nil
+        watch.deltaTo = nil
+        // A snapshot that did not arrive whole is no copy at all.
+        if watch.afterSnapshot != nil {
+            watch.afterSnapshot = nil
+            watch.snapshotLeft = 0
+            watch.cursor = nil
+        }
+        let wasCurrent = !watch.catchingUp
+        watch.catchingUp = true
+        watches[terminalID] = watch
+        if wasCurrent { emit.yield(.terminalCatchingUp(terminalID: terminalID, true)) }
+    }
+
+    private func set(_ new: ConnectionState) {
+        guard state != new else { return }
+        state = new
+        emit.yield(.state(new))
+    }
+
+    private func failCommands() {
+        for pending in commands.values { pending.waiter.resume(throwing: ConnectionError.stopped) }
+        commands.removeAll()
+    }
+
+    // MARK: - Sending
+
+    private func send(_ frame: Data) {
+        outbox?.yield(frame)
+    }
+
+    private func send(_ message: BNClientMessage) {
+        if let frame = try? FrameCodec.encode(message) { send(frame) }
+    }
+
+    /// Closes the transport of this connection. Its run loop then sees the
+    /// end and connects again. The transport is taken now: a later
+    /// connection is never the one that this closes.
+    private func closeTransport() {
+        guard let transport else { return }
+        Task { await transport.close() }
+    }
+
+    private func takeHandle() -> UInt16? {
+        // 65,535 subscriptions in one connection: start a new connection for more.
+        guard nextHandle < UInt16.max else {
+            closeTransport()
+            return nil
+        }
+        defer { nextHandle += 1 }
+        return nextHandle
+    }
+
+    private func sendUnsubscribe(_ handle: UInt16) {
+        var message = BNClientMessage()
+        message.unsubscribe.handle = UInt32(handle)
+        send(message)
+    }
+
+    private func subscribeHost() {
+        guard let handle = takeHandle() else { return }
+        hostHandle = handle
+        hostSeq = nil
+        var message = BNClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = StreamName.host.name
+        send(message)
+    }
+
+    /// Subscribes a watched terminal with its position, on a new handle.
+    private func subscribe(_ terminalID: String) {
+        guard var watch = watches[terminalID], let handle = takeHandle() else { return }
+        if let old = watch.handle {
+            // The host sends on a handle until it is told to stop. Without
+            // this, every later byte would travel one more time (CONTRACTS.md section 6.3).
+            handles[old] = nil
+            sendUnsubscribe(old)
+        }
+        watch.handle = handle
+        watch.deltaTo = nil
+        watch.afterSnapshot = nil
+        watch.snapshotLeft = 0
+        handles[handle] = terminalID
+        var message = BNClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = StreamName.terminal(terminalID).name
+        if let cursor = watch.cursor {
+            message.subscribe.position.epoch = cursor.epoch
+            message.subscribe.position.at = cursor.offset
+        }
+        watches[terminalID] = watch
+        if !watch.catchingUp {
+            watches[terminalID]?.catchingUp = true
+            emit.yield(.terminalCatchingUp(terminalID: terminalID, true))
+        }
+        send(message)
+    }
+
+    /// Subscribes a watched chat on a new handle, with the position of the
+    /// last event that the app got (CONTRACTS-3.md 11.2 rule 1).
+    private func subscribeChat(_ chatID: String) {
+        guard var watch = chats[chatID], let handle = takeHandle() else { return }
+        if let old = watch.handle {
+            // An event that is still on its way on the old handle is dropped.
+            chatHandles[old] = nil
+            sendUnsubscribe(old)
+        }
+        watch.handle = handle
+        chats[chatID] = watch
+        chatHandles[handle] = chatID
+        chatBehind(chatID)
+        var message = BNClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = StreamName.session(chatID).name
+        if let epoch = watch.epoch {
+            message.subscribe.position.epoch = epoch
+            message.subscribe.position.at = watch.cursor.seq
+        }
+        send(message)
+    }
+
+    /// The stream of a chat waits for a new resume answer: an answer of
+    /// before says nothing about it any more.
+    private func chatBehind(_ chatID: String) {
+        guard var watch = chats[chatID] else { return }
+        watch.replayEnd = nil
+        let wasCurrent = !watch.catchingUp
+        watch.catchingUp = true
+        chats[chatID] = watch
+        if wasCurrent { emitChat.yield(.catchingUp(chatID: chatID, true)) }
+    }
+
+    /// The reader holds what the host had when it answered.
+    private func chatBecameCurrent(_ chatID: String) {
+        guard chats[chatID]?.catchingUp == true else { return }
+        chats[chatID]?.catchingUp = false
+        chats[chatID]?.replayEnd = nil
+        emitChat.yield(.catchingUp(chatID: chatID, false))
+    }
+
+    /// Subscribes a watched `git:` stream on a new handle. It has no
+    /// position: its state always comes whole.
+    private func subscribeGit(_ workspaceID: String) {
+        guard let known = gits[workspaceID], let handle = takeHandle() else { return }
+        if let old = known {
+            gitHandles[old] = nil
+            sendUnsubscribe(old)
+        }
+        gits[workspaceID] = .some(handle)
+        gitHandles[handle] = workspaceID
+        var message = BNClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = "git:\(workspaceID)"
+        send(message)
+    }
+
+    // MARK: - The device tool (card A406)
+
+    private struct DeviceConfig {
+        var enabled: Bool
+        var name: String
+        var expectedHostID: String
+    }
+
+    /// What the device tool needs on this connection.
+    private enum DeviceWant: Equatable {
+        /// Registered with this name, and the `device` stream subscribed.
+        case on(String)
+        /// Unregistered, and no stream.
+        case off
+        /// The host says another ID: nothing is sent (14.2 rule 6).
+        case otherHost
+    }
+
+    private static let deviceLog = Logger(subsystem: "bastion", category: "device")
+
+    private var deviceWant: DeviceWant? {
+        guard let config = deviceConfig else { return nil }
+        if !config.expectedHostID.isEmpty, config.expectedHostID != welcomeHostID { return .otherHost }
+        return config.enabled ? .on(config.name) : .off
+    }
+
+    /// Brings the connection to what `deviceWant` says, one command after
+    /// the other. Only one runs at a time; it looks again after each step.
+    private func syncDevice() {
+        guard !deviceSyncing, state == .ready, deviceConfig != nil else { return }
+        deviceSyncing = true
+        Task { await self.syncDeviceSteps() }
+    }
+
+    private func syncDeviceSteps() async {
+        defer { deviceSyncing = false }
+        while state == .ready, let want = deviceWant, want != deviceHave {
+            let current = generation
+            switch want {
+            case .otherHost:
+                dropDeviceStream()
+                deviceHave = .otherHost
+                Self.deviceLog.error(
+                    "the host says it is \(self.welcomeHostID, privacy: .public), not the host of this record: the device tool is off for it")
+                emitDevice.yield(.otherHost(hostID: welcomeHostID))
+            case .off:
+                dropDeviceStream()
+                do {
+                    try await unregisterDevice()
+                } catch {
+                    Self.deviceLog.error("unregister_device failed: \(String(describing: error), privacy: .public)")
+                }
+                if current == generation { deviceHave = .off }
+            case .on(let name):
+                do {
+                    _ = try await registerDevice(name: name)
+                    // A new connection in between registers again on its own.
+                    guard current == generation else { continue }
+                    deviceHave = want
+                    // No `device` subscribe without a register that answered.
+                    if deviceHandle == nil, deviceWant == want { subscribeDevice() }
+                } catch {
+                    Self.deviceLog.error("register_device failed: \(String(describing: error), privacy: .public)")
+                    if let refused = error as? CommandError {
+                        emitDevice.yield(.ended(code: refused.code, message: refused.message))
+                    }
+                    // Not again on this connection: a new name or the next connection tries again.
+                    if current == generation { deviceHave = want }
+                }
+            }
+        }
+    }
+
+    private func subscribeDevice() {
+        guard let handle = takeHandle() else { return }
+        deviceHandle = handle
+        var message = BNClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = StreamName.device.name
+        send(message)
+    }
+
+    private func dropDeviceStream() {
+        guard let handle = deviceHandle else { return }
+        deviceHandle = nil
+        sendUnsubscribe(handle)
+    }
+
+    // MARK: - The talk (card A1101)
+
+    /// One piece of the mic of the talk `number`, while it still runs on this connection.
+    private func sendTalkAudio(_ pcm: Data, handle: UInt16, number: Int) {
+        guard state == .ready, talks[handle]?.number == number, !pcm.isEmpty else { return }
+        var message = BNClientMessage()
+        message.talkAudio.handle = UInt32(handle)
+        message.talkAudio.pcm = pcm
+        send(message)
+    }
+
+    /// Stop of the talk `number`: its stream is unsubscribed, when it still runs.
+    private func stopTalk(handle: UInt16, number: Int) {
+        guard talks[handle]?.number == number else { return }
+        endTalk(handle, with: nil)
+        sendUnsubscribe(handle)
+    }
+
+    /// The talk of `handle` ends: `last` is its last event, and its streams end.
+    private func endTalk(_ handle: UInt16, with last: TalkStreamEvent?) {
+        guard let watch = talks.removeValue(forKey: handle) else { return }
+        if let last { watch.emit.yield(last) }
+        watch.emit.finish()
+        watch.mic.finish()
+    }
+
+    private func sendCommand(_ id: String) {
+        guard let pending = commands[id] else { return }
+        send(pending.frame)
+    }
+
+    /// Part 20 (CONTRACTS-8.md 20.3): the host times these to measure the link. At once, and never more than
+    /// `speedChunkBytes`, whatever the host asks.
+    private func echo(_ probe: BNSpeedProbe) {
+        var message = BNClientMessage()
+        message.speedEcho.id = probe.id
+        message.speedEcho.fill = Data(count: min(Int(probe.answerBytes), Limits.speedChunkBytes))
+        send(message)
+    }
+
+    private func sendPing() {
+        var message = BNClientMessage()
+        message.ping.nonce = UInt64.random(in: 1...UInt64.max)
+        send(message)
+    }
+
+    /// Two pings in a row with no pong: the socket is dead (CONTRACTS.md section 4.3).
+    private func pingTick(generation current: Int) {
+        guard current == generation, state == .ready else { return }
+        // A reader that paused since the last tick did not look for a pong:
+        // the pong waits behind the output in the socket. The silence is the
+        // work of this client, so no ping counts as missed. A host that is
+        // really gone is found when the reader reads again. A view that never
+        // comes back is closed by the host (CONTRACTS.md section 4.3).
+        let pauses = hold.pauses
+        if hold.isPaused || pauses != readPausesAtLastTick {
+            readPausesAtLastTick = pauses
+            unansweredPings = 0
+            sendPing()
+            return
+        }
+        if unansweredPings >= 2 {
+            closeTransport()
+            return
+        }
+        unansweredPings += 1
+        sendPing()
+    }
+
+    private func dropIfSilent(generation current: Int, pongsBefore: Int, pausesBefore: Int) {
+        guard current == generation, state == .ready, pongCount == pongsBefore else { return }
+        // ponytail: a probe while the reader pauses proves nothing, so it is
+        // dropped. The ping timer finds a dead socket later. If a wake with a
+        // flooded view shows a dead socket for too long, probe again when
+        // the reader starts again.
+        guard !hold.isPaused, hold.pauses == pausesBefore else { return }
+        closeTransport()
+    }
+
+    /// Sends what waits, when the stream is current. Old input is dropped with a notice.
+    private func flushInput(_ terminalID: String) {
+        guard state == .ready, let watch = watches[terminalID], let handle = watch.handle, !watch.catchingUp, let cursor = watch.cursor else { return }
+        guard let drained = watches[terminalID]?.input.drain(now: Self.now()) else { return }
+        if let text = InputQueue.notice(droppedOld: drained.droppedOld) {
+            emit.yield(.notice(terminalID: terminalID, text: text))
+        }
+        for payload in drained.payloads {
+            let header = TerminalHeader(flags: FrameCodec.flagInput, stream: handle, epoch: cursor.epoch, offset: 0)
+            if let frame = try? FrameCodec.encodeTerminal(header, payload: payload) { send(frame) }
+        }
+    }
+
+    private func becameCurrent(_ terminalID: String) {
+        guard watches[terminalID]?.catchingUp == true else { return }
+        watches[terminalID]?.catchingUp = false
+        watches[terminalID]?.deltaTo = nil
+        watches[terminalID]?.subscribedAfterFailure = false
+        emit.yield(.terminalCatchingUp(terminalID: terminalID, false))
+        flushInput(terminalID)
+    }
+
+    // MARK: - Receiving
+
+    private func handle(_ frame: Data) {
+        guard let decoded = try? FrameCodec.decodeFromHost(frame) else {
+            // A frame that does not decode: this host and this client do not match. Start again.
+            closeTransport()
+            return
+        }
+        switch decoded {
+        case .output(let header, let payload): output(header, payload)
+        case .message(let message): received(message)
+        }
+    }
+
+    private func output(_ header: TerminalHeader, _ payload: Data) {
+        // A frame for a handle that this client does not hold is dropped.
+        guard let terminalID = handles[header.stream], var watch = watches[terminalID] else { return }
+        if header.flags & FrameCodec.flagSnapshot != 0 {
+            guard watch.afterSnapshot != nil, header.offset == watch.snapshotSeen, UInt64(payload.count) <= watch.snapshotLeft else {
+                subscribe(terminalID)
+                return
+            }
+            watch.snapshotSeen += UInt64(payload.count)
+            watch.snapshotLeft -= UInt64(payload.count)
+            let whole = watch.snapshotLeft == 0
+            if whole {
+                watch.cursor = watch.afterSnapshot
+                watch.afterSnapshot = nil
+            }
+            watches[terminalID] = watch
+            emitOutput(terminalID, payload)
+            if whole { becameCurrent(terminalID) }
+            return
+        }
+        guard var cursor = watch.cursor else { return }
+        switch cursor.accept(header, payloadLength: payload.count) {
+        case .applied:
+            watch.cursor = cursor
+            watches[terminalID] = watch
+            emitOutput(terminalID, payload)
+            if let to = watch.deltaTo, cursor.offset >= to { becameCurrent(terminalID) }
+        case .duplicate, .wrongEpoch:
+            break
+        case .gap:
+            subscribe(terminalID)
+        }
+    }
+
+    private func received(_ message: BNHostMessage) {
+        switch message.body {
+        case .pong:
+            unansweredPings = 0
+            pongCount += 1
+        case .commandResult(let result):
+            commands.removeValue(forKey: result.commandID)?.waiter.resume(returning: result)
+        case .resumeCurrent(let current):
+            if let terminalID = terminal(for: current.handle) { becameCurrent(terminalID) }
+            if let chatID = chat(for: current.handle) { chatBecameCurrent(chatID) }
+        case .resumeDelta(let delta):
+            guard let terminalID = terminal(for: delta.handle), let cursor = watches[terminalID]?.cursor else { return }
+            if cursor.offset >= delta.to { becameCurrent(terminalID) } else { watches[terminalID]?.deltaTo = delta.to }
+        case .resumeReset(let reset):
+            switch reset.state {
+            case .host(let host)?:
+                guard UInt32(hostHandle ?? 0) == reset.handle else { return }
+                hostSeq = SeqCursor(seq: host.seq)
+                emit.yield(.host(message))
+            case .terminal(let terminal)?:
+                guard let terminalID = self.terminal(for: reset.handle) else { return }
+                terminalReset(terminalID, epoch: reset.epoch, terminal)
+            case .session(let session)?:
+                // The host also sends this with no subscribe before, to a
+                // subscriber that was too slow (CONTRACTS-3.md 11.2 rule 6).
+                guard let chatID = chat(for: reset.handle) else { return }
+                // The host replays the stored events up to `last_seq`: until
+                // the last one, what the reader holds goes back in time.
+                let replayEnd = session.chat.lastSeq
+                let replays = session.seq < replayEnd
+                if replays { chatBehind(chatID) }
+                chats[chatID]?.epoch = reset.epoch
+                chats[chatID]?.cursor = SeqCursor(seq: session.seq)
+                chats[chatID]?.replayEnd = replays ? replayEnd : nil
+                emitChat.yield(.reset(chatID: chatID, session))
+                // With no replay, a chat that was current stays so: nothing more is told.
+                if !replays { chatBecameCurrent(chatID) }
+            case .git(let git)?:
+                guard let workspaceID = UInt16(exactly: reset.handle).flatMap({ gitHandles[$0] }) else { return }
+                emitGit.yield(.state(workspaceID: workspaceID, git.state))
+            case .device(let device)?:
+                guard let handle = deviceHandle, UInt32(handle) == reset.handle else { return }
+                emitDevice.yield(.reset(pending: device.pending, hostOffset: hostOffset))
+            case .talk(let talk)?:
+                guard let handle = UInt16(exactly: reset.handle), let watch = talks[handle] else { return }
+                watch.emit.yield(.reset(talk))
+            case nil:
+                break
+            }
+        case .hostEvent(let event):
+            guard UInt32(hostHandle ?? 0) == event.handle, var cursor = hostSeq else { return }
+            switch cursor.accept(event.seq) {
+            case .applied:
+                hostSeq = cursor
+                emit.yield(.host(message))
+            case .duplicate, .wrongEpoch:
+                break
+            case .gap:
+                // An event is missing: a new subscribe gives a full snapshot.
+                if let handle = hostHandle { sendUnsubscribe(handle) }
+                subscribeHost()
+            }
+        case .sessionEvent(let message):
+            // Before the first reset the app holds nothing that an event could change.
+            guard let chatID = chat(for: message.handle), var watch = chats[chatID], watch.epoch != nil else { return }
+            // A transient event has no number: it is passed on where it came.
+            if message.event.seq == 0 {
+                emitChat.yield(.event(chatID: chatID, message.event))
+                return
+            }
+            switch watch.cursor.accept(message.event.seq) {
+            case .applied:
+                chats[chatID] = watch
+                emitChat.yield(.event(chatID: chatID, message.event))
+                if let end = watch.replayEnd, watch.cursor.seq >= end { chatBecameCurrent(chatID) }
+            case .duplicate, .wrongEpoch:
+                break
+            case .gap:
+                // An event is missing. The host sends it again from the position.
+                subscribeChat(chatID)
+            }
+        case .gitEvent(let event):
+            // The state is whole each time: a missing event changes nothing
+            // that the next one does not say again.
+            guard let workspaceID = UInt16(exactly: event.handle).flatMap({ gitHandles[$0] }) else { return }
+            emitGit.yield(.state(workspaceID: workspaceID, event.state))
+        case .deviceEvent(let event):
+            // A handle that is not the current one is a stream that the tool turned off.
+            guard let handle = deviceHandle, UInt32(handle) == event.handle else { return }
+            emitDevice.yield(.event(event))
+        case .talkEvent(let message):
+            // A handle that is not a talk that runs is a talk that the phone stopped.
+            guard let handle = UInt16(exactly: message.handle), let watch = talks[handle], let event = message.event else { return }
+            if case .ended = event {
+                endTalk(handle, with: .event(event))
+            } else {
+                watch.emit.yield(.event(event))
+            }
+        case .streamError(let error):
+            if let handle = UInt16(exactly: error.handle), talks[handle] != nil {
+                // A notice that does not end the stream is for input: a talk has none to fix.
+                if error.ended { endTalk(handle, with: .failed(code: error.error.code, message: error.error.message)) }
+                return
+            }
+            if let handle = deviceHandle, UInt32(handle) == error.handle {
+                guard error.ended else { return }
+                deviceHandle = nil
+                Self.deviceLog.error("the host ended the device stream: \(error.error.message, privacy: .public)")
+                emitDevice.yield(.ended(code: error.error.code, message: error.error.message))
+                return
+            }
+            if let handle = UInt16(exactly: error.handle), let workspaceID = gitHandles[handle] {
+                guard error.ended else { return }
+                gitHandles[handle] = nil
+                gits[workspaceID] = nil
+                emitGit.yield(.ended(workspaceID: workspaceID, code: error.error.code, message: error.error.message))
+                return
+            }
+            if let chatID = chat(for: error.handle) {
+                chatStreamError(chatID, error)
+                return
+            }
+            guard let terminalID = terminal(for: error.handle) else { return }
+            if !error.ended {
+                if error.error.code == .staleEpoch {
+                    emit.yield(.notice(terminalID: terminalID, text: "Your input was not sent: the terminal has a new process."))
+                }
+            } else if error.error.code == .notFound {
+                // The terminal was closed, or it never was (CONTRACTS.md section 6.2).
+                if let handle = watches[terminalID]?.handle { handles[handle] = nil }
+                watches[terminalID] = nil
+                emit.yield(.terminalClosed(terminalID: terminalID))
+            } else {
+                streamFailed(terminalID, error.error)
+            }
+        case .speedProbe(let probe):
+            echo(probe)
+        case .goodbye:
+            closeTransport()
+        case .welcome, .reject, nil:
+            break
+        // Part 7: frames of the handshake and of a pairing. After `welcome`
+        // they mean nothing, on a token or a keyed connection (CONTRACTS-7.md 2.5).
+        case .keyChallenge, .pairPending, .pairResult:
+            break
+        }
+    }
+
+    private func terminal(for handle: UInt32) -> String? {
+        UInt16(exactly: handle).flatMap { handles[$0] }
+    }
+
+    private func chat(for handle: UInt32) -> String? {
+        UInt16(exactly: handle).flatMap { chatHandles[$0] }
+    }
+
+    /// `stream_error` for the stream of a chat. A notice that does not end
+    /// the stream is for input, and a chat has none: it is dropped.
+    private func chatStreamError(_ chatID: String, _ error: BNStreamError) {
+        guard error.ended else { return }
+        if let handle = chats[chatID]?.handle { chatHandles[handle] = nil }
+        chats[chatID]?.handle = nil
+        if error.error.code == .notFound { chats[chatID] = nil } else { chatBehind(chatID) }
+        // ponytail: a stream that the host ended with another error (it could
+        // not read the journal) stays behind until the next connection. If
+        // such faults pass by themselves, subscribe again one time, as a
+        // terminal does.
+        emitChat.yield(.streamFailed(chatID: chatID, code: error.error.code, message: error.error.message))
+    }
+
+    /// The host ended a terminal stream with an error that does not say that
+    /// the terminal is gone: a fault of its sender (`INTERNAL`), or a
+    /// subscribe that it refused (`INVALID_ARGUMENT`). The terminal stays
+    /// watched, the app is told, and one new subscribe goes out.
+    private func streamFailed(_ terminalID: String, _ error: BNError) {
+        streamEnded(terminalID)
+        emit.yield(.terminalStreamFailed(terminalID: terminalID, code: error.code, message: error.message))
+        // ponytail: one new subscribe for each time that the stream was
+        // current, so a host that fails every subscribe is not asked in a
+        // loop. A stream that fails two times in a row stays behind until the
+        // next connection. If hosts show faults that pass after a while, give
+        // a stream the waits of `reconnectDelays`, as the connection has.
+        guard watches[terminalID]?.subscribedAfterFailure == false else { return }
+        watches[terminalID]?.subscribedAfterFailure = true
+        let (current, wait) = (generation, timing.reconnectDelays.first ?? 0)
+        Task {
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            self.subscribeAfterFailure(terminalID, generation: current)
+        }
+    }
+
+    /// Only on the connection of the failure, and only when the terminal is
+    /// still watched and nothing subscribed it in the meantime.
+    private func subscribeAfterFailure(_ terminalID: String, generation current: Int) {
+        guard current == generation, state == .ready, let watch = watches[terminalID], watch.handle == nil else { return }
+        subscribe(terminalID)
+    }
+
+    /// `resume_reset` for a terminal: the copy is dropped, and no position
+    /// holds until every snapshot byte arrived (CONTRACTS.md section 6.3).
+    private func terminalReset(_ terminalID: String, epoch: UInt32, _ terminal: BNTerminalReset) {
+        guard var watch = watches[terminalID] else { return }
+        // Input that was typed for the old process never reaches the new one.
+        // The last epoch that this client saw counts, not the cursor: a
+        // snapshot that was cut leaves no cursor, and the keys are still old.
+        if let old = watch.lastEpoch, old != epoch {
+            let dropped = watch.input.dropAll()
+            if dropped > 0 {
+                emit.yield(.notice(terminalID: terminalID, text: "\(dropped == 1 ? "1 key was" : "\(dropped) keys were") not sent: the terminal has a new process."))
+            }
+        }
+        watch.lastEpoch = epoch
+        watch.cursor = nil
+        watch.deltaTo = nil
+        watch.afterSnapshot = TermCursor(epoch: epoch, offset: terminal.offset)
+        watch.snapshotLeft = terminal.snapshotBytes
+        watch.snapshotSeen = 0
+        let empty = terminal.snapshotBytes == 0
+        if empty {
+            watch.cursor = watch.afterSnapshot
+            watch.afterSnapshot = nil
+        }
+        watches[terminalID] = watch
+        if !watch.catchingUp {
+            watches[terminalID]?.catchingUp = true
+            emit.yield(.terminalCatchingUp(terminalID: terminalID, true))
+        }
+        emit.yield(.terminalReset(terminalID: terminalID, cols: Int(terminal.cols), rows: Int(terminal.rows)))
+        if empty { becameCurrent(terminalID) }
+    }
+
+    /// A clock in seconds that never goes back.
+    private static func now() -> TimeInterval {
+        ProcessInfo.processInfo.systemUptime
+    }
+}
+
+/// The count of the terminal output that a connection read and that the
+/// reader of its events did not take yet, and the place where the read loop
+/// waits while that count is over `Limits.clientOutputHeldBytes`.
+private final class OutputHold: Sendable {
+    private struct State {
+        var held = 0
+        var pauses = 0
+        var waiter: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func add(_ count: Int) {
+        state.withLock { $0.held += count }
+    }
+
+    func taken(_ count: Int) {
+        let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.held -= count
+            guard state.held <= Limits.clientOutputHeldBytes else { return nil }
+            defer { state.waiter = nil }
+            return state.waiter
+        }
+        waiter?.resume()
+    }
+
+    /// Returns at once while the count is at or under the limit. Above it,
+    /// returns when the reader took enough, or at `release`. The read loop
+    /// reads one frame between two calls, so the count is never more than
+    /// the limit plus one frame.
+    func untilUnderLimit() async {
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            let wait = state.withLock { state -> Bool in
+                guard state.held > Limits.clientOutputHeldBytes else { return false }
+                state.pauses += 1
+                state.waiter = waiter
+                return true
+            }
+            if !wait { waiter.resume() }
+        }
+    }
+
+    /// Lets a read loop that waits go on, whatever the count is: `stop`.
+    func release() {
+        state.withLock { state -> CheckedContinuation<Void, Never>? in
+            defer { state.waiter = nil }
+            return state.waiter
+        }?.resume()
+    }
+
+    /// True while the read loop waits.
+    var isPaused: Bool { state.withLock { $0.waiter != nil } }
+
+    /// How many times the read loop had to wait. A ping timer compares two
+    /// values: a read loop that waited in between cannot have seen the pong.
+    var pauses: Int { state.withLock { $0.pauses } }
+}
+
+/// Hands the events to their one reader. When the reader asks for the next
+/// event, it is done with the one before: its bytes are taken.
+///
+/// Unchecked: `events` has one reader, and only the task of that reader
+/// comes here, one call after the other.
+private final class EventTaker: @unchecked Sendable {
+    private var iterator: AsyncStream<ConnectionEvent>.Iterator
+    private let hold: OutputHold
+    private var lastOutput = 0
+
+    init(_ events: AsyncStream<ConnectionEvent>, hold: OutputHold) {
+        iterator = events.makeAsyncIterator()
+        self.hold = hold
+    }
+
+    func next() async -> ConnectionEvent? {
+        if lastOutput > 0 {
+            hold.taken(lastOutput)
+            lastOutput = 0
+        }
+        let event = await iterator.next()
+        if case .terminalOutput(_, let bytes) = event { lastOutput = bytes.count }
+        return event
+    }
+}

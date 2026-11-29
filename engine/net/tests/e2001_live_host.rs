@@ -3,23 +3,23 @@
 //! and tests its own link. Ignored: it needs a host and a device token.
 //!
 //! ```text
-//! PITWALL_LIVE_HOST_URL=ws://100.86.226.24:7434/v1/socket \
-//! PITWALL_LIVE_DEVICE=<id> PITWALL_LIVE_TOKEN=<token> PITWALL_LIVE_ADDRESS=<this Mac's tailnet address> \
-//! cargo test -p pitwall-net --test e2001_live_host -- --ignored --nocapture
+//! BASTION_LIVE_HOST_URL=ws://100.86.226.24:7434/v1/socket \
+//! BASTION_LIVE_DEVICE=<id> BASTION_LIVE_TOKEN=<token> BASTION_LIVE_ADDRESS=<this Mac's tailnet address> \
+//! cargo test -p bastion-net --test e2001_live_host -- --ignored --nocapture
 //! ```
 
 use std::time::Duration;
 
+use bastion_net::carrier::{CarrierRx, CarrierTx};
+use bastion_net::client;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+use bastion_protocol::pb;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
 use bytes::Bytes;
-use pitwall_net::carrier::{CarrierRx, CarrierTx};
-use pitwall_net::client;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
 use tokio::sync::mpsc;
 
 fn env(name: &str) -> String {
@@ -37,13 +37,13 @@ fn mbit(bps: u64) -> f64 {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a real host on the tailnet and a device token"]
 async fn e2001_live_a_real_host_tests_this_mac() {
-    let (mut rx, mut tx) = client::dial_ws(&env("PITWALL_LIVE_HOST_URL")).await.expect("dial");
+    let (mut rx, mut tx) = client::dial_ws(&env("BASTION_LIVE_HOST_URL")).await.expect("dial");
     let hello = FromClient::Hello(pb::Hello {
         protocol: 2,
         protocol_min: 1,
-        build: pitwall_core::BUILD.into(),
-        device_id: env("PITWALL_LIVE_DEVICE"),
-        token: env("PITWALL_LIVE_TOKEN"),
+        build: bastion_core::BUILD.into(),
+        device_id: env("BASTION_LIVE_DEVICE"),
+        token: env("BASTION_LIVE_TOKEN"),
         session_id: new_id(),
         echoes: true,
         ..Default::default()
@@ -120,7 +120,7 @@ async fn e2001_live_a_real_host_tests_this_mac() {
             device.testable
         );
     }
-    let me = env("PITWALL_LIVE_ADDRESS");
+    let me = env("BASTION_LIVE_ADDRESS");
     let mine = tailnet.devices.iter().find(|d| d.address == me).expect("this Mac is in the list");
     assert!(mine.testable, "this connection asked for probes");
 

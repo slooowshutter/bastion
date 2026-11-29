@@ -7,15 +7,15 @@ mod support;
 
 use std::os::unix::fs::PermissionsExt;
 
-use pitwall_core::limits::{VAULT_KEYS_MAX, VAULT_NAME_MAX_BYTES, VAULT_VALUE_MAX_BYTES};
-use pitwall_net::devices::{DeviceStore, PairedDevice};
-use pitwall_protocol::ids::{is_valid_id, new_id};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_term::registry::Caller;
-use pitwall_work::talk::TalkSetup;
+use bastion_core::limits::{VAULT_KEYS_MAX, VAULT_NAME_MAX_BYTES, VAULT_VALUE_MAX_BYTES};
+use bastion_net::devices::{DeviceStore, PairedDevice};
+use bastion_protocol::ids::{is_valid_id, new_id};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_term::registry::Caller;
+use bastion_work::talk::TalkSetup;
 use serde_json::{Value, json};
 use support::http::{HttpServer, Reply};
 use support::{P4World, app, cli, connection, local_app, log_capture, log_text};
@@ -29,8 +29,8 @@ const NAME_TAKEN: &str = "A key with this name is in the Vault.";
 const FULL: &str = "The Vault is full.";
 const NOT_IN_VAULT: &str = "This key is not in the Vault.";
 const NOT_ON_A_MAC: &str = "Do this from Bastion on a Mac.";
-const NO_AGENT: &str = "Voice has no agent on this host yet. Run: pitwall voice key --agent <agent_id>";
-const VOICE_OFF: &str = "Voice is off on this host. Run: pitwall voice key";
+const NO_AGENT: &str = "Voice has no agent on this host yet. Run: bastion voice key --agent <agent_id>";
+const VOICE_OFF: &str = "Voice is off on this host. Run: bastion voice key";
 
 /// The Mac app: a token device of the host's `devices.json` (CONTRACTS-8.md
 /// 3.2, an approver that is not `cli`), here over the tailnet.
@@ -59,7 +59,7 @@ fn phone(w: &P4World) -> Caller {
             kind: pb::DeviceKind::Phone,
             public_key: [vec![4u8], vec![7u8; 64]].concat(),
             paired_ms: 1_794_400_000_000,
-            approved_by: pitwall_net::devices::CLI_DEVICE_ID.into(),
+            approved_by: bastion_net::devices::CLI_DEVICE_ID.into(),
         })
         .expect("a keyed device");
     Caller {
@@ -117,7 +117,7 @@ fn vault_json(w: &P4World) -> Value {
     serde_json::from_slice(&std::fs::read(w.paths().vault_file()).expect("vault.json")).expect("JSON")
 }
 
-/// The voice file that the tool writes: `pitwall voice key --agent agent_test`.
+/// The voice file that the tool writes: `bastion voice key --agent agent_test`.
 async fn voice_key_by_the_tool(w: &P4World, api_key: &str) {
     let body = Body::SetVoiceKey(pb::SetVoiceKey {
         api_key: api_key.into(),
@@ -692,11 +692,11 @@ fn e1803_the_three_commands_need_protocol_2() {
             command_id: new_id(),
             body: Some(body),
         };
-        let error = pitwall_net::version::check_command(1, &command).expect_err("version 1");
+        let error = bastion_net::version::check_command(1, &command).expect_err("version 1");
         assert_eq!(
             (error.code, error.message.as_str()),
             (ErrorCode::InvalidArgument, "This command needs protocol 2.")
         );
-        assert!(pitwall_net::version::check_command(2, &command).is_ok());
+        assert!(bastion_net::version::check_command(2, &command).is_ok());
     }
 }

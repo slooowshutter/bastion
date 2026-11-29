@@ -9,14 +9,14 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::{CHATS_MAX, RUN_AGENT_RESULT_MAX_BYTES, SUBAGENT_MODEL_MAX_BYTES};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{ApprovalOption, ErrorCode, ToolState, TurnStatus};
-use pitwall_term::registry::{Caller, Upper};
-use pitwall_work::engine::Waits;
+use bastion_core::limits::{CHATS_MAX, RUN_AGENT_RESULT_MAX_BYTES, SUBAGENT_MODEL_MAX_BYTES};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{ApprovalOption, ErrorCode, ToolState, TurnStatus};
+use bastion_term::registry::{Caller, Upper};
+use bastion_work::engine::Waits;
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, cancelled, in_turn, mcp, result_text, short_waits, tools_call};
 
@@ -222,8 +222,8 @@ async fn e414_nested_chat_made_and_result_returned() {
             assert!(Instant::now() < deadline, "no engine question");
             tokio::time::sleep(Duration::from_millis(30)).await;
         };
-        assert_eq!((asked.title.as_str(), asked.server.as_str()), ("Run another agent", "pitwall"));
-        assert_eq!(asked.tool_name, "mcp__pitwall__run_agent");
+        assert_eq!((asked.title.as_str(), asked.server.as_str()), ("Run another agent", "bastion"));
+        assert_eq!(asked.tool_name, "mcp__bastion__run_agent");
         assert!(n.nested().is_empty(), "the chat was made before the answer");
         let answer = Body::AnswerApproval(pb::AnswerApproval {
             chat_id: n.parent.clone(),
@@ -533,7 +533,7 @@ async fn e414_lock_released_on_every_path() {
     });
     assert_eq!(reply, None);
     works(6).await;
-    // The end of the `pitwall mcp` connection.
+    // The end of the `bastion mcp` connection.
     let caller = mcp();
     let (reply, ()) = tokio::join!(run_agent(&n.w, &caller, &n.parent, json!(7), task("claude", "slow")), async {
         let deadline = Instant::now() + PATIENCE;
@@ -619,13 +619,13 @@ async fn e414_a_failed_start_leaves_no_prompt() {
 /// last notice of the journal, also one from before the turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn e414_a_notice_before_the_turn_is_no_detail() {
-    use pitwall_core::limits::{SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_MAX};
+    use bastion_core::limits::{SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_MAX};
     let n = Nest::new(true).await;
     let organization = n.w.organization();
     // Sub-agents too large for one command line: each start warns.
     for k in 0..SUBAGENTS_MAX {
         let subagent = pb::SubAgent {
-            subagent_id: pitwall_protocol::ids::new_id(),
+            subagent_id: bastion_protocol::ids::new_id(),
             organization_id: organization.clone(),
             name: format!("agent{k}"),
             family: "claude".to_string(),

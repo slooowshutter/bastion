@@ -52,7 +52,7 @@ const fontVariables = [
     .join(" ");
 
 export const metadata: Metadata = {
-    title: "Pitwall IDE, 20 designs",
+    title: "Bastion IDE, 20 designs",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

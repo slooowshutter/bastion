@@ -14,4 +14,4 @@ Contract: `CONTRACTS-22.md`. Owner's words: `notes/2026-11-27-owner-notes-home-s
 | 2 | A2207 | Home's Overview in the Notion layout | merged |
 | 2 | A2208 | Code colors | merged |
 
-Build folders: `~/pitwall-build/p22-look/<card>`. Swift lock: `/tmp/p22-swift.lock`.
+Build folders: `~/bastion-build/p22-look/<card>`. Swift lock: `/tmp/p22-swift.lock`.

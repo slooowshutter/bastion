@@ -10,7 +10,7 @@ You write the contract of part 4, as the leads wrote `CONTRACTS-3.md`, `CONTRACT
 2. `PLAN.md` section 4, "Part 4: tools, MCP and sub-agents", the table "What you can swap", and "A tool that runs a command on the Mac in front of you".
 3. `ARCHITECTURE.md` section 19 (tool profile, the tool hub, tools panel, sub-agents, "A sub-agent on another agent"), section 11 (security), and every other place that names the device tool or the hub.
 4. `CONTRACTS.md` (the base: frames, commands, errors, limits, paths), `CONTRACTS-3.md` (sessions, approvals section 8, the store, the start of a Claude process 6.2, the tool hub section 16, decisions), `CONTRACTS-5.md` (the agent registry, the hub entry of Codex and OpenCode, decision 11 and the table near "Off (5.8)": the owner's MCP servers are off in Codex and OpenCode chats because a hub tool ran there with no question), `CONTRACTS-6.md` (as an example of the form: decisions, limits, cards).
-5. `proto/` (the schema), `engine/` (the crates `agent`, `core`, `store`, `cli`, the hub in the engine), `apple/PitwallKit` and `apple/MacApp` only as far as you need the real names.
+5. `proto/` (the schema), `engine/` (the crates `agent`, `core`, `store`, `cli`, the hub in the engine), `apple/BastionKit` and `apple/MacApp` only as far as you need the real names.
 6. `docs/TODO.md` lines that name part 4, the device tool, or "protected store" (background only: build nothing else from that file).
 7. `design/` for the look of design 15 (the tools panel is a new view in that style).
 

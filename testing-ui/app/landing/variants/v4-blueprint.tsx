@@ -204,7 +204,7 @@ function partBefore(chapter: Chapter, beatIndex: number): { part: Rect; pad: num
         if (!beat.focus || beat.word || beat.focus.startsWith("text")) continue;
         try {
             const [inner, outer] = beat.focus.split(" ^ ");
-            const found = document.querySelector<HTMLIFrameElement>("iframe[title='Pitwall, live']")?.contentDocument?.querySelector<HTMLElement>(inner);
+            const found = document.querySelector<HTMLIFrameElement>("iframe[title='Bastion, live']")?.contentDocument?.querySelector<HTMLElement>(inner);
             const box = (found && outer ? found.closest<HTMLElement>(outer) : found)?.getBoundingClientRect();
             if (!box || box.width <= 0) return null;
             const pad = beat.pad ?? 16;
@@ -656,7 +656,7 @@ function Annotations() {
         const shown = tour.shown.get();
         if (shown.w < 2) return;
         // The camera's real zoom, from the transform the engine puts on the app.
-        if (!world.current?.isConnected) world.current = document.querySelector<HTMLElement>("iframe[title='Pitwall, live']")?.parentElement ?? null;
+        if (!world.current?.isConnected) world.current = document.querySelector<HTMLElement>("iframe[title='Bastion, live']")?.parentElement ?? null;
         const transform = world.current?.style.transform ?? "";
         const zoom = Number(/scale\(([^)]+)\)/.exec(transform)?.[1]) || 1;
         const time = performance.now();

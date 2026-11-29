@@ -1,7 +1,7 @@
 # E805 check (move_pack.rs, diff 9137dbfb..1d6180fa)
 
 Scope: only `engine/work/src/move_pack.rs` changed. No acceptance test changed, no manifest or lock file touched, no new dependency, no `not_built("E805")` left, no `unwrap`/`expect` outside `mod tests`, no async code. The 8 unit tests that the card asks for are there.
-Run: `cd engine && cargo test -p pitwall-work e805_`, once, in the foreground. It ended with no failure. cargo stops at the first test binary that fails, and the binaries after `e805_move_pack` ran and passed. I kept only the last lines of the output, so I did not see the line of each test.
+Run: `cd engine && cargo test -p bastion-work e805_`, once, in the foreground. It ended with no failure. cargo stops at the first test binary that fails, and the binaries after `e805_move_pack` ran and passed. I kept only the last lines of the output, so I did not see the line of each test.
 
 Counts: 0 blocker, 2 major, 5 minor.
 

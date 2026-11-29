@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use pitwall_store::{SCHEMA_VERSION, Store, StoreError};
+use bastion_store::{SCHEMA_VERSION, Store, StoreError};
 use rusqlite::Connection;
 
 /// The files of `MIGRATIONS`, in its order (the order of the merges).
@@ -117,7 +117,7 @@ fn newer(path: &Path, later: &[(&str, bool)]) {
         .expect("set");
 }
 
-fn refused(result: pitwall_store::Result<Store>) -> (u32, u32, String) {
+fn refused(result: bastion_store::Result<Store>) -> (u32, u32, String) {
     match result {
         Err(error @ StoreError::Newer { found, known, .. }) => (found, known, error.to_string()),
         Err(other) => panic!("another error: {other}"),
@@ -128,7 +128,7 @@ fn refused(result: pitwall_store::Result<Store>) -> (u32, u32, String) {
 #[test]
 fn e1902_each_migration_that_runs_writes_its_row() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     drop(Store::open(&path, 4_000).expect("open"));
 
     let rows = rows(&path);
@@ -137,7 +137,7 @@ fn e1902_each_migration_that_runs_writes_its_row() {
         assert_eq!(row.version, version);
         assert_eq!(row.file, file);
         assert_eq!(row.additive, 1, "{file} only adds");
-        assert_eq!(row.build, pitwall_core::BUILD);
+        assert_eq!(row.build, bastion_core::BUILD);
         assert_eq!(row.ran_ms, 4_000);
         assert_eq!(row.sha256.len(), 64);
     }
@@ -152,7 +152,7 @@ fn e1902_each_migration_that_runs_writes_its_row() {
 fn e1902_the_versions_that_ran_before_the_record_are_filled_in() {
     // An up-to-date database of a build before this card.
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     old_database(&path, FILES.len());
     assert!(!has_table(&path, "schema_migrations"));
     drop(Store::open(&path, 4_000).expect("open"));
@@ -168,7 +168,7 @@ fn e1902_the_versions_that_ran_before_the_record_are_filled_in() {
 
     // A database of version 9: rows 1 to 9 are filled in, the others ran now.
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     old_database(&path, 9);
     drop(Store::open(&path, 6_000).expect("open"));
     let all = rows(&path);
@@ -177,7 +177,7 @@ fn e1902_the_versions_that_ran_before_the_record_are_filled_in() {
         let (build, ran_ms) = if row.version <= 9 {
             ("unknown", 0)
         } else {
-            (pitwall_core::BUILD, 6_000)
+            (bastion_core::BUILD, 6_000)
         };
         assert_eq!((row.build.as_str(), row.ran_ms), (build, ran_ms), "{row:?}");
     }
@@ -186,7 +186,7 @@ fn e1902_the_versions_that_ran_before_the_record_are_filled_in() {
 #[test]
 fn e1902_a_migration_that_fails_leaves_no_row() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let last = FILES.len();
     old_database(&path, last - 1);
     // The last file (to-do 23, merged after part 17) adds the column
@@ -210,7 +210,7 @@ fn e1902_a_migration_that_fails_leaves_no_row() {
 #[test]
 fn e1902_an_older_build_uses_a_newer_store_that_only_adds() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     newer(&path, &[("0015_later.sql", true), ("0016_more.sql", true)]);
     // A newer column of an old table, with its default.
     let conn = Connection::open(&path).expect("raw");
@@ -253,10 +253,10 @@ fn e1902_an_older_build_uses_a_newer_store_that_only_adds() {
 #[test]
 fn e1902_a_newer_store_that_does_not_only_add_is_refused() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     newer(&path, &[("0015_later.sql", true), ("0016_drop.sql", false)]);
     for version in [12, 13] {
-        std::fs::write(dir.path().join(format!("pitwall.db.v{version}.bak")), b"old").expect("a backup");
+        std::fs::write(dir.path().join(format!("bastion.db.v{version}.bak")), b"old").expect("a backup");
     }
     let before = rows(&path);
     let found = SCHEMA_VERSION + 2;
@@ -267,7 +267,7 @@ fn e1902_a_newer_store_that_does_not_only_add_is_refused() {
         format!("the store has version {found}"),
         format!("this build knows version {SCHEMA_VERSION}"),
         format!("version {found} (0016_drop.sql) does not only add"),
-        "The backups beside it: pitwall.db.v12.bak, pitwall.db.v13.bak.".to_string(),
+        "The backups beside it: bastion.db.v12.bak, bastion.db.v13.bak.".to_string(),
     ] {
         assert!(text.contains(&part), "{part:?} is not in {text:?}");
     }
@@ -282,7 +282,7 @@ fn e1902_a_newer_store_that_does_not_only_add_is_refused() {
 fn e1902_a_newer_version_with_no_row_is_refused() {
     // The next version, and no row for it.
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     newer(&path, &[]);
     Connection::open(&path)
         .expect("raw")
@@ -296,7 +296,7 @@ fn e1902_a_newer_version_with_no_row_is_refused() {
 
     // A gap: rows for the next version and the third, none for the second.
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     newer(&path, &[("0015_a.sql", true), ("0016_b.sql", true), ("0017_c.sql", true)]);
     Connection::open(&path)
         .expect("raw")
@@ -310,7 +310,7 @@ fn e1902_a_newer_version_with_no_row_is_refused() {
 #[test]
 fn e1902_a_newer_store_with_no_record_at_all_is_refused_and_not_changed() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let conn = Connection::open(&path).expect("raw");
     conn.execute_batch("CREATE TABLE t (x TEXT);").expect("a table");
     conn.pragma_update(None, "user_version", SCHEMA_VERSION + 6).expect("set");
@@ -326,7 +326,7 @@ fn e1902_a_newer_store_with_no_record_at_all_is_refused_and_not_changed() {
 #[test]
 fn e1902_a_failed_check_after_the_migration_puts_the_backup_back() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     old_database(&path, 2);
     // A project of an organization that is not there: foreign_key_check
     // fails after the migration.
@@ -346,15 +346,15 @@ fn e1902_a_failed_check_after_the_migration_puts_the_backup_back() {
     };
     for part in [
         "foreign_key_check: a row of project points to a missing row of organization",
-        "The backup pitwall.db.v2.bak was put back: the store has version 2 again.",
+        "The backup bastion.db.v2.bak was put back: the store has version 2 again.",
     ] {
         assert!(text.contains(part), "{part:?} is not in {text:?}");
     }
     // The file is the backup: version 2, its rows, no record table, and no
     // file of the failed migration beside it.
-    assert!(!dir.path().join("pitwall.db-wal").exists());
-    assert!(!dir.path().join("pitwall.db.restore").exists());
-    assert!(dir.path().join("pitwall.db.v2.bak").exists(), "the backup stays");
+    assert!(!dir.path().join("bastion.db-wal").exists());
+    assert!(!dir.path().join("bastion.db.restore").exists());
+    assert!(dir.path().join("bastion.db.v2.bak").exists(), "the backup stays");
     assert_eq!(version_of(&path), 2);
     assert!(!has_table(&path, "schema_migrations"));
     assert!(!has_table(&path, "push_target"), "a table of a later file");
@@ -373,14 +373,14 @@ fn e1902_a_failed_check_after_the_migration_puts_the_backup_back() {
     assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
 }
 
-/// Review fix: `pitwall chat rebuild-usage` may run beside an engine, so it
+/// Review fix: `bastion chat rebuild-usage` may run beside an engine, so it
 /// opens the store only at the version of its own build. Older or newer
 /// (even a newer one that only adds), it is refused and left as it was: no
 /// migration, no record table, no backup. A missing file is not made.
 #[test]
 fn e1902_a_tool_beside_the_engine_opens_only_a_store_of_its_own_version() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let refused = |result: pitwall_store::Result<Store>| match result {
+    let refused = |result: bastion_store::Result<Store>| match result {
         Err(error @ StoreError::Refused(_)) => error.to_string(),
         Err(other) => panic!("another error: {other}"),
         Ok(_) => panic!("the open must be refused"),

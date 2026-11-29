@@ -1,5 +1,5 @@
 #!/bin/bash
-# Deletes old build output in the card folders under ~/pitwall-build: the Rust
+# Deletes old build output in the card folders under ~/bastion-build: the Rust
 # `engine/target` and the Swift `.build/*-apple-macosx` of each folder. Both
 # build again offline, in the sandbox: the crates of `.cargo-home` and the
 # package checkouts of `.build` stay, and so do the code and the git history.
@@ -13,7 +13,7 @@
 #   scripts/sweep-caches.sh [--dry-run]
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
-base="$HOME/pitwall-build"
+base="$HOME/bastion-build"
 dry=0; [ "${1:-}" = --dry-run ] && dry=1
 before="$(df -k "$base" | awk 'NR==2 {print $4}')"
 

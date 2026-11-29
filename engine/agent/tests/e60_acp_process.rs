@@ -6,7 +6,7 @@
 //! for a wait, started by the process driver (`claude/driver.rs`,
 //! `AgentProcess::start_command`) with the environment of the test (the
 //! rule of the variables of the engine is `agent_check::chat_env` of
-//! `pitwall-work`, tested there). The test plays the session manager: every line
+//! `bastion-work`, tested there). The test plays the session manager: every line
 //! in both directions goes to the ACP decoder (E52) in its order, with the
 //! notes `process`, `prompt`, `turn`, `approval` and `exit`, and the events
 //! are read from it.
@@ -16,14 +16,14 @@ mod replay;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use pitwall_agent::acp::process::{self, CHOOSE_MODEL, Configured, Conversation, OutputError, RETRY, Setup, Step, Waits};
-use pitwall_agent::acp::wire::{self, Block};
-use pitwall_agent::claude::driver::{AgentProcess, Output};
-use pitwall_agent::decode::AgentKind;
-use pitwall_agent::journal::Source;
-use pitwall_agent::notes;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_agent::acp::process::{self, CHOOSE_MODEL, Configured, Conversation, OutputError, RETRY, Setup, Step, Waits};
+use bastion_agent::acp::wire::{self, Block};
+use bastion_agent::claude::driver::{AgentProcess, Output};
+use bastion_agent::decode::AgentKind;
+use bastion_agent::journal::Source;
+use bastion_agent::notes;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use replay::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -74,7 +74,7 @@ fn stand_in(mode: &str) -> Vec<String> {
 
 /// The environment of the test: its `PATH` finds `python3`. What the
 /// engine gives an ACP agent is the list of `agent_check::chat_env` of
-/// `pitwall-work`, whose tests hold the rule (E61 round 2, item 6).
+/// `bastion-work`, whose tests hold the rule (E61 round 2, item 6).
 fn env() -> Vec<(String, String)> {
     std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
@@ -86,7 +86,7 @@ fn waits() -> Waits {
 }
 
 fn hub(chat: &str) -> Value {
-    wire::hub_server("/opt/pitwall/bin/pitwall", "/tmp/pitwall-root", chat)
+    wire::hub_server("/opt/bastion/bin/bastion", "/tmp/bastion-root", chat)
 }
 
 /// A chat with one process of an ACP agent, as the session manager runs it.
@@ -573,15 +573,15 @@ async fn e60_hub_resume_the_hub_tool_then_a_resume_in_a_second_process() {
     let mut chat = recorded_chat(&dir, "hub-resume").await;
     assert_eq!(
         chat.sent[1]["params"]["mcpServers"],
-        json!([{"name":"pitwall","command":"/opt/pitwall/bin/pitwall",
-                "args":["--root","/tmp/pitwall-root","mcp","--chat","chat-1"],"env":[]}])
+        json!([{"name":"bastion","command":"/opt/bastion/bin/bastion",
+                "args":["--root","/tmp/bastion-root","mcp","--chat","chat-1"],"env":[]}])
     );
     let prompts = recorded_prompts("hub-resume", 1);
     chat.prompt(&prompts[0]).await;
     chat.turn_ends().await;
     let calls = chat.calls();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].name, "mcp__pitwall__workspace_info");
+    assert_eq!(calls[0].name, "mcp__bastion__workspace_info");
     assert_eq!(calls[0].tool_kind(), pb::ToolKind::Mcp);
     assert_eq!(calls[0].status(), pb::ToolStatus::Completed);
     assert!(

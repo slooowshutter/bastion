@@ -7,8 +7,8 @@
 //! The day of a post or an idea is read here, in the time zone of the host
 //! (SQLite `localtime`, as `find_ideas` does), as `dd mm yyyy`.
 
-use pitwall_core::limits::ASKS_LIST_MAX;
-use pitwall_protocol::pb;
+use bastion_core::limits::ASKS_LIST_MAX;
+use bastion_protocol::pb;
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Result, Store, StoreError};

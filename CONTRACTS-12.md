@@ -1,6 +1,6 @@
-# Pitwall: contract of part 12, the start of a chat shown step by step and fully logged
+# Bastion: contract of part 12, the start of a chat shown step by step and fully logged
 
-Date: 22 Nov 2026, first version, by the lead of part 12. (First written as part 11; renamed the same day because the voice agent version 2 of another workspace took part 11, its card IDs, its protocol numbers and migration 0009.) The owner's ask is `docs/TODO.md` section 81, the owner's words in `notes/2026-11-22-owner-notes-claude-start.md` (cs-1 to cs-6). This file and `proto/pitwall/v1/pitwall.proto` (the block "part 12") are the contract. The visible texts say Bastion; the code, the paths and the wire keep the name Pitwall.
+Date: 22 Nov 2026, first version, by the lead of part 12. (First written as part 11; renamed the same day because the voice agent version 2 of another workspace took part 11, its card IDs, its protocol numbers and migration 0009.) The owner's ask is `docs/TODO.md` section 81, the owner's words in `notes/2026-11-22-owner-notes-claude-start.md` (cs-1 to cs-6). This file and `proto/bastion/v1/bastion.proto` (the block "part 12") are the contract. The visible texts say Bastion; the code, the paths and the wire keep the name Bastion.
 
 **What it builds.** When the first prompt of a chat starts the agent, the chat shows the steps of the start live, with the time of each, instead of a spinner: prepare the workspace, start Claude, its startup hooks, the checkpoint, its MCP servers, the first reply. The engine times each step, keeps Claude's own debug file of the start, stores one row per start, logs one line per start, and the CLI prints them. A login that expired is an error with a "Log in" button, not a turn that completed.
 
@@ -12,7 +12,7 @@ Date: 22 Nov 2026, first version, by the lead of part 12. (First written as part
 
 ## 1. Limits
 
-Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Sources/PitwallKit/Limits.swift` (by the lead).
+Written once in `engine/core/src/limits.rs` and once in `apple/BastionKit/Sources/BastionKit/Limits.swift` (by the lead).
 
 | Name | Value | For |
 |---|---|---|
@@ -131,9 +131,9 @@ CREATE INDEX chat_start_by_started ON chat_start (started_ms DESC);
 
 ## 6. CLI (E1201)
 
-- `pitwall chat timings <chat>`: one row per start of the chat, oldest first: the start time, each step's seconds with one decimal (empty when none), the total, the MCP counts, the outcome. From `list_chat_starts`.
-- `pitwall starts [--last <n>]` (default 20, at most `CHAT_STARTS_LIST_MAX`): the last `<n>` starts of the host, sorted slowest first: chat, start time, total, slowest step, MCP counts. From `list_chat_starts` with an empty `chat_id`.
-- `pitwall chat raw` prints the time of each record (`ts_ms` as local time with milliseconds) before its source. It still needs no running engine.
+- `bastion chat timings <chat>`: one row per start of the chat, oldest first: the start time, each step's seconds with one decimal (empty when none), the total, the MCP counts, the outcome. From `list_chat_starts`.
+- `bastion starts [--last <n>]` (default 20, at most `CHAT_STARTS_LIST_MAX`): the last `<n>` starts of the host, sorted slowest first: chat, start time, total, slowest step, MCP counts. From `list_chat_starts` with an empty `chat_id`.
+- `bastion chat raw` prints the time of each record (`ts_ms` as local time with milliseconds) before its source. It still needs no running engine.
 
 ## 7. A login that failed is an error (E1201)
 
@@ -146,7 +146,7 @@ Recorded on host 14 on 21 Nov (`tests/fixtures/claude-stream/auth-expired.frames
 
 ## 8. The Mac app (A1201)
 
-The working row of a Claude chat (`apple/PitwallKit/Sources/PitwallKit/Chat/ChatRows.swift`, `WorkingRow`: "Starting Claude" and "Working") becomes the steps of the start while a start runs, and one line in the transcript after it.
+The working row of a Claude chat (`apple/BastionKit/Sources/BastionKit/Chat/ChatRows.swift`, `WorkingRow`: "Starting Claude" and "Working") becomes the steps of the start while a start runs, and one line in the transcript after it.
 
 1. **Collapsed** (the default): the spinner, the label of the current step (2.2 "Shown as"), its time counting live, a chevron at the right: `◌ Connecting MCP servers · 12 s` (the `mcp` step reads "Connecting MCP servers" while it runs).
 2. **Expanded**: the six steps, each with ✓ (done), the spinner (running), ✕ (failed) or ○ (pending), its label, and its time at the right. `spawn` shows the version ("Start Claude 2.1.330"). `hooks` shows "5/5" (done of all) and its children: each hook with its time; the hooks under 1 s are folded into one row with the names joined by " · " and the largest time. `mcp` shows the counts ("2 connected · 34 need sign-in · 16 failed") and its children grouped by status, the groups `failed` and `needs_auth` closed at first, with "Show all <n>". `first_reply` shows its retries.
@@ -157,7 +157,7 @@ The working row of a Claude chat (`apple/PitwallKit/Sources/PitwallKit/Chat/Chat
 7. **No blank chat.** From the first transient `start_steps` (`prepare` running) the row shows "Preparing workspace". The row of a Codex or ACP chat stays as today.
 8. **The notice with the action `login`** shows in red with a button "Log in" that does what the agents page's log in does for that agent and host (the existing action, never a new flow).
 9. **Signposts.** `OSSignposter` intervals (subsystem the app's bundle ID, category `chat`): `send` from the Send click to the `prompt` event of that prompt, and `firstRow` from the Send click to the first row of the reply drawn (docs/TODO.md section 48).
-10. **Fixtures and pictures.** The `--fixture` data gets one chat in each state: collapsed while MCP servers connect, expanded while they connect, finished (the folded line), the auth error, and the prepare step. `PitwallApp --fixture --screenshot` makes a picture of each (the way the app's other fixture pictures are made), in `graphite` and one light theme, checked by the builder before the report.
+10. **Fixtures and pictures.** The `--fixture` data gets one chat in each state: collapsed while MCP servers connect, expanded while they connect, finished (the folded line), the auth error, and the prepare step. `BastionApp --fixture --screenshot` makes a picture of each (the way the app's other fixture pictures are made), in `graphite` and one light theme, checked by the builder before the report.
 11. Tests with the prefix `a1201_`: the label and time of the current step, the folding of fast hooks, the grouping and order of servers, the counts line, the cause line and its button, the folded line from a stored event, the open state kept in the settings, the `login` notice and its button.
 
 ## 9. Wave 2: what each agent loads, and the approval mode of each agent
@@ -270,7 +270,7 @@ CREATE TABLE agent_approval_mode (
 
 - **The hub.** In `AUTO`, an outside tool in state `ON` runs with no question of the engine (as `ALWAYS`, CONTRACTS-4.md section 9). A tool in state `OFF` stays off. `device_run` keeps the device's own card (CONTRACTS-4.md section 14): that is the phone's or Mac's safety, not the agent's.
 - **A nested chat** (`run_agent`, CONTRACTS-4.md section 13) runs in the stricter of the two modes: an `ASK` caller never starts an `AUTO` chat.
-- **The owner's own OpenCode server named `pitwall`** is turned off in both modes, beside the hub entry.
+- **The owner's own OpenCode server named `bastion`** is turned off in both modes, beside the hub entry.
 - `list_chat_tools` reports `asks` false for an outside tool that runs unasked in `AUTO`.
 - **`set_approval_mode` answers only after** every live process whose digest changed is marked stale (`restart_for_tools` awaited), so a prompt sent right after it never runs in the old mode. Each start also compares the mode it was started in with the mode now, before it hands a prompt over. A digest that cannot be rebuilt marks the process stale (it stops when idle).
 - Under CONTRACTS-4.md section 15, a process of the host user (an `AUTO` agent too) can act as the owner on the host; the refusal from `cli` keeps an agent from changing a mode through Bastion's own paths only.
@@ -301,14 +301,14 @@ Cards **E1204** (engine: 10.1 to 10.4) and **A1204** (Mac: 10.5). Section 75 of 
 
 | `kind` | Files | Delete | Clear | Retention |
 |---|---|---|---|---|
-| `engine_log` | `state/pitwalld.log` | No | Yes (emptied in place) | `keep_mb` (default `ENGINE_LOG_KEEP_MB`): above it, the oldest half is cut at a line end |
-| `engine_err`, `engine_out` | `state/pitwalld.err.log`, `state/pitwalld.out.log` (the service's raw output on a host), and `state/dev.pitwall.local.err.log`, `state/dev.pitwall.local.out.log` (the Mac's own engine, `LocalService.swift`) | No | Yes | as `engine_log` |
+| `engine_log` | `state/bastiond.log` | No | Yes (emptied in place) | `keep_mb` (default `ENGINE_LOG_KEEP_MB`): above it, the oldest half is cut at a line end |
+| `engine_err`, `engine_out` | `state/bastiond.err.log`, `state/bastiond.out.log` (the service's raw output on a host), and `state/com.marclamy.bastion.local.err.log`, `state/com.marclamy.bastion.local.out.log` (the Mac's own engine, `LocalService.swift`) | No | Yes | as `engine_log` |
 | `keeper_log` | `state/keeper.log` | No | Yes | as `engine_log` |
-| `keeper_err`, `keeper_out` | `state/keeper.err.log`, `state/keeper.out.log` (the Keeper service's raw output on a host), and `state/dev.pitwall.local.keeper.err.log`, `.out.log` (the Mac's own Keeper) | No | Yes | the `keep_mb` of `engine_log`: no row of their own |
+| `keeper_err`, `keeper_out` | `state/keeper.err.log`, `state/keeper.out.log` (the Keeper service's raw output on a host), and `state/com.marclamy.bastion.local.keeper.err.log`, `.out.log` (the Mac's own Keeper) | No | Yes | the `keep_mb` of `engine_log`: no row of their own |
 | `claude_debug` | `state/chats/<chat>/claude-<n>.txt` (section 3), one entry per chat | Yes | No | `DEBUG_FILES_KEPT` per chat, and `keep_days` (default `DEBUG_KEEP_DAYS`) |
 | `terminal_log` | `state/terminals/<id>/`, one entry per terminal | No: the terminal's history goes with its workspace | No | None |
 | `chat_journal` | `state/chats/<chat>/*.seg`, one entry per chat | No: a chat goes with its workspace's archive | No | None |
-| `database` | `state/pitwall.db` and its `-wal` | No | No | None |
+| `database` | `state/bastion.db` and its `-wal` | No | No | None |
 
 A journal, a terminal log and the database are never deleted from this page: deleting them loses chats or history. They are listed so their size is known.
 
@@ -318,7 +318,7 @@ A journal, a terminal log and the database are never deleted from this page: del
 |---|---|---|
 | `list_log_files` (117) | `log_files` (79) | Every entry of 10.1 that exists, by kind then path: `id` (the kind and the path under the root), `path` (absolute), `size`, `modified_ms`, `writing` (written in the last `LOG_WRITING_WINDOW`), `files` (how many files the entry groups), `chat_id` when it is a chat's. With the total, the free space of the disk of the root, the log level and the retention of each kind. |
 | `log_file_action` (118) | `log_files` (79) | `id` of an entry; `clear` true: emptied (only a kind that can be cleared); false: deleted (only `claude_debug`). Else `FAILED_PRECONDITION` with the reason of 10.1. |
-| `set_log_settings` (119) | `log_files` (79) | `level`: `error`, `warn`, `info`, `debug` or `trace` (else `INVALID_ARGUMENT`), applied at once with `tracing_subscriber::reload` and kept; `PITWALL_LOG` in the environment still wins at the engine's start. `retention`: for a kind of 10.1 with retention; 0 is "no limit". |
+| `set_log_settings` (119) | `log_files` (79) | `level`: `error`, `warn`, `info`, `debug` or `trace` (else `INVALID_ARGUMENT`), applied at once with `tracing_subscriber::reload` and kept; `BASTION_LOG` in the environment still wins at the engine's start. `retention`: for a kind of 10.1 with retention; 0 is "no limit". |
 | `read_log_file` (120) | `log_chunk` (80) | `id`, `offset`, at most `LOG_READ_MAX_BYTES` from it. A `claude_debug` file is redacted line by line, failing closed: a line whose text holds, in any case, `header`, `auth` (so `authorization`, `oauth`), `bearer`, `basic` followed by any white space, `key` (so `api-key`, `apikey`, `x-api-key`, `?key=`), `cookie`, `token`, `secret`, `pass` (so `password`, `passwd`), `sk-`, `sk_`, a URL with a user part (`://` then `@` before the next `/`), or a bare token (below), is sent as its time and level followed by `[redacted]`; every other line as it is. Every other kind is sent as it is, but each bare token is masked in place: its secret part becomes as many `*`, so offsets and sizes stay those of the file. A bare token is, wherever it is: a GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` with 20 or more letters and digits, or `github_pat_`), a Slack token (`xox<letter>-`), a JWT (`eyJ`, then two dots), the value of `X-Amz-Signature=`, a key after `sk-`, `sk_` or `rk_` that no letter, digit, `-` or `_` comes before, when it starts with `sk-ant-`, `sk-proj-`, `sk_live_`, `sk_test_`, `rk_live_` or `rk_test_` or its body is 20 or more characters (after a `/` or a `.`, with a digit), the token after `Bearer` and spaces or tabs (any length after a `:` or a `"`, as in a header; 8 or more characters elsewhere), and the user part of a URL up to its last `@` before the host (with a `:`, or 20 or more characters). The prefix (`ghp_`, `sk-`, `Bearer `, `://`) stays visible. The end of a log being written, after its last line end, is held back while its last word, or its last two (`Bearer ab`), holds or ends with the start of such a token; the size of the reply then ends before it. A chunk starts and ends at a line end (a line longer than `LOG_READ_MAX_BYTES` is sent as `[redacted]`), so no line is judged in two halves. For a `claude_debug` file, `offset` and `size` count bytes of the redacted text, not of the file: the reply echoes the `offset` asked, and the next chunk starts at `offset` plus the bytes that came. A log, a debug file, a chat folder, or `state/chats` itself that is a link is refused, for every action and for a read. Clear and the retention cut open the file with no-follow and act only when the opened file is a regular file with one link and the same device and inode as the one checked. The newest debug file of a chat whose Claude process runs is never deleted. |
 
 All four from paired app devices only; from `cli`: refused ("Use the app."), since an agent on the host speaks as `cli`. The settings are kept in `log_setting` (migration `0013_part12_logs.sql`):

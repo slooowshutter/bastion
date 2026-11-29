@@ -7,15 +7,15 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use bastion_core::limits::PORT_BLOCK;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{WorkspaceState, WorkspaceStep};
+use bastion_term::screen::Screen;
+use bastion_term::session::{State, TerminalSession};
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::{git, write};
-use pitwall_core::limits::PORT_BLOCK;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{WorkspaceState, WorkspaceStep};
-use pitwall_term::screen::Screen;
-use pitwall_term::session::{State, TerminalSession};
 
 /// The one terminal named "Setup" of a workspace.
 fn setup_terminal(w: &EngineWorld, workspace_id: &str) -> (String, TerminalSession) {
@@ -109,7 +109,7 @@ fn worktree_rows(w: &EngineWorld, workspace: &pb::Workspace) -> Vec<String> {
 }
 
 fn ports_row(base: u32) -> String {
-    format!("  ✔ ports {base} to {} (PITWALL_PORT={base})", base + PORT_BLOCK - 1)
+    format!("  ✔ ports {base} to {} (BASTION_PORT={base})", base + PORT_BLOCK - 1)
 }
 
 fn assert_header(row: &str, what: &str, workspace: &pb::Workspace, from: &str) {
@@ -207,7 +207,7 @@ async fn e1702_a_workspace_with_no_setup_command_gets_its_setup_terminal_with_ea
 async fn e1702_a_setup_command_runs_under_the_steps_with_the_port_of_the_workspace() {
     let w = EngineWorld::new("exit 1").await;
     let project = w
-        .project("alpha", r#"{"setupCommand": "echo \"port=$PITWALL_PORT\" > setup.out"}"#)
+        .project("alpha", r#"{"setupCommand": "echo \"port=$BASTION_PORT\" > setup.out"}"#)
         .await;
     approve(&w, &project).await;
     let workspace = w.workspace(&project.project_id).await;
@@ -235,7 +235,7 @@ async fn e1702_a_setup_command_runs_under_the_steps_with_the_port_of_the_workspa
     ]);
     assert_eq!(rows[1..=expected.len()], expected[..], "{rows:#?}");
     assert!(
-        rows[expected.len() + 1].ends_with("echo \"port=$PITWALL_PORT\" > setup.out"),
+        rows[expected.len() + 1].ends_with("echo \"port=$BASTION_PORT\" > setup.out"),
         "the shell's prompt with the command, right under the steps: {rows:#?}"
     );
     assert!(rows.iter().all(|row| !row.contains("Ready in")), "{rows:#?}");
@@ -338,7 +338,7 @@ async fn e1702_a_step_that_fails_writes_its_cause_and_a_retry_goes_on_in_the_sam
 async fn e1702_a_retry_runs_the_setup_command_with_the_port_that_it_took() {
     let w = EngineWorld::new("exit 1").await;
     let project = w
-        .project("alpha", r#"{"setupCommand": "echo \"port=$PITWALL_PORT\" > setup.out"}"#)
+        .project("alpha", r#"{"setupCommand": "echo \"port=$BASTION_PORT\" > setup.out"}"#)
         .await;
     approve(&w, &project).await;
     let settings = w.top.join("root/state/settings.json");

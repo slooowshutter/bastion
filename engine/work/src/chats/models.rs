@@ -5,12 +5,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pitwall_agent::acp::wire;
-use pitwall_agent::codex::side as codex_side;
-use pitwall_agent::decode::{AgentKind, capability};
-use pitwall_core::EngineError;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_agent::acp::wire;
+use bastion_agent::codex::side as codex_side;
+use bastion_agent::decode::{AgentKind, capability};
+use bastion_core::EngineError;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 
 use super::Chat;
 use crate::engine::{Engine, failed};

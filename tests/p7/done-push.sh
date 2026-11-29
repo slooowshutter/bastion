@@ -19,7 +19,7 @@ import json, sys
 data = json.load(open(sys.argv[1]))
 records = data if isinstance(data, list) else data.get("records", [])
 print(records[0].get("firstHostID", "") if records else "")
-' "$data/Library/Application Support/Pitwall/hosts.json")"
+' "$data/Library/Application Support/Bastion/hosts.json")"
 [ -n "$host_id" ] || fail "no firstHostID in hosts.json"
 
 closed() { perl -pe 's/\e\[[0-9;]*m//g' "$P7_WORK/host.err" | grep -c 'connection closed peer="127.0.0.1'; }

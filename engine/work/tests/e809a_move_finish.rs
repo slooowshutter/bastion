@@ -10,11 +10,11 @@
 mod common;
 mod e809_world;
 
-use pitwall_core::limits::MOVE_DISK_SPARE_BYTES;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, MoveState, WorkspaceState, WorkspaceStep};
-use pitwall_store::{ChatRow, GitLoginRow, MoveRowState};
+use bastion_core::limits::MOVE_DISK_SPARE_BYTES;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, MoveState, WorkspaceState, WorkspaceStep};
+use bastion_store::{ChatRow, GitLoginRow, MoveRowState};
 use prost::Message;
 
 use common::engine_world::EngineWorld;
@@ -589,7 +589,7 @@ async fn e809a_branch_from_head_commit() {
 
     let whole = finish_through_step_5(&two.target, &manifest.move_id).await;
     let branch = e809_world::commit_of(&target_main, &format!("refs/heads/{}", workspace.branch));
-    let move_head = e809_world::commit_of(&target_main, &format!("refs/pitwall/move/{}/head", manifest.move_id));
+    let move_head = e809_world::commit_of(&target_main, &format!("refs/bastion/move/{}/head", manifest.move_id));
     match whole {
         // Steps 6 and 7 ran: the branch is at the head, the move ref gone.
         Some(_) => {
@@ -597,7 +597,7 @@ async fn e809a_branch_from_head_commit() {
             assert_eq!(move_head, None);
         }
         // Stopped after step 5: step 4 recorded the head for step 7.
-        None => assert_eq!(move_head.as_deref(), Some(tip.as_str()), "refs/pitwall/move/<move_id>/head"),
+        None => assert_eq!(move_head.as_deref(), Some(tip.as_str()), "refs/bastion/move/<move_id>/head"),
     }
     assert_step_5_row(
         &two.target,

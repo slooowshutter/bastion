@@ -11,16 +11,16 @@ use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     MOVE_DISK_SPARE_BYTES, MOVE_MANIFEST_MAX_BYTES, MOVE_ORIGIN_MAX_BYTES, MOVE_PACKAGE_MAX_BYTES, NAME_MAX_CHARS, NAME_SUFFIX_MAX,
     TOOL_TIMEOUT,
 };
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, MoveLackKind, MoveState, WorkspaceState};
-use pitwall_store::agents::{agent_id_ok, provider_ok};
-use pitwall_store::{MoveRow, MoveRowState, MoveSide, ProjectRow, StoreError};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, MoveLackKind, MoveState, WorkspaceState};
+use bastion_store::agents::{agent_id_ok, provider_ok};
+use bastion_store::{MoveRow, MoveRowState, MoveSide, ProjectRow, StoreError};
 use prost::Message;
 
 use crate::add_clone::part_ok;
@@ -394,7 +394,7 @@ fn checked_out_elsewhere(porcelain: &str, branch: &str, own: &[PathBuf]) -> bool
     false
 }
 
-/// The name of this host for people, as `pitwalld` names it when it gets no
+/// The name of this host for people, as `bastiond` names it when it gets no
 /// `--name`: the name of the computer without the `.local` of macOS.
 pub(crate) fn host_name() -> String {
     let name = rustix::system::uname().nodename().to_string_lossy().into_owned();
@@ -982,7 +982,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use pitwall_core::limits::AGENT_ID_MAX;
+    use bastion_core::limits::AGENT_ID_MAX;
 
     use super::*;
 
@@ -1438,16 +1438,16 @@ mod tests {
     }
 
     /// An engine on `top/root`, home `top/home`, with no git and no gh.
-    async fn engine_at(top: &Path) -> (Engine, pitwall_term::registry::Registry) {
+    async fn engine_at(top: &Path) -> (Engine, bastion_term::registry::Registry) {
         use std::sync::{Arc, Mutex};
 
-        use pitwall_store::Store;
-        use pitwall_term::registry::{Registry, RegistryOptions};
+        use bastion_store::Store;
+        use bastion_term::registry::{Registry, RegistryOptions};
 
         for folder in ["root/state", "home/Code"] {
             std::fs::create_dir_all(top.join(folder)).expect("folder");
         }
-        let paths = pitwall_core::Paths::new(top.join("root"));
+        let paths = bastion_core::Paths::new(top.join("root"));
         let store = Arc::new(Mutex::new(Store::open(&paths.store(), 1_000).expect("store")));
         let mut options = RegistryOptions::new(paths.clone());
         options.shell = vec!["/bin/sh".into()];

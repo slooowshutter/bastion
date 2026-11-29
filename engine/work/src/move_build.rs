@@ -11,11 +11,11 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{NAME_SUFFIX_MAX, TOOL_TIMEOUT};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
-use pitwall_store::{ChatRow, CheckpointRow, MoveRowState, Store, StoreError};
+use bastion_core::EngineError;
+use bastion_core::limits::{NAME_SUFFIX_MAX, TOOL_TIMEOUT};
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
+use bastion_store::{ChatRow, CheckpointRow, MoveRowState, Store, StoreError};
 
 use crate::engine::{Engine, copy_step, failed, now_ms};
 use crate::helpers::{blocking, hidden};
@@ -55,7 +55,7 @@ const BRANCH_AHEAD: &str = "the branch has new commits since the archive: make a
 /// The allowances of project config, NULL on the target (7.8 step 8, W5):
 /// one for each kind of agent.
 fn allowances() -> impl Iterator<Item = pb::AgentKind> {
-    pitwall_agent::decode::AGENTS.iter().map(|spec| spec.pb_kind)
+    bastion_agent::decode::AGENTS.iter().map(|spec| spec.pb_kind)
 }
 
 fn moved(error: MoveError) -> EngineError {
@@ -68,7 +68,7 @@ impl Engine {
     /// 6. with `finishing.old_copy`, `keep_old_copy`;
     /// 7. the branch made at the head of step 4, or moved to it with `git
     ///    update-ref refs/heads/<branch> <head> <old>`;
-    ///    `refs/pitwall/move/<move_id>/head` removed;
+    ///    `refs/bastion/move/<move_id>/head` removed;
     /// 8. the rows, in one call of the store, each write safe to run again
     ///    (below): the workspace row gets its name (the
     ///    next free `-<n>` of CONTRACTS-2.md 6.2 when another workspace of the
@@ -406,7 +406,7 @@ impl Engine {
 /// out (git refuses the write when the branch moved after it was read). A
 /// branch that moved since step 4 to a commit that `head` does not hold is
 /// refused and never written over. Then
-/// `refs/pitwall/move/<move_id>/head` is removed. Can run again.
+/// `refs/bastion/move/<move_id>/head` is removed. Can run again.
 async fn move_branch(tools: &Tools, main: &Path, env: &git::Env, branch: &str, head: &str, move_id: &str) -> Result<(), EngineError> {
     let name = format!("refs/heads/{branch}");
     match git::commit_of(tools, main, &name, env).await? {
@@ -443,7 +443,7 @@ async fn move_branch(tools: &Tools, main: &Path, env: &git::Env, branch: &str, h
                 .ok("git update-ref")?;
         }
     }
-    let moved_head = format!("refs/pitwall/move/{move_id}/head");
+    let moved_head = format!("refs/bastion/move/{move_id}/head");
     run(
         &tools.git,
         &["update-ref", "--no-deref", "-d", &moved_head],
@@ -664,8 +664,8 @@ mod common;
 mod tests {
     use std::path::PathBuf;
 
-    use pitwall_protocol::ids::new_id;
-    use pitwall_store::{ChatPromptRow, ChatTurnRow, MoveRow, MoveSide, ProjectRow};
+    use bastion_protocol::ids::new_id;
+    use bastion_store::{ChatPromptRow, ChatTurnRow, MoveRow, MoveSide, ProjectRow};
 
     use super::common::archive_world::status;
     use super::common::codex_world::notices;
@@ -677,7 +677,7 @@ mod tests {
     use super::*;
     use crate::engine::MOVE_IN;
     use crate::move_package::{MoveRows, MoveWorkspaceRow};
-    use pitwall_term::registry::Upper;
+    use bastion_term::registry::Upper;
 
     // ------------------------------------------------------------ step 7
 
@@ -715,7 +715,7 @@ mod tests {
         let first = git(&main, &["rev-parse", "HEAD"]).trim().to_string();
         let head = commit_file(&main, "head.txt");
         let move_id = new_id();
-        let moved_ref = format!("refs/pitwall/move/{move_id}/head");
+        let moved_ref = format!("refs/bastion/move/{move_id}/head");
 
         git(&main, &["update-ref", &moved_ref, &head]);
         move_branch(&tools, &main, &env, "pw-new", &head, &move_id).await.expect("made");
@@ -779,7 +779,7 @@ mod tests {
         let long = "x".repeat(200);
         let mut listed = 0;
         let mut n = 0;
-        while listed <= pitwall_core::limits::TOOL_OUTPUT_MAX_BYTES {
+        while listed <= bastion_core::limits::TOOL_OUTPUT_MAX_BYTES {
             let folder = top.join(format!("{long}/{long}/{long}/w{n}"));
             git(
                 &main,
@@ -1121,7 +1121,7 @@ mod tests {
         while let Some(here) = folders.pop() {
             for entry in std::fs::read_dir(&here).expect("read").flatten() {
                 let path = entry.path();
-                if path.to_string_lossy().contains(".pitwall-kept-") {
+                if path.to_string_lossy().contains(".bastion-kept-") {
                     found.push(path.clone());
                 }
                 if entry.file_type().expect("type").is_dir() {
@@ -1433,8 +1433,8 @@ mod tests {
         };
         two.source.store.lock().expect("lock").insert_chat(&row).expect("a chat");
         let (source, target) = (
-            pitwall_core::Paths::new(two.source.top.join("root")),
-            pitwall_core::Paths::new(two.target.top.join("root")),
+            bastion_core::Paths::new(two.source.top.join("root")),
+            bastion_core::Paths::new(two.target.top.join("root")),
         );
         std::fs::create_dir_all(source.chat(&chat_id)).expect("its journal folder");
         write(&target.settings_file(), r#"{"agent_paths": {"opencode": "/bin/sh"}}"#);

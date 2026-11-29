@@ -14,10 +14,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{FETCH_INTERVAL, GIT_STATE_INTERVAL, PR_INTERVAL, SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::{FETCH_INTERVAL, GIT_STATE_INTERVAL, PR_INTERVAL, SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use tokio::sync::{Notify, broadcast, watch};
 
 use crate::engine::{Engine, Inner, failed, now_ms};
@@ -656,10 +656,10 @@ mod tests {
         use std::sync::Arc;
         use std::time::{Duration, Instant};
 
-        use pitwall_core::limits::PR_INTERVAL;
-        use pitwall_protocol::pb;
-        use pitwall_protocol::pb::WorkspaceState;
-        use pitwall_term::registry::Upper;
+        use bastion_core::limits::PR_INTERVAL;
+        use bastion_protocol::pb;
+        use bastion_protocol::pb::WorkspaceState;
+        use bastion_term::registry::Upper;
 
         use super::super::common::engine_world::{EngineWorld, PATIENCE};
         use super::super::common::{git, write};
@@ -785,7 +785,7 @@ mod tests {
             let w = EngineWorld::new("exit 1").await;
             let project = w.project("alpha", "").await;
             let id = w.workspace(&project.project_id).await.workspace_id;
-            write(&w.folder(&id).join(".git"), "gitdir: /nonexistent/pitwall/worktree\n");
+            write(&w.folder(&id).join(".git"), "gitdir: /nonexistent/bastion/worktree\n");
             w.engine.watch_ready().await;
             let state = w.engine.inner.git.latest(&id).expect("a state with no client");
             assert_eq!((state.uncommitted, state.ahead, state.unpushed), (0, 0, 0));
@@ -944,8 +944,8 @@ esac"#;
             let mut row = store.project(&project.project_id).expect("read").expect("the project");
             row.origin_url = "git@github.com:acme/app.git".into();
             store.update_project(&row).expect("update");
-            let login = pitwall_store::GitLoginRow {
-                git_login_id: pitwall_protocol::ids::new_id(),
+            let login = bastion_store::GitLoginRow {
+                git_login_id: bastion_protocol::ids::new_id(),
                 name: "work".into(),
                 created_ms: 2_000,
             };

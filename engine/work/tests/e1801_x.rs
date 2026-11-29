@@ -14,15 +14,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use pitwall_core::Paths;
-use pitwall_core::limits::{X_MEDIA_CHUNK, X_MEDIA_MAX_BYTES, X_POST_JSON_MAX_BYTES, X_POST_LIST_BYTES};
-use pitwall_net::devices::DeviceStore;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_term::registry::Caller;
+use bastion_core::Paths;
+use bastion_core::limits::{X_MEDIA_CHUNK, X_MEDIA_MAX_BYTES, X_POST_JSON_MAX_BYTES, X_POST_LIST_BYTES};
+use bastion_net::devices::DeviceStore;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_term::registry::Caller;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::http::{HttpServer, Reply, Request};
@@ -485,7 +485,7 @@ fn local_hh_mm(reset: i64) -> String {
     let zone = std::fs::read("/etc/localtime").ok();
     let offset = zone
         .as_deref()
-        .and_then(|zone| pitwall_agent::claude::usage_text::utc_offset_seconds(zone, reset * 1_000))
+        .and_then(|zone| bastion_agent::claude::usage_text::utc_offset_seconds(zone, reset * 1_000))
         .unwrap_or(0);
     let in_day = (reset + i64::from(offset)).rem_euclid(86_400);
     format!("{:02}:{:02}", in_day / 3_600, in_day / 60 % 60)
@@ -551,7 +551,7 @@ async fn e1801_finish_exchanges_the_code_and_stores_the_account_with_mode_0600()
     let login = t.begin().await;
     let state = query(&login.authorize_url, "state").expect("state");
     let challenge = query(&login.authorize_url, "code_challenge").expect("code_challenge");
-    let before = pitwall_now_ms();
+    let before = bastion_now_ms();
     let account = t.finish("test-code-1", &state).await.expect("signed in");
 
     let token = &t.requests("/2/oauth2/token")[0];
@@ -607,7 +607,7 @@ async fn e1801_finish_exchanges_the_code_and_stores_the_account_with_mode_0600()
     );
     let expires_ms = file["expires_ms"].as_i64().expect("expires_ms");
     assert!(
-        (before + 7_200_000..=pitwall_now_ms() + 7_200_000).contains(&expires_ms),
+        (before + 7_200_000..=bastion_now_ms() + 7_200_000).contains(&expires_ms),
         "{expires_ms}"
     );
     // Nothing else is left in the state folder by the write.
@@ -625,7 +625,7 @@ async fn e1801_finish_exchanges_the_code_and_stores_the_account_with_mode_0600()
     );
 }
 
-fn pitwall_now_ms() -> i64 {
+fn bastion_now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock")
@@ -807,7 +807,7 @@ async fn e1801_the_first_sync_reads_pages_of_100_and_a_later_one_a_post_at_a_tim
     t.sign_in().await;
     let all = ids_of(0..250);
     t.fake().bookmarks = all.iter().map(|id| bookmark(id)).collect();
-    let before = pitwall_now_ms();
+    let before = bastion_now_ms();
     let sync = t.sync().await;
     assert_eq!((sync.new_posts, sync.reads), (250, 250));
     let account = sync.account.expect("account");
@@ -891,7 +891,7 @@ async fn e1801_a_429_keeps_what_was_read_and_the_next_sync_goes_on() {
     t.sign_in().await;
     let all = ids_of(0..250);
     t.fake().bookmarks = all.iter().map(|id| bookmark(id)).collect();
-    let reset = pitwall_now_ms() / 1_000 + 900;
+    let reset = bastion_now_ms() / 1_000 + 900;
     let wait = Reply::json_status(
         429,
         &json!({"title": "Too Many Requests", "detail": "Too Many Requests", "status": 429}),
@@ -1740,12 +1740,12 @@ fn e1801_every_command_needs_protocol_2() {
             command_id: new_id(),
             body: Some(body),
         };
-        let error = pitwall_net::version::check_command(1, &command).expect_err("version 1");
+        let error = bastion_net::version::check_command(1, &command).expect_err("version 1");
         assert_eq!(
             (error.code, error.message.as_str()),
             (ErrorCode::InvalidArgument, "This command needs protocol 2.")
         );
-        assert!(pitwall_net::version::check_command(2, &command).is_ok());
+        assert!(bastion_net::version::check_command(2, &command).is_ok());
     }
 }
 

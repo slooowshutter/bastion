@@ -3,12 +3,12 @@
 //! 3). No recording holds a real limit (decision 10): the frames are made
 //! by hand, in the form of the frames of `tests/fixtures/claude-stream/`.
 
-use pitwall_agent::claude::decode::{DECODER_VERSION, Decoder, LimitTurn};
-use pitwall_agent::journal::{RecordRef, Source};
-use pitwall_agent::notes;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
-use pitwall_protocol::pb::prompt_block::Block;
+use bastion_agent::claude::decode::{DECODER_VERSION, Decoder, LimitTurn};
+use bastion_agent::journal::{RecordRef, Source};
+use bastion_agent::notes;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
+use bastion_protocol::pb::prompt_block::Block;
 use serde_json::{Value, json};
 
 /// A decoder with the places of a journal of one segment.
@@ -270,7 +270,7 @@ fn e46_a_limit_wait_with_unknown_reset_is_zero() {
     assert_eq!(chat.decoder.limit_turn().expect("a limit").wait, Some(0));
     // A note of a wrong form waits too, with no known reset.
     let mut other = Chat::new();
-    let events = other.note(br#"{"pitwall":"limit_wait","resets_at_ms":"soon"}"#.to_vec());
+    let events = other.note(br#"{"bastion":"limit_wait","resets_at_ms":"soon"}"#.to_vec());
     assert_eq!(states(&events), [pb::SessionState::LimitWait]);
     assert_eq!(other.decoder.limit_turn().expect("a limit").wait, Some(0));
 }
@@ -288,9 +288,9 @@ fn e46_the_note_account_is_a_notice() {
     assert_eq!(notice.text, "Now on account b");
     // The note has the keys of the contract.
     let note: Value = serde_json::from_slice(&notes::account("a", "b", "limit")).expect("JSON");
-    assert_eq!(note, json!({ "pitwall": "account", "from": "a", "to": "b", "by": "limit" }));
+    assert_eq!(note, json!({ "bastion": "account", "from": "a", "to": "b", "by": "limit" }));
     let note: Value = serde_json::from_slice(&notes::limit_wait(5)).expect("JSON");
-    assert_eq!(note, json!({ "pitwall": "limit_wait", "resets_at_ms": 5 }));
+    assert_eq!(note, json!({ "bastion": "limit_wait", "resets_at_ms": 5 }));
 }
 
 #[test]

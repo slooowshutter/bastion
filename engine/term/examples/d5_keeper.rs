@@ -1,5 +1,5 @@
 //! Test D5: the first proof of the Keeper (ARCHITECTURE.md section 4.2), now
-//! against the real Keeper (`pitwalld --role keeper`, card E29). This small
+//! against the real Keeper (`bastiond --role keeper`, card E29). This small
 //! engine stands in for the real one until card E30 gives the real engine its
 //! adoption. `tests/d5/keeper-under-launchd.sh` runs both under LaunchAgents.
 //!
@@ -13,7 +13,7 @@ use std::io::{BufRead, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
-use pitwall_term::keeper::KeeperClient;
+use bastion_term::keeper::KeeperClient;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 

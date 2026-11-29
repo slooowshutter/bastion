@@ -86,8 +86,8 @@ const sampleVariables: Record<string, Variable[]> = {
         { name: "SUPABASE_ACCESS_TOKEN", value: "sbp_demo_fitfight_0001" },
         { name: "NEXT_TELEMETRY_DISABLED", value: "1" },
     ],
-    pitwall: [
-        { name: "RUST_LOG", value: "pitwall=debug,tower=warn" },
+    bastion: [
+        { name: "RUST_LOG", value: "bastion=debug,tower=warn" },
         { name: "RUST_BACKTRACE", value: "1" },
     ],
     "voice-agent": [
@@ -293,7 +293,7 @@ export function ProjectSettingsPanel() {
                 <span className="shrink-0 text-[13px] font-medium" style={{ color: t.text }}>
                     {repo}
                 </span>
-                <span className={`min-w-0 truncate ${mono} text-[11.5px]`} style={{ color: t.mute }} title={`Saved in pitwall.json, for its ${count} workspaces`}>
+                <span className={`min-w-0 truncate ${mono} text-[11.5px]`} style={{ color: t.mute }} title={`Saved in bastion.json, for its ${count} workspaces`}>
                     {get("projects.folder", repo)}/{repo}
                 </span>
                 <span className="shrink-0 text-[12px] tabular-nums" style={{ color: t.faint }}>

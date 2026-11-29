@@ -1,21 +1,21 @@
 # The shared part of the scripts of CONTRACTS-7.md 16.1 (card A718).
 # Sourced by tests/p7/done-*.sh. It builds the engine's host and the app,
 # starts `p7_host` on a free loopback port from 49000, runs one UI test at a
-# time on the Simulator device "Pitwall p7", and stops everything it started
+# time on the Simulator device "Bastion p7", and stops everything it started
 # (by PID) when the script ends, also when it fails.
 #
 # The UI tests are `xcodebuild test-without-building ... -only-testing:
-# PitwallPhoneUITests/A718SimTests/test_<name>`: the target is the XCUITest
+# BastionPhoneUITests/A718SimTests/test_<name>`: the target is the XCUITest
 # bundle of project.yml, and XCTest runs only methods named `test…`.
 
 set -u
 P7_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 P7_PHONE="$P7_REPO/apple/PhoneApp"
 P7_DERIVED="$P7_PHONE/.build/xcode"
-P7_APP="$P7_DERIVED/Build/Products/Debug-iphonesimulator/Pitwall.app"
-P7_DEVICE_NAME="Pitwall p7"
+P7_APP="$P7_DERIVED/Build/Products/Debug-iphonesimulator/Bastion.app"
+P7_DEVICE_NAME="Bastion p7"
 P7_BUNDLE="com.marclamy.bastion"
-P7_TOOL="$P7_REPO/engine/target/debug/pitwall"
+P7_TOOL="$P7_REPO/engine/target/debug/bastion"
 P7_HOST_BIN="$P7_REPO/engine/target/debug/examples/p7_host"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
@@ -55,7 +55,7 @@ p7_cleanup() {
 trap p7_cleanup EXIT
 trap 'exit 130' INT TERM
 
-# The device "Pitwall p7", booted; made (an iPhone 17 Pro) when it is gone.
+# The device "Bastion p7", booted; made (an iPhone 17 Pro) when it is gone.
 p7_device() {
     local udid
     udid="$(xcrun simctl list devices -j | /usr/bin/python3 -c '
@@ -78,7 +78,7 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
     fi
     # The log of the app, for a failure.
     xcrun simctl spawn "$P7_UDID" log stream --level debug --style compact \
-        --predicate 'subsystem BEGINSWITH "dev.pitwall"' >"$P7_WORK/app.log" 2>&1 &
+        --predicate 'subsystem BEGINSWITH "com.marclamy.bastion"' >"$P7_WORK/app.log" 2>&1 &
     P7_PIDS+=("$!")
 }
 
@@ -86,16 +86,16 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
 # settings, except in a builder's folder of the lead's sandbox, which holds
 # its crates in `.cargo-home` and has no network (README.md).
 p7_build() {
-    say "building p7_host and pitwall"
+    say "building p7_host and bastion"
     local cargo_env=()
     if [ -d "$P7_REPO/.cargo-home" ] && [ -z "${CARGO_HOME:-}" ]; then
         cargo_env=(CARGO_NET_OFFLINE=true CARGO_HOME="$P7_REPO/.cargo-home")
     fi
     (cd "$P7_REPO/engine" && env ${cargo_env[@]+"${cargo_env[@]}"} \
-        cargo build -q -p pitwall-cli --example p7_host --bin pitwall) >"$P7_WORK/cargo.log" 2>&1 \
+        cargo build -q -p bastion-cli --example p7_host --bin bastion) >"$P7_WORK/cargo.log" 2>&1 \
         || fail "cargo build (see $P7_WORK/cargo.log)"
     say "building the app and its UI tests"
-    (cd "$P7_PHONE" && xcodegen generate --quiet && exec xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone \
+    (cd "$P7_PHONE" && xcodegen generate --quiet && exec xcodebuild -project BastionPhone.xcodeproj -scheme BastionPhone \
         -configuration Debug -destination "platform=iOS Simulator,id=$P7_UDID" -derivedDataPath "$P7_DERIVED" \
         -skipPackagePluginValidation -skipMacroValidation build-for-testing) >"$P7_WORK/xcodebuild.log" 2>&1 &
     local pid=$!
@@ -183,9 +183,9 @@ p7_ui_start() {
     find "$P7_SYNC" -maxdepth 1 -type f ! -name 'failed-*' -delete
     P7_UI_LOG="$P7_WORK/ui.$test.$(date +%s).log"
     say "UI test $test"
-    (cd "$P7_PHONE" && exec env "${env[@]}" xcodebuild test-without-building -project PitwallPhone.xcodeproj -scheme PitwallPhone \
+    (cd "$P7_PHONE" && exec env "${env[@]}" xcodebuild test-without-building -project BastionPhone.xcodeproj -scheme BastionPhone \
         -destination "platform=iOS Simulator,id=$P7_UDID" -derivedDataPath "$P7_DERIVED" \
-        -only-testing:"PitwallPhoneUITests/A718SimTests/test_$test") >"$P7_UI_LOG" 2>&1 &
+        -only-testing:"BastionPhoneUITests/A718SimTests/test_$test") >"$P7_UI_LOG" 2>&1 &
     P7_UI_PID=$!
     P7_PIDS+=("$P7_UI_PID")
 }
@@ -242,7 +242,7 @@ p7_until() {
 p7_pair_new() {
     local out
     out="$(pw pair new)" || fail "pair new"
-    P7_LINK="$(printf '%s\n' "$out" | grep '^pitwall://')"
+    P7_LINK="$(printf '%s\n' "$out" | grep '^bastion://')"
     P7_CODE="$(printf '%s\n' "$out" | sed -n 's/^Code: \([A-Z0-9-]*\).*/\1/p')"
     [ -n "$P7_LINK" ] && [ -n "$P7_CODE" ] || fail "pair new printed no link or code"
 }

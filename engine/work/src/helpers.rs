@@ -11,9 +11,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::TOOL_DRAIN;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::TOOL_DRAIN;
+use bastion_protocol::pb::ErrorCode;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::task::JoinSet;
 
@@ -142,10 +142,10 @@ pub(crate) fn write_atomic(target: &Path, mode: u32, data: &[u8]) -> io::Result<
     write_via(&temp_beside(target), target, mode, |file| file.write_all(data))
 }
 
-/// `.<name>.pitwall-<random>.tmp` in the folder of `target`.
+/// `.<name>.bastion-<random>.tmp` in the folder of `target`.
 pub(crate) fn temp_beside(target: &Path) -> PathBuf {
     let name = target.file_name().map_or_else(|| "file".into(), |name| name.to_string_lossy());
-    target.with_file_name(format!(".{name}.pitwall-{:032x}.tmp", rand::random::<u128>()))
+    target.with_file_name(format!(".{name}.bastion-{:032x}.tmp", rand::random::<u128>()))
 }
 
 /// Removes what is at `path`, no link followed: a folder with all it holds,

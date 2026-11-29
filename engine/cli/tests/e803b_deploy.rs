@@ -1,5 +1,5 @@
 //! Acceptance tests of card E803b: `deploy-host.sh <ssh host>` does its
-//! remote work through `pitwall machine install --update`, and its dry run
+//! remote work through `bastion machine install --update`, and its dry run
 //! prints that command line (CONTRACTS-8.md 5.4, D2). Only dry runs: no
 //! host is touched. The forms `--local`, `--dry-run --local` and
 //! `--print-plist` keep their code, and the tests of card E13a pass as they
@@ -34,13 +34,13 @@ fn steps(out: &str) -> Vec<String> {
     out.lines().filter_map(|line| line.strip_prefix("+ ")).map(str::to_string).collect()
 }
 
-/// The words of the step that runs `pitwall machine <command> <host>`.
+/// The words of the step that runs `bastion machine <command> <host>`.
 fn tool_line(out: &str, command: &str, host: &str) -> Vec<String> {
     let needle = format!(" machine {command} {host}");
     let line = steps(out)
         .into_iter()
         .find(|step| step.contains(&needle))
-        .unwrap_or_else(|| panic!("no step runs `pitwall machine {command} {host}` in:\n{out}"));
+        .unwrap_or_else(|| panic!("no step runs `bastion machine {command} {host}` in:\n{out}"));
     line.split_whitespace().map(str::to_string).collect()
 }
 
@@ -54,7 +54,7 @@ fn option<'a>(words: &'a [String], option: &str) -> Option<&'a str> {
 }
 
 /// 5.4: the dry run prints the line of the tool that the real run would
-/// run: `pitwall machine install <host> --update --programs <folder of the
+/// run: `bastion machine install <host> --update --programs <folder of the
 /// fresh build>`, after the build; the remote work has no ssh or scp of the
 /// script's own.
 #[test]
@@ -63,7 +63,7 @@ fn e803b_dry_run_prints_tool_line() {
     assert!(ok, "stderr: {stderr}");
     let words = tool_line(&out, "install", "build-box");
     assert!(
-        words.iter().any(|word| word.ends_with("/pitwall")),
+        words.iter().any(|word| word.ends_with("/bastion")),
         "the tool of the fresh build runs it: {words:?}"
     );
     assert!(words.contains(&"--update".to_string()), "{words:?}");
@@ -84,7 +84,7 @@ fn e803b_dry_run_prints_tool_line() {
         .position(|step| step.contains(" machine install build-box"))
         .expect("the tool line");
     assert!(build < tool, "the build comes first:\n{out}");
-    assert!(all[build].contains("PITWALL_BUILD="), "{}", all[build]);
+    assert!(all[build].contains("BASTION_BUILD="), "{}", all[build]);
     assert!(
         !all.iter().any(|step| step.starts_with("ssh ") || step.starts_with("scp ")),
         "the remote work is the tool's alone (D2):\n{out}"
@@ -96,19 +96,19 @@ fn e803b_dry_run_prints_tool_line() {
 }
 
 /// 5.4: `--test` passes the test options of the test engine of today:
-/// `--root /opt/pitwall-test --port 7434 --label-suffix test`.
+/// `--root /opt/bastion-test --port 7434 --label-suffix test`.
 #[test]
 fn e803b_dry_run_test_engine_options() {
     let (ok, out, stderr) = deploy(&["--dry-run", "--test", "build-box"]);
     assert!(ok, "stderr: {stderr}");
     let words = tool_line(&out, "install", "build-box");
-    assert_eq!(option(&words, "--root"), Some("/opt/pitwall-test"), "{words:?}");
+    assert_eq!(option(&words, "--root"), Some("/opt/bastion-test"), "{words:?}");
     assert_eq!(option(&words, "--port"), Some("7434"), "{words:?}");
     assert_eq!(option(&words, "--label-suffix"), Some("test"), "{words:?}");
     assert!(words.contains(&"--update".to_string()));
 }
 
-/// 5.4: `--remove` is `pitwall machine remove`, with the test options for
+/// 5.4: `--remove` is `bastion machine remove`, with the test options for
 /// `--test`.
 #[test]
 fn e803b_dry_run_remove_calls_the_tool() {
@@ -123,6 +123,6 @@ fn e803b_dry_run_remove_calls_the_tool() {
     let (ok, out, stderr) = deploy(&["--dry-run", "--test", "--remove", "build-box"]);
     assert!(ok, "stderr: {stderr}");
     let words = tool_line(&out, "remove", "build-box");
-    assert_eq!(option(&words, "--root"), Some("/opt/pitwall-test"), "{words:?}");
+    assert_eq!(option(&words, "--root"), Some("/opt/bastion-test"), "{words:?}");
     assert_eq!(option(&words, "--label-suffix"), Some("test"));
 }

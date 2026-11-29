@@ -10,10 +10,10 @@ mod common;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use bastion_protocol::pb;
+use bastion_term::registry::Upper;
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::{git, repo, write};
-use pitwall_protocol::pb;
-use pitwall_term::registry::Upper;
 
 /// A look of now, through a subscription, as an app gets it.
 async fn look(w: &EngineWorld, workspace_id: &str) -> pb::GitState {

@@ -53,7 +53,7 @@
     (literal (param "HOME"))
     (subpath (param "WORK"))
     ;; The `swift` shim of scripts/sandboxed.sh.
-    (subpath (string-append (param "HOME") "/pitwall-build/lead-bin"))
+    (subpath (string-append (param "HOME") "/bastion-build/lead-bin"))
     ;; Rust: the toolchains and the rustup proxies. CARGO_HOME is in the card.
     (subpath (string-append (param "HOME") "/.rustup"))
     (subpath (string-append (param "HOME") "/.cargo/bin"))

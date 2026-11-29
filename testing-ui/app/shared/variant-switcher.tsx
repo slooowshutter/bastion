@@ -11,7 +11,7 @@ const DRAG_THRESHOLD = 6;
 const POS_KEY = "pickers.trayPos";
 
 /** What a picker is about, when it gives no label of its own. */
-const fallbackLabels: Record<string, string> = { "pitwall-ui": "Code colors", landing: "Look" };
+const fallbackLabels: Record<string, string> = { "bastion-ui": "Code colors", landing: "Look" };
 const labelOf = (feature: string, label?: string) => (label === "Bar" ? "Status bar" : label) ?? fallbackLabels[feature] ?? (feature.startsWith("data.") ? "Data page" : "Design");
 
 // Every picker of the page, in the order they appeared. They show in one tray, drawn by the first of them.

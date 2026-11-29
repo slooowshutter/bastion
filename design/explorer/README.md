@@ -1,4 +1,4 @@
-# Pitwall IDE: 20 designs
+# Bastion IDE: 20 designs
 
 One clickable page with 20 layouts of the same IDE. Same fake data, same state; only the design changes.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The tests in the Simulator that need no host: the screens in fixture mode
 # (A718SimTests/test_a718_simFixture…), NavigationUITests, and the hosted
-# tests of the real Keychain (PitwallPhoneSimTests, DeviceKeysSimTests).
+# tests of the real Keychain (BastionPhoneSimTests, DeviceKeysSimTests).
 #   tests/p7/done-fixture.sh
 # Ends with one line: "done-fixture: passed" or "done-fixture: failed (...)".
 source "$(dirname "$0")/lib.sh"
@@ -12,10 +12,10 @@ p7_fresh_install
 for test in a718_simFixtureChat a718_simKeyboardKeepsNewestInView a718_simFixtureTerminal; do
     p7_ui "$test"
 done
-for target in PitwallPhoneUITests/NavigationUITests PitwallPhoneSimTests; do
+for target in BastionPhoneUITests/NavigationUITests BastionPhoneSimTests; do
     say "tests $target"
     log="$P7_WORK/$(echo "$target" | tr / .).log"
-    (cd "$P7_PHONE" && exec xcodebuild test-without-building -project PitwallPhone.xcodeproj -scheme PitwallPhone \
+    (cd "$P7_PHONE" && exec xcodebuild test-without-building -project BastionPhone.xcodeproj -scheme BastionPhone \
         -destination "platform=iOS Simulator,id=$P7_UDID" -derivedDataPath "$P7_DERIVED" -only-testing:"$target") >"$log" 2>&1 &
     pid=$!
     P7_PIDS+=("$pid")

@@ -133,7 +133,7 @@ export function DashboardStandalone() {
                     <Lights />
                     <h1 className="ml-2 text-[14px] font-semibold tracking-[-0.01em]">Dashboard</h1>
                     <span className="text-[12.5px]" style={{ color: g.mute }}>
-                        Pitwall
+                        Bastion
                     </span>
                 </header>
                 <main className="min-h-0 flex-1 px-2 pb-2">

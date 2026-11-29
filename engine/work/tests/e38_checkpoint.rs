@@ -5,11 +5,11 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+use bastion_core::limits::CHECKPOINT_FILE_MAX_BYTES;
+use bastion_protocol::pb::{CheckpointKind, ErrorCode};
+use bastion_work::checkpoint::{restore, take};
+use bastion_work::tools::Tools;
 use common::{git, git_env, repo, write};
-use pitwall_core::limits::CHECKPOINT_FILE_MAX_BYTES;
-use pitwall_protocol::pb::{CheckpointKind, ErrorCode};
-use pitwall_work::checkpoint::{restore, take};
-use pitwall_work::tools::Tools;
 
 const WS: &str = "11111111-1111-4111-8111-111111111111";
 
@@ -47,7 +47,7 @@ impl World {
         }
     }
 
-    async fn take(&self, kind: CheckpointKind) -> pitwall_work::checkpoint::Taken {
+    async fn take(&self, kind: CheckpointKind) -> bastion_work::checkpoint::Taken {
         take(&self.tools, &self.tree, &git_env(), WS, kind, "turn-1", 0)
             .await
             .expect("a checkpoint")
@@ -91,7 +91,7 @@ async fn e38_a_checkpoint_holds_the_work_and_changes_nothing_of_the_owner() {
         ("big.bin", CHECKPOINT_FILE_MAX_BYTES + 1)
     );
     // The ref is in the git folder of the project, and its commit has HEAD as its parent.
-    let commit = git(&w.main, &["rev-parse", &format!("refs/pitwall/cp/{WS}/1")]);
+    let commit = git(&w.main, &["rev-parse", &format!("refs/bastion/cp/{WS}/1")]);
     assert_eq!(commit.trim(), taken.commit_id);
     assert_eq!(git(&w.tree, &["rev-parse", &format!("{}^1", taken.commit_id)]), head);
     // Inside: the changed file, the staged one, the untracked one. Not the
@@ -104,7 +104,7 @@ async fn e38_a_checkpoint_holds_the_work_and_changes_nothing_of_the_owner() {
     let message = git(&w.tree, &["log", "-1", "--format=%an <%ae>%n%B", &taken.commit_id]);
     assert!(
         message.starts_with(
-            "Pitwall <pitwall@localhost>\npitwall checkpoint 1 before_prompt\n\nbranch: caracas\nturn: turn-1\nskipped: [[\"big.bin\","
+            "Bastion <bastion@localhost>\nbastion checkpoint 1 before_prompt\n\nbranch: caracas\nturn: turn-1\nskipped: [[\"big.bin\","
         ),
         "{message}"
     );
@@ -116,7 +116,7 @@ async fn e38_a_checkpoint_holds_the_work_and_changes_nothing_of_the_owner() {
     let left: Vec<_> = std::fs::read_dir(&git_dir)
         .expect("git dir")
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("pitwall-"))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("bastion-"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
@@ -330,24 +330,24 @@ async fn e38_files_that_a_killed_engine_left_in_the_git_folder_are_removed() {
     let w = World::new();
     let git_dir = PathBuf::from(git(&w.tree, &["rev-parse", "--absolute-git-dir"]).trim());
     let left = [
-        "pitwall-index-old",
-        "pitwall-index-old.lock",
-        "pitwall-list-old",
-        "pitwall-keep-old",
+        "bastion-index-old",
+        "bastion-index-old.lock",
+        "bastion-list-old",
+        "bastion-keep-old",
     ];
     for name in left {
         write(&git_dir.join(name), "left by a kill\n");
     }
-    write(&git_dir.join("pitwall-other"), "not of a checkpoint\n");
+    write(&git_dir.join("bastion-other"), "not of a checkpoint\n");
     write(&w.tree.join("new.txt"), "new\n");
     w.take(CheckpointKind::BeforePrompt).await;
     let still: Vec<String> = std::fs::read_dir(&git_dir)
         .expect("the git folder")
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("pitwall-"))
+        .filter(|name| name.starts_with("bastion-"))
         .collect();
-    assert_eq!(still, ["pitwall-other"]);
+    assert_eq!(still, ["bastion-other"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

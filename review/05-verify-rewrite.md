@@ -42,7 +42,7 @@ The parts that are fixed in part:
 |---|---|---|---|
 | Keeper in v0 or later | v0.5, first item. In v0 an engine restart stops its terminals, and two engines run (ARCH 2, ARCH 4.2, PLAN line 135) | For "Keeper, not replace in place": yes, ARCH 4.2. For "not in v0": no | Yes. Item 7 |
 | typeshare or Protocol Buffers, wire format | Protocol Buffers, binary frames from the first day. `buf breaking` and recorded frames wait for the first client that cannot update with the engine (ARCH 3, 5.1, 5.2) | Yes, ARCH 5.1, last paragraph | None found. The words "its tool cost on day one is the same" have no evidence |
-| Nightly promotion or simple pin | Simple pin: one pinned path for the chat driver and a manual `pitwall agents update`. Terminals use the owner's install (ARCH 2, 7.1, 7.2) | No | Yes. Item 8 |
+| Nightly promotion or simple pin | Simple pin: one pinned path for the chat driver and a manual `bastion agents update`. Terminals use the owner's install (ARCH 2, 7.1, 7.2) | No | Yes. Item 8 |
 | Account folders and `CLAUDE_CODE_PROJECT_DIR_NAME` | The owner's folders as they are, no variable. The fixed root gives the same folder names on every host (ARCH 4.4, 8, 18) | Yes, ARCH 4.4 and 18 | Small. It rests on the shared `projects` link, which ARCH 8 calls "not documented". Test 13 checks it "Before v1", but v0.5 already runs 20 sessions on it. Item 15 |
 
 ## Check 4. New claims
@@ -164,7 +164,7 @@ What is wrong: review 01 finding 6 asked for a promotion that runs without the o
 
 Replacement for the Version bullet:
 
-> - Version: one pinned path and the auto-updater off for the chat driver. `pitwall agents update` runs the contract suite on a new version and then switches. Why no nightly promotion: for one user a manual command is sufficient, and a nightly job is one more part to keep alive. Two rules cover the gaps. "Open in a terminal" starts the pinned binary, so a newer `claude` never writes a transcript that the pinned one must resume. The app shows a notice when the pin is 14 days behind the vendor's `stable` release.
+> - Version: one pinned path and the auto-updater off for the chat driver. `bastion agents update` runs the contract suite on a new version and then switches. Why no nightly promotion: for one user a manual command is sufficient, and a nightly job is one more part to keep alive. Two rules cover the gaps. "Open in a terminal" starts the pinned binary, so a newer `claude` never writes a transcript that the pinned one must resume. The app shows a notice when the pin is 14 days behind the vendor's `stable` release.
 
 ### 9. MINOR. ARCHITECTURE.md line 101 (section 4.2). No rule for a planned engine restart while a v1 chat runs on pipes
 

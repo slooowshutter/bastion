@@ -2,8 +2,8 @@
 //! `tool_state` and `agent_tools` (CONTRACTS-4.md sections 4.1, 4.2 rules 1
 //! to 4, 5.1 rule 4, 6.1 and 10.1).
 
-use pitwall_protocol::pb;
-use pitwall_store::{McpServerRow, McpToolRow, Store, StoreError, ToolStateRow};
+use bastion_protocol::pb;
+use bastion_store::{McpServerRow, McpToolRow, Store, StoreError, ToolStateRow};
 
 /// The servers of these tests. The IDs sort as their letters do.
 const NOTION: &str = "aaaaaaaa-0000-4000-8000-000000000001";

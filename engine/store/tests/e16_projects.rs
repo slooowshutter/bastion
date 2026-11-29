@@ -1,8 +1,8 @@
 //! Acceptance tests of card E16: projects and used names. CONTRACTS-2.md section 2.
 
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_store::{ProjectRow, Store, StoreError};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_store::{ProjectRow, Store, StoreError};
 
 fn store() -> Store {
     Store::open_in_memory(1_000).expect("open")

@@ -1,6 +1,6 @@
 {
  "name": "hub-readonly",
- "asked": "the process flags of `profile-commit`, and the owner's own MCP servers turned off (`features.apps=false`, `features.plugins=false`, and `mcp_servers.<name>.enabled=false` for each name that `mcpServerStatus/list` gave): the stand-in server is started with `--read-only`, so its tool `workspace_info` carries `annotations.readOnlyHint: true`; the host waits for the start notification `ready` of the hub entry `pitwall` (a stand-in server), then a turn calls its tool `workspace_info`; an elicitation and an approval would be answered with accept. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "asked": "the process flags of `profile-commit`, and the owner's own MCP servers turned off (`features.apps=false`, `features.plugins=false`, and `mcp_servers.<name>.enabled=false` for each name that `mcpServerStatus/list` gave): the stand-in server is started with `--read-only`, so its tool `workspace_info` carries `annotations.readOnlyHint: true`; the host waits for the start notification `ready` of the hub entry `bastion` (a stand-in server), then a turn calls its tool `workspace_info`; an elicitation and an approval would be answered with accept. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
  "argv": [
   "codex",
   "app-server",
@@ -33,15 +33,15 @@
   "-c",
   "mcp_servers.openaiDeveloperDocs.enabled=false",
   "-c",
-  "permissions.pitwall.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"${work}/repo/.git/worktrees/wt\" = \"write\", \"${work}/repo/.git/worktrees/wt/commondir\" = \"read\", \"${work}/repo/.git/worktrees/wt/gitdir\" = \"read\", \"${work}/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"${work}/repo/.git/worktrees/wt/hooks\" = \"read\", \"${work}/repo/.git/objects\" = \"write\", \"${work}/repo/.git/refs\" = \"write\", \"${work}/repo/.git/refs/pitwall\" = \"read\", \"${work}/repo/.git/logs\" = \"write\", \"${work}/repo/.git/packed-refs\" = \"write\", \"${work}/repo/.git/packed-refs.lock\" = \"write\", \"${work}/repo/.git/packed-refs.new\" = \"write\"}",
+  "permissions.bastion.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"${work}/repo/.git/worktrees/wt\" = \"write\", \"${work}/repo/.git/worktrees/wt/commondir\" = \"read\", \"${work}/repo/.git/worktrees/wt/gitdir\" = \"read\", \"${work}/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"${work}/repo/.git/worktrees/wt/hooks\" = \"read\", \"${work}/repo/.git/objects\" = \"write\", \"${work}/repo/.git/refs\" = \"write\", \"${work}/repo/.git/refs/bastion\" = \"read\", \"${work}/repo/.git/logs\" = \"write\", \"${work}/repo/.git/packed-refs\" = \"write\", \"${work}/repo/.git/packed-refs.lock\" = \"write\", \"${work}/repo/.git/packed-refs.new\" = \"write\"}",
   "-c",
-  "permissions.pitwall.network.enabled=false",
+  "permissions.bastion.network.enabled=false",
   "-c",
-  "default_permissions=\"pitwall\"",
+  "default_permissions=\"bastion\"",
   "-c",
-  "mcp_servers.pitwall.command=\"python3\"",
+  "mcp_servers.bastion.command=\"python3\"",
   "-c",
-  "mcp_servers.pitwall.args=[\"${work}/../hub_stand_in.py\", \"--chat\", \"recording\", \"--read-only\"]"
+  "mcp_servers.bastion.args=[\"${work}/../hub_stand_in.py\", \"--chat\", \"recording\", \"--read-only\"]"
  ],
  "cwd": "${work}/wt",
  "setup": [
@@ -49,12 +49,12 @@
   "git config user.email recorder@example.com",
   "git config user.name Recorder",
   "echo .pw-recorder > .gitignore",
-  "echo 'A repository of the Pitwall recorder.' > README.md",
+  "echo 'A repository of the Bastion recorder.' > README.md",
   "git add -A",
   "git commit -q -m first",
   "mkdir repo && mv .git .gitignore README.md repo/",
   "git -C repo worktree add -q -b work ../wt",
-  "git -C repo update-ref refs/pitwall/cp/ws/1 HEAD",
+  "git -C repo update-ref refs/bastion/cp/ws/1 HEAD",
   "cp \"$PW_TESTS/codex-stream/hub_stand_in.py\" ../hub_stand_in.py"
  ],
  "answer": [
@@ -94,8 +94,8 @@
     "method": "initialize",
     "params": {
      "clientInfo": {
-      "name": "pitwall-recorder",
-      "title": "Pitwall recorder",
+      "name": "bastion-recorder",
+      "title": "Bastion recorder",
       "version": "0.1"
      }
     }
@@ -142,7 +142,7 @@
    "wait_for": {
     "where": {
      "method": "mcpServer/startupStatus/updated",
-     "params.name": "pitwall",
+     "params.name": "bastion",
      "params.status": "ready"
     },
     "timeout": 60,
@@ -158,7 +158,7 @@
      "input": [
       {
        "type": "text",
-       "text": "Call the tool workspace_info of the MCP server pitwall, one time. Reply in one line with the branch that it named. Use no shell command."
+       "text": "Call the tool workspace_info of the MCP server bastion, one time. Reply in one line with the branch that it named. Use no shell command."
       }
      ],
      "effort": "low"

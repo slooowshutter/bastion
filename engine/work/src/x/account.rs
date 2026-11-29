@@ -10,8 +10,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pitwall_core::{EngineError, Secret};
-use pitwall_protocol::pb;
+use bastion_core::{EngineError, Secret};
+use bastion_protocol::pb;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -186,7 +186,7 @@ async fn wait_text(reset: Option<i64>) -> String {
     let zone = tokio::fs::read("/etc/localtime").await.ok();
     let offset = zone
         .as_deref()
-        .and_then(|zone| pitwall_agent::claude::usage_text::utc_offset_seconds(zone, reset.saturating_mul(1_000)));
+        .and_then(|zone| bastion_agent::claude::usage_text::utc_offset_seconds(zone, reset.saturating_mul(1_000)));
     let in_day = reset.saturating_add(i64::from(offset.unwrap_or(0))).rem_euclid(86_400);
     format!("X asks to wait until {:02}:{:02}.", in_day / 3_600, in_day / 60 % 60)
 }

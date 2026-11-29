@@ -13,19 +13,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_agent::hub::CallOutcome;
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_agent::hub::CallOutcome;
+use bastion_core::EngineError;
+use bastion_core::limits::{
     DEVICE_COMMAND_MAX_BYTES, DEVICE_CWD_MAX_BYTES, DEVICE_NAME_MAX, DEVICE_OUTPUT_MAX_BYTES, DEVICE_PENDING_MAX,
     DEVICE_RUN_DEFAULT_TIMEOUT, DEVICE_RUN_MAX_TIMEOUT, DEVICES_MAX,
 };
-use pitwall_net::devices::{CLI_DEVICE_ID, DeviceCheck, DeviceStore};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::{DeviceDecision, ErrorCode};
-use pitwall_store::{DeviceToolRow, Store, StoreError};
-use pitwall_term::registry::{Caller, DeviceSubscription};
+use bastion_net::devices::{CLI_DEVICE_ID, DeviceCheck, DeviceStore};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::{DeviceDecision, ErrorCode};
+use bastion_store::{DeviceToolRow, Store, StoreError};
+use bastion_term::registry::{Caller, DeviceSubscription};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
@@ -47,7 +47,7 @@ struct Subscriber {
     _stop: oneshot::Sender<()>,
     /// Sent when an event does not fit the queue: the watcher then ends
     /// this subscription as if its reader went, and the stream of the
-    /// connection (`pitwall_net::conn`) subscribes again and gives the
+    /// connection (`bastion_net::conn`) subscribes again and gives the
     /// device the truth in a new reset (14.3 rule 5).
     kick: Option<oneshot::Sender<()>>,
 }
@@ -356,7 +356,7 @@ impl Engine {
     }
 
     /// E415a. A device whose token was revoked, or is not in the devices
-    /// file (`DeviceStore` of `pitwall_net`, at `paths.devices_file()`), loses
+    /// file (`DeviceStore` of `bastion_net`, at `paths.devices_file()`), loses
     /// its row (14.2 rule 4). `start_with` calls it at each start, before
     /// the snapshot (P4.0); ToolMemory is not loaded yet then. An error is
     /// logged, and the start goes on.
@@ -785,7 +785,7 @@ mod tests {
 
     #[test]
     fn e415a_only_a_device_over_the_tailnet() {
-        let id = pitwall_protocol::ids::new_id();
+        let id = bastion_protocol::ids::new_id();
         assert!(check_caller(&caller(&id, false)).is_ok());
         for refused in [caller(&id, true), caller("", false), caller(CLI_DEVICE_ID, false)] {
             let error = check_caller(&refused).expect_err("refused");

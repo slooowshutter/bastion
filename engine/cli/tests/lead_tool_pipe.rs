@@ -1,5 +1,5 @@
 //! The tool ends quietly when its reader closes the pipe (found on the 14:
-//! `pitwall chat read | grep -q` printed a panic).
+//! `bastion chat read | grep -q` printed a panic).
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -17,7 +17,7 @@ fn lead_a_closed_pipe_ends_the_tool_with_no_panic() {
     for _ in 0..200 {
         args.extend(files.iter().map(|path| path.clone().into_os_string()));
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pitwall"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bastion"))
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

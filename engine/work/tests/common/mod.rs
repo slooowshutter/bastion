@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pitwall_work::tools::Tools;
+use bastion_work::tools::Tools;
 
 /// An environment for git that reads no setting of the person who runs the
 /// tests, and that can commit.
@@ -102,7 +102,7 @@ pub fn stand_in_git(folder: &Path, real: &Path) -> PathBuf {
 pub struct World {
     pub dir: tempfile::TempDir,
     pub top: PathBuf,
-    pub context: pitwall_work::add_open::AddContext,
+    pub context: bastion_work::add_open::AddContext,
     pub projects: PathBuf,
 }
 
@@ -113,8 +113,8 @@ pub fn world(gh_script: &str) -> World {
     for folder in [&root, &home] {
         std::fs::create_dir_all(folder).expect("folder");
     }
-    let store = pitwall_store::Store::open_in_memory(1_000).expect("store");
-    let context = pitwall_work::add_open::AddContext {
+    let store = bastion_store::Store::open_in_memory(1_000).expect("store");
+    let context = bastion_work::add_open::AddContext {
         store: std::sync::Arc::new(std::sync::Mutex::new(store)),
         tools: tools(&top, gh_script),
         root,

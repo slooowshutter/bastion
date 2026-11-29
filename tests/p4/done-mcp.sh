@@ -24,13 +24,13 @@ check "no access token in the log of the engine before the run" log_has_no_token
 step 1 "Add Notion once, and log in (item 1)"
 if [ -n "$(q "select server_id from mcp_server where name = '$server'")" ]; then
     echo "note  a server named $server is in the store already: this step checks it as it is"
-    hands "In Pitwall: Settings, Tools. The server $server must show Ready with its tools." \
+    hands "In Bastion: Settings, Tools. The server $server must show Ready with its tools." \
           "If it says that it needs a login, click Log in and finish the login in the browser."
 else
-    hands "In Pitwall on this Mac: Settings, Tools, Add server." \
+    hands "In Bastion on this Mac: Settings, Tools, Add server." \
           "  Name: $server   Kind: HTTP   URL: $url   Login: OAuth" \
           "  Organization: the one where you will make the chat of step 2." \
-          "Click Add, then Log in. The browser opens Notion: allow Pitwall, then come back to the app." \
+          "Click Add, then Log in. The browser opens Notion: allow Bastion, then come back to the app." \
           "Wait until the server shows Ready with its tools."
 fi
 sid="$(q "select server_id from mcp_server where name = '$server'")"
@@ -60,14 +60,14 @@ call_once() {
     since="$(now_ms)"
     n="$(count_events "$chat" turn_completed)"
     hands "In that chat, send this prompt:" \
-          "  Use the tool $hub of the MCP server pitwall to search my Notion for \"Pitwall\". Then say how many results it gave." \
+          "  Use the tool $hub of the MCP server bastion to search my Notion for \"Bastion\". Then say how many results it gave." \
           "A card \"$server: …\" shows. Click Allow once (not Always)."
-    wait_until "a card for mcp__pitwall__$hub" "$wait_s" chat_has "$chat" approval_requested "mcp__pitwall__$hub"
+    wait_until "a card for mcp__bastion__$hub" "$wait_s" chat_has "$chat" approval_requested "mcp__bastion__$hub"
     wait_until "the card is answered: allow once, by the owner" "$wait_s" chat_has "$chat" approval_resolved "allow_once by user"
     wait_until "the end of the turn" "$wait_s" turns_done "$chat" $((n + 1))
     check "the turn completed" last_turn_completed "$chat"
     check "one card in the chat, never two" test "$(count_events "$chat" approval_requested)" = 1
-    check "the call of mcp__pitwall__$hub completed" chat_has "$chat" item_completed "tool_call  mcp__pitwall__$hub completed"
+    check "the call of mcp__bastion__$hub completed" chat_has "$chat" item_completed "tool_call  mcp__bastion__$hub completed"
     check "the journal holds one note hub_approval for it" \
         test "$(journal notes "$chat" hub_approval "$since" | grep -c "\"server\": \"$server\"")" = 1
 }
@@ -105,8 +105,8 @@ ok "a new process started after the switches"
 has_tool() { python3 -c 'import json, sys; sys.exit(0 if sys.argv[2] in json.loads(sys.argv[1]) else 1)' "$tools" "$1"; }
 lacks_tool() { ! has_tool "$1"; }
 check "its init frame has no WebSearch" lacks_tool WebSearch
-check "its hub list has no mcp__pitwall__$hub" lacks_tool "mcp__pitwall__$hub"
-check "its hub list still has mcp__pitwall__workspace_info" has_tool mcp__pitwall__workspace_info
+check "its hub list has no mcp__bastion__$hub" lacks_tool "mcp__bastion__$hub"
+check "its hub list still has mcp__bastion__workspace_info" has_tool mcp__bastion__workspace_info
 echo "note  turn both switches on again in the tools panel when you want them back."
 
 finish

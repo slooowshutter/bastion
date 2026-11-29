@@ -6,7 +6,7 @@
 //! The engine reads X and decides; the store keeps what it is given. A post
 //! is written once and never changed: only the state of its media moves.
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Result, Store};

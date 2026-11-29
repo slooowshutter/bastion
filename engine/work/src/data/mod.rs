@@ -29,12 +29,12 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{DATA_FILTER_VALUE_MAX_BYTES, DATA_FILTERS_MAX, DATA_RESULT_BYTES, DATA_SQL_MAX_BYTES};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::ProjectRow;
+use bastion_core::EngineError;
+use bastion_core::limits::{DATA_FILTER_VALUE_MAX_BYTES, DATA_FILTERS_MAX, DATA_RESULT_BYTES, DATA_SQL_MAX_BYTES};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::ProjectRow;
 use prost::Message;
 
 use crate::engine::{Engine, failed, workspace_folder};
@@ -445,7 +445,7 @@ impl Engine {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::*;
 

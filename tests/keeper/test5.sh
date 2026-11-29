@@ -21,8 +21,8 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
 root="/tmp/pw-test5"
 uid="$(id -u)"
-keeper_label="dev.pitwall.test5-keeper.test"
-engine_label="dev.pitwall.test5-engine.test"
+keeper_label="com.marclamy.bastion.test5-keeper.test"
+engine_label="com.marclamy.bastion.test5-engine.test"
 agents="$HOME/Library/LaunchAgents"
 rounds="${TEST5_ROUNDS:-20}"
 shell_pid=""
@@ -37,10 +37,10 @@ cleanup() {
 trap cleanup EXIT
 cleanup
 
-(cd "$repo/engine" && cargo build -q -p pitwall-cli)
+(cd "$repo/engine" && cargo build -q -p bastion-cli)
 mkdir -p "$root/bin"
-cp "$repo/engine/target/debug/pitwalld" "$repo/engine/target/debug/pitwall" "$root/bin/"
-tool() { "$root/bin/pitwall" --root "$root" "$@"; }
+cp "$repo/engine/target/debug/bastiond" "$repo/engine/target/debug/bastion" "$root/bin/"
+tool() { "$root/bin/bastion" --root "$root" "$@"; }
 
 plist() { # label, keep alive on a clean exit (true or false), arguments...
     local label="$1" keep="$2"
@@ -61,7 +61,7 @@ plist() { # label, keep alive on a clean exit (true or false), arguments...
     } > "$agents/$label.plist"
 }
 
-fail() { printf 'TEST 5 FAILED: %s\n' "$*" >&2; tail -5 "$root/state/pitwalld.log" >&2 || true; exit 1; }
+fail() { printf 'TEST 5 FAILED: %s\n' "$*" >&2; tail -5 "$root/state/bastiond.log" >&2 || true; exit 1; }
 wait_for() { # a command that must come true within 20 s
     for _ in $(seq 1 200); do
         if "$@" > /dev/null 2>&1; then return 0; fi
@@ -79,8 +79,8 @@ log_grows() { local a b; a=$(log_bytes); sleep 0.1; b=$(log_bytes); [ "$b" -gt "
 epochs() { grep -c '^epoch ' "$root/state/terminals/$id/meta"; }
 shell_alive() { kill -0 "$shell_pid" 2> /dev/null; }
 
-plist "$keeper_label" true "$root/bin/pitwalld" --role keeper --root "$root"
-plist "$engine_label" false "$root/bin/pitwalld" --role local --root "$root" --name "Test 5"
+plist "$keeper_label" true "$root/bin/bastiond" --role keeper --root "$root"
+plist "$engine_label" false "$root/bin/bastiond" --role local --root "$root" --name "Test 5"
 launchctl bootstrap "gui/$uid" "$agents/$keeper_label.plist"
 wait_for test -S "$root/state/keeper.sock"
 launchctl bootstrap "gui/$uid" "$agents/$engine_label.plist"
@@ -89,7 +89,7 @@ wait_for engine_answers
 id="$(tool term open --folder /tmp)"
 tool term input "$id" "i=0; while [ ! -e $root/stop ]; do i=\$((i+1)); echo \"n \$i\"; done; echo \"END \$i\""
 wait_for log_grows
-shell_pid="$(sqlite3 "$root/state/pitwall.db" "SELECT pid FROM terminal WHERE terminal_id = '$id'")"
+shell_pid="$(sqlite3 "$root/state/bastion.db" "SELECT pid FROM terminal WHERE terminal_id = '$id'")"
 [ -n "$shell_pid" ] && [ "$shell_pid" != 0 ] || fail "the store has no process for the terminal"
 shell_alive || fail "the shell of the store does not run"
 first_epochs="$(epochs)"

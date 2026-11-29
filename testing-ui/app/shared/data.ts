@@ -69,7 +69,7 @@ export const workspaces: Workspace[] = [
     {
         id: "ide-rebuild",
         title: "Conductor IDE rebuild",
-        repo: "pitwall",
+        repo: "bastion",
         branch: "bern/conductor-ide-rebuild",
         status: "in-progress",
         agent: "working",
@@ -213,8 +213,8 @@ export const workspaces: Workspace[] = [
     {
         id: "part-4-build",
         title: "Part 4 skeleton",
-        repo: "pitwall",
-        branch: "roseau/part-4-pitwall-build",
+        repo: "bastion",
+        branch: "roseau/part-4-bastion-build",
         status: "in-review",
         agent: "unread",
         added: 32938,
@@ -228,8 +228,8 @@ export const workspaces: Workspace[] = [
     {
         id: "part-5-cards",
         title: "Part 5 cards A37 to E64",
-        repo: "pitwall",
-        branch: "athens-v1/part-5-pitwall-build",
+        repo: "bastion",
+        branch: "athens-v1/part-5-bastion-build",
         status: "in-progress",
         agent: "working",
         added: 8268,
@@ -242,7 +242,7 @@ export const workspaces: Workspace[] = [
     {
         id: "proto-compat",
         title: "Schema check against a frozen schema",
-        repo: "pitwall",
+        repo: "bastion",
         branch: "card/E710",
         status: "in-progress",
         agent: "error",

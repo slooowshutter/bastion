@@ -15,9 +15,9 @@
 use std::collections::HashMap;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use pitwall_agent::tools::{ChatToolsInput, Family, ServerFacts, offered_hub_tools};
-use pitwall_protocol::pb;
-use pitwall_store::{McpServerRow, McpToolRow, Store, StoreError, ToolStateRow};
+use bastion_agent::tools::{ChatToolsInput, Family, ServerFacts, offered_hub_tools};
+use bastion_protocol::pb;
+use bastion_store::{McpServerRow, McpToolRow, Store, StoreError, ToolStateRow};
 
 /// What `input_for` needs to know of a chat.
 #[derive(Debug, Clone, PartialEq)]

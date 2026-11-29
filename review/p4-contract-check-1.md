@@ -11,19 +11,19 @@ Count: 5 blockers, 18 major, 20 minor.
 **Where.** 5.4 row `claude`, 22.5 row 6.2, 22.7 third bullet; card E413.
 
 **What.** 22.7 says "no `e40_` test pins its value" for `allowed_tools()`. That is wrong. Three tests that exist pin the old value:
-- `engine/agent/tests/e40_hub.rs:288` `e40_allowed_tools_names_the_tool_as_the_agent_does`: `assert_eq!(allowed_tools(), "mcp__pitwall__workspace_info")`.
-- `engine/work/tests/e37_chats.rs:719-723`: `argv.len() == 14` and `argv[12..14] == ["--allowedTools", "mcp__pitwall__workspace_info"]`. Card E413 says that every `e37_` test must pass.
+- `engine/agent/tests/e40_hub.rs:288` `e40_allowed_tools_names_the_tool_as_the_agent_does`: `assert_eq!(allowed_tools(), "mcp__bastion__workspace_info")`.
+- `engine/work/tests/e37_chats.rs:719-723`: `argv.len() == 14` and `argv[12..14] == ["--allowedTools", "mcp__bastion__workspace_info"]`. Card E413 says that every `e37_` test must pass.
 - The unit test in `engine/agent/src/claude/driver.rs:430-436`, which checks the whole line.
 
 **Why it matters.** E413 cannot pass its gate without changing a test that exists, and AGENTS.md rule 3 forbids that. A builder or the lead gets stuck, or changes a test without a decision.
 
-**Change.** In 22.7, name the three tests and the reason. Make it a change of the lead in P4.0, as the `SCHEMA_VERSION` count is: `e40_allowed_tools…` expects `mcp__pitwall`, and `e37_…` expects `argv[12..14] == ["--allowedTools", "mcp__pitwall"]` (still 14 arguments with no tool off and no sub-agent). Also add `engine/agent/src/claude/driver.rs` to E413 (see 7): the flags are built there, in `arguments(&Spec)`, not in `start.rs`.
+**Change.** In 22.7, name the three tests and the reason. Make it a change of the lead in P4.0, as the `SCHEMA_VERSION` count is: `e40_allowed_tools…` expects `mcp__bastion`, and `e37_…` expects `argv[12..14] == ["--allowedTools", "mcp__bastion"]` (still 14 arguments with no tool off and no sub-agent). Also add `engine/agent/src/claude/driver.rs` to E413 (see 7): the flags are built there, in `arguments(&Spec)`, not in `start.rs`.
 
 ### 2. The protected store is still the Keychain in many places (blocker)
 
 **Where.** Section 1 ("Protected store"), 7.1, 7.3, 7.4 rule 4, 15 (the agent row), 17, 19 (W17, W18), 21 (E409 row), 22.1, 23, 24 question 1; cards E409, E418 (`keychain.sh`), E419 (`e419_secrets_file_from_settings`).
 
-**What.** The lead decided that the store is a file on every host (answer 1). The text still has: the Keychain table and `host_id` accounts (7.1), `SecretBackend { Keychain, File }` and `SecretError::Keychain` (7.3), `"secrets": "file"` in `settings.json` (7.1, 17), the doctor check with a Keychain item (17), W17 and W18, `security-framework` as a direct dependency of `work` (22.1, three lines), "On Linux it can read `secrets.json`" (15), E409's done-when "`pitwall doctor` on the 14 passes … with the Keychain", E409's trap "Each Keychain call runs in `spawn_blocking`", `tests/p4/keychain.sh` (E418), and `e419_secrets_file_from_settings` (E419).
+**What.** The lead decided that the store is a file on every host (answer 1). The text still has: the Keychain table and `host_id` accounts (7.1), `SecretBackend { Keychain, File }` and `SecretError::Keychain` (7.3), `"secrets": "file"` in `settings.json` (7.1, 17), the doctor check with a Keychain item (17), W17 and W18, `security-framework` as a direct dependency of `work` (22.1, three lines), "On Linux it can read `secrets.json`" (15), E409's done-when "`bastion doctor` on the 14 passes … with the Keychain", E409's trap "Each Keychain call runs in `spawn_blocking`", `tests/p4/keychain.sh` (E418), and `e419_secrets_file_from_settings` (E419).
 
 **Why it matters.** A builder reads the card and the contract as instructions. With this text E409 builds a Keychain backend that the lead has dropped, and E419 tests a setting that must not exist.
 
@@ -54,7 +54,7 @@ Count: 5 blockers, 18 major, 20 minor.
 
 **Why it matters.** Wave 2 and 3 cards fail their gates whatever they write. Or each card edits `engine.rs`, and five open cards then change the same file.
 
-**Change.** Say in section 21 that P4.0 puts every new `Body` into the `match` of `engine.rs` and points it at the function of its card (whose body is `not_built`). P4.0 also puts the order of `hub_call` into `hub_upload.rs` (`step`, then `Call` to `hub_approval::ask`, then the run of the call). E419 then keeps only the `device` stream, the snapshot, `pitwalld` and the checks of each listener. Say for each card's tests whether they go through `execute` or call the module.
+**Change.** Say in section 21 that P4.0 puts every new `Body` into the `match` of `engine.rs` and points it at the function of its card (whose body is `not_built`). P4.0 also puts the order of `hub_call` into `hub_upload.rs` (`step`, then `Call` to `hub_approval::ask`, then the run of the call). E419 then keeps only the `device` stream, the snapshot, `bastiond` and the checks of each listener. Say for each card's tests whether they go through `execute` or call the module.
 
 ### 5. No card can know which device sent a command (blocker)
 
@@ -64,7 +64,7 @@ Count: 5 blockers, 18 major, 20 minor.
 
 **Why it matters.** The safety rule of the device tool ("a device answers only its own requests") cannot be built. A builder would either drop it or change tests that exist.
 
-**Change.** In 22.7, add to `Upper` two methods with default bodies, so the five test implementations still build: `execute_from(command, caller: &Caller)`, where `Caller { device_id, local }` and the default calls `execute`; and `watch_device(device_id)`, whose default answers `NOT_FOUND`. Add `StreamName::Device` ("device") to `ids.rs`, and add the stream to CONTRACTS.md section 6 in 22.4. Do this in P4.0, so E415 and E416 can test against it. Do the same for the Swift `StreamName` if PitwallKit has one.
+**Change.** In 22.7, add to `Upper` two methods with default bodies, so the five test implementations still build: `execute_from(command, caller: &Caller)`, where `Caller { device_id, local }` and the default calls `execute`; and `watch_device(device_id)`, whose default answers `NOT_FOUND`. Add `StreamName::Device` ("device") to `ids.rs`, and add the stream to CONTRACTS.md section 6 in 22.4. Do this in P4.0, so E415 and E416 can test against it. Do the same for the Swift `StreamName` if BastionKit has one.
 
 ## Major
 
@@ -72,7 +72,7 @@ Count: 5 blockers, 18 major, 20 minor.
 
 **Where.** Section 15, the row "An agent on the host"; section 9.
 
-**What.** Section 15 says an agent cannot "run an outside tool or `run_agent` with no card, unless the owner chose 'Always'". The code says otherwise. `pitwall chat allow <chat> <request>` exists (`engine/cli/src/bin/pitwall.rs:826`). It speaks as the device `cli`, and its token is `state/cli.token`, which any process of the user can read (CONTRACTS.md 9.1). No agent setting denies reads of `state/`: CONTRACTS.md decision 12 and ARCHITECTURE.md 11 ask for one, and `start.rs` and `driver.rs` have none. A prompt-injected agent runs `pitwall chat read` to get the `hub-…` ID, then `pitwall chat allow`, and approves its own call in two commands. It can also send `set_tool_state … ALWAYS`, or change the URL of a server.
+**What.** Section 15 says an agent cannot "run an outside tool or `run_agent` with no card, unless the owner chose 'Always'". The code says otherwise. `bastion chat allow <chat> <request>` exists (`engine/cli/src/bin/bastion.rs:826`). It speaks as the device `cli`, and its token is `state/cli.token`, which any process of the user can read (CONTRACTS.md 9.1). No agent setting denies reads of `state/`: CONTRACTS.md decision 12 and ARCHITECTURE.md 11 ask for one, and `start.rs` and `driver.rs` have none. A prompt-injected agent runs `bastion chat read` to get the `hub-…` ID, then `bastion chat allow`, and approves its own call in two commands. It can also send `set_tool_state … ALWAYS`, or change the URL of a server.
 
 **Why it matters.** The text promises the owner a card that an agent can skip. ARCHITECTURE.md 11 accepts "full control" for a process of the same user, but it asks that the one-command path be closed.
 
@@ -106,7 +106,7 @@ Count: 5 blockers, 18 major, 20 minor.
 
 **Why it matters.** The owner presses Stop while a card for `notion__delete_page` is up. If Claude does not send the notification, the hub call stays open. If the owner then answers the card (a second device still shows it, or the SessionReset of a reconnect brings it back), the outside tool runs after he stopped the turn. A nested run holds the workspace lock for up to 30 minutes. A device card stays on the 16 for 5 minutes, and "Run once" then runs a command for a turn that is over.
 
-**Change.** Add one rule to 9, 13.2 and 14.3: every call of a chat that waits ends with `CANCELLED` by `AGENT` when the decoder resolves its approval, when the turn ends (`result`), on `interrupt_chat`, and when the `pitwall mcp` connection of the call closes. The nested chat is interrupted, and the device request gets `cancelled`. Add the tests `e411_interrupt_cancels_the_question`, `e414_parent_interrupt_stops_the_nested_run` and `e415_turn_end_cancels_the_request`.
+**Change.** Add one rule to 9, 13.2 and 14.3: every call of a chat that waits ends with `CANCELLED` by `AGENT` when the decoder resolves its approval, when the turn ends (`result`), on `interrupt_chat`, and when the `bastion mcp` connection of the call closes. The nested chat is interrupted, and the device request gets `cancelled`. Add the tests `e411_interrupt_cancels_the_question`, `e414_parent_interrupt_stops_the_nested_run` and `e415_turn_end_cancels_the_request`.
 
 ### 9. A device command can run two times (major)
 
@@ -145,7 +145,7 @@ Count: 5 blockers, 18 major, 20 minor.
 - A run by the allow list posts a notification ("<host> ran <first 80 characters>").
 - Add tests `a406_bidiCharactersShownEscaped`, `a406_returnDoesNotRun` and `a406_appCapsCardsPerHost`.
 
-### 11. `pitwall mcp` cannot send two commands at once with the client it has (major)
+### 11. `bastion mcp` cannot send two commands at once with the client it has (major)
 
 **Where.** 5.5; card E405.
 
@@ -226,12 +226,12 @@ Count: 5 blockers, 18 major, 20 minor.
 
 **Where.** 7.3 ("No error, no log line and no `Debug` holds a value"), 7.4.
 
-**What.** The rule covers `Secret` only. The prost message `SetMcpSecret` derives a `Debug` that prints `value`. `engine/work/src/engine.rs:770` already formats any unknown command with `{other:?}` into an `INTERNAL` error, which goes back to the client and into the log. That is exactly the path of `set_mcp_secret` before E419 wires it, or on an engine of the role `local`. Swift's `debugDescription` of `PWSetMcpSecret` prints it too. Error causes of `hyper` and of OAuth can also hold the server URL, which 3 says may hold a token, and 6.5 rule 6 and 18 send causes to the log.
+**What.** The rule covers `Secret` only. The prost message `SetMcpSecret` derives a `Debug` that prints `value`. `engine/work/src/engine.rs:770` already formats any unknown command with `{other:?}` into an `INTERNAL` error, which goes back to the client and into the log. That is exactly the path of `set_mcp_secret` before E419 wires it, or on an engine of the role `local`. Swift's `debugDescription` of `BNSetMcpSecret` prints it too. Error causes of `hyper` and of OAuth can also hold the server URL, which 3 says may hold a token, and 6.5 rule 6 and 18 send causes to the log.
 
 **Why it matters.** "Never back" breaks on a path that already exists.
 
 **Change.**
-- In P4.0, give `SetMcpSecret` a `Debug` that prints only the slot and the length. With prost this is `skip_debug` through `type_attribute` in the build script of `pitwall-protocol`, plus a hand-written `impl Debug`. Name that file in 22.
+- In P4.0, give `SetMcpSecret` a `Debug` that prints only the slot and the length. With prost this is `skip_debug` through `type_attribute` in the build script of `bastion-protocol`, plus a hand-written `impl Debug`. Name that file in 22.
 - The fallback of `engine.rs` prints only the name of the variant.
 - `HttpError` and `OAuthError` never hold a URL with its query: they hold the origin and the path only.
 - Tests: `e419_set_secret_debug_hides_value`, and `e407_errors_have_no_query`.
@@ -260,7 +260,7 @@ Count: 5 blockers, 18 major, 20 minor.
 
 **Where.** Section 16 and the cards.
 
-**What.** No acceptance test is named for: `MCP_SERVERS_MAX`, the whole field table of 6.1 (`MCP_SERVER_NAME_MAX`, `pitwall` refused, the URL schemes, `MCP_URL_MAX_BYTES`, `header_name` and its forbidden list, `MCP_ENV_MAX`, `MCP_COMMAND_ARGS_MAX`, `MCP_COMMAND_ARG_MAX_BYTES`, the `transport` change), `SECRET_MAX_BYTES` and the slot rules of `set_mcp_secret`, `MCP_CONNECT_WAIT`, `MCP_STDERR_LOG_BYTES` (the move to `.1`), `OAUTH_FLOWS_MAX`, `OAUTH_REFRESH_EARLY`, `OAUTH_BODY_MAX_BYTES`, `HUB_DESCRIPTION_MAX_BYTES`, `TOOL_DESCRIPTION_SHOW_BYTES`, `DEVICES_MAX`, `DEVICE_NAME_MAX`, `DEVICE_CWD_MAX_BYTES`, and `DEVICE_RUN_MAX_TIMEOUT` on the host side. `TOOL_KEY_MAX_BYTES` is only in "Tests that you add".
+**What.** No acceptance test is named for: `MCP_SERVERS_MAX`, the whole field table of 6.1 (`MCP_SERVER_NAME_MAX`, `bastion` refused, the URL schemes, `MCP_URL_MAX_BYTES`, `header_name` and its forbidden list, `MCP_ENV_MAX`, `MCP_COMMAND_ARGS_MAX`, `MCP_COMMAND_ARG_MAX_BYTES`, the `transport` change), `SECRET_MAX_BYTES` and the slot rules of `set_mcp_secret`, `MCP_CONNECT_WAIT`, `MCP_STDERR_LOG_BYTES` (the move to `.1`), `OAUTH_FLOWS_MAX`, `OAUTH_REFRESH_EARLY`, `OAUTH_BODY_MAX_BYTES`, `HUB_DESCRIPTION_MAX_BYTES`, `TOOL_DESCRIPTION_SHOW_BYTES`, `DEVICES_MAX`, `DEVICE_NAME_MAX`, `DEVICE_CWD_MAX_BYTES`, and `DEVICE_RUN_MAX_TIMEOUT` on the host side. `TOOL_KEY_MAX_BYTES` is only in "Tests that you add".
 
 **Why it matters.** The checker's brief asks for a test at each limit that a card touches. A limit with no test is a limit that a builder can get wrong by one.
 
@@ -292,7 +292,7 @@ Count: 5 blockers, 18 major, 20 minor.
 
 ### 24. HEAD does not build (minor)
 
-**What.** I ran `cargo build -p pitwall-agent` at HEAD. It fails with 4 errors: `ApprovalRequested` without `server` (`decode.rs:788`), `NestedRun` missing from a match (`decode.rs:1593`), and `ApprovalOutcome::AllowAlways` and `ApprovalBy::TimeLimit` missing from matches (`notes.rs:119` and `notes.rs:143`). So no `e40_` test can run at HEAD.
+**What.** I ran `cargo build -p bastion-agent` at HEAD. It fails with 4 errors: `ApprovalRequested` without `server` (`decode.rs:788`), `NestedRun` missing from a match (`decode.rs:1593`), and `ApprovalOutcome::AllowAlways` and `ApprovalBy::TimeLimit` missing from matches (`notes.rs:119` and `notes.rs:143`). So no `e40_` test can run at HEAD.
 
 **Change.** Say in section 21 that P4.0 fixes these four in the same commit as the schema. A card branch made from this commit cannot build.
 
@@ -419,7 +419,7 @@ Count: 5 blockers, 18 major, 20 minor.
 
 ### 40. Card sizes (minor)
 
-**What.** Section 24 already names E410 and E413. E419 (15 commands, a stream, the snapshot, `pitwalld`) and E415 (registration, stream, expiry, texts) will also pass 400 lines.
+**What.** Section 24 already names E410 and E413. E419 (15 commands, a stream, the snapshot, `bastiond`) and E415 (registration, stream, expiry, texts) will also pass 400 lines.
 
 **Change.** Split E415 into registration and stream (E415a) and the `device_run` call (E415b).
 
@@ -427,7 +427,7 @@ Count: 5 blockers, 18 major, 20 minor.
 
 **Where.** 5.3, 5.5.
 
-**What.** `hub_call` runs beside, so `notifications/cancelled` for request X can reach the engine before the task of X is waiting. Request IDs repeat when `pitwall mcp` starts again.
+**What.** `hub_call` runs beside, so `notifications/cancelled` for request X can reach the engine before the task of X is waiting. Request IDs repeat when `bastion mcp` starts again.
 
 **Change.** Register a call by `(connection, id)` before its task is spawned, and keep a cancelled ID for `HUB_CALLS_MAX` calls.
 
@@ -451,16 +451,16 @@ Count: 5 blockers, 18 major, 20 minor.
 
 - `protoc` 36.2 with `-I proto --descriptor_set_out`: the schema with the part 4 diff compiles.
 - `sqlite3`: 0001, 0002, 0003 and 0005 run in that order on an empty file with no error.
-- `cargo build -p pitwall-agent` at HEAD: 4 errors (finding 24). So `cargo test -p pitwall-agent e40_` did not run.
+- `cargo build -p bastion-agent` at HEAD: 4 errors (finding 24). So `cargo test -p bastion-agent e40_` did not run.
 - `claude --help` (2.1.6): `--agents <json>`, and `--allowedTools` and `--disallowedTools` as lists separated by a comma or a space, `--tools`, `--strict-mcp-config`.
 - `codex features list` (scratch `CODEX_HOME`): `shell_tool`, `unified_exec`, `view_image`, `image_generation`, `browser_use`, `computer_use`, `in_app_browser`, `sleep_tool`, `tool_suggest` and `multi_agent` are stable and on. `codex --version` printed only a warning, so the version is not confirmed.
 - `opencode agent create --help` (1.18.28): the list of permissions `bash, read, edit, glob, grep, webfetch, task, todowrite, websearch, lsp, skill`.
 - D1 fixture `text.frames.jsonl`: the `init` frame of `claude` 2.1.322 has 29 tools, `mcp_servers` empty, and the agents `claude, Explore, general-purpose, Plan, statusline-setup, web-fetch`.
-- Read in the code and confirmed: the pins of finding 1; `Upper::execute(command, local)` and `StreamName` (finding 5); `Client::command(&mut self)` (finding 11); `pitwall chat allow` and no deny of `state/` (finding 6); `engine.rs:770` `{other:?}` (finding 18); `delete_workspace_rows` (finding 7); `EngineOptions` with no waits (finding 12); `scripts/gate.sh` `prefix_of E401` = `e401_` (good); `subtle` is already in `net` (good). By counting part 5's commands, results and fields in `CONTRACTS-5.md`, the free numbers of section 3 fit: 8 commands, 5 results, 2 host events, 1 `Chat` field.
+- Read in the code and confirmed: the pins of finding 1; `Upper::execute(command, local)` and `StreamName` (finding 5); `Client::command(&mut self)` (finding 11); `bastion chat allow` and no deny of `state/` (finding 6); `engine.rs:770` `{other:?}` (finding 18); `delete_workspace_rows` (finding 7); `EngineOptions` with no waits (finding 12); `scripts/gate.sh` `prefix_of E401` = `e401_` (good); `subtle` is already in `net` (good). By counting part 5's commands, results and fields in `CONTRACTS-5.md`, the free numbers of section 3 fit: 8 commands, 5 results, 2 host events, 1 `Chat` field.
 
 ## Not checked
 
-- Whether `--allowedTools mcp__pitwall` allows every tool of the server, `MCP_TOOL_TIMEOUT`, and whether Claude sends `notifications/cancelled` on an interrupt (no model turn).
+- Whether `--allowedTools mcp__bastion` allows every tool of the server, `MCP_TOOL_TIMEOUT`, and whether Claude sends `notifications/cancelled` on an interrupt (no model turn).
 - How Claude parses `--model -x` (finding 23).
 - Linux `MAX_ARG_STRLEN` (from memory, finding 15).
 - Codex `tool_timeout_sec`, `web_search="disabled"`, and that `features.unified_exec=false` removes `exec_command` (finding 14).

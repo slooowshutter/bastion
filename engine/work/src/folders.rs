@@ -5,9 +5,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{FOLDER_LIST_MAX, FOLDER_TOKENS_MAX};
-use pitwall_protocol::pb;
+use bastion_core::EngineError;
+use bastion_core::limits::{FOLDER_LIST_MAX, FOLDER_TOKENS_MAX};
+use bastion_protocol::pb;
 
 /// The table from token to folder, in memory. At most `FOLDER_TOKENS_MAX`
 /// entries: above that, the oldest go.

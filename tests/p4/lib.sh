@@ -9,31 +9,31 @@
 # of the journal, and every login runs in the app.
 #
 # Settings (environment):
-#   PITWALL_ROOT   the root of the engine. Default: /opt/pitwall when it
-#                  exists, else ~/.pitwall (as `pitwall` itself)
-#   PITWALL        the tool. Default: `pitwall` of the PATH
+#   BASTION_ROOT   the root of the engine. Default: /opt/bastion when it
+#                  exists, else ~/.bastion (as `bastion` itself)
+#   BASTION        the tool. Default: `bastion` of the PATH
 #   WAIT_S         how long a check that waits for the agent waits. Default 300
 
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 script="$(basename "$0" .sh | tr 'a-z-' 'A-Z_')"
-PITWALL="${PITWALL:-pitwall}"
-if [ -n "${PITWALL_ROOT:-}" ]; then
-    root="$PITWALL_ROOT"
-elif [ -d /opt/pitwall ]; then
-    root=/opt/pitwall
+BASTION="${BASTION:-bastion}"
+if [ -n "${BASTION_ROOT:-}" ]; then
+    root="$BASTION_ROOT"
+elif [ -d /opt/bastion ]; then
+    root=/opt/bastion
 else
-    root="$HOME/.pitwall"
+    root="$HOME/.bastion"
 fi
-db="$root/state/pitwall.db"
-engine_log="$root/state/pitwalld.log"
+db="$root/state/bastion.db"
+engine_log="$root/state/bastiond.log"
 wait_s="${WAIT_S:-300}"
 current="start"
 passed=()
 skipped=()
 
-tool() { "$PITWALL" --root "$root" "$@"; }
+tool() { "$BASTION" --root "$root" "$@"; }
 
 fail() {
     echo
@@ -111,7 +111,7 @@ preflight() {
     echo "root: $root"
     check "sqlite3 is here" have sqlite3
     check "python3 is here" have python3
-    check "the tool $PITWALL is here" have "$PITWALL"
+    check "the tool $BASTION is here" have "$BASTION"
     check "the store is at $db" test -f "$db"
     check "an engine answers on this root" quiet tool chat list
     check "the store has the tables of part 4" test "$(q "select count(*) from sqlite_master where name in ('mcp_server','tool_state','subagent','device_tool')")" = 4

@@ -1,14 +1,14 @@
 //! Card E62 (lead). The sandbox of a Codex process: the named permission
-//! profile `pitwall` of CONTRACTS-5.md 5.7, as the three values of its `-c`
+//! profile `bastion` of CONTRACTS-5.md 5.7, as the three values of its `-c`
 //! flags. The git reads are in `git_folders`; the table is built from their
 //! result by `filesystem_table`, which touches nothing, so the wire of card
 //! E53 can take it as a value.
 
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb;
-use pitwall_store::ProjectRow;
+use bastion_core::EngineError;
+use bastion_protocol::pb;
+use bastion_store::ProjectRow;
 
 use crate::git::Env;
 use crate::tools::{Tools, run};
@@ -35,7 +35,7 @@ pub async fn git_folders(tools: &Tools, workspace: &Path, env: &Env) -> Result<G
         &["rev-parse", "--absolute-git-dir"],
         workspace,
         env,
-        pitwall_core::limits::TOOL_TIMEOUT,
+        bastion_core::limits::TOOL_TIMEOUT,
     )
     .await?
     .ok("git rev-parse --absolute-git-dir")?;
@@ -164,7 +164,7 @@ fn entry(path: &Path, suffix: &str, access: &str) -> Result<String, EngineError>
     let text = full
         .to_str()
         .ok_or_else(|| EngineError::invalid("a folder of the sandbox has a name that is not UTF-8"))?;
-    if !pitwall_agent::codex::wire::profile_path_ok(text) {
+    if !bastion_agent::codex::wire::profile_path_ok(text) {
         tracing::warn!(path = %text, "a folder of the sandbox of Codex has *, ?, [ or ] in its path");
         return Err(EngineError::new(
             pb::ErrorCode::FailedPrecondition,
@@ -178,13 +178,13 @@ fn entry(path: &Path, suffix: &str, access: &str) -> Result<String, EngineError>
     Ok(format!("{key} = \"{access}\""))
 }
 
-/// The value of `permissions.pitwall.filesystem` (5.7), an inline TOML
+/// The value of `permissions.bastion.filesystem` (5.7), an inline TOML
 /// table on one line, in the order of the contract. `git` `None` is a
 /// project of kind `FOLDER` (rule 3): only the first four entries, and no
 /// shared folder. Else the git folders of rule 1 (writable: the git folder
 /// of the worktree and the objects, refs, logs and `packed-refs` files of
 /// the common one; read-only: `commondir`, `gitdir`, `config.worktree`,
-/// `hooks`, `info` of the worktree's and `refs/pitwall`), then `shared`
+/// `hooks`, `info` of the worktree's and `refs/bastion`), then `shared`
 /// as writable (rule 2). An entry for a path that does not exist is given
 /// all the same: it then cannot be made.
 pub fn filesystem_table(git: Option<&GitFolders>, shared: &[PathBuf]) -> Result<String, EngineError> {
@@ -203,7 +203,7 @@ pub fn filesystem_table(git: Option<&GitFolders>, shared: &[PathBuf]) -> Result<
         for part in ["objects", "refs", "logs"] {
             entries.push(entry(common, &format!("/{part}"), "write")?);
         }
-        entries.push(entry(common, "/refs/pitwall", "read")?);
+        entries.push(entry(common, "/refs/bastion", "read")?);
         for part in ["packed-refs", "packed-refs.lock", "packed-refs.new"] {
             entries.push(entry(common, &format!("/{part}"), "write")?);
         }
@@ -219,9 +219,9 @@ pub fn filesystem_table(git: Option<&GitFolders>, shared: &[PathBuf]) -> Result<
 /// the default.
 pub fn profile_args(table: &str) -> [String; 3] {
     [
-        format!("permissions.pitwall.filesystem={table}"),
-        "permissions.pitwall.network.enabled=false".to_string(),
-        "default_permissions=\"pitwall\"".to_string(),
+        format!("permissions.bastion.filesystem={table}"),
+        "permissions.bastion.network.enabled=false".to_string(),
+        "default_permissions=\"bastion\"".to_string(),
     ]
 }
 
@@ -269,9 +269,9 @@ mod tests {
         assert!(table.contains(r#""/a \"b\"/.git/worktrees/w" = "write""#), "{table}");
         assert!(!table.contains('\n'));
         let [filesystem, network, default] = profile_args(&table);
-        assert_eq!(filesystem, format!("permissions.pitwall.filesystem={table}"));
-        assert_eq!(network, "permissions.pitwall.network.enabled=false");
-        assert_eq!(default, "default_permissions=\"pitwall\"");
+        assert_eq!(filesystem, format!("permissions.bastion.filesystem={table}"));
+        assert_eq!(network, "permissions.bastion.network.enabled=false");
+        assert_eq!(default, "default_permissions=\"bastion\"");
     }
 
     #[test]

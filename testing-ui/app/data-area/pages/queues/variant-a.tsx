@@ -73,7 +73,7 @@ function Rail({ q }: { q: Queues }) {
                 </section>
             ))}
             <p className="mt-auto px-3 text-[12px] leading-[1.5]" style={{ color: g.mute }}>
-                Pitwall only reads. Nothing here takes a job or a message away from the app.
+                Bastion only reads. Nothing here takes a job or a message away from the app.
             </p>
         </nav>
     );

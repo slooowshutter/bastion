@@ -1,7 +1,7 @@
 //! Card E40. The tool hub: the MCP server of the engine, as a pure function
 //! of one JSON-RPC message (CONTRACTS-3.md section 16).
 //!
-//! The agent starts `pitwall mcp --chat <chat_id>` as a stdio MCP server.
+//! The agent starts `bastion mcp --chat <chat_id>` as a stdio MCP server.
 //! That program carries each line to the engine as the command `hub_call`,
 //! and the engine answers with `handle`. The engine (the lead) checks the
 //! chat and the size of the message before it calls `handle`, and fills
@@ -16,9 +16,9 @@
 
 use std::path::Path;
 
-use pitwall_core::limits::{EVENT_TEXT_MAX_BYTES, FEEDBACK_DETAILS_MAX_BYTES, FEEDBACK_TITLE_MAX_BYTES, HUB_RESULT_MAX_BYTES};
-use pitwall_core::text;
-use pitwall_protocol::pb;
+use bastion_core::limits::{EVENT_TEXT_MAX_BYTES, FEEDBACK_DETAILS_MAX_BYTES, FEEDBACK_TITLE_MAX_BYTES, HUB_RESULT_MAX_BYTES};
+use bastion_core::text;
+use bastion_protocol::pb;
 use serde_json::{Value, json};
 
 use crate::tools::{HubTool, HubToolKind};
@@ -48,18 +48,18 @@ pub struct HubContext {
 /// the name of a hub tool are made of it at compile time.
 macro_rules! hub_name {
     () => {
-        "pitwall"
+        "bastion"
     };
 }
 
 /// The name of the MCP server of the hub. The agent names its tools
-/// `mcp__pitwall__<tool>`.
+/// `mcp__bastion__<tool>`.
 pub const SERVER_NAME: &str = hub_name!();
 
-/// What Claude and Codex call a hub tool: `mcp__pitwall__<tool>`.
+/// What Claude and Codex call a hub tool: `mcp__bastion__<tool>`.
 pub const MCP_TOOL_PREFIX: &str = concat!("mcp__", hub_name!(), "__");
 
-/// What OpenCode calls a hub tool: `pitwall_<tool>` (CONTRACTS-4.md 10.4
+/// What OpenCode calls a hub tool: `bastion_<tool>` (CONTRACTS-4.md 10.4
 /// rule 2).
 pub const OPENCODE_TOOL_PREFIX: &str = concat!(hub_name!(), "_");
 
@@ -75,7 +75,7 @@ const WORKSPACE_INFO_DESCRIPTION: &str =
 pub const SEND_FEEDBACK: &str = "send_feedback";
 
 /// The description of `send_feedback` in `tools/list`.
-const SEND_FEEDBACK_DESCRIPTION: &str = "Send feedback to the owner of Pitwall: a tool you needed and did not have, a screen, tool or flow that got in your way, or an error. Write what you tried, what happened and what you expected. Never paste a secret, a token or a password.";
+const SEND_FEEDBACK_DESCRIPTION: &str = "Send feedback to the owner of Bastion: a tool you needed and did not have, a screen, tool or flow that got in your way, or an error. Write what you tried, what happened and what you expected. Never paste a secret, a token or a password.";
 
 /// The answer of a `send_feedback` that was stored.
 pub const FEEDBACK_SAVED: &str = "Feedback saved. The owner reads it on the Feedback page.";
@@ -93,7 +93,7 @@ const PROTOCOL_VERSION_DEFAULT: &str = "2025-06-18";
 /// The text of a tool that is off and holds no `why` of its own (5.3).
 const OFF_TEXT: &str = "This tool is off in Bastion.";
 
-/// The value of `--allowedTools`: `mcp__pitwall`. The whole hub: the engine
+/// The value of `--allowedTools`: `mcp__bastion`. The whole hub: the engine
 /// or the device asks before each call that changes something
 /// (CONTRACTS-4.md 5.4).
 pub fn allowed_tools() -> String {
@@ -106,10 +106,10 @@ pub fn allowed_tools() -> String {
 /// is safe. One line. Its value is exactly:
 ///
 /// ```text
-/// {"mcpServers":{"pitwall":{"type":"stdio","command":"<tool>","args":["--root","<root>","mcp","--chat","<chat_id>"]}}}
+/// {"mcpServers":{"bastion":{"type":"stdio","command":"<tool>","args":["--root","<root>","mcp","--chat","<chat_id>"]}}}
 /// ```
 ///
-/// `pitwall` is `SERVER_NAME`. `<tool>` and `<root>` are the two paths as
+/// `bastion` is `SERVER_NAME`. `<tool>` and `<root>` are the two paths as
 /// text (`Path::to_string_lossy`). The five `args` are in this order. The
 /// order of the keys of an object is free.
 pub fn mcp_config(tool: &Path, root: &Path, chat_id: &str) -> String {
@@ -148,7 +148,7 @@ pub fn mcp_config(tool: &Path, root: &Path, chat_id: &str) -> String {
 ///    `id`). An object with `"id":null` is a request, and gets a reply.
 /// 4. By `method`:
 ///    - `initialize`: the result
-///      `{"protocolVersion":<version>,"capabilities":{"tools":{}},"serverInfo":{"name":"pitwall","version":<ctx.engine_build>}}`.
+///      `{"protocolVersion":<version>,"capabilities":{"tools":{}},"serverInfo":{"name":"bastion","version":<ctx.engine_build>}}`.
 ///      `<version>` is `params.protocolVersion` of the request when it is a
 ///      text and one of `PROTOCOL_VERSIONS`. Else (another text, no text, no
 ///      `params`) it is `PROTOCOL_VERSION_DEFAULT`.
@@ -643,9 +643,9 @@ mod tests {
     fn context() -> HubContext {
         HubContext {
             engine_build: "0.1.0+test".into(),
-            project: "Pitwall".into(),
+            project: "Bastion".into(),
             host: "Mac of the owner".into(),
-            folder: "/Users/owner/pitwall/workspaces/caracas".into(),
+            folder: "/Users/owner/bastion/workspaces/caracas".into(),
             branch: "caracas".into(),
             start_ref: "origin/main".into(),
             port: Some(3_000),
@@ -695,7 +695,7 @@ mod tests {
             value["result"]["content"][0]["text"]
                 .as_str()
                 .expect("a text")
-                .contains("project: Pitwall")
+                .contains("project: Bastion")
         );
     }
 
@@ -708,8 +708,8 @@ mod tests {
         let text = workspace_text(&bare);
         assert_eq!(
             text,
-            "project: Pitwall\nhost: Mac of the owner\n\
-             folder: /Users/owner/pitwall/workspaces/caracas\nattachments: .context/attachments/"
+            "project: Bastion\nhost: Mac of the owner\n\
+             folder: /Users/owner/bastion/workspaces/caracas\nattachments: .context/attachments/"
         );
         assert!(!text.contains("branch:"));
         assert!(!text.contains("ports:"));

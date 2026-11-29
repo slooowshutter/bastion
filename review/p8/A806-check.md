@@ -6,7 +6,7 @@ Counts: 0 blocker, 1 major, 5 minor.
 
 ## Findings
 
-1. **major**: `apple/MacApp/Sources/PitwallMacUI/AppModel.swift:2605-2619` (`moveEnds`). A source `MOVING` row that this app did not run shows "Moving" with no button.
+1. **major**: `apple/MacApp/Sources/BastionMacUI/AppModel.swift:2605-2619` (`moveEnds`). A source `MOVING` row that this app did not run shows "Moving" with no button.
    - Evidence: CONTRACTS-8.md 7.3 step 1, as it reads now (lead, 17 Nov, from S8b): "`Workspace.moved_to_host_id` is set to `target_host_id` here (so another app can "Go on" to the right host, 7.1)". The engine does this at `engine/work/src/move_out.rs:415`. Section 9 says: "Another app (or the same after a restart) shows "Moving" with "Go on" and "Cancel the move" when both hosts are connected." `moveEnds` never reads `movedToHostID`. Only a run in `moveRuns`, which lives in memory, or a target row (`.moveIn`) gives the ends. So after a restart the source stays stuck in `MOVING` with no way out in the app, and this includes the case where "Try again" finished the target while the source was offline. The trap of the card ("the protocol has no field for it") is older than 7.3 and is wrong now. AGENTS.md says the contract wins over the card. The builder followed the card, so the fault is the card's, not the builder's.
    - Smallest fix: in `moveEnds`, before the `.moveIn` guard, add:
      ```swift

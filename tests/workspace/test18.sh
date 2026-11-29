@@ -7,7 +7,7 @@
 # touched, and nothing was lost without a choice. Then, beyond 7.7, the
 # workspace is archived again and deleted with its name.
 #
-#   tests/workspace/test18.sh [folder of pitwalld and pitwall]
+#   tests/workspace/test18.sh [folder of bastiond and bastion]
 #
 # With no folder, it builds the engine of this repository. Everything is in
 # /tmp/pw-test18, removed at the end. The lead runs it by hand: it is not in
@@ -34,15 +34,15 @@ if [ $# -ge 1 ]; then
     bin="$1"
 else
     repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
-    (cd "$repo/engine" && cargo build -q -p pitwall-cli)
+    (cd "$repo/engine" && cargo build -q -p bastion-cli)
     bin="$repo/engine/target/debug"
 fi
 mkdir -p "$top/bin" "$root" "$top/home"
-cp "$bin/pitwalld" "$bin/pitwall" "$top/bin/"
-tool() { HOME="$top/home" "$top/bin/pitwall" --root "$root" "$@"; }
+cp "$bin/bastiond" "$bin/bastion" "$top/bin/"
+tool() { HOME="$top/home" "$top/bin/bastion" --root "$root" "$@"; }
 fail() {
     echo "TEST 18 FAILED: $1"
-    [ ! -f "$root/state/pitwalld.log" ] || tail -30 "$root/state/pitwalld.log"
+    [ ! -f "$root/state/bastiond.log" ] || tail -30 "$root/state/bastiond.log"
     exit 1
 }
 wait_for() { # what, command...
@@ -91,7 +91,7 @@ main="$top/home/alpha"
 mkdir -p "$main/src"
 quiet_git init -q --bare "$top/alpha.git"
 quiet_git -C "$main" init -q
-cat > "$main/pitwall.json" <<'JSON'
+cat > "$main/bastion.json" <<'JSON'
 {"copyList": [".env*"], "sharedFolders": ["data"]}
 JSON
 echo ".env*" > "$main/.gitignore"
@@ -106,7 +106,7 @@ quiet_git -C "$main" push -q origin main
 mkdir "$main/data"
 echo "shared by every workspace" > "$main/data/shared.txt"
 
-HOME="$top/home" SHELL=/bin/sh "$top/bin/pitwalld" --role local --root "$root" &
+HOME="$top/home" SHELL=/bin/sh "$top/bin/bastiond" --role local --root "$root" &
 engine=$!
 wait_for "the start of the engine" tool term list
 
@@ -230,7 +230,7 @@ is_state "$id" archived || fail "a refused delete changed the state"
 tool workspace delete "$id" "$name" || fail "the delete"
 [ -z "$(state_of "$id")" ] || fail "the workspace is still listed"
 [ ! -e "$root/state/archive/$id" ] || fail "the kept files are still there"
-[ -z "$(git -C "$main" for-each-ref "refs/pitwall/cp/$id/")" ] || fail "the checkpoint refs are still there"
+[ -z "$(git -C "$main" for-each-ref "refs/bastion/cp/$id/")" ] || fail "the checkpoint refs are still there"
 [ "$(git -C "$main" rev-parse "refs/heads/$name")" = "$head" ] || fail "the branch did not stay after the delete"
 sum_of "$main/data" | cmp -s - "$top/shared.before" || fail "the delete touched the shared folder"
 

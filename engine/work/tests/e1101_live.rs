@@ -1,9 +1,9 @@
 //! Card E1101: one talk against the real ElevenLabs, run by hand by the
-//! lead (`cargo test -p pitwall-work --test e1101_live -- --ignored
+//! lead (`cargo test -p bastion-work --test e1101_live -- --ignored
 //! --nocapture`). It runs only when both are set, and passes at once else:
 //!
-//! - `PITWALL_LIVE_VOICE_FILE`: a `voice.json` (`{"api_key": …, "agent_id": …}`);
-//! - `PITWALL_LIVE_SPEECH`: speech as raw PCM, 16 kHz, 16 bit little endian, mono.
+//! - `BASTION_LIVE_VOICE_FILE`: a `voice.json` (`{"api_key": …, "agent_id": …}`);
+//! - `BASTION_LIVE_SPEECH`: speech as raw PCM, 16 kHz, 16 bit little endian, mono.
 //!
 //! An engine in a temp folder, as the other `e1101_` tests start it, with
 //! that voice file; an app device on a real connection streams the speech
@@ -17,19 +17,19 @@ mod support;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pitwall_net::client::{Client, Credentials, Incoming};
-use pitwall_net::conn::{self, Host, Via};
-use pitwall_net::devices::DeviceStore;
-use pitwall_net::local::LocalListener;
-use pitwall_protocol::ids::{StreamName, new_id};
-use pitwall_protocol::message::encode_client;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::TalkEndReason;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::talk_event::Event as TalkEvent;
+use bastion_net::client::{Client, Credentials, Incoming};
+use bastion_net::conn::{self, Host, Via};
+use bastion_net::devices::DeviceStore;
+use bastion_net::local::LocalListener;
+use bastion_protocol::ids::{StreamName, new_id};
+use bastion_protocol::message::encode_client;
+use bastion_protocol::pb;
+use bastion_protocol::pb::TalkEndReason;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::talk_event::Event as TalkEvent;
 use support::{P4World, PATIENCE};
 use tokio::time::Instant;
 
@@ -39,8 +39,8 @@ const PIECE: usize = 3_200;
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "against the real ElevenLabs: the lead runs it by hand"]
 async fn e1101_live_talk() {
-    let (Some(voice_file), Some(speech)) = (std::env::var_os("PITWALL_LIVE_VOICE_FILE"), std::env::var_os("PITWALL_LIVE_SPEECH")) else {
-        println!("PITWALL_LIVE_VOICE_FILE and PITWALL_LIVE_SPEECH are not both set: nothing to do");
+    let (Some(voice_file), Some(speech)) = (std::env::var_os("BASTION_LIVE_VOICE_FILE"), std::env::var_os("BASTION_LIVE_SPEECH")) else {
+        println!("BASTION_LIVE_VOICE_FILE and BASTION_LIVE_SPEECH are not both set: nothing to do");
         return;
     };
     let mut speech = std::fs::read(&speech).expect("the speech file");
@@ -114,7 +114,7 @@ async fn serve(w: &P4World) -> (PathBuf, tokio::sync::watch::Sender<bool>) {
     let (stopping, stopped) = tokio::sync::watch::channel(false);
     let host = Host {
         name: "Live Test Host".into(),
-        build: pitwall_core::BUILD.into(),
+        build: bastion_core::BUILD.into(),
         devices: DeviceStore::open(&paths.devices_file()).expect("the devices"),
         registry: w.registry.clone(),
         stopping: stopped,

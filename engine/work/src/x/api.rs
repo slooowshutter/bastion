@@ -5,10 +5,10 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use pitwall_core::limits::{MCP_CONNECT_WAIT, OAUTH_BODY_MAX_BYTES, X_FIRST_PAGE, X_POST_JSON_MAX_BYTES};
-use pitwall_core::{EngineError, Secret};
-use pitwall_net::mcp_http::{self, HttpAnswer, HttpWaits};
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::limits::{MCP_CONNECT_WAIT, OAUTH_BODY_MAX_BYTES, X_FIRST_PAGE, X_POST_JSON_MAX_BYTES};
+use bastion_core::{EngineError, Secret};
+use bastion_net::mcp_http::{self, HttpAnswer, HttpWaits};
+use bastion_protocol::pb::ErrorCode;
 use serde_json::Value;
 
 use super::Setup;

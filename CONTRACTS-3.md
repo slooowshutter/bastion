@@ -1,4 +1,4 @@
-# Pitwall: contracts of part 3
+# Bastion: contracts of part 3
 
 Date: 12 Nov 2026. Part 3 is the chat screen: the engine runs `claude` in stream mode for each chat, and the app shows the chat (IMPLEMENTATION.md section 12, ARCHITECTURE.md sections 7.2, 8, 21, 22.3 and 22.4). This file, `proto/`, `engine/migrations/`, the signature files and the acceptance tests are the contracts of part 3. They rank as `CONTRACTS.md` and `CONTRACTS-2.md` do, and every rule of those two still holds unless a line here says that it changes.
 
@@ -61,7 +61,7 @@ offset  size  field
 5. **Read.** `read(from)` gives every record from `from` to the end, in order, across segments. A wrong record in an older segment ends the read with `Corrupt`, and names the segment and the offset. `read` never changes a file.
 6. One process writes a journal. The engine opens a journal one time. A second `open` of the same folder in one process is a fault of the caller and is not detected.
 7. What is not journaled: the `stream_event` frames of Claude (the partial parts of an answer). The caller decides that, the journal does not look into a payload.
-8. The journal has no delete. `pitwall purge --chat` (not in this version) removes the folder of a chat.
+8. The journal has no delete. `bastion purge --chat` (not in this version) removes the folder of a chat.
 
 ### 2.3 The index
 
@@ -97,9 +97,9 @@ A chat runs under one account at a time. The config folder of an account of the 
 
 ## 4. Notes of the engine
 
-A record with the source 3 holds one JSON object that the engine made. Its key `pitwall` names the kind. The decoder reads these as it reads frames, so that every stored event comes from the journal.
+A record with the source 3 holds one JSON object that the engine made. Its key `bastion` names the kind. The decoder reads these as it reads frames, so that every stored event comes from the journal.
 
-| `pitwall` | Other keys | Written when |
+| `bastion` | Other keys | Written when |
 |---|---|---|
 | `prompt` | `prompt_id`, `blocks` (section 7.2) | `send_prompt` is accepted |
 | `turn` | `turn_id`, `prompt_id`, `blocks` | Just before the engine writes the user frame of that prompt to the agent |
@@ -233,7 +233,7 @@ An image is never in an event: an attachment block holds a path. `DECODER_VERSIO
 
 ### 5.9 `raw`
 
-`raw` holds `native_type` and the place of the record. The content stays in the journal. The app shows nothing for it. `pitwall chat raw <chat>` (card E37) prints the records of the `raw` events of a chat: that is how a new frame kind is found.
+`raw` holds `native_type` and the place of the record. The content stays in the journal. The app shows nothing for it. `bastion chat raw <chat>` (card E37) prints the records of the `raw` events of a chat: that is how a new frame kind is found.
 
 ### 5.10 Details that the acceptance tests pin
 
@@ -245,7 +245,7 @@ The skeleton of the cards found these open points. The tests and the doc comment
 4. Every event has the `turn_id` of the open turn, also a prompt that is accepted while a turn runs, and every event of the record that opens or closes a turn.
 5. An auto turn for a frame with no `uuid` has the ID `auto-<ts_ms of the record>`.
 6. Usage: when one count of a model went back, all values of that model are those of the frame. The models are in the order of their names. A `result` with no `modelUsage` gives a `usage_updated` with no entry.
-7. `raw` native types: `control_request/<subtype>`, `pitwall/<kind>` for a note of an unknown kind, `unknown` for an object with no text `type`.
+7. `raw` native types: `control_request/<subtype>`, `bastion/<kind>` for a note of an unknown kind, `unknown` for an object with no text `type`.
 8. A `turn` note while a turn is open: the new turn replaces the old one, with no `turn_completed`. The engine never writes that.
 9. The journal: a record with a right CRC and an unknown source byte is a wrong record. `read` ends with no error before a short or wrong record of the newest segment (the torn end), and `Corrupt` is for older segments.
 10. The words of the notes are in `engine/agent/src/notes.rs`: `allow_once`, `deny`, `expired`, `cancelled`; `user`, `agent`, `process_end`; `before_prompt`, `turn_end`, `before_restore`; a block is `{"type":"text","text":…}` or `{"type":"attachment","path":…,"media_type":…}`.
@@ -291,12 +291,12 @@ The command line, in this order:
 <claude> --input-format stream-json --output-format stream-json --verbose
          --include-partial-messages --permission-prompt-tool stdio
          [--model <model>] [--effort <effort>] --append-system-prompt <start instruction>
-         --mcp-config <the hub entry> --allowedTools mcp__pitwall
+         --mcp-config <the hub entry> --allowedTools mcp__bastion
          [--disallowedTools <names>] [--agents <json>]
          [--resume <native_session_id>]
 ```
 
-Part 4: `--allowedTools mcp__pitwall`, then `[--disallowedTools <names>]`, then `[--agents <json>]`, before `[--resume …]`; the environment gets `MCP_TOOL_TIMEOUT` (CONTRACTS-4.md 5.4, 10.5, 12.3).
+Part 4: `--allowedTools mcp__bastion`, then `[--disallowedTools <names>]`, then `[--agents <json>]`, before `[--resume …]`; the environment gets `MCP_TOOL_TIMEOUT` (CONTRACTS-4.md 5.4, 10.5, 12.3).
 
 The two hub flags are those of section 16.3 (third version).
 
@@ -418,7 +418,7 @@ checkpoint    workspace_id FK, n (from 1), commit_id, head_id, branch, kind, tur
 1. `chat_turn` gets its row when a turn starts: the place of the `turn` note, the sequence number that the first event of that note gets, and the state of the decoder **before** that note. **The events of turn N** are those with a number from `first_seq(N)` to `first_seq(N+1) - 1`, and to `last_seq` for the newest turn. The events before `first_seq(1)` (accepted prompts, a first process start) belong to no turn: a read of them starts at the start of the journal with a new decoder. Reading from turn N: make the decoder from the state of its row, read the journal from its place, number from its `first_seq`.
 2. `chat_prompt`: the place is the one of the `prompt` note. `segment`/`offset` let the engine read the blocks again.
 3. The three usage tables hold no content (section 21). `usage_turn`: one row for each `ModelUsage` of the `usage_updated` of a `result`. A token column is NULL when the event does not set it. `status` is the status of the turn. A turn with no `ModelUsage` (an interrupt before any answer) gets no row. `tool_call`: one row at the last `item_completed` of a tool call. `source` is `builtin`, or `mcp:<server>` for a tool name `mcp__<server>__<tool>`. `approval` is NULL, `allow_once`, `deny`, `expired` or `cancelled`. `duration_ms` is the time from the `item_completed` with `RUNNING` (the `assistant` frame of the call) to the one with its result. `limit_sample`: one row for each window of each `ratelimit_updated`, with the trigger `event`.
-4. The usage tables are derived: `pitwall chat rebuild-usage` (card E37) removes the rows of a chat and folds its journal again. The fold is one pure function (card E35): `fold(context, events) -> rows`.
+4. The usage tables are derived: `bastion chat rebuild-usage` (card E37) removes the rows of a chat and folds its journal again. The fold is one pure function (card E35): `fold(context, events) -> rows`.
 5. A chat row is removed only with its workspace (part 6): `chat_removed` is never sent in part 3. `ON DELETE` of `chat` to `workspace` is `RESTRICT`.
 6. `workspace.checkpoint_seq` (part 2) is the highest checkpoint number of the workspace. The engine sets it with each row of `checkpoint`.
 
@@ -426,12 +426,12 @@ checkpoint    workspace_id FK, n (from 1), commit_id, head_id, branch, kind, tur
 
 ARCHITECTURE.md section 22.4 holds the method. What it leaves open:
 
-1. The ref: `refs/pitwall/cp/<workspace_id>/<n>`, in the git folder of the project, `n` from 1. The store row is written after the ref. A ref with no row (the engine stopped between the two) is found at the next checkpoint of that workspace: `n` is one more than the highest of the refs and the rows.
+1. The ref: `refs/bastion/cp/<workspace_id>/<n>`, in the git folder of the project, `n` from 1. The store row is written after the ref. A ref with no row (the engine stopped between the two) is found at the next checkpoint of that workspace: `n` is one more than the highest of the refs and the rows.
 2. Kinds: `BEFORE_PROMPT`, `TURN_END`, `BEFORE_RESTORE`.
-3. The commit: the tree of the temporary index, the parents `HEAD` and (when it exists) the checkpoint before, the author and committer `Pitwall <pitwall@localhost>` with the time of the host, the message `pitwall checkpoint <n> <kind>\n\nbranch: <branch>\nturn: <turn_id>\nskipped: <JSON list>`. `git commit-tree` runs with `GIT_CONFIG_GLOBAL` of the organization and the four `GIT_AUTHOR_*` / `GIT_COMMITTER_*` variables, so no identity of the owner is needed and no signing happens (`-c commit.gpgsign=false`).
+3. The commit: the tree of the temporary index, the parents `HEAD` and (when it exists) the checkpoint before, the author and committer `Bastion <bastion@localhost>` with the time of the host, the message `bastion checkpoint <n> <kind>\n\nbranch: <branch>\nturn: <turn_id>\nskipped: <JSON list>`. `git commit-tree` runs with `GIT_CONFIG_GLOBAL` of the organization and the four `GIT_AUTHOR_*` / `GIT_COMMITTER_*` variables, so no identity of the owner is needed and no signing happens (`-c commit.gpgsign=false`).
 4. A checkpoint whose tree and `HEAD` equal those of the checkpoint before is not made: the answer is the one before. So an idle turn costs no ref.
 5. Every command of this rule runs with `GIT_INDEX_FILE` set to the temporary index. The temporary index starts as a hard link to the owner's index of the worktree (third version, test 17: git then reads only the files whose size or time changed; git replaces an index by a rename, never in place, so the owner's index never changes; a copy is not used, because a new file time would make git trust a file changed in the same second). With no index, or where a link cannot be made: `git read-tree HEAD`. Then `git add -u` for the files that the index tracks, then the list of the files that git does not track and does not ignore (`git ls-files --others --exclude-standard -z`). So a file that the owner staged is in the checkpoint, also above `CHECKPOINT_FILE_MAX_BYTES` (git holds its bytes already). Two cases are not in it, and that is accepted: an ignored file that the owner took out of the index (`git rm --cached`), and the edit of a file that the owner marked `--assume-unchanged` or `--skip-worktree`. `.context/` and the shared folders are never in the list: the exclude file of the project ignores them (CONTRACTS-2.md 6.3). A file above `CHECKPOINT_FILE_MAX_BYTES` goes to the `skipped` list (path and size) and not into the index. At most `CHECKPOINT_SKIPPED_MAX` entries are recorded, then one entry `…` whose size is the count of the rest. The others are added with `git --literal-pathspecs add --pathspec-from-file=<file> --pathspec-file-nul`. A folder in the list that is a git repository of its own becomes a link entry with no content: its files are not inside. Such a folder with no commit yet (`git init`) cannot be a link entry, and `git add` would refuse the whole list: it is left out of the list and goes to `skipped`, with its path as git printed it (`sub/`) and the size 0. A file name is taken as its bytes: a name that is not UTF-8 is inside as every other one (in `skipped` and in a message it is shown with replacement characters).
-6. One checkpoint or restore of a workspace at a time. The temporary index is `<git dir of the worktree>/pitwall-index-<random>`, with the two lists `pitwall-list-<random>` and `pitwall-keep-<random>` beside it. They are removed in every case. A kill of the engine can leave them: each checkpoint first removes every file of the git folder of the worktree whose name starts with `pitwall-index-`, `pitwall-list-` or `pitwall-keep-` (the caller holds the line of the workspace, so none is in use).
+6. One checkpoint or restore of a workspace at a time. The temporary index is `<git dir of the worktree>/bastion-index-<random>`, with the two lists `bastion-list-<random>` and `bastion-keep-<random>` beside it. They are removed in every case. A kill of the engine can leave them: each checkpoint first removes every file of the git folder of the worktree whose name starts with `bastion-index-`, `bastion-list-` or `bastion-keep-` (the caller holds the line of the workspace, so none is in use).
 7. `restore_checkpoint { workspace_id, n, chat_id }`: refused with `FAILED_PRECONDITION` while a turn of a chat of that workspace runs, and when `HEAD` does not name the branch that the checkpoint recorded (the owner changed the branch: a reset would move the wrong one). It makes a `BEFORE_RESTORE` checkpoint, then runs three commands with the real index: `git read-tree <tree of BEFORE_RESTORE>` (the index now knows every file of the present state, the untracked ones too), `git read-tree --reset -u <tree of N>` (the files become those of N, and a file that the present state holds and N does not is removed), `git reset -q <head of N>` (the branch and the index go to the `HEAD` of then, the files stay). Ignored files and skipped files are not touched. Before the three commands, the restore is refused with `FAILED_PRECONDITION` when a path that the `BEFORE_RESTORE` checkpoint left out (a file above `CHECKPOINT_FILE_MAX_BYTES`, a repository with no commit) is in the tree of N: the files of N would replace it, and no checkpoint keeps a copy. The message names the file by its relative path, and no file changed. When the second or the third command fails, the engine runs `git read-tree HEAD` (the index is then not left with every file staged) and answers with the first error. An error of git is answered as `TOOL_FAILED` with a fixed text: what git printed can hold a path of the host, and stays in the log. The command runs beside later commands and its result is stored (11.1).
 8. The notes. A checkpoint of 6.4 writes the note `checkpoint` into the chat of that turn, with the number that was made or found (rule 4), so that every turn knows its two checkpoints. `restore_checkpoint` writes the note `restore` into the chat that `chat_id` names (the chat where the owner pressed "Restore to here"). An empty `chat_id`: no note. Part 3 cuts no chat back: the capability `rewind` is not reported (ARCHITECTURE.md section 17). A workspace of a project of kind `FOLDER` has no checkpoints: 6.4 skips both steps and writes no note, and `restore_checkpoint` answers `FAILED_PRECONDITION`.
 9. `list_checkpoints { workspace_id }` gives the rows, newest first, at most `CHECKPOINT_LIST_MAX`. `diff_checkpoints` is part 6 (review).
@@ -534,7 +534,7 @@ Added to the paths of CONTRACTS-2.md section 11:
 You work in a git worktree of the project "<project name>", on the branch <branch>, made from <start_ref>.
 The folder .context/ is for notes, plans and files that must not be committed. Git ignores it. Files that the user attached are in .context/attachments/.
 <when the project has shared folders:> These paths are links to folders that every workspace of this project shares. A change there is a change for all of them: <paths, joined with ", ">.
-<when the workspace has a port:> A dev server must listen on the port in $PITWALL_PORT (<port>). The <PORT_BLOCK> ports from it are free for this workspace.
+<when the workspace has a port:> A dev server must listen on the port in $BASTION_PORT (<port>). The <PORT_BLOCK> ports from it are free for this workspace.
 ```
 
 A line whose condition is false is left out. For a project of kind `FOLDER` the first line is `You work in the folder of the project "<project name>". It is not a git repository.`
@@ -550,10 +550,10 @@ A line whose condition is false is left out. For a project of kind `FOLDER` the 
 | 3 | The state of the decoder is saved at each turn start (`chat_turn`). A chat is read from a turn on, never from the middle of one | A long chat opens fast with no second copy of its content |
 | 4 | `DELIVERED` means that the engine wrote the note `turn`. The flag `--replay-user-messages` of ARCHITECTURE.md 7.2 is **not** on the command line | The engine knows what it wrote: it needs no echo. An echo of a prompt with a picture would put the picture into the journal a second time, as a frame of the agent. A `user` frame with `isReplay` (the fixture `model-change` has one, for the answer of a model change) gives no event |
 | 5 | A prompt that comes while a turn runs waits in the queue of the engine until the turn ends. Nothing is sent into a running turn | The agent can take a message in a running turn ("steer"), and no fixture shows what it then does. The queue is the Must of the owner's data |
-| 6 | Agent processes end with the engine. A deploy of the engine during a turn fails that turn | The Keeper passes PTY descriptors. An agent process talks on pipes, and to keep it alive the Keeper would have to hold both pipes and the engine would have to read on from the right byte. That is a design of its own. Until then: deploy when no chat runs, and `pitwall chat list` shows which run |
+| 6 | Agent processes end with the engine. A deploy of the engine during a turn fails that turn | The Keeper passes PTY descriptors. An agent process talks on pipes, and to keep it alive the Keeper would have to hold both pipes and the engine would have to read on from the right byte. That is a design of its own. Until then: deploy when no chat runs, and `bastion chat list` shows which run |
 | 7 | No `-p` on the command line | The fixture `no-print` shows the same frames, and `-p` is about to mean `--bare` |
 | 8 | The config folder of an account comes from its alias: `a` is the default folder with `CLAUDE_CONFIG_DIR` not set, `<x>` is `~/.claude-<x>` | The owner's layout, and the finding of test D4 for account a. No new setting |
-| 9 | The pinned binary is one setting, `claude_path`. `pitwall agents update` and the 14-day notice wait for P3.10 (the contract suite) | The suite must exist before a command can run it |
+| 9 | The pinned binary is one setting, `claude_path`. `bastion agents update` and the 14-day notice wait for P3.10 (the contract suite) | The suite must exist before a command can run it |
 | 10 | A checkpoint that would equal the one before is not made | "Before each prompt and at the end of each turn" would make two refs for each turn that changes nothing |
 | 11 | A restore is refused while a turn of that workspace runs, and when the branch is not the one of the checkpoint | The agent would write into files that change under it. A reset of another branch would move the wrong branch |
 | 12 | Part 3 never cuts the chat back at a restore | ARCHITECTURE.md section 17: the rewind commands of the agents are not tested |
@@ -569,13 +569,13 @@ A line whose condition is false is left out. For a project of kind `FOLDER` the 
 | 22 | The content of the agent (tool inputs and outputs, texts) can hold paths of the host and is not under the leak rule. Every field that the engine fills is | An agent names the files that it works on. A terminal shows paths too |
 | 23 | An attachment goes to the host by the command `upload_attachment`, in parts of at most 512 KiB, and a part that came already is answered with the count that the host holds | One path for Local and for a host. A message frame is 1 MiB. A cut connection goes on from where it stopped, with no error |
 | 24 | An attachment is at most 32 MiB. A picture above 5 MiB is sent to the agent as its path (rule of 6.3) | A larger file is a file of the project, not an attachment |
-| 25 | The hub is in the engine. The agent reaches it through `pitwall mcp`, a program that only carries lines between its stdin and stdout and the engine | Part 4 adds the outside MCP servers and their logins to the engine: the hub must be where those live. A stdio server is the one form that every agent takes |
+| 25 | The hub is in the engine. The agent reaches it through `bastion mcp`, a program that only carries lines between its stdin and stdout and the engine | Part 4 adds the outside MCP servers and their logins to the engine: the hub must be where those live. A stdio server is the one form that every agent takes |
 | 26 | The hub of part 3 has one tool, `workspace_info`. It is read-only, so the engine passes it to `--allowedTools` and the agent uses it with no question | It proves the path for every agent. A question for a tool that reads the name of a branch would be noise. The engine still never answers a question (decision 13): the agent does not ask one |
 | 27 | The limit probe is a one-shot `claude -p` process with `/usage`, for each account, never in the process of a chat | Test 14. A probe in a chat process puts its text in that chat. One-shot: 2 to 3 seconds, and no process to keep alive |
 | 28 | A probe runs at a `send_prompt` that the engine accepted (trigger `turn_start`) and at each `result` (trigger `turn_end`), at most one for an account in 30 seconds, and less often after a probe with no window (5 minutes, then twice as long each time, at most 1 hour) | On 12 Nov the usage service of account a answered no window for about 1.5 hours ("rate limited"). The owner's own tool `claude-lb` asks the same service |
 | 29 | A probe sample is stored with the trigger of the first chat that asked for it. Two turns that share a probe share its row. The mark `shared` of ARCHITECTURE.md section 21 is not stored: the dashboard of part 6 derives it from turns of the same account that overlap | The table holds what was measured, once |
 | 30 | The window of a probe sample keeps the name that `/usage` prints, for example `Current week (all models)` | Rule 5 of section 21: native names. The dashboard of part 6 maps names |
-| 31 | The probe samples go to the store and to `pitwall limits`. The app does not show them in part 3 | The dashboard of part 6 reads them. No view of part 3 has a place for them |
+| 31 | The probe samples go to the store and to `bastion limits`. The app does not show them in part 3 | The dashboard of part 6 reads them. No view of part 3 has a place for them |
 
 ## 15. Attachments (card E39, and card A24 in the app)
 
@@ -605,10 +605,10 @@ The owner pastes or drops a picture or a file, or picks one with the paperclip. 
 ### 16.1 The parts
 
 ```
-claude ──stdio── pitwall mcp --chat <chat_id> ──local socket── engine (the hub)
+claude ──stdio── bastion mcp --chat <chat_id> ──local socket── engine (the hub)
 ```
 
-`pitwall mcp` is a sub-command of the tool. It connects to the engine as the tool does (the local socket and its token), reads one JSON-RPC message for each line of its stdin, sends each as the command `hub_call { chat_id, message }`, and writes the `reply` of the answer as one line to its stdout when it is not empty. It writes nothing else to stdout: its errors go to stderr. It ends at the end of its stdin, and when the engine closes the connection (exit status 1 then). It keeps the order of the messages: one call at a time. Part 4: this becomes the rule of CONTRACTS-4.md 5.5 (calls side by side).
+`bastion mcp` is a sub-command of the tool. It connects to the engine as the tool does (the local socket and its token), reads one JSON-RPC message for each line of its stdin, sends each as the command `hub_call { chat_id, message }`, and writes the `reply` of the answer as one line to its stdout when it is not empty. It writes nothing else to stdout: its errors go to stderr. It ends at the end of its stdin, and when the engine closes the connection (exit status 1 then). It keeps the order of the messages: one call at a time. Part 4: this becomes the rule of CONTRACTS-4.md 5.5 (calls side by side).
 
 ### 16.2 The hub
 
@@ -618,7 +618,7 @@ The methods (MCP, the version that the agent names):
 
 | Method | Reply |
 |---|---|
-| `initialize` | `protocolVersion`: the one of the request when it is one of `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, else `2025-06-18`. `capabilities`: `{"tools":{}}`. `serverInfo`: `{"name":"pitwall","version":<the build of the engine>}` |
+| `initialize` | `protocolVersion`: the one of the request when it is one of `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, else `2025-06-18`. `capabilities`: `{"tools":{}}`. `serverInfo`: `{"name":"bastion","version":<the build of the engine>}` |
 | `notifications/initialized`, any notification (no `id`) | Empty |
 | `ping` | `{}` as the result |
 | `tools/list` | The tools of 16.4, with `name`, `description` and `inputSchema`. No paging: `nextCursor` is not set |
@@ -635,13 +635,13 @@ Part 4: the engine answers with `hub::step` (CONTRACTS-4.md 5.2, 5.3); `handle` 
 The engine adds to the command line of 6.2, at each start of a process:
 
 ```
---mcp-config {"mcpServers":{"pitwall":{"type":"stdio","command":"<tool>","args":["--root","<root>","mcp","--chat","<chat_id>"]}}}
---allowedTools mcp__pitwall
+--mcp-config {"mcpServers":{"bastion":{"type":"stdio","command":"<tool>","args":["--root","<root>","mcp","--chat","<chat_id>"]}}}
+--allowedTools mcp__bastion
 ```
 
-Part 4: `--allowedTools mcp__pitwall`, the whole hub (CONTRACTS-4.md 5.4).
+Part 4: `--allowedTools mcp__bastion`, the whole hub (CONTRACTS-4.md 5.4).
 
-`<tool>` is the program `pitwall` in the folder of the running `pitwalld` (the two always ship together: `/opt/pitwall/bin`, the `Helpers` of the app bundle, the folder of the Local service). The owner's own MCP servers stay: the engine never passes `--strict-mcp-config` to a chat. The name of the server is `pitwall`, so the tools are `mcp__pitwall__<tool>` for the agent, and `tool_call.source` is `mcp:pitwall` (decision 14).
+`<tool>` is the program `bastion` in the folder of the running `bastiond` (the two always ship together: `/opt/bastion/bin`, the `Helpers` of the app bundle, the folder of the Local service). The owner's own MCP servers stay: the engine never passes `--strict-mcp-config` to a chat. The name of the server is `bastion`, so the tools are `mcp__bastion__<tool>` for the agent, and `tool_call.source` is `mcp:bastion` (decision 14).
 
 ### 16.4 The tools of part 3
 
@@ -688,4 +688,4 @@ In the folder `<root>/state/probe/` (made when missing, empty), with the environ
 
 ### 17.4 The rows
 
-Each window of a probe is one row of `limit_sample`: `ts_ms` the time of the start of the probe, `account`, `agent` `claude`, `window` the name, `used_percent`, `resets_at_ms`, `status`, `source` `probe`, `trigger` and `chat_id` and `turn_id` of the request that started the probe (`turn_id` empty for `turn_start`: the turn has no ID before its note; the prompt is known by the time). `pitwall limits` prints the newest sample of each window of each account: account, window, percent, reset time, age.
+Each window of a probe is one row of `limit_sample`: `ts_ms` the time of the start of the probe, `account`, `agent` `claude`, `window` the name, `used_percent`, `resets_at_ms`, `status`, `source` `probe`, `trigger` and `chat_id` and `turn_id` of the request that started the probe (`turn_id` empty for `turn_start`: the turn has no ID before its note; the prompt is known by the time). `bastion limits` prints the newest sample of each window of each account: account, window, percent, reset time, age.

@@ -8,11 +8,11 @@ mod p7;
 
 use std::os::unix::fs::PermissionsExt;
 
+use bastion_core::Paths;
+use bastion_net::devices::DeviceStore;
+use bastion_net::keys::{self, HostKey, PendingFields};
+use bastion_protocol::pb::ErrorCode;
 use p7::{Vectors, input, vectors, verifies};
-use pitwall_core::Paths;
-use pitwall_net::devices::DeviceStore;
-use pitwall_net::keys::{self, HostKey, PendingFields};
-use pitwall_protocol::pb::ErrorCode;
 
 fn mode(path: &std::path::Path) -> u32 {
     std::fs::metadata(path)
@@ -163,7 +163,7 @@ fn e703_input_lengths_checked() {
     let key = &v.device.public;
     let nonce = &v.client_nonce;
     let id = v.device_id.as_str();
-    let invalid = |result: Result<Vec<u8>, pitwall_core::EngineError>, what: &str| match result {
+    let invalid = |result: Result<Vec<u8>, bastion_core::EngineError>, what: &str| match result {
         Err(error) => assert_eq!(error.code, ErrorCode::InvalidArgument, "{what}: {error:?}"),
         Ok(bytes) => panic!("{what}: built {} bytes", bytes.len()),
     };
@@ -367,7 +367,7 @@ fn e703_support_inputs_match_vectors() {
         input::request(&v.device_id, v.kind, &v.device.public, &v.client_nonce, &v.name),
         v.request_proof.input
     );
-    let pending = pitwall_protocol::pb::PairPending {
+    let pending = bastion_protocol::pb::PairPending {
         host_id: v.host_id.clone(),
         host_key: v.host.public.clone(),
         host_nonce: v.host_nonce.clone(),
@@ -414,7 +414,7 @@ fn e703_support_inputs_match_vectors() {
     assert_eq!(phone.proof(&v.code), v.request_proof.output);
     assert!(phone.pending_holds(
         &v.code,
-        &pitwall_protocol::pb::PairPending {
+        &bastion_protocol::pb::PairPending {
             proof: v.pending_proof.output.clone(),
             ..pending.clone()
         }

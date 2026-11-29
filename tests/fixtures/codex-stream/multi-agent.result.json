@@ -15,7 +15,7 @@
   "-c",
   "features.multi_agent=true"
  ],
- "work": "/Users/owner/pitwall-rec-5820/work-multi-agent",
+ "work": "/Users/owner/bastion-rec-5820/work-multi-agent",
  "ok": true,
  "failed_step": null,
  "error": null,

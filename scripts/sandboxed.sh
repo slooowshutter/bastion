@@ -12,10 +12,10 @@ here="$(cd "$(dirname "$0")" && pwd -P)"
 work="$(cd "${1:?usage: scripts/sandboxed.sh <folder> <command...>}" && pwd -P)"
 shift
 case "$work" in
-    "$HOME/pitwall-build/"?*) ;;
-    *) echo "sandboxed.sh: $work is not a folder of a card under ~/pitwall-build" >&2; exit 2 ;;
+    "$HOME/bastion-build/"?*) ;;
+    *) echo "sandboxed.sh: $work is not a folder of a card under ~/bastion-build" >&2; exit 2 ;;
 esac
-build="$HOME/pitwall-build"
+build="$HOME/bastion-build"
 port=7439
 
 # The egress proxy: the one way from the sandbox to the model service.
@@ -37,9 +37,9 @@ exec env -i \
     TMPDIR="${TMPDIR:-/tmp}" \
     PATH="$build/lead-bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.opencode/bin" \
     DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-    PITWALL_SANDBOX=1 PITWALL_WORK="$work" \
+    BASTION_SANDBOX=1 BASTION_WORK="$work" \
     CARGO_HOME="$work/.cargo-home" CARGO_NET_OFFLINE=true \
     HTTPS_PROXY="http://127.0.0.1:$port" HTTP_PROXY="http://127.0.0.1:$port" \
     https_proxy="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" \
     NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 \
-    /bin/bash -c 'cd "$PITWALL_WORK" && exec sandbox-exec -D "WORK=$PITWALL_WORK" -D "HOME=$HOME" -f "$0" "$@"' "$here/builder.sb" "$@"
+    /bin/bash -c 'cd "$BASTION_WORK" && exec sandbox-exec -D "WORK=$BASTION_WORK" -D "HOME=$HOME" -f "$0" "$@"' "$here/builder.sb" "$@"

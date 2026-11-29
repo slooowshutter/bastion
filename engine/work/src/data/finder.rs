@@ -13,9 +13,9 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
-use pitwall_core::limits::{DATA_CONNECTIONS_MAX, DATA_ENV_FILES_MAX, DATA_SQLITE_FILES_MAX, FILE_LIST_MAX, FILE_READ_MAX_BYTES};
-use pitwall_protocol::pb;
-use pitwall_store::ProjectRow;
+use bastion_core::limits::{DATA_CONNECTIONS_MAX, DATA_ENV_FILES_MAX, DATA_SQLITE_FILES_MAX, FILE_LIST_MAX, FILE_READ_MAX_BYTES};
+use bastion_protocol::pb;
+use bastion_store::ProjectRow;
 use tracing::warn;
 
 use super::address::{self, PgUrl};

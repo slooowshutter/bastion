@@ -13,27 +13,27 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bastion_core::Paths;
+use bastion_net::carrier::{CarrierRx, CarrierTx};
+use bastion_net::client::{self, Client, Credentials, WsClientRx, WsClientTx};
+use bastion_net::conn::{self, Host, PeerInfo, Via};
+use bastion_net::devices::{CLI_DEVICE_ID, DeviceStore, PairedDevice};
+use bastion_net::local::{self, LocalListener, LocalRx, LocalTx};
+use bastion_net::pairing::{Ask, Claim, NewOffer, PairBook, PendingParts};
+use bastion_net::ws::{self, PeerIdentity};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+use bastion_protocol::pb;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_term::registry::{Registry, RegistryOptions};
 use bytes::Bytes;
-use pitwall_core::Paths;
-use pitwall_net::carrier::{CarrierRx, CarrierTx};
-use pitwall_net::client::{self, Client, Credentials, WsClientRx, WsClientTx};
-use pitwall_net::conn::{self, Host, PeerInfo, Via};
-use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore, PairedDevice};
-use pitwall_net::local::{self, LocalListener, LocalRx, LocalTx};
-use pitwall_net::pairing::{Ask, Claim, NewOffer, PairBook, PendingParts};
-use pitwall_net::ws::{self, PeerIdentity};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_term::registry::{Registry, RegistryOptions};
 use ring::signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, UnparsedPublicKey};
 use tokio::sync::{broadcast, watch};
 
 pub const PATIENCE: Duration = Duration::from_secs(20);
-pub const BUILD: &str = pitwall_core::BUILD;
+pub const BUILD: &str = bastion_core::BUILD;
 /// The host name of every test host but one: 15 characters, 17 UTF-8 bytes.
 pub const HOST_NAME: &str = "Marc\u{2019}s Mac mini";
 /// The name of the phone of the vectors: 13 characters, 15 UTF-8 bytes.
@@ -41,7 +41,7 @@ pub const PHONE_NAME: &str = "Marc\u{2019}s iPhone";
 /// What `Owner::machine_name` answers (CONTRACTS-7.md 4.3 step 9).
 pub const MACHINE: &str = "marcs-iphone";
 /// `PAIR_OFFER_TTL` in milliseconds.
-pub const TTL_MS: u64 = pitwall_core::limits::PAIR_OFFER_TTL.as_millis() as u64;
+pub const TTL_MS: u64 = bastion_core::limits::PAIR_OFFER_TTL.as_millis() as u64;
 /// A time on the clock of a test: 14 Nov 2026.
 pub const T0: u64 = 1_794_400_000_000;
 
@@ -183,7 +183,7 @@ pub fn sha256(data: &[u8]) -> Vec<u8> {
 
 /// The pair key of 3.3, by hand.
 pub fn pair_key(code: &str) -> Vec<u8> {
-    sha256(&[b"pitwall-v2-pair-key".as_slice(), code.as_bytes()].concat())
+    sha256(&[b"bastion-v2-pair-key".as_slice(), code.as_bytes()].concat())
 }
 
 pub fn hmac(key: &[u8], input: &[u8]) -> Vec<u8> {
@@ -227,7 +227,7 @@ pub mod input {
 
     pub fn request(device_id: &str, kind: i32, device_key: &[u8], client_nonce: &[u8], name: &str) -> Vec<u8> {
         [
-            b"pitwall-v2-pair-request".as_slice(),
+            b"bastion-v2-pair-request".as_slice(),
             id(device_id),
             &[kind as u8],
             device_key,
@@ -240,7 +240,7 @@ pub mod input {
     /// The pending proof input of a `pair_pending`, for this device.
     pub fn pending(pending: &super::pb::PairPending, device_id: &str, device_key: &[u8], client_nonce: &[u8]) -> Vec<u8> {
         [
-            b"pitwall-v2-pair-pending".as_slice(),
+            b"bastion-v2-pair-pending".as_slice(),
             id(&pending.host_id),
             &pending.host_key,
             id(device_id),
@@ -256,7 +256,7 @@ pub mod input {
 
     pub fn cancel(host_id: &str, device_id: &str, client_nonce: &[u8], host_nonce: &[u8]) -> Vec<u8> {
         [
-            b"pitwall-v2-pair-cancel".as_slice(),
+            b"bastion-v2-pair-cancel".as_slice(),
             id(host_id),
             id(device_id),
             client_nonce,
@@ -267,7 +267,7 @@ pub mod input {
 
     pub fn result(host_id: &str, device_id: &str, device_key: &[u8], client_nonce: &[u8], host_nonce: &[u8], outcome: i32) -> Vec<u8> {
         [
-            b"pitwall-v2-pair-result".as_slice(),
+            b"bastion-v2-pair-result".as_slice(),
             id(host_id),
             id(device_id),
             device_key,
@@ -280,7 +280,7 @@ pub mod input {
 
     pub fn host_proof(host_id: &str, client_nonce: &[u8], host_nonce: &[u8], addresses: &[Vec<u8>]) -> Vec<u8> {
         [
-            b"pitwall-v2-host-proof".as_slice(),
+            b"bastion-v2-host-proof".as_slice(),
             id(host_id),
             client_nonce,
             host_nonce,
@@ -291,7 +291,7 @@ pub mod input {
 
     pub fn device_proof(host_id: &str, host_key: &[u8], device_id: &str, client_nonce: &[u8], host_nonce: &[u8]) -> Vec<u8> {
         [
-            b"pitwall-v2-device-proof".as_slice(),
+            b"bastion-v2-device-proof".as_slice(),
             id(host_id),
             host_key,
             id(device_id),
@@ -303,7 +303,7 @@ pub mod input {
 
     pub fn reject(host_id: &str, client_nonce: &[u8], host_nonce: &[u8], code: i32) -> Vec<u8> {
         [
-            b"pitwall-v2-reject".as_slice(),
+            b"bastion-v2-reject".as_slice(),
             id(host_id),
             client_nonce,
             host_nonce,

@@ -1,4 +1,4 @@
-# Pitwall: contracts of part 6
+# Bastion: contracts of part 6
 
 Date: 12 Nov 2026 (lead 3). Third version: it holds the fixes of two checks (the first: 9 blockers and 25 major findings; the second, of the second version: 4 blockers and 13 major findings). Part 6 is review and the move off Conductor (PLAN.md part 6, IMPLEMENTATION.md section 13, ARCHITECTURE.md sections 8, 9, 21 and 22.5 to 22.10). This file, `proto/`, `engine/migrations/`, the signature files and the acceptance tests are the contracts of part 6. They rank as `CONTRACTS.md`, `CONTRACTS-2.md` and `CONTRACTS-3.md`, and every rule of those still holds unless a line here says that it changes. Section 15 lists every such change.
 
@@ -77,7 +77,7 @@ Gives `file { path, revision, bytes, offset, data, binary, text, mode }`:
 
 1. With `create` false: `base_revision` must not be empty (`INVALID_ARGUMENT`), the path must name a plain file (through allowed links, 3.1) of at most `FILE_READ_MAX_BYTES` (else `FAILED_PRECONDITION`: no write without a revision), and its revision now must be `base_revision`. Else nothing is written, and the answer is `file` with `written` false and the revision of now. The app then shows both versions (3.6).
 2. With `create` true: nothing may exist at the path (`ALREADY_EXISTS`, also for a link); the missing folders are made (mode 0755).
-3. The engine writes `<folder>/.pitwall-write-<uuid>` beside the target (the real folder of the file, after links), with the mode of the old file (0644 for a new one), calls `fsync`, and renames it over the target. On any failure it removes that temporary file. A crash can leave one: git ignores the pattern `.pitwall-write-*` (the engine adds the line to the exclude file of the project when it first writes a file of that project, CONTRACTS-2.md 6.5), and the next write in that folder removes such files that are older than `WRITE_LEFTOVER_AGE`.
+3. The engine writes `<folder>/.bastion-write-<uuid>` beside the target (the real folder of the file, after links), with the mode of the old file (0644 for a new one), calls `fsync`, and renames it over the target. On any failure it removes that temporary file. A crash can leave one: git ignores the pattern `.bastion-write-*` (the engine adds the line to the exclude file of the project when it first writes a file of that project, CONTRACTS-2.md 6.5), and the next write in that folder removes such files that are older than `WRITE_LEFTOVER_AGE`.
 4. The answer: `file` with `written` true, the new revision, `bytes`, `offset` 0, no `data`.
 5. Between the check of rule 1 and the rename, another writer (an agent) can write the file: the window is a few milliseconds, and this is accepted (decision 1).
 6. A write is a change of the owner, not of an agent: no checkpoint and no note in a chat. The next checkpoint of a turn takes it.
@@ -107,7 +107,7 @@ The app's own code view (PLAN.md B18): `NSTextView` with the system monospaced f
 
 ### 4.3 In the app (card A27)
 
-The header shows `+<added> -<removed>` (design 15, the top right). The Changes drawer (`v15-drawer-changes.png`) lists the files with their counts, and under the list the diff of the selected file: hunks with their head line, the line numbers of both sides, added lines on `add` at 12 percent, removed lines on `del` at 12 percent. `UnifiedDiff.parse(text) -> [DiffHunk]` is a pure function in `PitwallKit`. A click on a line opens the file in the peek at that line. The header counts are read when the workspace shows and with the list (3.5), the diff when the drawer opens, every `LIST_POLL_INTERVAL` while it is open, and at the end of a turn with an `EDIT` tool call.
+The header shows `+<added> -<removed>` (design 15, the top right). The Changes drawer (`v15-drawer-changes.png`) lists the files with their counts, and under the list the diff of the selected file: hunks with their head line, the line numbers of both sides, added lines on `add` at 12 percent, removed lines on `del` at 12 percent. `UnifiedDiff.parse(text) -> [DiffHunk]` is a pure function in `BastionKit`. A click on a line opens the file in the peek at that line. The header counts are read when the workspace shows and with the list (3.5), the diff when the drawer opens, every `LIST_POLL_INTERVAL` while it is open, and at the end of a turn with an `EDIT` tool call.
 
 ## 5. Pushes, pull requests and checks (cards E44, A28)
 
@@ -129,7 +129,7 @@ Only on the owner's click (ARCHITECTURE.md section 9). `title`: 1 to `PR_TITLE_M
 4. Else `gh pr create --repo R --base <base branch> --head <branch> --title=<title> --body-file <file> [--draft]`, with a body file of mode 0600 in `state/tmp/`, removed after.
 5. The PR is read back (5.4) and is the answer.
 
-The app's sheet fills the title with the title of the newest chat of the workspace and the body with "Made with Pitwall." and the titles of its chats, each in a code span (so an `@name` in a title notifies nobody). It says how many files are not committed: they are not in the PR. The owner edits both before "Create".
+The app's sheet fills the title with the title of the newest chat of the workspace and the body with "Made with Bastion." and the titles of its chats, each in a code span (so an `@name` in a title notifies nobody). It says how many files are not committed: they are not in the PR. The owner edits both before "Create".
 
 ### 5.4 The state of the PR, in the `git:` stream
 
@@ -217,7 +217,7 @@ Gives `archive_preview { lost, running_chats, live_terminals }`.
 - `running_chats`: the chats with a turn that runs. `live_terminals`: the terminals that are alive. The archive stops them; the app names them in its confirmation.
 - `lost`: what a checkpoint made now would not keep, and what no other rule keeps. Computed from the worktree tree (section 1) and `git status --porcelain=v2 -z --ignored=matching --untracked-files=normal` (ignored content comes as folders, collapsed by git):
   - `TOO_LARGE`: an untracked file above `CHECKPOINT_FILE_MAX_BYTES`.
-  - `IGNORED`: an ignored file or folder, except `.context/`, the shared folder links, the files of the copy list whose bytes equal the master copy, `.pitwall-write-*` files, and the folders named in `REBUILD_FOLDERS` or in the project's `rebuildable` list. One entry for each ignored top folder that git gives, with its total bytes.
+  - `IGNORED`: an ignored file or folder, except `.context/`, the shared folder links, the files of the copy list whose bytes equal the master copy, `.bastion-write-*` files, and the folders named in `REBUILD_FOLDERS` or in the project's `rebuildable` list. One entry for each ignored top folder that git gives, with its total bytes.
   - `CHANGED_COPY`: a file of the copy list whose bytes differ from the master copy.
   - `NESTED_REPO`: a folder that is a git repository of its own (a checkpoint keeps it as a link with no content).
   - A folder that is a repository with no commit is `NESTED_REPO` too. A folder of `REBUILD_FOLDERS` or `rebuildable` is left out at any depth (`pkg/node_modules/`). `git status` runs with `--no-renames`.
@@ -247,7 +247,7 @@ Gives `archive_preview { lost, running_chats, live_terminals }`.
 
 ### 7.6 `delete_workspace { workspace_id, name }`
 
-Only for an `ARCHIVED` workspace, and only when `name` equals its name (else `INVALID_ARGUMENT` `the name does not match`). The order: an intent `delete`; then the files while the rows still exist: the journals of its chats, the checkpoint refs (`refs/pitwall/cp/<workspace_id>/*`), `state/archive/<workspace_id>/`; then, in one transaction, the rows of the workspace, its chats, prompts, turns and checkpoints (the usage rows stay: history with no content), and the intent. A crash in the middle: at the next start the intent is found and the delete goes on (removing what is already gone is no error). The branch stays. `chat_removed` and `workspace_removed` go out on the `host` stream.
+Only for an `ARCHIVED` workspace, and only when `name` equals its name (else `INVALID_ARGUMENT` `the name does not match`). The order: an intent `delete`; then the files while the rows still exist: the journals of its chats, the checkpoint refs (`refs/bastion/cp/<workspace_id>/*`), `state/archive/<workspace_id>/`; then, in one transaction, the rows of the workspace, its chats, prompts, turns and checkpoints (the usage rows stay: history with no content), and the intent. A crash in the middle: at the next start the intent is found and the delete goes on (removing what is already gone is no error). The branch stays. `chat_removed` and `workspace_removed` go out on the `host` stream.
 
 ### 7.7 Test 18
 
@@ -351,9 +351,9 @@ A menu item of the host chip: "Screen Sharing". It opens `vnc://<the Tailscale a
 
 The owner has about 52 open workspaces in Conductor on the 16 (`~/conductor/workspaces/<repo>/<city>`, each a git worktree). The move never pushes anything to origin and never changes the Conductor worktree (decision 12).
 
-1. `pitwall import conductor --list` (on the 16) prints for each worktree: repository, origin, branch, ahead and behind its origin branch, uncommitted files and bytes, untracked files above `CHECKPOINT_FILE_MAX_BYTES`, the size of `.context`, and whether it can move: it cannot with a detached `HEAD`, no origin, a git operation in progress, or a host workspace on that branch already. Nothing changes.
-2. `pitwall import conductor --move <folder> --to <ssh host>`:
-   - On the 16: the worktree tree (section 1) made with a temporary index (the owner's index and branch do not change), a commit of it, and a temporary ref `refs/pitwall/import/<id>` to that commit (a bundle takes only refs); `git bundle create <file> <branch> refs/pitwall/import/<id> --not --remotes=origin`. When git answers that the bundle would be empty, or a fetch of it on the host lacks a prerequisite (a stale `origin/*` on the 16), the bundle is made again with no `--not`. The temporary ref is removed after.
+1. `bastion import conductor --list` (on the 16) prints for each worktree: repository, origin, branch, ahead and behind its origin branch, uncommitted files and bytes, untracked files above `CHECKPOINT_FILE_MAX_BYTES`, the size of `.context`, and whether it can move: it cannot with a detached `HEAD`, no origin, a git operation in progress, or a host workspace on that branch already. Nothing changes.
+2. `bastion import conductor --move <folder> --to <ssh host>`:
+   - On the 16: the worktree tree (section 1) made with a temporary index (the owner's index and branch do not change), a commit of it, and a temporary ref `refs/bastion/import/<id>` to that commit (a bundle takes only refs); `git bundle create <file> <branch> refs/bastion/import/<id> --not --remotes=origin`. When git answers that the bundle would be empty, or a fetch of it on the host lacks a prerequisite (a stale `origin/*` on the 16), the bundle is made again with no `--not`. The temporary ref is removed after.
    - The bundle, the files of the copy list, `.context/` and the big untracked files go to the host by `scp` into `state/import/<id>/`.
    - On the host: the project is opened, or cloned from origin with the login of its organization (the owner names the organization, `--org`). The bundle is fetched into the main clone. A workspace is made **on the branch itself** (`create_workspace` with the new start `existing_branch`: the step `NAME` picks only the name of the workspace, the step `WORKTREE` runs `git worktree add <folder> <branch>` with no `-b`; a branch that the main clone does not have: `NOT_FOUND`), then the tree of the import commit is restored as uncommitted work (the three commands of CONTRACTS-3.md 10.7), then the copy list files and `.context/` from the import folder (not from the master), then the setup.
    - It prints the new workspace. The Claude chats of Conductor stay in Conductor (decision 13).
@@ -384,7 +384,7 @@ The Rust names go to `engine/core/src/limits.rs`, the ones the app needs to `Lim
 | `LOST_LIST_MAX` | 1,000 | Entries of `lost` |
 | `LOST_LIST_BYTES` | 393,216 | Encoded entries of `lost` (the choices of an archive repeat its paths: both fit in a frame) |
 | `BINARY_SNIFF_BYTES` | 8,000 | A NUL in these first bytes makes a file binary (git's rule) |
-| `WRITE_LEFTOVER_AGE` | 3,600 seconds | A `.pitwall-write-*` file older than this is a leftover of a crash |
+| `WRITE_LEFTOVER_AGE` | 3,600 seconds | A `.bastion-write-*` file older than this is a leftover of a crash |
 | `PORTS_MAX` | 64 | Ports listed for one workspace |
 | `REBUILD_FOLDERS` | `node_modules`, `.venv`, `venv`, `target`, `.next`, `.turbo`, `DerivedData`, `__pycache__`, `.pytest_cache`, `.gradle`, `Pods` | ARCHITECTURE.md 22.6 |
 | `NOTIFY_MIN_GAP` | 30 seconds | Between two notifications of one chat |
@@ -403,7 +403,7 @@ The Rust names go to `engine/core/src/limits.rs`, the ones the app needs to `Lim
 | Where | Change |
 |---|---|
 | CONTRACTS.md 11.1, check 1b | Also `/v1/fwd/<uuid>/<port>` (11.2) |
-| CONTRACTS-2.md 6.5, the exclude file | Also `.pitwall-write-*` |
+| CONTRACTS-2.md 6.5, the exclude file | Also `.bastion-write-*` |
 | CONTRACTS-2.md 6.6, at a start | Also the intents of archive, restore and delete (7.1), and the orphans of a delete (7.6) |
 | CONTRACTS-2.md, `create_workspace` | A new start: `existing_branch` (13) |
 | CONTRACTS-2.md section 9, `GitState` | `pull_request`, `pr_error`, `unpushed` (5.4) |
@@ -456,7 +456,7 @@ The Rust names go to `engine/core/src/limits.rs`, the ones the app needs to `Lim
 | 32 | 7.4 step 7: before the worktree is pruned, `<git dir>/worktrees/<id>/modules` (the git folders of submodules fetched in the workspace, with their unpushed commits) moves to `state/archive/<id>/modules`, and a restore moves it back | Card E45: `git worktree prune` deleted a submodule's unpushed commits at an archive |
 | 33 | A resend after a failed step of `archive_workspace`, `restore_workspace` or `delete_workspace` uses a new `command_id` (a repeated ID gives back the stored error); the commands answer at their end and run as their own task, so a client that goes away does not stop one between steps | Card E45; card A30 sends a fresh ID for "Try again" |
 | 34 | The app offers "Push with force" on the fixed text `origin has commits that this branch does not have`, not on `FAILED_PRECONDITION` alone (that code also answers "no GitHub origin", "no GitHub login" and a workspace that is not ready); a test ties the app's text to the engine's | Card A35 and its checker: 5.2 said "by the code alone" |
-| 35 | Replaces the line of 7.4 step 3 "a resume of an archive never runs step 3 again once its number is stored": the owner's index is kept as a commit under `refs/pitwall/cp/<workspace_id>/index-<n>` (only delete removes it), and **step 7 takes the checkpoint again**. Step 7 starts, on every run (first run, resend, engine start): `lost` is computed again and every entry with no `DELETE` choice is kept as in step 5; a checkpoint `BEFORE_ARCHIVE` is taken again and its number written to `archive_checkpoint` (a failure leaves `ARCHIVING` with an error and removes nothing); then the file `state/archive/<id>/removing` is written, after which no checkpoint is taken for this archive; `modules/`, `logs/` and `refs/` of `<git folder>/worktrees/<id>/` move to `state/archive/<id>/git/`; then `git worktree remove --force`; at the end `removing` is removed. For the checkpoint of an archive, the skip-worktree and assume-unchanged flags are cleared in the scratch index for flagged paths that exist on disk | Card E45 and its checker: work written while an archive waited was removed at step 7 (blocker), and edits of flagged files, the worktree's reflog and refs, and bytes only the index held were lost |
+| 35 | Replaces the line of 7.4 step 3 "a resume of an archive never runs step 3 again once its number is stored": the owner's index is kept as a commit under `refs/bastion/cp/<workspace_id>/index-<n>` (only delete removes it), and **step 7 takes the checkpoint again**. Step 7 starts, on every run (first run, resend, engine start): `lost` is computed again and every entry with no `DELETE` choice is kept as in step 5; a checkpoint `BEFORE_ARCHIVE` is taken again and its number written to `archive_checkpoint` (a failure leaves `ARCHIVING` with an error and removes nothing); then the file `state/archive/<id>/removing` is written, after which no checkpoint is taken for this archive; `modules/`, `logs/` and `refs/` of `<git folder>/worktrees/<id>/` move to `state/archive/<id>/git/`; then `git worktree remove --force`; at the end `removing` is removed. For the checkpoint of an archive, the skip-worktree and assume-unchanged flags are cleared in the scratch index for flagged paths that exist on disk | Card E45 and its checker: work written while an archive waited was removed at step 7 (blocker), and edits of flagged files, the worktree's reflog and refs, and bytes only the index held were lost |
 | 36 | 7.5 step 4 also: `state/archive/<id>/git/` moves back into the git folder of the new worktree; a kept file takes the place of a file of the checkpoint at the same path. A restore that cannot link a shared folder because a real folder sits at its name fails the step with a text that names the folder | Card E45 and its checker |
 | 37 | 7.3: the rebuild-folder exception applies under `IGNORED` only; `NESTED_REPO` also covers a folder whose `.git` git cannot read; a file whose bytes a checkout would change (line ends, a clean filter that changes the size) is a lost entry of the new kind `LOST_WHY_CHANGED_BYTES` ("Git would change its bytes"). A file with a `filter`, `ident` or `working-tree-encoding` attribute is compared by its bytes, so a filter that keeps the size is seen too (review of 13 Nov, finding 3) | Card E45 and its checker |
 
@@ -471,7 +471,7 @@ The Rust names go to `engine/core/src/limits.rs`, the ones the app needs to `Lim
 | E46 | The account of a chat: by hand and at a limit; `DECODER_VERSION` 3 | Lead, then a checker | — |
 | E47 | `usage_query`, `limit_history` | Builder | — |
 | E48 | Ports, the `/v1/fwd` endpoint, test 19 | Lead, then a checker | — |
-| E49 | `pitwall import conductor` | Lead | E45 |
+| E49 | `bastion import conductor` | Lead | E45 |
 | A25 | The Files drawer and the peek | Builder | E42 |
 | A26 | The editor | Builder | A25 |
 | A27 | The Changes drawer, the diff view, `UnifiedDiff.parse`, the `+ -` of the header | Builder | E43 |

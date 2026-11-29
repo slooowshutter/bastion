@@ -1,26 +1,26 @@
-//! Card E1001. `pitwall voice key --agent <agent_id>` and `pitwall voice off`
+//! Card E1001. `bastion voice key --agent <agent_id>` and `bastion voice off`
 //! (CONTRACTS-10.md section 4).
 //!
 //! The API key of ElevenLabs comes on stdin, never on the command line,
 //! which other users of the host can see. It never goes to a log, an
 //! argument or an error text. Each function prints nothing; an error is the
-//! text that `bin/pitwall.rs` prints as "pitwall: <text>".
+//! text that `bin/bastion.rs` prints as "bastion: <text>".
 
 use std::io::BufRead;
 use std::os::fd::AsFd;
 
-use pitwall_core::limits::MAX_MESSAGE_FRAME;
-use pitwall_net::client::Client;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
+use bastion_core::limits::MAX_MESSAGE_FRAME;
+use bastion_net::client::Client;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
 use rustix::termios::{self, LocalModes, OptionalActions};
 
 use crate::tool;
 
 /// The error of an empty stdin: an empty key would turn voice off.
-pub const NO_KEY: &str = "no key came on stdin. Pipe the ElevenLabs API key in, or run: pitwall voice off";
+pub const NO_KEY: &str = "no key came on stdin. Pipe the ElevenLabs API key in, or run: bastion voice off";
 
-/// `pitwall voice key --agent <agent_id>`: sends `set_voice_key { api_key,
+/// `bastion voice key --agent <agent_id>`: sends `set_voice_key { api_key,
 /// agent_id }`. The engine checks both, and its error is the error.
 pub async fn voice_key(client: &mut Client, agent_id: &str, api_key: String) -> Result<(), String> {
     tool::command(
@@ -34,14 +34,14 @@ pub async fn voice_key(client: &mut Client, agent_id: &str, api_key: String) -> 
     Ok(())
 }
 
-/// `pitwall voice off`: sends `set_voice_key` with an empty key, and the
+/// `bastion voice off`: sends `set_voice_key` with an empty key, and the
 /// engine removes the voice file.
 pub async fn voice_off(client: &mut Client) -> Result<(), String> {
     tool::command(client, Body::SetVoiceKey(pb::SetVoiceKey::default())).await?;
     Ok(())
 }
 
-/// The key of `pitwall voice key`, from stdin. Blocking: run it before the
+/// The key of `bastion voice key`, from stdin. Blocking: run it before the
 /// connection, or off the async threads. On a terminal it asks on stderr
 /// and turns the echo off while the key is typed, so the key is not on the
 /// screen; the echo comes back in every case.

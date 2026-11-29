@@ -11,20 +11,20 @@
 
 use std::time::{Duration, Instant};
 
-use pitwall_core::Paths;
-use pitwall_net::devices::DeviceStore;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState};
-use pitwall_term::registry::{Caller, Upper};
+use bastion_core::Paths;
+use bastion_net::devices::DeviceStore;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState};
+use bastion_term::registry::{Caller, Upper};
 
 use super::engine_world::{EngineWorld, PATIENCE};
 
 /// The organization that every new store has, with the same ID on every
 /// host (CONTRACTS-2.md decision 5).
-pub const PERSONAL: &str = pitwall_store::FIRST_ORGANIZATION_ID;
+pub const PERSONAL: &str = bastion_store::FIRST_ORGANIZATION_ID;
 
 /// A source and a target.
 pub struct Two {
@@ -315,7 +315,7 @@ pub async fn settled(w: &EngineWorld, workspace_id: &str, state: WorkspaceState)
 }
 
 /// The rows of `move` of the store of `w`.
-pub fn move_rows(w: &EngineWorld) -> Vec<pitwall_store::MoveRow> {
+pub fn move_rows(w: &EngineWorld) -> Vec<bastion_store::MoveRow> {
     w.store.lock().expect("lock").moves().expect("read the moves")
 }
 

@@ -7,12 +7,12 @@
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::GIT_CAUSE_MAX_BYTES;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_store::ProjectRow;
+use bastion_core::EngineError;
+use bastion_core::limits::GIT_CAUSE_MAX_BYTES;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_store::ProjectRow;
 
 use crate::engine::{Engine, check_folder_access, failed, workspace_env, workspace_folder};
 use crate::{diff, files, git, pulls, search, shared};
@@ -109,7 +109,7 @@ impl Engine {
     /// worktree folder, then at the git folder of its project's main clone,
     /// with `check_folder_access` (CONTRACTS-17.md 2.2 rule 1). A folder
     /// that macOS holds back then ends the command within
-    /// `FOLDER_ACCESS_WAIT`, with a text that says where to allow pitwalld,
+    /// `FOLDER_ACCESS_WAIT`, with a text that says where to allow bastiond,
     /// where git would wait `TOOL_TIMEOUT` for each command (bug 7). The
     /// caller looks before it waits for the line of the workspace.
     pub(crate) async fn look_before_git(&self, worktree: &Path, project: &ProjectRow) -> Result<(), EngineError> {

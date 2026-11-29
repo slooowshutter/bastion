@@ -11,7 +11,7 @@ Count: 3 blockers, 8 major, 12 minor.
 | 1 | Fixed | 21.2 changes the two pins. The reason for leaving the `driver.rs` unit test holds: it sets `spec.allowed_tools` to a literal (`driver.rs:431`) and never calls `allowed_tools()`. |
 | 2 | Fixed | No Keychain is left in the contract or the cards (grep). 7.1, 7.3, 15, 17, 22.1 and W17 match the lead's answer 1. |
 | 3 | Fixed | `e419_secret_never_leaves` is in E419, which needs E409 to E413. |
-| 4 | Fixed in part | The arms are in P4.0 (21.2). The reason for keeping the switch of `hub_call` in E411 holds: the `e40_` tests of `pitwall-cli` run `hub_call` through a real `pitwalld` (`cli/tests/e40_mcp.rs`), and `tool_memory()` would panic until E420. But E410 and E411 now need each other: see finding 1. |
+| 4 | Fixed in part | The arms are in P4.0 (21.2). The reason for keeping the switch of `hub_call` in E411 holds: the `e40_` tests of `bastion-cli` run `hub_call` through a real `bastiond` (`cli/tests/e40_mcp.rs`), and `tool_memory()` would panic until E420. But E410 and E411 now need each other: see finding 1. |
 | 5 | Fixed | `Caller`, `execute_from`, `watch_device`, `connection_closed`, `StreamName::Device` in Rust and Swift. The five test implementations build: they implement only the methods that exist today. See finding 10 for `conn.rs`. |
 | 6 | Fixed | Section 2, 15, W18, `e419_cli_cannot_answer_an_engine_question`. Leaving `list_chat_tools` and `read_subagent` open holds. |
 | 7 | Fixed in part | `chats.rs` goes E411, E413, E414; `driver.rs` is in E413; `workspaces.rs` is named; `MIGRATIONS` is in P4.0; `ToolMemory` exists. But `ToolMemory` has gaps (finding 6), and E419 still needs `chats.rs` (finding 4). |
@@ -25,7 +25,7 @@ Count: 3 blockers, 8 major, 12 minor.
 | 15 | Fixed | 131,000 and 6,144. |
 | 16 | Fixed in part | `before` keeps a name. One case is left: finding 14. |
 | 17 | Fixed | 6.1 first bullet, `upsert_mcp_server(…, reset_always, …)`, the test. |
-| 18 | Fixed | `skip_debug` exists in `prost-build` 0.14.5 and matches `pitwall.v1.SetMcpSecret` as a suffix path (`src/path.rs`, `suffixes`). No `?command` or `{body:?}` log is in `net`, `work`, `term` or `cli`. |
+| 18 | Fixed | `skip_debug` exists in `prost-build` 0.14.5 and matches `bastion.v1.SetMcpSecret` as a suffix path (`src/path.rs`, `suffixes`). No `?command` or `{body:?}` log is in `net`, `work`, `term` or `cli`. |
 | 19 | Fixed in part | The hub names are in the digest, but the digest still misses the case of the finding: finding 7. |
 | 20 | Fixed | 8.1 rule 5, 8.3 rule 4, `e408_abandoned_login_keeps_the_old_client`. |
 | 21 | Fixed | Every limit of section 16 that a card touches has a named test at the limit (I went through the table one row at a time). |
@@ -72,9 +72,9 @@ Count: 3 blockers, 8 major, 12 minor.
 - `agent/tests/e34_decoder.rs:330`: the test helper `kind` matches every `Body`, and `NestedRun` is not covered. A test that exists.
 - `work/tests/e37_chats.rs:469`: the same in the event helper of `e37_`. A test that exists.
 
-After these four more edits, `cargo build --workspace --all-targets` and `cargo clippy --workspace --all-targets -- -D warnings` are clean, `cargo test -p pitwall-cli e40_` passes 6 and `cargo test -p pitwall-work e37_` passes 34.
+After these four more edits, `cargo build --workspace --all-targets` and `cargo clippy --workspace --all-targets -- -D warnings` are clean, `cargo test -p bastion-cli e40_` passes 6 and `cargo test -p bastion-work e37_` passes 34.
 
-Two more come from 21.2 itself. `Spec` gets two fields, and `work/src/chats.rs:963` builds a `Spec` with every field (production code, not a test), so it breaks too. 21.2 says only "No test builds a `Spec` with every field". On the Swift side, adding `DrawerKind.tools` breaks `MacApp/Tests/PitwallMacUITests/A35WiringTests.swift:56`, a `switch kind` with no `default`. That is also a test that exists.
+Two more come from 21.2 itself. `Spec` gets two fields, and `work/src/chats.rs:963` builds a `Spec` with every field (production code, not a test), so it breaks too. 21.2 says only "No test builds a `Spec` with every field". On the Swift side, adding `DrawerKind.tools` breaks `MacApp/Tests/BastionMacUITests/A35WiringTests.swift:56`, a `switch kind` with no `default`. That is also a test that exists.
 
 **Why it matters.** The skeleton writers may change only the tests that 21 and 22.7 name. They stop at the first two Rust test files and at `A35WiringTests.swift`, or they change tests with no decision.
 
@@ -114,11 +114,11 @@ Two more come from 21.2 itself. `Spec` gets two fields, and `work/src/chats.rs:9
 
 **Where.** Section 2 (the row `run_device_command`: "an engine of the role `host`"), 14.5 rule 1, 21.2 `engine.rs`, card E419 (`e419_run_device_command_only_on_local`).
 
-**What.** `pitwall_work::engine` has no role. `pitwalld.rs` keeps it (`role: Option<Role>`, line 34) and never passes it to `Engine::start`. `EngineOptions` gets no field (16.1), and `Waits` holds times only. 21.2 gives E419 no channel.
+**What.** `bastion_work::engine` has no role. `bastiond.rs` keeps it (`role: Option<Role>`, line 34) and never passes it to `Engine::start`. `EngineOptions` gets no field (16.1), and `Waits` holds times only. 21.2 gives E419 no channel.
 
 **Why it matters.** E419 must either invent an option (rule 7) or drop the check.
 
-**Change.** In 21.2, give `start_with_waits` the role: for example `#[doc(hidden)] pub async fn start_with(options, waits: Waits, role: EngineRole)`, with `start(options)` taking `EngineRole::Host` or reading it from nowhere (say which), and `pitwalld` calling it. Or put `local_role: bool` in a new `#[doc(hidden)] pub struct StartExtras { waits, local_role }`. Name the test's way to start a host engine and a local one.
+**Change.** In 21.2, give `start_with_waits` the role: for example `#[doc(hidden)] pub async fn start_with(options, waits: Waits, role: EngineRole)`, with `start(options)` taking `EngineRole::Host` or reading it from nowhere (say which), and `bastiond` calling it. Or put `local_role: bool` in a new `#[doc(hidden)] pub struct StartExtras { waits, local_role }`. Name the test's way to start a host engine and a local one.
 
 ### 6. `ToolMemory` misses writers and methods, so the hub reads stale states (major)
 
@@ -148,7 +148,7 @@ Two more come from 21.2 itself. `Spec` gets two fields, and `work/src/chats.rs:9
 
 **Where.** 14.2 rules 2, 6 and 7, 14.4 rules 1, 8 and 10, 21.3 (`DeviceRequests`, `DeviceCardPanel`, `Connection.swift`), card A406.
 
-**What.** `DeviceRequests` takes requests, resets and answers. It has no input for: the switch of a host, the "Allow 'Always'" switch, the state of the connection (14.4 rule 10: "the connection that brought the request is up"), or the result of the host ID check. The change of `Connection.swift` (register at each connect, `unregister_device` when off, the ID check, the clock offset) has no signature at all. `DeviceCardPanel` has no clock, so a test cannot see the arm delay without waiting a real second. And `HostRecord` (`PitwallKit/Hosts/HostRecord.swift`) has no field for "the `host_id` that the record saw first"; that file is in no card, and a new non-optional field of a `Codable` struct fails to decode the records that exist. `DeviceAllowList` is a `struct` whose `add` and `remove` are not `mutating`, and `DeviceRequests` holds it by value.
+**What.** `DeviceRequests` takes requests, resets and answers. It has no input for: the switch of a host, the "Allow 'Always'" switch, the state of the connection (14.4 rule 10: "the connection that brought the request is up"), or the result of the host ID check. The change of `Connection.swift` (register at each connect, `unregister_device` when off, the ID check, the clock offset) has no signature at all. `DeviceCardPanel` has no clock, so a test cannot see the arm delay without waiting a real second. And `HostRecord` (`BastionKit/Hosts/HostRecord.swift`) has no field for "the `host_id` that the record saw first"; that file is in no card, and a new non-optional field of a `Codable` struct fails to decode the records that exist. `DeviceAllowList` is a `struct` whose `add` and `remove` are not `mutating`, and `DeviceRequests` holds it by value.
 
 The tests that need what is missing: `a406_requestsOnlyWhenSwitchOn`, `a406_unregisterAtConnectWhenOff`, `a406_otherHostIdIsRefused`, `a406_reRegistersOnConnect`, `a406_noRunWhileDisconnected`, `a406_allowListNeedsAlwaysSwitch`, `a406_buttonsArmAfterOneSecond`.
 
@@ -224,9 +224,9 @@ The tests that need what is missing: `a406_requestsOnlyWhenSwitchOn`, `a406_unre
 
 **Where.** 21.1 waves, `offered_hub_tools` (E403), E411's switch.
 
-**What.** From E411 (wave 3) the hub offers `run_agent` to every Claude chat, and `device_run` from E415a when a device registered. Their bodies are `not_built` until E414 (wave 5) and E415b (wave 4). A call panics in the beside task, the command never gets a result, and `pitwall mcp` waits for ever.
+**What.** From E411 (wave 3) the hub offers `run_agent` to every Claude chat, and `device_run` from E415a when a device registered. Their bodies are `not_built` until E414 (wave 5) and E415b (wave 4). A call panics in the beside task, the command never gets a result, and `bastion mcp` waits for ever.
 
-**Change.** If main is run by anyone between waves, have `offered_hub_tools` leave out a tool whose card is not merged (a `const` that the card flips), or have P4.0 give those two bodies a text result "Pitwall does not run this tool yet." in place of `not_built`. Else say in 21.1 that main is not run between waves 3 and 5.
+**Change.** If main is run by anyone between waves, have `offered_hub_tools` leave out a tool whose card is not merged (a `const` that the card flips), or have P4.0 give those two bodies a text result "Bastion does not run this tool yet." in place of `not_built`. Else say in 21.1 that main is not run between waves 3 and 5.
 
 ### 17. A request sent again during its run shows a second card (minor)
 
@@ -282,17 +282,17 @@ The tests that need what is missing: `a406_requestsOnlyWhenSwitchOn`, `a406_unre
 - E409 lists `e409_doctor_check_secrets` among the tests of `engine/work/tests/e409_secrets.rs`; 21.2 puts the doctor test in `engine/cli/tests/e409_doctor.rs`.
 - 21.2's arm of `NestedRun` in `bound` calls `bound_text`, which does not exist; the helper is `bound_title` (`decode.rs:1533`). And `bound` does not cut the new `ApprovalRequested.server`.
 - The head of the contract names the first check `review-p4/P4K.md`; it is `review/p4-contract-check-1.md`. Section 21 still says "once the lead moves them from `cards-p4/`".
-- 21.3's first bullet tells the app writer to generate `pitwall.pb.swift` again, and card P4A says that file is done and must not change. It is done (it has `PWMcpServer`). `protoc-gen-swift` is not on `PATH` here anyway.
+- 21.3's first bullet tells the app writer to generate `bastion.pb.swift` again, and card P4A says that file is done and must not change. It is done (it has `BNMcpServer`). `protoc-gen-swift` is not on `PATH` here anyway.
 - E410 does not list E411 and E412 in Needs, and E411 does not list E412, although their tests need them (finding 1).
 
 ## Checked by running
 
 - `cargo build --workspace` in `engine/` at HEAD: the same 4 errors as the first check (`decode.rs:788`, `decode.rs:1593`, `notes.rs:119`, `notes.rs:143`).
-- In a copy under `$TMPDIR` (the repository untouched): with the four fixes of 21.2, `cargo build --workspace --all-targets` failed at `chats.rs:583`, `tool.rs:364`, `e34_decoder.rs:330`, `e37_chats.rs:469` (finding 2). With those fixed too: the build passed, `cargo clippy --workspace --all-targets -- -D warnings` passed, `cargo test -p pitwall-agent e40_` passed (14 in `e40_hub.rs`), `cargo test -p pitwall-cli e40_` passed (6), `cargo test -p pitwall-work e37_` passed (34). `protoc` ran through the build script of `pitwall-protocol` and took the schema.
+- In a copy under `$TMPDIR` (the repository untouched): with the four fixes of 21.2, `cargo build --workspace --all-targets` failed at `chats.rs:583`, `tool.rs:364`, `e34_decoder.rs:330`, `e37_chats.rs:469` (finding 2). With those fixed too: the build passed, `cargo clippy --workspace --all-targets -- -D warnings` passed, `cargo test -p bastion-agent e40_` passed (14 in `e40_hub.rs`), `cargo test -p bastion-cli e40_` passed (6), `cargo test -p bastion-work e37_` passed (34). `protoc` ran through the build script of `bastion-protocol` and took the schema.
 - `sqlite3`: 0001, 0002, 0003 and 0005 run in that order on an empty file. Two rows of one server with `hub_name` NULL are accepted under `UNIQUE (server_id, hub_name)`. `'hub:ghes__x' LIKE 'hub:gh' || '__%'` is 1 (finding 12).
-- `swift build --package-path apple/PitwallKit` in a copy: fails at the `switch` statements of `HostStore.swift:163` and `Connection.swift:820` and `:832`, as 21.3 expects for a new schema.
+- `swift build --package-path apple/BastionKit` in a copy: fails at the `switch` statements of `HostStore.swift:163` and `Connection.swift:820` and `:832`, as 21.3 expects for a new schema.
 - Read in the local crate cache: `prost-build` 0.14.5 has `skip_debug` with suffix paths; tokio 1.54.1 documents `read_until` as resumable in `select!` and `read_line` as not; `rustls-native-certs` 0.8.5 reads `SSL_CERT_FILE` and `SSL_CERT_DIR`.
-- Read in the code: the crate graph (`agent` depends on `core`, `protocol`, `store`; `net` on `core`, `protocol`, `term`; `work` on `agent`, `term`; `net`'s only dev-dependency of the workspace is `store`), so the two new edges make no cycle; `Upper` and its five test implementations; `conn.rs` (the loop spawned before `hello`); `Client::next`, `send_frame`, `over`, `local::split`; `EngineOptions` with no role; `Engine::store` on a `std::sync::Mutex`; `Spec` built with every field at `chats.rs:963`; `delete_workspace_rows` called from `archive.rs:1183`; the `mod` lines of `work/src/lib.rs`; `HostRecord` with no host ID; `CommandLine` in `MacApp/Sources/PitwallApp/main.swift`; `DrawerKind` and `A35WiringTests.swift:56`; the proto names that 21.2 uses (`Outcome::McpServer`, `Body::UpsertSubagent`, `pb::device_event::Event`, `Welcome.host_time_ms`).
+- Read in the code: the crate graph (`agent` depends on `core`, `protocol`, `store`; `net` on `core`, `protocol`, `term`; `work` on `agent`, `term`; `net`'s only dev-dependency of the workspace is `store`), so the two new edges make no cycle; `Upper` and its five test implementations; `conn.rs` (the loop spawned before `hello`); `Client::next`, `send_frame`, `over`, `local::split`; `EngineOptions` with no role; `Engine::store` on a `std::sync::Mutex`; `Spec` built with every field at `chats.rs:963`; `delete_workspace_rows` called from `archive.rs:1183`; the `mod` lines of `work/src/lib.rs`; `HostRecord` with no host ID; `CommandLine` in `MacApp/Sources/BastionApp/main.swift`; `DrawerKind` and `A35WiringTests.swift:56`; the proto names that 21.2 uses (`Outcome::McpServer`, `Body::UpsertSubagent`, `pb::device_event::Event`, `Welcome.host_time_ms`).
 
 ## Not checked
 
@@ -305,7 +305,7 @@ The tests that need what is missing: `a406_requestsOnlyWhenSwitchOn`, `a406_unre
 
 ---
 
-**Done.** I checked the 43 findings of the first check against the second version and the cards (section 1 of this report), the new crate edges, `Caller` and `execute_from`, `start_with_waits`, the switch of `hub_call`, `ToolMemory`, `CommandSplit` and the nullable `hub_name`, and 21.2 and 21.3 as a skeleton writer would read them. I built and tested the engine in a copy with the fixes of 21.2 applied, ran the migrations in `sqlite3`, and built PitwallKit in a copy. I wrote 23 findings (3 blockers, 8 major, 12 minor) in `review-p4/P4K2.md`, the only file I changed.
+**Done.** I checked the 43 findings of the first check against the second version and the cards (section 1 of this report), the new crate edges, `Caller` and `execute_from`, `start_with_waits`, the switch of `hub_call`, `ToolMemory`, `CommandSplit` and the nullable `hub_name`, and 21.2 and 21.3 as a skeleton writer would read them. I built and tested the engine in a copy with the fixes of 21.2 applied, ran the migrations in `sqlite3`, and built BastionKit in a copy. I wrote 23 findings (3 blockers, 8 major, 12 minor) in `review-p4/P4K2.md`, the only file I changed.
 
 **Not done.** No Swift test ran. I did not run `cargo test --workspace` in full, or `cargo deny`. I did not write the tests that the findings propose.
 

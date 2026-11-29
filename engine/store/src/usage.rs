@@ -2,7 +2,7 @@
 //! `limit_sample` (CONTRACTS-3.md section 9, rules 2 and 3, and
 //! ARCHITECTURE.md section 21).
 //!
-//! The tables are derived: `pitwall_agent::usage::fold` makes the rows from
+//! The tables are derived: `bastion_agent::usage::fold` makes the rows from
 //! the events of a chat, and this file only writes and reads them. No row
 //! holds content of a chat. An `Option` that is `None` is NULL in the table:
 //! the agent did not report the value. It is never written as 0.
@@ -327,7 +327,7 @@ impl Store {
 
     /// The newest sample of each window of each account and agent, of any
     /// source, in the order of the account, the agent and the window. For
-    /// `pitwall limits`.
+    /// `bastion limits`.
     pub fn latest_limits(&self) -> Result<Vec<LimitSampleRow>> {
         let sql = format!(
             "SELECT {SAMPLE_COLUMNS} FROM limit_sample AS s WHERE ts_ms = (SELECT MAX(ts_ms) FROM limit_sample \

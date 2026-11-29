@@ -8,12 +8,12 @@ mod support;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pitwall_core::limits::{IDEA_PHOTO_UNPLACED_MS, IDEA_PHOTOS_MAX};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
+use bastion_core::limits::{IDEA_PHOTO_UNPLACED_MS, IDEA_PHOTOS_MAX};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
 use support::{P4World, app, cli, local_app};
 
 /// A JPEG of `size` bytes for the engine, which checks only the first
@@ -420,11 +420,11 @@ fn e1501_the_two_new_commands_need_protocol_2() {
             command_id: new_id(),
             body: Some(body),
         };
-        let error = pitwall_net::version::check_command(1, &command).expect_err("version 1");
+        let error = bastion_net::version::check_command(1, &command).expect_err("version 1");
         assert_eq!(
             (error.code, error.message.as_str()),
             (ErrorCode::InvalidArgument, "This command needs protocol 2.")
         );
-        assert!(pitwall_net::version::check_command(2, &command).is_ok());
+        assert!(bastion_net::version::check_command(2, &command).is_ok());
     }
 }

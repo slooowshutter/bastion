@@ -19,10 +19,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pitwall_core::limits::{DEBUG_FILES_KEPT, LOG_MASK_CONTEXT_BYTES, LOG_READ_MAX_BYTES, LOG_WRITING_WINDOW};
-use pitwall_core::{EngineError, Paths};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::limits::{DEBUG_FILES_KEPT, LOG_MASK_CONTEXT_BYTES, LOG_READ_MAX_BYTES, LOG_WRITING_WINDOW};
+use bastion_core::{EngineError, Paths};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use rustix::fs::OFlags;
 use rustix::io::Errno;
 
@@ -133,7 +133,7 @@ impl Kind {
 pub(super) fn files_of(paths: &Paths, kind: Kind) -> Vec<PathBuf> {
     // The services write their raw output beside the logs: `deploy/` on a
     // host, `LocalService.swift` for the Mac's own engine.
-    let mac_engine = |end: &str| paths.state().join(format!("dev.pitwall.local.{end}"));
+    let mac_engine = |end: &str| paths.state().join(format!("com.marclamy.bastion.local.{end}"));
     match kind {
         Kind::EngineLog => vec![paths.log_file()],
         Kind::EngineErr => vec![paths.log_file().with_extension("err.log"), mac_engine("err.log")],
@@ -804,10 +804,10 @@ mod tests {
     #[test]
     fn e1204_an_id_names_only_an_entry_of_10_1_under_the_root() {
         let (_dir, paths) = root();
-        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("the engine log");
+        let entry = parse_id(&paths, "engine_log:state/bastiond.log").expect("the engine log");
         assert_eq!((entry.kind, entry.path), (Kind::EngineLog, paths.log_file()));
-        let entry = parse_id(&paths, "engine_err:state/pitwalld.err.log").expect("the service's errors");
-        assert_eq!(entry.path, paths.state().join("pitwalld.err.log"));
+        let entry = parse_id(&paths, "engine_err:state/bastiond.err.log").expect("the service's errors");
+        assert_eq!(entry.path, paths.state().join("bastiond.err.log"));
         let entry = parse_id(&paths, "claude_debug:state/chats/c-1/claude-12.txt").expect("a debug file");
         assert_eq!(
             (entry.path, entry.chat_id.as_str()),
@@ -820,11 +820,11 @@ mod tests {
         for bad in [
             "",
             "engine_log",
-            "engine_log:state/../state/pitwalld.log",
+            "engine_log:state/../state/bastiond.log",
             "engine_log:state/keeper.log",
             "engine_log:/etc/passwd",
-            "database:state/pitwall.db-wal",
-            "nothing:state/pitwalld.log",
+            "database:state/bastion.db-wal",
+            "nothing:state/bastiond.log",
             "claude_debug:state/chats/../claude-1.txt",
             "claude_debug:state/chats/../../etc/claude-1.txt",
             "claude_debug:state/chats/c-1/000001.seg",
@@ -858,9 +858,9 @@ mod tests {
             ("chat_journal:state/chats/c1", false),
             ("terminal_log:state/terminals/t1", true),
             ("terminal_log:state/terminals/t1", false),
-            ("database:state/pitwall.db", true),
-            ("database:state/pitwall.db", false),
-            ("engine_log:state/pitwalld.log", false),
+            ("database:state/bastion.db", true),
+            ("database:state/bastion.db", false),
+            ("engine_log:state/bastiond.log", false),
             ("claude_debug:state/chats/c1/claude-1.txt", true),
         ] {
             let entry = parse_id(&paths, id).expect(id);
@@ -895,7 +895,7 @@ mod tests {
         let entry = parse_id(&paths, "claude_debug:state/chats/c1/claude-1.txt").expect("parses");
         assert_eq!(act(&paths, &entry, false).expect_err("outside").code, ErrorCode::InvalidArgument);
         assert_eq!(read(&paths, &entry, 0).expect_err("outside").code, ErrorCode::InvalidArgument);
-        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("parses");
+        let entry = parse_id(&paths, "engine_log:state/bastiond.log").expect("parses");
         assert_eq!(act(&paths, &entry, true).expect_err("outside").code, ErrorCode::InvalidArgument);
         assert_eq!(std::fs::read_to_string(outside.join("claude-1.txt")).expect("kept"), "not ours");
         assert_eq!(std::fs::read_to_string(outside.join("secret.log")).expect("kept"), "not ours");
@@ -1031,11 +1031,11 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "engine_log:state/pitwalld.log",
+                "engine_log:state/bastiond.log",
                 "claude_debug:state/chats/c1/claude-10.txt",
                 "terminal_log:state/terminals/t1",
                 "chat_journal:state/chats/c1",
-                "database:state/pitwall.db",
+                "database:state/bastion.db",
             ]
         );
         let sizes: Vec<(u64, u32)> = listed.iter().map(|file| (file.size, file.files)).collect();
@@ -1157,7 +1157,7 @@ mod tests {
         assert_eq!(lines, 2 * count);
         // A plain log is sent as it is, from the offset.
         std::fs::write(paths.log_file(), "0123456789").expect("log");
-        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("entry");
+        let entry = parse_id(&paths, "engine_log:state/bastiond.log").expect("entry");
         assert_eq!(read(&paths, &entry, 4).expect("read"), (b"456789".to_vec(), 10));
     }
 
@@ -1171,7 +1171,7 @@ mod tests {
         let filler = "x".repeat(LOG_READ_MAX_BYTES - 10);
         let text = format!("{filler} token {token} after\n");
         std::fs::write(paths.log_file(), &text).expect("write");
-        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("entry");
+        let entry = parse_id(&paths, "engine_log:state/bastiond.log").expect("entry");
         let (first, size) = read(&paths, &entry, 0).expect("read");
         assert_eq!((first.len(), size), (LOG_READ_MAX_BYTES, text.len() as u64));
         let (rest, _) = read(&paths, &entry, first.len() as u64).expect("read");
@@ -1190,7 +1190,7 @@ mod tests {
     #[test]
     fn fix_agents_engine_a_token_being_written_is_held_back() {
         let (_dir, paths) = root();
-        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("entry");
+        let entry = parse_id(&paths, "engine_log:state/bastiond.log").expect("entry");
         for (part, sent) in [
             ("line one\npushed ghp_aBcDeFgH", "line one\npushed "),
             ("line one\nAuthorization: Bearer 12", "line one\nAuthorization: "),
@@ -1241,7 +1241,7 @@ mod tests {
         std::os::unix::fs::symlink(paths.store(), paths.log_file()).expect("link");
         std::os::unix::fs::symlink(paths.store(), paths.chat("c1").join("claude-1.txt")).expect("link");
         std::os::unix::fs::symlink(paths.terminal("t1"), paths.chat("c2")).expect("link");
-        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("parses");
+        let entry = parse_id(&paths, "engine_log:state/bastiond.log").expect("parses");
         assert_eq!(act(&paths, &entry, true).expect_err("a link").code, ErrorCode::InvalidArgument);
         assert_eq!(read(&paths, &entry, 0).expect_err("a link").code, ErrorCode::InvalidArgument);
         let entry = parse_id(&paths, "claude_debug:state/chats/c1/claude-1.txt").expect("parses");
@@ -1277,7 +1277,7 @@ mod tests {
         let db = lines(0, 1000);
         std::fs::write(paths.store(), &db).expect("db");
         std::fs::hard_link(paths.store(), paths.log_file()).expect("hard link");
-        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("parses");
+        let entry = parse_id(&paths, "engine_log:state/bastiond.log").expect("parses");
         assert_eq!(act(&paths, &entry, true).expect_err("a hard link").code, ErrorCode::InvalidArgument);
         assert_eq!(read(&paths, &entry, 0).expect_err("a hard link").code, ErrorCode::InvalidArgument);
         let error = cut_oldest(&paths.log_file(), db.len() as u64 / 4).expect_err("a hard link");
@@ -1313,9 +1313,9 @@ mod tests {
     fn e1204_the_service_output_of_the_mac_engine_and_of_the_keeper_are_listed_and_cleared() {
         let (_dir, paths) = root();
         for name in [
-            "dev.pitwall.local.err.log",
-            "dev.pitwall.local.out.log",
-            "pitwalld.out.log",
+            "com.marclamy.bastion.local.err.log",
+            "com.marclamy.bastion.local.out.log",
+            "bastiond.out.log",
             "keeper.err.log",
             "keeper.out.log",
             "keeper.log",
@@ -1326,9 +1326,9 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "engine_err:state/dev.pitwall.local.err.log",
-                "engine_out:state/dev.pitwall.local.out.log",
-                "engine_out:state/pitwalld.out.log",
+                "engine_err:state/com.marclamy.bastion.local.err.log",
+                "engine_out:state/bastiond.out.log",
+                "engine_out:state/com.marclamy.bastion.local.out.log",
                 "keeper_err:state/keeper.err.log",
                 "keeper_out:state/keeper.out.log",
                 "keeper_log:state/keeper.log",
@@ -1381,9 +1381,9 @@ mod tests {
     fn e1204_only_logs_and_debug_files_are_read() {
         let (_dir, paths) = root();
         std::fs::write(paths.store(), "db").expect("db");
-        let entry = parse_id(&paths, "database:state/pitwall.db").expect("entry");
+        let entry = parse_id(&paths, "database:state/bastion.db").expect("entry");
         assert_eq!(read(&paths, &entry, 0).expect_err("refused").code, ErrorCode::FailedPrecondition);
-        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("entry");
+        let entry = parse_id(&paths, "engine_log:state/bastiond.log").expect("entry");
         assert_eq!(read(&paths, &entry, 0).expect_err("missing").code, ErrorCode::NotFound);
     }
 }

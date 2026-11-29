@@ -6,16 +6,16 @@
 - The builder's work is commit `adf1a574`. It changed one file, `engine/work/src/move_in_write.rs` (+564/-7). That file is the only one in "You may change". HEAD of the folder is `adf1a574`.
 - No `not_built("E808b")` is left.
 - No signature or public name changed. The only doc comment that changed is `move_cancel_in`'s, which is in this card's own file: two lines were added about `archive_line`.
-- No `Cargo.toml` or lock file changed. `rustix` was already a dependency of `pitwall-work`, and `tempfile` was already a dev-dependency.
+- No `Cargo.toml` or lock file changed. `rustix` was already a dependency of `bastion-work`, and `tempfile` was already a dev-dependency.
 - There is no `unwrap` or `expect` outside the tests. Poisoned locks are taken with `PoisonError::into_inner`.
 
 **Tests** (one run each, in the foreground)
-- `cargo test -p pitwall-work --test e808b_move_in_write` ended with `test result: ok. 8 passed; 0 failed` (0.23 s).
-- `cargo test -p pitwall-work e808b_` ran the 7 unit tests in `move_in_write::tests`. It ended with `test result: ok. 7 passed; 0 failed` (0.46 s).
+- `cargo test -p bastion-work --test e808b_move_in_write` ended with `test result: ok. 8 passed; 0 failed` (0.23 s).
+- `cargo test -p bastion-work e808b_` ran the 7 unit tests in `move_in_write::tests`. It ended with `test result: ok. 7 passed; 0 failed` (0.46 s).
 - I did not run the gate, `fmt` or `clippy`.
 
 **Experiments in /tmp** (scratch folders, removed afterwards; nothing in the card folder was touched)
-- `git update-ref -d refs/pitwall/move/x/head` in a fresh repository exits 0 (git 2.54). So a ref that is not there does not log a warning on every cancel.
+- `git update-ref -d refs/bastion/move/x/head` in a fresh repository exits 0 (git 2.54). So a ref that is not there does not log a warning on every cancel.
 - I made a tree with a folder of mode 0500 that holds a file. Removing it with `unlink`/`rmdir` (Python's `shutil.rmtree`, which works like `remove_dir_all`) fails with `Permission denied`. This is the basis of finding 1.
 
 **Counts:** 0 blocker, 1 major, 6 minor.
@@ -44,7 +44,7 @@
 - **The cancel.**
   - It takes the workspace line, then reads the row again. `Cancelled` answers done, and `Finished` answers `FINISHED`.
   - An open intent at step 5 or later answers `PAST_CANCEL` before anything is removed, the ref included.
-  - Otherwise it removes only `refs/pitwall/move/<valid id>/head` (git with an argument list and `TOOL_TIMEOUT`) and `state/moves/<valid id>/`. `remove_dir_all` removes a link as a link and follows none.
+  - Otherwise it removes only `refs/bastion/move/<valid id>/head` (git with an argument list and `TOOL_TIMEOUT`) and `state/moves/<valid id>/`. `remove_dir_all` removes a link as a link and follows none.
   - The project, the checkpoint refs and the branch stay.
   - It runs as its own task (`move_task`), so a client that goes away does not cut it in half.
   - If the folder is already gone, that is not an error, so a cancel that stopped half-way can run again.

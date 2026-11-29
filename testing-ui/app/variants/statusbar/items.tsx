@@ -306,12 +306,12 @@ export function useAllItems(actions: BarActions): StatusItem[] {
             text: "Restart to update",
             detail: "0.5.1",
             tone: "accent",
-            title: "Pitwall 0.5.1 is ready. Restart now, or when no agent works",
+            title: "Bastion 0.5.1 is ready. Restart now, or when no agent works",
             menu: {
-                title: "Pitwall 0.5.1 is ready",
+                title: "Bastion 0.5.1 is ready",
                 rows: [
-                    { id: "now", text: "Restart now", detail: "Chats on Home Mac go on", run: () => say("Pitwall restarts now") },
-                    { id: "idle", text: "Restart when idle", detail: "When no agent works on this Mac", run: () => say("Pitwall restarts when no agent works") },
+                    { id: "now", text: "Restart now", detail: "Chats on Home Mac go on", run: () => say("Bastion restarts now") },
+                    { id: "idle", text: "Restart when idle", detail: "When no agent works on this Mac", run: () => say("Bastion restarts when no agent works") },
                 ],
             },
         },

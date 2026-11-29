@@ -2,7 +2,7 @@
 """The stand-in `claude` of `p7_host` (CONTRACTS-7.md 16.1). It runs
 `tests/claude-stream/replay_agent.py` with the fixture
 `tests/fixtures/p7/bash-approval` and `--loop`, and copies each line of its
-output, sleeping `PITWALL_P7_APPROVAL_DELAY_MS` milliseconds before a line
+output, sleeping `BASTION_P7_APPROVAL_DELAY_MS` milliseconds before a line
 whose JSON is a `control_request` with the subtype `can_use_tool`, so a person
 can put the app in the background first.
 
@@ -98,7 +98,7 @@ def close_stdin(child):
 
 
 def main():
-    delay = int(os.environ.get("PITWALL_P7_APPROVAL_DELAY_MS", "0"))
+    delay = int(os.environ.get("BASTION_P7_APPROVAL_DELAY_MS", "0"))
     args = [sys.executable, REPLAY, "--fixture", FIXTURE, "--loop"] + sys.argv[1:]
     child = subprocess.Popen(
         args,

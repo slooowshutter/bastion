@@ -28,7 +28,7 @@ What to write (real code, not stubs; this is lead code):
 Tests that exist and must pass: all of them (`e33_` to `e49_`, and every other).
 Tests that you add: `s5e_seam.rs` (decoder versions; `journaled` for Claude equals the part 3 rule on the D1 fixtures; an `AnyDecoder` of Claude gives the same events as the Claude decoder on every D1 fixture; `from_state(state())` round trips), `s5e_store.rs`, `s5e_new_session.rs`.
 
-Done when: `scripts/gate.sh S5e --rust` ends with `GATE PASSED`, and `cargo test -p pitwall-agent e34_` passes with the same count as before your change (say both counts).
+Done when: `scripts/gate.sh S5e --rust` ends with `GATE PASSED`, and `cargo test -p bastion-agent e34_` passes with the same count as before your change (say both counts).
 
 Not in this card: the registry, any wire, any conversation, any Codex or ACP behavior beyond the stubs, `create_chat` with `agent` (card E61), the app.
 

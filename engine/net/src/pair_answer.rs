@@ -9,11 +9,11 @@
 
 use std::time::Duration;
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_term::registry::{Caller, Registry};
+use bastion_core::EngineError;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_term::registry::{Caller, Registry};
 
 use crate::devices::{DeviceStore, PairedDevice};
 
@@ -275,7 +275,7 @@ fn wait_for(next: Option<u64>, now: u64) -> Duration {
         .min(PAIR_EXPIRY_TICK)
 }
 
-/// The pair link of 5.1: `pitwall://pair?v=1&host=<host>&port=<port>&name=<name>&code=<code>`.
+/// The pair link of 5.1: `bastion://pair?v=1&host=<host>&port=<port>&name=<name>&code=<code>`.
 /// `host` is a bare address, never in brackets (5.1 `host`): the first IPv4
 /// address of `listen` (`PairBook::listen_addresses`) when it has one, else
 /// its first address, an IPv6 address written as `Ipv6Addr` displays it
@@ -290,7 +290,7 @@ pub fn pair_link(listen: &[std::net::SocketAddr], host_name: &str, code: &str) -
     let host = listener.ip();
     let port = listener.port();
     let name = percent_encode(&link_name(host_name));
-    Some(format!("pitwall://pair?v=1&host={host}&port={port}&name={name}&code={code}"))
+    Some(format!("bastion://pair?v=1&host={host}&port={port}&name={name}&code={code}"))
 }
 
 /// The host name of the link: the name rule of the book (section 1), so the
@@ -315,9 +315,9 @@ fn percent_encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitwall_core::Paths;
-    use pitwall_core::limits::{DEVICE_NAME_MAX, PAIR_LINK_MAX_BYTES};
-    use pitwall_term::registry::RegistryOptions;
+    use bastion_core::Paths;
+    use bastion_core::limits::{DEVICE_NAME_MAX, PAIR_LINK_MAX_BYTES};
+    use bastion_term::registry::RegistryOptions;
     use std::net::SocketAddr;
 
     const CODE: &str = "K7QDM2XR9FTP";
@@ -377,14 +377,14 @@ mod tests {
             "100.64.0.3:3".parse().expect("v4"),
         ];
         let link = pair_link(&listen, "h", CODE).expect("a link");
-        assert_eq!(link, format!("pitwall://pair?v=1&host=100.64.0.2&port=2&name=h&code={CODE}"));
+        assert_eq!(link, format!("bastion://pair?v=1&host=100.64.0.2&port=2&name=h&code={CODE}"));
     }
 
     #[test]
     fn e716_link_name_at_its_limit_and_one_past() {
         let at = "b".repeat(DEVICE_NAME_MAX);
         let past = "b".repeat(DEVICE_NAME_MAX + 1);
-        let want = format!("pitwall://pair?v=1&host=100.64.0.1&port=7433&name={at}&code={CODE}");
+        let want = format!("bastion://pair?v=1&host=100.64.0.1&port=7433&name={at}&code={CODE}");
         assert_eq!(pair_link(&[v4()], &at, CODE).as_deref(), Some(want.as_str()));
         assert_eq!(pair_link(&[v4()], &past, CODE).as_deref(), Some(want.as_str()));
     }
@@ -459,7 +459,7 @@ mod tests {
     /// An asker on the live offer of `code`, made in the book; its device ID.
     fn ask(f: &Fixture, code: &str) -> String {
         use crate::pairing::{Ask, AskAnswer, Claim, PendingParts};
-        let device_id = pitwall_protocol::ids::new_id();
+        let device_id = bastion_protocol::ids::new_id();
         let public_key = vec![4u8; 65];
         let client_nonce = vec![7u8; 32];
         let input =
@@ -493,7 +493,7 @@ mod tests {
     }
 
     /// 4.4, the review notes of E704: an entry with an empty token hash and
-    /// no key (what an older `pitwall token` leaves of a keyed device) is no
+    /// no key (what an older `bastion token` leaves of a keyed device) is no
     /// approver, for any of the three commands.
     #[tokio::test(flavor = "multi_thread")]
     async fn e716_empty_token_entry_cannot_answer() {

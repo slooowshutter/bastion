@@ -2,7 +2,7 @@
 
 Counts: 0 blocker, 1 major, 2 minor.
 
-Scope respected: only `apple/PitwallKit/Sources/PitwallKit/Hosts/MachineLines.swift` and the new `apple/PitwallKit/Tests/PitwallKitTests/A801ExtraTests.swift` changed. The acceptance tests are unchanged. No `notBuilt("A801")` is left. No force unwrap, `try!`, `as!`, `@unchecked Sendable`, `nonisolated(unsafe)`, AppKit, `Process` or logging in the diff.
+Scope respected: only `apple/BastionKit/Sources/BastionKit/Hosts/MachineLines.swift` and the new `apple/BastionKit/Tests/BastionKitTests/A801ExtraTests.swift` changed. The acceptance tests are unchanged. No `notBuilt("A801")` is left. No force unwrap, `try!`, `as!`, `@unchecked Sendable`, `nonisolated(unsafe)`, AppKit, `Process` or logging in the diff.
 
 ## Findings
 
@@ -49,5 +49,5 @@ Scope respected: only `apple/PitwallKit/Sources/PitwallKit/Hosts/MachineLines.sw
 
 ## Commands
 
-- `swift test --package-path apple/PitwallKit --filter a801_` (with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`) ended with: `✔ Test run with 14 tests in 0 suites passed after 0.001 seconds.`
-- Scratch probe, outside the repo: `/tmp/a801check`, built with `xcrun swiftc -swift-version 6` from a copy of `MachineLines.swift` plus stubs for `notBuilt`, `Limits` and `PitwallID` (copied from `IDs.swift`).
+- `swift test --package-path apple/BastionKit --filter a801_` (with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`) ended with: `✔ Test run with 14 tests in 0 suites passed after 0.001 seconds.`
+- Scratch probe, outside the repo: `/tmp/a801check`, built with `xcrun swiftc -swift-version 6` from a copy of `MachineLines.swift` plus stubs for `notBuilt`, `Limits` and `BastionID` (copied from `IDs.swift`).

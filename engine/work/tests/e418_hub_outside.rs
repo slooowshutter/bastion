@@ -3,12 +3,12 @@
 //! item 1). The engine is real, the outside server is `tests/p4/echo_mcp.py`
 //! (its tool `say`, hub name `echo__say`), over stdio and over Streamable
 //! HTTP on loopback, and `claude` is a stand-in that plays one turn which
-//! calls `mcp__pitwall__echo__say`.
+//! calls `mcp__bastion__echo__say`.
 //!
-//! The stand-in does not run `pitwall mcp` (that binary is of another
+//! The stand-in does not run `bastion mcp` (that binary is of another
 //! crate): it writes each JSON-RPC line that it would send to the hub into
 //! `hub.out`, and reads the replies from `hub.in`. The test carries those
-//! lines to the engine as `hub_call` of one `pitwall mcp` connection, as
+//! lines to the engine as `hub_call` of one `bastion mcp` connection, as
 //! `engine/cli/src/mcp.rs` does.
 
 mod common;
@@ -18,12 +18,12 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{ApprovalBy, ApprovalOption, ApprovalOutcome, ItemKind, ToolStatus, TurnStatus};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{ApprovalBy, ApprovalOption, ApprovalOutcome, ItemKind, ToolStatus, TurnStatus};
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, mcp};
 
@@ -34,7 +34,7 @@ const ECHO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/p4/echo_mcp
 const JOURNAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/p4/journal.py");
 
 /// The name of the tool as Claude calls it (CONTRACTS-4.md 5.1).
-const SAY: &str = "mcp__pitwall__echo__say";
+const SAY: &str = "mcp__bastion__echo__say";
 
 /// The text that goes through the server and back.
 const WORD: &str = "quince-41";
@@ -85,7 +85,7 @@ def say(text):
 def finish():
     emit({"type": "result", "subtype": "success", "terminal_reason": "completed", "is_error": False, "uuid": "r-%d" % turns, "duration_ms": 5, "num_turns": 1, "modelUsage": usage})
 def turn():
-    emit({"type": "system", "subtype": "init", "session_id": "5c7e2f0a-1111-4222-8333-000000000418", "claude_code_version": "0.0.1", "model": "script", "tools": ["Read", "mcp__pitwall__workspace_info", "mcp__pitwall__echo__say"]})
+    emit({"type": "system", "subtype": "init", "session_id": "5c7e2f0a-1111-4222-8333-000000000418", "claude_code_version": "0.0.1", "model": "script", "tools": ["Read", "mcp__bastion__workspace_info", "mcp__bastion__echo__say"]})
     hub({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-code", "version": "0.0.1"}}})
     hub({"jsonrpc": "2.0", "method": "notifications/initialized"})
     listed = hub({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
@@ -95,7 +95,7 @@ def turn():
         finish()
         return
     arguments = {"text": "quince-41"}
-    emit({"type": "assistant", "uuid": "a-call-%d" % turns, "message": {"id": "msg_c%d" % turns, "model": "script", "content": [{"type": "tool_use", "id": "toolu_e418_%d" % turns, "name": "mcp__pitwall__echo__say", "input": arguments}], "usage": {"input_tokens": 1, "output_tokens": 1}}})
+    emit({"type": "assistant", "uuid": "a-call-%d" % turns, "message": {"id": "msg_c%d" % turns, "model": "script", "content": [{"type": "tool_use", "id": "toolu_e418_%d" % turns, "name": "mcp__bastion__echo__say", "input": arguments}], "usage": {"input_tokens": 1, "output_tokens": 1}}})
     reply = hub({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "echo__say", "arguments": arguments}})
     result = reply.get("result", {})
     text = "".join(block.get("text", "") for block in result.get("content", []) if isinstance(block, dict))
@@ -205,10 +205,10 @@ fn hub_chat_of(args: &[Value]) -> String {
         .position(|arg| arg == "--mcp-config")
         .expect("the stand-in got --mcp-config");
     let config: Value = serde_json::from_str(args[at + 1].as_str().expect("a text")).expect("JSON");
-    let entry = &config["mcpServers"]["pitwall"];
+    let entry = &config["mcpServers"]["bastion"];
     let hub_args: Vec<&str> = entry["args"]
         .as_array()
-        .expect("the entry pitwall has args")
+        .expect("the entry bastion has args")
         .iter()
         .filter_map(Value::as_str)
         .collect();
@@ -220,7 +220,7 @@ fn hub_chat_of(args: &[Value]) -> String {
     hub_args[chat + 1].to_string()
 }
 
-/// Carries the hub lines of the stand-in to the engine on one `pitwall mcp`
+/// Carries the hub lines of the stand-in to the engine on one `bastion mcp`
 /// connection, until the reply of its `tools/call` went back. Gives each
 /// line with its reply.
 async fn carry(w: &P4World, chat_id: &str) -> Vec<(Value, Option<Value>)> {
@@ -319,7 +319,7 @@ async fn hub_outside(w: &P4World, server: pb::McpServer, log: &Path) {
         .expect("a start of the chat process");
     assert_eq!(hub_chat_of(&args), chat_id);
     let allowed = args.iter().position(|arg| arg == "--allowedTools").expect("--allowedTools");
-    assert_eq!(args[allowed + 1], "mcp__pitwall");
+    assert_eq!(args[allowed + 1], "mcp__bastion");
 
     // The list of the hub: the tool, its server in front of its
     // description, and no `readOnlyHint`: its server said false (5.2, E417).

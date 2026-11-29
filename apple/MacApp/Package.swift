@@ -2,24 +2,24 @@
 import PackageDescription
 
 // MacApp: the AppKit shell and the heavy views (ARCHITECTURE.md section 10).
-// `PitwallMacUI` holds the views, so `swift test` can test them.
-// `PitwallApp` is the thin program. `project.yml` wraps it in an app bundle.
+// `BastionMacUI` holds the views, so `swift test` can test them.
+// `BastionApp` is the thin program. `project.yml` wraps it in an app bundle.
 let package = Package(
     name: "MacApp",
     platforms: [.macOS(.v14)],
     products: [
-        .library(name: "PitwallMacUI", targets: ["PitwallMacUI"]),
-        .executable(name: "PitwallApp", targets: ["PitwallApp"]),
+        .library(name: "BastionMacUI", targets: ["BastionMacUI"]),
+        .executable(name: "BastionApp", targets: ["BastionApp"]),
     ],
     dependencies: [
-        .package(path: "../PitwallKit"),
+        .package(path: "../BastionKit"),
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.3"),
     ],
     targets: [
         .target(
-            name: "PitwallMacUI",
+            name: "BastionMacUI",
             dependencies: [
-                "PitwallKit",
+                "BastionKit",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
             exclude: ["Settings/Vault/README.md"],
@@ -27,13 +27,13 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .executableTarget(
-            name: "PitwallApp",
-            dependencies: ["PitwallMacUI"],
+            name: "BastionApp",
+            dependencies: ["BastionMacUI"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(
-            name: "PitwallMacUITests",
-            dependencies: ["PitwallMacUI"],
+            name: "BastionMacUITests",
+            dependencies: ["BastionMacUI"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
     ]

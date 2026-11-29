@@ -14,20 +14,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use common::engine_world::EngineWorld;
-use common::{git, git_env, repo, write};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     BINARY_SNIFF_BYTES, FILE_LIST_PAGE, FILE_LIST_PAGE_BYTES, FILE_READ_MAX_BYTES, FILE_WRITE_MAX_BYTES, WRITE_LEFTOVER_AGE,
 };
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{ErrorCode, FileGitState, FileKind, WorkspaceState};
-use pitwall_store::ProjectRow;
-use pitwall_work::files::{check_path, create_exclusive, git_state, list_files, open_checked, read_file, resolve, revision, write_file};
-use pitwall_work::tools::Tools;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{ErrorCode, FileGitState, FileKind, WorkspaceState};
+use bastion_store::ProjectRow;
+use bastion_work::files::{check_path, create_exclusive, git_state, list_files, open_checked, read_file, resolve, revision, write_file};
+use bastion_work::tools::Tools;
+use common::engine_world::EngineWorld;
+use common::{git, git_env, repo, write};
 use prost::Message;
 
 const EMPTY_REVISION: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -702,7 +702,7 @@ async fn e42_a_plain_folder_lists_its_files_with_no_git() {
     // On a disk that tells the two apart, this is a folder of its own.
     write(&folder.join("a/.GIT/x"), "x\n");
     // A leftover of a write: no exclude file hides it in a plain folder.
-    write(&folder.join("a/.pitwall-write-left"), "half");
+    write(&folder.join("a/.bastion-write-left"), "half");
     write(&folder.join("node_modules/pkg/index.js"), "js\n");
     write(&folder.join("a/target/debug/out"), "out\n");
     write(&folder.join("a/dist/app.js"), "built\n");
@@ -1082,20 +1082,20 @@ async fn e42_a_write_removes_the_old_leftovers_of_its_folder_only() {
     };
     let old = WRITE_LEFTOVER_AGE + Duration::from_secs(120);
     let young = WRITE_LEFTOVER_AGE - Duration::from_secs(120);
-    aged(&w.ws.join("src/.pitwall-write-old"), old);
-    aged(&w.ws.join("src/.pitwall-write-young"), young);
+    aged(&w.ws.join("src/.bastion-write-old"), old);
+    aged(&w.ws.join("src/.bastion-write-young"), young);
     aged(&w.ws.join("src/old-notes.txt"), old);
-    aged(&w.ws.join(".pitwall-write-elsewhere"), old);
-    std::fs::create_dir(w.ws.join("src/.pitwall-write-folder")).expect("folder");
+    aged(&w.ws.join(".bastion-write-elsewhere"), old);
+    std::fs::create_dir(w.ws.join("src/.bastion-write-folder")).expect("folder");
 
     let written = w.write("src/a.txt", &revision(b"a1\n"), b"a2\n", false).await.expect("write");
     assert!(written.written);
     assert_eq!(
         names_in(&w.ws.join("src")),
-        [".pitwall-write-folder", ".pitwall-write-young", "a.txt", "b.txt", "old-notes.txt"],
+        [".bastion-write-folder", ".bastion-write-young", "a.txt", "b.txt", "old-notes.txt"],
         "only the old leftover is gone"
     );
-    assert!(w.ws.join(".pitwall-write-elsewhere").exists(), "another folder is not looked at");
+    assert!(w.ws.join(".bastion-write-elsewhere").exists(), "another folder is not looked at");
 }
 
 // ------------------------------------------------- through the engine
@@ -1192,8 +1192,8 @@ async fn e42_a_write_that_is_sent_again_gets_the_first_answer() {
 
     // Git ignores a temporary file that a crash left.
     let exclude = std::fs::read_to_string(w.main("alpha").join(".git/info/exclude")).expect("the exclude file");
-    assert!(exclude.lines().any(|line| line == ".pitwall-write-*"), "{exclude}");
-    write(&folder.join(".pitwall-write-left"), "half");
+    assert!(exclude.lines().any(|line| line == ".bastion-write-*"), "{exclude}");
+    write(&folder.join(".bastion-write-left"), "half");
     assert_eq!(git(&folder, &["status", "--porcelain"]).trim(), "M README.md");
     w.registry.shutdown().await;
 }
@@ -1320,7 +1320,7 @@ fn e42_open_checked_gives_only_the_file_that_the_check_saw() {
 fn e42_create_exclusive_makes_a_new_file_and_never_writes_through_a_link() {
     use std::io::Write;
     let w = World::new();
-    let place = w.ws.join("src/.pitwall-write-test");
+    let place = w.ws.join("src/.bastion-write-test");
     let mut file = create_exclusive(&place, 0o640).expect("a new file");
     file.write_all(b"new").expect("write");
     drop(file);
@@ -1328,7 +1328,7 @@ fn e42_create_exclusive_makes_a_new_file_and_never_writes_through_a_link() {
     assert_eq!(mode_of(&place), 0o640, "the mode that was asked for, whatever the umask is");
     assert_eq!(
         mode_of(&{
-            let other = w.ws.join("src/.pitwall-write-open");
+            let other = w.ws.join("src/.bastion-write-open");
             drop(create_exclusive(&other, 0o666).expect("a new file"));
             other
         }),
@@ -1339,7 +1339,7 @@ fn e42_create_exclusive_makes_a_new_file_and_never_writes_through_a_link() {
     write(&w.top.join("outside/secret.txt"), "secret\n");
     link(w.top.join("outside/secret.txt"), &w.ws.join("src/to-secret"));
     link(w.top.join("outside/not-yet.txt"), &w.ws.join("src/dangling"));
-    for name in [".pitwall-write-test", "to-secret", "dangling", "a.txt"] {
+    for name in [".bastion-write-test", "to-secret", "dangling", "a.txt"] {
         let error = create_exclusive(&w.ws.join("src").join(name), 0o644).expect_err(name);
         assert_eq!(error.code, ErrorCode::AlreadyExists, "{name}");
     }

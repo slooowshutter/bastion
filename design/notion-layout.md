@@ -71,7 +71,7 @@ Tag tones are Notion's dark ones: default, gray, blue, green, orange, yellow, re
 
 ## In the Mac app
 
-Part 22 (`CONTRACTS-22.md`, 28 Nov 2026): the Notion theme and the Layout setting, the parts above in SwiftUI (`apple/MacApp/Sources/PitwallMacUI/Notion/`), the Sidebar (`Work/Sidebar*.swift`), Home as a place right of the Sidebar, and Home's Overview (`Home/HomeOverview*.swift`). The Dashboard's other pages keep their Classic drawing, as here.
+Part 22 (`CONTRACTS-22.md`, 28 Nov 2026): the Notion theme and the Layout setting, the parts above in SwiftUI (`apple/MacApp/Sources/BastionMacUI/Notion/`), the Sidebar (`Work/Sidebar*.swift`), Home as a place right of the Sidebar, and Home's Overview (`Home/HomeOverview*.swift`). The Dashboard's other pages keep their Classic drawing, as here.
 
 ## Next
 

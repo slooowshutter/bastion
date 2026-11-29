@@ -10,12 +10,12 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use bastion_core::EngineError;
+use bastion_core::limits::{self, MAX_MESSAGE_FRAME};
 use bytes::Bytes;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{self, MAX_MESSAGE_FRAME};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
@@ -94,7 +94,7 @@ pub async fn listen<I: PeerIdentity>(addresses: &[SocketAddr], names: Vec<String
     Err(serve(listeners, names, identity, host).await)
 }
 
-/// The first half of `listen`: checks the addresses and binds them. `pitwalld`
+/// The first half of `listen`: checks the addresses and binds them. `bastiond`
 /// does this before it loads any terminal, so an engine that cannot listen
 /// does not start (CONTRACTS.md section 11.1, check 1).
 pub async fn bind(addresses: &[SocketAddr]) -> Result<Vec<TcpListener>, EngineError> {
@@ -147,7 +147,7 @@ pub async fn serve<I: PeerIdentity>(listeners: Vec<TcpListener>, names: Vec<Stri
 }
 
 /// For tests only: listens on a loopback port that the system picks, with no
-/// tailnet check of the peer. The other checks stay. `pitwalld` never calls
+/// tailnet check of the peer. The other checks stay. `bastiond` never calls
 /// it (CONTRACTS.md section 11.1).
 #[doc(hidden)]
 pub async fn listen_on_loopback_for_tests<I: PeerIdentity>(identity: I, host: Host) -> std::io::Result<SocketAddr> {
@@ -365,7 +365,7 @@ impl TailscaleIdentity {
                     let state = status["BackendState"].as_str().unwrap_or("unknown");
                     if state != "Running" {
                         return Err(EngineError::new(
-                            pitwall_protocol::pb::ErrorCode::Internal,
+                            bastion_protocol::pb::ErrorCode::Internal,
                             format!(
                                 "Tailscale is not connected on this host (its state is {state}). The role host listens on the tailnet only"
                             ),
@@ -605,7 +605,7 @@ mod e715_tests {
 
     #[tokio::test]
     async fn e715_machine_name_follows_the_name_rule() {
-        let limit = pitwall_core::limits::DEVICE_NAME_MAX;
+        let limit = bastion_core::limits::DEVICE_NAME_MAX;
         let (identity, peer) = with_entry(Instant::now(), "a\u{202E}b\u{0}c\u{200D}d");
         assert_eq!(identity.machine_name(peer).await, "abc\u{200D}d");
         let (identity, peer) = with_entry(Instant::now(), &"\u{1F600}".repeat(limit + 1));

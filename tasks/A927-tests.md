@@ -16,10 +16,10 @@ sheet had one line for each item.
 
 | Test (file) | The behavior it proves | Where it is now |
 | --- | --- | --- |
-| `a14_theSheetShowsTheFormAndSendsActions` (A14ProjectSettingsTests) | The view shows the form; typing sends the form with the new value and never changes the view's own form; the save sends the form's command; a form with a problem names it and saves nothing. | `a14_thePageShowsTheFormAndSendsActions`, same file. "From pitwall.json." is said by the page's line "Saved in pitwall.json…", which needs no note then (`sourceNote` nil); "Save" is the end of the edit (the host gets `typed.update()`); "Cancel" is left out. |
+| `a14_theSheetShowsTheFormAndSendsActions` (A14ProjectSettingsTests) | The view shows the form; typing sends the form with the new value and never changes the view's own form; the save sends the form's command; a form with a problem names it and saves nothing. | `a14_thePageShowsTheFormAndSendsActions`, same file. "From bastion.json." is said by the page's line "Saved in bastion.json…", which needs no note then (`sourceNote` nil); "Save" is the end of the edit (the host gets `typed.update()`); "Cancel" is left out. |
 | `a14_aChangeOfTheCopyListSendsTheWholeForm` (A14ExtraTests) | A change of the copy list sends the whole form, and the view keeps its own. | Same name and file, on the page: typed as `.env*, secrets/key.pem`. |
 | `a16_theSheetShowsTheTickOnlyForACommand` (A16ApprovalTests) | The tick shows only for a command; a click sends the form with the tick and the view keeps its own; the save sends the approval with the settings; a new command text goes out with no tick; the host's error shows where a problem shows; no command, no tick. | `a16_thePageShowsTheTickOnlyForACommand`, same file. The tick is the web's switch "Run it by itself", which saves at once; "no tick" is the switch off and disabled. |
-| `a16_theSettingsOfAProjectGoToPitwallJson` (A16WiringTests) | On a real engine: "No pitwall.json yet", no tick without a command, a rename alone writes no file, a copy list lands in `pitwall.json`, the host's refusal shows. | Same name; `Rig.openSettings` presses the heading's button and opens the page on the app; the refusal shows on the base branch's row. |
+| `a16_theSettingsOfAProjectGoToBastionJson` (A16WiringTests) | On a real engine: "No bastion.json yet", no tick without a command, a rename alone writes no file, a copy list lands in `bastion.json`, the host's refusal shows. | Same name; `Rig.openSettings` presses the heading's button and opens the page on the app; the refusal shows on the base branch's row. |
 | `a16_aSetupCommandRunsByItselfOnlyAfterTheTick` (A16WiringTests) | On a real engine: the tick is off for a command nobody approved; ticked and saved, the next workspace runs it; the page shows the tick then. | Same name, the switch on the page. |
 | `a16_aFailedWorkspaceHasABarAndIsDiscardedAfterTheQuestion` (A16WiringTests) | A shared folder that git tracks makes the step SHARED fail. | Same name: the shared folder typed on the page. |
 | `a16_eachPanelOfTheFixtureDraws` (A16FixtureTests) | Each panel of the fixture draws, a sheet in the middle over a dimmed window. | Same name. `.project` now asserts no sheet over the window and the page's project (`settingsProject`). |
@@ -40,10 +40,10 @@ No whole test. These assertions were of the sheet's frame or chrome alone, and w
 - `a927_thePickerListsTheProjectsTheWorkspacesFirstAndChoosingOneShowsItsValues`
 - `a927_aChangeOfTheBaseBranchSendsWhatTheSheetSentWhenItsEditEnds` (typing sends nothing; Return and leaving the field send once)
 - `a927_anInvalidValueIsRefusedAsTheSheetRefusedItAndTheHostsErrorShowsOnItsRow`
-- `a927_aProjectWithNoPitwallJsonSaysSoAndOneWhoseHostIsOffHasItsRowsOff`
+- `a927_aProjectWithNoBastionJsonSaysSoAndOneWhoseHostIsOffHasItsRowsOff`
 - `a927_theHeadingsButtonOpensProjectsWithThatProjectAndTheSearchFindsItsRows`
 - `a927_thePageDrawsInThreeThemes` (pictures in `/tmp/a927-shots/`)
-- `a927_aBaseBranchChangedOnThePageLandsInThePitwallJsonOfARealEngine`
+- `a927_aBaseBranchChangedOnThePageLandsInTheBastionJsonOfARealEngine`
 
 ## Tests of other files that this card broke, changed with the lead's leave (this change only)
 
@@ -66,7 +66,7 @@ each line again, as the sheet had it. Each "nothing sent" is proven by the page'
 host's next command in order, not by a wait. Changed in the tests above, their assertions kept:
 
 - `a927_thePickerListsTheProjects…`, `a927_aChangeOfTheBaseBranch…`, `a927_anInvalidValueIsRefused…`,
-  `a927_aProjectWithNoPitwallJson…`: the menus and the switch pressed; lists with new lines; the host's update
+  `a927_aProjectWithNoBastionJson…`: the menus and the switch pressed; lists with new lines; the host's update
   given (`A927Rig.apply`) where the next change must start from it; the sleeps replaced by counts and order.
 - `a14_thePageShowsTheFormAndSendsActions`, `a14_aChangeOfTheCopyListSendsTheWholeForm`: lists with new lines; the
   refused list followed by a known command instead of a sleep; the refused form starts from the form sent.

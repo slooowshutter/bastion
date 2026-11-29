@@ -163,7 +163,7 @@ function uploadedObject(upload: Upload, made: number): S3Object {
         etag: Array.from({ length: 32 }, () => Math.floor(random() * 16).toString(16)).join("") + (upload.parts > 1 ? `-${upload.parts}` : ""),
         type: upload.type,
         storageClass: "STANDARD",
-        meta: { "uploaded-by": "marc (Pitwall)" },
+        meta: { "uploaded-by": "marc (Bastion)" },
     };
 }
 

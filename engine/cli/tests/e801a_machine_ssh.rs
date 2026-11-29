@@ -1,4 +1,4 @@
-//! Acceptance tests of card E801a: the SSH runner of `pitwall machine`
+//! Acceptance tests of card E801a: the SSH runner of `bastion machine`
 //! (CONTRACTS-8.md 4.1 and 4.2). The programs are the fakes of
 //! `support/machine_fakes.rs`: they record what the tool gave them, and no
 //! real `ssh` runs.
@@ -10,15 +10,15 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use machine_fakes::{FakeMachine, NAME, gone_soon, stable_target, temp, test_target};
-use pitwall_cli::machine_ssh::{
+use bastion_cli::machine_ssh::{
     ENGINE_PLIST, MachineArgs, MachineError, Mode, REMOTE_COMMAND, Values, assignments, check_root, check_ssh_name, copy, job_path, quote,
     run_script, scp_args, ssh_args, target,
 };
-use pitwall_core::limits::{
+use bastion_core::limits::{
     KEEPER_RETRY, MACHINE_CONNECT_TIMEOUT, MACHINE_ENGINE_WAIT, MACHINE_JOB_WAIT, MACHINE_OUTPUT_MAX_BYTES, MACHINE_TURN_STEP,
     MACHINE_TURN_WAIT, PORT_STABLE, SSH_NAME_MAX,
 };
+use machine_fakes::{FakeMachine, NAME, gone_soon, stable_target, temp, test_target};
 
 fn texts(args: &[OsString]) -> Vec<String> {
     args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect()
@@ -103,15 +103,15 @@ async fn e801a_ssh_line() {
 /// ended with 0.
 #[tokio::test]
 async fn e801a_scp_line() {
-    let files = [PathBuf::from("/tmp/a/pitwalld"), PathBuf::from("/tmp/a/engine.plist")];
-    let line = texts(&scp_args(&stable_target(), &files, "/opt/pitwall/state/tmp/install"));
+    let files = [PathBuf::from("/tmp/a/bastiond"), PathBuf::from("/tmp/a/engine.plist")];
+    let line = texts(&scp_args(&stable_target(), &files, "/opt/bastion/state/tmp/install"));
     let mut want = options();
     want.extend([
         "-q".to_string(),
         "--".into(),
-        "/tmp/a/pitwalld".into(),
+        "/tmp/a/bastiond".into(),
         "/tmp/a/engine.plist".into(),
-        format!("{NAME}:/opt/pitwall/state/tmp/install/"),
+        format!("{NAME}:/opt/bastion/state/tmp/install/"),
     ]);
     assert_eq!(line, want);
 
@@ -124,20 +124,20 @@ async fn e801a_scp_line() {
         "-F".into(),
         "/tmp/lima/ssh.config".into(),
         "--".into(),
-        "/tmp/a/pitwalld".into(),
+        "/tmp/a/bastiond".into(),
         format!("{NAME}:/tmp/pw-p8/state/tmp/install/"),
     ]);
     assert_eq!(line, want);
 
     let dir = temp();
     let fake = FakeMachine::new(dir.path());
-    let file = dir.path().join("pitwalld");
+    let file = dir.path().join("bastiond");
     std::fs::write(&file, "a program").expect("write");
     let copied = copy(
         &fake.programs,
         &stable_target(),
         std::slice::from_ref(&file),
-        "/opt/pitwall/state/tmp/install",
+        "/opt/bastion/state/tmp/install",
         Duration::from_secs(30),
     )
     .await
@@ -148,7 +148,7 @@ async fn e801a_scp_line() {
         texts(&scp_args(
             &stable_target(),
             std::slice::from_ref(&file),
-            "/opt/pitwall/state/tmp/install"
+            "/opt/bastion/state/tmp/install"
         ))
     );
     fake.status("scp", 1);
@@ -156,7 +156,7 @@ async fn e801a_scp_line() {
         &fake.programs,
         &stable_target(),
         &[file],
-        "/opt/pitwall/state/tmp/install",
+        "/opt/bastion/state/tmp/install",
         Duration::from_secs(30),
     )
     .await
@@ -171,7 +171,7 @@ fn e801a_ssh_name_at_limit() {
     for good in [
         "build-box",
         "marc@build-box",
-        "lima-pitwall-p8",
+        "lima-bastion-p8",
         "host.example.com",
         "a_b",
         "100.64.0.7",
@@ -221,7 +221,7 @@ fn e801a_assignments_quoted() {
     let tries = MACHINE_TURN_WAIT.as_secs() / MACHINE_TURN_STEP.as_secs();
     let want = [
         "PW_MODE='install'".to_string(),
-        "PW_ROOT='/opt/pitwall'".into(),
+        "PW_ROOT='/opt/bastion'".into(),
         format!("PW_PORT='{PORT_STABLE}'"),
         "PW_SUFFIX=''".into(),
         "PW_TEST='0'".into(),
@@ -342,13 +342,13 @@ fn e801a_no_line_end_in_values() {
 /// Rule 8: every root matches `^/[A-Za-z0-9._/-]+$`, given or not.
 #[test]
 fn e801a_root_rule() {
-    for good in ["/opt/pitwall", "/opt/pitwall-test", "/tmp/pw-p8", "/private/tmp/pw_1.x", "/a"] {
+    for good in ["/opt/bastion", "/opt/bastion-test", "/tmp/pw-p8", "/private/tmp/pw_1.x", "/a"] {
         assert!(check_root(good).is_ok(), "{good}");
     }
     for bad in [
         "",
         "/",
-        "opt/pitwall",
+        "opt/bastion",
         "/opt/pit wall",
         "/opt/a%b",
         "/opt/a&b",
@@ -381,10 +381,10 @@ fn e801a_test_options_rule() {
     let test = target(&test_args("/tmp/pw-p8", 48100, "p8")).expect("the test options");
     assert_eq!(test, test_target());
     let longest = "a1".repeat(8);
-    let opt = target(&test_args("/opt/pitwall-test", 7434, &longest)).expect("16 characters");
+    let opt = target(&test_args("/opt/bastion-test", 7434, &longest)).expect("16 characters");
     assert_eq!(
         (opt.root.as_str(), opt.port, opt.suffix.as_str(), opt.test, opt.in_root),
-        ("/opt/pitwall-test", 7434, longest.as_str(), true, false)
+        ("/opt/bastion-test", 7434, longest.as_str(), true, false)
     );
     assert!(target(&test_args("/private/tmp/pw", 48100, "x")).expect("ok").in_root);
     assert!(!target(&test_args("/tmpx/pw", 48100, "x")).expect("ok").in_root);
@@ -430,7 +430,7 @@ fn e801a_test_options_rule() {
         }),
         "an ssh config alone"
     );
-    assert!(refused(test_args("/opt/pitwall", 48100, "p8")), "the root of the stable engine");
+    assert!(refused(test_args("/opt/bastion", 48100, "p8")), "the root of the stable engine");
     assert!(refused(test_args("/tmp/pw-p8", PORT_STABLE, "p8")), "the port of the stable engine");
     assert!(refused(test_args("/tmp/pw-p8", 48100, "")), "an empty suffix");
     assert!(refused(test_args("/tmp/pw-p8", 48100, &"a".repeat(17))), "17 characters");
@@ -513,14 +513,14 @@ async fn e801a_probe_timeout() {
     assert!(gone_soon(pid), "the ssh process was killed");
 
     fake.hang("scp");
-    let file = dir.path().join("pitwalld");
+    let file = dir.path().join("bastiond");
     std::fs::write(&file, "a program").expect("write");
     let started = Instant::now();
     let copied = copy(
         &fake.programs,
         &stable_target(),
         &[file],
-        "/opt/pitwall/state/tmp/install",
+        "/opt/bastion/state/tmp/install",
         Duration::from_millis(500),
     )
     .await;
@@ -548,7 +548,7 @@ fn e801a_job_path_of_the_templates() {
 /// shell words is refused before anything runs.
 #[test]
 fn e801a_fixed_programs() {
-    let programs = pitwall_cli::machine_ssh::Programs::default();
+    let programs = bastion_cli::machine_ssh::Programs::default();
     assert_eq!(programs.ssh, PathBuf::from("/usr/bin/ssh"));
     assert_eq!(programs.scp, PathBuf::from("/usr/bin/scp"));
     assert!(matches!(

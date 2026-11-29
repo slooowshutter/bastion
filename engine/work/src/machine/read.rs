@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use pitwall_core::limits::{HOT_PROCESS_CPU_PERCENT, HOT_PROCESS_FOR, SYSTEM_UID_BELOW};
+use bastion_core::limits::{HOT_PROCESS_CPU_PERCENT, HOT_PROCESS_FOR, SYSTEM_UID_BELOW};
 
 /// The arguments of `ps` for one sample: every process, with no header.
 pub(crate) const PS_ARGS: [&str; 3] = ["-A", "-o", "pid=,pgid=,tpgid=,uid=,time=,etime=,comm="];

@@ -30,9 +30,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use base64::Engine as _;
-use pitwall_core::{EngineError, Paths};
-use pitwall_protocol::pb;
-use pitwall_term::registry::Caller;
+use bastion_core::{EngineError, Paths};
+use bastion_protocol::pb;
+use bastion_term::registry::Caller;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 

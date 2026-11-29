@@ -1,7 +1,7 @@
 //! Card E1001. The commands of the ideas and of the feedback
 //! (CONTRACTS-10.md 2.2), and the engine side of the hub tool
-//! `send_feedback` (section 3). The tables are `pitwall_store::ideas` and
-//! `pitwall_store::feedback`.
+//! `send_feedback` (section 3). The tables are `bastion_store::ideas` and
+//! `bastion_store::feedback`.
 //!
 //! Each is one short store call: none is stored as a command result, and
 //! none looks at the state of a workspace.
@@ -10,15 +10,15 @@
 //! and the IDs of its photos; `put_idea_photo` and `read_idea_photo` carry
 //! the photos.
 
-use pitwall_agent::hub::{self, CallOutcome, FEEDBACK_SAVED, FEEDBACK_TOO_MUCH};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_agent::hub::{self, CallOutcome, FEEDBACK_SAVED, FEEDBACK_TOO_MUCH};
+use bastion_core::EngineError;
+use bastion_core::limits::{
     IDEA_PHOTO_MAX_BYTES, IDEA_PHOTO_MAX_EDGE, IDEA_PHOTOS_MAX, IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, IDEA_TRANSCRIPT_MAX_BYTES,
     IDEA_URL_MAX_BYTES,
 };
-use pitwall_protocol::ids::{is_lower_uuid, new_id};
-use pitwall_protocol::pb;
-use pitwall_term::registry::Caller;
+use bastion_protocol::ids::{is_lower_uuid, new_id};
+use bastion_protocol::pb;
+use bastion_term::registry::Caller;
 use serde_json::Value;
 
 use crate::engine::{Engine, now_ms};

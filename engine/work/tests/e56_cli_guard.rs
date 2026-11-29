@@ -5,13 +5,13 @@
 
 mod common;
 
+use bastion_net::devices::CLI_DEVICE_ID;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_term::registry::{Caller, Upper};
 use common::engine_world::EngineWorld;
-use pitwall_net::devices::CLI_DEVICE_ID;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_term::registry::{Caller, Upper};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e56_the_cli_cannot_change_an_agent_or_allow_a_project_config() {

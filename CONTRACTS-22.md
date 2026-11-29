@@ -1,4 +1,4 @@
-# Pitwall: contract of part 22, the look of testing-ui on the Mac
+# Bastion: contract of part 22, the look of testing-ui on the Mac
 
 **What it builds.** What the owner asked on 27 Nov (notes `notes/2026-11-27-owner-notes-home-sidebar.md`, hs-1 to hs-3): the Sidebar, Home and the Notion layout of testing-ui (PR #137 on main, #156 on develop) in the Mac app, and every look option of testing-ui as a setting of the Mac app: all the themes, the colors, the layout, and all twenty looks of the status bar ("the bottom bar").
 
@@ -22,7 +22,7 @@ No two cards of one wave change the same file. Wave 2 starts from the merge of w
 
 **The lead wrote** (a card does not change them): the two protocol blocks (section 3.1) and the generated Swift; `AppearanceSettings.layout`, `PageLayout` and `AppearanceSettings.layoutDidChange` in `Settings/Pages/AppearancePage.swift` (section 2.1; card A2202 adds the row on the page); `Home/HomeActions.swift` (section 6.1).
 
-**Words.** Every text a person reads says Bastion, never Pitwall. The code keeps the name Pitwall.
+**Words.** Every text a person reads says Bastion, never Bastion. The code keeps the name Bastion.
 
 **Where the settings live.** As every look setting of the app today: in the app's defaults (`SettingsDefaults.app()`), not on the host. The owner's rule of 27 Nov ("all data on the 14") would move them to the host; that is an architecture change that waits for his go, and this part does not start it. No card stores anything new on the 16's engine.
 
@@ -46,7 +46,7 @@ None new. A2205 and A2207 show what the app already holds; nothing new is polled
 1. **The theme** `notion`, as `testing-ui/app/variants/theme-explorer.tsx` 67: "Notion", "Notion's warm greys, flush panels and quiet tabs with a line in the text color under the one in front.", colors `#252525 #191919 #262626 #d4d4d4 #9b9b9b #2383e2`, shape `notion`, face `system`. `Themes.all` takes the web's order (…, terminal, notion, affect).
 2. **The shape** `TabShape.notion` with `ShapeSpec` "Notion", "Quiet tabs with a line in the text color under the one in front": panel radius 0, tab radius 6, tab margin block 6, inline 1, button radius 6, split line, gap 8, bar 40, no fill in front. Its edge is a new `TabEdge` case: a 2-point line in the theme's text color under the tab in front, in the quiet text color in a group that is not in front, and a soft pill (the `press` wash) under the pointer (`theme-explorer.css` 16-32). The Theme page's Tabs choice lists it; the window in small (`ThemePreview`) and the theme's swatch draw it.
 3. **The preset.** Picking the Notion theme (the grid, the command bar, `--theme notion`) also sets the layout to Notion, as the web's `setTheme` (`theme-explorer.tsx` 110). Picking any other theme keeps the layout.
-4. **The golden values.** `node scripts/gen-style-golden.mjs <typescript.js> > apple/PitwallKit/Tests/PitwallKitTests/A901StyleGolden.swift` again, so `A901`'s check covers the Notion theme. That regenerated file is the only test file of before that a card of this part changes.
+4. **The golden values.** `node scripts/gen-style-golden.mjs <typescript.js> > apple/BastionKit/Tests/BastionKitTests/A901StyleGolden.swift` again, so `A901`'s check covers the Notion theme. That regenerated file is the only test file of before that a card of this part changes.
 
 The six colors and every other Panels row (split, depth, gap, corners, lines, tab bar height, line under tabs) are on the Mac already (card A906); A2202 checks that each works with the Notion theme.
 
@@ -84,7 +84,7 @@ The web's group "Code colors" of the Theme page (`v11-settings.ts` 308-309, `tes
 
 ## 4. The Notion parts (A2201)
 
-`testing-ui/app/notion-layout/notion.tsx` and `design/notion-layout.md` ("The values", "Parts") in SwiftUI, in new files under `apple/MacApp/Sources/PitwallMacUI/Notion/`: `NotionPage` (the centered column, up to 1,120 wide, 4% side padding between 20 and 56), `NotionHeading` (with its count), `NotionTag`, `NotionStatus` (a dot, a spinner while it works), `NotionCallout` (icon, words, actions, tinted by tone), `NotionButton` (primary, secondary, ghost), `NotionCaret` and `NotionFold` (opens in place), `NotionSegmented`, `NotionFacts`, `NotionSpinner`, and `NotionTone` (default, gray, blue, green, orange, yellow, red, purple) with Notion's dark tag colors and their fixed meaning (green done, blue works, orange waits for you, red failed, yellow paused, purple a task to do).
+`testing-ui/app/notion-layout/notion.tsx` and `design/notion-layout.md` ("The values", "Parts") in SwiftUI, in new files under `apple/MacApp/Sources/BastionMacUI/Notion/`: `NotionPage` (the centered column, up to 1,120 wide, 4% side padding between 20 and 56), `NotionHeading` (with its count), `NotionTag`, `NotionStatus` (a dot, a spinner while it works), `NotionCallout` (icon, words, actions, tinted by tone), `NotionButton` (primary, secondary, ghost), `NotionCaret` and `NotionFold` (opens in place), `NotionSegmented`, `NotionFacts`, `NotionSpinner`, and `NotionTone` (default, gray, blue, green, orange, yellow, red, purple) with Notion's dark tag colors and their fixed meaning (green done, blue works, orange waits for you, red failed, yellow paused, purple a task to do).
 
 1. Every color comes from the theme in front (`StyleTokens`) except the tones' fills, which are Notion's own, as on the web.
 2. Type sizes, weights, spacing and radii are the web's (the tables of `design/notion-layout.md`), in a `NotionMetrics` enum.

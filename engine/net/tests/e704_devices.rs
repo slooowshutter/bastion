@@ -5,9 +5,9 @@
 #[path = "support/p7.rs"]
 mod p7;
 
+use bastion_net::devices::{DeviceCheck, DeviceEntry, DeviceStore, KeyedDevice, PairedDevice};
+use bastion_protocol::pb::{DeviceKind, ErrorCode};
 use p7::{DeviceKey, Phone, T0, vectors};
-use pitwall_net::devices::{DeviceCheck, DeviceEntry, DeviceStore, KeyedDevice, PairedDevice};
-use pitwall_protocol::pb::{DeviceKind, ErrorCode};
 use serde_json::json;
 
 const TOKEN_DEVICE: &str = "0b9f1c5e-6a1d-4c58-9d0e-2f6f3a7b8c91";
@@ -61,7 +61,7 @@ fn e704_token_device_survives() {
 
     // A change of a token device keeps the keyed one whole.
     let other = p7::random_bytes(4);
-    let other_id = pitwall_protocol::ids::new_id();
+    let other_id = bastion_protocol::ids::new_id();
     store.issue(&other_id, &hex::encode(other)).expect("another token device");
     store.revoke(TOKEN_DEVICE).expect("revoke");
     let keyed = entry(&file_json(&file), &vectors().device_id).clone();
@@ -200,7 +200,7 @@ fn e704_is_keyed() {
     let v = vectors();
     assert!(store.is_keyed(&v.device_id));
     assert!(!store.is_keyed(TOKEN_DEVICE), "a token device");
-    assert!(!store.is_keyed(&pitwall_protocol::ids::new_id()), "an unknown device");
+    assert!(!store.is_keyed(&bastion_protocol::ids::new_id()), "an unknown device");
     assert!(!store.is_keyed(""), "no device");
     store.revoke(&v.device_id).expect("revoke");
     assert!(!store.is_keyed(&v.device_id), "a revoked device");
@@ -231,7 +231,7 @@ fn e704_key_of() {
             revoked: true
         })
     );
-    assert_eq!(store.key_of(&pitwall_protocol::ids::new_id()), None);
+    assert_eq!(store.key_of(&bastion_protocol::ids::new_id()), None);
     assert_eq!(store.key_of("not-an-id"), None);
 }
 
@@ -268,7 +268,7 @@ fn e704_store_paired_checks() {
     );
     assert!(!file.exists() || store.list().expect("list").is_empty(), "nothing was written");
 
-    // `pitwall token new --device <id>` of a keyed device makes it a token device.
+    // `bastion token new --device <id>` of a keyed device makes it a token device.
     store.store_paired(&phone_device()).expect("stored");
     let v = vectors();
     let token = store.issue(&v.device_id, "now a token device").expect("issue");

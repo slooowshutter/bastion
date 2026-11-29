@@ -20,11 +20,11 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     DEVICE_COMMAND_MAX_BYTES, DEVICE_CWD_MAX_BYTES, DEVICE_OUTPUT_MAX_BYTES, DEVICE_RUN_MAX_TIMEOUT, STOP_STEP_WAIT,
 };
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use rustix::process::Signal;
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinSet;
@@ -245,8 +245,8 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use pitwall_core::limits::DEVICE_OUTPUT_MAX_BYTES;
-    use pitwall_protocol::pb;
+    use bastion_core::limits::DEVICE_OUTPUT_MAX_BYTES;
+    use bastion_protocol::pb;
 
     use super::run;
 

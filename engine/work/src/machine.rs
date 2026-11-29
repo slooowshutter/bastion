@@ -16,9 +16,9 @@ mod words;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{HEALTH_STARTS_READ, HOT_SAMPLE_EVERY, KEEP_AWAKE_CHECK_EVERY};
-use pitwall_protocol::pb;
+use bastion_core::EngineError;
+use bastion_core::limits::{HEALTH_STARTS_READ, HOT_SAMPLE_EVERY, KEEP_AWAKE_CHECK_EVERY};
+use bastion_protocol::pb;
 use tokio::sync::Mutex as AsyncMutex;
 
 use self::read::{AutoLogin, FileVault, HotWatch, Power, Proc, System};
@@ -548,12 +548,12 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use pitwall_core::Paths;
-    use pitwall_net::devices::CLI_DEVICE_ID;
-    use pitwall_protocol::pb::command::Body;
-    use pitwall_protocol::pb::command_result::Result as Outcome;
-    use pitwall_store::{ChatStartRow, SharedStore, Store, TerminalRow};
-    use pitwall_term::registry::{Caller, Registry, RegistryOptions, Upper};
+    use bastion_core::Paths;
+    use bastion_net::devices::CLI_DEVICE_ID;
+    use bastion_protocol::pb::command::Body;
+    use bastion_protocol::pb::command_result::Result as Outcome;
+    use bastion_store::{ChatStartRow, SharedStore, Store, TerminalRow};
+    use bastion_term::registry::{Caller, Registry, RegistryOptions, Upper};
 
     use super::runner::fake::FakeRunner;
     use super::*;
@@ -628,7 +628,7 @@ mod tests {
             connection: 1,
         };
         let command = pb::Command {
-            command_id: pitwall_protocol::ids::new_id(),
+            command_id: bastion_protocol::ids::new_id(),
             body: Some(body),
         };
         Upper::execute_from(engine, command, &caller).await.result.expect("a result")
@@ -642,7 +642,7 @@ mod tests {
         engine.set_machine_runner(runner.clone(), short());
         // A slow start of account b since the boot.
         let start = ChatStartRow {
-            start_id: pitwall_protocol::ids::new_id(),
+            start_id: bastion_protocol::ids::new_id(),
             chat_id: "c1".to_string(),
             workspace_id: "w1".to_string(),
             agent: "claude".to_string(),
@@ -744,7 +744,7 @@ mod tests {
         assert!(!engine.awake_held());
         // A terminal whose shell runs a command in the foreground.
         let row = TerminalRow {
-            terminal_id: pitwall_protocol::ids::new_id(),
+            terminal_id: bastion_protocol::ids::new_id(),
             workspace_id: String::new(),
             name: String::new(),
             folder: String::new(),

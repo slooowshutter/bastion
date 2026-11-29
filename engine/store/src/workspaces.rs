@@ -8,8 +8,8 @@
 
 use std::collections::BTreeSet;
 
-use pitwall_core::limits::{PORT_BLOCK, PORT_FIRST, PORT_LAST};
-use pitwall_protocol::{ids::new_id, pb};
+use bastion_core::limits::{PORT_BLOCK, PORT_FIRST, PORT_LAST};
+use bastion_protocol::{ids::new_id, pb};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::{Result, Store, StoreError};
@@ -329,7 +329,7 @@ impl Store {
         Ok(base)
     }
 
-    /// Writes a new intent with a new ID (`pitwall_protocol::ids::new_id`)
+    /// Writes a new intent with a new ID (`bastion_protocol::ids::new_id`)
     /// and the step 0, and returns the ID.
     pub fn open_intent(&self, kind: &str, subject_id: &str, now_ms: u64) -> Result<String> {
         let intent_id = new_id();

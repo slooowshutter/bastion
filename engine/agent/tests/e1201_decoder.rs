@@ -2,10 +2,10 @@
 //! 14 on 21 Nov (`tests/fixtures/claude-stream/auth-expired.frames.jsonl`,
 //! CONTRACTS-12.md section 7), and the note `start_steps` (2.3).
 
-use pitwall_agent::claude::decode::Decoder;
-use pitwall_agent::{RecordRef, Source, notes};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_agent::claude::decode::Decoder;
+use bastion_agent::{RecordRef, Source, notes};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use serde_json::{Value, json};
 
 const AUTH_EXPIRED: &str = include_str!("../../../tests/fixtures/claude-stream/auth-expired.frames.jsonl");

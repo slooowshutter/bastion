@@ -1,7 +1,7 @@
-//! Acceptance tests of card E706: `pitwall token list`, `pitwall pair new |
+//! Acceptance tests of card E706: `bastion token list`, `bastion pair new |
 //! list | allow | deny | end` and the doctor check `host-key`
 //! (CONTRACTS-7.md 8.2, 4.5, 3.1). The tool runs as the binary against an
-//! engine of the test (the connection layer of `pitwall-net`, with no upper
+//! engine of the test (the connection layer of `bastion-net`, with no upper
 //! engine), on the local socket of a temp root. The asker is made in the
 //! pairing book, as the wire would make it.
 
@@ -9,20 +9,20 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output};
 
-use pitwall_cli::doctor::check_host_key;
-use pitwall_core::Paths;
-use pitwall_net::conn::{self, Host, Via};
-use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
-use pitwall_net::keys;
-use pitwall_net::local::LocalListener;
-use pitwall_net::pairing::{Ask, AskAnswer, Claim, NewOffer, PendingParts, WaitEnd, Waiter};
-use pitwall_net::ws::{self, PeerIdentity};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb::{DeviceKind, PairOutcome};
-use pitwall_term::registry::{Registry, RegistryOptions};
+use bastion_cli::doctor::check_host_key;
+use bastion_core::Paths;
+use bastion_net::conn::{self, Host, Via};
+use bastion_net::devices::{CLI_DEVICE_ID, DeviceStore};
+use bastion_net::keys;
+use bastion_net::local::LocalListener;
+use bastion_net::pairing::{Ask, AskAnswer, Claim, NewOffer, PendingParts, WaitEnd, Waiter};
+use bastion_net::ws::{self, PeerIdentity};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb::{DeviceKind, PairOutcome};
+use bastion_term::registry::{Registry, RegistryOptions};
 use tokio::sync::watch;
 
-const TOOL: &str = env!("CARGO_BIN_EXE_pitwall");
+const TOOL: &str = env!("CARGO_BIN_EXE_bastion");
 const HOST_NAME: &str = "Marc\u{2019}s Mac mini";
 const PHONE_NAME: &str = "Marc\u{2019}s iPhone";
 const MACHINE: &str = "marcs-iphone";
@@ -82,7 +82,7 @@ impl TestEngine {
         let (stopping, stopped) = watch::channel(false);
         let host = Host {
             name: HOST_NAME.into(),
-            build: pitwall_core::BUILD.into(),
+            build: bastion_core::BUILD.into(),
             devices: devices.clone(),
             registry: registry.clone(),
             stopping: stopped,
@@ -104,7 +104,7 @@ impl TestEngine {
         }
     }
 
-    /// Runs `pitwall --root <root> <args>` off the runtime.
+    /// Runs `bastion --root <root> <args>` off the runtime.
     async fn tool(&self, args: &[&str]) -> Output {
         let root = self.dir.path().to_path_buf();
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -124,7 +124,7 @@ impl TestEngine {
         let output = self.tool(args).await;
         assert!(
             output.status.success(),
-            "pitwall {args:?}: {}",
+            "bastion {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8(output.stdout)
@@ -137,8 +137,8 @@ impl TestEngine {
     /// Wants status 1 and the one error line.
     async fn fails(&self, args: &[&str], line: &str) {
         let output = self.tool(args).await;
-        assert_eq!(output.status.code(), Some(1), "pitwall {args:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stderr).trim_end(), line, "pitwall {args:?}");
+        assert_eq!(output.status.code(), Some(1), "bastion {args:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim_end(), line, "bastion {args:?}");
     }
 
     fn begin(&self) -> NewOffer {
@@ -191,7 +191,7 @@ async fn e706_pair_new_prints_link() {
     let offer = engine.registry.subscribe_host().snapshot.pair_offer.expect("an offer lives");
     assert_eq!(offer.created_by, CLI_DEVICE_ID);
     let prefix = format!(
-        "pitwall://pair?v=1&host=127.0.0.1&port={}&name=Marc%E2%80%99s%20Mac%20mini&code=",
+        "bastion://pair?v=1&host=127.0.0.1&port={}&name=Marc%E2%80%99s%20Mac%20mini&code=",
         engine.ws.port()
     );
     let code = lines[0]
@@ -270,7 +270,7 @@ async fn e706_pair_allow_by_device_id() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e706_allow_without_asker_fails() {
     let engine = TestEngine::start().await;
-    let line = "pitwall: no phone with this device ID asks now";
+    let line = "bastion: no phone with this device ID asks now";
     let someone = new_id();
     engine.fails(&["pair", "allow", &someone], line).await;
     let offer = engine.begin();
@@ -285,7 +285,7 @@ async fn e706_allow_without_asker_fails() {
     engine
         .fails(
             &["pair", "allow", &device_id],
-            "pitwall: Marc\u{2019}s iPhone is not connected now. Open Bastion on Marc\u{2019}s iPhone to allow it.",
+            "bastion: Marc\u{2019}s iPhone is not connected now. Open Bastion on Marc\u{2019}s iPhone to allow it.",
         )
         .await;
     assert!(engine.registry.subscribe_host().snapshot.pair_offer.and_then(|o| o.asker).is_some());
@@ -305,7 +305,7 @@ async fn e706_pair_end() {
         .expect("an event");
     assert_eq!(
         event,
-        pitwall_protocol::pb::host_event::Event::PairOfferEnded(pitwall_protocol::pb::PairOfferEnded {
+        bastion_protocol::pb::host_event::Event::PairOfferEnded(bastion_protocol::pb::PairOfferEnded {
             offer_id: offer.offer_id,
             outcome: PairOutcome::Canceled as i32,
         })

@@ -1,6 +1,6 @@
 "use client";
 
-// Islands: each kind of item in its own raised capsule (this workspace, agents, the file, usage, Pitwall),
+// Islands: each kind of item in its own raised capsule (this workspace, agents, the file, usage, Bastion),
 // floating on the window with the gap of the panels around them. Inside a capsule, items sit close, apart by space only.
 
 import { groups, type GroupId } from "./catalog";

@@ -5,7 +5,7 @@ Checked against `tasks/E810.md`, `CONTRACTS-8.md` 4.3, 4.4, 5.3, 6.1, 7.10, 10.2
 Confirmed:
 - Only `engine/cli/src/doctor.rs` changed. No `not_built("E810")` is left.
 - Doctor only reads: `launchctl print`, `systemctl --user is-active --quiet` and `loginctl show-user` change nothing, the store is opened with `Store::open_read_only`, and nothing under `state/moves/` is removed.
-- No test asks the real services of this Mac. The builder's unit tests never call `check_service`. The acceptance test that runs `pitwall doctor` uses a root with no `service.json`, so no program runs.
+- No test asks the real services of this Mac. The builder's unit tests never call `check_service`. The acceptance test that runs `bastion doctor` uses a root with no `service.json`, so no program runs.
 - No `unwrap` on input (`unwrap_or_default` only). Programs run with argument lists through `tools::run`, with `TOOL_TIMEOUT`, and the environment is inherited (so `systemctl --user` finds its bus).
 - A folder of `state/moves/` with no row fails and is named. The counts give `2 old-copy` and `1 kept-shared` as the test expects. An old git (`2.30.x`, `1.x`) is false.
 
@@ -14,20 +14,20 @@ Confirmed:
 ### 1. major: the label rule is weaker than the card (no `.service` for a Linux unit) and than 5.3
 `engine/cli/src/doctor.rs:495-510` (`service_names`, the test at line 501).
 Evidence: the card says, under Traps: "A label or unit from `service.json` reaches `launchctl` or `systemctl` only when it is made of `[A-Za-z0-9.-]` (and `.service` for a unit)". The builder's doc comment reads this as a list of allowed characters ("a unit ends in `.service`, a character the same set allows"), and nothing checks the suffix. So on Linux, `{"engine": "default.target", "keeper": "basic.target"}` reaches `systemctl --user is-active` and passes on any healthy session. Nothing ties a value to the names of 5.3 either:
-- `{"engine": "dev.pitwall.keeper", "keeper": "dev.pitwall.keeper"}` passes on a Mac where the engine's job is gone.
+- `{"engine": "com.marclamy.bastion.keeper", "keeper": "com.marclamy.bastion.keeper"}` passes on a Mac where the engine's job is gone.
 - `com.apple.Finder` passes as the engine.
 - A label of 1 MB of `a` passes the rule and goes into the argument list.
 
 No acceptance test covers this, and the Linux one runs only in the VM.
 Smallest fix: on Linux, require `name.strip_suffix(".service").is_some_and(|stem| !stem.is_empty())`. That alone meets the card. Better, and still only 5.3 plus 4.1 rule 7: require the form for each key, which also bounds the length:
-- Mac: `dev.pitwall.engine` or `dev.pitwall.keeper`, then optionally `.` and 1 to 16 characters of `[a-z0-9]`.
-- Linux: `pitwall-engine` or `pitwall-keeper`, then optionally `-` and the same suffix, then `.service`.
+- Mac: `com.marclamy.bastion.engine` or `com.marclamy.bastion.keeper`, then optionally `.` and 1 to 16 characters of `[a-z0-9]`.
+- Linux: `bastion-engine` or `bastion-keeper`, then optionally `-` and the same suffix, then `.service`.
 
 The builder's unit test of `a.b` and `c-d` then changes to use real labels.
 
 ### 2. minor: `moves` prints folder names raw, with no limit
 `engine/cli/src/doctor.rs:558` and `:578`.
-Evidence: the names come from `read_dir` (`to_string_lossy`) and are joined into `no move row for: …` with no escaping and no cap on how many are shown. `bin/pitwall.rs:570` prints `detail` as is, one check per line. A folder name that holds a newline splits the line. The install script reads `tool doctor` line by line (`awk '$1 == "ok" && $2 == "engine"'`, 4.3), so such a name can forge an `ok engine …` line. Many orphans give one very long line. Only the user's own processes write in `state/moves/`, and the existing check `workspaces` prints orphan names raw too, so this is minor.
+Evidence: the names come from `read_dir` (`to_string_lossy`) and are joined into `no move row for: …` with no escaping and no cap on how many are shown. `bin/bastion.rs:570` prints `detail` as is, one check per line. A folder name that holds a newline splits the line. The install script reads `tool doctor` line by line (`awk '$1 == "ok" && $2 == "engine"'`, 4.3), so such a name can forge an `ok engine …` line. Many orphans give one very long line. Only the user's own processes write in `state/moves/`, and the existing check `workspaces` prints orphan names raw too, so this is minor.
 Smallest fix: show each name with `{:?}`, which escapes control characters, and show at most a few names followed by "and <n> more".
 
 ### 3. minor: `service.json` is read with a blocking call, with no check on what kind of file it is, and a refused value is echoed whole
@@ -49,7 +49,7 @@ Smallest fix: use `entry.file_type()`, which reads the type from `readdir` and n
 
 ### 5. minor: a non-zero status loses its cause
 `engine/cli/src/doctor.rs:524` and `:536`.
-Evidence: `Ok(_) => (false, "is not there")` and `Ok(_) => (false, "could not be read")` drop the status and the standard error. On Linux, `systemctl --user` without a reachable user bus exits 1 with "Failed to connect to bus", and doctor then says `pitwall-engine.service is not there`. `loginctl show-user` for a user who is neither logged in nor lingering also says only "could not be read". This goes against AGENTS.md rule 6.
+Evidence: `Ok(_) => (false, "is not there")` and `Ok(_) => (false, "could not be read")` drop the status and the standard error. On Linux, `systemctl --user` without a reachable user bus exits 1 with "Failed to connect to bus", and doctor then says `bastion-engine.service is not there`. `loginctl show-user` for a user who is neither logged in nor lingering also says only "could not be read". This goes against AGENTS.md rule 6.
 Smallest fix: keep "is not there" for launchctl 113 and systemctl 3 and 4. For any other status, show `status <n>: <last line of stderr>`, escaped with `{:?}`.
 
 ### 6. minor: the number 2.31 is still written in `doctor.rs`

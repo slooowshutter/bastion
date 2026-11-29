@@ -22,8 +22,8 @@ use std::collections::{BTreeMap, HashMap};
 use prost::Message;
 use rusqlite::params;
 
-use pitwall_core::limits::{LIMIT_REPORT_BYTES, USAGE_REPORT_BYTES, USAGE_ROWS_MAX};
-use pitwall_protocol::pb;
+use bastion_core::limits::{LIMIT_REPORT_BYTES, USAGE_REPORT_BYTES, USAGE_ROWS_MAX};
+use bastion_protocol::pb;
 
 use crate::{Result, Store, StoreError};
 

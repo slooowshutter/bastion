@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pitwall_core::limits::{MCP_MESSAGE_MAX_BYTES, MCP_SERVER_TOOLS_MAX};
+use bastion_core::limits::{MCP_MESSAGE_MAX_BYTES, MCP_SERVER_TOOLS_MAX};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -285,7 +285,7 @@ impl Drop for PendingGuard {
 impl McpClient {
     /// The handshake of 6.4 rule 1 within `wait` for each answer, then the list. One reader task.
     /// `initialize` sends exactly
-    /// `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"pitwall","version":<version>}}`,
+    /// `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"bastion","version":<version>}}`,
     /// then `notifications/initialized`, then `tools/list` page by page (`cursor`) until no
     /// `nextCursor`, at most `MCP_SERVER_TOOLS_MAX` tools (the rest is dropped and logged).
     pub async fn start<T: McpTransport>(
@@ -324,7 +324,7 @@ impl McpClient {
         let params = json!({
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {},
-            "clientInfo": {"name": "pitwall", "version": version},
+            "clientInfo": {"name": "bastion", "version": version},
         });
         match self.request("initialize", params, wait).await? {
             Ok(_) => {}

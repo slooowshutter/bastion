@@ -16,12 +16,12 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::LIMIT_SAMPLE_FRESH;
-use pitwall_store::LimitSampleRow;
-use pitwall_store::usage_query::standard_window;
+use bastion_core::EngineError;
+use bastion_core::limits::LIMIT_SAMPLE_FRESH;
+use bastion_store::LimitSampleRow;
+use bastion_store::usage_query::standard_window;
 
-use pitwall_agent::decode::AgentKind;
+use bastion_agent::decode::AgentKind;
 
 use super::config_dir;
 use crate::engine::{Engine, now_ms};
@@ -135,7 +135,7 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
         return Err(io::Error::new(io::ErrorKind::NotFound, "the new account has no config folder"));
     }
     std::fs::create_dir_all(&target_dir)?;
-    let new_file = target_dir.join(format!(".pitwall-copy-{name}"));
+    let new_file = target_dir.join(format!(".bastion-copy-{name}"));
     remove(&new_file)?;
     std::fs::copy(&source, &new_file)?;
     std::fs::rename(&new_file, &target)?;
@@ -144,8 +144,8 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
     let (source, target) = (source_dir.join(session), target_dir.join(session));
     if is(&source, std::fs::Metadata::is_dir) {
         let (new_folder, old_folder) = (
-            target_dir.join(format!(".pitwall-copy-{session}")),
-            target_dir.join(format!(".pitwall-old-{session}")),
+            target_dir.join(format!(".bastion-copy-{session}")),
+            target_dir.join(format!(".bastion-old-{session}")),
         );
         remove(&new_folder)?;
         remove(&old_folder)?;
@@ -265,7 +265,7 @@ pub(super) fn earlier_account(
 /// `kind` (`claude`, `codex` or `acp`: the kind of 13.1, never the ID of an
 /// agent entry), in their order. An account of another kind is never in
 /// the list, also with the same name.
-pub fn kind_accounts(organization: &pitwall_protocol::pb::Organization, kind: &str) -> Vec<String> {
+pub fn kind_accounts(organization: &bastion_protocol::pb::Organization, kind: &str) -> Vec<String> {
     organization
         .accounts
         .iter()
@@ -400,7 +400,7 @@ pub(super) fn copy_codex_session(from: &Path, to: &Path, id: &str) -> io::Result
     let folder = target.parent().ok_or_else(|| io::Error::other("a session file with no folder"))?;
     std::fs::create_dir_all(folder)?;
     let name = target.file_name().ok_or_else(|| io::Error::other("a session file with no name"))?;
-    let new_file = folder.join(format!(".pitwall-copy-{}", name.to_string_lossy()));
+    let new_file = folder.join(format!(".bastion-copy-{}", name.to_string_lossy()));
     remove(&new_file)?;
     std::fs::copy(&source, &new_file)?;
     std::fs::rename(&new_file, &target)?;
@@ -492,8 +492,8 @@ mod tests {
     #[test]
     fn e46_the_encoded_folder_is_the_one_of_claude() {
         assert_eq!(
-            encoded_folder(Path::new("/Users/ana/pitwall/w/0f3a_b.c d/é")),
-            "-Users-ana-pitwall-w-0f3a-b-c-d--"
+            encoded_folder(Path::new("/Users/ana/bastion/w/0f3a_b.c d/é")),
+            "-Users-ana-bastion-w-0f3a-b-c-d--"
         );
         assert_eq!(config_folder(Path::new("/home/ana"), "a"), PathBuf::from("/home/ana/.claude"));
         assert_eq!(config_folder(Path::new("/home/ana"), "b"), PathBuf::from("/home/ana/.claude-b"));
@@ -953,12 +953,12 @@ mod tests {
 
     #[test]
     fn e64_kind_accounts_keeps_a_repeated_name_in_its_order() {
-        let account = |agent: &str, name: &str, id: &str| pitwall_protocol::pb::AgentAccount {
+        let account = |agent: &str, name: &str, id: &str| bastion_protocol::pb::AgentAccount {
             account_id: id.to_string(),
             agent: agent.to_string(),
             name: name.to_string(),
         };
-        let organization = pitwall_protocol::pb::Organization {
+        let organization = bastion_protocol::pb::Organization {
             accounts: vec![
                 account("codex", "a", "one"),
                 account("codex", "a", "two"),

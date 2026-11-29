@@ -20,7 +20,7 @@ const check = (ok, what) => {
 
 const browser = await chromium.launch({ channel: "chrome" });
 const context = await browser.newContext({ deviceScaleFactor: 1, viewport: { width: 1512, height: 945 } });
-if (theme) await context.addInitScript((id) => window.localStorage.setItem("pitwall-themes.variant", id), theme);
+if (theme) await context.addInitScript((id) => window.localStorage.setItem("bastion-themes.variant", id), theme);
 const tab = await context.newPage();
 const errors = [];
 tab.on("pageerror", (error) => errors.push(error.message));

@@ -1,7 +1,7 @@
-//! A fake engine for the tests of `pitwall mcp` (CONTRACTS-4.md 5.5 rule 8).
+//! A fake engine for the tests of `bastion mcp` (CONTRACTS-4.md 5.5 rule 8).
 //!
 //! It runs over an in-memory carrier: one end of `UnixStream::pair()` with
-//! `pitwall_net::local::split`, the other end goes to `Client::over`. It
+//! `bastion_net::local::split`, the other end goes to `Client::over`. It
 //! answers `hello` with `welcome`, each `ping` with `pong`, and each
 //! `hub_call` after the delay and with the reply that the test gave for the
 //! JSON-RPC method and `id` of its message, in any order. It records what
@@ -11,17 +11,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::PING_INTERVAL;
-use pitwall_net::carrier::{CarrierRx, CarrierTx};
-use pitwall_net::client::{Client, Credentials};
-use pitwall_net::local::split;
-use pitwall_protocol::PROTOCOL_VERSION;
-use pitwall_protocol::message::{ClientFrame, decode_client, encode_host};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
+use bastion_core::limits::PING_INTERVAL;
+use bastion_net::carrier::{CarrierRx, CarrierTx};
+use bastion_net::client::{Client, Credentials};
+use bastion_net::local::split;
+use bastion_protocol::PROTOCOL_VERSION;
+use bastion_protocol::message::{ClientFrame, decode_client, encode_host};
+use bastion_protocol::pb;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
 use serde_json::Value;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
@@ -180,8 +180,8 @@ async fn serve(stream: UnixStream, answers: Arc<Answers>, seen: Arc<Mutex<Vec<Se
                 let welcome = pb::Welcome {
                     host_id: "fake-hub".to_string(),
                     build: hello.build,
-                    os: pitwall_core::OS.to_string(),
-                    arch: pitwall_core::ARCH.to_string(),
+                    os: bastion_core::OS.to_string(),
+                    arch: bastion_core::ARCH.to_string(),
                     limits: Some(pb::Limits {
                         ping_interval_ms: PING_INTERVAL.as_millis() as u32,
                         ..Default::default()

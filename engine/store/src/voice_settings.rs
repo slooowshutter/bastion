@@ -5,7 +5,7 @@
 //! The checks of the values are the engine's; the `CHECK` of `music`
 //! refuses anything but the four steps.
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Result, Store};

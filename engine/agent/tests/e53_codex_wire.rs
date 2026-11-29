@@ -5,17 +5,17 @@
 //! params of this contract (no `sandbox`, no `sandboxPolicy`, the six
 //! params of `thread/resume`): each line is rebuilt from the values that it
 //! holds and compared as parsed JSON, with `params.clientInfo` of
-//! `initialize` replaced (the recorder named itself `pitwall-recorder`).
+//! `initialize` replaced (the recorder named itself `bastion-recorder`).
 //! The ten older `sent` files hold `sandbox` or `sandboxPolicy` and are not
 //! compared. The argument lists of the three recordings give the filesystem
 //! table of the profile, byte for byte.
 
-use pitwall_agent::codex::wire::{
+use bastion_agent::codex::wire::{
     Access, ApprovalKind, ArgsError, ChatArgs, Input, ProfileEntry, approval_answer, chat_args, config_read, filesystem_table, initialize,
     initialized, model_list, not_supported, rate_limits_read, server_name_ok, side_args, thread_resume, thread_start, turn_interrupt,
     turn_start,
 };
-use pitwall_protocol::pb::ApprovalOption;
+use bastion_protocol::pb::ApprovalOption;
 use serde_json::{Value, json};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/codex-stream");
@@ -117,7 +117,7 @@ fn check_recording(name: &str) -> usize {
         let line = text(&entry["line"]);
         let mut recorded: Value = serde_json::from_str(line).expect("JSON");
         if recorded["method"] == "initialize" {
-            recorded["params"]["clientInfo"] = json!({"name": "pitwall", "title": "Pitwall", "version": BUILD});
+            recorded["params"]["clientInfo"] = json!({"name": "bastion", "title": "Bastion", "version": BUILD});
         }
         let built = json_of(&rebuild(&recorded, &asked));
         assert_eq!(built, recorded, "{name}: {line}");
@@ -138,7 +138,7 @@ fn e53_the_lines_of_profile_commit_hub_and_hub_resume_are_rebuilt() {
 fn e53_the_exact_lines_of_the_handshake() {
     assert_eq!(
         initialize(1, "1.2.3"),
-        br#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"pitwall","title":"Pitwall","version":"1.2.3"}}}"#
+        br#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"bastion","title":"Bastion","version":"1.2.3"}}}"#
     );
     assert_eq!(initialized(), br#"{"method":"initialized"}"#);
     assert_eq!(
@@ -273,7 +273,7 @@ fn e53_the_filesystem_table_is_the_recorded_one() {
         let args = argv(name);
         let table = args
             .iter()
-            .find_map(|arg| arg.strip_prefix("permissions.pitwall.filesystem="))
+            .find_map(|arg| arg.strip_prefix("permissions.bastion.filesystem="))
             .expect("the profile flag");
         let entries = entries_of(table);
         assert_eq!(entries.len(), 12, "{name}");
@@ -303,7 +303,7 @@ fn sample(owner: &[String], provider: &str) -> Result<Vec<String>, ArgsError> {
     chat_args(&ChatArgs {
         rest: &rest,
         owner_servers: owner,
-        tool: "/opt/pitwall/bin/pitwall",
+        tool: "/opt/bastion/bin/bastion",
         root: "/r",
         chat_id: "c-1",
         profile: &profile,
@@ -331,15 +331,15 @@ fn e53_the_arguments_of_a_chat_process() {
         "-c",
         "mcp_servers.beta-2.enabled=false",
         "-c",
-        r#"mcp_servers.pitwall.command="/opt/pitwall/bin/pitwall""#,
+        r#"mcp_servers.bastion.command="/opt/bastion/bin/bastion""#,
         "-c",
-        r#"mcp_servers.pitwall.args=["--root","/r","mcp","--chat","c-1"]"#,
+        r#"mcp_servers.bastion.args=["--root","/r","mcp","--chat","c-1"]"#,
         "-c",
-        &format!("permissions.pitwall.filesystem={table}"),
+        &format!("permissions.bastion.filesystem={table}"),
         "-c",
-        "permissions.pitwall.network.enabled=false",
+        "permissions.bastion.network.enabled=false",
         "-c",
-        r#"default_permissions="pitwall""#,
+        r#"default_permissions="bastion""#,
     ]
     .iter()
     .map(|arg| arg.to_string())
@@ -352,13 +352,13 @@ fn e53_the_arguments_of_a_chat_process() {
 
 #[test]
 fn e53_an_owner_server_that_cannot_be_turned_off() {
-    assert_eq!(sample(&["pitwall".into()], ""), Err(ArgsError::HubName));
+    assert_eq!(sample(&["bastion".into()], ""), Err(ArgsError::HubName));
     assert_eq!(
         sample(&["plain".into(), "a.b".into()], ""),
         Err(ArgsError::ServerName("a.b".into()))
     );
     assert_eq!(
-        sample(&["a.b".into(), "pitwall".into()], ""),
+        sample(&["a.b".into(), "bastion".into()], ""),
         Err(ArgsError::HubName),
         "the hub name first"
     );

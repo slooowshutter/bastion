@@ -1,7 +1,7 @@
 //! Acceptance tests of card E35: the three usage tables. CONTRACTS-3.md
 //! section 9, rules 3 and 4, and ARCHITECTURE.md section 21.
 
-use pitwall_store::{LimitSampleRow, Store, StoreError, ToolCallRow, UsageRows, UsageTurnRow};
+use bastion_store::{LimitSampleRow, Store, StoreError, ToolCallRow, UsageRows, UsageTurnRow};
 
 fn store() -> Store {
     Store::open_in_memory(1_000).expect("open")
@@ -170,7 +170,7 @@ fn e35_every_column_round_trips_and_null_is_not_0() {
 #[test]
 fn e35_a_value_that_is_not_set_is_null_in_the_table() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let store = Store::open(&path, 1_000).expect("open");
     let nothing = UsageTurnRow {
         input_new: None,
@@ -377,7 +377,7 @@ fn e35_a_number_that_does_not_fit_writes_no_row_at_all() {
 #[test]
 fn e35_the_tables_have_the_columns_of_the_contract_and_none_for_content() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let store = Store::open(&path, 1_000).expect("open");
     // The card writes and reads these columns: a round trip first.
     store.insert_usage(&rows_of("chat-1")).expect("insert");

@@ -32,8 +32,8 @@ use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use pitwall_core::limits::{JOURNAL_RECORD_HEAD, JOURNAL_RECORD_MAX_BYTES, JOURNAL_SEGMENT_MAX_BYTES};
-use pitwall_protocol::pb;
+use bastion_core::limits::{JOURNAL_RECORD_HEAD, JOURNAL_RECORD_MAX_BYTES, JOURNAL_SEGMENT_MAX_BYTES};
+use bastion_protocol::pb;
 
 /// Who made a record. The number is the byte in the record head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

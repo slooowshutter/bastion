@@ -17,12 +17,12 @@
 
 use std::collections::HashMap;
 
-use pitwall_agent::decode::{AgentKind, AnyDecoder, journaled};
-use pitwall_agent::journal::{RecordRef, Source};
-use pitwall_agent::notes;
-use pitwall_core::limits::JOURNAL_RECORD_HEAD;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_agent::decode::{AgentKind, AnyDecoder, journaled};
+use bastion_agent::journal::{RecordRef, Source};
+use bastion_agent::notes;
+use bastion_core::limits::JOURNAL_RECORD_HEAD;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use serde_json::Value;
 
 pub const BASE_MS: u64 = 1_794_000_000_000;

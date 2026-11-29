@@ -8,8 +8,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use pitwall_agent::journal::{self, Journal, JournalError, Record, RecordRef, Source, crc32};
-use pitwall_core::limits::{JOURNAL_RECORD_HEAD, JOURNAL_RECORD_MAX_BYTES};
+use bastion_agent::journal::{self, Journal, JournalError, Record, RecordRef, Source, crc32};
+use bastion_core::limits::{JOURNAL_RECORD_HEAD, JOURNAL_RECORD_MAX_BYTES};
 
 /// A temp folder and, inside it, the folder of a journal that is not made yet.
 fn place() -> (tempfile::TempDir, PathBuf) {
@@ -87,7 +87,7 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
 /// A journal with three good records in its first segment, closed. Returns the size of the segment.
 fn three_records(dir: &Path) -> u64 {
     let mut journal = Journal::open(dir).expect("open");
-    journal.append(Source::Engine, 10, br#"{"pitwall":"process"}"#).expect("append");
+    journal.append(Source::Engine, 10, br#"{"bastion":"process"}"#).expect("append");
     journal.append(Source::Sent, 11, br#"{"type":"user"}"#).expect("append");
     journal.append(Source::Agent, 12, br#"{"type":"result"}"#).expect("append");
     let end = journal.end();
@@ -95,7 +95,7 @@ fn three_records(dir: &Path) -> u64 {
     end.offset
 }
 
-const THREE: [&[u8]; 3] = [br#"{"pitwall":"process"}"#, br#"{"type":"user"}"#, br#"{"type":"result"}"#];
+const THREE: [&[u8]; 3] = [br#"{"bastion":"process"}"#, br#"{"type":"user"}"#, br#"{"type":"result"}"#];
 
 #[test]
 fn e33_crc32_is_the_one_of_zlib() {
@@ -478,7 +478,7 @@ fn e33_sync_answers_ok_and_the_records_are_there_after_a_new_open() {
     let (_temp, dir) = place();
     let mut journal = Journal::open_with(&dir, 30).expect("open");
     journal.sync().expect("a journal with no record syncs");
-    journal.append(Source::Engine, 1, b"{\"pitwall\":\"prompt\"}").expect("append");
+    journal.append(Source::Engine, 1, b"{\"bastion\":\"prompt\"}").expect("append");
     journal.sync().expect("sync");
     journal.sync().expect("a second sync with nothing new");
     // These two start a new segment each.

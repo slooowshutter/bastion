@@ -1,6 +1,6 @@
 {
  "name": "hub-resume",
- "asked": "the same process flags as `profile-commit`. Process 1: a turn that calls the tool `workspace_info` of the hub entry `pitwall` (a stand-in server) and one tool of the owner's own MCP server `node_repl`; an elicitation and a command approval are answered with accept. Process 2: `thread/resume` with `excludeTurns: true`, `cwd`, `model`, `approvalPolicy` and `developerInstructions`, then a turn that asks for the result of the first. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "asked": "the same process flags as `profile-commit`. Process 1: a turn that calls the tool `workspace_info` of the hub entry `bastion` (a stand-in server) and one tool of the owner's own MCP server `node_repl`; an elicitation and a command approval are answered with accept. Process 2: `thread/resume` with `excludeTurns: true`, `cwd`, `model`, `approvalPolicy` and `developerInstructions`, then a turn that asks for the result of the first. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
  "argv": [
   "codex",
   "app-server",
@@ -15,15 +15,15 @@
   "-c",
   "features.multi_agent=false",
   "-c",
-  "permissions.pitwall.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"${work}/repo/.git/worktrees/wt\" = \"write\", \"${work}/repo/.git/worktrees/wt/commondir\" = \"read\", \"${work}/repo/.git/worktrees/wt/gitdir\" = \"read\", \"${work}/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"${work}/repo/.git/worktrees/wt/hooks\" = \"read\", \"${work}/repo/.git/objects\" = \"write\", \"${work}/repo/.git/refs\" = \"write\", \"${work}/repo/.git/refs/pitwall\" = \"read\", \"${work}/repo/.git/logs\" = \"write\", \"${work}/repo/.git/packed-refs\" = \"write\", \"${work}/repo/.git/packed-refs.lock\" = \"write\", \"${work}/repo/.git/packed-refs.new\" = \"write\"}",
+  "permissions.bastion.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"${work}/repo/.git/worktrees/wt\" = \"write\", \"${work}/repo/.git/worktrees/wt/commondir\" = \"read\", \"${work}/repo/.git/worktrees/wt/gitdir\" = \"read\", \"${work}/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"${work}/repo/.git/worktrees/wt/hooks\" = \"read\", \"${work}/repo/.git/objects\" = \"write\", \"${work}/repo/.git/refs\" = \"write\", \"${work}/repo/.git/refs/bastion\" = \"read\", \"${work}/repo/.git/logs\" = \"write\", \"${work}/repo/.git/packed-refs\" = \"write\", \"${work}/repo/.git/packed-refs.lock\" = \"write\", \"${work}/repo/.git/packed-refs.new\" = \"write\"}",
   "-c",
-  "permissions.pitwall.network.enabled=false",
+  "permissions.bastion.network.enabled=false",
   "-c",
-  "default_permissions=\"pitwall\"",
+  "default_permissions=\"bastion\"",
   "-c",
-  "mcp_servers.pitwall.command=\"python3\"",
+  "mcp_servers.bastion.command=\"python3\"",
   "-c",
-  "mcp_servers.pitwall.args=[\"${work}/../hub_stand_in.py\", \"--chat\", \"recording\"]"
+  "mcp_servers.bastion.args=[\"${work}/../hub_stand_in.py\", \"--chat\", \"recording\"]"
  ],
  "cwd": "${work}/wt",
  "setup": [
@@ -31,12 +31,12 @@
   "git config user.email recorder@example.com",
   "git config user.name Recorder",
   "echo .pw-recorder > .gitignore",
-  "echo 'A repository of the Pitwall recorder.' > README.md",
+  "echo 'A repository of the Bastion recorder.' > README.md",
   "git add -A",
   "git commit -q -m first",
   "mkdir repo && mv .git .gitignore README.md repo/",
   "git -C repo worktree add -q -b work ../wt",
-  "git -C repo update-ref refs/pitwall/cp/ws/1 HEAD",
+  "git -C repo update-ref refs/bastion/cp/ws/1 HEAD",
   "cp \"$PW_TESTS/codex-stream/hub_stand_in.py\" ../hub_stand_in.py"
  ],
  "answer": [
@@ -76,8 +76,8 @@
     "method": "initialize",
     "params": {
      "clientInfo": {
-      "name": "pitwall-recorder",
-      "title": "Pitwall recorder",
+      "name": "bastion-recorder",
+      "title": "Bastion recorder",
       "version": "0.1"
      }
     }
@@ -129,7 +129,7 @@
      "input": [
       {
        "type": "text",
-       "text": "1. Call the tool workspace_info of the MCP server pitwall. 2. Then use the MCP server node_repl one time to evaluate the JavaScript expression 6*7. Reply in one line with the branch that workspace_info named and the result of the evaluation. Use no shell command."
+       "text": "1. Call the tool workspace_info of the MCP server bastion. 2. Then use the MCP server node_repl one time to evaluate the JavaScript expression 6*7. Reply in one line with the branch that workspace_info named and the result of the evaluation. Use no shell command."
       }
      ],
      "effort": "low"
@@ -175,8 +175,8 @@
     "method": "initialize",
     "params": {
      "clientInfo": {
-      "name": "pitwall-recorder",
-      "title": "Pitwall recorder",
+      "name": "bastion-recorder",
+      "title": "Bastion recorder",
       "version": "0.1"
      }
     }

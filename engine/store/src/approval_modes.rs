@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Result, Store, StoreError};

@@ -12,19 +12,19 @@ Checked with nothing found:
   - "Add a machine…" is added after the move items. No existing test counts the items of `fullHostChipMenu`.
 - Closing and quitting:
   - Closing the sheet (Close or Escape) calls `endMachineRun()`, which cancels the bridge task. That cancels the `MachineTool` stream, and `terminate()` stops the process.
-  - `stop()` calls `endMachineRun()`, and `PitwallApp/main.swift:133` calls `stop()` on quit.
+  - `stop()` calls `endMachineRun()`, and `BastionApp/main.swift:133` calls `stop()` on quit.
   - `machineAdded` checks `stopping` first.
 - A new record connects. `connect()` adds the ID to `order` once and reads the token from the store.
 - An update keeps the record ID. No other record is touched.
 - No force unwrap or `try!` in the new code.
-- The tests use a bash script for the tool and `/tmp` for their files. They never run ssh or the real `pitwall`.
+- The tests use a bash script for the tool and `/tmp` for their files. They never run ssh or the real `bastion`.
   - The hang test uses `exec sleep`, so the PID it records is the tool process itself.
   - The update test checks `install newbox --update`, that no `--device-name` is passed, that there is one record, that the same ID is dialed again, and that the token is still `old-token`.
 
 ## Findings
 
 1. **minor.** A run can start after the sheet closed or after `stop()`.
-   - Where: `apple/MacApp/Sources/PitwallMacUI/AppModel.swift:2933-2948` (`startMachineRun`).
+   - Where: `apple/MacApp/Sources/BastionMacUI/AppModel.swift:2933-2948` (`startMachineRun`).
    - Evidence:
      - When the bridge task is cancelled, `for try await line in source` ends without throwing, and line 2940 calls `continuation.finish()`. A cancelled run therefore looks like a clean run to the controller.
      - Suppose the sheet closes, or the app quits, after a probe's `end` line arrived but before the process exited, and the address matches a record. `AddMachineController.check()` then goes on to the `--update` probe (`AddMachineSheet.swift:927`), which calls `startMachineRun` again.
@@ -47,6 +47,6 @@ Checked with nothing found:
    - Fix: `do { _ = try await self.newTerminal(onHost: record.id) } catch { self.notice("No terminal was opened on \(record.name): \(error)") }`.
 
 4. **minor.** The tests use `@unchecked Sendable`.
-   - Where: `apple/MacApp/Tests/PitwallMacUITests/A806bAddMachineWiringTests.swift:115`.
+   - Where: `apple/MacApp/Tests/BastionMacUITests/A806bAddMachineWiringTests.swift:115`.
    - Evidence: `private final class A806bTokens: TokenStore, @unchecked Sendable`. The card's Traps forbid `@unchecked Sendable`. Older tests do the same (`MemoryTokens`), and AGENTS.md itself only forbids `!` and `try!` outside tests.
    - Fix: `final class A806bTokens: TokenStore, Sendable { private let stored = OSAllocatedUnfairLock(initialState: [String: String]()) ... }` with `import os`. `A806ExtraTests` uses a stateless struct instead.

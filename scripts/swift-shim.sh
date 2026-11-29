@@ -7,7 +7,7 @@ real=/usr/bin/swift
 case "${1:-}" in
     build|test|run|package)
         sub="$1"; shift
-        home="${PITWALL_WORK:?}/.swiftpm-home"
+        home="${BASTION_WORK:?}/.swiftpm-home"
         exec "$real" "$sub" --disable-sandbox --cache-path "$home/cache" --config-path "$home/config" --security-path "$home/security" "$@" ;;
     *) exec "$real" "$@" ;;
 esac

@@ -1,4 +1,4 @@
-//! Card E801a. The SSH runner of `pitwall machine` (CONTRACTS-8.md 4.1,
+//! Card E801a. The SSH runner of `bastion machine` (CONTRACTS-8.md 4.1,
 //! 4.2): the rule of an SSH name and of a root, the test options, the ssh
 //! and scp lines, the assignments before the script and their quoting, the
 //! waits and the cap on what the script prints.
@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     KEEPER_RETRY, LABEL_SUFFIX_MAX, MACHINE_CONNECT_TIMEOUT, MACHINE_ENGINE_WAIT, MACHINE_JOB_WAIT, MACHINE_OUTPUT_MAX_BYTES,
     MACHINE_TURN_STEP, MACHINE_TURN_WAIT, PORT_STABLE, SSH_NAME_MAX,
 };
@@ -32,12 +32,12 @@ pub const ENGINE_PLIST: &str = include_str!("../../../deploy/launchagent.plist.t
 /// The remote command, always (4.1 rule 3).
 pub const REMOTE_COMMAND: &str = "/bin/sh -s";
 
-/// The text of a name that breaks rule 1, as `pitwall: not an SSH name`
+/// The text of a name that breaks rule 1, as `bastion: not an SSH name`
 /// on standard error with status 2.
 pub const NOT_SSH_NAME: &str = "not an SSH name";
 
 /// The root of the stable engine on a machine (4.1 rule 7).
-const STABLE_ROOT: &str = "/opt/pitwall";
+const STABLE_ROOT: &str = "/opt/bastion";
 
 // The numbers of 4.2, computed from the limits when the tool is built.
 const TURN_TRIES: u64 = MACHINE_TURN_WAIT.as_secs() / MACHINE_TURN_STEP.as_secs();
@@ -45,7 +45,7 @@ const JOB_TRIES: u128 = MACHINE_JOB_WAIT.as_millis() / 100;
 const ENGINE_TRIES: u128 = MACHINE_ENGINE_WAIT.as_millis() / 100;
 const KEEPER_PAUSE: u64 = KEEPER_RETRY.as_secs() + 1;
 
-/// What `pitwall machine` was given on its command line: the SSH name and
+/// What `bastion machine` was given on its command line: the SSH name and
 /// the test options of 4.1 rule 7 (`root` is the global `--root` of the
 /// tool: for `machine` it names the root on the machine).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -62,7 +62,7 @@ pub struct MachineArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub ssh_name: String,
-    /// The root on the machine: `/opt/pitwall`, or the test root.
+    /// The root on the machine: `/opt/bastion`, or the test root.
     pub root: String,
     /// `PORT_STABLE`, or the test port.
     pub port: u16,
@@ -213,8 +213,8 @@ pub fn check_root(root: &str) -> Result<(), MachineError> {
 /// options given together (`root`, `port` and `label_suffix` all, with or
 /// without `ssh_config`) or not at all (`ssh_config` alone is a test option
 /// too, and alone it is refused); with them, `root` absolute and not
-/// `/opt/pitwall`, `port` not `PORT_STABLE`, `label_suffix` 1 to 16
-/// characters of `[a-z0-9]`, `test` true; without them, root `/opt/pitwall`,
+/// `/opt/bastion`, `port` not `PORT_STABLE`, `label_suffix` 1 to 16
+/// characters of `[a-z0-9]`, `test` true; without them, root `/opt/bastion`,
 /// port `PORT_STABLE`, no suffix. `in_root` by the text of the root. Each
 /// refusal is `MachineError::Options` with a text that names the option.
 pub fn target(args: &MachineArgs) -> Result<Target, MachineError> {
@@ -721,7 +721,7 @@ mod tests {
 
     #[test]
     fn e801a_scp_args_no_file() {
-        let args: Vec<String> = scp_args(&stable(), &[], "/opt/pitwall/state/tmp/install")
+        let args: Vec<String> = scp_args(&stable(), &[], "/opt/bastion/state/tmp/install")
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
@@ -736,7 +736,7 @@ mod tests {
                 "ServerAliveInterval=10",
                 "-q",
                 "--",
-                "build-box:/opt/pitwall/state/tmp/install/",
+                "build-box:/opt/bastion/state/tmp/install/",
             ]
         );
     }
@@ -752,19 +752,19 @@ mod tests {
     #[test]
     fn e801a_stable_root_spelled_otherwise() {
         for root in [
-            "/opt/pitwall/",
-            "/opt//pitwall",
-            "/opt/./pitwall",
-            "/opt/x/../pitwall",
-            "/tmp/../opt/pitwall",
+            "/opt/bastion/",
+            "/opt//bastion",
+            "/opt/./bastion",
+            "/opt/x/../bastion",
+            "/tmp/../opt/bastion",
         ] {
             assert!(
                 matches!(target(&test_args(OsStr::new(root))), Err(MachineError::Options(_))),
                 "{root}"
             );
         }
-        assert!(target(&test_args(OsStr::new("/opt/pitwall2"))).is_ok());
-        assert!(target(&test_args(OsStr::new("/opt/pitwall/test"))).is_ok());
+        assert!(target(&test_args(OsStr::new("/opt/bastion2"))).is_ok());
+        assert!(target(&test_args(OsStr::new("/opt/bastion/test"))).is_ok());
     }
 
     /// True while a process lives (a zombie is gone).
@@ -782,20 +782,20 @@ mod tests {
     #[test]
     fn e801a_stable_root_mac_spellings() {
         for root in [
-            "/OPT/pitwall",
-            "/opt/Pitwall",
-            "/Opt/PITWALL/",
-            "/System/Volumes/Data/opt/pitwall",
-            "/system/volumes/data/OPT/Pitwall",
-            "/System//Volumes/Data/opt/pitwall/",
+            "/OPT/bastion",
+            "/opt/Bastion",
+            "/Opt/BASTION/",
+            "/System/Volumes/Data/opt/bastion",
+            "/system/volumes/data/OPT/Bastion",
+            "/System//Volumes/Data/opt/bastion/",
         ] {
             assert!(
                 matches!(target(&test_args(OsStr::new(root))), Err(MachineError::Options(_))),
                 "{root}"
             );
         }
-        assert!(target(&test_args(OsStr::new("/System/Volumes/Data/opt/pitwall-test"))).is_ok());
-        assert!(target(&test_args(OsStr::new("/System/Volumes/opt/pitwall"))).is_ok());
+        assert!(target(&test_args(OsStr::new("/System/Volumes/Data/opt/bastion-test"))).is_ok());
+        assert!(target(&test_args(OsStr::new("/System/Volumes/opt/bastion"))).is_ok());
     }
 
     /// A copy past its wait ends what scp started too: scp runs ssh.
@@ -821,7 +821,7 @@ exec sleep 30
             ssh: dir.path().join("no-ssh"),
             scp,
         };
-        let copied = copy(&programs, &stable(), &[], "/opt/pitwall/state/tmp/install", Duration::from_secs(3)).await;
+        let copied = copy(&programs, &stable(), &[], "/opt/bastion/state/tmp/install", Duration::from_secs(3)).await;
         assert!(matches!(copied, Err(MachineError::Timeout("scp", _))), "{copied:?}");
         let pid = std::fs::read_to_string(&child_pid).expect("the child of scp started");
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -834,12 +834,12 @@ exec sleep 30
     /// A relative file is never read as `host:path`.
     #[test]
     fn e801a_scp_relative_file() {
-        let files = [PathBuf::from("out:1/pitwalld"), PathBuf::from("/tmp/a:b")];
-        let args: Vec<String> = scp_args(&stable(), &files, "/opt/pitwall")
+        let files = [PathBuf::from("out:1/bastiond"), PathBuf::from("/tmp/a:b")];
+        let args: Vec<String> = scp_args(&stable(), &files, "/opt/bastion")
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args[args.len() - 3..], ["./out:1/pitwalld", "/tmp/a:b", "build-box:/opt/pitwall/"]);
+        assert_eq!(args[args.len() - 3..], ["./out:1/bastiond", "/tmp/a:b", "build-box:/opt/bastion/"]);
     }
 
     /// The remote folder of a copy holds only what a root may: nothing runs.

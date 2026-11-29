@@ -6,9 +6,9 @@ mod common;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+use bastion_core::limits::TOOL_OUTPUT_MAX_BYTES;
+use bastion_work::checkpoint::remove_refs;
 use common::{git, git_env, repo};
-use pitwall_core::limits::TOOL_OUTPUT_MAX_BYTES;
-use pitwall_work::checkpoint::remove_refs;
 
 const WS: &str = "11111111-1111-4111-8111-111111111111";
 const OTHER: &str = "22222222-2222-4222-8222-222222222222";
@@ -36,16 +36,16 @@ async fn fix_work_every_checkpoint_ref_goes_also_past_the_output_limit() {
     let mut n = 0;
     while input.len() <= 2 * TOOL_OUTPUT_MAX_BYTES {
         n += 1;
-        input.push_str(&format!("create refs/pitwall/cp/{WS}/{n} {head}\n"));
+        input.push_str(&format!("create refs/bastion/cp/{WS}/{n} {head}\n"));
     }
-    input.push_str(&format!("create refs/pitwall/cp/{OTHER}/1 {head}\n"));
+    input.push_str(&format!("create refs/bastion/cp/{OTHER}/1 {head}\n"));
     git_fed(&main, &["update-ref", "--stdin"], input.as_bytes());
 
     let tools = common::tools(dir.path(), "exit 1");
     remove_refs(&tools, &main, &git_env(), WS).await.expect("removed");
 
-    let left = git(&main, &["for-each-ref", "--format=%(refname)", "refs/pitwall/cp/"]);
-    assert_eq!(left.trim(), format!("refs/pitwall/cp/{OTHER}/1"), "{n} refs were made");
+    let left = git(&main, &["for-each-ref", "--format=%(refname)", "refs/bastion/cp/"]);
+    assert_eq!(left.trim(), format!("refs/bastion/cp/{OTHER}/1"), "{n} refs were made");
 }
 
 #[tokio::test]
@@ -64,7 +64,7 @@ async fn fix_work_every_tracked_path_is_listed_also_past_the_output_limit() {
     git_fed(&main, &["update-index", "--index-info"], input.as_bytes());
 
     let tools = common::tools(dir.path(), "exit 1");
-    let tracked = pitwall_work::git::tracked(&tools, &main, &git_env()).await.expect("tracked");
+    let tracked = bastion_work::git::tracked(&tools, &main, &git_env()).await.expect("tracked");
     assert_eq!(tracked.len(), n + 1, "README.md and every file");
     assert!(tracked.contains("README.md"));
     assert!(tracked.contains("src/a-long-folder-name/file-00001.txt"));

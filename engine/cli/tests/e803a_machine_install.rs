@@ -1,4 +1,4 @@
-//! Acceptance tests of card E803a: `pitwall machine install` and `remove`
+//! Acceptance tests of card E803a: `bastion machine install` and `remove`
 //! (CONTRACTS-8.md 5.1 to 5.3, 4.5). The machine is the fake of
 //! `support/machine_fakes.rs`: its `ssh` answers each mode of the script
 //! with canned lines and records what the tool sent, its `scp` keeps a copy
@@ -11,24 +11,24 @@ mod machine_fakes;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use machine_fakes::{
-    ADDRESS, FakeMachine, NAME, client_status, linux_lines, mac_lines, repo, script, stable_target, temp, test_target, with,
-};
-use pitwall_cli::machine_install::{
+use bastion_cli::machine_install::{
     InstallArgs, KEEPER_PLIST, STEPS, Services, check_home, credential_line, install_with, label, programs_for, remove_with, render,
     render_services,
 };
-use pitwall_cli::machine_ssh::{ENGINE_PLIST, MachineArgs, MachineError, SCRIPT};
-use pitwall_core::BUILD;
-use pitwall_core::limits::PORT_STABLE;
-use pitwall_protocol::ids::new_id;
+use bastion_cli::machine_ssh::{ENGINE_PLIST, MachineArgs, MachineError, SCRIPT};
+use bastion_core::BUILD;
+use bastion_core::limits::PORT_STABLE;
+use bastion_protocol::ids::new_id;
+use machine_fakes::{
+    ADDRESS, FakeMachine, NAME, client_status, linux_lines, mac_lines, repo, script, stable_target, temp, test_target, with,
+};
 
 /// The engine unit of 5.3, as the contract writes it.
 const ENGINE_UNIT: &str = "[Unit]
-Description=Pitwall engine @LABEL@
+Description=Bastion engine @LABEL@
 
 [Service]
-ExecStart=@ROOT@/bin/pitwalld --role host --root @ROOT@ --port @PORT@
+ExecStart=@ROOT@/bin/bastiond --role host --root @ROOT@ --port @PORT@
 WorkingDirectory=@HOME@
 Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 Environment=LANG=C.UTF-8
@@ -37,14 +37,14 @@ RestartSec=5
 KillMode=process
 TimeoutStopSec=30
 LimitNOFILE=65536
-StandardOutput=append:@ROOT@/state/pitwalld.out.log
-StandardError=append:@ROOT@/state/pitwalld.err.log
+StandardOutput=append:@ROOT@/state/bastiond.out.log
+StandardError=append:@ROOT@/state/bastiond.err.log
 
 [Install]
 WantedBy=default.target
 ";
 
-/// A token of the form of `pitwall token new`: 64 lower-case hex.
+/// A token of the form of `bastion token new`: 64 lower-case hex.
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn fill(template: &str, label: &str, root: &str, port: u16, home: &str) -> String {
@@ -77,24 +77,24 @@ fn program(path: &Path, build: &str) {
 /// An app bundle with the tool in `Contents/Helpers/` and the programs of
 /// 5.1 for each OS and arch, all of the build `build`. The answer: the tool.
 fn bundle(top: &Path, build: &str) -> PathBuf {
-    let helpers = top.join("Pitwall.app/Contents/Helpers");
-    program(&helpers.join("pitwalld"), build);
-    program(&helpers.join("pitwall"), build);
+    let helpers = top.join("Bastion.app/Contents/Helpers");
+    program(&helpers.join("bastiond"), build);
+    program(&helpers.join("bastion"), build);
     for arch in ["arm64", "x86_64"] {
-        let engines = top.join(format!("Pitwall.app/Contents/Resources/engines/linux-{arch}"));
-        program(&engines.join("pitwalld"), build);
-        program(&engines.join("pitwall"), build);
+        let engines = top.join(format!("Bastion.app/Contents/Resources/engines/linux-{arch}"));
+        program(&engines.join("bastiond"), build);
+        program(&engines.join("bastion"), build);
         std::fs::write(engines.join("BUILD"), format!("{build}\n")).expect("write BUILD");
     }
-    helpers.join("pitwall")
+    helpers.join("bastion")
 }
 
 /// A folder for `--programs`: `<os>-<arch>/` of each machine.
 fn programs_folder(top: &Path, build: &str) -> PathBuf {
     let folder = top.join("programs");
     for name in ["macos-arm64", "linux-arm64", "linux-x86_64"] {
-        program(&folder.join(name).join("pitwalld"), build);
-        program(&folder.join(name).join("pitwall"), build);
+        program(&folder.join(name).join("bastiond"), build);
+        program(&folder.join(name).join("bastion"), build);
         std::fs::write(folder.join(name).join("BUILD"), format!("{build}\n")).expect("write BUILD");
     }
     folder
@@ -192,16 +192,30 @@ fn e803a_plist_matches_deploy_script() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).expect("utf-8")
     };
-    assert_eq!(label("macos", false, ""), "dev.pitwall.engine");
-    assert_eq!(label("macos", true, ""), "dev.pitwall.keeper");
-    assert_eq!(label("macos", false, "test"), "dev.pitwall.engine.test");
-    assert_eq!(label("macos", true, "test"), "dev.pitwall.keeper.test");
+    assert_eq!(label("macos", false, ""), "com.marclamy.bastion.engine");
+    assert_eq!(label("macos", true, ""), "com.marclamy.bastion.keeper");
+    assert_eq!(label("macos", false, "test"), "com.marclamy.bastion.engine.test");
+    assert_eq!(label("macos", true, "test"), "com.marclamy.bastion.keeper.test");
     assert_eq!(
-        render(ENGINE_PLIST, "dev.pitwall.engine", "/opt/pitwall", PORT_STABLE, &home, true),
+        render(
+            ENGINE_PLIST,
+            "com.marclamy.bastion.engine",
+            "/opt/bastion",
+            PORT_STABLE,
+            &home,
+            true
+        ),
         print(&["--print-plist", "home-mac"])
     );
     assert_eq!(
-        render(ENGINE_PLIST, "dev.pitwall.engine.test", "/opt/pitwall-test", 7434, &home, true),
+        render(
+            ENGINE_PLIST,
+            "com.marclamy.bastion.engine.test",
+            "/opt/bastion-test",
+            7434,
+            &home,
+            true
+        ),
         print(&["--print-plist", "--test", "home-mac"])
     );
 }
@@ -209,18 +223,25 @@ fn e803a_plist_matches_deploy_script() {
 /// 5.3: the values of a plist are escaped for XML; a unit's are not.
 #[test]
 fn e803a_plist_escapes() {
-    let plist = render(ENGINE_PLIST, "dev.pitwall.engine", "/opt/a&b", 7433, "/Users/<m>", true);
-    assert!(plist.contains("/opt/a&amp;b/bin/pitwalld"), "{plist}");
+    let plist = render(ENGINE_PLIST, "com.marclamy.bastion.engine", "/opt/a&b", 7433, "/Users/<m>", true);
+    assert!(plist.contains("/opt/a&amp;b/bin/bastiond"), "{plist}");
     assert!(plist.contains("/Users/&lt;m&gt;"), "{plist}");
     assert!(!plist.contains("a&b") && !plist.contains("<m>"));
     assert!(!plist.contains('@'), "every field is filled");
-    let keeper = render(KEEPER_PLIST, "dev.pitwall.keeper", "/opt/pitwall", 7433, "/Users/marc", true);
+    let keeper = render(
+        KEEPER_PLIST,
+        "com.marclamy.bastion.keeper",
+        "/opt/bastion",
+        7433,
+        "/Users/marc",
+        true,
+    );
     assert_eq!(
         keeper,
-        fill(KEEPER_PLIST, "dev.pitwall.keeper", "/opt/pitwall", 7433, "/Users/marc")
+        fill(KEEPER_PLIST, "com.marclamy.bastion.keeper", "/opt/bastion", 7433, "/Users/marc")
     );
-    let unit = render(ENGINE_UNIT, "pitwall-engine", "/opt/pitwall", 7433, "/home/marc", false);
-    assert_eq!(unit, fill(ENGINE_UNIT, "pitwall-engine", "/opt/pitwall", 7433, "/home/marc"));
+    let unit = render(ENGINE_UNIT, "bastion-engine", "/opt/bastion", 7433, "/home/marc", false);
+    assert_eq!(unit, fill(ENGINE_UNIT, "bastion-engine", "/opt/bastion", 7433, "/home/marc"));
 }
 
 /// 5.3: the two unit templates are the contract's, and render for a
@@ -228,16 +249,16 @@ fn e803a_plist_escapes() {
 /// the two plists with `.<suffix>`.
 #[test]
 fn e803a_units_render() {
-    let engine_template = std::fs::read_to_string(repo().join("deploy/pitwall-engine.service.template")).unwrap_or_default();
+    let engine_template = std::fs::read_to_string(repo().join("deploy/bastion-engine.service.template")).unwrap_or_default();
     assert_eq!(
         engine_template, ENGINE_UNIT,
-        "deploy/pitwall-engine.service.template is the text of 5.3"
+        "deploy/bastion-engine.service.template is the text of 5.3"
     );
 
-    assert_eq!(label("linux", false, ""), "pitwall-engine");
-    assert_eq!(label("linux", true, ""), "pitwall-keeper");
-    assert_eq!(label("linux", false, "p8"), "pitwall-engine-p8");
-    assert_eq!(label("linux", true, "p8"), "pitwall-keeper-p8");
+    assert_eq!(label("linux", false, ""), "bastion-engine");
+    assert_eq!(label("linux", true, ""), "bastion-keeper");
+    assert_eq!(label("linux", false, "p8"), "bastion-engine-p8");
+    assert_eq!(label("linux", true, "p8"), "bastion-keeper-p8");
 
     let units: Services = render_services("linux", &stable_target(), "/home/marc");
     assert_eq!(
@@ -246,17 +267,17 @@ fn e803a_units_render() {
     );
     assert_eq!(
         units.engine,
-        fill(ENGINE_UNIT, "pitwall-engine", "/opt/pitwall", PORT_STABLE, "/home/marc")
+        fill(ENGINE_UNIT, "bastion-engine", "/opt/bastion", PORT_STABLE, "/home/marc")
     );
     let keeper: Vec<&str> = units.keeper.lines().collect();
     for line in [
-        "ExecStart=/opt/pitwall/bin/pitwalld --role keeper --root /opt/pitwall",
+        "ExecStart=/opt/bastion/bin/bastiond --role keeper --root /opt/bastion",
         "WorkingDirectory=/home/marc",
         "Restart=always",
         "RestartSec=1",
         "LimitNOFILE=4096",
-        "StandardOutput=append:/opt/pitwall/state/keeper.out.log",
-        "StandardError=append:/opt/pitwall/state/keeper.err.log",
+        "StandardOutput=append:/opt/bastion/state/keeper.out.log",
+        "StandardError=append:/opt/bastion/state/keeper.err.log",
         "WantedBy=default.target",
     ] {
         assert!(keeper.contains(&line), "no line {line} in:\n{}", units.keeper);
@@ -268,11 +289,11 @@ fn e803a_units_render() {
     let test = render_services("linux", &test_target(), "/home/marc");
     assert_eq!(
         test.engine,
-        fill(ENGINE_UNIT, "pitwall-engine-p8", "/tmp/pw-p8", 48100, "/home/marc")
+        fill(ENGINE_UNIT, "bastion-engine-p8", "/tmp/pw-p8", 48100, "/home/marc")
     );
     assert!(
         test.keeper
-            .contains("ExecStart=/tmp/pw-p8/bin/pitwalld --role keeper --root /tmp/pw-p8")
+            .contains("ExecStart=/tmp/pw-p8/bin/bastiond --role keeper --root /tmp/pw-p8")
     );
 
     let plists = render_services("macos", &test_target(), "/Users/marc");
@@ -282,11 +303,25 @@ fn e803a_units_render() {
     );
     assert_eq!(
         plists.engine,
-        render(ENGINE_PLIST, "dev.pitwall.engine.p8", "/tmp/pw-p8", 48100, "/Users/marc", true)
+        render(
+            ENGINE_PLIST,
+            "com.marclamy.bastion.engine.p8",
+            "/tmp/pw-p8",
+            48100,
+            "/Users/marc",
+            true
+        )
     );
     assert_eq!(
         plists.keeper,
-        render(KEEPER_PLIST, "dev.pitwall.keeper.p8", "/tmp/pw-p8", 48100, "/Users/marc", true)
+        render(
+            KEEPER_PLIST,
+            "com.marclamy.bastion.keeper.p8",
+            "/tmp/pw-p8",
+            48100,
+            "/Users/marc",
+            true
+        )
     );
 }
 
@@ -343,20 +378,20 @@ async fn e803a_programs_for_os_arch() {
     let tool = bundle(dir.path(), BUILD);
     let helpers = tool.parent().expect("Helpers").to_path_buf();
     let mac = programs_for(&tool, None, "macos", "arm64").await.expect("the programs of a Mac");
-    assert_eq!(mac.pitwalld, helpers.join("pitwalld"));
-    assert_eq!(mac.pitwall, helpers.join("pitwall"));
+    assert_eq!(mac.bastiond, helpers.join("bastiond"));
+    assert_eq!(mac.bastion, helpers.join("bastion"));
     assert_eq!(mac.build, BUILD);
     for arch in ["arm64", "x86_64"] {
-        let engines = dir.path().join(format!("Pitwall.app/Contents/Resources/engines/linux-{arch}"));
+        let engines = dir.path().join(format!("Bastion.app/Contents/Resources/engines/linux-{arch}"));
         let linux = programs_for(&tool, None, "linux", arch).await.expect("the programs of Linux");
-        assert_eq!((linux.pitwalld, linux.pitwall), (engines.join("pitwalld"), engines.join("pitwall")));
+        assert_eq!((linux.bastiond, linux.bastion), (engines.join("bastiond"), engines.join("bastion")));
         assert_eq!(linux.build, BUILD);
     }
     let folder = programs_folder(dir.path(), BUILD);
     for (os, arch) in [("macos", "arm64"), ("linux", "arm64"), ("linux", "x86_64")] {
         let given = programs_for(&tool, Some(&folder), os, arch).await.expect("the given programs");
-        assert_eq!(given.pitwalld, folder.join(format!("{os}-{arch}/pitwalld")), "{os} {arch}");
-        assert_eq!(given.pitwall, folder.join(format!("{os}-{arch}/pitwall")));
+        assert_eq!(given.bastiond, folder.join(format!("{os}-{arch}/bastiond")), "{os} {arch}");
+        assert_eq!(given.bastion, folder.join(format!("{os}-{arch}/bastion")));
     }
     for (os, arch) in [("macos", "x86_64"), ("linux", "other"), ("other", "arm64")] {
         assert!(
@@ -366,14 +401,14 @@ async fn e803a_programs_for_os_arch() {
     }
 
     // A program that is missing, or a Mac program of another build.
-    std::fs::remove_file(folder.join("linux-arm64/pitwall")).expect("remove");
+    std::fs::remove_file(folder.join("linux-arm64/bastion")).expect("remove");
     assert!(matches!(
         programs_for(&tool, Some(&folder), "linux", "arm64").await,
         Err(MachineError::Options(_))
     ));
-    program(&helpers.join("pitwalld"), "another-build");
+    program(&helpers.join("bastiond"), "another-build");
     match programs_for(&tool, None, "macos", "arm64").await {
-        Err(error @ MachineError::Options(_)) => assert!(error.to_string().contains("pitwalld"), "{error}"),
+        Err(error @ MachineError::Options(_)) => assert!(error.to_string().contains("bastiond"), "{error}"),
         other => panic!("{other:?}"),
     }
 }
@@ -384,10 +419,10 @@ async fn e803a_programs_for_os_arch() {
 async fn e803a_linux_build_file_checked() {
     let dir = temp();
     let tool = bundle(dir.path(), BUILD);
-    let engines = dir.path().join("Pitwall.app/Contents/Resources/engines/linux-arm64");
+    let engines = dir.path().join("Bastion.app/Contents/Resources/engines/linux-arm64");
     programs_for(&tool, None, "linux", "arm64").await.expect("the programs");
-    assert!(!engines.join("pitwalld-ran").exists(), "a Linux program ran on the Mac");
-    assert!(!engines.join("pitwall-ran").exists());
+    assert!(!engines.join("bastiond-ran").exists(), "a Linux program ran on the Mac");
+    assert!(!engines.join("bastion-ran").exists());
 
     std::fs::write(engines.join("BUILD"), "another-build\n").expect("write");
     assert!(matches!(
@@ -447,7 +482,7 @@ async fn e803a_step_order() {
         let scp = fake.scp_args(n);
         assert_eq!(
             scp.last().map(String::as_str),
-            Some(format!("{NAME}:/opt/pitwall/state/tmp/install/").as_str())
+            Some(format!("{NAME}:/opt/bastion/state/tmp/install/").as_str())
         );
         assert!(scp.iter().any(|arg| arg == "BatchMode=yes"), "{scp:?}");
     }
@@ -456,10 +491,10 @@ async fn e803a_step_order() {
     assert_eq!(fake.copied("keeper.service").as_deref(), Some(units.keeper.as_str()));
     let folder = args.programs.clone().expect("a folder");
     assert_eq!(
-        fake.copied("pitwalld"),
-        std::fs::read_to_string(folder.join("linux-arm64/pitwalld")).ok()
+        fake.copied("bastiond"),
+        std::fs::read_to_string(folder.join("linux-arm64/bastiond")).ok()
     );
-    assert!(fake.copied("pitwall").is_some());
+    assert!(fake.copied("bastion").is_some());
 
     let unit_path = "PW_PATH='@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'";
     for (n, mode) in [(2, "root"), (3, "install"), (4, "token")] {
@@ -493,8 +528,8 @@ async fn e803a_failed_step_stops() {
         pairs(&[("probe", "run"), ("probe", "ok"), ("root", "run"), ("root", "fail")])
     );
     let failed = lines.iter().rev().find(|line| line["kind"] == "step").expect("a step");
-    assert_eq!(failed["text"], "/opt/pitwall is missing, and sudo needs a password.");
-    assert_eq!(failed["command"], "sudo mkdir -p /opt/pitwall && sudo chown $USER /opt/pitwall");
+    assert_eq!(failed["text"], "/opt/bastion is missing, and sudo needs a password.");
+    assert_eq!(failed["command"], "sudo mkdir -p /opt/bastion && sudo chown $USER /opt/bastion");
     assert_eq!(fake.order(), ["ssh probe", "ssh root"]);
 
     let dir = temp();

@@ -9,7 +9,7 @@
 //! for the recorded device, and the terminal positions come from the live
 //! offsets. Only the volatile things of 6.3 differ.
 //!
-//! The client is not `pitwall_net::client::Client`: that speaks protocol 2.
+//! The client is not `bastion_net::client::Client`: that speaks protocol 2.
 //! The frames go to the carrier directly.
 
 mod common;
@@ -26,24 +26,24 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use pitwall_core::{BUILD, limits};
-use pitwall_net::carrier::{CarrierRx, CarrierTx};
-use pitwall_net::client::{WsClientRx, WsClientTx, dial_ws};
-use pitwall_net::conn::Host;
-use pitwall_net::devices::DeviceStore;
-use pitwall_net::ws::{self, PeerIdentity};
-use pitwall_protocol::frame::{self, FLAG_INPUT, FLAG_SNAPSHOT, KIND_MESSAGE, TerminalHeader};
-use pitwall_protocol::ids::{is_valid_id, new_id};
-use pitwall_protocol::message::{ClientFrame, HostFrame, decode_client, decode_host, encode_client, encode_host};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event as HostChange;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::resume_reset::State as ResetState;
-use pitwall_protocol::record::encode_record;
+use bastion_core::{BUILD, limits};
+use bastion_net::carrier::{CarrierRx, CarrierTx};
+use bastion_net::client::{WsClientRx, WsClientTx, dial_ws};
+use bastion_net::conn::Host;
+use bastion_net::devices::DeviceStore;
+use bastion_net::ws::{self, PeerIdentity};
+use bastion_protocol::frame::{self, FLAG_INPUT, FLAG_SNAPSHOT, KIND_MESSAGE, TerminalHeader};
+use bastion_protocol::ids::{is_valid_id, new_id};
+use bastion_protocol::message::{ClientFrame, HostFrame, decode_client, decode_host, encode_client, encode_host};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event as HostChange;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::resume_reset::State as ResetState;
+use bastion_protocol::record::encode_record;
 use prost::bytes::Bytes;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1457,12 +1457,12 @@ async fn e709_old_client_to_new_host() {
     check_host_seq(&run.conn1);
     check_host_seq(&run.conn2);
 
-    // The terminal offsets are contiguous and the output holds `pitwall-v1`.
+    // The terminal offsets are contiguous and the output holds `bastion-v1`.
     check_contiguous(&run.all);
     let output = terminal_bytes(&run.all, TERM, false);
     assert!(
-        String::from_utf8_lossy(&output).contains("\r\npitwall-v1\r\n"),
-        "the terminal output holds pitwall-v1 on its own line"
+        String::from_utf8_lossy(&output).contains("\r\nbastion-v1\r\n"),
+        "the terminal output holds bastion-v1 on its own line"
     );
     assert!(!run.map.names.is_empty(), "the replay mapped the host IDs");
 
@@ -1503,7 +1503,7 @@ async fn e709_new_host_to_old_client() {
     }
     tokio::fs::write(&file, &bytes).await.expect("the records file");
 
-    let schema = Path::new(REPO).join("tests/fixtures/protocol/v1/pitwall.proto");
+    let schema = Path::new(REPO).join("tests/fixtures/protocol/v1/bastion.proto");
     let script = Path::new(REPO).join("scripts/proto-compat.py");
     let mut command = tokio::process::Command::new("python3");
     command
@@ -1606,10 +1606,10 @@ mod tests {
 
     #[test]
     fn e709_an_echo_waits_for_the_line_the_command_prints() {
-        assert_eq!(output_marker(b"echo pitwall-v1\r"), Some("\r\npitwall-v1\r\n".to_string()));
+        assert_eq!(output_marker(b"echo bastion-v1\r"), Some("\r\nbastion-v1\r\n".to_string()));
         assert_eq!(
-            output_marker(b"echo pitwall-v1-again\r"),
-            Some("\r\npitwall-v1-again\r\n".to_string())
+            output_marker(b"echo bastion-v1-again\r"),
+            Some("\r\nbastion-v1-again\r\n".to_string())
         );
         assert_eq!(output_marker(b"ls\r"), None);
     }

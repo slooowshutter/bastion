@@ -1,6 +1,6 @@
 {
  "name": "hub",
- "asked": "the process flags of `profile-commit`, and the owner's own MCP servers turned off (`features.apps=false`, `features.plugins=false`, and `mcp_servers.<name>.enabled=false` for each name that `mcpServerStatus/list` gave): the host waits for the start notification `ready` of the hub entry `pitwall` (a stand-in server), then a turn calls its tool `workspace_info`; an elicitation and an approval would be answered with accept. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "asked": "the process flags of `profile-commit`, and the owner's own MCP servers turned off (`features.apps=false`, `features.plugins=false`, and `mcp_servers.<name>.enabled=false` for each name that `mcpServerStatus/list` gave): the host waits for the start notification `ready` of the hub entry `bastion` (a stand-in server), then a turn calls its tool `workspace_info`; an elicitation and an approval would be answered with accept. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
  "argv": [
   "codex",
   "app-server",
@@ -33,17 +33,17 @@
   "-c",
   "mcp_servers.openaiDeveloperDocs.enabled=false",
   "-c",
-  "permissions.pitwall.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/worktrees/wt\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/worktrees/wt/commondir\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/worktrees/wt/gitdir\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/worktrees/wt/hooks\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/objects\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/refs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/refs/pitwall\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/logs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/packed-refs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/packed-refs.lock\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub/repo/.git/packed-refs.new\" = \"write\"}",
+  "permissions.bastion.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/worktrees/wt\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/worktrees/wt/commondir\" = \"read\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/worktrees/wt/gitdir\" = \"read\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/worktrees/wt/hooks\" = \"read\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/objects\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/refs\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/refs/bastion\" = \"read\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/logs\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/packed-refs\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/packed-refs.lock\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub/repo/.git/packed-refs.new\" = \"write\"}",
   "-c",
-  "permissions.pitwall.network.enabled=false",
+  "permissions.bastion.network.enabled=false",
   "-c",
-  "default_permissions=\"pitwall\"",
+  "default_permissions=\"bastion\"",
   "-c",
-  "mcp_servers.pitwall.command=\"python3\"",
+  "mcp_servers.bastion.command=\"python3\"",
   "-c",
-  "mcp_servers.pitwall.args=[\"/Users/owner/pitwall-build/p5-turns/hub/../hub_stand_in.py\", \"--chat\", \"recording\"]"
+  "mcp_servers.bastion.args=[\"/Users/owner/bastion-build/p5-turns/hub/../hub_stand_in.py\", \"--chat\", \"recording\"]"
  ],
- "work": "/Users/owner/pitwall-build/p5-turns/hub",
+ "work": "/Users/owner/bastion-build/p5-turns/hub",
  "ok": true,
  "failed_step": null,
  "error": null,

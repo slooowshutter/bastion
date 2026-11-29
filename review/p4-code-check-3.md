@@ -76,7 +76,7 @@ I checked every finding of theirs that is below again myself, against the code. 
 - **Change:** poll it, e.g. `stored() { [ "$(sqlite3 "$db" "select hub_name from mcp_tool where tool = 'say'")" = echo__say ]; }; wait_for "echo__say in the store" 30 stored`.
 
 ### 6. Minor. F2E (check 2, finding 13): a full queue now turns the device tool off until the app connects again
-`engine/work/src/device_tool.rs:56-64` (`deliver` kicks), `engine/net/src/conn.rs:743` (the stream ends with "The device tool is off for this device."), `apple/PitwallKit/Sources/PitwallKit/Connection/Connection.swift:1221-1226` and `:976-1012`.
+`engine/work/src/device_tool.rs:56-64` (`deliver` kicks), `engine/net/src/conn.rs:743` (the stream ends with "The device tool is off for this device."), `apple/BastionKit/Sources/BastionKit/Connection/Connection.swift:1221-1226` and `:976-1012`.
 
 - **What is wrong:**
   - F2E ends a subscription whose queue is full. Its comment says that "the device subscribes again and gets the truth in its reset".
@@ -85,7 +85,7 @@ I checked every finding of theirs that is below again myself, against the code. 
 - **Case:**
   1. The outbox of the device's connection is slow, so 8 events wait unread (4 requests and their `cancelled`).
   2. A 9th event comes, and the host ends the stream. The device shows "not connected".
-  3. Until that connection drops, every `device_run` gets "<name> is not connected now. It must be awake, with Pitwall open.". The app shows the notice "the device tool stopped (…): The device tool is off for this device.", which is not true.
+  3. Until that connection drops, every `device_run` gets "<name> is not connected now. It must be awake, with Bastion open.". The app shows the notice "the device tool stopped (…): The device tool is off for this device.", which is not true.
   - Before F2E, one request was lost. Now the tool is off for every request until the app connects again.
 - **The test:** `e415b_a_full_queue_ends_the_subscription` passes only because it subscribes again by hand.
 - **Change (one of):**
@@ -162,9 +162,9 @@ I checked every finding of theirs that is below again myself, against the code. 
 `engine/net/src/mcp_http.rs:971`: `tracing::debug!(at = %at, "the answer of the DELETE at the stop took too long")`.
 
 - **Case:**
-  - `PITWALL_LOG=debug`, and a server that is slow to answer the `DELETE` at a stop.
+  - `BASTION_LOG=debug`, and a server that is slow to answer the `DELETE` at a stop.
   - The log line holds `https://host/path…` of `McpServer.url`. Some services put their key in the path.
-  - Section 15 says the URL is never in the log of the engine; it names a server by its name. The default level is `info` (`pitwalld.rs:405`), so a default engine is not hit.
+  - Section 15 says the URL is never in the log of the engine; it names a server by its name. The default level is `info` (`bastiond.rs:405`), so a default engine is not hit.
 - **The logs of `oauth.rs` itself:** every log of round 7 there uses `%error` (the fixed texts of section 18). The `TokenFailed`/`RegistrationFailed` causes are fixed texts, and no other log there holds a URL.
 - **Change:** drop `at` from that line.
 
@@ -192,7 +192,7 @@ I checked every finding of theirs that is below again myself, against the code. 
    - The cost is time only: up to 12 s more at an engine stop, before `stop_agents`' own 12 s. That is within the `ExitTimeOut` of 30 s of `deploy/launchagent.plist.template:31`.
    - **Smallest fix:** `try_send(Outgoing::Close)` in `close()`, since the `closed` flag already stops new requests, so that no future caller can hang. Or one doc line on `close` saying that a caller must bound it.
 3. **The organization's Tools tab guesses a `WORKSPACE` row's organization value (F1A, finding 9).**
-   - **It matters.** `AppModel.organizationToolsModel` (`apple/MacApp/Sources/PitwallMacUI/AppModel.swift:1617-1641`) shows every `WORKSPACE`-scoped row of the sampled chat as `ON`/`DEFAULT`.
+   - **It matters.** `AppModel.organizationToolsModel` (`apple/MacApp/Sources/BastionMacUI/AppModel.swift:1617-1641`) shows every `WORKSPACE`-scoped row of the sampled chat as `ON`/`DEFAULT`.
    - **Case:**
      - The organization has `hub:notion__create_page` = `always`. The workspace of the chat that the app read has `on` for it, because the owner wanted a card there.
      - The organization tab shows "Ask each time", while in every other workspace the tool runs with no card. A switch also shows `ON` for an organization row that is `OFF`.
@@ -204,7 +204,7 @@ I checked every finding of theirs that is below again myself, against the code. 
    - **Case:**
      - Two devices of one host have the same computer name, as two MacBook Pros of one owner can by default.
      - The second gets `ALREADY_EXISTS`. The app shows "the device tool stopped (…)" and does not try again on that connection (`Connection.swift:1003-1009`).
-     - The way out is outside Pitwall: rename the Mac in System Settings, then quit and open the app.
+     - The way out is outside Bastion: rename the Mac in System Settings, then quit and open the app.
    - 14.2 rule 2 says the owner can change the name "in the same menu".
    - **Smallest fix:** a "Name of this Mac…" item in the host menu. It saves the name beside the switches (`DeviceToolSwitches` gains an optional `name`), passes it to `setDeviceTool`, and registers again (safe to repeat; it updates the name).
 
@@ -218,14 +218,14 @@ I checked every finding of theirs that is below again myself, against the code. 
     - The cli over the tailnet is refused at the handshake (`conn.rs:395-396`).
     - No other command gives an `ALLOW_*` outcome. There are two answer paths only: `chats.rs:2055` and `hub_approval.rs:270`.
     - `set_tool_state`, the server commands and the sub-agent commands are all in the list. `list_chat_tools` and `read_subagent` stay open, as the test wants.
-  - **Around it in more than one command** (accepted by section 15, which keeps no promise beyond `pitwall chat allow`):
-    - `pitwall token new x` writes a new device token into the devices file with no engine (`pitwall.rs:499-507`).
+  - **Around it in more than one command** (accepted by section 15, which keeps no promise beyond `bastion chat allow`):
+    - `bastion token new x` writes a new device token into the devices file with no engine (`bastion.rs:499-507`).
     - With that token, a small client of its own on the local socket is not the cli, and passes the guard.
-    - `pitwall pair allow` (part 7, run by the cli) is a second such path.
+    - `bastion pair allow` (part 7, run by the cli) is a second such path.
 - **E419, devices:**
   - `register_device`, `unregister_device` and `answer_device_run` are refused for the local socket and the cli. The `device` stream is refused by `check_caller` (`device_tool.rs:155-162`), which also refuses an empty ID.
   - `answer_device_run` matches the waiting request to `caller.device_id` (`:432-435`).
-  - `run_device_command`: a `Host` role refuses it, as do the WebSocket and the cli. `pitwalld` maps `--role local` to `EngineRole::Local` and `host`/`keeper` to `Host` (`pitwalld.rs:160-163`). A Local engine has no tailnet listener.
+  - `run_device_command`: a `Host` role refuses it, as do the WebSocket and the cli. `bastiond` maps `--role local` to `EngineRole::Local` and `host`/`keeper` to `Host` (`bastiond.rs:160-163`). A Local engine has no tailnet listener.
 - **E419, start and stop:**
   - The secrets, then `start_mcp_servers`, beside the start. A `Corrupt` file starts the engine (`e419_corrupt_secrets_file_still_starts`).
   - `stop_agents` sets `stopping`, then `stop_mcp_servers`, then the agents.
@@ -241,7 +241,7 @@ I checked every finding of theirs that is below again myself, against the code. 
   - The lock order is always chat lock, then the questions lock, with no `.await` under the std lock.
   - The `Asking` drop guard takes the waiter and spawns `close(CANCELLED, AGENT)`. On every normal path the waiter is already gone, so it does nothing.
   - `write_question` checks `turn.is_some() && !interrupted` and records the note under the same chat lock. `interrupt_chat` sets `interrupted` and calls `end_chat` under one lock (`chats.rs:2027-2039`), so a call that registers after the end finds the turn closed or interrupted.
-  - `answer_engine_question`: pending, then take, then "Always", then the note, then the hand-over, all under the chat lock. A failed write drops the waiter, and the call replies "Pitwall could not ask the owner…".
+  - `answer_engine_question`: pending, then take, then "Always", then the note, then the hand-over, all under the chat lock. A failed write drops the waiter, and the call replies "Bastion could not ask the owner…".
   - `biased` with the end first. `Asked::Run if guard.is_ended()` runs nothing.
 - **Round 7, the rest:**
   - `notes_events::note_hub_approval`: `REQUIRES_ACTION` and `add_approval` only with an open turn.
@@ -253,7 +253,7 @@ I checked every finding of theirs that is below again myself, against the code. 
 - **E418:**
   - `e418_hub_outside.rs` uses the real engine and real stdio and HTTP servers. Only `claude` is a stand-in.
   - `journal.py` reads the real record head (`<IBQI`, the CRC over bytes 4 to 12 and the payload, source 1 and 3).
-  - The greps match the line formats of `pitwall chat read`. `count_events … || true` never makes a false pass, because each `= 0` check sits beside a positive check.
+  - The greps match the line formats of `bastion chat read`. `count_events … || true` never makes a false pass, because each `= 0` check sits beside a positive check.
 - **`scripts/gate.sh:21-24`:**
   - Run with `&`, a copy of the snippet starts again with `INT`/`QUIT` at `DEFAULT`. Perl shows them `undef`; without the restart they are `IGNORE`.
   - The arguments with spaces and the PID are kept. `"$@"` with no argument works under `set -u` on bash 3.2.
@@ -263,16 +263,16 @@ I checked every finding of theirs that is below again myself, against the code. 
 
 In `engine/`, at `bbf41b9`, no source changed. The machine had a load of about 14 from other sessions.
 
-- `cargo test -p pitwall-work --test e419_wiring`: 11 of 11 pass.
-- `cargo test -p pitwall-work --test e411_hub_approval`: 19 of 19 pass. These include `e411_no_open_turn_asks_nothing` and `e411_dropped_call_closes_its_question`.
+- `cargo test -p bastion-work --test e419_wiring`: 11 of 11 pass.
+- `cargo test -p bastion-work --test e411_hub_approval`: 19 of 19 pass. These include `e411_no_open_turn_asks_nothing` and `e411_dropped_call_closes_its_question`.
 - `--test e410_mcp_servers`: 35 of 35 pass. The two tests with the prefixes `e410_no_server_starts_after_the_stop` and `e410_corrupt`, run alone first, pass.
 - `--test e415b_device_run`: 15 of 15 pass.
 - `--test e418_hub_outside`: 3 of 3 pass.
 - `--lib`: 176 of 176 pass.
-- `cargo test -p pitwall-agent --test e411_notes`: 3 of 3 pass.
-- `cargo test -p pitwall-store --lib e414_`: 1 of 1 passes.
-- `cargo test -p pitwall-net --lib e408_`: 7 of 7 pass.
-- `cargo test -p pitwall-cli --test lead_mcp_bridge`: 2 of 2 pass (main's #11 tests on part 4's `mcp.rs`).
+- `cargo test -p bastion-agent --test e411_notes`: 3 of 3 pass.
+- `cargo test -p bastion-store --lib e414_`: 1 of 1 passes.
+- `cargo test -p bastion-net --lib e408_`: 7 of 7 pass.
+- `cargo test -p bastion-cli --test lead_mcp_bridge`: 2 of 2 pass (main's #11 tests on part 4's `mcp.rs`).
 - `--test e40_mcp --test e405_mcp_calls`: 8 and 6 pass.
 - `--lib mcp::`: 9 of 9 pass.
 - `bash -n` on `scripts/gate.sh`, `tests/p4/*.sh` and `tests/chat/contract-suite.sh`: all ok.
@@ -280,7 +280,7 @@ In `engine/`, at `bbf41b9`, no source changed. The machine had a load of about 1
   - Finding 1: `/tmp/p4r3-mcp/main.rs`. Main's inputs match except the `\r` line.
   - Finding 9: `/tmp/p4r3-stderr/main.rs`. 21 bytes of a 41-byte secret are written.
 - The SIGINT restart: a copy of the snippet in `/tmp/p4r3-sig.sh`, run with `&`, with and without the restart.
-- **Hung, not a finding of this check:** the part 7 test binaries `e708_apns` and `e708_logs` hung with 0 CPU under a filter that left them no test. I stopped them. A run of `cargo test -p pitwall-work -- <prefixes>` over every binary therefore did not finish.
+- **Hung, not a finding of this check:** the part 7 test binaries `e708_apns` and `e708_logs` hung with 0 CPU under a filter that left them no test. I stopped them. A run of `cargo test -p bastion-work -- <prefixes>` over every binary therefore did not finish.
 
 ## Not checked
 

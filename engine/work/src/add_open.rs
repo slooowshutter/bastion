@@ -5,11 +5,11 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::NAME_SUFFIX_MAX;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_store::{ProjectRow, Store};
+use bastion_core::EngineError;
+use bastion_core::limits::NAME_SUFFIX_MAX;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_store::{ProjectRow, Store};
 
 use crate::SharedStore;
 use crate::tools::Tools;
@@ -66,7 +66,7 @@ pub fn check_main_folder(context: &AddContext, folder: &Path) -> Result<(), Engi
 /// 5. The kind (`crate::git::kind_of`). For a git folder: the origin and
 ///    the branch of `HEAD`, with `env` for git.
 /// 6. The settings: `crate::project_file::defaults` with that branch
-///    ("main" for a plain folder). When `pitwall.json` is `Good`, its
+///    ("main" for a plain folder). When `bastion.json` is `Good`, its
 ///    values, with the branch of `HEAD` where the file names none.
 /// 7. The name is the name of the folder, cut to 64 characters. When a
 ///    project has that name (without case), the name gets " 2", " 3", ...
@@ -377,7 +377,7 @@ mod tests {
         let (_dir, context, top) = world();
         let main = top.join("home/notes");
         std::fs::create_dir_all(&main).expect("folder");
-        std::fs::write(main.join("pitwall.json"), r#"{"rebuildable": ["dist"]}"#).expect("write");
+        std::fs::write(main.join("bastion.json"), r#"{"rebuildable": ["dist"]}"#).expect("write");
         let row = open_project(&context, &main, "", &git_env()).await.expect("open");
         assert_eq!(row.settings.rebuildable, ["dist"]);
     }

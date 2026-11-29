@@ -25,36 +25,36 @@ cd "$repo/engine" || exit 2
 
 # row | package | test binary | test name
 table='
-Schema: every method and param key of codex/wire.rs is in the schema|pitwall-work|e63_test11|e63_schema_every_method_and_param_key_of_wire_is_in_the_schema
-Schema: the check finds a key that is not a property|pitwall-work|e63_test11|e63_schema_a_key_that_is_not_a_property_is_found
-Schema: no raw event in the thirteen recordings|pitwall-agent|e51_codex_decoder|e51_no_frame_of_the_thirteen_recordings_is_raw
-Thread: text|pitwall-work|e59_codex|e59_a_thread_answers_with_the_command_line_of_5_1
-Approval: command-approval, ALLOW_ONCE writes accept|pitwall-work|e59_codex|e59_an_approval_that_the_owner_allows
-Approval: deny, DENY writes decline|pitwall-work|e59_codex|e59_an_approval_that_the_owner_denies
-Approval: file-change holds the patch|pitwall-work|e59_codex|e59_the_approval_of_a_file_change_holds_its_patch
-Interrupt: interrupt, then a second prompt|pitwall-work|e59_codex|e59_an_interrupt_and_the_next_turn_on_the_same_process
-Resume: hub-resume after a restart|pitwall-work|e59_codex|e59_a_resume_after_a_restart_of_the_engine
-Resume: resume (the first recording)|pitwall-work|e59_codex|e59_a_resume_of_the_first_recording
-git commit: profile-commit, the flags of 5.7 and no sandbox|pitwall-work|e59_codex|e59_a_commit_in_a_worktree_with_the_profile_of_5_7
-git commit: profile-commit, the four tool calls|pitwall-work|e63_test11|e63_profile_commit_runs_printf_add_commit_and_update_ref
-git commit: commit-in-worktree, the approval path|pitwall-work|e59_codex|e59_a_commit_that_asks_with_its_reason
-Hub: ready, the elicitation, mcp:pitwall|pitwall-work|e59_codex|e59_the_hub_and_the_mcp_question_as_an_approval
-Server against the rule (5.8 rule 5), no --only-hub|pitwall-work|e59_codex|e59_a_server_that_starts_against_the_rule_stops_the_process
-Names of the servers: config-read, the notice of 5.8 rule 4|pitwall-work|e59_codex|e59_a_server_name_that_cannot_be_turned_off_fails_the_start
-Project config (5.10), Codex: refused, digest, one more byte, hooks.json|pitwall-work|e59_codex|e59_the_project_config_of_codex_is_refused_then_allowed_by_digest
-Project config (5.10), Codex: a plain config.toml starts|pitwall-work|e59_codex|e59_a_plain_project_config_starts_and_one_more_file_does_not
-Project config (5.10), Claude: each refused place|pitwall-work|e66_claude_config|e66_each_refused_place_starts_nothing
-Project config (5.10), Claude: the plain set starts|pitwall-work|e66_claude_config|e66_a_plain_place_starts_with_no_notice
-Project config (5.10), Claude: digest, one more byte, a new file|pitwall-work|e66_claude_config|e66_allowed_by_digest_then_one_more_byte_and_a_new_file
-Project config (5.10), Claude: the live process is stopped|pitwall-work|e66_claude_config|e66_the_next_prompt_to_a_live_process_is_not_delivered
-Project config (5.10), Claude: a write during a Codex turn|pitwall-work|e66_claude_config|e66_a_write_during_a_codex_turn_stops_the_idle_claude_process_at_its_end
-Project config (5.10), OpenCode: plugin key, plugin file, plain|pitwall-work|e60_acp|e60_the_project_config_of_opencode_is_checked_before_any_program
-ACP: text|pitwall-work|e60_acp|e60_text_answers_pong_with_the_process_of_7_1
-ACP: permission-allow|pitwall-work|e60_acp|e60_permission_allow_runs_the_command
-ACP: permission-deny|pitwall-work|e60_acp|e60_permission_deny_declines_and_ends_the_turn_with_no_text
-ACP: permission-edit|pitwall-work|e60_acp|e60_permission_edit_answers_the_write_request_with_an_error
-ACP: cancel keeps the text that came|pitwall-work|e60_acp|e60_cancel_keeps_the_text_that_came
-ACP: hub-resume, mcpServers, then session/resume|pitwall-work|e60_acp|e60_hub_resume_then_a_resume_after_a_restart
+Schema: every method and param key of codex/wire.rs is in the schema|bastion-work|e63_test11|e63_schema_every_method_and_param_key_of_wire_is_in_the_schema
+Schema: the check finds a key that is not a property|bastion-work|e63_test11|e63_schema_a_key_that_is_not_a_property_is_found
+Schema: no raw event in the thirteen recordings|bastion-agent|e51_codex_decoder|e51_no_frame_of_the_thirteen_recordings_is_raw
+Thread: text|bastion-work|e59_codex|e59_a_thread_answers_with_the_command_line_of_5_1
+Approval: command-approval, ALLOW_ONCE writes accept|bastion-work|e59_codex|e59_an_approval_that_the_owner_allows
+Approval: deny, DENY writes decline|bastion-work|e59_codex|e59_an_approval_that_the_owner_denies
+Approval: file-change holds the patch|bastion-work|e59_codex|e59_the_approval_of_a_file_change_holds_its_patch
+Interrupt: interrupt, then a second prompt|bastion-work|e59_codex|e59_an_interrupt_and_the_next_turn_on_the_same_process
+Resume: hub-resume after a restart|bastion-work|e59_codex|e59_a_resume_after_a_restart_of_the_engine
+Resume: resume (the first recording)|bastion-work|e59_codex|e59_a_resume_of_the_first_recording
+git commit: profile-commit, the flags of 5.7 and no sandbox|bastion-work|e59_codex|e59_a_commit_in_a_worktree_with_the_profile_of_5_7
+git commit: profile-commit, the four tool calls|bastion-work|e63_test11|e63_profile_commit_runs_printf_add_commit_and_update_ref
+git commit: commit-in-worktree, the approval path|bastion-work|e59_codex|e59_a_commit_that_asks_with_its_reason
+Hub: ready, the elicitation, mcp:bastion|bastion-work|e59_codex|e59_the_hub_and_the_mcp_question_as_an_approval
+Server against the rule (5.8 rule 5), no --only-hub|bastion-work|e59_codex|e59_a_server_that_starts_against_the_rule_stops_the_process
+Names of the servers: config-read, the notice of 5.8 rule 4|bastion-work|e59_codex|e59_a_server_name_that_cannot_be_turned_off_fails_the_start
+Project config (5.10), Codex: refused, digest, one more byte, hooks.json|bastion-work|e59_codex|e59_the_project_config_of_codex_is_refused_then_allowed_by_digest
+Project config (5.10), Codex: a plain config.toml starts|bastion-work|e59_codex|e59_a_plain_project_config_starts_and_one_more_file_does_not
+Project config (5.10), Claude: each refused place|bastion-work|e66_claude_config|e66_each_refused_place_starts_nothing
+Project config (5.10), Claude: the plain set starts|bastion-work|e66_claude_config|e66_a_plain_place_starts_with_no_notice
+Project config (5.10), Claude: digest, one more byte, a new file|bastion-work|e66_claude_config|e66_allowed_by_digest_then_one_more_byte_and_a_new_file
+Project config (5.10), Claude: the live process is stopped|bastion-work|e66_claude_config|e66_the_next_prompt_to_a_live_process_is_not_delivered
+Project config (5.10), Claude: a write during a Codex turn|bastion-work|e66_claude_config|e66_a_write_during_a_codex_turn_stops_the_idle_claude_process_at_its_end
+Project config (5.10), OpenCode: plugin key, plugin file, plain|bastion-work|e60_acp|e60_the_project_config_of_opencode_is_checked_before_any_program
+ACP: text|bastion-work|e60_acp|e60_text_answers_pong_with_the_process_of_7_1
+ACP: permission-allow|bastion-work|e60_acp|e60_permission_allow_runs_the_command
+ACP: permission-deny|bastion-work|e60_acp|e60_permission_deny_declines_and_ends_the_turn_with_no_text
+ACP: permission-edit|bastion-work|e60_acp|e60_permission_edit_answers_the_write_request_with_an_error
+ACP: cancel keeps the text that came|bastion-work|e60_acp|e60_cancel_keeps_the_text_that_came
+ACP: hub-resume, mcpServers, then session/resume|bastion-work|e60_acp|e60_hub_resume_then_a_resume_after_a_restart
 '
 
 # --- the runner (the same in test15.sh) --------------------------------

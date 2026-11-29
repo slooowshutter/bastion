@@ -290,5 +290,5 @@ function ContextMenu({ x, y, close }: { x: number; y: number; close: () => void 
 export function StatusBarPicker() {
     const { get, set } = useSettings();
     if (get("statusBar.show") !== true) return null;
-    return <VariantSwitcher feature="pitwall-statusbar" items={styles} activeId={String(get("statusBar.style"))} onSelect={(id) => set("statusBar.style", id)} placement="third" label="Bar" />;
+    return <VariantSwitcher feature="bastion-statusbar" items={styles} activeId={String(get("statusBar.style"))} onSelect={(id) => set("statusBar.style", id)} placement="third" label="Bar" />;
 }
