@@ -24,6 +24,9 @@ concurrency:
 jobs:
   release:
     name: Build and release
+    # Only main makes a release, also when the run is started by hand: the
+    # host installs whatever is released.
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 60
     permissions:
