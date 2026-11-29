@@ -1,0 +1,105 @@
+# Part 24 (CONTRACTS-24.md section 1): each push to main that changes the
+# engine builds it on GitHub's Mac and publishes a numbered release (v1, v2,
+# ...). The server Mac takes it by itself: its engine runs `bastion update`
+# every 10 minutes and installs a newer release once no chat runs a turn.
+# No secret: the host signs the programs itself, as a deploy does.
+name: Engine release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "engine/**"
+      - "proto/**"
+      - "deploy/**"
+      - "rust-toolchain.toml"
+      - ".github/workflows/engine-release.yml"
+  workflow_dispatch:
+
+# One release at a time: the numbers must rise one by one.
+concurrency:
+  group: engine-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and release
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Every tag, for the next number and the notes since the last one.
+          fetch-depth: 0
+
+      - name: Number and build
+        id: number
+        run: |
+          set -euo pipefail
+          last=$(git tag --list 'v[0-9]*' | sed 's/^v//' | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
+          echo "last=${last}" >> "$GITHUB_OUTPUT"
+          echo "version=$(( ${last:-0} + 1 ))" >> "$GITHUB_OUTPUT"
+          # The build string of a deploy (deploy/deploy-host.sh): 12 characters.
+          echo "build=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Tools
+        run: |
+          set -euo pipefail
+          # prost-build needs protoc.
+          brew install protobuf
+          # The toolchain of rust-toolchain.toml.
+          rustup toolchain install "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/target
+          key: engine-release-${{ hashFiles('rust-toolchain.toml', 'engine/Cargo.lock') }}
+          restore-keys: engine-release-
+
+      - name: Build
+        working-directory: engine
+        env:
+          BASTION_BUILD: ${{ steps.number.outputs.build }}
+          BASTION_VERSION: ${{ steps.number.outputs.version }}
+        run: cargo build --release --locked -p bastion-cli
+
+      - name: Check and pack
+        id: pack
+        env:
+          VERSION: ${{ steps.number.outputs.version }}
+          BUILD: ${{ steps.number.outputs.build }}
+        run: |
+          set -euo pipefail
+          out=engine/target/release
+          [ "$("$out/bastiond" --version)" = "$VERSION" ] || { echo "bastiond --version is not $VERSION"; exit 1; }
+          [ "$("$out/bastiond" --build)" = "$BUILD" ] || { echo "bastiond --build is not $BUILD"; exit 1; }
+          name="bastion-engine-$VERSION-macos-arm64.tar.gz"
+          tar -czf "$name" -C "$out" bastiond bastion
+          shasum -a 256 "$name" > "$name.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Notes
+        env:
+          LAST: ${{ steps.number.outputs.last }}
+        run: |
+          set -euo pipefail
+          if [ -n "$LAST" ]; then range="v$LAST..HEAD"; else range="HEAD"; fi
+          # The subject of each commit since the last release, at most 16 KiB
+          # (UPDATE_NOTES_MAX_BYTES), cut at a line.
+          git log --first-parent --format='- %s' "$range" | awk '{ n += length($0) + 1; if (n > 16384) exit; print }' > notes.md
+          [ -s notes.md ] || echo "- No change since the last release." > notes.md
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.number.outputs.version }}
+          NAME: ${{ steps.pack.outputs.name }}
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION" "$NAME" "$NAME.sha256" \
+            --target "$GITHUB_SHA" --title "Bastion $VERSION" --notes-file notes.md

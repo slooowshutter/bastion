@@ -224,6 +224,16 @@ back() {
     started
 }
 
+# Part 24 (CONTRACTS-24.md 4.3): `bastion update` on the host itself. The
+# programs of a release wait in $staged; the services stay as they are.
+update() {
+    mine || fail root_owner
+    install_programs
+    if [ "$os" = macos ]; then restart_macos; else restart_linux; fi
+    say step services
+    started
+}
+
 remove() {
     [ -L "$PW_ROOT" ] && fail root_owner
     if [ "$os" = macos ]; then
@@ -250,6 +260,7 @@ case "$PW_MODE" in
     token) token ;;
     remove) remove ;;
     back) back ;;
+    update) update ;;
     *) fail mode ;;
 esac < /dev/null
 say end ok

@@ -116,6 +116,13 @@ enum Command {
         #[arg(long)]
         chat: String,
     },
+    /// Installs the newest release of GitHub on this host when it is newer, once no chat runs a turn (part 24). The
+    /// engine of a host runs it by itself every 10 minutes; its lines are in state/update.log
+    Update {
+        /// Also on a build of a dev Mac, also a version that failed before, and with no wait for the chats.
+        #[arg(long)]
+        now: bool,
+    },
     /// Another machine, over SSH: its checks, the install of Bastion there, the way back, its removal. One JSON line
     /// for each check or step. With --root, the root on that machine (a test option)
     Machine {
@@ -430,6 +437,10 @@ async fn run() -> ExitCode {
         // The tool on the client Mac (CONTRACTS-8.md 4.1): `--root` names the
         // root on the machine, not one of this Mac.
         Command::Machine { command } => return machine(args.root, command).await,
+        Command::Update { now } => {
+            let args = bastion_cli::update::UpdateArgs { now };
+            bastion_cli::update::update(&paths, args, &mut std::io::stderr()).await
+        }
         Command::Frames { from, files, .. } => print_frames(from, &files),
         Command::Token { command } => token(&paths, command),
         Command::Pair { command } => pair_command(&paths, command).await,

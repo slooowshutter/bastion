@@ -14,5 +14,6 @@ pub mod machine_ssh;
 pub mod mcp;
 pub mod pair;
 pub mod tool;
+pub mod update;
 // Part 10 (CONTRACTS-10.md section 4), card E1001: `bastion voice`.
 pub mod voice;
