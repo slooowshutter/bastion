@@ -86,11 +86,14 @@ pub enum Mode {
     Remove,
     /// Back to the engine that the last update replaced (CONTRACTS-8.md 5.6).
     Back,
+    /// Part 24: the programs staged in `state/tmp/install` take the place of
+    /// the engine's, on the machine that runs the script (CONTRACTS-24.md 4.3).
+    Update,
 }
 
 impl Mode {
     /// The text of `PW_MODE`: `probe`, `root`, `install`, `token`, `remove`,
-    /// `back`.
+    /// `back`, `update`.
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Probe => "probe",
@@ -99,6 +102,7 @@ impl Mode {
             Mode::Token => "token",
             Mode::Remove => "remove",
             Mode::Back => "back",
+            Mode::Update => "update",
         }
     }
 }
@@ -394,6 +398,35 @@ pub async fn run_script(programs: &Programs, target: &Target, input: &[u8], wait
         Err(_) => {
             stop(&mut child, "ssh").await;
             Err(MachineError::Timeout("ssh", wait))
+        }
+    }
+}
+
+/// Part 24 (CONTRACTS-24.md 4.3): the script on this machine, `/bin/sh -s`
+/// with no ssh, for `bastion update` on the host itself. As `run_script`
+/// otherwise: past `wait` the shell is killed (`MachineError::Timeout`).
+pub async fn run_here(input: &[u8], wait: Duration) -> Result<ScriptRun, MachineError> {
+    let mut child = Command::new("/bin/sh")
+        .arg("-s")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|source| MachineError::Io {
+            what: "start /bin/sh",
+            source,
+        })?;
+    let pipes = (child.stdin.take(), child.stdout.take());
+    match tokio::time::timeout(wait, talk(&mut child, pipes, input)).await {
+        Ok(Ok(run)) => Ok(run),
+        Ok(Err(error)) => {
+            stop(&mut child, "/bin/sh").await;
+            Err(error)
+        }
+        Err(_) => {
+            stop(&mut child, "/bin/sh").await;
+            Err(MachineError::Timeout("/bin/sh", wait))
         }
     }
 }

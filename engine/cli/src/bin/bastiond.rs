@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use bastion_core::{BUILD, Paths, limits};
+use bastion_core::{BUILD, Paths, VERSION, limits};
 use bastion_net::conn::{self, Host, Via};
 use bastion_net::devices::{CLI_DEVICE_ID, DeviceCheck, DeviceStore};
 use bastion_net::local::LocalListener;
@@ -29,12 +29,15 @@ struct Args {
     /// Prints the build string and ends.
     #[arg(long)]
     build: bool,
+    /// Prints the release number and ends: 0 for a build that is not a release (CONTRACTS-24.md 2.2).
+    #[arg(long)]
+    version: bool,
     /// `host`: the local socket and the tailnet. `local`: the local socket only.
     /// `keeper`: no engine at all, the Keeper of the engine of this root.
-    #[arg(long, value_enum, required_unless_present = "build")]
+    #[arg(long, value_enum, required_unless_present_any = ["build", "version"])]
     role: Option<Role>,
     /// The folder of this engine. Its files are in `<root>/state`.
-    #[arg(long, required_unless_present = "build")]
+    #[arg(long, required_unless_present_any = ["build", "version"])]
     root: Option<PathBuf>,
     /// The port on the tailnet addresses, for the role `host`.
     #[arg(long, default_value_t = limits::PORT_STABLE)]
@@ -64,6 +67,10 @@ fn main() -> ExitCode {
     };
     if args.build {
         println!("{BUILD}");
+        return ExitCode::SUCCESS;
+    }
+    if args.version {
+        println!("{VERSION}");
         return ExitCode::SUCCESS;
     }
     let (Some(role), Some(root)) = (args.role, args.root.clone()) else {
@@ -186,7 +193,11 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
         registry: registry.clone(),
         stopping: stopped,
     };
-    tracing::info!(build = BUILD, root = %paths.root().display(), host = %host.name, "the engine runs");
+    tracing::info!(build = BUILD, version = VERSION, root = %paths.root().display(), host = %host.name, "the engine runs");
+    // Part 24 (CONTRACTS-24.md 4.1): a host takes the new releases by itself.
+    if role == Role::Host && cfg!(target_os = "macos") {
+        tokio::spawn(look_for_updates(paths.clone()));
+    }
 
     let local_task = tokio::spawn(accept_local(local, host.clone()));
     let mut tailnet_task = match tailnet {
@@ -237,6 +248,60 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
     drop(local);
     tracing::info!("the engine stopped");
     result
+}
+
+/// Part 24 (CONTRACTS-24.md 4.1): `bastion update` of this root after
+/// `UPDATE_FIRST_LOOK`, then every `UPDATE_LOOK_EVERY`. Each run is the
+/// leader of a process group of its own: the script that it runs stops this
+/// engine, and launchd stops the whole group of a job that it stops. Its
+/// lines go to `state/update.log`. macOS only: systemd stops every process
+/// of a unit, the run with it.
+async fn look_for_updates(paths: Paths) {
+    let tool = paths.root().join("bin").join("bastion");
+    tokio::time::sleep(limits::UPDATE_FIRST_LOOK).await;
+    if !tokio::fs::try_exists(&tool).await.unwrap_or(false) {
+        tracing::info!(tool = %tool.display(), "no tool beside the engine: no look for new releases");
+        return;
+    }
+    loop {
+        if let Err(error) = start_update(&paths, &tool).await {
+            tracing::warn!(%error, "bastion update did not start");
+        }
+        tokio::time::sleep(limits::UPDATE_LOOK_EVERY).await;
+    }
+}
+
+/// One run of `bastion update`, not waited for: a task reaps it.
+async fn start_update(paths: &Paths, tool: &Path) -> Result<(), String> {
+    let file = paths.state().join("update.log");
+    let log = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&file)
+        .await
+        .map_err(|error| format!("{}: {error}", file.display()))?
+        .into_std()
+        .await;
+    let errors = log.try_clone().map_err(|error| format!("{}: {error}", file.display()))?;
+    let mut child = tokio::process::Command::new(tool)
+        .arg("--root")
+        .arg(paths.root())
+        .arg("update")
+        .stdin(std::process::Stdio::null())
+        .stdout(log)
+        .stderr(errors)
+        .process_group(0)
+        .spawn()
+        .map_err(|error| format!("{}: {error}", tool.display()))?;
+    tokio::spawn(async move {
+        match child.wait().await {
+            Ok(status) if !status.success() => tracing::warn!(%status, "bastion update failed: state/update.log says why"),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "bastion update was not waited for"),
+        }
+    });
+    Ok(())
 }
 
 /// With `--with-parent`: returns when the standard input closes, which is

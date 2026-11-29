@@ -1476,3 +1476,24 @@ pub const SPEED_PINGS: u32 = 5;
 
 /// The whole run of `tailscale ping`.
 pub const SPEED_PING_TIMEOUT: Duration = Duration::from_secs(15);
+
+// ------------------------- part 24, the host updates itself (CONTRACTS-24.md section 4)
+
+/// After the start of a host's engine, before its first look for a release.
+pub const UPDATE_FIRST_LOOK: Duration = Duration::from_secs(120);
+
+/// Between two looks for a release. GitHub answers 60 looks an hour from one
+/// address with no token.
+pub const UPDATE_LOOK_EVERY: Duration = Duration::from_secs(600);
+
+/// One look at GitHub for the newest release.
+pub const UPDATE_LOOK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The download of one file of a release.
+pub const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The largest file of a release that the host downloads.
+pub const UPDATE_DOWNLOAD_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A lock of `bastion update` older than this belongs to a run that died.
+pub const UPDATE_LOCK_STALE: Duration = Duration::from_secs(1800);
