@@ -146,7 +146,7 @@ import Testing
     let bytes = Data((0..<2_000).map { UInt8($0 % 251) })
     host.answer = { body in
         guard case .readXMedia(let read) = body else { return A1803Host.samples(body) }
-        var answer = PWXMediaChunk()
+        var answer = BNXMediaChunk()
         answer.totalBytes = UInt64(bytes.count)
         answer.data = bytes.subdata(in: Int(read.offset)..<min(bytes.count, Int(read.offset) + 700))
         return .xMediaChunk(answer)

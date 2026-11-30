@@ -18,6 +18,7 @@
 //! Nothing of the talk goes to the log: no audio, no line, no argument.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -843,15 +844,29 @@ impl Brain {
         }}})
         .to_string();
         let allowed = format!("mcp__{TOOLS_SERVER}");
-        std::fs::create_dir_all(&setup.folder.0).map_err(|error| format!("the folder of the brain could not be made: {error}"))?;
+        // The token of the tools and the prompt (the earlier talk) go in files of mode
+        // 0600 in a folder of mode 0700, never on the command line, which any user of
+        // the Mac can read.
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&setup.folder.0)
+            .map_err(|error| format!("the folder of the brain could not be made: {error}"))?;
+        let (config_file, system_file) = (setup.folder.0.join("mcp.json"), setup.folder.0.join("system.txt"));
+        crate::helpers::write_atomic(&config_file, 0o600, config.as_bytes())
+            .and_then(|()| crate::helpers::write_atomic(&system_file, 0o600, setup.system.as_bytes()))
+            .map_err(|error| format!("the setup of the brain could not be written: {error}"))?;
         let mut command = tokio::process::Command::new(&setup.program);
         command
             .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
             .args(["--include-partial-messages", "--verbose"])
             .args(["--model", &setup.brain, "--effort", "low"])
-            .args(["--system-prompt", &setup.system])
+            .arg("--system-prompt-file")
+            .arg(&system_file)
             .args(["--tools", ""])
-            .args(["--mcp-config", &config, "--strict-mcp-config", "--allowedTools", &allowed])
+            .arg("--mcp-config")
+            .arg(&config_file)
+            .args(["--strict-mcp-config", "--allowedTools", &allowed])
             // No settings, hooks or session of the owner's.
             .args(["--setting-sources", "", "--no-session-persistence", "--disable-slash-commands"])
             .current_dir(&setup.folder.0)

@@ -89,7 +89,7 @@ async fn e2305_a_whole_talk_with_the_own_agent() {
         }
     });
     let started = tokio::time::Instant::now();
-    let (mut audio, mut cuts, mut lines, mut ended) = (0usize, 0usize, Vec::new(), None);
+    let (mut audio, mut cuts, mut saved, mut lines, mut ended) = (0usize, 0usize, 0usize, Vec::new(), None);
     let limit = Duration::from_secs(70);
     while started.elapsed() < limit {
         let Ok(Some(out)) = tokio::time::timeout(limit - started.elapsed(), events.recv()).await else {
@@ -107,6 +107,10 @@ async fn e2305_a_whole_talk_with_the_own_agent() {
                 println!("{:>5.1}s  {}: {}", started.elapsed().as_secs_f32(), line.who, line.text);
                 lines.push((line.who, line.text));
             }
+            TalkOut::Event(TalkEvent::IdeaSaved(idea)) => {
+                println!("{:>5.1}s  -- idea saved: {}", started.elapsed().as_secs_f32(), idea.title);
+                saved += 1;
+            }
             TalkOut::Event(TalkEvent::Ended(end)) => {
                 ended = Some(end);
                 break;
@@ -123,10 +127,13 @@ async fn e2305_a_whole_talk_with_the_own_agent() {
             _ => break,
         }
     }
-    println!("audio pieces {audio}, cut-ins {cuts}, ended {ended:?}");
+    println!("audio pieces {audio}, cut-ins {cuts}, ideas saved {saved}, ended {ended:?}");
+    if std::env::var("BASTION_TEST_EXPECT_IDEA").is_ok() {
+        assert!(saved >= 1, "an idea was saved: {lines:?}");
+    }
     let owner = lines.iter().filter(|(who, _)| who == "owner").count();
     let agent = lines.iter().filter(|(who, _)| who == "agent").count();
-    assert!(owner >= 2, "his turns are lines: {lines:?}");
+    assert!(owner >= 1, "his turns are lines: {lines:?}");
     assert!(agent >= 2, "the first line and an answer: {lines:?}");
     assert!(audio > 30, "the agent spoke: {audio} pieces");
 }

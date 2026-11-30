@@ -818,7 +818,6 @@ impl Engine {
             voice_id: VOICE_DEFAULT_ID.to_string(),
             voice_name: VOICE_DEFAULT_NAME.to_string(),
             stored: false,
-            ..Default::default()
         });
         // Part 23 (CONTRACTS-23.md 1.1): Bastion's own agent speaks with an Azure voice.
         if self.own_agent_talks() && !voice_stack::is_azure_voice(&settings.voice_id) {

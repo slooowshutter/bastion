@@ -16,12 +16,12 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use bastion_core::limits::{HANDSHAKE_TIMEOUT, MCP_MESSAGE_MAX_BYTES};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use bastion_core::limits::{HANDSHAKE_TIMEOUT, MCP_MESSAGE_MAX_BYTES};
 use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;

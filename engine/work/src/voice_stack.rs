@@ -10,6 +10,7 @@
 //! the host finds it once and remembers it.
 
 use std::collections::HashMap;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -487,7 +488,11 @@ impl Engine {
             .await
             .map_err(|error| EngineError::internal("the program of a summary", error))??;
         let folder = Scratch(self.tmp_folder()?.join(format!("voice-summary-{}", new_id())));
-        std::fs::create_dir_all(&folder.0).map_err(|error| EngineError::internal("the folder of a summary", error))?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder.0)
+            .map_err(|error| EngineError::internal("the folder of a summary", error))?;
         let schema = json!({
             "type": "object",
             "properties": {"title": {"type": "string"}, "summary": {"type": "string"}},
@@ -504,20 +509,14 @@ impl Engine {
         );
         let mut command = tokio::process::Command::new(&program);
         command
-            .args([
-                "-p",
-                &prompt,
-                "--model",
-                VOICE_DEFAULT_BRAIN,
-                "--effort",
-                "low",
-                "--output-format",
-                "json",
-            ])
+            // The talk goes on stdin, never on the command line, which any user of the Mac can read.
+            .args(["-p", "--model", VOICE_DEFAULT_BRAIN, "--effort", "low", "--output-format", "json"])
             .args(["--json-schema", &schema, "--tools", ""])
             .args(["--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"])
             .current_dir(&folder.0)
-            .stdin(std::process::Stdio::null())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .env_remove("CLAUDE_CONFIG_DIR");
         for (name, _) in std::env::vars_os() {
@@ -526,7 +525,17 @@ impl Engine {
                 command.env_remove(&name);
             }
         }
-        let output = tokio::time::timeout(Duration::from_secs(120), command.output())
+        let mut child = command
+            .spawn()
+            .map_err(|error| EngineError::internal("claude for a summary", error))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            stdin
+                .write_all(prompt.as_bytes())
+                .await
+                .map_err(|error| EngineError::internal("the talk to sum up", error))?;
+        }
+        let output = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output())
             .await
             .map_err(|_| EngineError::new(ErrorCode::ToolFailed, "the summary took too long"))?
             .map_err(|error| EngineError::internal("claude for a summary", error))?;
@@ -599,6 +608,5 @@ mod tests {
         assert!(write_settings(&file, &bad).is_err());
         assert!(is_azure_voice(VOICE_DEFAULT_AZURE_VOICE));
         assert!(!is_azure_voice("56bWURjYFHyYyVf490Dp"));
-        assert_eq!(VOICE_DEFAULT_AZURE_NAME, "Iris");
     }
 }

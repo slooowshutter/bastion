@@ -19,7 +19,7 @@ final class DashboardXSampleHost {
     /// The host that keeps the posts and the asks.
     let hostID: String
     /// Every post, newest first; the first sync brings the first `waiting` ones.
-    let posts: [PWXPost]
+    let posts: [BNXPost]
     private(set) var waiting: Int
     let folders: [(id: String, name: String)]
     private(set) var asks: [BNAsk]
@@ -27,7 +27,7 @@ final class DashboardXSampleHost {
     let media: [String: Data]
     let nowMs: Int64
 
-    init(hostID: String, posts: [PWXPost], waiting: Int, folders: [(String, String)], asks: [BNAsk], media: [String: Data], nowMs: Int64) {
+    init(hostID: String, posts: [BNXPost], waiting: Int, folders: [(String, String)], asks: [BNAsk], media: [String: Data], nowMs: Int64) {
         self.hostID = hostID
         self.posts = posts
         self.waiting = waiting
@@ -38,8 +38,8 @@ final class DashboardXSampleHost {
     }
 
     /// The account of `hostID`: the sample's on its host, none on the others.
-    func account(onHost hostID: String) -> PWXAccount {
-        var account = PWXAccount()
+    func account(onHost hostID: String) -> BNXAccount {
+        var account = BNXAccount()
         guard hostID == self.hostID else { return account }
         account.clientIDSet = true
         account.signedIn = true
@@ -60,20 +60,20 @@ final class DashboardXSampleHost {
             return .success(.xAccount(account(onHost: hostID)))
         case .syncX:
             guard mine else { return .failure(DashboardCommandFailure("Sign in to X in Settings → Vault.")) }
-            var sync = PWXSync()
+            var sync = BNXSync()
             sync.newPosts = UInt32(waiting)
             sync.reads = UInt32(waiting + 1)
             waiting = 0
             sync.account = account(onHost: hostID)
             return .success(.xSync(sync))
         case .listXPosts(let list):
-            var page = PWXPosts()
+            var page = BNXPosts()
             page.account = account(onHost: hostID)
             guard mine else { return .success(.xPosts(page)) }
             let held = Array(posts.dropFirst(waiting))
             page.posts = held.filter { (list.beforeSeq == 0 || $0.seq < list.beforeSeq) && (list.folderID.isEmpty || $0.folderIds.contains(list.folderID)) }
             page.folders = folders.map { folder in
-                var out = PWXFolder()
+                var out = BNXFolder()
                 out.folderID = folder.id
                 out.name = folder.name
                 out.count = UInt32(held.filter { $0.folderIds.contains(folder.id) }.count)
@@ -84,7 +84,7 @@ final class DashboardXSampleHost {
             let key = read.preview ? "\(read.mediaKey)-preview" : read.mediaKey
             guard mine, let data = media[key] else { return .failure(DashboardCommandFailure("This media is not on the host.")) }
             guard read.offset <= UInt64(data.count) else { return .failure(DashboardCommandFailure("The offset is past the end of this media.")) }
-            var chunk = PWXMediaChunk()
+            var chunk = BNXMediaChunk()
             chunk.mediaKey = read.mediaKey
             chunk.offset = read.offset
             chunk.totalBytes = UInt64(data.count)
@@ -130,7 +130,7 @@ final class DashboardXSampleHost {
 
     /// The title of a post as an engine makes it (CONTRACTS-18.md 5.3): "@username: " and its first 60 characters, cut
     /// at a word.
-    static func title(of post: PWXPost) -> String {
+    static func title(of post: BNXPost) -> String {
         guard let content = XPostContent(json: post.json) else { return "" }
         let text = content.text.replacingOccurrences(of: "\n", with: " ")
         guard text.count > 60 else { return "@\(content.username): \(text)" }
@@ -156,17 +156,17 @@ final class DashboardXSampleHost {
             (XFixtures.gif, 17 * hour + 21 * minute, [2]),
             (XFixtures.longPost, 20 * hour + 3 * minute, [0]),
         ]
-        let posts = saved.enumerated().compactMap { index, item -> PWXPost? in
+        let posts = saved.enumerated().compactMap { index, item -> BNXPost? in
             let json = redated(item.json)
             guard let content = XPostContent(json: json) else { return nil }
-            var post = PWXPost()
+            var post = BNXPost()
             post.postID = content.id
             post.json = json
             post.savedMs = now - item.ago
             post.seq = Int64(saved.count - index)
             post.folderIds = item.folders.map { folders[$0].0 }
             post.media = content.media.map { medium in
-                var stored = PWXMedia()
+                var stored = BNXMedia()
                 stored.mediaKey = medium.key
                 stored.state = "stored"
                 stored.bytes = UInt64(SamplePictures.all[medium.key]?.count ?? 0)
@@ -198,7 +198,7 @@ final class DashboardXSampleHost {
         var ask = BNAsk()
         ask.askID = id
         if let json, let content = XPostContent(json: json) {
-            var post = PWXPost()
+            var post = BNXPost()
             post.json = json
             ask.door = "x_post"
             ask.sourceID = content.id

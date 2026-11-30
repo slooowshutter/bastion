@@ -1044,19 +1044,19 @@ enum PhoneXSample {
 
     /// The posts as `list_x_posts` gives them at `now`, the newest bookmark
     /// first, every medium downloaded.
-    static func listed(now: Date = PhoneIdeasSample.now) -> [PWXPost] {
+    static func listed(now: Date = PhoneIdeasSample.now) -> [BNXPost] {
         samples.map { listed($0, now: now) }
     }
 
-    private static func listed(_ sample: Sample, now: Date) -> PWXPost {
-        var post = PWXPost()
+    private static func listed(_ sample: Sample, now: Date) -> BNXPost {
+        var post = BNXPost()
         post.postID = sample.id
         post.json = json(sample, now: now)
         post.savedMs = ms(minutesAgo: sample.saved, now: now)
         post.seq = sample.seq
         post.folderIds = sample.folders
         post.media = sample.media.map { medium in
-            var item = PWXMedia()
+            var item = BNXMedia()
             item.mediaKey = medium.key
             item.state = "stored"
             item.bytes = UInt64(jpeg(of: medium.key, preview: medium.kind != "photo")?.count ?? 0)
@@ -1065,9 +1065,9 @@ enum PhoneXSample {
         return post
     }
 
-    static var folders: [PWXFolder] {
+    static var folders: [BNXFolder] {
         [(agents, "Agents"), (design, "Design"), (infra, "Infra")].map { id, name in
-            var folder = PWXFolder()
+            var folder = BNXFolder()
             folder.folderID = id
             folder.name = name
             folder.count = UInt32(samples.filter { $0.folders.contains(id) }.count)
@@ -1076,8 +1076,8 @@ enum PhoneXSample {
     }
 
     /// Signed in, after a sync that read three new posts 12 minutes before `now`.
-    static func account(now: Date = PhoneIdeasSample.now) -> PWXAccount {
-        var account = PWXAccount()
+    static func account(now: Date = PhoneIdeasSample.now) -> BNXAccount {
+        var account = BNXAccount()
         account.clientIDSet = true
         account.signedIn = true
         account.userID = "1400000000000000001"
@@ -1090,8 +1090,8 @@ enum PhoneXSample {
         return account
     }
 
-    static func page(now: Date = PhoneIdeasSample.now) -> PWXPosts {
-        var page = PWXPosts()
+    static func page(now: Date = PhoneIdeasSample.now) -> BNXPosts {
+        var page = BNXPosts()
         page.posts = listed(now: now)
         page.folders = folders
         page.account = account(now: now)

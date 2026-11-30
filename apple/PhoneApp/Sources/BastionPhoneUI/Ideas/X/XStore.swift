@@ -54,7 +54,7 @@ final class XStore {
     /// Why the last page of older posts did not come.
     private(set) var moreFailure: String?
     /// The account of X on the host, as the last answer gave it.
-    private(set) var account: PWXAccount?
+    private(set) var account: BNXAccount?
     private(set) var list: IdeasListState = .notLoaded
     private(set) var syncing = false
     /// Why the last `sync_x` was refused, when it was.
@@ -193,7 +193,7 @@ final class XStore {
     /// One page of the host: from the top (`after` nil) it takes the place
     /// of the newest posts, and the older pages read before stay (a post
     /// may be on screen); else it goes at the end.
-    private func take(_ page: PWXPosts, after seq: Int64?) {
+    private func take(_ page: BNXPosts, after seq: Int64?) {
         let read = page.posts.compactMap(PhoneXPost.init)
         if read.count < page.posts.count {
             ideasLog.error("\(page.posts.count - read.count, privacy: .public) posts of X do not read as posts")
@@ -237,7 +237,7 @@ final class XStore {
                 if IdeasStore.isOlderHost(error) {
                     olderHost = true
                 } else if error.code == .failedPrecondition {
-                    var signedOut = account ?? PWXAccount()
+                    var signedOut = account ?? BNXAccount()
                     signedOut.signedIn = false
                     account = signedOut
                 } else {
