@@ -115,7 +115,6 @@ async fn e2305_a_whole_talk_with_the_own_agent() {
                 ended = Some(end);
                 break;
             }
-            TalkOut::Event(_) => {}
         }
     }
     let _ = let_go.send(TalkLetGo::Stopped);

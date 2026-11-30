@@ -1039,12 +1039,30 @@ fn sentence_end(text: &str) -> Option<usize> {
     None
 }
 
-/// Text without tags such as `<reasoning_effort>` that leak into a reply;
-/// a tag still open at the end is left out too.
+/// Text without tags such as `<reasoning_effort>0</reasoning_effort>` that
+/// leak into a reply: a whole element goes, its content too; a lone tag, and
+/// a tag still open at the end, go as well.
 fn strip_tags(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+    let mut rest = text.to_string();
+    // Whole elements first: `<name ...>…</name>`.
+    let mut from = 0;
+    while let Some(open) = rest[from..].find('<').map(|at| from + at) {
+        let Some(close) = rest[open..].find('>').map(|at| open + at) else {
+            break;
+        };
+        let name: String = rest[open + 1..close]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        let end_tag = format!("</{name}>");
+        match (name.is_empty(), rest[close..].find(&end_tag)) {
+            (false, Some(at)) => rest.replace_range(open..close + at + end_tag.len(), ""),
+            _ => from = open + 1,
+        }
+    }
+    let mut out = String::with_capacity(rest.len());
     let mut inside = false;
-    for c in text.chars() {
+    for c in rest.chars() {
         match c {
             '<' => inside = true,
             '>' if inside => inside = false,
