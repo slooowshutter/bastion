@@ -1,0 +1,37 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tie-break rule, before and after</title><link rel="stylesheet" href="base.css"><script src="scheme.js"></script>
+<style>
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 500; color: var(--soft); font-size: 12.5px; padding: 0 10px 8px; }
+td { padding: 11px 10px; border-top: 1px solid var(--line); font-size: 15px; }
+td.rank { width: 56px; font-weight: 650; }
+td.steps { text-align: right; color: var(--soft); }
+.bad { color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); border-radius: 6px; }
+.good { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); border-radius: 6px; }
+h2 { font-size: 15px; margin: 0 0 14px; font-weight: 600; display: flex; gap: 8px; align-items: center; }
+.dot { width: 8px; height: 8px; border-radius: 50%; }
+.note { margin-top: 22px; color: var(--soft); max-width: 720px; }
+.note b { color: var(--ink); font-weight: 600; }
+</style></head><body>
+<h1>Tie-break rule, before and after</h1>
+<p class="sub">Fight 412, standings on 28 Nov. Same steps, two rules.</p>
+<div class="grid">
+  <div class="card"><h2><span class="dot" style="background:var(--red)"></span>Before</h2>
+    <table><tr><th>Rank</th><th>Member</th><th style="text-align:right">Steps</th></tr>
+      <tr><td class="rank">#1</td><td>Ana Silva</td><td class="steps">9,000</td></tr>
+      <tr><td class="rank">#1</td><td>Ben Okafor</td><td class="steps">9,000</td></tr>
+      <tr><td class="rank"><span class="bad">&nbsp;#2&nbsp;</span></td><td>Cleo Martin</td><td class="steps">8,400</td></tr>
+      <tr><td class="rank"><span class="bad">&nbsp;#3&nbsp;</span></td><td>Dev Patel</td><td class="steps">7,950</td></tr>
+      <tr><td class="rank"><span class="bad">&nbsp;#4&nbsp;</span></td><td>Eli Moreau</td><td class="steps">7,950</td></tr>
+    </table></div>
+  <div class="card"><h2><span class="dot" style="background:var(--green)"></span>After</h2>
+    <table><tr><th>Rank</th><th>Member</th><th style="text-align:right">Steps</th></tr>
+      <tr><td class="rank">#1</td><td>Ana Silva</td><td class="steps">9,000</td></tr>
+      <tr><td class="rank">#1</td><td>Ben Okafor</td><td class="steps">9,000</td></tr>
+      <tr><td class="rank"><span class="good">&nbsp;#3&nbsp;</span></td><td>Cleo Martin</td><td class="steps">8,400</td></tr>
+      <tr><td class="rank"><span class="good">&nbsp;#4&nbsp;</span></td><td>Dev Patel</td><td class="steps">7,950</td></tr>
+      <tr><td class="rank"><span class="good">&nbsp;#4&nbsp;</span></td><td>Eli Moreau</td><td class="steps">7,950</td></tr>
+    </table></div>
+</div>
+<p class="note"><b>Ties share a rank and the next rank skips</b>, so two people at 9,000 are both #1 and the next is #3. People with the same total sort by user id, so the order never moves between two loads.</p>
+</body></html>

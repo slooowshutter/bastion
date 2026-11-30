@@ -1,0 +1,10 @@
+/* The look every made-up artifact shares: system type, calm surfaces. Light or dark follows the system, or ?scheme= (scheme.js). */
+:root { color-scheme: light dark; --bg: light-dark(#f8f8f6, #161615); --card: light-dark(#ffffff, #1f1f1e); --ink: light-dark(#161615, #edecea); --soft: light-dark(#5f5e5a, #a9a8a4); --faint: light-dark(#8d8c86, #75746f); --line: light-dark(rgba(0,0,0,.08), rgba(255,255,255,.08)); --tint: light-dark(rgba(0,0,0,.035), rgba(255,255,255,.04)); --blue: light-dark(#2a78d6, #5b9be6); --green: light-dark(#1f9d55, #7bc58f); --amber: light-dark(#d98a2b, #f2a65a); --red: light-dark(#d0473f, #e5857b); }
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); -webkit-font-smoothing: antialiased; padding: 40px 48px; }
+h1 { font-size: 26px; letter-spacing: -.02em; margin: 0 0 4px; font-weight: 650; }
+.sub { color: var(--soft); margin: 0 0 28px; }
+.card { background: var(--card); border-radius: 14px; box-shadow: 0 0 0 1px var(--line); padding: 18px 20px; }
+.k { color: var(--soft); font-size: 12.5px; }
+.num { font-variant-numeric: tabular-nums; }
