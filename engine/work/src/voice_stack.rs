@@ -266,9 +266,8 @@ impl Engine {
             },
             languages: LANGUAGES.iter().map(ToString::to_string).collect(),
         };
-        let voice = self
-            .voice_setup(voice_id, &now)
-            .or_else(|| voice_providers::default_voice(&now).and_then(|id| self.voice_setup(&id, &now)))
+        let voice = voice_providers::voice_setup(voice_id, &now)
+            .or_else(|| voice_providers::default_voice(&now).and_then(|id| voice_providers::voice_setup(&id, &now)))
             .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_VOICE))?;
         let choices = voice_providers::brain_choices(&now);
         let brain_id = chosen(&settings.brain, &choices).unwrap_or(VOICE_DEFAULT_BRAIN).to_string();

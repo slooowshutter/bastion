@@ -132,6 +132,10 @@ private struct VaultShown: View {
                 }
                 .settingsRow(VaultPageRows.add, model: model)
             }
+            if found == nil, let hostID = facts.hostID, let app = model.app {
+                // Part 23: the providers of the voice agent, kept on the same host.
+                VaultVoiceProviders(model: model, feed: VoiceProvidersFeed.of(app), hostID: hostID, hostName: facts.hostName)
+            }
             if found == nil {
                 VaultNote(text: "Kept on \(facts.hostName). A key is never shown again.", tokens: tokens)
                     .padding(.top, VaultMetrics.noteTop - SettingsMetrics.rowPadding)
@@ -192,7 +196,7 @@ private struct VaultRowView<More: View>: View {
 }
 
 /// The mark of a row in its square.
-private struct VaultTile: View {
+struct VaultTile: View {
     let mark: VaultMark
     let tokens: StyleTokens
 
@@ -259,7 +263,7 @@ private struct VaultControls: View {
 
 /// A field of the web's look (`KeyField` and the name of a new key): a value never shows (`secure`), a name does.
 /// Return saves; Escape cancels.
-private struct VaultField: View {
+struct VaultField: View {
     @Binding var text: String
     let placeholder: String
     let label: String
@@ -324,7 +328,7 @@ private struct VaultQuestion: View {
 }
 
 /// What is on its way, with a spinner in the theme's colors.
-private struct VaultBusy: View {
+struct VaultBusy: View {
     let text: String
     let tokens: StyleTokens
 

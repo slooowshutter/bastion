@@ -20,6 +20,11 @@ use crate::voice_local::BrainEvent;
 /// Rounds of tool calls in one turn before the model must answer.
 const ROUNDS_MAX: usize = 8;
 
+/// Tool calls in one answer of the model, and the bytes of its words and of
+/// the arguments of one call: past them the turn fails.
+const CALLS_MAX: usize = 16;
+const TEXT_MAX_BYTES: usize = 64 * 1024;
+
 /// Where the model is and how to ask it.
 #[derive(Clone)]
 pub(crate) struct ChatSetup {
@@ -203,11 +208,17 @@ impl Turn {
                 }
                 let Some(delta) = event.pointer("/choices/0/delta") else { continue };
                 if let Some(words) = delta.get("content").and_then(Value::as_str).filter(|words| !words.is_empty()) {
+                    if text.len() + words.len() > TEXT_MAX_BYTES {
+                        return Err(format!("the answer is longer than {TEXT_MAX_BYTES} bytes"));
+                    }
                     text.push_str(words);
                     let _ = self.events.send(BrainEvent::Text(words.to_string()));
                 }
                 for part in delta.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
                     let index = part.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    if index >= CALLS_MAX {
+                        return Err(format!("more than {CALLS_MAX} tool calls in one answer"));
+                    }
                     if called.len() <= index {
                         called.resize(index + 1, Called::default());
                     }
@@ -219,6 +230,9 @@ impl Turn {
                         call.name.push_str(name);
                     }
                     if let Some(arguments) = part.pointer("/function/arguments").and_then(Value::as_str) {
+                        if call.arguments.len() + arguments.len() > TEXT_MAX_BYTES {
+                            return Err(format!("the arguments of a tool call are longer than {TEXT_MAX_BYTES} bytes"));
+                        }
                         call.arguments.push_str(arguments);
                     }
                 }

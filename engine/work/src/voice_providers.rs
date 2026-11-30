@@ -524,58 +524,72 @@ impl Engine {
         Ok(pb::VoiceList { voices })
     }
 
-    /// The voice of `voice_id`, with the providers of now. None: no provider
-    /// of now speaks it.
-    pub(crate) fn voice_setup(&self, voice_id: &str, now: &Providers) -> Option<VoiceSetup> {
-        if let Some(rest) = voice_id.strip_prefix(&format!("{OPENROUTER_ID}:")) {
-            let (model, voice) = rest.rsplit_once(':')?;
-            return Some(VoiceSetup::OpenRouter {
-                key: now.openrouter.clone()?,
-                model: model.to_string(),
-                voice: voice.to_string(),
-            });
-        }
-        if let Some(voice) = voice_id.strip_prefix(&format!("{ELEVENLABS_ID}:")) {
-            return Some(VoiceSetup::ElevenLabs {
-                key: now.elevenlabs.clone()?,
-                voice: voice.to_string(),
-            });
-        }
-        let name = voice_id.strip_prefix(&format!("{AZURE}:")).unwrap_or(voice_id);
-        let azure = now.azure.as_ref()?;
-        is_azure_voice(name).then(|| VoiceSetup::Azure {
-            site: SpeechSite::azure(&azure.region),
-            key: SpeechKey {
-                key: azure.key.clone(),
-                region: azure.region.clone(),
-            },
-            voice: name.to_string(),
-        })
-    }
-
     /// `preview_voice` (1.2): a few seconds of the voice.
     pub(crate) async fn preview_voice(&self, voice_id: &str) -> Result<pb::VoicePreview, EngineError> {
         let now = self.voice_providers_now();
-        let setup = self
-            .voice_setup(voice_id, &now)
-            .ok_or_else(|| EngineError::invalid("No provider with a key speaks this voice."))?;
+        let setup = voice_setup(voice_id, &now).ok_or_else(|| EngineError::invalid("No provider with a key speaks this voice."))?;
         let name = voice_id.rsplit([':', '-']).next().unwrap_or("Bastion");
         let french = voice_id.contains("fr-FR");
         let text = match french {
             true => "Bonjour. Réfléchissons à voix haute, et je retiens vos idées.".to_string(),
             false => format!("Hi, I'm {name}. Let's think out loud, and I'll keep your ideas."),
         };
-        let pcm = crate::voice_out::preview(setup, text)
-            .await
-            .map_err(|cause| EngineError::new(ErrorCode::ToolFailed, format!("The voice did not speak: {cause}")))?;
+        let pcm = crate::voice_out::preview(setup, text).await.map_err(|cause| {
+            tracing::warn!(cause, "a preview of a voice failed");
+            EngineError::new(
+                ErrorCode::ToolFailed,
+                format!("The voice did not speak: {}", bastion_core::text::head(&cause, 160)),
+            )
+        })?;
         Ok(pb::VoicePreview { pcm })
     }
+}
+
+/// The voice of `voice_id`, with the providers of now. None: no provider
+/// of now speaks it.
+pub(crate) fn voice_setup(voice_id: &str, now: &Providers) -> Option<VoiceSetup> {
+    if let Some(rest) = voice_id.strip_prefix(&format!("{OPENROUTER_ID}:")) {
+        let (model, voice) = rest.rsplit_once(':')?;
+        // Only the voices that the menu offers: the key is never used for another path.
+        if model != GEMINI_TTS || !GEMINI_VOICES.contains(&voice) {
+            return None;
+        }
+        return Some(VoiceSetup::OpenRouter {
+            key: now.openrouter.clone()?,
+            model: model.to_string(),
+            voice: voice.to_string(),
+        });
+    }
+    if let Some(voice) = voice_id.strip_prefix(&format!("{ELEVENLABS_ID}:")) {
+        // A voice of ElevenLabs is letters and digits: it goes in the path of a request.
+        if voice.is_empty() || voice.len() > 64 || !voice.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        return Some(VoiceSetup::ElevenLabs {
+            key: now.elevenlabs.clone()?,
+            voice: voice.to_string(),
+        });
+    }
+    let name = voice_id.strip_prefix(&format!("{AZURE}:")).unwrap_or(voice_id);
+    let azure = now.azure.as_ref()?;
+    is_azure_voice(name).then(|| VoiceSetup::Azure {
+        site: SpeechSite::azure(&azure.region),
+        key: SpeechKey {
+            key: azure.key.clone(),
+            region: azure.region.clone(),
+        },
+        voice: name.to_string(),
+    })
 }
 
 /// An Azure voice name, such as `en-US-Iris:MAI-Voice-2.1-Flash`.
 pub(crate) fn is_azure_voice(voice_id: &str) -> bool {
     let bytes = voice_id.as_bytes();
-    bytes.len() > 6 && bytes[2] == b'-' && bytes[5] == b'-' && voice_id.is_ascii()
+    bytes.len() > 6
+        && bytes.len() <= 100
+        && bytes[2] == b'-'
+        && bytes[5] == b'-'
+        && voice_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | ':' | '.'))
 }
 
 /// The voices of Azure for the menu: MAI-Voice 2.1 Flash and the HD ones, in
@@ -766,6 +780,24 @@ mod tests {
         assert!(chat_setup("claude-haiku-5-5", &all).is_none(), "Claude Code is no chat API");
         assert!(chat_setup("azure:not-deployed", &all).is_none());
         assert_eq!(default_voice(&all).as_deref(), Some("azure:en-US-Iris:MAI-Voice-2.1-Flash"));
+    }
+
+    #[test]
+    fn e2308_a_voice_is_only_one_that_its_provider_offers() {
+        let now = Providers {
+            azure: None,
+            openrouter: Some("test-openrouter".into()),
+            elevenlabs: Some("test-eleven".into()),
+        };
+        assert!(voice_setup("openrouter:google/gemini-3.8-flash-lite-tts:Kore", &now).is_some());
+        assert!(
+            voice_setup("openrouter:openai/gpt-6-sol:Kore", &now).is_none(),
+            "another model of OpenRouter"
+        );
+        assert!(voice_setup("openrouter:google/gemini-3.8-flash-lite-tts:Nobody", &now).is_none());
+        assert!(voice_setup("elevenlabs:56bWURjYFHyYyVf490Dp", &now).is_some());
+        assert!(voice_setup("elevenlabs:../../v1/user", &now).is_none(), "a path in the voice");
+        assert!(voice_setup("en-US-Iris:MAI-Voice-2.1-Flash", &now).is_none(), "no Azure provider");
     }
 
     #[test]

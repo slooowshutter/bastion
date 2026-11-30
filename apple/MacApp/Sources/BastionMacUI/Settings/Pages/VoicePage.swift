@@ -1,13 +1,15 @@
+import AVFoundation
 import AppKit
 import BastionKit
 import SwiftUI
 import os
 
-// Part 23 (CONTRACTS-23.md 1.1). The Voice page: for each server Mac, which
-// voice agent talks (Bastion's own, or ElevenLabs), its brain, its voice, the
-// language of its ears and its prompt. Everything is kept on the server Mac:
-// the page reads it with `read_voice_agent`, `read_voice_settings` and
-// `list_voices`, and each change is sent at once.
+// Part 23 (CONTRACTS-23.md section 1). The Voice page: for each server Mac,
+// the three slots of the voice agent of Talk, each from any provider with a
+// key in the Vault: the ears (speech to text), the brain, the voice (text to
+// speech, with ▶ to hear it). Then the prompt. Everything is kept on the
+// server Mac: the page reads it with `read_voice_agent`,
+// `read_voice_settings` and `list_voices`, and sends each change at once.
 
 private let voiceLogger = Logger(subsystem: "bastion", category: "settings.voice")
 
@@ -26,22 +28,20 @@ extension SettingsPage {
 
 /// The rows of the page for the window's search and the command bar ("Voice: Brain").
 enum VoicePageRows {
-    static let agent = "voice.agent"
+    static let ears = "voice.ears"
     static let brain = "voice.brain"
     static let voice = "voice.voice"
-    static let language = "voice.language"
     static let prompt = "voice.prompt"
-    static let note = "The voice agent of Talk, on each server Mac."
+    static let note = "Talk's voice agent, on each server Mac. The providers and their keys are in the Vault."
     static let rows = [
-        SettingsPage.Row(id: agent, label: "Voice agent", description: "Bastion's own, or ElevenLabs", keywords: "talk azure elevenlabs stack speech"),
-        SettingsPage.Row(id: brain, label: "Brain", description: "The Claude model that answers", keywords: "model haiku sonnet opus claude llm"),
-        SettingsPage.Row(id: voice, label: "Voice", description: "How the agent sounds", keywords: "tts text to speech mai iris"),
-        SettingsPage.Row(id: language, label: "Language", description: "What the ears listen for", keywords: "stt speech to text english french"),
+        SettingsPage.Row(id: ears, label: "Ears", description: "Speech to text", keywords: "stt speech to text transcription azure listen"),
+        SettingsPage.Row(id: brain, label: "Brain", description: "The model that answers", keywords: "model haiku sonnet opus claude openrouter azure llm"),
+        SettingsPage.Row(id: voice, label: "Voice", description: "Text to speech", keywords: "tts text to speech voice mai iris gemini elevenlabs preview"),
         SettingsPage.Row(id: prompt, label: "System prompt", description: "Who the agent is and how it talks", keywords: "prompt instructions persona"),
     ]
 }
 
-/// One server Mac's voice as the page holds it.
+/// One server Mac's voice agent as the page holds it.
 struct VoiceHostState: Equatable {
     var agent: BNVoiceAgent?
     var settings: BNVoiceSettings?
@@ -51,6 +51,9 @@ struct VoiceHostState: Equatable {
     var saving = false
     /// The last change that the host refused, said under the rows.
     var refused: String?
+    /// The voice being fetched for ▶, and the one that plays.
+    var previewing: String?
+    var playing: String?
 }
 
 @MainActor
@@ -61,6 +64,7 @@ final class VoiceFeed: ObservableObject {
 
     private let send: Send
     private weak var app: AppModel?
+    private var player: AVAudioPlayer?
     private static var feeds: [ObjectIdentifier: VoiceFeed] = [:]
 
     init(send: @escaping Send) {
@@ -108,29 +112,19 @@ final class VoiceFeed: ObservableObject {
             }
             self.change(hostID) { $0.reading = false }
         }
-        readSettings(hostID)
-        readVoices(hostID)
-    }
-
-    private func readSettings(_ hostID: String) {
         send(hostID, .readVoiceSettings(BNReadVoiceSettings())) { [weak self] answer in
-            guard let self else { return }
             if case .success(.voiceSettings(let settings)) = answer {
-                self.change(hostID) { $0.settings = settings }
+                self?.change(hostID) { $0.settings = settings }
             } else if case .failure(let failure) = answer {
                 voiceLogger.error("the voice settings of a host were not read: \(failure.text, privacy: .public)")
             }
         }
-    }
-
-    private func readVoices(_ hostID: String) {
         send(hostID, .listVoices(BNListVoices())) { [weak self] answer in
-            guard let self else { return }
             switch answer {
-            case .success(.voices(let list)): self.change(hostID) { $0.voices = list.voices }
+            case .success(.voices(let list)): self?.change(hostID) { $0.voices = list.voices }
             case .failure(let failure):
                 voiceLogger.error("the voices of a host were not listed: \(failure.text, privacy: .public)")
-                self.change(hostID) { $0.voices = [] }
+                self?.change(hostID) { $0.voices = [] }
             case .success: break
             }
         }
@@ -140,7 +134,6 @@ final class VoiceFeed: ObservableObject {
     func setAgent(_ hostID: String, _ edit: (inout BNSetVoiceAgent) -> Void) {
         var ask = BNSetVoiceAgent()
         edit(&ask)
-        let stackChanges = ask.hasStack
         change(hostID) {
             $0.saving = true
             $0.refused = nil
@@ -148,13 +141,7 @@ final class VoiceFeed: ObservableObject {
         send(hostID, .setVoiceAgent(ask)) { [weak self] answer in
             guard let self else { return }
             switch answer {
-            case .success(.voiceAgent(let agent)):
-                self.change(hostID) { $0.agent = agent }
-                // The other agent speaks with other voices.
-                if stackChanges {
-                    self.readSettings(hostID)
-                    self.readVoices(hostID)
-                }
+            case .success(.voiceAgent(let agent)): self.change(hostID) { $0.agent = agent }
             case .success: self.change(hostID) { $0.refused = DashboardCommandFailure.unexpected.text }
             case .failure(let failure): self.change(hostID) { $0.refused = failure.text }
             }
@@ -180,30 +167,72 @@ final class VoiceFeed: ObservableObject {
         }
     }
 
+    /// ▶: the host says a sentence with the voice, and this Mac plays it. A second ▶ stops it.
+    func preview(_ hostID: String, voiceID: String) {
+        if state(hostID).playing == voiceID {
+            player?.stop()
+            change(hostID) { $0.playing = nil }
+            return
+        }
+        var ask = BNPreviewVoice()
+        ask.voiceID = voiceID
+        change(hostID) {
+            $0.previewing = voiceID
+            $0.refused = nil
+        }
+        send(hostID, .previewVoice(ask)) { [weak self] answer in
+            guard let self else { return }
+            self.change(hostID) { $0.previewing = nil }
+            switch answer {
+            case .success(.voicePreview(let preview)): self.play(preview.pcm, hostID: hostID, voiceID: voiceID)
+            case .success: self.change(hostID) { $0.refused = DashboardCommandFailure.unexpected.text }
+            case .failure(let failure): self.change(hostID) { $0.refused = failure.text }
+            }
+        }
+    }
+
+    private func play(_ pcm: Data, hostID: String, voiceID: String) {
+        do {
+            player?.stop()
+            let player = try AVAudioPlayer(data: Self.wave(pcm))
+            self.player = player
+            player.play()
+            change(hostID) { $0.playing = voiceID }
+            let seconds = player.duration
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(seconds))
+                self?.change(hostID) { if $0.playing == voiceID { $0.playing = nil } }
+            }
+        } catch {
+            voiceLogger.error("a preview of a voice did not play: \(error.localizedDescription, privacy: .public)")
+            change(hostID) { $0.refused = "The preview did not play: \(error.localizedDescription)" }
+        }
+    }
+
+    /// 16 kHz 16-bit mono PCM in a WAV file, as `AVAudioPlayer` takes it.
+    static func wave(_ pcm: Data) -> Data {
+        var data = Data()
+        func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        data.append(contentsOf: Array("RIFF".utf8))
+        put(UInt32(36 + pcm.count))
+        data.append(contentsOf: Array("WAVEfmt ".utf8))
+        put(UInt32(16))
+        put(UInt16(1))
+        put(UInt16(1))
+        put(UInt32(16_000))
+        put(UInt32(32_000))
+        put(UInt16(2))
+        put(UInt16(16))
+        data.append(contentsOf: Array("data".utf8))
+        put(UInt32(pcm.count))
+        data.append(pcm)
+        return data
+    }
+
     private func change(_ hostID: String, _ edit: (inout VoiceHostState) -> Void) {
         var state = self.state(hostID)
         edit(&state)
         if states[hostID] != state { states[hostID] = state }
-    }
-}
-
-/// The names of the brains, as Claude Code names them.
-enum VoiceWords {
-    static func brain(_ id: String) -> String {
-        switch id {
-        case "claude-haiku-5-5": "Haiku 5.5, fastest"
-        case "claude-sonnet-5-5": "Sonnet 5.5"
-        case "claude-opus-5-5": "Opus 5.5, slowest"
-        default: id
-        }
-    }
-
-    static func language(_ id: String) -> String {
-        switch id {
-        case "en-US": "English"
-        case "fr-FR": "Français"
-        default: id
-        }
     }
 }
 
@@ -238,6 +267,7 @@ private struct VoiceHosts: View {
         }
         .onAppear {
             machines.watch(true)
+            // Each time the page shows: a provider added in the Vault brings new choices.
             for host in servers where host.connection == .ready { feed.read(host.id) }
         }
         .onDisappear { machines.watch(false) }
@@ -247,7 +277,7 @@ private struct VoiceHosts: View {
     }
 }
 
-/// One server Mac: its heading, then the rows of its voice agent.
+/// One server Mac: its heading, then its three slots and its prompt.
 struct VoiceHostPart: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject var feed: VoiceFeed
@@ -277,7 +307,7 @@ struct VoiceHostPart: View {
             } else if let error = state.error {
                 HStack(spacing: SettingsMetrics.buttonSpacing) {
                     VoiceLine(text: "The voice agent of \(name) was not read: \(error)", color: AgentsMetrics.red(tokens), tokens: tokens)
-                    VoiceButton(tokens: tokens, title: "Try again", on: !state.reading) { feed.read(hostID) }
+                    AgentsButton(title: "Try again", isEnabled: !state.reading, tokens: tokens) { feed.read(hostID) }
                 }
             } else {
                 VoiceLine(text: "Reading the voice agent of \(name)…", color: Color(tokens.soft), tokens: tokens)
@@ -295,95 +325,178 @@ private struct VoiceRows: View {
 
     var body: some View {
         let tokens = model.tokens
-        let own = agent.stack == "bastion"
         VStack(alignment: .leading, spacing: 0) {
-            VoiceRow(
-                tokens: tokens, label: "Voice agent",
-                description: own
-                    ? "Bastion's own: Azure Speech hears and speaks, Claude Code thinks on this Mac's plan. About $0.02 a minute."
-                    : "ElevenLabs' agent, paid with ElevenLabs credits."
-            ) {
-                SegmentedControl(
-                    choices: [ThemeChoice(value: "bastion", label: "Bastion"), ThemeChoice(value: "elevenlabs", label: "ElevenLabs")],
-                    value: agent.stack, label: "Voice agent", tokens: tokens
-                ) { stack in feed.setAgent(hostID) { $0.stack = stack } }
-            }
-            .settingsRow(VoicePageRows.agent, model: model)
-            if own && !agent.azureKey {
+            if !agent.problem.isEmpty {
                 HStack(spacing: SettingsMetrics.buttonSpacing) {
-                    VoiceLine(
-                        text: "Add your Azure Speech key in the Vault, as a key named “Azure Speech”. Until then Talk cannot start.",
-                        color: AgentsMetrics.red(tokens), tokens: tokens)
-                    VoiceButton(tokens: tokens, title: "Open the Vault", on: true) { model.show(page: .vault, row: nil) }
+                    VoiceLine(text: agent.problem, color: AgentsMetrics.red(tokens), tokens: tokens)
+                    Spacer(minLength: 0)
+                    AgentsButton(title: "Open the Vault", tokens: tokens) { model.show(page: .vault, row: nil) }
                 }
+                .padding(.bottom, SettingsMetrics.rowPadding / 2)
             }
+
+            VoiceRow(tokens: tokens, label: "Ears", description: note(of: agent.ears, in: agent.earsChoices, none: "Speech to text. Add Microsoft Azure in the Vault.")) {
+                VoiceMenu(
+                    items: agent.earsChoices.map { VoiceMenu.Item(id: $0.id, label: $0.label, group: $0.group) },
+                    value: agent.ears, label: "Ears", empty: "No provider", tokens: tokens
+                ) { ears in feed.setAgent(hostID) { $0.ears = ears } }
+            }
+            .settingsRow(VoicePageRows.ears, model: model)
             VoiceDivider(tokens: tokens)
 
-            VoiceRow(
-                tokens: tokens, label: "Brain",
-                description: own
-                    ? "The Claude model that answers. Haiku starts talking in about 1 s, Sonnet in about 2.5 s."
-                    : "ElevenLabs runs its own model: choose Bastion to pick one."
-            ) {
-                MenuField(
-                    choices: agent.brains.map { ThemeChoice(value: $0, label: VoiceWords.brain($0)) },
-                    value: agent.brain, label: "Brain", tokens: tokens
+            VoiceRow(tokens: tokens, label: "Brain", description: note(of: agent.brain, in: agent.brainChoices, none: "The model that answers.")) {
+                VoiceMenu(
+                    items: agent.brainChoices.map { VoiceMenu.Item(id: $0.id, label: $0.label, group: $0.group) },
+                    value: agent.brain, label: "Brain", empty: "No brain", tokens: tokens
                 ) { brain in feed.setAgent(hostID) { $0.brain = brain } }
-                .disabled(!own)
-                .opacity(own ? 1 : SettingsMetrics.offAlpha)
             }
             .settingsRow(VoicePageRows.brain, model: model)
             VoiceDivider(tokens: tokens)
 
-            VoiceRow(tokens: tokens, label: "Voice", description: voiceDescription(own: own)) {
-                MenuField(choices: voiceChoices, value: state.settings?.voiceID ?? "", label: "Voice", tokens: tokens) { id in
-                    if let voice = state.voices.first(where: { $0.voiceID == id }) { feed.setVoice(hostID, voice) }
+            VoiceRow(tokens: tokens, label: "Voice", description: voiceNote) {
+                HStack(spacing: SettingsMetrics.buttonSpacing) {
+                    let current = state.settings?.voiceID ?? ""
+                    VoicePlayButton(
+                        playing: state.playing == current, waiting: state.previewing == current, isEnabled: !current.isEmpty && !state.voices.isEmpty,
+                        tokens: tokens
+                    ) { feed.preview(hostID, voiceID: current) }
+                    VoiceMenu(
+                        items: voiceItems, value: current, label: "Voice", empty: "No voice", tokens: tokens
+                    ) { id in
+                        if let voice = state.voices.first(where: { $0.voiceID == id }) { feed.setVoice(hostID, voice) }
+                    }
                 }
-                .disabled(state.voices.isEmpty)
-                .opacity(state.voices.isEmpty ? SettingsMetrics.offAlpha : 1)
             }
             .settingsRow(VoicePageRows.voice, model: model)
             VoiceDivider(tokens: tokens)
 
-            VoiceRow(
-                tokens: tokens, label: "Language",
-                description: own ? "The language the ears listen for. The brain answers in it." : "ElevenLabs hears every language by itself."
-            ) {
-                SegmentedControl(
-                    choices: agent.languages.map { ThemeChoice(value: $0, label: VoiceWords.language($0)) },
-                    value: agent.language, label: "Language", tokens: tokens
-                ) { language in feed.setAgent(hostID) { $0.language = language } }
-                .disabled(!own)
-                .opacity(own ? 1 : SettingsMetrics.offAlpha)
-            }
-            .settingsRow(VoicePageRows.language, model: model)
-            VoiceDivider(tokens: tokens)
-
-            VoicePromptRow(feed: feed, hostID: hostID, agent: agent, own: own, tokens: tokens)
+            VoicePromptRow(feed: feed, hostID: hostID, agent: agent, tokens: tokens)
                 .settingsRow(VoicePageRows.prompt, model: model)
 
             if let refused = state.refused {
-                VoiceLine(text: "Not saved: \(refused)", color: AgentsMetrics.red(tokens), tokens: tokens)
+                VoiceLine(text: "Not done: \(refused)", color: AgentsMetrics.red(tokens), tokens: tokens)
             }
             VoiceLine(
-                text: "A change applies to the next talk. A talk that runs keeps what it started with.",
+                text: "A change applies to the next talk. English and French are both heard: the agent answers in the one you speak.",
                 color: Color(tokens.soft), tokens: tokens
             )
             .padding(.top, NetworkMetrics.footTop - SettingsMetrics.rowSpacing)
         }
     }
 
-    private var voiceChoices: [ThemeChoice] {
-        var choices = state.voices.map { ThemeChoice(value: $0.voiceID, label: $0.description_p.isEmpty ? $0.name : "\($0.name), \($0.description_p)") }
-        if let settings = state.settings, !choices.contains(where: { $0.value == settings.voiceID }) {
-            choices.insert(ThemeChoice(value: settings.voiceID, label: settings.voiceName), at: 0)
-        }
-        return choices
+    /// The note of the chosen item: how fast and how dear, with its provider.
+    private func note(of id: String, in choices: [BNVoiceChoice], none: String) -> String {
+        guard let choice = choices.first(where: { $0.id == id }) else { return none }
+        return choice.note.isEmpty ? choice.group : "\(choice.group): \(choice.note)."
     }
 
-    private func voiceDescription(own: Bool) -> String {
-        if state.voices.isEmpty { return own ? "The voices come from Azure Speech once its key is in the Vault." : "The voices of your ElevenLabs account." }
-        return own ? "Microsoft's voices on Azure. The MAI-Voice voices start fastest." : "The voices of your ElevenLabs account."
+    private var voiceItems: [VoiceMenu.Item] {
+        var items = state.voices.map { voice in
+            VoiceMenu.Item(id: voice.voiceID, label: voice.description_p.isEmpty ? voice.name : "\(voice.name), \(voice.description_p)", group: voice.group)
+        }
+        if let settings = state.settings, !settings.voiceID.isEmpty, !items.contains(where: { $0.id == settings.voiceID }) {
+            items.insert(VoiceMenu.Item(id: settings.voiceID, label: settings.voiceName, group: "Now"), at: 0)
+        }
+        return items
+    }
+
+    private var voiceNote: String {
+        guard let voice = state.voices.first(where: { $0.voiceID == state.settings?.voiceID }) else {
+            return state.voices.isEmpty ? "Text to speech. Add a provider in the Vault." : "Text to speech. ▶ plays it."
+        }
+        return voice.note.isEmpty ? "\(voice.group). ▶ plays it." : "\(voice.group): \(voice.note). ▶ plays it."
+    }
+}
+
+/// A menu of items under the heading of their provider, drawn as `MenuField`.
+struct VoiceMenu: View {
+    struct Item: Hashable {
+        let id: String
+        let label: String
+        let group: String
+    }
+
+    let items: [Item]
+    let value: String
+    let label: String
+    let empty: String
+    let tokens: StyleTokens
+    let onChange: (String) -> Void
+
+    var body: some View {
+        let chosen = items.first { $0.id == value }?.label ?? (items.isEmpty ? empty : value)
+        var groups: [String] = []
+        for item in items where !groups.contains(item.group) { groups.append(item.group) }
+        return Menu {
+            ForEach(groups, id: \.self) { group in
+                Section(group) {
+                    ForEach(items.filter { $0.group == group }, id: \.id) { item in
+                        Button {
+                            onChange(item.id)
+                        } label: {
+                            if item.id == value { Label(item.label, systemImage: "checkmark") } else { Text(item.label) }
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: SettingsMetrics.menuSpacing) {
+                Text(chosen)
+                    .font(tokens.ui(SettingsMetrics.menuFont))
+                    .foregroundStyle(Color(tokens.text))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                SettingsGlyph.chevronsUpDown.view(size: SettingsMetrics.menuGlyph, color: Color(tokens.soft))
+            }
+            .padding(.leading, SettingsMetrics.menuLeading)
+            .padding(.trailing, SettingsMetrics.menuTrailing)
+            .frame(width: 300, height: SettingsMetrics.menuHeight)
+            .background(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius).fill(Color(tokens.text, alpha: SettingsMetrics.menuAlpha)))
+            .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(items.isEmpty)
+        .opacity(items.isEmpty ? SettingsMetrics.offAlpha : 1)
+        .accessibilityLabel("\(label): \(chosen)")
+    }
+}
+
+/// ▶ of the chosen voice: a spinner while the host makes the sound, ■ while it plays.
+private struct VoicePlayButton: View {
+    let playing: Bool
+    let waiting: Bool
+    let isEnabled: Bool
+    let tokens: StyleTokens
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if waiting {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: playing ? "stop.fill" : "play.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(tokens.text))
+                }
+            }
+            .frame(width: SettingsMetrics.menuHeight, height: SettingsMetrics.menuHeight)
+            .background(
+                RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius)
+                    .fill(Color(tokens.text, alpha: hovered && isEnabled ? AgentsMetrics.buttonHoverAlpha : AgentsMetrics.buttonAlpha)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled || waiting)
+        .opacity(isEnabled ? 1 : SettingsMetrics.offAlpha)
+        .onHover { hovered = $0 }
+        .help(playing ? "Stop" : "Hear this voice")
+        .accessibilityLabel(playing ? "Stop the preview" : "Hear this voice")
     }
 }
 
@@ -392,7 +505,6 @@ private struct VoicePromptRow: View {
     @ObservedObject var feed: VoiceFeed
     let hostID: String
     let agent: BNVoiceAgent
-    let own: Bool
     let tokens: StyleTokens
     @State private var draft = ""
     @State private var loaded: String?
@@ -413,22 +525,21 @@ private struct VoicePromptRow: View {
                             .padding(.horizontal, 6)
                             .background(RoundedRectangle(cornerRadius: 4).fill(tokens.tintShade))
                     }
-                    Text(
-                        own
-                            ? "Who the agent is and how it talks. Bastion adds its rules for taking turns after it."
-                            : "Used by Bastion's own agent. ElevenLabs keeps the prompt of deploy/voice-agent/agent.json."
-                    )
-                    .foregroundStyle(Color(tokens.soft))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .text(tokens, SettingsMetrics.descriptionFont)
-                    .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
-                    .padding(.top, SettingsMetrics.descriptionGap)
+                    Text("Who the agent is and how it talks, whatever the brain. Bastion adds its rules for taking turns after it.")
+                        .foregroundStyle(Color(tokens.soft))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .text(tokens, SettingsMetrics.descriptionFont)
+                        .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
+                        .padding(.top, SettingsMetrics.descriptionGap)
                 }
                 Spacer(minLength: 0)
-                VoiceButton(tokens: tokens, title: "Back to the default", on: !agent.prompt.isEmpty) {
+                AgentsButton(title: "Back to the default", isEnabled: !agent.prompt.isEmpty, tokens: tokens) {
                     feed.setAgent(hostID) { $0.prompt = "" }
                 }
-                VoiceButton(tokens: tokens, title: "Save", on: draft != stored && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                AgentsButton(
+                    title: "Save", kind: .main, isEnabled: draft != stored && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    tokens: tokens
+                ) {
                     let text = draft
                     feed.setAgent(hostID) { $0.prompt = text }
                 }
@@ -502,33 +613,5 @@ private struct VoiceLine: View {
             .fixedSize(horizontal: false, vertical: true)
             .text(tokens, SettingsMetrics.descriptionFont)
             .padding(.vertical, SettingsMetrics.rowPadding / 2)
-    }
-}
-
-/// The web's `Button`: white at 0.08, at 0.12 under the pointer.
-private struct VoiceButton: View {
-    let tokens: StyleTokens
-    let title: String
-    let on: Bool
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(tokens.ui(MachinesMetrics.buttonFont))
-                .foregroundStyle(Color(tokens.text))
-                .lineLimit(1)
-                .padding(.horizontal, SettingsMetrics.buttonPadding)
-                .frame(height: SettingsMetrics.buttonHeight)
-                .background(
-                    RoundedRectangle(cornerRadius: SettingsMetrics.buttonRadius)
-                        .fill(Color(SettingsMetrics.white, alpha: hovered && on ? MachinesMetrics.buttonHoverAlpha : MachinesMetrics.buttonAlpha)))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!on)
-        .opacity(on ? 1 : SettingsMetrics.offAlpha)
-        .onHover { hovered = $0 }
     }
 }

@@ -106,7 +106,10 @@ async fn post(url: &str, headers: &[(&str, &str)], body: Vec<u8>) -> Result<Stre
     if answer.status != 200 {
         let status = answer.status;
         let said = answer.rest(2_000).await.unwrap_or_default();
-        return Err(format!("HTTP {status}: {}", String::from_utf8_lossy(&said).trim()));
+        return Err(format!(
+            "HTTP {status}: {}",
+            bastion_core::text::head(String::from_utf8_lossy(&said).trim(), 300)
+        ));
     }
     Ok(answer)
 }

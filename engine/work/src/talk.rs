@@ -822,7 +822,7 @@ impl Engine {
         // of a provider of now; one that none speaks reads as the default.
         if self.own_agent_talks() {
             let now = self.voice_providers_now();
-            if self.voice_setup(&settings.voice_id, &now).is_none()
+            if crate::voice_providers::voice_setup(&settings.voice_id, &now).is_none()
                 && let Some(voice) = crate::voice_providers::default_voice(&now)
             {
                 settings.voice_name = match voice.ends_with(VOICE_DEFAULT_AZURE_VOICE) {
