@@ -4087,7 +4087,7 @@ Idea only, no build. It reopens decision 3 of 52.6 (pair review off by default),
    - **The same model, with an attacker's prompt.** Claude attacks Claude's work, or Codex attacks Codex's. Most of an agent's bias toward its own work comes from reading its own reasoning, and a fresh context with another goal removes it. It needs one login only, and it is how the Claude Code team works: Claude writes and Claude reviews (52).
    - **Both**, each without seeing the other. The findings are merged and duplicates dropped. A finding that both raise ranks first.
 
-   When the builder used both vendors (20), the attacker is the one that wrote less of the diff.
+   When the builder used both vendors (20), the attacker is the one that wrote less of the diff. The attacker runs with the Attacker profile of 103.3.1: a vendor's security model (GPT-6 Cyber, Claude on Red Team Access) when the account has one.
 3. **The attacker's prompt.** One prompt with four angles: the approach (is this the right design, what does it assume: the framing of `/codex:adversarial-review`), the breaker (the input, the state or the step that makes it fail), the spec (does it do what the owner asked, word by word, as 101.3), and safety (secrets, tokens, deletion, as 7.2). Split into four attackers in parallel, one angle each, only when the score shows that four find more than one.
 4. **A fresh context, read only.** The attacker gets the diff against the base branch, the task, and the project's `REVIEW.md` read from the main branch (52.3). Not the builder's chat. It changes no code in the workspace. It may write a test or run a command in a scratch copy, to prove a finding.
 5. **Proof, or it is an opinion.** Each finding comes with a failing test, a command and its output, or a screenshot, and a tag: Important, Nit or Pre-existing (52.1). A finding with no proof shows as "opinion" and blocks nothing. This is the answer to the article of 52: a second reviewer is worse when it adds noise, and proof is what keeps the noise out.
@@ -10596,6 +10596,57 @@ Suggestions, from the ideas of 7.1. The owner changes or deletes any of them. On
 | **Database, read only** | The default | Auto | Supabase on its staging connection, `read_only=true`. The data browser read only (12) | None |
 | **Quick** | Haiku 5.5, or fast mode | Auto | As Normal | None |
 | **Night shift** | Opus 5.5, high | Auto within the sandbox. What 7.3 marks "Asks" waits for the morning on "Needs you" (30) | As Normal | All |
+| **Security review** | Codex on GPT-6 Sol with Daybreak Blue, or Claude Code, Opus 5.5, on an account with Defense Access (103.3.1) | Auto: it can change nothing anyway | Reads, `git diff`, `git log`, the tests and the dependency audits (`cargo audit`, `npm audit`). `Edit` and `Write` Deny. Network off. Every MCP server off | `security-review` |
+| **Attacker** | Codex on GPT-6 Cyber with Daybreak Red, or Claude Code, Opus 5.5, on an account with Red Team Access (103.3.1) | Auto inside its scratch copy | A scratch copy of the workspace (33.1, point 4). Network only to the targets that the profile names: localhost, a staging address. Never production | None |
+
+The last two are for security work, with the security models of each vendor: 103.3.1.
+
+### 103.3.1 Security profiles, with the security models of each vendor (30 Nov)
+
+Asked by the owner on 30 Nov, by voice (`notes/2026-11-30-owner-notes-security-profiles.md`, cy-1), in the owner's words:
+
+> Hey, can you add inside the to-do that NGDM can propose also some profiles like security or something? Because, like, you know, we already talk about profile, which model, which tool, which permission do you give it. But then we also have, you know, like security agent like GPT-6, Cyber, or something like this. We should recommend those for building the security agent or the adversarial, or the adversarial model for security and stuff like that. Can you add this inside the to-do, please?
+
+"NGDM" is read as Bastion, which proposes the profiles of 103.3.
+
+**What he asked.** Bastion proposes profiles for security work as well as the general ones, and each one recommends the vendor's security model where one exists: a security agent that looks for holes, and the attacker of an adversarial review (33.1).
+
+**What the vendors offer, read on 30 Nov.** Both check who you are first, and both have a tier to defend and a tier to attack.
+
+| | OpenAI: Daybreak (Trusted Access for Cyber) | Anthropic: Cyber Verification Program |
+|---|---|---|
+| To defend | **Daybreak Blue**: fewer refusals on the usual models (GPT-5.5, GPT-5.6 Sol, GPT-6 Sol, GPT-6 Luna), for a security review of code, triage, detection, incident response, malware analysis and checking a patch. Open to one person: a paid plan, Advanced Account Security and a FIDO2 key, applied for at chatgpt.com/cyber. "Approval is not automatic" | **Defense Access**: incident response, malware analysis, finding and checking a hole. For verified organizations, an answer "within a few days" |
+| To attack | **Daybreak Red**: proof-of-concept exploits, chains of exploits, pentests and red teams. Organizations only. It adds the models **GPT-5.6 Cyber**, and **GPT-6 Cyber** (`gpt-6-cyber`) with a second approval | **Red Team Access**: authorized pentests and simulated attacks, for the red teams of companies, governments and testing firms, not one researcher alone. **Specialized Access** above it, for power grids and the like |
+| The models | Separate models in Red. `gpt-5.5-cyber-preview` leaves the API on 1 Feb 2027 | Opus 5.5, Sonnet 5.5 and Claude Mythos 5.1, with the safeguards set by the tier. No separate model ID found |
+| How an agent gets it | Codex CLI 0.163.0 and later: `/daybreak` in a chat, or `daybreak=true` in its config. The Codex app has a toggle, off by default. The API: `access_programs.cyber` set to `daybreak_blue`, `daybreak_red` or `standard` | Through the verified organization's account on the Claude Platform, Vertex AI or Microsoft Foundry. Whether a Claude Code login gets the same is not said: to check before the build |
+
+So today only Daybreak Blue is open to the owner alone. Daybreak Red, GPT-6 Cyber and both of Anthropic's tiers need an organization.
+
+**The two profiles, in detail** (the rows of 103.3):
+
+| | Security review | Attacker |
+|---|---|---|
+| Its job | Read a workspace or a repository and find the holes: secrets, logins and sessions, injection, the dependencies, what an agent may reach. To defend | The attacker seat of 33.1, and a pentest of the owner's own app on staging. To break |
+| Recommended | Codex on GPT-6 Sol with Daybreak Blue. The other vendor: Claude Code, Opus 5.5, on a Defense Access account | Codex on GPT-6 Cyber with Daybreak Red. The other vendor: Claude Code, Opus 5.5 or Mythos 5.1, on a Red Team Access account |
+| With no access | The same model with no program. The chip says "No Daybreak: it refuses more" | The model of Security review with the attacker's prompt of 33.1, point 3: what 33.1 already does |
+| Its reach | Read only, network off | A scratch copy. Network only to its targets |
+| What it gives back | Each hole with its proof (a command and its output, or a failing test), on "Needs you" (30) | The same, as the findings of 33.1, point 5 |
+
+**Rules, beside those of 103.6.**
+
+- **Bastion recommends, and never pretends.** A recommended model shows only when it is in the host's list (`list_models`, 103.1). When the account is not in the program, the profile says so, with the link to apply, and runs on its fallback with the chip marked. Never a silent swap (103.6, "A model that is gone is said").
+- **The owner applies, not Bastion.** Both programs check a person or a company, and OpenAI asks for a hardware key. Bastion shows the link and what each tier needs, and never fills in the form.
+- **The targets are a list in the profile.** The attack tiers allow work only on what you own or may test. The Attacker profile names its targets: the workspace, localhost, a staging address. The engine refuses the network outside them. Production is never a target unless the owner adds it, and then each request is Ask. Only the owner adds a target (103.6: an agent never changes its own profile).
+- **The account goes with the profile.** The access belongs to one login (Settings → Account, 79.8). So these profiles pin that account, and "Automatic" never moves their chat to an account without the access.
+- **Every call of an Attacker chat stays in the log of 7.3, with its target.** It is the proof of what was tested, and on which system.
+
+**Open questions, each with a proposal.**
+
+1. Apply for Daybreak Blue now, on the owner's own account? Proposed: yes. It is the only tier open to one person, and it makes Security review stronger today.
+2. Daybreak Red, GPT-6 Cyber and Anthropic's tiers need an organization. Apply as a company? Proposed: later, when the score of 33.1 shows the attacker seat refusing or missing what a security model would find.
+3. A separate security review before each merge, or a part of 33.1? Proposed: a part of 33.1. Its safety angle (point 3) runs with the Security review profile, and its attacker with the Attacker profile.
+
+Sources, read on 30 Nov: [OpenAI Daybreak, Trusted Access for Cyber](https://help.openai.com/en/articles/20001258-openai-daybreak-trusted-access-for-cyber-overview), [OpenAI, GPT-5.5 and GPT-5.5-Cyber](https://openai.com/index/gpt-5-5-with-trusted-access-for-cyber/), [Help Net Security, Anthropic's Cyber Verification Program, 7 Oct 2026](https://www.helpnetsecurity.com/2026/10/07/anthropic-expands-cyber-verification-program/), [Anthropic, Project Glasswing](https://www.anthropic.com/glasswing). Anthropic's own announcement of the three tiers was not read.
 
 ### 103.4 Where the owner makes and picks one
 
@@ -10671,7 +10722,7 @@ Sources: [Claude Code sub-agents](https://code.claude.com/docs/en/sub-agents), [
 
 ### 103.9 Status
 
-Idea only. Not started. Not in PLAN.md. What exists: the tool switches, the hub, the engine's card and the sub-agents editor of part 4, the model picker of part 5. Not merged: the default model (PR #120), Auto by default and "What each agent loads" (PR #129). No profile, no page and no check.
+Idea only. Not started. Not in PLAN.md. What exists: the tool switches, the hub, the engine's card and the sub-agents editor of part 4, the model picker of part 5. Not merged: the default model (PR #120), Auto by default and "What each agent loads" (PR #129). No profile, no page and no check. Added 30 Nov: the security profiles of 103.3.1, idea only.
 
 ## 105. Ask about a part of an answer: highlight it, and a small side chat answers next to it, with nothing sent in the chat (25 Nov)
 
@@ -10802,3 +10853,4 @@ Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 
 - Idea added 25 Nov, idea only and not started: 105, ask about a part of an answer: the owner highlights words in an answer, and a small side chat answers next to them, from a fork of the chat with no tools, with nothing sent in the chat. Not in PLAN.md. 103 is PR #130 and 104 was this list, so it took 105. 105 points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19. One sentence in 82.4 points at 105. "Still to do for this list" moved from 104 to 106.
 - Idea added 22 Nov, agreed and built 22 to 23 Nov (part 12, PR #129): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6.
 - Idea added 25 Nov, idea only and not started: 33.1, an adversarial review of every workspace by the other vendor, by the same model with an attacker's prompt, or both, in a fresh context, with proof for each finding, three rounds, then "Needs you". It reopens decision 3 of 52.6 and proposes "observe" by default for 2 weeks, then the score decides per project. Not in PLAN.md. A subsection of 33, so no new number. 33.1 points at 7.2, 8, 20, 23, 30, 49 C, 52, 52.1, 52.3, 52.4, 96, 99 and 101.3. One sentence after the table of 52.6 points at 33.1.
+- Idea added 30 Nov, idea only and not started: 103.3.1, security profiles that Bastion proposes, Security review and Attacker, each recommending the vendor's security model where the account has access (OpenAI's Daybreak Blue and Red with GPT-6 Cyber, Anthropic's Cyber Verification Program), with a fallback said on the chip, targets named in the profile, and the account pinned. Not in PLAN.md. A subsection of 103, so no new number. Two rows in the table of 103.3 and one sentence in 33.1, point 2, point at it.
