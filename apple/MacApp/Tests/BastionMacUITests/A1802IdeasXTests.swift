@@ -80,16 +80,16 @@ func isListIdeasA1802(_ body: BNCommand.OneOf_Body) -> Bool { if case .listIdeas
 func isReadXMedia(_ body: BNCommand.OneOf_Body) -> Bool { if case .readXMedia = body { true } else { false } }
 
 /// A post as a host lists it: its JSON, when it was saved, its order, its folders, its media in `state`.
-func a1802Post(_ json: String, savedMinutesAgo: Int64, seq: Int64, folders: [String] = [], media state: String = "stored") -> PWXPost {
+func a1802Post(_ json: String, savedMinutesAgo: Int64, seq: Int64, folders: [String] = [], media state: String = "stored") -> BNXPost {
     let content = XPostContent(json: json)
-    var post = PWXPost()
+    var post = BNXPost()
     post.postID = content?.id ?? ""
     post.json = json
     post.savedMs = a1802NowMs - savedMinutesAgo * 60_000
     post.seq = seq
     post.folderIds = folders
     post.media = (content?.media ?? []).map { medium in
-        var stored = PWXMedia()
+        var stored = BNXMedia()
         stored.mediaKey = medium.key
         stored.state = state
         stored.bytes = state == "stored" ? 1000 : 0
@@ -98,8 +98,8 @@ func a1802Post(_ json: String, savedMinutesAgo: Int64, seq: Int64, folders: [Str
     return post
 }
 
-func a1802Account(signedIn: Bool = true, problem: String = "", posts: UInt32 = 0) -> PWXAccount {
-    var account = PWXAccount()
+func a1802Account(signedIn: Bool = true, problem: String = "", posts: UInt32 = 0) -> BNXAccount {
+    var account = BNXAccount()
     account.clientIDSet = signedIn
     account.signedIn = signedIn
     account.username = signedIn ? "bern_builds" : ""
@@ -108,16 +108,16 @@ func a1802Account(signedIn: Bool = true, problem: String = "", posts: UInt32 = 0
     return account
 }
 
-func a1802Folder(_ id: String, _ name: String, _ count: UInt32) -> PWXFolder {
-    var folder = PWXFolder()
+func a1802Folder(_ id: String, _ name: String, _ count: UInt32) -> BNXFolder {
+    var folder = BNXFolder()
     folder.folderID = id
     folder.name = name
     folder.count = count
     return folder
 }
 
-func a1802Page(_ posts: [PWXPost], folders: [PWXFolder] = [], more: Bool = false, account: PWXAccount = a1802Account()) -> DashboardCommands.Answer {
-    var page = PWXPosts()
+func a1802Page(_ posts: [BNXPost], folders: [BNXFolder] = [], more: Bool = false, account: BNXAccount = a1802Account()) -> DashboardCommands.Answer {
+    var page = BNXPosts()
     page.posts = posts
     page.folders = folders
     page.more = more
@@ -125,8 +125,8 @@ func a1802Page(_ posts: [PWXPost], folders: [PWXFolder] = [], more: Bool = false
     return .success(.xPosts(page))
 }
 
-func a1802Synced(_ newPosts: UInt32, account: PWXAccount = a1802Account()) -> DashboardCommands.Answer {
-    var sync = PWXSync()
+func a1802Synced(_ newPosts: UInt32, account: BNXAccount = a1802Account()) -> DashboardCommands.Answer {
+    var sync = BNXSync()
     sync.newPosts = newPosts
     sync.reads = newPosts + 1
     sync.account = account
@@ -163,7 +163,7 @@ func a1802Photos(_ count: Int) throws -> String {
 
 /// The page's model with its ideas and X read: `home` holds `posts` and `ideas`, `work` nothing; both signed in or not.
 @MainActor
-func a1802Read(_ hosts: A1802Hosts, posts: [PWXPost], ideas: [BNIdea] = [], folders: [PWXFolder] = [], more: Bool = false) throws -> (DashboardIdeas, DashboardX) {
+func a1802Read(_ hosts: A1802Hosts, posts: [BNXPost], ideas: [BNIdea] = [], folders: [BNXFolder] = [], more: Bool = false) throws -> (DashboardIdeas, DashboardX) {
     let model = a1802Model(hosts)
     let page = DashboardIdeas.of(model)
     let x = DashboardX.of(model)
@@ -585,7 +585,7 @@ func a1802Spaced(_ text: String) -> String { text.replacingOccurrences(of: "\u{2
     media.want(medium, of: photo)
     #expect(media.pictures[key] == .reading)
     let half = png.count / 2
-    var first = PWXMediaChunk()
+    var first = BNXMediaChunk()
     first.mediaKey = medium.key
     first.totalBytes = UInt64(png.count)
     first.mediaType = "image/png"
@@ -663,16 +663,16 @@ func a1802PNG() throws -> Data {
     try await withA35(answer: { command in
         switch command.body {
         case .listXPosts?:
-            var page = PWXPosts()
+            var page = BNXPosts()
             page.posts = [post]
             page.account = a1802Account()
             return .xPosts(page)
         case .syncX?:
-            var sync = PWXSync()
+            var sync = BNXSync()
             sync.account = a1802Account()
             return .xSync(sync)
         case .readXMedia(let read)?:
-            var chunk = PWXMediaChunk()
+            var chunk = BNXMediaChunk()
             chunk.mediaKey = read.mediaKey
             chunk.offset = read.offset
             chunk.totalBytes = UInt64(png.count)

@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fight data, the tables</title><link rel="stylesheet" href="base.css"><script src="scheme.js"></script>
+<style>
+.board { position: relative; height: 470px; }
+.t { position: absolute; width: 250px; background: var(--card); border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 12px 30px -18px rgba(0,0,0,.35); overflow: hidden; }
+.t h3 { margin: 0; padding: 10px 14px; font-size: 13.5px; background: var(--tint); font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+.t p { margin: 0; padding: 6px 14px; display: flex; justify-content: space-between; font: 12.5px ui-monospace, "SF Mono", Menlo, monospace; border-top: 1px solid var(--line); }
+.t p span { color: var(--faint); }
+.t p.key b { color: var(--amber); font-weight: 600; }
+svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+</style></head><body>
+<h1>Fight data, the tables</h1>
+<p class="sub">What the standings read, and how the tables meet.</p>
+<div class="board">
+<svg aria-hidden="true"><g fill="none" stroke="var(--soft)" stroke-width="1.4"><path d="M270 90 C 330 90, 330 70, 390 70"/><path d="M640 110 C 700 110, 700 250, 760 250"/><path d="M270 120 C 330 120, 330 330, 390 330"/></g></svg>
+<div class="t" style="left:20px;top:30px"><h3>fights</h3><p class="key"><b>id</b><span>uuid</span></p><p>name<span>text</span></p><p>starts_on<span>date</span></p><p>ends_on<span>date</span></p><p>time_zone<span>text</span></p></div>
+<div class="t" style="left:390px;top:30px"><h3>fight_members</h3><p class="key"><b>id</b><span>uuid</span></p><p>fight_id<span>uuid</span></p><p>user_id<span>uuid</span></p><p>joined_at<span>timestamptz</span></p></div>
+<div class="t" style="left:760px;top:200px"><h3>daily_steps</h3><p class="key"><b>member_id</b><span>uuid</span></p><p class="key"><b>day</b><span>date</span></p><p>steps<span>int</span></p><p>source<span>text</span></p></div>
+<div class="t" style="left:390px;top:290px"><h3>outcome_rules</h3><p class="key"><b>fight_id</b><span>uuid</span></p><p>ties<span>text</span></p><p>tie_order<span>text</span></p></div>
+</div>
+</body></html>

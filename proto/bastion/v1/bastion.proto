@@ -610,6 +610,10 @@ message Command {
     // `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
     ReadTailnet read_tailnet = 200;
     TestLink test_link = 201;
+    // Part 21 (CONTRACTS-8.md section 21): what Bastion can reach on the
+    // host's machine. Protocol 2 only. 210 to 214 are part 21's.
+    // `read_access` answers `access`. Refused from the device `cli`.
+    ReadAccess read_access = 210;
   }
 }
 
@@ -753,6 +757,9 @@ message CommandResult {
     Tailnet tailnet = 130;
     // For test_link.
     LinkTest link_test = 131;
+    // Part 21 (CONTRACTS-8.md section 21). 135 to 139 are part 21's.
+    // For read_access.
+    Access access = 135;
   }
 }
 
@@ -4892,4 +4899,51 @@ message SpeedEcho {
   uint32 id = 1;
   // `answer_bytes` zero bytes.
   bytes fill = 2;
+}
+
+// Part 21 (CONTRACTS-8.md section 21). What Bastion can reach on the
+// engine's machine: the permissions macOS gave it, what launchd starts, and
+// the folders it uses. Read when asked; nothing is kept.
+message ReadAccess {}
+
+message Access {
+  // "macos" or "linux".
+  string os = 1;
+  // The account that the engine, its chats and its terminals run as.
+  string user = 2;
+  // In the engine's order (21.2). A group with nothing to show is left out.
+  repeated AccessGroup groups = 3;
+}
+
+// One part of the list, in the engine's words (21.2).
+message AccessGroup {
+  // "permissions", "jobs" or "folders".
+  string id = 1;
+  string title = 2;
+  // What the group is, and where to change it on that machine.
+  string note = 3;
+  // The page of System Settings that changes it. The app opens it only for
+  // the engine of its own Mac. Empty: none.
+  string settings_url = 4;
+  repeated AccessRow rows = 5;
+}
+
+// One permission, one job of launchd, or one folder (21.2).
+message AccessRow {
+  // Unique in its group.
+  string key = 1;
+  // "Full Disk Access", "com.marclamy.bastion.engine", "Bastion's folder".
+  string title = 2;
+  // One plain sentence: what it lets Bastion do, what it runs, what the
+  // folder holds.
+  string detail = 3;
+  // "Allowed", "Not allowed", "Running", "Not running". Empty for a folder.
+  string state = 4;
+  // Allowed or running.
+  bool on = 5;
+  // A folder, or the file of a job. Empty: none.
+  string path = 6;
+  // When macOS last changed a permission, ms since the Unix epoch. 0: not
+  // known.
+  uint64 changed_ms = 7;
 }

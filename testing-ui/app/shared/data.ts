@@ -277,6 +277,8 @@ export type ChatMessage = {
     time: string;
     blocks: ChatBlock[];
     seconds?: number;
+    /** Pages the agent made in this message (app/shared/artifacts.tsx), shown as cards under its words. */
+    artifacts?: string[];
 };
 
 export type Chat = {
@@ -337,6 +339,7 @@ export const chats: Chat[] = [
                         calls: [{ kind: "bash", command: "npm test -- lib/scoring", result: "14 passed", ok: true, seconds: 3.1 }],
                     },
                 ],
+                artifacts: ["tie-break"],
             },
             {
                 id: "m3",

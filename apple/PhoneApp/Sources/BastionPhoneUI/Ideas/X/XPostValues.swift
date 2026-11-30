@@ -19,7 +19,7 @@ struct PhoneXPost: Identifiable, Equatable, Sendable {
     var id: String { content.id }
 
     /// Nil when the JSON of the host does not read as a post.
-    init?(_ post: PWXPost) {
+    init?(_ post: BNXPost) {
         guard let content = XPostContent(json: post.json) else { return nil }
         self.content = content
         seq = post.seq

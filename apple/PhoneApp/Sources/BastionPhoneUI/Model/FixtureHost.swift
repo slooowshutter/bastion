@@ -260,7 +260,7 @@ actor FixtureWorld {
     /// Card A1803: the posts of X are dated from this moment, as the ideas;
     /// the account, the syncs so far, and the asks, newest first.
     private let xNow: Date
-    private var xAccount: PWXAccount
+    private var xAccount: BNXAccount
     private var syncs = 0
     private var asks: [BNAsk]
     private var chatsMade = 0
@@ -566,20 +566,20 @@ actor FixtureWorld {
 
     /// `list_x_posts`: the sample posts below `beforeSeq` (0: all), of
     /// `folderID` when it is set, with the folders and the account.
-    func xPosts(beforeSeq: Int64, folderID: String) -> PWXPosts {
+    func xPosts(beforeSeq: Int64, folderID: String) -> BNXPosts {
         var page = PhoneXSample.page(now: xNow)
         page.posts = page.posts.filter { (beforeSeq == 0 || $0.seq < beforeSeq) && (folderID.isEmpty || $0.folderIds.contains(folderID)) }
         page.account = xAccount
         return page
     }
 
-    func readXAccount() -> PWXAccount { xAccount }
+    func readXAccount() -> BNXAccount { xAccount }
 
     /// `sync_x`: the first one reads the three newest posts, the next ones
     /// find nothing new.
-    func syncX(now: Date) -> PWXSync {
+    func syncX(now: Date) -> BNXSync {
         syncs += 1
-        var sync = PWXSync()
+        var sync = BNXSync()
         sync.newPosts = syncs == 1 ? 3 : 0
         sync.reads = sync.newPosts + 1
         xAccount.lastSyncMs = PhoneIdea.milliseconds(now)

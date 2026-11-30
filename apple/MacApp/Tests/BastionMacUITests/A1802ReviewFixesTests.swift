@@ -13,8 +13,8 @@ import Testing
 // and its folder emptied.
 
 /// A post that does not read as a post, at `seq`.
-private func a1802Unreadable(_ id: String, seq: Int64, savedMinutesAgo: Int64) -> PWXPost {
-    var post = PWXPost()
+private func a1802Unreadable(_ id: String, seq: Int64, savedMinutesAgo: Int64) -> BNXPost {
+    var post = BNXPost()
     post.postID = id
     post.json = "{\"data\": {}}"
     post.seq = seq
@@ -187,7 +187,7 @@ private func a1802JPEG(width: Int, height: Int) throws -> Data {
 
 /// The whole of a medium in one chunk.
 private func a1802Chunk(_ key: String, _ data: Data) -> DashboardCommands.Answer {
-    var chunk = PWXMediaChunk()
+    var chunk = BNXMediaChunk()
     chunk.mediaKey = key
     chunk.totalBytes = UInt64(data.count)
     chunk.data = data
