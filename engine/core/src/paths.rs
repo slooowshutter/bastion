@@ -174,6 +174,13 @@ impl Paths {
         self.state().join("voice.json")
     }
 
+    /// Part 23 (CONTRACTS-23.md 1.1). `state/voice-agent.json`, mode 0600:
+    /// which voice agent talks, its brain, the language of its ears and the
+    /// owner's own prompt. No file: the defaults.
+    pub fn voice_agent_file(&self) -> PathBuf {
+        self.state().join("voice-agent.json")
+    }
+
     // Part 18 (CONTRACTS-18.md 2.1).
 
     /// `state/vault.json`, mode 0600: the keys of the Vault but the

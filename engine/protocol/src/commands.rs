@@ -230,6 +230,9 @@ impl Body {
             Body::ReadVoiceSettings(_) => v2("read_voice_settings").app_only(),
             Body::SetVoiceSettings(_) => v2("set_voice_settings").app_only(),
             Body::ListVoices(_) => v2("list_voices").beside().app_only(),
+            // Part 23 (CONTRACTS-23.md 1.1): by the same rule.
+            Body::ReadVoiceAgent(_) => v2("read_voice_agent").app_only(),
+            Body::SetVoiceAgent(_) => v2("set_voice_agent").app_only(),
             // Part 13 (CONTRACTS-13.md 3.1): an agent has the project's files,
             // and the owner's databases are not its tool (rule 1). A walk of the
             // workspace, a session that opens, a statement of up to

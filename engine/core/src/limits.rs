@@ -1020,6 +1020,43 @@ pub const TALK_RESUME_CONTEXT_BYTES: usize = 65_536;
 /// summary, each counted from the end (CONTRACTS-11.md 3.6).
 pub const TALK_SUMMARY_WAITS: [Duration; 3] = [Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600)];
 
+// Bastion's own voice agent: CONTRACTS-23.md section 1.
+
+/// Silence that ends a phrase of the owner, for the ears (Azure Speech).
+pub const VOICE_SILENCE_MS: u32 = 700;
+
+/// After the brain chose to keep listening, this much more silence asks it
+/// again, once, whether the owner is done.
+pub const VOICE_ASK_AGAIN: Duration = Duration::from_secs(6);
+
+/// How far the voice runs ahead of what the phone plays, so the phone never
+/// waits and a cut-in loses little.
+pub const VOICE_AHEAD: Duration = Duration::from_millis(1_000);
+
+/// One piece of the agent's voice to the phone: 0.1 s of 16 kHz 16 bit mono.
+pub const VOICE_PIECE_BYTES: usize = 3_200;
+
+/// The wait for Azure Speech to open the ears or to start a sentence.
+pub const VOICE_AZURE_WAIT: Duration = Duration::from_secs(10);
+
+/// The ears are opened again this many times in a part before it is lost.
+pub const VOICE_EARS_REOPENS: u32 = 20;
+
+/// The brain when none is stored.
+pub const VOICE_DEFAULT_BRAIN: &str = "claude-haiku-5-5";
+
+/// The voice of Bastion's own agent when none is stored.
+pub const VOICE_DEFAULT_AZURE_VOICE: &str = "en-US-Iris:MAI-Voice-2.1-Flash";
+
+/// The name of `VOICE_DEFAULT_AZURE_VOICE`.
+pub const VOICE_DEFAULT_AZURE_NAME: &str = "Iris";
+
+/// The language of the ears when none is stored.
+pub const VOICE_DEFAULT_LANGUAGE: &str = "en-US";
+
+/// The owner's own prompt of the voice agent, in UTF-8 bytes.
+pub const VOICE_PROMPT_MAX_BYTES: usize = 65_536;
+
 /// `voice_name` of the voice settings, in UTF-8 bytes, after the trim.
 pub const VOICE_NAME_MAX_BYTES: usize = 100;
 

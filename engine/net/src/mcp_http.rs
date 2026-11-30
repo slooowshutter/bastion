@@ -326,6 +326,72 @@ pub async fn request(
     Ok(HttpAnswer { status, headers, body })
 }
 
+/// An answer whose body is read as it comes (`request_streamed`).
+pub struct StreamedAnswer {
+    pub status: u16,
+    body: Incoming,
+    at: String,
+}
+
+impl StreamedAnswer {
+    /// The next piece of the body; `None` at its end.
+    pub async fn chunk(&mut self) -> Option<Result<Bytes, HttpError>> {
+        loop {
+            let frame = match self.body.frame().await? {
+                Ok(frame) => frame,
+                Err(error) => {
+                    return Some(Err(HttpError::Unreachable {
+                        at: self.at.clone(),
+                        cause: error.to_string(),
+                    }));
+                }
+            };
+            if let Ok(data) = frame.into_data() {
+                return Some(Ok(data));
+            }
+        }
+    }
+
+    /// The whole rest of the body, at most `max_bytes`, for an error text.
+    pub async fn rest(self, max_bytes: usize) -> Result<Vec<u8>, HttpError> {
+        read_limited(self.body, max_bytes, &self.at).await
+    }
+}
+
+/// `request`, with the body read as it comes, for a body that streams (the
+/// voice of the voice agent, CONTRACTS-23.md). `waits.answer` bounds the
+/// wait for the status; the caller bounds the body.
+pub async fn request_streamed(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<Vec<u8>>,
+    waits: HttpWaits,
+    allow_loopback_http: bool,
+) -> Result<StreamedAnswer, HttpError> {
+    let info = UrlInfo::parse(url, allow_loopback_http)?;
+    let at = info.at.clone();
+    let tls = if info.https { Some(tls_config(&at)?) } else { None };
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(info.path_query.clone())
+        .header(HOST, info.authority.clone());
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let full = Full::new(Bytes::from(body.unwrap_or_default()));
+    let request = builder.body(full).map_err(|error| HttpError::Unreachable {
+        at: at.clone(),
+        cause: error.to_string(),
+    })?;
+    let response = round_trip(&info, tls.as_ref(), waits, request).await?;
+    Ok(StreamedAnswer {
+        status: response.status().as_u16(),
+        body: response.into_body(),
+        at,
+    })
+}
+
 /// Reads a `text/event-stream` body in pieces (6.3 rule 2): an event is its
 /// `data:` lines joined with a line end; an event with an `event:` other than
 /// `message` is skipped; `id:`, `retry:` and comment lines (`:`) are not used.

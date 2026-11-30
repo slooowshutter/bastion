@@ -91,6 +91,10 @@ impl Engine {
     /// `list_voices` (CONTRACTS-11.md section 5): the voices of the account
     /// of the key, in ElevenLabs' order.
     pub(crate) async fn list_voices(&self) -> Result<pb::VoiceList, EngineError> {
+        // Part 23: Bastion's own agent speaks with the voices of Azure.
+        if self.own_agent_talks() {
+            return self.azure_voices().await;
+        }
         let setup = self.talk_setup();
         let url = format!("{}/v2/voices?page_size={VOICES_MAX}", setup.api);
         let answer = get_with_key(&self.paths().voice_file(), |_| url, MCP_MESSAGE_MAX_BYTES, setup.loopback).await?;

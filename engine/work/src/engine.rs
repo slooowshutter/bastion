@@ -1239,6 +1239,8 @@ impl Engine {
             Body::ReadTalk(read) => self.read_talk(&read.talk_id).map(Outcome::Talk),
             Body::ReadVoiceSettings(_) => self.voice_settings().map(Outcome::VoiceSettings),
             Body::SetVoiceSettings(set) => self.set_voice_settings(set).map(Outcome::VoiceSettings),
+            Body::ReadVoiceAgent(_) => Ok(Outcome::VoiceAgent(self.voice_agent())),
+            Body::SetVoiceAgent(set) => self.set_voice_agent(set).map(Outcome::VoiceAgent),
             Body::ListVoices(_) => self.list_voices().await.map(Outcome::Voices),
             // Part 13 (CONTRACTS-13.md section 3), card E1301: `data/`.
             Body::ListDataConnections(list) => self.list_data_connections(list).await.map(Outcome::DataConnections),
