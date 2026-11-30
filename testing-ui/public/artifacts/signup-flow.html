@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign-up flow</title><link rel="stylesheet" href="base.css"><script src="scheme.js"></script>
+<style>svg { width: 100%; height: auto; display: block; } text { font: 13px system-ui, sans-serif; fill: var(--ink); } .lane { font-weight: 600; } .s { fill: var(--soft); font-size: 12.5px; } .n { font-size: 11px; font-weight: 700; fill: var(--card); }</style></head><body>
+<h1>Sign-up flow</h1>
+<p class="sub">From the form to the first fight, as it runs today.</p>
+<div class="card"><svg viewBox="0 0 960 470" role="img" aria-label="Sequence diagram of the sign-up flow">
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="currentColor" style="color:var(--soft)"/></marker></defs>
+<g id="lanes"></g><g id="msgs"></g></svg></div>
+<script>
+const lanes = ["Browser", "Next.js API", "Supabase Auth", "Email"], x = i => 110 + i * 245;
+const L = document.getElementById("lanes"), M = document.getElementById("msgs"), ns = "http://www.w3.org/2000/svg";
+const el = (t, a, p) => { const e = document.createElementNS(ns, t); for (const k in a) e.setAttribute(k, a[k]); p.appendChild(e); return e; };
+lanes.forEach((name, i) => { el("rect", { x: x(i) - 70, y: 10, width: 140, height: 34, rx: 9, fill: "var(--tint)", stroke: "var(--line)" }, L); el("text", { x: x(i), y: 32, "text-anchor": "middle", class: "lane" }, L).textContent = name; el("line", { x1: x(i), x2: x(i), y1: 44, y2: 460, stroke: "var(--line)", "stroke-dasharray": "4 5" }, L); });
+const steps = [[0, 1, "POST /signup with email"], [1, 2, "create the user"], [2, 3, "send the magic link"], [3, 0, "the link, in the inbox"], [0, 1, "GET /auth/callback"], [1, 2, "exchange the code"], [2, 1, "a session"], [1, 0, "redirect to /fights/new"]];
+steps.forEach(([a, b, label], i) => { const y = 82 + i * 47, back = b < a; el("line", { x1: x(a), x2: x(b) + (back ? 8 : -8), y1: y, y2: y, stroke: back ? "var(--faint)" : "var(--blue)", "stroke-width": 1.6, "stroke-dasharray": back ? "5 4" : "", "marker-end": "url(#a)" }, M); el("circle", { cx: x(a) + (back ? -14 : 14), cy: y - 12, r: 9, fill: "var(--blue)" }, M); el("text", { x: x(a) + (back ? -14 : 14), y: y - 8, "text-anchor": "middle", class: "n" }, M).textContent = i + 1; el("text", { x: (x(a) + x(b)) / 2, y: y - 8, "text-anchor": "middle", class: "s" }, M).textContent = label; });
+</script></body></html>

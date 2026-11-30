@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Standings API, before and after the cache</title><link rel="stylesheet" href="base.css"><script src="scheme.js"></script>
+<style>
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 18px; }
+.tile .v { font-size: 30px; font-weight: 600; letter-spacing: -.02em; }
+.tile .was { color: var(--faint); text-decoration: line-through; margin-left: 8px; font-size: 15px; font-weight: 400; }
+.row { display: grid; grid-template-columns: 220px 1fr 70px; align-items: center; gap: 14px; padding: 9px 0; border-top: 1px solid var(--line); }
+.row:first-of-type { border-top: 0; }
+.bars { display: grid; gap: 5px; }
+.bar { height: 9px; border-radius: 5px; }
+.legend { display: flex; gap: 18px; color: var(--soft); font-size: 12.5px; margin-bottom: 10px; }
+.legend i { display: inline-block; width: 14px; height: 8px; border-radius: 4px; margin-right: 6px; vertical-align: middle; }
+code { font: 12.5px ui-monospace, "SF Mono", Menlo, monospace; }
+</style></head><body>
+<h1>Standings API, before and after the cache</h1>
+<p class="sub">p95 over 2,000 requests on Home Mac, 27 Nov.</p>
+<div class="tiles">
+  <div class="card tile"><div class="k">p50</div><div class="v num">38 ms<span class="was">412 ms</span></div></div>
+  <div class="card tile"><div class="k">p95</div><div class="v num">120 ms<span class="was">1.9 s</span></div></div>
+  <div class="card tile"><div class="k">Cache hits</div><div class="v num">94%<span class="was">0%</span></div></div>
+</div>
+<div class="card">
+  <div class="legend"><span><i style="background:var(--faint)"></i>Before</span><span><i style="background:var(--blue)"></i>After</span></div>
+  <div id="rows"></div>
+</div>
+<script>
+const rows = [["GET /api/fights/[id]/standings", 1900, 120], ["GET /api/fights/[id]/members", 860, 95], ["GET /api/fights/[id]", 420, 61], ["POST /api/steps", 310, 290]];
+const max = 1900;
+document.getElementById("rows").innerHTML = rows.map(([name, a, b]) => `<div class="row"><code>${name}</code><div class="bars"><div class="bar" style="width:${a / max * 100}%;background:var(--faint)"></div><div class="bar" style="width:${Math.max(1, b / max * 100)}%;background:var(--blue)"></div></div><div class="num" style="text-align:right">${b} ms</div></div>`).join("");
+</script>
+</body></html>

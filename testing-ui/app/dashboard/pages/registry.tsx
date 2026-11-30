@@ -5,6 +5,7 @@
 import type { ReactNode } from "react";
 import type { DashboardPageId } from "../index";
 import { Page as Agents } from "./agents";
+import { Page as Artifacts } from "./artifacts";
 import { Page as Habits } from "./habits";
 import { Page as Bookmarks } from "./bookmarks";
 import { Page as Machines } from "./machines";
@@ -26,4 +27,5 @@ export const pages: Record<DashboardPageId, () => ReactNode> = {
     usage: Usage,
     memory: Memory,
     bookmarks: Bookmarks,
+    artifacts: Artifacts,
 };

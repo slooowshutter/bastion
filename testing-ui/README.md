@@ -39,6 +39,15 @@ http://localhost:4318/?show=project:project.check                     the Settin
 - The handler is `app/shared/show-link.tsx`. A new kind of place (a chat, a file, a tool panel) is one more branch there, then one more line above.
 - Check the link before sending it: open it, or shoot it with Playwright, and look at the ring.
 
+## Artifacts (a chat, and Dashboard → Artifacts)
+
+An artifact is a page an agent makes in a chat: a chart, a diagram, a report, slides. It shows in the chat as a card with its page as a thumbnail, Open and Save. Without Save it goes when its workspace is archived; with Save it stays in Dashboard → Artifacts. That page shows what is saved, and Archived looks through every archived workspace and finds what was not saved, so it can still be saved. `app/shared/artifacts.tsx` (data, the saved list in localStorage `testing-ui.artifacts.saved`, the card, the viewer), `app/dashboard/pages/artifacts.tsx`; the pages themselves are files in `public/artifacts/`, and each reads `?scheme=dark|light` (`scheme.js`) so it wears the theme in front. A message gets one with `artifacts: ["<id>"]` in `app/shared/data.ts`.
+
+```
+http://localhost:4318/?show=chat:chat-artifact                       the card in the chat in front, lit up
+http://localhost:4318/?show=dashboard:artifacts/artifacts-views      Dashboard → Artifacts, Saved and Archived lit up
+```
+
 ## The Vault (Settings → Vault)
 
 Every API key Bastion needs, in one list: a key is pasted once, then shows only its start and last four characters. On a Mac it is kept in the Keychain; a Linux VM has no Keychain, so there it is a file only Bastion can read. `app/variants/v11-vault.tsx`; fake values, nothing reaches an engine.
