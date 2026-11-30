@@ -67,6 +67,13 @@ final class VoiceFeed: ObservableObject {
         self.send = send
     }
 
+    /// The pictures' feed: these states, and nothing sent.
+    static func sample(_ states: [String: VoiceHostState]) -> VoiceFeed {
+        let feed = VoiceFeed(send: { _, _, _ in })
+        feed.states = states
+        return feed
+    }
+
     static func of(_ app: AppModel) -> VoiceFeed {
         feeds = feeds.filter { $0.value.app != nil }
         if let feed = feeds[ObjectIdentifier(app)], feed.app === app { return feed }
@@ -241,7 +248,7 @@ private struct VoiceHosts: View {
 }
 
 /// One server Mac: its heading, then the rows of its voice agent.
-private struct VoiceHostPart: View {
+struct VoiceHostPart: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject var feed: VoiceFeed
     let hostID: String
