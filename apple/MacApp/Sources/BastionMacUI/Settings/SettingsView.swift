@@ -108,20 +108,24 @@ private struct SettingsSide: View {
             .padding(.bottom, SettingsMetrics.searchBottom)
 
             // The built pages, a line between two groups. The page in front is lit unless a search shows its results.
+            // They scroll when the window is shorter than they are, so the foot and the page never move.
             let front = model.query.isEmpty ? model.current.id : nil
-            ForEach(Array(model.sidebar.enumerated()), id: \.offset) { index, group in
-                if index > 0 {
-                    Rectangle().fill(tokens.lineShade)
-                        .frame(height: SettingsMetrics.line)
-                        .padding(.horizontal, SettingsMetrics.groupLineInset)
-                        .padding(.vertical, SettingsMetrics.groupLineSpacing)
-                }
-                ForEach(group) { page in
-                    SectionButton(model: model, page: page, on: page.id == front)
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(model.sidebar.enumerated()), id: \.offset) { index, group in
+                        if index > 0 {
+                            Rectangle().fill(tokens.lineShade)
+                                .frame(height: SettingsMetrics.line)
+                                .padding(.horizontal, SettingsMetrics.groupLineInset)
+                                .padding(.vertical, SettingsMetrics.groupLineSpacing)
+                        }
+                        ForEach(group) { page in
+                            SectionButton(model: model, page: page, on: page.id == front)
+                        }
+                    }
                 }
             }
-
-            Spacer(minLength: 0)
+            .scrollBounceBehavior(.basedOnSize)
 
             Button {
                 model.confirmingRestore = true

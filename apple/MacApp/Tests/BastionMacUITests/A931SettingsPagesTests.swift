@@ -159,14 +159,14 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
     // Every section of the web, once, in its order and groups, with its words.
     let all = SettingsPage.groups.joined()
     #expect(all.map(\.id) == SettingsPageID.allCases)
-    #expect(SettingsPage.groups.map(\.count) == [2, 8, 6, 1])
+    #expect(SettingsPage.groups.map(\.count) == [2, 8, 7, 1])
     #expect(all.map(\.label) == [
         "Account", "Usage", "Appearance", "Theme", "Status bar", "Chat", "Editor", "Terminal", "Notifications", "Approvals", "Projects", "Agents",
-        "Vault", "Machines", "Files and logs", "Network", "Keyboard shortcuts",
+        "Vault", "Voice", "Machines", "Files and logs", "Network", "Keyboard shortcuts",
     ])
     #expect(all.map(\.category) == [
         "Account", "Usage", "Appearance", "Theme", "Status bar", "Chat", "Editor", "Terminal", "Notifications", "Approvals", "Project", "Agents",
-        "Vault", "Machines", "Files", "Network", "Preferences",
+        "Vault", "Voice", "Machines", "Files", "Network", "Preferences",
     ])
     #expect(SettingsPageID.statusBar.rawValue == "statusbar")
     // Card A944: the pages that their cards built, Theme and Shortcuts among them; the others are stubs, with no row.
@@ -203,7 +203,7 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
     let flipped = try A931Scene(groups: groups(stubbing: [.chat, .agents], building: [.chat, .agents]))
     defer { flipped.finish() }
     #expect(sidebar(flipped.model) == builtPages(of: groups(building: [.agents])))
-    #expect(sidebar(flipped.model).contains { $0.contains(.agents) && Set($0).isSubset(of: [.projects, .agents, .vault, .machines, .network, .files]) })
+    #expect(sidebar(flipped.model).contains { $0.contains(.agents) && Set($0).isSubset(of: [.projects, .agents, .vault, .voice, .machines, .network, .files]) })
     flipped.model.page = .chat
     #expect(flipped.model.current.id == .chat)
     let shown = try flipped.shot("a931-sidebar-chat-built.png")
