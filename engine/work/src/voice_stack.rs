@@ -9,18 +9,13 @@
 //! in the Vault: its value is the key, or `<region>:<key>`; with no region
 //! the host finds it once and remembers it.
 
-use std::collections::HashMap;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use bastion_core::EngineError;
-use bastion_core::limits::{
-    VOICE_AZURE_WAIT, VOICE_DEFAULT_AZURE_VOICE, VOICE_DEFAULT_BRAIN, VOICE_DEFAULT_LANGUAGE, VOICE_PROMPT_MAX_BYTES,
-};
+use bastion_core::limits::{VOICE_DEFAULT_BRAIN, VOICE_PROMPT_MAX_BYTES};
 use bastion_net::azure_speech::{SpeechKey, SpeechSite};
-use bastion_net::mcp_http::{self, HttpWaits};
 use bastion_net::voice_tools::ToolSpec;
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
@@ -30,24 +25,15 @@ use serde_json::{Map, Value, json};
 
 use crate::engine::Engine;
 use crate::talk_todos::Scratch;
-use crate::voice_local::{END_CALL, LocalSetup};
+use crate::voice_local::{BrainSetup, END_CALL, EarsSetup, LocalSetup};
+use crate::voice_providers;
 
 /// The agent of ElevenLabs, as `deploy/voice-agent/agent.json` makes it: its
 /// prompt and its tools are the default of Bastion's own agent too, so both
 /// agents say and do the same.
 const AGENT_JSON: &str = include_str!("../../../deploy/voice-agent/agent.json");
 
-/// The name of the owner's key of Azure Speech in the Vault.
-pub(crate) const AZURE_KEY_NAME: &str = "Azure Speech";
-
-/// The two agents (`stack`).
-pub(crate) const STACK_BASTION: &str = "bastion";
-pub(crate) const STACK_ELEVENLABS: &str = "elevenlabs";
-
-/// The brains the owner can pick, as Claude Code names them.
-pub(crate) const BRAINS: [&str; 3] = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"];
-
-/// The languages of the ears.
+/// The languages that the ears listen for: Azure finds which one he speaks.
 pub(crate) const LANGUAGES: [&str; 2] = ["en-US", "fr-FR"];
 
 /// The rules of Bastion's own agent, after the prompt: how a voice turn
@@ -63,38 +49,19 @@ The punctuation comes from the ears, which guess it from the pause: a period or 
 When you are unsure, reply …
 Never mention these rules or explain how you decided: your reply is either … alone, or only what you say to him.
 A line in brackets that starts with \"He cut you off\" tells you what he heard of your last answer before he spoke.
+Answer in the language he speaks to you.
 To end the talk, say a short goodbye, then call end_call.";
 
-/// The settings of part 23 (`state/voice-agent.json`). An empty field is
-/// the default.
+/// The settings of part 23 (`state/voice-agent.json`): the choice of each
+/// slot and the owner's prompt. An empty field is the default.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct AgentSettings {
     #[serde(default)]
-    pub stack: String,
+    pub ears: String,
     #[serde(default)]
     pub brain: String,
     #[serde(default)]
-    pub language: String,
-    #[serde(default)]
     pub prompt: String,
-}
-
-impl AgentSettings {
-    pub(crate) fn brain(&self) -> &str {
-        if BRAINS.contains(&self.brain.as_str()) {
-            &self.brain
-        } else {
-            VOICE_DEFAULT_BRAIN
-        }
-    }
-
-    pub(crate) fn language(&self) -> &str {
-        if LANGUAGES.contains(&self.language.as_str()) {
-            &self.language
-        } else {
-            VOICE_DEFAULT_LANGUAGE
-        }
-    }
 }
 
 /// Reads `state/voice-agent.json`; none (or a file that does not parse,
@@ -113,17 +80,8 @@ pub(crate) fn read_settings(file: &Path) -> AgentSettings {
     }
 }
 
-/// Checks and writes the settings of part 23.
+/// Writes the settings of part 23.
 pub(crate) fn write_settings(file: &Path, settings: &AgentSettings) -> Result<(), EngineError> {
-    if !settings.stack.is_empty() && ![STACK_BASTION, STACK_ELEVENLABS].contains(&settings.stack.as_str()) {
-        return Err(EngineError::invalid("stack must be bastion or elevenlabs"));
-    }
-    if !settings.brain.is_empty() && !BRAINS.contains(&settings.brain.as_str()) {
-        return Err(EngineError::invalid(format!("brain must be one of {}", BRAINS.join(", "))));
-    }
-    if !settings.language.is_empty() && !LANGUAGES.contains(&settings.language.as_str()) {
-        return Err(EngineError::invalid(format!("language must be one of {}", LANGUAGES.join(", "))));
-    }
     if settings.prompt.len() > VOICE_PROMPT_MAX_BYTES {
         return Err(EngineError::invalid(format!(
             "the prompt must be at most {VOICE_PROMPT_MAX_BYTES} bytes"
@@ -218,95 +176,16 @@ pub(crate) fn system_prompt(prompt: &str, resume: &str, opening: &str) -> String
     format!("{base}\n\n{RULES}\n\n# Your first line\nThe talk opened with your line, already said: \"{opening}\"")
 }
 
-/// An Azure voice name, such as `en-US-Iris:MAI-Voice-2.1-Flash`.
-pub(crate) fn is_azure_voice(voice_id: &str) -> bool {
-    let bytes = voice_id.as_bytes();
-    bytes.len() > 6 && bytes[2] == b'-' && bytes[5] == b'-' && voice_id.is_ascii()
-}
-
-/// The regions where an Azure Speech key is looked for when its value names
-/// none.
-const REGIONS: [&str; 33] = [
-    "eastus",
-    "eastus2",
-    "westus",
-    "westus2",
-    "westus3",
-    "centralus",
-    "northcentralus",
-    "southcentralus",
-    "westcentralus",
-    "canadacentral",
-    "brazilsouth",
-    "northeurope",
-    "westeurope",
-    "uksouth",
-    "francecentral",
-    "germanywestcentral",
-    "swedencentral",
-    "switzerlandnorth",
-    "norwayeast",
-    "polandcentral",
-    "italynorth",
-    "spaincentral",
-    "uaenorth",
-    "qatarcentral",
-    "southafricanorth",
-    "centralindia",
-    "southindia",
-    "eastasia",
-    "southeastasia",
-    "japaneast",
-    "japanwest",
-    "koreacentral",
-    "australiaeast",
-];
-
-/// The regions found, by a hash of the key: one search for each key.
-fn regions() -> &'static Mutex<HashMap<String, String>> {
-    static FOUND: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    FOUND.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// The region of `key`: the one whose token service takes it.
-async fn find_region(key: &str) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    let hashed = hex_of(&Sha256::digest(key.as_bytes()));
-    if let Some(region) = crate::helpers::lock(regions()).get(&hashed) {
-        return Some(region.clone());
-    }
-    let waits = HttpWaits {
-        connect: Duration::from_secs(5),
-        answer: Duration::from_secs(5),
-    };
-    let mut asks = tokio::task::JoinSet::new();
-    for region in REGIONS {
-        let key = key.to_string();
-        asks.spawn(async move {
-            let url = format!("https://{region}.api.cognitive.microsoft.com/sts/v1.0/issueToken");
-            let headers = [("ocp-apim-subscription-key", key.as_str()), ("content-length", "0")];
-            let answer = mcp_http::request("POST", &url, &headers, Some(Vec::new()), 8_192, waits, false).await;
-            answer.ok().filter(|answer| answer.status == 200).map(|_| region.to_string())
-        });
-    }
-    while let Some(done) = asks.join_next().await {
-        if let Ok(Some(region)) = done {
-            asks.abort_all();
-            crate::helpers::lock(regions()).insert(hashed, region.clone());
-            return Some(region);
-        }
-    }
-    None
-}
-
-fn hex_of(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+/// `id` when it is one of `choices`; else none, and the default applies.
+fn chosen<'a>(id: &'a str, choices: &[pb::VoiceChoice]) -> Option<&'a str> {
+    choices.iter().any(|choice| choice.id == id).then_some(id)
 }
 
 /// Why Bastion's own agent cannot start: said to the owner.
-const NO_KEY: &str = "Add your Azure Speech key in Settings, Vault: a key named \"Azure Speech\".";
-const NO_REGION: &str = "Azure Speech refused the key in every region: check the key in Settings, Vault.";
-const NO_CLAUDE: &str = "Claude Code is not installed on the host, so the voice agent has no brain.";
+const NO_EARS: &str = "Add Microsoft Azure in Settings, Vault, Voice providers: the voice agent needs it to hear you.";
+const NO_VOICE: &str = "Add a voice provider in Settings, Vault, Voice providers: the voice agent needs a voice.";
+const NO_CLAUDE: &str = "Claude Code is not installed on the host: choose another brain in Settings, Voice.";
+const NO_BRAIN: &str = "The brain of the voice agent needs a provider that is not set: choose another brain in Settings, Voice.";
 
 impl Engine {
     pub(crate) fn voice_agent_settings(&self) -> AgentSettings {
@@ -316,35 +195,43 @@ impl Engine {
     /// `read_voice_agent` (CONTRACTS-23.md 1.1).
     pub(crate) fn voice_agent(&self) -> pb::VoiceAgent {
         let settings = self.voice_agent_settings();
-        let stack = match self.own_agent_talks() {
-            true => STACK_BASTION,
-            false => STACK_ELEVENLABS,
+        let now = self.voice_providers_now();
+        let ears_choices = voice_providers::ears_choices(&now);
+        let brain_choices = voice_providers::brain_choices(&now);
+        let brain = chosen(&settings.brain, &brain_choices).unwrap_or(VOICE_DEFAULT_BRAIN).to_string();
+        let ears = chosen(&settings.ears, &ears_choices).unwrap_or_default().to_string();
+        let problem = match (ears.is_empty(), voice_providers::default_voice(&now).is_none()) {
+            (true, _) => NO_EARS.to_string(),
+            (false, true) => NO_VOICE.to_string(),
+            _ => String::new(),
         };
         pb::VoiceAgent {
-            stack: stack.to_string(),
-            stack_chosen: settings.stack.clone(),
-            brain: settings.brain().to_string(),
-            brains: BRAINS.iter().map(ToString::to_string).collect(),
-            language: settings.language().to_string(),
-            languages: LANGUAGES.iter().map(ToString::to_string).collect(),
-            prompt: settings.prompt.clone(),
+            ears,
+            ears_choices,
+            brain,
+            brain_choices,
+            prompt: settings.prompt,
             default_prompt: default_prompt(),
-            azure_key: self.vault_value_named(AZURE_KEY_NAME).is_some(),
+            problem,
         }
     }
 
-    /// `set_voice_agent` (1.1): the fields that came change, checked; the
-    /// others stay. A part that runs keeps its setup; the next one takes it.
+    /// `set_voice_agent` (1.1): the fields that came change, checked against
+    /// the choices of now; the others stay. A part that runs keeps its setup.
     pub(crate) fn set_voice_agent(&self, set: pb::SetVoiceAgent) -> Result<pb::VoiceAgent, EngineError> {
         let mut settings = self.voice_agent_settings();
-        if let Some(stack) = set.stack {
-            settings.stack = stack;
+        let now = self.voice_providers_now();
+        if let Some(ears) = set.ears {
+            if !ears.is_empty() && !voice_providers::ears_choices(&now).iter().any(|choice| choice.id == ears) {
+                return Err(EngineError::invalid("No provider with a key gives these ears."));
+            }
+            settings.ears = ears;
         }
         if let Some(brain) = set.brain {
+            if !brain.is_empty() && !voice_providers::brain_choices(&now).iter().any(|choice| choice.id == brain) {
+                return Err(EngineError::invalid("No provider with a key gives this brain."));
+            }
             settings.brain = brain;
-        }
-        if let Some(language) = set.language {
-            settings.language = language;
         }
         if let Some(prompt) = set.prompt {
             // The default prompt sent back is no prompt of his own.
@@ -357,119 +244,58 @@ impl Engine {
         Ok(self.voice_agent())
     }
 
-    /// The key of Azure Speech and its region, or none when the Vault has no
-    /// key named "Azure Speech".
-    async fn azure_key(&self) -> Result<Option<SpeechKey>, EngineError> {
-        let Some(value) = self.vault_value_named(AZURE_KEY_NAME) else {
-            return Ok(None);
-        };
-        let value = value.expose().trim().to_string();
-        if let Some((region, key)) = value.split_once(':')
-            && !region.is_empty()
-            && region.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        {
-            return Ok(Some(SpeechKey {
-                key: key.to_string(),
-                region: region.to_string(),
-            }));
-        }
-        let region = find_region(&value)
-            .await
-            .ok_or_else(|| EngineError::new(ErrorCode::ToolFailed, NO_REGION))?;
-        Ok(Some(SpeechKey { key: value, region }))
-    }
-
-    /// Which agent talks: Bastion's own when the settings say so, or when
-    /// they say nothing and the Vault has a key of Azure Speech.
+    /// Bastion's own agent talks when a provider gives it ears; else the
+    /// agent of ElevenLabs of part 11.
     pub(crate) fn own_agent_talks(&self) -> bool {
-        let settings = self.voice_agent_settings();
-        match settings.stack.as_str() {
-            STACK_BASTION => true,
-            STACK_ELEVENLABS => false,
-            _ => self.vault_value_named(AZURE_KEY_NAME).is_some(),
-        }
+        !voice_providers::ears_choices(&self.voice_providers_now()).is_empty()
     }
 
     /// What a part of Bastion's own agent needs (`LocalAgent::start`).
     pub(crate) async fn local_setup(&self, voice_id: &str, opening: &str, resume: &str) -> Result<LocalSetup, EngineError> {
         let settings = self.voice_agent_settings();
-        let key = self
-            .azure_key()
-            .await?
-            .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_KEY))?;
-        let paths = self.paths().clone();
-        let program = tokio::task::spawn_blocking(move || crate::chats::claude_program(&paths))
-            .await
-            .map_err(|error| EngineError::internal("the program of the voice agent", error))?
-            .map_err(|_| EngineError::new(ErrorCode::FailedPrecondition, NO_CLAUDE))?;
-        let folder = Scratch(self.tmp_folder()?.join(format!("voice-brain-{}", new_id())));
-        let voice = match is_azure_voice(voice_id) {
-            true => voice_id.to_string(),
-            false => VOICE_DEFAULT_AZURE_VOICE.to_string(),
+        let now = self.voice_providers_now();
+        let azure = now
+            .azure
+            .clone()
+            .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_EARS))?;
+        let ears = EarsSetup {
+            site: SpeechSite::azure(&azure.region),
+            key: SpeechKey {
+                key: azure.key.clone(),
+                region: azure.region.clone(),
+            },
+            languages: LANGUAGES.iter().map(ToString::to_string).collect(),
+        };
+        let voice = self
+            .voice_setup(voice_id, &now)
+            .or_else(|| voice_providers::default_voice(&now).and_then(|id| self.voice_setup(&id, &now)))
+            .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_VOICE))?;
+        let choices = voice_providers::brain_choices(&now);
+        let brain_id = chosen(&settings.brain, &choices).unwrap_or(VOICE_DEFAULT_BRAIN).to_string();
+        let brain = match voice_providers::chat_setup(&brain_id, &now) {
+            Some(chat) => BrainSetup::Chat(chat),
+            None if brain_id.contains(':') => return Err(EngineError::new(ErrorCode::FailedPrecondition, NO_BRAIN)),
+            None => {
+                let paths = self.paths().clone();
+                let program = tokio::task::spawn_blocking(move || crate::chats::claude_program(&paths))
+                    .await
+                    .map_err(|error| EngineError::internal("the program of the voice agent", error))?
+                    .map_err(|_| EngineError::new(ErrorCode::FailedPrecondition, NO_CLAUDE))?;
+                BrainSetup::Claude {
+                    program: program.into(),
+                    model: brain_id,
+                }
+            }
         };
         Ok(LocalSetup {
-            site: SpeechSite::azure(&key.region),
-            key,
+            ears,
+            brain,
             voice,
-            language: settings.language().to_string(),
-            brain: settings.brain().to_string(),
-            program: program.into(),
-            folder,
+            folder: Scratch(self.tmp_folder()?.join(format!("voice-brain-{}", new_id()))),
             system: system_prompt(&settings.prompt, resume, opening),
             opening: opening.to_string(),
             tools: tools(),
         })
-    }
-
-    /// The voices of Azure for the list of the app: the MAI and HD voices of
-    /// the language of the ears, in the order of Azure.
-    pub(crate) async fn azure_voices(&self) -> Result<pb::VoiceList, EngineError> {
-        let key = self
-            .azure_key()
-            .await?
-            .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_KEY))?;
-        let site = SpeechSite::azure(&key.region);
-        let listed = bastion_net::azure_speech::voices(&site, &key, VOICE_AZURE_WAIT)
-            .await
-            .map_err(|error| {
-                tracing::warn!(%error, "the voices of Azure could not be listed");
-                EngineError::new(ErrorCode::ToolFailed, "Azure Speech could not list its voices.")
-            })?;
-        let language = self.voice_agent_settings().language().to_string();
-        let mut voices = Vec::new();
-        for voice in listed {
-            let (Some(name), Some(locale)) = (
-                voice.get("ShortName").and_then(Value::as_str),
-                voice.get("Locale").and_then(Value::as_str),
-            ) else {
-                continue;
-            };
-            let kind = match name {
-                name if name.ends_with(":MAI-Voice-2.1-Flash") => "MAI-Voice 2.1 Flash, fast",
-                name if name.ends_with(":DragonHDLatestNeural") => "HD",
-                _ => continue,
-            };
-            if locale != language {
-                continue;
-            }
-            // "en-US-Iris:MAI-Voice-2.1-Flash" is "Iris": the kind says the rest.
-            let shown = name
-                .split(':')
-                .next()
-                .and_then(|head| head.get(6..))
-                .filter(|short| !short.is_empty())
-                .unwrap_or(name);
-            let gender = voice.get("Gender").and_then(Value::as_str).unwrap_or("");
-            voices.push(pb::Voice {
-                voice_id: name.to_string(),
-                name: shown.to_string(),
-                description: format!("{kind}, {gender}").trim_end_matches(", ").to_string(),
-                preview_url: String::new(),
-            });
-        }
-        // The fast voices first: they start sooner.
-        voices.sort_by_key(|voice| !voice.description.starts_with("MAI"));
-        Ok(pb::VoiceList { voices })
     }
 
     /// The title and summary of a part of Bastion's own agent (3.6 of
@@ -594,25 +420,34 @@ mod tests {
     }
 
     #[test]
-    fn e2304_settings_are_checked_and_empty_fields_are_the_defaults() {
+    fn e2304_settings_keep_each_slot_and_an_empty_field_is_the_default() {
         let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("voice-agent.json");
         assert_eq!(read_settings(&file), AgentSettings::default());
-        assert_eq!(read_settings(&file).brain(), VOICE_DEFAULT_BRAIN);
         let settings = AgentSettings {
-            stack: STACK_BASTION.into(),
-            brain: "claude-sonnet-5-5".into(),
-            language: "fr-FR".into(),
+            ears: "azure".into(),
+            brain: "openrouter:anthropic/claude-haiku-5.5".into(),
             prompt: "Be brief.".into(),
         };
         write_settings(&file, &settings).expect("written");
         assert_eq!(read_settings(&file), settings);
-        let bad = AgentSettings {
-            brain: "gpt-6".into(),
+        // A file of the first version, with `stack` and `language`, still reads.
+        std::fs::write(
+            &file,
+            r#"{"stack":"bastion","brain":"claude-sonnet-5-5","language":"fr-FR","prompt":""}"#,
+        )
+        .expect("old file");
+        assert_eq!(read_settings(&file).brain, "claude-sonnet-5-5");
+        let long = AgentSettings {
+            prompt: "x".repeat(VOICE_PROMPT_MAX_BYTES + 1),
             ..AgentSettings::default()
         };
-        assert!(write_settings(&file, &bad).is_err());
-        assert!(is_azure_voice(VOICE_DEFAULT_AZURE_VOICE));
-        assert!(!is_azure_voice("56bWURjYFHyYyVf490Dp"));
+        assert!(write_settings(&file, &long).is_err());
+        let choices = [pb::VoiceChoice {
+            id: "claude-haiku-5-5".into(),
+            ..Default::default()
+        }];
+        assert_eq!(chosen("claude-haiku-5-5", &choices), Some("claude-haiku-5-5"));
+        assert_eq!(chosen("gone", &choices), None);
     }
 }

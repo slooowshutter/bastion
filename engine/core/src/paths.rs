@@ -181,6 +181,13 @@ impl Paths {
         self.state().join("voice-agent.json")
     }
 
+    /// Part 23 (CONTRACTS-23.md 1.2). `state/voice-providers.json`, mode
+    /// 0600: the endpoint and key of each provider of the voice agent, and
+    /// what the host found with them.
+    pub fn voice_providers_file(&self) -> PathBuf {
+        self.state().join("voice-providers.json")
+    }
+
     // Part 18 (CONTRACTS-18.md 2.1).
 
     /// `state/vault.json`, mode 0600: the keys of the Vault but the

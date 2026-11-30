@@ -108,13 +108,22 @@ pub struct Ears {
     request_id: String,
 }
 
-/// Opens the ears for `language` (such as `en-US`), a phrase ending after
-/// `silence_ms` of silence, within `wait`.
-pub async fn listen(site: &SpeechSite, key: &SpeechKey, language: &str, silence_ms: u32, wait: Duration) -> Result<Ears, SpeechError> {
+/// Opens the ears for `languages` (such as `en-US` and `fr-FR`): with more
+/// than one, Azure finds which one he speaks, phrase by phrase. A phrase ends
+/// after `silence_ms` of silence. Within `wait`.
+pub async fn listen(
+    site: &SpeechSite,
+    key: &SpeechKey,
+    languages: &[String],
+    silence_ms: u32,
+    wait: Duration,
+) -> Result<Ears, SpeechError> {
+    let first = languages.first().map_or("en-US", String::as_str);
+    let detect = if languages.len() > 1 { "&lidEnabled=true" } else { "" };
     let url = format!(
-        "{}/stt/speech/universal/v2?language={}&format=simple&segmentationSilenceTimeoutMs={silence_ms}",
+        "{}/stt/speech/universal/v2?language={}&format=simple{detect}&segmentationSilenceTimeoutMs={silence_ms}",
         site.stt,
-        percent(language)
+        percent(first)
     );
     let as_http = match (url.strip_prefix("wss://"), url.strip_prefix("ws://")) {
         (Some(rest), _) => format!("https://{rest}"),
@@ -156,7 +165,7 @@ pub async fn listen(site: &SpeechSite, key: &SpeechKey, language: &str, silence_
         request_id,
     };
     ears.send_text("speech.config", &config_body());
-    ears.send_text("speech.context", &context_body(language, silence_ms));
+    ears.send_text("speech.context", &context_body(languages, silence_ms));
     // The WAV header with no length opens the audio.
     ears.send_binary(&audio_headers(&ears.request_id, true), &wav_header());
     Ok(ears)
@@ -306,17 +315,30 @@ fn config_body() -> String {
     .to_string()
 }
 
-fn context_body(language: &str, silence_ms: u32) -> String {
-    json!({
+/// The context of the ears, as the Speech SDK sends it: with more than one
+/// language, the `languageId` of its continuous detection.
+fn context_body(languages: &[String], silence_ms: u32) -> String {
+    let mut context = json!({
         "phraseDetection": {
             "mode": "Conversation",
-            "language": language,
             "conversation": {"segmentation": {"mode": "Custom", "segmentationSilenceTimeoutMs": silence_ms}},
             "enrichment": {}
         },
         "phraseOutput": {}
-    })
-    .to_string()
+    });
+    match languages {
+        [one] => context["phraseDetection"]["language"] = json!(one),
+        _ => {
+            context["languageId"] = json!({
+                "languages": languages,
+                "mode": "DetectContinuous",
+                "onSuccess": {"action": "Recognize"},
+                "onUnknown": {"action": "None"},
+                "priority": "PrioritizeLatency",
+            });
+        }
+    }
+    context.to_string()
 }
 
 fn audio_headers(request_id: &str, first: bool) -> String {
@@ -535,7 +557,8 @@ mod tests {
             pcm.extend_from_slice(&piece.expect("a piece"));
         }
         assert!(pcm.len() > 32_000, "about a second of sound at least: {}", pcm.len());
-        let mut ears = listen(&site, &key, "en-US", 500, wait).await.expect("the ears open");
+        let languages = ["en-US".to_string(), "fr-FR".to_string()];
+        let mut ears = listen(&site, &key, &languages, 500, wait).await.expect("the ears open");
         // The sentence, then a second of silence, sent at about real time.
         pcm.extend(std::iter::repeat_n(0u8, 32_000));
         for piece in pcm.chunks(3_200) {
@@ -554,6 +577,47 @@ mod tests {
         .await
         .expect("a phrase in time");
         assert!(heard.to_lowercase().contains("fox"), "{heard}");
+        ears.close();
+    }
+
+    /// As above in French, with the ears open for English and French: Azure
+    /// finds the language by itself.
+    #[tokio::test]
+    #[ignore = "needs an Azure Speech key"]
+    async fn e2301_azure_hears_french_with_no_language_chosen() {
+        let (Ok(key), Ok(region)) = (std::env::var("BASTION_TEST_AZURE_KEY"), std::env::var("BASTION_TEST_AZURE_REGION")) else {
+            return;
+        };
+        let key = SpeechKey { key, region };
+        let site = SpeechSite::azure(&key.region);
+        let wait = Duration::from_secs(10);
+        let said = "Le petit renard brun saute par-dessus le chien paresseux.";
+        let mut voice = speak(&site, &key, "fr-FR-Marc:MAI-Voice-2.1-Flash", said, wait)
+            .await
+            .expect("the voice speaks");
+        let mut pcm = Vec::new();
+        while let Some(piece) = voice.chunk().await {
+            pcm.extend_from_slice(&piece.expect("a piece"));
+        }
+        let languages = ["en-US".to_string(), "fr-FR".to_string()];
+        let mut ears = listen(&site, &key, &languages, 500, wait).await.expect("the ears open");
+        pcm.extend(std::iter::repeat_n(0u8, 32_000));
+        for piece in pcm.chunks(3_200) {
+            assert!(ears.audio(piece));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let heard = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                match ears.next().await {
+                    Heard::Phrase { text, .. } => return text,
+                    Heard::Hypothesis(_) => {}
+                    Heard::Lost(cause) => panic!("lost: {cause}"),
+                }
+            }
+        })
+        .await
+        .expect("a phrase in time");
+        assert!(heard.to_lowercase().contains("renard"), "{heard}");
         ears.close();
     }
 }

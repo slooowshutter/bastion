@@ -290,6 +290,11 @@ fn row(key_id: &str, name: &str, use_: &str, value: Option<(&Secret, i64)>, buil
 
 /// The masked text of a value (2.2): `DOTS` alone when it has fewer than
 /// 16 characters, else its first 4 characters, `DOTS`, and its last 4.
+/// `masked` of a text, for the keys of part 23 (CONTRACTS-23.md 1.2).
+pub(crate) fn masked_text(value: &str) -> String {
+    masked(&Secret::new(value.to_string()))
+}
+
 fn masked(value: &Secret) -> String {
     let chars: Vec<char> = value.expose().chars().collect();
     match chars.len() {

@@ -1051,9 +1051,6 @@ pub const VOICE_DEFAULT_AZURE_VOICE: &str = "en-US-Iris:MAI-Voice-2.1-Flash";
 /// The name of `VOICE_DEFAULT_AZURE_VOICE`.
 pub const VOICE_DEFAULT_AZURE_NAME: &str = "Iris";
 
-/// The language of the ears when none is stored.
-pub const VOICE_DEFAULT_LANGUAGE: &str = "en-US";
-
 /// The owner's own prompt of the voice agent, in UTF-8 bytes.
 pub const VOICE_PROMPT_MAX_BYTES: usize = 65_536;
 

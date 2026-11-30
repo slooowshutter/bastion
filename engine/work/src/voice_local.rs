@@ -29,7 +29,6 @@ use bastion_core::limits::{
 use bastion_net::azure_speech::{self, Ears, Heard, SpeechKey, SpeechSite};
 use bastion_net::eleven::{FromAgent, Received, ToAgent};
 use bastion_net::voice_tools::{self, ToolCall, ToolServer, ToolSpec};
-use prost::bytes::Bytes;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -39,6 +38,8 @@ use tokio::time::Instant;
 
 use crate::helpers::Group;
 use crate::talk_todos::Scratch;
+use crate::voice_chat::{ChatBrain, ChatSetup};
+use crate::voice_out::{Piece, VoiceSetup};
 
 /// The MCP server of the tools, as the brain names it: its tools are
 /// `mcp__voice__<name>`.
@@ -61,16 +62,9 @@ const TICK: Duration = Duration::from_millis(20);
 
 /// What a part of a talk needs to run the agent.
 pub(crate) struct LocalSetup {
-    pub key: SpeechKey,
-    pub site: SpeechSite,
-    /// An Azure voice, such as `en-US-Iris:MAI-Voice-2.1-Flash`.
-    pub voice: String,
-    /// The language of the ears, such as `en-US`.
-    pub language: String,
-    /// The model of Claude Code.
-    pub brain: String,
-    /// The `claude` program.
-    pub program: PathBuf,
+    pub ears: EarsSetup,
+    pub brain: BrainSetup,
+    pub voice: VoiceSetup,
     /// An empty folder of the engine for the brain, removed at the end.
     pub folder: Scratch,
     /// The whole prompt of the brain.
@@ -78,6 +72,25 @@ pub(crate) struct LocalSetup {
     /// The agent's first line.
     pub opening: String,
     pub tools: Vec<ToolSpec>,
+}
+
+/// The ears: Azure Speech, which finds which of `languages` he speaks.
+pub(crate) struct EarsSetup {
+    pub key: SpeechKey,
+    pub site: SpeechSite,
+    pub languages: Vec<String>,
+}
+
+impl EarsSetup {
+    async fn open(&self) -> Result<Ears, azure_speech::SpeechError> {
+        azure_speech::listen(&self.site, &self.key, &self.languages, VOICE_SILENCE_MS, VOICE_AZURE_WAIT).await
+    }
+}
+
+/// The brain: Claude Code on the plan, or a model behind an API.
+pub(crate) enum BrainSetup {
+    Claude { program: PathBuf, model: String },
+    Chat(ChatSetup),
 }
 
 /// One running agent, as `talk.rs` holds the socket of ElevenLabs.
@@ -115,16 +128,11 @@ impl LocalAgent {
     /// Opens the ears, serves the tools and starts the brain. The first
     /// message is `Started`, then the agent says its first line.
     pub(crate) async fn start(setup: LocalSetup, conversation_id: String) -> Result<LocalAgent, String> {
-        let ears = azure_speech::listen(&setup.site, &setup.key, &setup.language, VOICE_SILENCE_MS, VOICE_AZURE_WAIT)
-            .await
-            .map_err(|error| match error.status {
-                Some(401) => "Azure Speech refused the key: check it in Settings, Vault.".to_string(),
-                _ => format!("the ears did not open: {error}"),
-            })?;
-        let (server, calls) = voice_tools::serve(setup.tools.clone())
-            .await
-            .map_err(|error| format!("the tools of the talk could not be served: {error}"))?;
-        let brain = Brain::start(&setup, &server).await?;
+        let ears = setup.ears.open().await.map_err(|error| match error.status {
+            Some(401) => "Azure Speech refused the key: check it in Settings, Vault.".to_string(),
+            _ => format!("the ears did not open: {error}"),
+        })?;
+        let (brain, server, calls) = Brain::start(&setup).await?;
         let (events, received) = mpsc::unbounded_channel();
         let (inputs, taken) = mpsc::unbounded_channel();
         let (mic, heard) = mpsc::channel(TALK_AUDIO_QUEUE);
@@ -244,8 +252,8 @@ struct Core {
     ears_started: Option<Instant>,
     reopens: u32,
     brain: Brain,
-    /// Serves the tools while the part runs.
-    _server: ToolServer,
+    /// Serves the tools to Claude Code while the part runs.
+    _server: Option<ToolServer>,
     calls: mpsc::UnboundedReceiver<ToolCall>,
     inputs: mpsc::UnboundedReceiver<Input>,
     mic: mpsc::Receiver<Vec<u8>>,
@@ -354,8 +362,7 @@ impl Core {
                 self.ears_started = None;
                 while self.reopens < VOICE_EARS_REOPENS {
                     self.reopens += 1;
-                    let setup = &self.setup;
-                    match azure_speech::listen(&setup.site, &setup.key, &setup.language, VOICE_SILENCE_MS, VOICE_AZURE_WAIT).await {
+                    match self.setup.ears.open().await {
                         Ok(ears) => {
                             self.ears = Some(ears);
                             return true;
@@ -620,11 +627,6 @@ async fn sleep_until(at: Option<Instant>) {
 
 // ------------------------------------------------------------------ voice
 
-enum Piece {
-    Sound(Bytes),
-    End,
-}
-
 struct Pending {
     text: String,
     pieces: mpsc::Receiver<Piece>,
@@ -679,28 +681,7 @@ impl Speaker {
             return;
         }
         let (pieces, taken) = mpsc::channel(256);
-        let (site, key, voice, said) = (setup.site.clone(), setup.key.clone(), setup.voice.clone(), text.clone());
-        let task = tokio::spawn(async move {
-            match azure_speech::speak(&site, &key, &voice, &said, VOICE_AZURE_WAIT).await {
-                Ok(mut sound) => {
-                    while let Some(piece) = sound.chunk().await {
-                        match piece {
-                            Ok(bytes) => {
-                                if pieces.send(Piece::Sound(bytes)).await.is_err() {
-                                    return;
-                                }
-                            }
-                            Err(error) => {
-                                tracing::warn!(%error, "a sentence of the voice agent was cut");
-                                break;
-                            }
-                        }
-                    }
-                }
-                Err(error) => tracing::warn!(%error, "a sentence of the voice agent was not said"),
-            }
-            let _ = pieces.send(Piece::End).await;
-        });
+        let task = tokio::spawn(crate::voice_out::speak_into(setup.voice.clone(), text.clone(), pieces));
         self.queue.push_back(Pending {
             text,
             pieces: taken,
@@ -821,138 +802,190 @@ impl Speaker {
 
 // ------------------------------------------------------------------ brain
 
-enum BrainEvent {
+pub(crate) enum BrainEvent {
     Text(String),
     End { error: bool },
     Lost(String),
 }
 
-/// Claude Code, headless, kept running for the whole part.
+/// The brain of the part, and what it says.
 struct Brain {
-    child: Child,
-    stdin: ChildStdin,
-    group: Group,
     events: mpsc::UnboundedReceiver<BrainEvent>,
+    kind: BrainKind,
+}
+
+enum BrainKind {
+    /// Claude Code, headless, kept running for the whole part.
+    Claude {
+        child: Child,
+        stdin: ChildStdin,
+        group: Group,
+    },
+    Chat(ChatBrain),
 }
 
 impl Brain {
-    async fn start(setup: &LocalSetup, server: &ToolServer) -> Result<Brain, String> {
-        let config = json!({"mcpServers": {TOOLS_SERVER: {
-            "type": "http",
-            "url": server.url,
-            "headers": {"Authorization": format!("Bearer {}", server.token)},
-        }}})
-        .to_string();
-        let allowed = format!("mcp__{TOOLS_SERVER}");
-        // The token of the tools and the prompt (the earlier talk) go in files of mode
-        // 0600 in a folder of mode 0700, never on the command line, which any user of
-        // the Mac can read.
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&setup.folder.0)
-            .map_err(|error| format!("the folder of the brain could not be made: {error}"))?;
-        let (config_file, system_file) = (setup.folder.0.join("mcp.json"), setup.folder.0.join("system.txt"));
-        crate::helpers::write_atomic(&config_file, 0o600, config.as_bytes())
-            .and_then(|()| crate::helpers::write_atomic(&system_file, 0o600, setup.system.as_bytes()))
-            .map_err(|error| format!("the setup of the brain could not be written: {error}"))?;
-        let mut command = tokio::process::Command::new(&setup.program);
-        command
-            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
-            .args(["--include-partial-messages", "--verbose"])
-            .args(["--model", &setup.brain, "--effort", "low"])
-            .arg("--system-prompt-file")
-            .arg(&system_file)
-            .args(["--tools", ""])
-            .arg("--mcp-config")
-            .arg(&config_file)
-            .args(["--strict-mcp-config", "--allowedTools", &allowed])
-            // No settings, hooks or session of the owner's.
-            .args(["--setting-sources", "", "--no-session-persistence", "--disable-slash-commands"])
-            .current_dir(&setup.folder.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .kill_on_drop(true)
-            .env_remove("CLAUDE_CONFIG_DIR");
-        for (name, _) in std::env::vars_os() {
-            let text = name.to_string_lossy();
-            if text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_") {
-                command.env_remove(&name);
+    /// The brain of `setup`, the server of its tools when it needs one, and
+    /// where its tool calls come.
+    async fn start(setup: &LocalSetup) -> Result<(Brain, Option<ToolServer>, mpsc::UnboundedReceiver<ToolCall>), String> {
+        let (events, received) = mpsc::unbounded_channel();
+        match &setup.brain {
+            BrainSetup::Chat(chat) => {
+                let (calls, asked) = mpsc::unbounded_channel();
+                let brain = ChatBrain::new(chat.clone(), setup.system.clone(), &setup.tools, events, calls);
+                Ok((
+                    Brain {
+                        events: received,
+                        kind: BrainKind::Chat(brain),
+                    },
+                    None,
+                    asked,
+                ))
+            }
+            BrainSetup::Claude { program, model } => {
+                let (server, asked) = voice_tools::serve(setup.tools.clone())
+                    .await
+                    .map_err(|error| format!("the tools of the talk could not be served: {error}"))?;
+                let kind = claude(setup, program, model, &server, events)?;
+                Ok((Brain { events: received, kind }, Some(server), asked))
             }
         }
-        let mut child = command.spawn().map_err(|error| format!("claude did not start: {error}"))?;
-        let group = Group::of(&child);
-        let (stdin, stdout, stderr) = match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
-            (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
-            _ => return Err("claude started with no pipes".to_string()),
-        };
-        let (events, received) = mpsc::unbounded_channel();
-        let told = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-        let kept = told.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let mut kept = crate::helpers::lock(&kept);
-                kept.push_str(&line);
-                kept.push('\n');
-                let cut = kept.len().saturating_sub(1_000);
-                if cut > 0 {
-                    let at = kept.ceil_char_boundary(cut);
-                    kept.drain(..at);
-                }
-            }
-        });
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            loop {
-                match lines.next_line().await {
-                    Ok(Some(line)) => {
-                        if let Some(event) = brain_event(&line)
-                            && events.send(event).is_err()
-                        {
-                            return;
-                        }
-                    }
-                    Ok(None) | Err(_) => {
-                        let told = crate::helpers::lock(&told).trim().lines().last().unwrap_or("").to_string();
-                        let _ = events.send(BrainEvent::Lost(format!(
-                            "claude ended: {}",
-                            &told[..told.floor_char_boundary(200)]
-                        )));
-                        return;
-                    }
-                }
-            }
-        });
-        Ok(Brain {
-            child,
-            stdin,
-            group,
-            events: received,
-        })
     }
 
     async fn say(&mut self, text: &str) {
-        let line = json!({"type": "user", "message": {"role": "user", "content": text}}).to_string() + "\n";
-        if let Err(error) = self.stdin.write_all(line.as_bytes()).await {
-            tracing::warn!(%error, "the brain of the voice agent could not be written to");
+        match &mut self.kind {
+            BrainKind::Chat(chat) => chat.say(text),
+            BrainKind::Claude { stdin, .. } => {
+                let line = json!({"type": "user", "message": {"role": "user", "content": text}}).to_string() + "\n";
+                if let Err(error) = stdin.write_all(line.as_bytes()).await {
+                    tracing::warn!(%error, "the brain of the voice agent could not be written to");
+                }
+            }
         }
     }
 
     async fn interrupt(&mut self) {
-        let request_id = bastion_protocol::ids::new_id();
-        let line = json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "interrupt"}}).to_string() + "\n";
-        if let Err(error) = self.stdin.write_all(line.as_bytes()).await {
-            tracing::warn!(%error, "the brain of the voice agent could not be interrupted");
+        match &mut self.kind {
+            BrainKind::Chat(chat) => chat.interrupt(),
+            BrainKind::Claude { stdin, .. } => {
+                let request_id = bastion_protocol::ids::new_id();
+                let line =
+                    json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "interrupt"}}).to_string() + "\n";
+                if let Err(error) = stdin.write_all(line.as_bytes()).await {
+                    tracing::warn!(%error, "the brain of the voice agent could not be interrupted");
+                }
+            }
         }
     }
 
     fn stop(&mut self) {
-        self.group.kill();
-        let _ = self.child.start_kill();
+        match &mut self.kind {
+            BrainKind::Chat(chat) => chat.stop(),
+            BrainKind::Claude { child, group, .. } => {
+                group.kill();
+                let _ = child.start_kill();
+            }
+        }
     }
+}
+
+/// Starts Claude Code for the part, with the tools of `server`.
+fn claude(
+    setup: &LocalSetup,
+    program: &PathBuf,
+    model: &str,
+    server: &ToolServer,
+    events: mpsc::UnboundedSender<BrainEvent>,
+) -> Result<BrainKind, String> {
+    let config = json!({"mcpServers": {TOOLS_SERVER: {
+        "type": "http",
+        "url": server.url,
+        "headers": {"Authorization": format!("Bearer {}", server.token)},
+    }}})
+    .to_string();
+    let allowed = format!("mcp__{TOOLS_SERVER}");
+    // The token of the tools and the prompt (the earlier talk) go in files of mode
+    // 0600 in a folder of mode 0700, never on the command line, which any user of
+    // the Mac can read.
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&setup.folder.0)
+        .map_err(|error| format!("the folder of the brain could not be made: {error}"))?;
+    let (config_file, system_file) = (setup.folder.0.join("mcp.json"), setup.folder.0.join("system.txt"));
+    crate::helpers::write_atomic(&config_file, 0o600, config.as_bytes())
+        .and_then(|()| crate::helpers::write_atomic(&system_file, 0o600, setup.system.as_bytes()))
+        .map_err(|error| format!("the setup of the brain could not be written: {error}"))?;
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
+        .args(["--include-partial-messages", "--verbose"])
+        .args(["--model", model, "--effort", "low"])
+        .arg("--system-prompt-file")
+        .arg(&system_file)
+        .args(["--tools", ""])
+        .arg("--mcp-config")
+        .arg(&config_file)
+        .args(["--strict-mcp-config", "--allowedTools", &allowed])
+        // No settings, hooks or session of the owner's.
+        .args(["--setting-sources", "", "--no-session-persistence", "--disable-slash-commands"])
+        .current_dir(&setup.folder.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .env_remove("CLAUDE_CONFIG_DIR");
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_") {
+            command.env_remove(&name);
+        }
+    }
+    let mut child = command.spawn().map_err(|error| format!("claude did not start: {error}"))?;
+    let group = Group::of(&child);
+    let (stdin, stdout, stderr) = match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+        (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
+        _ => return Err("claude started with no pipes".to_string()),
+    };
+    let told = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let kept = told.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let mut kept = crate::helpers::lock(&kept);
+            kept.push_str(&line);
+            kept.push('\n');
+            let cut = kept.len().saturating_sub(1_000);
+            if cut > 0 {
+                let at = kept.ceil_char_boundary(cut);
+                kept.drain(..at);
+            }
+        }
+    });
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    if let Some(event) = brain_event(&line)
+                        && events.send(event).is_err()
+                    {
+                        return;
+                    }
+                }
+                Ok(None) | Err(_) => {
+                    let told = crate::helpers::lock(&told).trim().lines().last().unwrap_or("").to_string();
+                    let _ = events.send(BrainEvent::Lost(format!(
+                        "claude ended: {}",
+                        &told[..told.floor_char_boundary(200)]
+                    )));
+                    return;
+                }
+            }
+        }
+    });
+    Ok(BrainKind::Claude { child, stdin, group })
 }
 
 /// One line of Claude Code's stream, as the brain uses it.

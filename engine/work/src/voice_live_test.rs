@@ -72,6 +72,45 @@ async fn e2305_a_whole_talk_with_the_own_agent() {
     let vault = json!({"keys": [{"key_id": "k1", "name": "Azure Speech", "value": key, "set_ms": 1}]});
     std::fs::write(engine.paths().vault_file(), vault.to_string()).expect("the vault");
     assert!(engine.own_agent_talks());
+    // Other providers, brain and voice, when the run names them.
+    if let Ok(openrouter) = std::env::var("BASTION_TEST_OPENROUTER_KEY") {
+        let providers = json!({"openrouter": {"key": openrouter, "set_ms": 1}});
+        std::fs::write(engine.paths().voice_providers_file(), providers.to_string()).expect("the providers");
+    }
+    if let Ok(endpoint) = std::env::var("BASTION_TEST_AZURE_ENDPOINT") {
+        let bare = key.split_once(':').map_or(key.as_str(), |(_, bare)| bare).to_string();
+        let providers = engine
+            .set_voice_provider(bastion_protocol::pb::SetVoiceProvider {
+                provider_id: "azure".into(),
+                endpoint,
+                key: bare,
+            })
+            .await
+            .expect("Azure is set");
+        println!("azure: {}", providers.providers[0].found);
+    }
+    if let Ok(brain) = std::env::var("BASTION_TEST_BRAIN") {
+        engine
+            .set_voice_agent(bastion_protocol::pb::SetVoiceAgent {
+                brain: Some(brain),
+                ..Default::default()
+            })
+            .expect("the brain");
+    }
+    if let Ok(voice) = std::env::var("BASTION_TEST_VOICE") {
+        engine
+            .set_voice_settings(bastion_protocol::pb::SetVoiceSettings {
+                music: "more".into(),
+                voice_id: voice,
+                voice_name: "Test".into(),
+            })
+            .expect("the voice");
+    }
+    println!(
+        "brain {}, voice {}",
+        engine.voice_agent().brain,
+        engine.voice_settings().expect("settings").voice_id
+    );
 
     let (mic, heard) = mpsc::channel(64);
     let (let_go, gone) = oneshot::channel();

@@ -610,11 +610,17 @@ message Command {
     // `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
     ReadTailnet read_tailnet = 200;
     TestLink test_link = 201;
-    // Part 23 (CONTRACTS-23.md 1.1): Bastion's own voice agent, its brain,
-    // the language of its ears and its prompt. Protocol 2 only. 230 to 234
-    // are part 23's. Both answer `voice_agent`.
+    // Part 23 (CONTRACTS-23.md section 1): Bastion's own voice agent, its
+    // ears, brain and prompt, and the providers that it can use. Protocol 2
+    // only. 230 to 239 are part 23's. `read_voice_agent` and
+    // `set_voice_agent` answer `voice_agent`; the three of the providers
+    // answer `voice_providers`; `preview_voice` answers `voice_preview`.
     ReadVoiceAgent read_voice_agent = 230;
     SetVoiceAgent set_voice_agent = 231;
+    ListVoiceProviders list_voice_providers = 232;
+    SetVoiceProvider set_voice_provider = 233;
+    RemoveVoiceProvider remove_voice_provider = 234;
+    PreviewVoice preview_voice = 235;
   }
 }
 
@@ -758,9 +764,13 @@ message CommandResult {
     Tailnet tailnet = 130;
     // For test_link.
     LinkTest link_test = 131;
-    // For read_voice_agent and set_voice_agent (part 23). 150 to 154 are
-    // part 23's.
+    // Part 23: 150 to 159 are part 23's.
+    // For read_voice_agent and set_voice_agent.
     VoiceAgent voice_agent = 150;
+    // For list_voice_providers, set_voice_provider and remove_voice_provider.
+    VoiceProviders voice_providers = 151;
+    // For preview_voice.
+    VoicePreview voice_preview = 152;
   }
 }
 
@@ -3624,39 +3634,98 @@ message VoiceSettings {
 message ListVoices {}
 
 // ==================================================================== part 23
-// Bastion's own voice agent (CONTRACTS-23.md): Azure Speech hears and speaks,
-// Claude Code on the host thinks. Its voice is `VoiceSettings.voice_id`, an
-// Azure voice from `list_voices` while it talks.
+// Bastion's own voice agent (CONTRACTS-23.md): the host runs the talk, and
+// three slots take any provider that has a key: the ears (speech to text),
+// the brain, and the voice (text to speech, `VoiceSettings.voice_id`).
 
 message ReadVoiceAgent {}
 
 // Each field that is absent stays as stored; an empty one is the default.
 message SetVoiceAgent {
-  // "bastion" or "elevenlabs": which voice agent talks. Empty: "bastion"
-  // when the Vault has a key named "Azure Speech".
-  optional string stack = 1;
-  // One of `VoiceAgent.brains`.
+  // The `id` of one of `VoiceAgent.ears_choices`.
+  optional string ears = 1;
+  // The `id` of one of `VoiceAgent.brain_choices`.
   optional string brain = 2;
-  // One of `VoiceAgent.languages`, for the ears.
-  optional string language = 3;
   // The owner's own prompt. Empty, or `default_prompt`: the default.
-  optional string prompt = 4;
+  optional string prompt = 3;
+}
+
+// One choice of a slot, as the menus of the app show it.
+message VoiceChoice {
+  // As stored, such as "azure", "claude-haiku-5-5" or
+  // "openrouter:anthropic/claude-haiku-5.5".
+  string id = 1;
+  // Such as "Haiku 5.5".
+  string label = 2;
+  // Its provider, the heading it sits under: "Claude Code, your plan".
+  string group = 3;
+  // How fast and how dear: "first words in about 1 s".
+  string note = 4;
 }
 
 message VoiceAgent {
-  // The voice agent that talks now: "bastion" or "elevenlabs".
-  string stack = 1;
-  // As stored: "bastion", "elevenlabs" or empty.
-  string stack_chosen = 2;
+  string ears = 1;
+  repeated VoiceChoice ears_choices = 2;
   string brain = 3;
-  repeated string brains = 4;
-  string language = 5;
-  repeated string languages = 6;
+  repeated VoiceChoice brain_choices = 4;
   // The owner's own prompt; empty: `default_prompt`.
-  string prompt = 7;
-  string default_prompt = 8;
-  // The Vault has a key named "Azure Speech".
-  bool azure_key = 9;
+  string prompt = 5;
+  string default_prompt = 6;
+  // Empty when a talk can start; else what is missing, for the owner.
+  string problem = 7;
+}
+
+message ListVoiceProviders {}
+
+// Sets the key (and the endpoint, for Azure) of one provider. The host tries
+// it first: a key that the provider refuses is `INVALID_ARGUMENT` with the
+// provider's reason, and nothing is stored.
+message SetVoiceProvider {
+  // One of `VoiceProvider.provider_id`.
+  string provider_id = 1;
+  string endpoint = 2;
+  string key = 3;
+}
+
+message RemoveVoiceProvider {
+  string provider_id = 1;
+}
+
+message VoiceProvider {
+  // "azure", "openrouter", "elevenlabs" or "claude".
+  string provider_id = 1;
+  // Such as "Microsoft Azure".
+  string name = 2;
+  // What it gives: "Ears and voices, models of your deployments".
+  string gives = 3;
+  // True: it takes an endpoint as well as a key.
+  bool needs_endpoint = 4;
+  // The endpoint as stored. Not a secret.
+  string endpoint = 5;
+  // The key as the Vault masks a key (part 18); empty when none is set.
+  string masked = 6;
+  // What the host found with the key: "Speech in eastus2, 4 model
+  // deployments". Empty when nothing is set.
+  string found = 7;
+  // Where to make a key: a page of the provider.
+  string help_url = 8;
+  // True for a provider whose key is kept elsewhere (ElevenLabs: its row of
+  // the Vault) or that needs none (Claude Code).
+  bool built_in = 9;
+}
+
+message VoiceProviders {
+  repeated VoiceProvider providers = 1;
+}
+
+// A few seconds of a voice, to hear it before choosing it.
+message PreviewVoice {
+  string voice_id = 1;
+}
+
+message VoicePreview {
+  // 16 kHz 16 bit mono PCM, little endian.
+  bytes pcm = 1;
 }
 
 message Voice {
@@ -3665,6 +3734,10 @@ message Voice {
   string description = 3;
   // A public MP3 that plays with no key. May be empty.
   string preview_url = 4;
+  // Part 23: its provider, the heading it sits under ("Microsoft Azure"),
+  // and how fast it starts ("starts in about 0.5 s").
+  string group = 5;
+  string note = 6;
 }
 
 message VoiceList {

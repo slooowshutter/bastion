@@ -58,7 +58,6 @@ use crate::talk_todos::TodoCache;
 use crate::talk_tools;
 use crate::voice::{self, UNREACHABLE};
 use crate::voice_local::{LocalAgent, LocalSender};
-use crate::voice_stack;
 
 /// The agent of a part: ElevenLabs' socket (version 2), or Bastion's own
 /// agent run here (part 23, CONTRACTS-23.md). Both read and write the same
@@ -819,10 +818,19 @@ impl Engine {
             voice_name: VOICE_DEFAULT_NAME.to_string(),
             stored: false,
         });
-        // Part 23 (CONTRACTS-23.md 1.1): Bastion's own agent speaks with an Azure voice.
-        if self.own_agent_talks() && !voice_stack::is_azure_voice(&settings.voice_id) {
-            settings.voice_id = VOICE_DEFAULT_AZURE_VOICE.to_string();
-            settings.voice_name = VOICE_DEFAULT_AZURE_NAME.to_string();
+        // Part 23 (CONTRACTS-23.md 1.1): Bastion's own agent speaks with a voice
+        // of a provider of now; one that none speaks reads as the default.
+        if self.own_agent_talks() {
+            let now = self.voice_providers_now();
+            if self.voice_setup(&settings.voice_id, &now).is_none()
+                && let Some(voice) = crate::voice_providers::default_voice(&now)
+            {
+                settings.voice_name = match voice.ends_with(VOICE_DEFAULT_AZURE_VOICE) {
+                    true => VOICE_DEFAULT_AZURE_NAME.to_string(),
+                    false => voice.rsplit(':').next().unwrap_or("Bastion").to_string(),
+                };
+                settings.voice_id = voice;
+            }
         }
         Ok(settings)
     }
