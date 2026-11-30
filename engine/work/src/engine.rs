@@ -1284,6 +1284,8 @@ impl Engine {
             Body::SetKeepAwake(set) => self.set_keep_awake(set).await.map(Outcome::MachineHealth),
             Body::RestartMachine(ask) => self.restart_machine(ask).await.map(Outcome::MachineRestart),
             Body::CancelRestart(_) => Ok(Outcome::MachineRestart(self.cancel_restart())),
+            // Part 21 (CONTRACTS-8.md section 21): `machine/access.rs`.
+            Body::ReadAccess(_) => self.read_access().await.map(Outcome::Access),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) | Body::ReadTailnet(_) | Body::TestLink(_) => {
                 Err(EngineError::internal(

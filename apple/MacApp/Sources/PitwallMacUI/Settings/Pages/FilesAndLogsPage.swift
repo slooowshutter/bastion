@@ -37,6 +37,8 @@ extension SettingsPage {
 enum FilesPageRows {
     static let disk = "files.disk"
     static let level = "files.level"
+    /// Part 21: the button at the bottom.
+    static let access = "files.access"
 
     static func kind(_ raw: String) -> String { "files.kind.\(raw)" }
 
@@ -55,6 +57,12 @@ enum FilesPageRows {
                 id: Self.kind(raw), label: kind.title, description: kind.about,
                 keywords: "log logs file files size delete clear keep retention days mb \(raw.replacingOccurrences(of: "_", with: " "))")
         }
+        + [
+            SettingsPage.Row(
+                id: access, label: "What Bastion can reach",
+                description: "The macOS permissions, the jobs that start by themselves and the folders Bastion uses",
+                keywords: "access permissions privacy security full disk accessibility automation screen recording folders launchd login items tcc control"),
+        ]
 }
 
 /// The lengths of the page, beside the Settings window's own.
@@ -161,6 +169,7 @@ private struct FilesShown: View {
     let feed: FilesAndLogsFeed
     let facts: FilesPageFacts
     let found: Set<String>?
+    @State private var showingAccess = false
 
     var body: some View {
         let tokens = model.tokens
@@ -199,6 +208,20 @@ private struct FilesShown: View {
             ForEach(facts.groups.filter { found?.contains(FilesPageRows.kind($0.id)) ?? true }) { group in
                 FilesGroupView(model: model, feed: feed, facts: facts, group: group, inResults: found != nil)
                     .settingsRow(FilesPageRows.kind(group.id), model: model)
+            }
+            if found?.contains(FilesPageRows.access) ?? true, let host = facts.host {
+                // Part 21 (CONTRACTS-8.md 21.3).
+                SettingsHeading(title: "Access", tokens: tokens) { EmptyView() }
+                FilesRow(
+                    label: "What Bastion can reach",
+                    note: "The macOS permissions, the jobs that start by themselves and the folders Bastion uses on \(facts.hostName).", tokens: tokens
+                ) {
+                    AgentsButton(title: "Show…", small: true, tokens: tokens) { showingAccess = true }
+                }
+                .settingsRow(FilesPageRows.access, model: model)
+                .sheet(isPresented: $showingAccess) {
+                    AccessSheet(reading: AccessReading(host: host, send: feed.source.send), tokens: tokens) { showingAccess = false }
+                }
             }
         }
     }

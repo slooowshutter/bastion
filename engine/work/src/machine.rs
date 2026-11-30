@@ -8,6 +8,7 @@
 //! `fdesetup status` and the automatic login of loginwindow. Every program
 //! runs through a `MachineRunner`; a test gives its own.
 
+mod access;
 mod read;
 mod restart;
 mod runner;
@@ -840,5 +841,45 @@ mod tests {
         engine.apply_keep_awake().await;
         assert!(!engine.awake_held(), "no caffeinate on Linux");
         assert!(engine.restart_machine(pb::RestartMachine { now: true }).await.is_err());
+    }
+
+    /// Part 21: the access list through the command, on Linux (folders
+    /// only) and on a Mac with no TCC.db (Full Disk Access not known); an
+    /// agent never reads it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e2101_read_access_names_the_folders_and_refuses_cli() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = engine(dir.path()).await;
+        std::fs::create_dir_all(dir.path().join("home/.claude")).expect("claude");
+        std::fs::create_dir_all(dir.path().join("home/Code")).expect("code");
+        let linux = FakeRunner {
+            os: "linux",
+            ..Default::default()
+        };
+        engine.set_machine_runner(Arc::new(linux), short());
+        let Outcome::Access(access) = command(&engine, "app", Body::ReadAccess(pb::ReadAccess {})).await else {
+            panic!("no access list");
+        };
+        assert_eq!(access.os, "linux");
+        let ids: Vec<&str> = access.groups.iter().map(|group| group.id.as_str()).collect();
+        assert_eq!(ids, ["folders"]);
+        let folders = &access.groups[0];
+        let titles: Vec<&str> = folders.rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(titles, ["Bastion's folder", "Projects folder", "Claude"]);
+        assert_eq!(folders.rows[0].path, dir.path().join("root").display().to_string());
+        assert!(!folders.note.contains("macOS"), "{}", folders.note);
+
+        engine.set_machine_runner(Arc::new(FakeRunner::mac()), short());
+        let Outcome::Access(mac) = command(&engine, "app", Body::ReadAccess(pb::ReadAccess {})).await else {
+            panic!("no access list");
+        };
+        let ids: Vec<&str> = mac.groups.iter().map(|group| group.id.as_str()).collect();
+        assert_eq!(ids, ["permissions", "folders"], "no launchd folder: no jobs");
+        assert_eq!(mac.groups[0].rows[0].state, "Not known");
+
+        let Outcome::Error(refused) = command(&engine, CLI_DEVICE_ID, Body::ReadAccess(pb::ReadAccess {})).await else {
+            panic!("an agent read the access list");
+        };
+        assert_eq!(refused.message, "Use the app.");
     }
 }
