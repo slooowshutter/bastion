@@ -1,0 +1,9 @@
+# Owner notes, events arrive one by one when a long chat opens, from 29 Nov 2026
+
+Word for word, as PLAN.md section 7 asks. Numbered bt-1, so that they do not collide with the notes of other workspaces. Findings: `.context/batching/` of the sun-valley-v1 workspace (engine.md, mac.md, phone.md, streams.md).
+
+## bt-1, 29 Nov 2026: batch the events, everywhere in the app
+
+> Hey, so you know, I think we send every small events, like tiny events by tiny events to the phones and to the computer. The thing is that when we have, for example, when I load a conversation, I have like a hundred or a thousand of tool calls. It loads, like, it loads them so, I mean, it's kind of slow but also fast because there's like five to ten messages or tool call per second. But then it does this for like, I don't know, like a minute. It's so annoying. We should do something. So like sometimes we can send batch, or I don't know what, we need to find something to optimize this. Can you use multiple sub-agents, like talk together, and then find a way to do all this? And for like everywhere in the app, not just, for example, the message, but like if there's other things. Yeah, that's one thing that I want to work on right now with you.
+
+Answer given: four investigators (engine, Mac, phone, every other stream) found that the engine sends a 1,000-tool-call chat in about 50 ms and nothing on the wire waits per event. Both apps take one event per main-thread pass and rebuild the whole chat after each one: 20 to 34 s of main-thread work on a Mac, where one rebuild costs about 50 ms. Fix in the apps first, with no protocol change: hand the main thread every waiting event at once (`AsyncStream.batches()` in BastionKit), draw once per batch, cache each tool row. A batched wire message and a replay capped by bytes stay open for later.

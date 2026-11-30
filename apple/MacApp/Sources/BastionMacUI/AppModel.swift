@@ -794,24 +794,24 @@ public final class AppModel {
         if !build.isEmpty { newerHosts.build = build }
         let connection = makeConnection?(record) ?? Connection(dialer: dialer, credentials: Credentials(deviceID: record.deviceID, token: token, build: build))
         let id = record.id
+        // Each listener takes everything that waits at once: a chat replay
+        // of thousands of events, a burst of the `host` stream, are drawn
+        // once, not one by one.
         let listener = Task { [weak self] in
-            for await event in connection.events {
-                self?.handle(event, from: id)
+            let reader = HostEventBatches(connection.events)
+            for await batch in reader.batches {
+                self?.handle(batch, from: id)
+                reader.handled(batch)
             }
         }
         let chatListener = Task { [weak self] in
-            for await event in connection.chatEvents {
-                self?.newer(event, from: id)
-                self?.chat.receive(event, from: id)
-                // A new session of the chat on the screen can have other tools (11.3).
-                if case .event(let chatID, let agentEvent) = event, case .sessionStarted? = agentEvent.body {
-                    self?.sessionStarted(chatID)
-                }
+            for await batch in connection.chatEvents.batches() {
+                self?.receive(batch, from: id)
             }
         }
         let gitListener = Task { [weak self] in
-            for await event in connection.gitEvents {
-                self?.review.receive(event, from: id)
+            for await batch in connection.gitEvents.batches() {
+                self?.receive(batch, from: id)
             }
         }
         var host = Host(
@@ -983,6 +983,50 @@ public final class AppModel {
 
     // MARK: - What a connection tells
 
+    /// While true, `render` only notes that it is asked for (`renderAsked`):
+    /// the batch of a stream that is handled ends with one render.
+    private var rendersHeld = false
+    private var renderAsked = false
+
+    /// Runs `body`, the handling of one batch of a stream, with one render at
+    /// its end when anything in it asked for one.
+    private func inOneRender(_ body: () -> Void) {
+        guard !rendersHeld else { return body() }
+        rendersHeld = true
+        body()
+        rendersHeld = false
+        guard renderAsked else { return }
+        renderAsked = false
+        render()
+    }
+
+    /// The events of a host that waited, in order. Terminal output goes to
+    /// its view at once, as before.
+    private func handle(_ batch: [ConnectionEvent], from hostID: String) {
+        inOneRender {
+            for event in batch { handle(event, from: hostID) }
+        }
+    }
+
+    /// The events of the chats of a host that waited, in order. Not in one
+    /// render: the chat controller draws the window at each change of a dot,
+    /// and once for the rest.
+    private func receive(_ batch: [ChatEvent], from hostID: String) {
+        for event in batch { newer(event, from: hostID) }
+        chat.receive(batch, from: hostID)
+        // A new session of the chat on the screen can have other tools (11.3).
+        for case .event(let chatID, let agentEvent) in batch {
+            if case .sessionStarted? = agentEvent.body { sessionStarted(chatID) }
+        }
+    }
+
+    /// The states of the `git:` streams of a host that waited, in order.
+    private func receive(_ batch: [GitStreamEvent], from hostID: String) {
+        inOneRender {
+            for event in batch { review.receive(event, from: hostID) }
+        }
+    }
+
     private func handle(_ event: ConnectionEvent, from hostID: String) {
         guard var host = hosts[hostID] else { return }
         switch event {
@@ -1038,6 +1082,9 @@ public final class AppModel {
                 log("\(host.record.name): an event of the terminal list is missing")
             }
             WorkStore.reduce(&host.work, message)
+            // Card A1704. Seen here, not at the render: one render may come
+            // only after the workspace is ready, at the end of its batch.
+            for made in host.work.workspaces where made.state == .creating { workspacesMade.insert(made.workspaceID) }
             PortsStore.reduce(&host.ports, message)
             hosts[hostID] = host
             // A snapshot after a start or a reconnect: what changed while
@@ -1788,6 +1835,10 @@ public final class AppModel {
     /// Builds the model of the shell from the stores and shows the view of
     /// the selected tab.
     func render() {
+        guard !rendersHeld else {
+            renderAsked = true
+            return
+        }
         // Card A911. The list of workspaces lives in a tab of the dock: a
         // choice closes it, as in design 15, and it opens again at once.
         if !work.isListOpen {
@@ -1822,9 +1873,6 @@ public final class AppModel {
         // for each workspace, as soon as it appears: the engine opens it at the end of the step WORKTREE for every
         // project (3.3), and the owner sees each step of the setup. A workspace is new when the app saw it being
         // made: an old one does not bring its Setup tab forward again after a launch.
-        for state in hosts.values {
-            for made in state.work.workspaces where made.state == .creating { workspacesMade.insert(made.workspaceID) }
-        }
         if let workspace, workspacesMade.contains(workspaceID), !setupsShown.contains(workspaceID),
             let setup = shown.flatMap(\.state.terminals).first(where: {
                 $0.workspaceID == workspaceID && ($0.name == "Setup" || $0.id == workspace.workspace.setupTerminalID)

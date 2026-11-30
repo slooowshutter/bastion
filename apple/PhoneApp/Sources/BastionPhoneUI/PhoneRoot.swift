@@ -1347,7 +1347,9 @@ extension PhoneRoot {
     /// that waits is a block `.approval` whose `request` is set, with
     /// `answering` from `model.answersOnTheirWay` and `answerFailed` from
     /// `model.failedAnswers` for its chat and request (card A716). `hostRow`
-    /// is the row that the host of the chat shows now (section 10).
+    /// is the row that the host of the chat shows now (section 10). While
+    /// the chat catches up, the blocks are those of the last values of this
+    /// watch that were current (none for a new watch).
     static func chatValues(of model: PhoneModel, workspaceID: String) -> ChatValues? {
         chatValues(of: model, recordID: nil, workspaceID: workspaceID)
     }
@@ -1366,10 +1368,19 @@ extension PhoneRoot {
         let record = chat.state.chat.chatID == chat.chatID ? chat.state.chat : (listed ?? chat.state.chat)
         guard record.workspaceID.isEmpty || record.workspaceID == workspaceID else { return nil }
         let facts = model.chatFacts
-        let blocks = chatBlocks(
-            of: ChatBlocksInput(
-                chatID: chat.chatID, state: chat.state, machine: machine(of: host.record), answers: model.answersOnTheirWay,
-                failed: model.failedAnswers, timeZone: .current, locale: .current, agents: host.work.agents))
+        // While the chat catches up its rows are not made: the list keeps
+        // what it showed (nothing for a new watch), and the whole chat comes
+        // at once, at its newest, when the replay is in.
+        let blocks: [PhoneChatEntry]
+        if model.chatCatchingUp {
+            blocks = model.shownBlocks
+        } else {
+            blocks = chatBlocks(
+                of: ChatBlocksInput(
+                    chatID: chat.chatID, state: chat.state, machine: machine(of: host.record), answers: model.answersOnTheirWay,
+                    failed: model.failedAnswers, timeZone: .current, locale: .current, agents: host.work.agents))
+            model.shownBlocks = blocks
+        }
         // The model and the effort come from the host's list first, as on the Mac (`record(of:)`): it takes
         // every `chat_upserted` in order, while the stream's copy misses one that lands before its first snapshot.
         let source = listed ?? record

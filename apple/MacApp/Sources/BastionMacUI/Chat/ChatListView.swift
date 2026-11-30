@@ -443,6 +443,9 @@ public final class ChatListView: NSView {
     /// that were drawn again.
     public private(set) var lastChange = ChatListChange()
 
+    /// The rows in the table now. A test reads it.
+    var rowsInTable: [ChatRow] { tableRows }
+
     // MARK: - Private
 
     private let scroll = NSScrollView()

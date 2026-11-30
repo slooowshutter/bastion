@@ -150,7 +150,7 @@ public struct PhoneApprovalRef: Hashable, Sendable {
 
 extension LocalNotifier {
     /// Once, at the start of the app: follows the changes of the model
-    /// (`notifyChanged`, `notifyChatEvent`), and when `isOn` makes the center,
+    /// (`notifyChanged`, `notifyChatEvents`), and when `isOn` makes the center,
     /// which becomes the one delegate and registers the categories (so the
     /// buttons of a push work too), and reads the permission for row 25.
     /// Nothing is asked here: the first post asks (7.2).
@@ -158,7 +158,7 @@ extension LocalNotifier {
         guard !begun else { return }
         begun = true
         model.notifyChanged = { [weak self] in self?.update() }
-        model.notifyChatEvent = { [weak self] recordID, event in self?.watch.received(recordID: recordID, event) }
+        model.notifyChatEvents = { [weak self] recordID, events in self?.watch.received(recordID: recordID, events) }
         watch.changed = { [weak self] in self?.update() }
         guard isOn, let made = makeCenter() else { return }
         center = made

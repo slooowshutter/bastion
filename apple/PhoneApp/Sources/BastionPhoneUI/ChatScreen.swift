@@ -223,9 +223,9 @@ extension ChatScreen {
     }
 
     /// The top of the list is in view: older events load once, when the chat
-    /// has some and none are on their way.
+    /// has some, none are on their way, and it does not catch up.
     static func loadOlder(values: ChatValues, actions: ChatActions) {
-        if values.hasOlder && !values.loadingOlder { actions.loadOlder() }
+        if values.hasOlder && !values.loadingOlder && !values.catchingUp { actions.loadOlder() }
     }
 }
 
@@ -554,8 +554,11 @@ private struct ChatList: View {
     var blocks: [PhoneChatEntry]
     var live: ChatLive?
 
-    /// Where the owner is in the list (the rules are `ChatScroll`'s).
-    @State private var scroll = ChatScroll()
+    /// Where the owner is in the list (the rules are `ChatScroll`'s). In a
+    /// box that SwiftUI does not watch: each row that comes into view or
+    /// leaves changes it, and as a `@State` it drew the whole list again
+    /// for each. Nothing in `body` reads it; the handlers read it when they run.
+    @State private var place = ChatPlace()
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -583,30 +586,34 @@ private struct ChatList: View {
             .onChange(of: blocks.last) { old, new in
                 guard live != nil, let new else { return }
                 let owner = if case .owner = new.block { new.id != old?.id } else { false }
-                let atBottom = scroll.goesToNewest || scroll.atBottom(newest: old?.id)
+                let atBottom = place.scroll.goesToNewest || place.scroll.atBottom(newest: old?.id)
                 if ChatScroll.follow(atBottom: atBottom, newestChanged: true, ownerSent: owner) {
                     proxy.scrollTo(new.id, anchor: .bottom)
                 }
             }
             // Another chat opens at its newest (`ChatScroll.chatChanged`).
-            .onChange(of: live?.values.chatID) { _, _ in scroll.chatChanged(ownerScrollIsSeen: ChatScroll.ownerScrollIsSeen) }
+            .onChange(of: live?.values.chatID) { _, _ in place.scroll.chatChanged(ownerScrollIsSeen: ChatScroll.ownerScrollIsSeen) }
             // While the new chat settles (its rows get their real heights, a
             // bar comes and goes), it stays at its newest until the owner
             // touches the list.
-            .keepsNewest(while: scroll.goesToNewest, last: blocks.last?.id, proxy: proxy) { scroll.ownerScrolled() }
+            .keepsNewest(while: { [place] in place.scroll.goesToNewest }, last: blocks.last?.id, proxy: proxy) { [place] in
+                place.scroll.ownerScrolled()
+            }
             // Older events came in above: the row that was read stays.
             .onChange(of: blocks.first?.id) { old, _ in
                 guard live != nil else { return }
                 let ids = blocks.map(\.id)
-                if let place = ChatScroll.keepPlace(oldFirst: old, ids: ids, reading: scroll.topVisible(in: ids)) {
-                    proxy.scrollTo(place, anchor: .top)
+                if let row = ChatScroll.keepPlace(oldFirst: old, ids: ids, reading: place.scroll.topVisible(in: ids)) {
+                    proxy.scrollTo(row, anchor: .top)
                 }
             }
         }
     }
 
     @ViewBuilder private var rows: some View {
-        if let live, live.values.hasOlder || live.values.loadingOlder {
+        // Not while the chat catches up: no page is asked then (its list is
+        // short until the replay is in). It comes, and asks, after.
+        if let live, !live.values.catchingUp, live.values.hasOlder || live.values.loadingOlder {
             OlderRow(values: live.values, actions: live.actions)
         }
         ForEach(Array(blocks.enumerated()), id: \.element.id) { index, entry in
@@ -616,8 +623,8 @@ private struct ChatList: View {
             )
             .equatable()
             .padding(.top, gap(before: index))
-            .onAppear { scroll.appeared(entry.id) }
-            .onDisappear { scroll.disappeared(entry.id) }
+            .onAppear { [place] in place.scroll.appeared(entry.id) }
+            .onDisappear { [place] in place.scroll.disappeared(entry.id) }
         }
     }
 
@@ -631,16 +638,22 @@ private struct ChatList: View {
     }
 }
 
+/// The box of `ChatList.place`.
+@MainActor
+private final class ChatPlace {
+    var scroll = ChatScroll()
+}
+
 extension View {
-    /// While `on`, each change of the height of the content or of the list
+    /// While `on()`, each change of the height of the content or of the list
     /// goes to `last`; the owner's own scroll calls `touched`. Before iOS 18
     /// nothing is added (`ChatScroll.chatChanged` sets nothing there).
     @ViewBuilder fileprivate func keepsNewest(
-        while on: Bool, last: String?, proxy: ScrollViewProxy, touched: @escaping () -> Void
+        while on: @escaping () -> Bool, last: String?, proxy: ScrollViewProxy, touched: @escaping () -> Void
     ) -> some View {
         if #available(iOS 18, macOS 15, *) {
             onScrollGeometryChange(for: CGSize.self, of: { CGSize(width: $0.containerSize.height, height: $0.contentSize.height) }) { _, _ in
-                if on, let last { proxy.scrollTo(last, anchor: .bottom) }
+                if on(), let last { proxy.scrollTo(last, anchor: .bottom) }
             }
             .onScrollPhaseChange { _, phase in
                 if phase == .interacting { touched() }
