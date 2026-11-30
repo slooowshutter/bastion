@@ -1,13 +1,33 @@
+import Foundation
 import BastionKit
 
 // Card A906. The rows of the Theme page, with the web's words, in its order
-// (testing-ui/app/variants/v11-settings.ts, the section "theme"). The rows of
-// code colors come with the editor.
+// (testing-ui/app/variants/v11-settings.ts, the section "theme"). Part 22, card
+// A2208: the last group, "Code colors" (308-309): the preset, then one color for
+// each role of code (`tokenRoles` of shared/highlight.ts).
 
-/// What one row of the Theme page changes: a value of `ThemeCustom`, or the theme in front.
+/// What one row of the Theme page changes: a value of `ThemeCustom`, or the theme in front; card A2208, the preset
+/// of the code colors, or the owner's color of one role of code.
 enum ThemeField: Hashable, Sendable {
     case preset, split, depth, gap, radius, line, tabs, tabBar, tabLine
     case color(ColorKey)
+    case codePreset
+    case code(CodeRole)
+
+    /// A row of the group "Code colors": it goes with every theme.
+    var isCode: Bool {
+        switch self {
+        case .codePreset, .code: true
+        default: false
+        }
+    }
+}
+
+/// Card A2208. The web's sizes of a row of code colors (`SettingRow`, v11-palette.tsx 1240): its example in the code
+/// face, `text-[12px] leading-[1.5]`.
+enum CodeColorsMetrics {
+    static let exampleFont: CGFloat = 12
+    static let exampleLeading: CGFloat = 1.5
 }
 
 /// One choice of a row: its value as the web writes it, and what the row shows.
@@ -50,8 +70,27 @@ struct ThemeRow: Identifiable, Hashable, Sendable {
         return field == .depth ? "\(value)%" : "\(value) px"
     }
 
-    /// Every row of the page, in the web's order.
-    static let all: [ThemeRow] = {
+    /// Every row of the page, in the web's order: the theme's, then the code colors (`code`).
+    static let all: [ThemeRow] = theme + code
+
+    /// Card A2208. The group "Code colors": the preset (the web's `appearance.syntax`, its sixteen presets only),
+    /// then one color for each role (`code.<role>`).
+    static let code: [ThemeRow] = {
+        let preset = ThemeRow(
+            id: "appearance.syntax", field: .codePreset, group: "Code colors", label: "Code colors",
+            description: "The colors of code in the editor and the diff. The colors below change it.",
+            keywords: "color theme syntax highlighting scheme", control: .menu,
+            choices: CodePresets.all.map { ThemeChoice(value: $0.id, label: $0.name, note: $0.note) })
+        return [preset]
+            + CodeRole.allCases.map { role in
+                ThemeRow(
+                    id: "code.\(role.rawValue)", field: .code(role), group: "Code colors", label: role.label, description: role.example,
+                    keywords: "code syntax token color", control: .color)
+            }
+    }()
+
+    /// The rows of the theme in front, in the web's order (card A906).
+    static let theme: [ThemeRow] = {
         func points(_ values: [Int]) -> [ThemeChoice] {
             values.map { ThemeChoice(value: "\($0)", label: "\($0) px") }
         }

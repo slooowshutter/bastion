@@ -6663,42 +6663,42 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .vault(newValue)}
   }
 
-  public var xLogin: PWXLogin {
+  public var xLogin: BNXLogin {
     get {
       if case .xLogin(let v)? = _storage._result {return v}
-      return PWXLogin()
+      return BNXLogin()
     }
     set {_uniqueStorage()._result = .xLogin(newValue)}
   }
 
-  public var xAccount: PWXAccount {
+  public var xAccount: BNXAccount {
     get {
       if case .xAccount(let v)? = _storage._result {return v}
-      return PWXAccount()
+      return BNXAccount()
     }
     set {_uniqueStorage()._result = .xAccount(newValue)}
   }
 
-  public var xSync: PWXSync {
+  public var xSync: BNXSync {
     get {
       if case .xSync(let v)? = _storage._result {return v}
-      return PWXSync()
+      return BNXSync()
     }
     set {_uniqueStorage()._result = .xSync(newValue)}
   }
 
-  public var xPosts: PWXPosts {
+  public var xPosts: BNXPosts {
     get {
       if case .xPosts(let v)? = _storage._result {return v}
-      return PWXPosts()
+      return BNXPosts()
     }
     set {_uniqueStorage()._result = .xPosts(newValue)}
   }
 
-  public var xMediaChunk: PWXMediaChunk {
+  public var xMediaChunk: BNXMediaChunk {
     get {
       if case .xMediaChunk(let v)? = _storage._result {return v}
-      return PWXMediaChunk()
+      return BNXMediaChunk()
     }
     set {_uniqueStorage()._result = .xMediaChunk(newValue)}
   }
@@ -6890,11 +6890,11 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     /// Part 18 (CONTRACTS-18.md). 87 to 109 are left to parts of other
     /// workspaces.
     case vault(BNVault)
-    case xLogin(PWXLogin)
-    case xAccount(PWXAccount)
-    case xSync(PWXSync)
-    case xPosts(PWXPosts)
-    case xMediaChunk(PWXMediaChunk)
+    case xLogin(BNXLogin)
+    case xAccount(BNXAccount)
+    case xSync(BNXSync)
+    case xPosts(BNXPosts)
+    case xMediaChunk(BNXMediaChunk)
     case ask(BNAsk)
     case asks(BNAsks)
     /// Part 19 (CONTRACTS-8.md section 19). 125 to 129 are part 19's.
@@ -7765,6 +7765,29 @@ public nonisolated struct BNGitState: @unchecked Sendable {
     get {_storage._uncommitted}
     set {_uniqueStorage()._uncommitted = newValue}
   }
+
+  /// Part 22, card E2201 (CONTRACTS-22.md 3): the lines the workspace adds and
+  /// removes against the point where its branch left `origin/<base branch>`,
+  /// uncommitted changes included, as the Sidebar shows them ("+26 -2"). Unset
+  /// while the engine has not counted them, or when it cannot. Not sent on
+  /// protocol 1.
+  public var linesAdded: UInt32 {
+    get {_storage._linesAdded ?? 0}
+    set {_uniqueStorage()._linesAdded = newValue}
+  }
+  /// Returns true if `linesAdded` has been explicitly set.
+  public var hasLinesAdded: Bool {_storage._linesAdded != nil}
+  /// Clears the value of `linesAdded`. Subsequent reads from it will return its default value.
+  public mutating func clearLinesAdded() {_uniqueStorage()._linesAdded = nil}
+
+  public var linesRemoved: UInt32 {
+    get {_storage._linesRemoved ?? 0}
+    set {_uniqueStorage()._linesRemoved = newValue}
+  }
+  /// Returns true if `linesRemoved` has been explicitly set.
+  public var hasLinesRemoved: Bool {_storage._linesRemoved != nil}
+  /// Clears the value of `linesRemoved`. Subsequent reads from it will return its default value.
+  public mutating func clearLinesRemoved() {_uniqueStorage()._linesRemoved = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -14215,9 +14238,33 @@ public nonisolated struct BNWorkspaceProgress: Sendable {
   /// When the engine computed it, on the clock of the host.
   public var updatedMs: UInt64 = 0
 
+  /// Part 22, card E2201 (CONTRACTS-22.md 3): `GitState.lines_added` and
+  /// `lines_removed` of the workspace's last git state, so an app gets them for
+  /// every workspace, not only the one it shows. Unset as they are there.
+  public var linesAdded: UInt32 {
+    get {_linesAdded ?? 0}
+    set {_linesAdded = newValue}
+  }
+  /// Returns true if `linesAdded` has been explicitly set.
+  public var hasLinesAdded: Bool {self._linesAdded != nil}
+  /// Clears the value of `linesAdded`. Subsequent reads from it will return its default value.
+  public mutating func clearLinesAdded() {self._linesAdded = nil}
+
+  public var linesRemoved: UInt32 {
+    get {_linesRemoved ?? 0}
+    set {_linesRemoved = newValue}
+  }
+  /// Returns true if `linesRemoved` has been explicitly set.
+  public var hasLinesRemoved: Bool {self._linesRemoved != nil}
+  /// Clears the value of `linesRemoved`. Subsequent reads from it will return its default value.
+  public mutating func clearLinesRemoved() {self._linesRemoved = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _linesAdded: UInt32? = nil
+  fileprivate var _linesRemoved: UInt32? = nil
 }
 
 /// The owner's answer to a test item (CONTRACTS-17.md 7.4).
@@ -14337,7 +14384,7 @@ public nonisolated struct BNBeginXLogin: Sendable {
   public init() {}
 }
 
-public nonisolated struct PWXLogin: Sendable {
+public nonisolated struct BNXLogin: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
@@ -14389,7 +14436,7 @@ public nonisolated struct BNReadXAccount: Sendable {
   public init() {}
 }
 
-public nonisolated struct PWXAccount: Sendable {
+public nonisolated struct BNXAccount: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
@@ -14437,7 +14484,7 @@ public nonisolated struct BNSyncX: Sendable {
   public init() {}
 }
 
-public nonisolated struct PWXSync: Sendable {
+public nonisolated struct BNXSync: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
@@ -14447,8 +14494,8 @@ public nonisolated struct PWXSync: Sendable {
   /// The posts X returned, the probe that stopped the sync included.
   public var reads: UInt32 = 0
 
-  public var account: PWXAccount {
-    get {_account ?? PWXAccount()}
+  public var account: BNXAccount {
+    get {_account ?? BNXAccount()}
     set {_account = newValue}
   }
   /// Returns true if `account` has been explicitly set.
@@ -14460,7 +14507,7 @@ public nonisolated struct PWXSync: Sendable {
 
   public init() {}
 
-  fileprivate var _account: PWXAccount? = nil
+  fileprivate var _account: BNXAccount? = nil
 }
 
 /// Answers `x_posts` (CONTRACTS-18.md 4.6).
@@ -14480,7 +14527,7 @@ public nonisolated struct BNListXPosts: Sendable {
   public init() {}
 }
 
-public nonisolated struct PWXFolder: Sendable {
+public nonisolated struct BNXFolder: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
@@ -14496,7 +14543,7 @@ public nonisolated struct PWXFolder: Sendable {
   public init() {}
 }
 
-public nonisolated struct PWXMedia: Sendable {
+public nonisolated struct BNXMedia: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
@@ -14513,7 +14560,7 @@ public nonisolated struct PWXMedia: Sendable {
   public init() {}
 }
 
-public nonisolated struct PWXPost: Sendable {
+public nonisolated struct BNXPost: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
@@ -14529,26 +14576,26 @@ public nonisolated struct PWXPost: Sendable {
 
   public var folderIds: [String] = []
 
-  public var media: [PWXMedia] = []
+  public var media: [BNXMedia] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 }
 
-public nonisolated struct PWXPosts: Sendable {
+public nonisolated struct BNXPosts: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var posts: [PWXPost] = []
+  public var posts: [BNXPost] = []
 
-  public var folders: [PWXFolder] = []
+  public var folders: [BNXFolder] = []
 
   public var more: Bool = false
 
-  public var account: PWXAccount {
-    get {_account ?? PWXAccount()}
+  public var account: BNXAccount {
+    get {_account ?? BNXAccount()}
     set {_account = newValue}
   }
   /// Returns true if `account` has been explicitly set.
@@ -14560,7 +14607,7 @@ public nonisolated struct PWXPosts: Sendable {
 
   public init() {}
 
-  fileprivate var _account: PWXAccount? = nil
+  fileprivate var _account: BNXAccount? = nil
 }
 
 /// Answers `x_media_chunk` (CONTRACTS-18.md 4.5).
@@ -14581,7 +14628,7 @@ public nonisolated struct BNReadXMedia: Sendable {
   public init() {}
 }
 
-public nonisolated struct PWXMediaChunk: Sendable {
+public nonisolated struct BNXMediaChunk: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
@@ -21028,7 +21075,7 @@ nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
           }
         }()
         case 111: try {
-          var v: PWXLogin?
+          var v: BNXLogin?
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
@@ -21041,7 +21088,7 @@ nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
           }
         }()
         case 112: try {
-          var v: PWXAccount?
+          var v: BNXAccount?
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
@@ -21054,7 +21101,7 @@ nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
           }
         }()
         case 113: try {
-          var v: PWXSync?
+          var v: BNXSync?
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
@@ -21067,7 +21114,7 @@ nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
           }
         }()
         case 114: try {
-          var v: PWXPosts?
+          var v: BNXPosts?
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
@@ -21080,7 +21127,7 @@ nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
           }
         }()
         case 115: try {
-          var v: PWXMediaChunk?
+          var v: BNXMediaChunk?
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
@@ -23002,7 +23049,7 @@ nonisolated extension BNCopyAgain: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GitState"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0\u{3}no_origin\0\u{3}pull_request\0\u{3}pr_error\0\u{1}unpushed\0\u{1}uncommitted\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0\u{3}no_origin\0\u{3}pull_request\0\u{3}pr_error\0\u{1}unpushed\0\u{1}uncommitted\0\u{3}lines_added\0\u{3}lines_removed\0")
 
   fileprivate class _StorageClass {
     var _branch: String = String()
@@ -23015,6 +23062,8 @@ nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     var _prError: String = String()
     var _unpushed: UInt32 = 0
     var _uncommitted: UInt32 = 0
+    var _linesAdded: UInt32? = nil
+    var _linesRemoved: UInt32? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -23035,6 +23084,8 @@ nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       _prError = source._prError
       _unpushed = source._unpushed
       _uncommitted = source._uncommitted
+      _linesAdded = source._linesAdded
+      _linesRemoved = source._linesRemoved
     }
   }
 
@@ -23063,6 +23114,8 @@ nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         case 8: try { try decoder.decodeSingularStringField(value: &_storage._prError) }()
         case 9: try { try decoder.decodeSingularUInt32Field(value: &_storage._unpushed) }()
         case 10: try { try decoder.decodeSingularUInt32Field(value: &_storage._uncommitted) }()
+        case 11: try { try decoder.decodeSingularUInt32Field(value: &_storage._linesAdded) }()
+        case 12: try { try decoder.decodeSingularUInt32Field(value: &_storage._linesRemoved) }()
         default: break
         }
       }
@@ -23105,6 +23158,12 @@ nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       if _storage._uncommitted != 0 {
         try visitor.visitSingularUInt32Field(value: _storage._uncommitted, fieldNumber: 10)
       }
+      try { if let v = _storage._linesAdded {
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 11)
+      } }()
+      try { if let v = _storage._linesRemoved {
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 12)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -23124,6 +23183,8 @@ nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         if _storage._prError != rhs_storage._prError {return false}
         if _storage._unpushed != rhs_storage._unpushed {return false}
         if _storage._uncommitted != rhs_storage._uncommitted {return false}
+        if _storage._linesAdded != rhs_storage._linesAdded {return false}
+        if _storage._linesRemoved != rhs_storage._linesRemoved {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -35454,7 +35515,7 @@ nonisolated extension BNTestItem: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension BNWorkspaceProgress: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".WorkspaceProgress"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}stage\0\u{3}waits_on\0\u{1}left\0\u{1}next\0\u{1}tests\0\u{3}idle_since_ms\0\u{3}updated_ms\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}stage\0\u{3}waits_on\0\u{1}left\0\u{1}next\0\u{1}tests\0\u{3}idle_since_ms\0\u{3}updated_ms\0\u{3}lines_added\0\u{3}lines_removed\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -35470,12 +35531,18 @@ nonisolated extension BNWorkspaceProgress: SwiftProtobuf.Message, SwiftProtobuf.
       case 6: try { try decoder.decodeRepeatedMessageField(value: &self.tests) }()
       case 7: try { try decoder.decodeSingularUInt64Field(value: &self.idleSinceMs) }()
       case 8: try { try decoder.decodeSingularUInt64Field(value: &self.updatedMs) }()
+      case 9: try { try decoder.decodeSingularUInt32Field(value: &self._linesAdded) }()
+      case 10: try { try decoder.decodeSingularUInt32Field(value: &self._linesRemoved) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.workspaceID.isEmpty {
       try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
     }
@@ -35500,6 +35567,12 @@ nonisolated extension BNWorkspaceProgress: SwiftProtobuf.Message, SwiftProtobuf.
     if self.updatedMs != 0 {
       try visitor.visitSingularUInt64Field(value: self.updatedMs, fieldNumber: 8)
     }
+    try { if let v = self._linesAdded {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 9)
+    } }()
+    try { if let v = self._linesRemoved {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 10)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -35512,6 +35585,8 @@ nonisolated extension BNWorkspaceProgress: SwiftProtobuf.Message, SwiftProtobuf.
     if lhs.tests != rhs.tests {return false}
     if lhs.idleSinceMs != rhs.idleSinceMs {return false}
     if lhs.updatedMs != rhs.updatedMs {return false}
+    if lhs._linesAdded != rhs._linesAdded {return false}
+    if lhs._linesRemoved != rhs._linesRemoved {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -35766,7 +35841,7 @@ nonisolated extension BNBeginXLogin: SwiftProtobuf.Message, SwiftProtobuf._Messa
   }
 }
 
-nonisolated extension PWXLogin: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+nonisolated extension BNXLogin: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".XLogin"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}authorize_url\0\u{3}redirect_uri\0")
 
@@ -35793,7 +35868,7 @@ nonisolated extension PWXLogin: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: PWXLogin, rhs: PWXLogin) -> Bool {
+  public static func ==(lhs: BNXLogin, rhs: BNXLogin) -> Bool {
     if lhs.authorizeURL != rhs.authorizeURL {return false}
     if lhs.redirectUri != rhs.redirectUri {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
@@ -35874,7 +35949,7 @@ nonisolated extension BNReadXAccount: SwiftProtobuf.Message, SwiftProtobuf._Mess
   }
 }
 
-nonisolated extension PWXAccount: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+nonisolated extension BNXAccount: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".XAccount"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}client_id_set\0\u{3}signed_in\0\u{3}user_id\0\u{1}username\0\u{1}name\0\u{3}profile_image_url\0\u{1}verified\0\u{3}last_sync_ms\0\u{3}last_sync_new\0\u{3}last_sync_reads\0\u{1}problem\0\u{3}post_count\0")
 
@@ -35941,7 +36016,7 @@ nonisolated extension PWXAccount: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: PWXAccount, rhs: PWXAccount) -> Bool {
+  public static func ==(lhs: BNXAccount, rhs: BNXAccount) -> Bool {
     if lhs.clientIDSet != rhs.clientIDSet {return false}
     if lhs.signedIn != rhs.signedIn {return false}
     if lhs.userID != rhs.userID {return false}
@@ -35978,7 +36053,7 @@ nonisolated extension BNSyncX: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
   }
 }
 
-nonisolated extension PWXSync: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+nonisolated extension BNXSync: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".XSync"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}new_posts\0\u{1}reads\0\u{1}account\0")
 
@@ -36013,7 +36088,7 @@ nonisolated extension PWXSync: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: PWXSync, rhs: PWXSync) -> Bool {
+  public static func ==(lhs: BNXSync, rhs: BNXSync) -> Bool {
     if lhs.newPosts != rhs.newPosts {return false}
     if lhs.reads != rhs.reads {return false}
     if lhs._account != rhs._account {return false}
@@ -36057,7 +36132,7 @@ nonisolated extension BNListXPosts: SwiftProtobuf.Message, SwiftProtobuf._Messag
   }
 }
 
-nonisolated extension PWXFolder: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+nonisolated extension BNXFolder: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".XFolder"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}folder_id\0\u{1}name\0\u{1}count\0")
 
@@ -36088,7 +36163,7 @@ nonisolated extension PWXFolder: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: PWXFolder, rhs: PWXFolder) -> Bool {
+  public static func ==(lhs: BNXFolder, rhs: BNXFolder) -> Bool {
     if lhs.folderID != rhs.folderID {return false}
     if lhs.name != rhs.name {return false}
     if lhs.count != rhs.count {return false}
@@ -36097,7 +36172,7 @@ nonisolated extension PWXFolder: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
   }
 }
 
-nonisolated extension PWXMedia: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+nonisolated extension BNXMedia: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".XMedia"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}media_key\0\u{1}state\0\u{1}bytes\0")
 
@@ -36128,7 +36203,7 @@ nonisolated extension PWXMedia: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: PWXMedia, rhs: PWXMedia) -> Bool {
+  public static func ==(lhs: BNXMedia, rhs: BNXMedia) -> Bool {
     if lhs.mediaKey != rhs.mediaKey {return false}
     if lhs.state != rhs.state {return false}
     if lhs.bytes != rhs.bytes {return false}
@@ -36137,7 +36212,7 @@ nonisolated extension PWXMedia: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
   }
 }
 
-nonisolated extension PWXPost: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+nonisolated extension BNXPost: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".XPost"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}post_id\0\u{1}json\0\u{3}saved_ms\0\u{1}seq\0\u{3}folder_ids\0\u{1}media\0")
 
@@ -36180,7 +36255,7 @@ nonisolated extension PWXPost: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: PWXPost, rhs: PWXPost) -> Bool {
+  public static func ==(lhs: BNXPost, rhs: BNXPost) -> Bool {
     if lhs.postID != rhs.postID {return false}
     if lhs.json != rhs.json {return false}
     if lhs.savedMs != rhs.savedMs {return false}
@@ -36192,7 +36267,7 @@ nonisolated extension PWXPost: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
   }
 }
 
-nonisolated extension PWXPosts: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+nonisolated extension BNXPosts: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".XPosts"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}posts\0\u{1}folders\0\u{1}more\0\u{1}account\0")
 
@@ -36231,7 +36306,7 @@ nonisolated extension PWXPosts: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: PWXPosts, rhs: PWXPosts) -> Bool {
+  public static func ==(lhs: BNXPosts, rhs: BNXPosts) -> Bool {
     if lhs.posts != rhs.posts {return false}
     if lhs.folders != rhs.folders {return false}
     if lhs.more != rhs.more {return false}
@@ -36281,7 +36356,7 @@ nonisolated extension BNReadXMedia: SwiftProtobuf.Message, SwiftProtobuf._Messag
   }
 }
 
-nonisolated extension PWXMediaChunk: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+nonisolated extension BNXMediaChunk: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".XMediaChunk"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}media_key\0\u{1}offset\0\u{3}total_bytes\0\u{3}media_type\0\u{1}data\0")
 
@@ -36320,7 +36395,7 @@ nonisolated extension PWXMediaChunk: SwiftProtobuf.Message, SwiftProtobuf._Messa
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: PWXMediaChunk, rhs: PWXMediaChunk) -> Bool {
+  public static func ==(lhs: BNXMediaChunk, rhs: BNXMediaChunk) -> Bool {
     if lhs.mediaKey != rhs.mediaKey {return false}
     if lhs.offset != rhs.offset {return false}
     if lhs.totalBytes != rhs.totalBytes {return false}

@@ -8,15 +8,25 @@ import SwiftUI
 // under the page in front, the count of what waits beside "Needs you") and,
 // from 820 wide, the pill of what works now; under it, the page in front,
 // filling the tab.
+//
+// Part 22, card A2206 (CONTRACTS-22.md 6.2 rule 6). In the Notion layout the
+// page row is the web's as `web-home.png` shows it, in Home and in the tab:
+// across the whole width, its first word 24 from the left edge and the pill 9
+// from the right one, each word's hover in the theme's button corner. In
+// Classic, the row stays in the pages' column.
 
 /// The Dashboard, filling its tab.
 struct DashboardView: View {
     @ObservedObject var model: DashboardModel
+    /// Card A2206. Counts the changes of the layout, so the view draws again at each; the layout itself is read when
+    /// the view draws, also the first time and after a change made while it was not on the screen.
+    @State private var layoutChanges = 0
 
     var body: some View {
+        let _ = layoutChanges
         GeometryReader { proxy in
             VStack(spacing: 0) {
-                DashboardHeader(model: model, width: proxy.size.width)
+                DashboardHeader(model: model, width: proxy.size.width, notion: AppearanceSettings.current.layout == .notion)
                 DashboardPage.of(model.page).view(model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -24,6 +34,9 @@ struct DashboardView: View {
         }
         .background(Color(model.look.tokens.work))
         .environment(\.colorScheme, .dark)
+        .onReceive(NotificationCenter.default.publisher(for: AppearanceSettings.layoutDidChange)) { _ in
+            layoutChanges += 1
+        }
     }
 }
 
@@ -31,16 +44,30 @@ struct DashboardView: View {
 private struct DashboardHeader: View {
     @ObservedObject var model: DashboardModel
     let width: CGFloat
+    /// Card A2206. The Notion layout's row: the whole width, the web's insets.
+    let notion: Bool
 
     var body: some View {
+        let row = self.row
+        if notion {
+            row.padding(.leading, HomeMetrics.pageRowLead).padding(.trailing, HomeMetrics.pageRowTrail)
+        } else {
+            row.dashboardColumn()
+        }
+    }
+
+    private var row: some View {
         let look = model.look
-        HStack(spacing: 12) {
+        // The web's `var(--theme-button-radius, 8px)` in the Notion layout; Classic keeps its 8.
+        let radius = notion ? look.tokens.corner(look.tokens.spec.buttonRadius, height: DashboardMetrics.pageItemHeight) : PageWord.classicRadius
+        return HStack(spacing: 12) {
             // A tab too narrow for the eight words scrolls them sideways, as the web's list does.
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
                     ForEach(DashboardPage.listed) { page in
                         PageWord(
-                            title: page.title, count: page.id == .needsYou ? model.needsYouPageCount : 0, isOn: page.id == model.page, look: look
+                            title: page.title, count: page.id == .needsYou ? model.needsYouPageCount : 0, isOn: page.id == model.page, look: look,
+                            radius: radius
                         ) { model.page = page.id }
                     }
                 }
@@ -51,16 +78,19 @@ private struct DashboardHeader: View {
             if width >= DashboardMetrics.atWorkFrom { AtWorkPill(model: model) }
         }
         .frame(height: DashboardMetrics.header)
-        .dashboardColumn()
     }
 }
 
 /// One page in the list: its title, quiet unless in front, with the short line under the page in front.
 private struct PageWord: View {
+    /// The corner of a word's hover in the Classic layout.
+    static let classicRadius: CGFloat = 8
+
     let title: String
     let count: Int
     let isOn: Bool
     let look: DashboardLook
+    let radius: CGFloat
     let action: () -> Void
     @State private var hovering = false
 
@@ -80,7 +110,7 @@ private struct PageWord: View {
             }
             .padding(.horizontal, DashboardMetrics.pageItemPadding)
             .frame(height: DashboardMetrics.pageItemHeight)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(hovering && !isOn ? look.tint : Color.clear))
+            .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(hovering && !isOn ? look.tint : Color.clear))
             .overlay(alignment: .bottom) {
                 if isOn {
                     Capsule().fill(look.strong).frame(height: DashboardMetrics.pageMarkHeight)

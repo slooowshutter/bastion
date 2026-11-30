@@ -16,7 +16,7 @@ import BastionKit
 struct DashboardXRow: Equatable, Identifiable {
     /// Its host, and its ID on X.
     let id: DashboardRowKey
-    let post: PWXPost
+    let post: BNXPost
     let content: XPostContent
 
     /// When it was bookmarked, as the host saved it.
@@ -41,10 +41,10 @@ struct DashboardXRow: Equatable, Identifiable {
 struct DashboardXHost: Equatable {
     /// Highest `seq` first, as the host gives them.
     var rows: [DashboardXRow] = []
-    var folders: [PWXFolder] = []
+    var folders: [BNXFolder] = []
     /// Posts are left under the last one read.
     var more = false
-    var account = PWXAccount()
+    var account = BNXAccount()
     /// A page of older posts is on its way.
     var readingOlder = false
     /// Why the last page of older posts could not be read.
@@ -59,7 +59,7 @@ struct DashboardXHost: Equatable {
 /// The sync of one host in the last Refresh.
 enum DashboardXSync: Equatable {
     case running
-    case done(PWXSync)
+    case done(BNXSync)
     case failed(String)
 }
 
@@ -208,7 +208,7 @@ final class DashboardX: ObservableObject {
 
     /// The first page of a host's list: it takes the place of the newest posts; the older pages read before stay under
     /// it (posts never change, 4.1, and one of them may be in front), unless the folder changed.
-    private func take(_ page: PWXPosts, on hostID: String, folder: String) {
+    private func take(_ page: BNXPosts, on hostID: String, folder: String) {
         let last = page.posts.last?.seq
         var host = DashboardXHost(
             rows: rows(page.posts, on: hostID), folders: page.folders, more: page.more && last != nil, account: page.account, folderID: folder,
@@ -279,7 +279,7 @@ final class DashboardX: ObservableObject {
     }
 
     /// The posts of a page as rows, each read from its JSON once; a JSON that is not a post is left out.
-    private func rows(_ posts: [PWXPost], on hostID: String) -> [DashboardXRow] {
+    private func rows(_ posts: [BNXPost], on hostID: String) -> [DashboardXRow] {
         posts.compactMap { post in
             let key = DashboardRowKey(hostID: hostID, id: post.postID)
             if let content = contents[key] { return DashboardXRow(id: key, post: post, content: content) }

@@ -122,12 +122,12 @@ fn only_the_three_backups_of_highest_version_stay() {
     assert_eq!(
         names(dir.path()),
         [
-            "other.db.v1.bak",
             "bastion.db",
             "bastion.db.v2.bak",
             "bastion.db.v3.bak",
             "bastion.db.v4.bak",
             "bastion.db.v9.bak.keep",
+            "other.db.v1.bak",
         ]
         .map(String::from)
     );

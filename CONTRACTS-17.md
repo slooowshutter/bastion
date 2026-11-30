@@ -6,7 +6,7 @@
 
 **Protocol rules** (as parts 9 to 12): the new arm `HostEvent.command_steps` (32) is at the end of its `oneof`, protocol 2 only (CONTRACTS-7.md 6.5). A connection of version 1 never gets it (`HostNumbers::number` in `engine/net/src/version.rs` skips it, as the pairing arms).
 
-**Words.** Every text a person reads says Bastion, never Bastion (the owner, 21 Nov). The code keeps the name Bastion.
+**Words.** Every text a person reads says Bastion (the owner, 21 Nov). Since 28 Nov the code, the files and the IDs say Bastion too.
 
 ## 1. Limits
 

@@ -11,10 +11,10 @@ a replay reads `v2/` as it reads `v1/`. The recorder and the tests are in
 
 | File | SHA-256 |
 |---|---|
-| `bastion.proto` | `6328901011bcc3d00903c4fffc104b10dd8f456652b2d3d7c05d2ab29b58b666` |
-| `session.jsonl` | `0fecc72200d17c62ffaa920e6611dfb741b7beebbf43580626bae1186bfd8c9a` |
-| `expected-client.json` | `93cee33dc9468effccd32cf39974915eaebcc206e08bc7a378f8b218daf2e678` |
-| `engine/work/tests/support/record_claude.rs` | `ac4531efb2664ca81f588c17034b5f27418c8379788b6c4ef188a0897ea09a5f` |
+| `bastion.proto` | `7db550dbaa39d4c128ec89151cd5f4f1b9c32374ba426d96847709de63015340` |
+| `session.jsonl` | `13eee23bf2827b1f8e3993918f6ccc77249e9faccbfc43372ebdee179d6bd3bd` |
+| `expected-client.json` | `05e895c86d0b67e4ea7c9eaf22e4d2168457ee9fe1378b90b2cf2805fa0b350f` |
+| `engine/work/tests/support/record_claude.rs` | `bf895557b3a9a35b8501da612e0e1e27f02dfd2edf6e7d21d7b1f10407b342ad` |
 
 `bastion.proto` is `proto/bastion/v1/bastion.proto` of the commit in
 `manifest.json`, byte for byte: the frozen schema of protocol 2.

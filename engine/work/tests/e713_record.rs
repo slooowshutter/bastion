@@ -77,10 +77,10 @@ const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const RECORD_CLAUDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/record_claude.rs");
 
 /// The SHA-256 of the frozen files. They never change again.
-const PROTO_SHA256: &str = "6328901011bcc3d00903c4fffc104b10dd8f456652b2d3d7c05d2ab29b58b666";
-const SESSION_SHA256: &str = "0fecc72200d17c62ffaa920e6611dfb741b7beebbf43580626bae1186bfd8c9a";
-const EXPECTED_SHA256: &str = "93cee33dc9468effccd32cf39974915eaebcc206e08bc7a378f8b218daf2e678";
-const RECORD_CLAUDE_SHA256: &str = "ac4531efb2664ca81f588c17034b5f27418c8379788b6c4ef188a0897ea09a5f";
+const PROTO_SHA256: &str = "7db550dbaa39d4c128ec89151cd5f4f1b9c32374ba426d96847709de63015340";
+const SESSION_SHA256: &str = "13eee23bf2827b1f8e3993918f6ccc77249e9faccbfc43372ebdee179d6bd3bd";
+const EXPECTED_SHA256: &str = "05e895c86d0b67e4ea7c9eaf22e4d2168457ee9fe1378b90b2cf2805fa0b350f";
+const RECORD_CLAUDE_SHA256: &str = "bf895557b3a9a35b8501da612e0e1e27f02dfd2edf6e7d21d7b1f10407b342ad";
 
 /// What protocol 2 added that the session does not hold, each with its
 /// reason. The README.md of the frozen folder lists the same.
@@ -1798,6 +1798,26 @@ fn readme_not_recorded(readme: &str) -> Vec<(String, String)> {
 ///   `key_challenge` of its connection.
 ///
 /// Gives the count of each kind of check.
+/// The session of `v2/` was recorded before the rename to Bastion (28 Nov
+/// 2026, CONTRACTS-7.md 3.3): its proofs sign the domain strings of the old
+/// name, which has the length of "bastion". The input of today, with the
+/// first word of its domain string put back, is the input that was signed.
+const RECORDED_WORD: &str = concat!("pit", "wall");
+
+fn recorded(input: Vec<u8>) -> Vec<u8> {
+    assert!(input.starts_with(b"bastion-v2-"), "an input starts with its domain string");
+    [RECORDED_WORD.as_bytes(), &input[RECORDED_WORD.len()..]].concat()
+}
+
+/// `keys::pair_key` with the domain string of the recording.
+fn recorded_pair_key(code: &str) -> [u8; 32] {
+    use sha2::Digest as _;
+    sha2::Sha256::new()
+        .chain_update(format!("{RECORDED_WORD}-v2-pair-key{code}"))
+        .finalize()
+        .into()
+}
+
 fn check_proofs(lines: &[Line]) -> BTreeMap<&'static str, usize> {
     let frames: Vec<(&Line, Frame)> = lines.iter().map(|line| (line, decode(line))).collect();
     let mut device_keys: HashMap<String, Vec<u8>> = HashMap::new();
@@ -1836,10 +1856,11 @@ fn check_proofs(lines: &[Line]) -> BTreeMap<&'static str, usize> {
                     &request.name,
                 )
                 .unwrap_or_else(|e| panic!("frame {n}: the request input: {e}"));
+                let input = recorded(input);
                 let code = codes
                     .iter()
                     .rev()
-                    .find(|code| keys::hmac_verify(&keys::pair_key(code), &input, &request.proof))
+                    .find(|code| keys::hmac_verify(&recorded_pair_key(code), &input, &request.proof))
                     .unwrap_or_else(|| panic!("frame {n}: the proof of pair_request holds with no code before it"));
                 requests.insert(conn, (request.clone(), code.clone()));
                 *counts.entry("request proof").or_default() += 1;
@@ -1851,8 +1872,9 @@ fn check_proofs(lines: &[Line]) -> BTreeMap<&'static str, usize> {
                     .unwrap_or_else(|| panic!("frame {n}: a cancel with no pair_pending"));
                 let input = keys::cancel_input(&pending.host_id, &request.device_id, &request.client_nonce, &pending.host_nonce)
                     .unwrap_or_else(|e| panic!("frame {n}: the cancel input: {e}"));
+                let input = recorded(input);
                 assert!(
-                    keys::hmac_verify(&keys::pair_key(code), &input, &cancel.proof),
+                    keys::hmac_verify(&recorded_pair_key(code), &input, &cancel.proof),
                     "frame {n}: the cancel proof holds"
                 );
                 *counts.entry("cancel proof").or_default() += 1;
@@ -1875,6 +1897,7 @@ fn check_proofs(lines: &[Line]) -> BTreeMap<&'static str, usize> {
                     &challenge.host_nonce,
                 )
                 .unwrap_or_else(|e| panic!("frame {n}: the device proof input: {e}"));
+                let input = recorded(input);
                 assert!(keys::verify(key, &input, &proof.signature), "frame {n}: the device proof verifies");
                 *counts.entry("device proof").or_default() += 1;
             }
@@ -1898,8 +1921,9 @@ fn check_proofs(lines: &[Line]) -> BTreeMap<&'static str, usize> {
                     host_name: &pending.host_name,
                 })
                 .unwrap_or_else(|e| panic!("frame {n}: the pending input: {e}"));
+                let input = recorded(input);
                 assert!(
-                    keys::hmac_verify(&keys::pair_key(code), &input, &pending.proof),
+                    keys::hmac_verify(&recorded_pair_key(code), &input, &pending.proof),
                     "frame {n}: the pending proof holds"
                 );
                 pendings.insert(conn, pending.clone());
@@ -1921,6 +1945,7 @@ fn check_proofs(lines: &[Line]) -> BTreeMap<&'static str, usize> {
                     result.outcome,
                 )
                 .unwrap_or_else(|e| panic!("frame {n}: the result input: {e}"));
+                let input = recorded(input);
                 assert!(
                     keys::verify(&pending.host_key, &input, &result.signature),
                     "frame {n}: the pair_result is signed"
@@ -1933,6 +1958,7 @@ fn check_proofs(lines: &[Line]) -> BTreeMap<&'static str, usize> {
                     .unwrap_or_else(|| panic!("frame {n}: a key_challenge with no keyed hello"));
                 let input = keys::host_proof_input(&challenge.host_id, nonce, &challenge.host_nonce, &challenge.addresses)
                     .unwrap_or_else(|e| panic!("frame {n}: the host proof input: {e}"));
+                let input = recorded(input);
                 assert!(
                     keys::verify(&challenge.host_key, &input, &challenge.signature),
                     "frame {n}: the host proof verifies"
@@ -1946,6 +1972,7 @@ fn check_proofs(lines: &[Line]) -> BTreeMap<&'static str, usize> {
                     .unwrap_or_else(|| panic!("frame {n}: a signed reject with no key_challenge"));
                 let input = keys::reject_input(&challenge.host_id, &nonces[&conn], &challenge.host_nonce, reject.code)
                     .unwrap_or_else(|e| panic!("frame {n}: the reject input: {e}"));
+                let input = recorded(input);
                 assert!(
                     keys::verify(&challenge.host_key, &input, &reject.signature),
                     "frame {n}: the reject is signed"

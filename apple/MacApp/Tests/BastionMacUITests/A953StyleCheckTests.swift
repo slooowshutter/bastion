@@ -288,8 +288,8 @@ let a953Allowed: [A953Allowed] = [
             "the colors of a change and of a signal, the same in every theme by design (Theme.Palette: add, del, amber, orange, and approvalWarm, orange and amber mixed)",
         colors: [Theme.Color.add, Theme.Color.del, Theme.Color.amber, Theme.Color.orange, Theme.Chat.approvalWarm].map(a953Hex), tolerance: 16),
     A953Allowed(
-        reason: "the colors of code, a token of their own that stays in every theme (Theme.Code, card A916)",
-        colors: [Theme.Code.fg, Theme.Code.comment, Theme.Code.keyword, Theme.Code.string, Theme.Code.number].map(a953Hex)),
+        reason: "the colors of code, a token of their own that stays in every theme (Theme.Code, card A916; every role of the code colors in front, card A2208)",
+        colors: ([Theme.Code.fg, Theme.Code.comment, Theme.Code.keyword, Theme.Code.string, Theme.Code.number] + CodeKind.allCases.map { Theme.style.code[$0].color() }).map(a953Hex)),
     A953Allowed(
         reason: "the one blue of the settings controls and of a dialog's main button, the web's `c.blue` in every theme (v11-palette.tsx)",
         colors: [0x4f86ec]),

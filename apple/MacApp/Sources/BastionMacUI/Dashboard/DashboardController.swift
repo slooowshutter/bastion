@@ -15,6 +15,12 @@ import SwiftUI
 // fixture give every dock window. The lead's registration of the real app,
 // `SettingsWindowController.app`, holds the same controllers; the tab needs
 // nothing more of it.
+//
+// Part 22, card A2206. Home (CONTRACTS-22.md 6.2) shows this same view, beside
+// the Sidebar: the window lends it to Home while Home is on (`HomeStage`), and
+// the tab, when it is open, takes it back after. One model, one view: the page
+// picked in Home is the tab's, and a page never shows twice (the cards of
+// "Needs you" keep every rule of card A959 there).
 
 @MainActor
 final class DashboardController {
@@ -29,6 +35,8 @@ final class DashboardController {
     private let reader = NeedsYouReader()
     /// The clock of the open tab: it reads the app again each half minute.
     private var ticker: Task<Void, Never>?
+    /// Card A2206. True while Home shows the view: it reads the app as the tab in front does.
+    private(set) var isInHome = false
 
     /// Card A955d. Where "closed" is kept: a tab the person closed stays closed in every workspace, and at the next
     /// start, until it is opened again.
@@ -154,6 +162,8 @@ final class DashboardController {
     /// keyboard in its composer.
     static func openChat(_ agent: DashboardAgent, in owner: DockWindowController?) {
         guard let owner, let chat = owner.chat else { return }
+        // Card A2206: the chat is the workspace's, behind Home.
+        owner.home.leave(restoringKeyboard: false)
         chat.show(agent.id, inWorkspace: agent.workspaceID)
         owner.work?.show(workspaceID: agent.workspaceID, onHost: agent.hostID)
         // The chat's tab in front, also when it shares its group with the Dashboard.
@@ -168,6 +178,8 @@ final class DashboardController {
     /// Opens the tab on `page` (the page kept when `nil`): the tab that is open comes forward; else it opens in
     /// `group`, else in the chats' group, as the web's.
     func open(page: DashboardPageID? = nil, in group: String? = nil) {
+        // Card A2206: the owner asked for the tab, which Home covers. It takes its view back first.
+        owner?.home.leave()
         if let page { model.page = page }
         guard let dock = owner?.dock else { return }
         defaults.set(false, forKey: Self.closedKey)
@@ -186,8 +198,29 @@ final class DashboardController {
     /// Reads the app again while the tab is in front (card A955c: not while another tab of its group hides it):
     /// after each change of the app, and each half minute (its clock). It comes in front read again (`onUse`).
     func refresh() {
-        guard isInFront else { return }
+        guard isInFront || isInHome else { return }
         model.refresh()
+    }
+
+    /// Card A2206. Home shows the view (`on`), or no longer does: on, it comes forward.
+    func showInHome(_ on: Bool) {
+        isInHome = on
+        guard on else {
+            // The tab takes the view back, lower in the window: each card of "Needs you" waits its delay anew.
+            model.restartNeedsYouDelays()
+            if !isOpen { stopTicking() }
+            return
+        }
+        homeCameForward()
+    }
+
+    /// Card A2206. Home came forward, or another of its pages did: the app read again, the pages that ask the hosts
+    /// ask again (`cameForward`, card A1002), and each card of "Needs you" waits its delay anew (card A959).
+    func homeCameForward() {
+        model.refresh()
+        startTicking()
+        model.cameForward()
+        model.restartNeedsYouDelays()
     }
 
     /// Card A955c. True while the tab is the one in front of its group, and that group shows.
@@ -289,6 +322,11 @@ final class DashboardController {
         guard let dock = owner?.dock, dock.panel(Self.panelID) != nil, dock.model.group(holding: Self.panelID) == nil else { return }
         defaults.set(true, forKey: Self.closedKey)
         dock.forget(Self.panelID)
+        // Card A2206: Home still reads the app.
+        if !isInHome { stopTicking() }
+    }
+
+    private func stopTicking() {
         ticker?.cancel()
         ticker = nil
     }

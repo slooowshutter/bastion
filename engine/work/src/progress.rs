@@ -429,6 +429,9 @@ pub fn progress(facts: &Facts) -> pb::WorkspaceProgress {
         tests: facts.tests.clone(),
         idle_since_ms,
         updated_ms: facts.now_ms,
+        // CONTRACTS-22.md 3.2 rule 4: as the last git state has them.
+        lines_added: git.and_then(|git| git.lines_added),
+        lines_removed: git.and_then(|git| git.lines_removed),
     }
 }
 
@@ -884,5 +887,29 @@ mod tests {
             fix_prompt("Test the sign-up form", ""),
             "The owner tested \"Test the sign-up form\" and it does not work. Fix it, then write .context/review.json again."
         );
+    }
+
+    /// CONTRACTS-22.md 3.2 rule 4: the progress has the lines of the last
+    /// git state, 0 as 0, and none before the first state or when they
+    /// could not be counted.
+    #[test]
+    fn e2201_the_progress_carries_the_lines_of_the_git_state() {
+        let lines = |added: Option<u32>, removed: Option<u32>| {
+            let git = pb::GitState {
+                lines_added: added,
+                lines_removed: removed,
+                ..Default::default()
+            };
+            let progress = progress(&Facts {
+                git: Some(git),
+                ..Default::default()
+            });
+            (progress.lines_added, progress.lines_removed)
+        };
+        assert_eq!(lines(Some(26), Some(2)), (Some(26), Some(2)));
+        assert_eq!(lines(Some(0), Some(0)), (Some(0), Some(0)));
+        assert_eq!(lines(None, None), (None, None));
+        let before = progress(&Facts::default());
+        assert_eq!((before.lines_added, before.lines_removed), (None, None));
     }
 }

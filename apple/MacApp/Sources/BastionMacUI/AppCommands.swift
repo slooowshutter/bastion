@@ -11,6 +11,11 @@ import AppKit
 // the tour. Card A962c (the lead's decision): with another window in front
 // and no tour, the other items act as before, the app's window brought
 // forward first.
+//
+// Part 22, card A2206. "Home" (⇧⌘H): Home on in the app's window, or off
+// again, as the house of its title bar (CONTRACTS-22.md 6.2). The window
+// takes the key itself too (`HomePlace.key`), so it works in every dock
+// window, the fixture's included.
 
 @MainActor
 public final class AppCommands: NSObject, NSMenuItemValidation {
@@ -18,6 +23,7 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
     public enum Command: CaseIterable, Sendable {
         case agents, workspaces, newChat, newTerminal, closeTerminal, nextUnread, usage, archive
         case copy, paste, selectAll, nextTerminal, previousTerminal, getStarted, playTour
+        case home
     }
 
     public let model: AppModel
@@ -57,6 +63,7 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
         case .previousTerminal: return make("Previous Terminal", #selector(previousTab(_:)), "[", [.command, .shift])
         case .getStarted: return make("Get Started", #selector(showGetStarted(_:)), "")
         case .playTour: return make(TourText.menuItem, #selector(playTour(_:)), "")
+        case .home: return make(HomeText.title, #selector(toggleHome(_:)), "h", [.command, .shift])
         }
     }
 
@@ -116,6 +123,7 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
         switch item.action {
         case #selector(nextUnread(_:)): return model.hasNextUnread
         case #selector(showUsage(_:)): return AppModel.usageIsBuilt
+        case #selector(toggleHome(_:)): return dockWindow?.dashboard != nil
         case #selector(archiveWorkspace(_:)):
             // Off for a workspace that cannot be archived now; the tooltip says why.
             item.toolTip = model.archive.blocked
@@ -176,6 +184,11 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
     @objc func previousTab(_ sender: Any?) { act { model.selectNeighbor(-1) } }
     // Card A962. Help → Play the Tour, and the Dev menu's item.
     @objc func playTour(_ sender: Any?) { act { startTour(handOff: false) } }
+    // Part 22, card A2206. Home in the app's window, or off again.
+    @objc func toggleHome(_ sender: Any?) { act { dockWindow?.home.toggle() } }
+
+    /// The app's dock window.
+    private var dockWindow: DockWindowController? { (model.host as? DockAppHost)?.controller }
 
     /// The tour on the sample, in place of the window; from "Get started", its tab closes into the chat first.
     /// "Start your first agent" goes on in the app's window (`AppModel.startFirstAgent`).

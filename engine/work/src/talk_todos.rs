@@ -667,8 +667,8 @@ mod tests {
         assert_eq!(named(" fit fight ", &projects).map(|p| p.name.as_str()), Ok("FitFight"));
         assert_eq!(named("web", &projects).map(|p| p.name.as_str()), Ok("FitFight Web"));
         assert_eq!(
-            named("bastion", &projects).map(|p| p.name.as_str()),
-            Err("No project is named bastion. The projects are: Bastion, FitFight, FitFight Web.".to_string())
+            named("harbor", &projects).map(|p| p.name.as_str()),
+            Err("No project is named harbor. The projects are: Bastion, FitFight, FitFight Web.".to_string())
         );
         // Held by two names: not a pick.
         assert!(named("fit", &projects).is_err());

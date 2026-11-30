@@ -29,7 +29,7 @@ import Testing
     #expect(values.xLine == .newPosts(3) && values.folders.map(\.name) == ["Agents", "Design", "Infra"])
     #expect(values.asks.flatMap(\.rows).count == 5 && values.asksNote == nil)
     #expect(values.asks.flatMap(\.rows)[1].state == .started(workspace: "IDE rebuild"), "an ask opens a workspace of the host")
-    #expect(values.build.projects.map(\.name) == ["fitfight", "bastion"] && values.build.agents.map(\.name) == ["Claude Code", "Codex"])
+    #expect(values.build.projects.map(\.name) == ["bastion", "fitfight"] && values.build.agents.map(\.name) == ["Claude Code", "Codex"])
     #expect(values.summary.contains("8 posts"))
 
     // A photo comes from the host; a video the host has no file of says so.

@@ -1115,10 +1115,10 @@ mod tests {
         push_todo(&work, "# To do\n\n## 1. First\n\nNewer text.\n");
         let read = call("read_todo", serde_json::json!({"project": "BASTION", "section": 1})).await;
         assert_eq!((read.is_error, read.text.as_str()), (false, "## 1. First\n\nWalk text."));
-        let unknown = call("read_todo", serde_json::json!({"project": "Bastion", "section": "1"})).await;
+        let unknown = call("read_todo", serde_json::json!({"project": "Harbor", "section": "1"})).await;
         assert_eq!(
             (unknown.is_error, unknown.text.as_str()),
-            (true, "No project is named Bastion. The projects are: Bastion.")
+            (true, "No project is named Harbor. The projects are: Bastion.")
         );
 
         // A second project with no to-do file: a name is needed only when two have one.
@@ -1303,8 +1303,8 @@ mod tests {
                 "The to-do file has no section 9. The last one is 2.",
             ),
             (
-                call("add_todo", serde_json::json!({"project": "Bastion", "title": "t", "what": "w"})).await,
-                "No project is named Bastion. The projects are: Bastion.",
+                call("add_todo", serde_json::json!({"project": "Harbor", "title": "t", "what": "w"})).await,
+                "No project is named Harbor. The projects are: Bastion.",
             ),
             (
                 call("add_todo", serde_json::json!({"title": " ", "what": "w"})).await,

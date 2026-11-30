@@ -43,8 +43,6 @@ const everything: Item[] = [...tests, tiedFight, riviera, ...tasks, ...defaults]
 const groupOf = (item: Item): Group => (item.kind === "test" ? "test" : item.kind === "do" ? "do" : "defaults");
 const firstSentence = (text: string) => text.match(/^[^?.]*[?.]/)?.[0] ?? text;
 const sentence = (text: string) => (/[?.!]$/.test(text) ? text : `${text}.`);
-/** Every visible text says Bastion; the data of the Classic page still says Bastion. */
-const brand = (text: string) => text.replaceAll("Bastion", "Bastion");
 const proposalOf = (item: Item | undefined): Option | undefined => (item?.kind === "decide" ? item.options.find((option) => option.proposed) : undefined);
 const doneWords = (item: Done) => (item.by === "you" ? `${item.how}, by you at ${fmt.clock(item.at)}` : item.by === "engine" ? `Closed by the engine at ${fmt.clock(item.at)}: ${item.how.toLowerCase()}` : `Merged by Chief at ${fmt.clock(item.at)}: ${item.how.toLowerCase()}`);
 
@@ -204,13 +202,13 @@ export function NotionNeedsYou({ fallback }: { fallback: ReactNode }) {
     const setAside = (entry: Entry) => {
         setLater((before) => [...before.filter((id) => id !== entry.id), entry.id]);
         setPicked(next(entry.id));
-        say(`Later: ${sentence(brand(entry.title))} It comes back tomorrow at 9:00`);
+        say(`Later: ${sentence(entry.title)} It comes back tomorrow at 9:00`);
     };
     const reopen = (item: Done) => {
         setGone((before) => before.filter((id) => id !== item.id));
         setCleared((before) => before.filter((other) => other.id !== item.id));
         setPicked(item.id);
-        say(`Reopened: ${brand(item.title)}`);
+        say(`Reopened: ${item.title}`);
     };
     const takeDefaults = () => {
         const open = all.filter((entry) => entry.group === "defaults");
@@ -335,8 +333,8 @@ export function NotionNeedsYou({ fallback }: { fallback: ReactNode }) {
                                             <Ticked />
                                         </span>
                                         <span className="min-w-0 flex-1">
-                                            <span className="block truncate text-[14px] line-through decoration-[color-mix(in_srgb,var(--theme-soft)_60%,transparent)]" style={{ color: n.soft }} title={brand(item.title)}>
-                                                {brand(item.title)}
+                                            <span className="block truncate text-[14px] line-through decoration-[color-mix(in_srgb,var(--theme-soft)_60%,transparent)]" style={{ color: n.soft }} title={item.title}>
+                                                {item.title}
                                             </span>
                                             <span className="mt-0.5 block truncate text-[13px]" style={{ color: n.faint }}>
                                                 {doneWords(item)}
@@ -358,7 +356,7 @@ export function NotionNeedsYou({ fallback }: { fallback: ReactNode }) {
                     ref={pane}
                     tabIndex={-1}
                     data-demo="needs-you-item"
-                    aria-label={current ? brand(current.title) : "Nothing waits on you"}
+                    aria-label={current ? current.title : "Nothing waits on you"}
                     className="@container min-w-0 scroll-mt-2 px-[clamp(20px,2.5cqw,32px)] pb-16 pt-4 shadow-[inset_0_1px_0_var(--theme-line)] outline-none [scrollbar-width:thin] @[980px]:overflow-y-auto @[980px]:shadow-[inset_1px_0_0_var(--theme-line)]"
                     onKeyDown={(event) => {
                         if (event.defaultPrevented || !keys.current) return;
@@ -416,10 +414,10 @@ function Row({ entry, on, later, now, onPick }: { entry: Entry; on: boolean; lat
             <KindIcon entry={entry} />
             <span className="min-w-0 flex-1">
                 <span className="line-clamp-2 text-[14px] font-medium leading-[1.4]" style={{ color: later ? n.soft : n.text }}>
-                    {brand(entry.title)}
+                    {entry.title}
                 </span>
                 <span className="mt-0.5 block truncate text-[13px]" style={{ color: n.soft }}>
-                    {[workspace?.title, brand(entry.project)].filter(Boolean).join(", ")}
+                    {[workspace?.title, entry.project].filter(Boolean).join(", ")}
                 </span>
             </span>
             <span className="shrink-0 pt-px text-[13px] tabular-nums" style={{ color: stops && !later ? tones.orange.dot : n.soft }}>
@@ -436,7 +434,7 @@ type FrontProps = { entry: Entry; agent: DashAgent | undefined; dash: Dashboard;
 function Front({ entry, agent, dash, now, keys, onLater, onClear, onFreed }: FrontProps) {
     const workspace = workspaceById.get(entry.workspace ?? "");
     const host = workspace ? hosts[workspace.host].name : hosts.home.name;
-    const project = brand(entry.project);
+    const project = entry.project;
     const look = lookOf(entry);
     const waited = fmt.span(now - entry.since);
     const where = workspace ? `${project}, on ${host}` : `${project}, from ${entry.item?.kind === "decide" ? "a list of decisions" : "the tasks only you can do"}`;
@@ -450,7 +448,7 @@ function Front({ entry, agent, dash, now, keys, onLater, onClear, onFreed }: Fro
                 ) : null}
                 <div className="min-w-0 flex-1">
                     <h2 className="text-[18px] font-semibold leading-[1.3] tracking-[-0.01em]" style={{ color: n.text }}>
-                        {brand(entry.title)}
+                        {entry.title}
                     </h2>
                     <p className="mt-1 text-[13.5px]" style={{ color: n.soft }}>
                         {workspace ? (
@@ -478,7 +476,7 @@ function Front({ entry, agent, dash, now, keys, onLater, onClear, onFreed }: Fro
             </header>
             <p className="mt-3.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13.5px]" style={{ color: n.soft }}>
                 {entry.live ? <Status tone={look.tone}>{entry.live.status === "failed" ? "Failed" : "Needs you"}</Status> : <Tag tone={look.tone}>{look.label}</Tag>}
-                <span>{entry.live ? `The agent is stopped on this, for ${waited}.` : `Waiting for ${waited}. ${sentence(brand(entry.cost))}`}</span>
+                <span>{entry.live ? `The agent is stopped on this, for ${waited}.` : `Waiting for ${waited}. ${sentence(entry.cost)}`}</span>
             </p>
             <div className="mt-5">
                 {entry.live ? (
@@ -635,7 +633,7 @@ function Decision({ item, chat, keys, onLater, onClear }: { item: Decide; chat: 
         <Choice
             tone="orange"
             icon={<Hand size={18} strokeWidth={stroke} />}
-            question={brand(item.question)}
+            question={item.question}
             options={item.options}
             pick={item.pick}
             links={item.links}
@@ -644,9 +642,9 @@ function Decision({ item, chat, keys, onLater, onClear }: { item: Decide; chat: 
             onAnswer={answer}
             lead={
                 <>
-                    <p className="font-medium">{brand(item.question)}</p>
+                    <p className="font-medium">{item.question}</p>
                     <p className="mt-0.5 text-[13.5px]" style={{ color: n.soft }}>
-                        {brand(item.from)}
+                        {item.from}
                     </p>
                 </>
             }
@@ -730,7 +728,7 @@ function Choice({ tone, icon, lead, question, options, pick, links, keys, onLate
                                         </span>
                                         {option.summary ? (
                                             <span className="block text-[13.5px]" style={{ color: n.soft }}>
-                                                {brand(option.summary)}
+                                                {option.summary}
                                             </span>
                                         ) : null}
                                     </span>
@@ -821,7 +819,7 @@ function Trial({ item, host, chat, keys, onClear }: { item: Test; host: string; 
     const [note, setNote] = useState("");
     const [tried, setTried] = useState<"idle" | "running" | "done">("idle");
     const works = () => {
-        say(`Tested by you: ${brand(item.title)}`);
+        say(`Tested by you: ${item.title}`);
         onClear("Works");
     };
     const send = () => {
@@ -872,7 +870,7 @@ function Trial({ item, host, chat, keys, onClear }: { item: Test; host: string; 
                     )
                 }
             >
-                <p className="font-medium">{brand(item.what)}</p>
+                <p className="font-medium">{item.what}</p>
                 {item.links.length || item.tryIt ? (
                     <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
                         {item.links.map((link) => (
@@ -980,7 +978,7 @@ function Task({ item, dash, keys, onLater, onClear, onFreed }: { item: Do; dash:
                 dash.retry(freed.id);
                 onFreed(freed, "Its cause is gone, it tries again");
                 say(`Checked: ${item.check.ok}. ${freed.name} tries again`);
-            } else say(`Checked: ${brand(item.check.ok)}`);
+            } else say(`Checked: ${item.check.ok}`);
             onClear("Done");
         }, 1500);
     };
@@ -1014,14 +1012,14 @@ function Task({ item, dash, keys, onLater, onClear, onFreed }: { item: Do; dash:
                             )}
                         </Button>
                         <span className="ml-1 text-[13.5px]" style={{ color: n.soft }} aria-live="polite">
-                            {checking ? `${brand(item.check.doing)}…` : "The engine then looks by itself, and keeps it open if the check fails."}
+                            {checking ? `${item.check.doing}…` : "The engine then looks by itself, and keeps it open if the check fails."}
                         </span>
                     </>
                 }
             >
                 <p className="font-medium">Only you can do this</p>
                 <p className="mt-0.5" style={{ color: n.soft }}>
-                    {brand(item.why)}
+                    {item.why}
                 </p>
                 <div className="mt-1">
                     <Steps steps={item.steps} />
@@ -1041,7 +1039,7 @@ function Steps({ steps }: { steps: { text: string; command?: string }[] }) {
                         {index + 1}.
                     </span>
                     <div className="min-w-0">
-                        <p style={{ color: n.text }}>{brand(step.text)}</p>
+                        <p style={{ color: n.text }}>{step.text}</p>
                         {step.command ? <CommandLine command={step.command} /> : null}
                     </div>
                 </li>

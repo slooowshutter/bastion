@@ -49,7 +49,7 @@ targets:
     info:
       path: Info.plist
       properties:
-        # The name people see is Bastion; the code keeps Bastion (owner, 21 Nov).
+        # The name people see is Bastion (owner, 21 Nov).
         CFBundleName: Bastion
         CFBundleDisplayName: Bastion
         # testflight.sh gives each upload the time of its build as its number.

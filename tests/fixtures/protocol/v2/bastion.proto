@@ -2686,7 +2686,7 @@ message RegisterPush {
   // The device token of Apple, as lower-case hex.
   string token = 1;
   PushEnvironment environment = 2;
-  // The bundle ID of the app, for example "com.marclamy.bastion".
+  // The bundle ID of the app, for example "dev.bastion.phone".
   string topic = 3;
 }
 

@@ -295,7 +295,7 @@ private final class A951Window {
     #expect(stores.chat.modelChoices.prefix(5).map(\.label) == ["The agent's default", "Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"])
     #expect(stores.chat.modelChoices.contains { $0.value == "codex/" && $0.label == "Codex default" }, "each agent's default, from the lists")
     let appearanceRows = model.pageRows.filter { $0.page.id == .appearance }.map(\.row)
-    #expect(appearanceRows.map(\.id) == ["appearance.chatSize", "appearance.tabCounts", "appearance.motion"])
+    #expect(appearanceRows.map(\.id) == ["appearance.layout", "appearance.chatSize", "appearance.tabCounts", "appearance.motion"])  // part 22: Layout first
     #expect(AppearanceRow.chatSizes.map(\.label) == ["Small", "Default", "Large", "Larger"])
     #expect(AppearanceRow.chatSizes.map(\.value) == ["13", "13.5", "14.5", "15.5"])
 

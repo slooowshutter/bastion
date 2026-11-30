@@ -611,8 +611,7 @@ public enum Theme {
     /// `v11-palette.tsx` 181); the terminal at its size, 12.5 (360).
     /// Tailwind's units: `h-8` is 32, `px-5` 20. The web's `faint` is
     /// `Theme.List.faint`; white is the theme's `text`. The colors of the
-    /// syntax are `codeTheme` of `design/explorer/app/test/ide/variants/v15-focus-peek.tsx`,
-    /// lines 77 to 95, which the web's editor keeps; "Ours" marks a part
+    /// syntax are the code colors in front (card A2208); "Ours" marks a part
     /// that the web does not draw.
     /// Card A958. The colors of the Get started tab (testing-ui/app/onboarding/parts.tsx) that the web
     /// writes by hand, each from the theme. The others are the theme's tokens (`GS`).
@@ -623,16 +622,20 @@ public enum Theme {
     }
 
     public enum Code {
-        /// Plain code. 78.
-        public static let fg = NSColor(srgbHex: 0xd0d0d4)
-        /// A comment. 79.
-        public static let comment = NSColor(srgbHex: 0x5c5c63)
-        /// A keyword. 80.
-        public static let keyword = NSColor(srgbHex: 0x9db4ff)
-        /// A string. 81.
-        public static let string = NSColor(srgbHex: 0x9ed6b1)
-        /// A number. 82.
-        public static let number = NSColor(srgbHex: 0xf0c078)
+        // Part 22, card A2208. The colors of code are the code colors in front (`style.code`, Settings → Theme →
+        // Code colors), which go with every theme; the editor and the diff draw each kind of code in its color
+        // (`CodeKind`). These five are the colors of their roles.
+
+        /// Plain code.
+        @MainActor public static var fg: NSColor { style.code[CodeRole.text].color() }
+        /// A comment.
+        @MainActor public static var comment: NSColor { style.code[CodeRole.comments].color() }
+        /// A keyword (`export`, `return`).
+        @MainActor public static var keyword: NSColor { style.code[CodeRole.keywords].color() }
+        /// A string.
+        @MainActor public static var string: NSColor { style.code[CodeRole.strings].color() }
+        /// A number.
+        @MainActor public static var number: NSColor { style.code[CodeRole.numbers].color() }
         /// The numbers in `faint`, the cursor's in `soft`; the cursor's
         /// line on white at 3.5 percent; a jump's flash at 16 percent (95);
         /// a selection at 20 percent (`--selection`, 83).

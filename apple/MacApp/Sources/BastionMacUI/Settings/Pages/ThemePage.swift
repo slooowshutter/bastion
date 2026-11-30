@@ -5,7 +5,8 @@ import SwiftUI
 // Card A906. The Theme page of the Settings window, as the web's (v11-palette.tsx,
 // `ThemeSection`): the header with "Reset to defaults", the window in small
 // (`ThemePreview`), the grid of themes and the rows of `ThemeRow`. Card A931
-// moved it here, unchanged, as the first page of `SettingsPage`.
+// moved it here, unchanged, as the first page of `SettingsPage`. Part 22, card
+// A2208: the group "Code colors" after the theme's rows.
 
 extension SettingsPage {
     static let theme = SettingsPage(
@@ -44,7 +45,7 @@ private struct ThemePageView: View {
             .page()
             .zIndex(1)
             SettingsScroll(model: model) {
-                ThemeRowList(model: model, rows: model.rows, headings: true)
+                ThemeRowList(model: model, rows: model.rows + model.codeRows, headings: true)
                     .padding(.bottom, SettingsMetrics.pageBottom)
                     .page()
             }
@@ -75,7 +76,7 @@ private struct ResetButton: View {
         .buttonStyle(.plain)
         .disabled(!on)
         .opacity(on ? 1 : SettingsMetrics.offAlpha)
-        .help(on ? "\(model.theme.name) as it was made" : "Nothing is changed on this page")
+        .help(on ? "\(model.theme.name) as it was made, and the code colors as their scheme has them" : "Nothing is changed on this page")
     }
 }
 
@@ -128,7 +129,17 @@ private struct ThemeRowView: View {
                     Text(row.label)
                         .foregroundStyle(Color(tokens.text))
                         .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                    if let description = row.description {
+                    if let description = row.description, case .code = row.field {
+                        // Card A2208: a code color shows its own example in its color, in the code face, as the editor will.
+                        let size = CodeColorsMetrics.exampleFont
+                        Text(description)
+                            .foregroundStyle(Color(RGB(hex: model.value(of: row.field)) ?? tokens.soft))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .font(tokens.mono(size))
+                            .leading(size * CodeColorsMetrics.exampleLeading, font: tokens.monoFont(size))
+                            .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
+                            .padding(.top, SettingsMetrics.descriptionGap)
+                    } else if let description = row.description {
                         Text(description)
                             .foregroundStyle(Color(tokens.soft))
                             .fixedSize(horizontal: false, vertical: true)
@@ -149,7 +160,7 @@ private struct ThemeRowView: View {
                                 .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.resetRadius))
                         }
                         .buttonStyle(.plain)
-                        .help("Back to the theme's own")
+                        .help(row.field.isCode ? "Back to the code colors" : "Back to the theme's own")
                         .accessibilityLabel("Reset \(row.label)")
                     }
                 }

@@ -147,6 +147,10 @@ func a905_eachShapeDrawsItsTabInFrontAsItsEdgeSays(_ theme: String, _ shape: Tab
         #expect(near(top, tokens.frame))
         #expect(near(foot, tokens.accent))
         #expect(near(under, tokens.accent))
+    case .notion:
+        // No fill; its line lies lower, on the bar's line (card A2202's tests).
+        #expect(near(top, tokens.frame))
+        #expect(near(foot, tokens.frame))
     }
     if tokens.spec.edge != .underline {
         #expect(!near(foot, tokens.accent, 0.1))

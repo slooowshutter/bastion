@@ -33,6 +33,15 @@ struct DashboardOverviewPage: View {
     static let lanesNote = "Bastion knows when each chat last changed, not when each of its turns ran: a lane marks that last change."
 
     var body: some View {
+        // Part 22, card A2207: Home's Overview while the layout is Notion (CONTRACTS-22.md 7); in Classic, this page.
+        if model.layout() == .notion {
+            HomeOverview(model: model)
+        } else {
+            classic
+        }
+    }
+
+    private var classic: some View {
         GeometryReader { proxy in
             let inner = min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset
             ScrollView(.vertical) {

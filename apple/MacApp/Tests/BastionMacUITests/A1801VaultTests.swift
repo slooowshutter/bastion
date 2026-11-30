@@ -42,7 +42,7 @@ private final class A1801Engine {
     var clientID = ""
     var elevenLabs = ""
     var keys: [Key] = []
-    var account = PWXAccount()
+    var account = BNXAccount()
     /// The `state` of the pending sign-in.
     var pending: String?
     var begins = 0
@@ -84,7 +84,7 @@ private final class A1801Engine {
 
     private func signOut() {
         let posts = account.postCount
-        account = PWXAccount()
+        account = BNXAccount()
         account.postCount = posts
         account.clientIDSet = !clientID.isEmpty
     }
@@ -144,7 +144,7 @@ private final class A1801Engine {
             begins += 1
             let state = "c3RhdGUtb2YtdGhlLXNpZ24taW4-\(begins)"
             pending = state
-            var login = PWXLogin()
+            var login = BNXLogin()
             login.redirectUri = "http://127.0.0.1:\(begin.redirectPort)/x/callback"
             let redirect = login.redirectUri.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
             login.authorizeURL =
@@ -172,8 +172,8 @@ private final class A1801Engine {
 
 /// The account of a sign-in: Jordan Lee, @jordan_builds, synced at 14:02 when `lastSyncMs` is not 0.
 @MainActor
-private func a1801SignedIn(lastSyncMs: Int64 = Int64(a1801LastSync.timeIntervalSince1970 * 1000), problem: String = "") -> PWXAccount {
-    var account = PWXAccount()
+private func a1801SignedIn(lastSyncMs: Int64 = Int64(a1801LastSync.timeIntervalSince1970 * 1000), problem: String = "") -> BNXAccount {
+    var account = BNXAccount()
     account.clientIDSet = true
     account.signedIn = true
     account.userID = "1849201736152338432"
@@ -589,7 +589,7 @@ private final class A1801Bench {
 @MainActor @Test func a1801_anErrorOfTheEngineShowsUnderItsRow() throws {
     let bench = A1801Bench()
     bench.fill()
-    bench.hosts.home.account = PWXAccount()
+    bench.hosts.home.account = BNXAccount()
     bench.shown()
     // Set, remove and sign in from a device that is not an approver: the engine's own words, under the row.
     bench.hosts.home.refusal = "Do this from Bastion on a Mac."
@@ -1107,7 +1107,7 @@ private let a1801Themes: [(theme: String, custom: ThemeCustom?, name: String)] =
         try window.shotOfThePage("a1801-signed-in-\(look).png")
 
         // Signed out by the host: its problem in the warning color, with Sign in with X.
-        full.hosts.home.account = PWXAccount()
+        full.hosts.home.account = BNXAccount()
         full.hosts.home.account.problem = "Sign in to X again."
         full.feed.appeared()
         try window.shotOfThePage("a1801-problem-\(look).png")

@@ -132,7 +132,7 @@ function needsOf(dash: Dashboard, approval: string, now: number, answer: (id: st
     const testList = approval === "allowed" || approval === "always" ? [tiedFight, ...tests] : tests;
     const others = [...testList, ...tasks, ...defaults].map((item): Need => {
         const look = kindLook[item.kind];
-        const base = { id: item.id, kind: item.kind, tone: look.tone, icon: look.icon, title: item.title, workspace: item.workspace, project: item.project === "Bastion" ? "Bastion" : item.project, waited: item.waited };
+        const base = { id: item.id, kind: item.kind, tone: look.tone, icon: look.icon, title: item.title, workspace: item.workspace, project: item.project, waited: item.waited };
         if (item.kind === "test") {
             const link = item.links[0];
             return {

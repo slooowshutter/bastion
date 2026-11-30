@@ -12,10 +12,10 @@ each file is. This file says how `expected-client.json` is made from
 
 | File | SHA-256 |
 |---|---|
-| `bastion.proto` | `0d6b1c4e505a5c3a5c015e7e92c45f150c09717f856b430c9883e8034552f1f2` |
-| `session.jsonl` | `f1238a5608718f5c35893c0289c167001c7617de93d038c6c64f6e09800a2f36` |
-| `expected-client.json` | `721e506addf2fee0f5fb34f2af18e45377f87c2ae0fb7a99860ecba325040e01` |
-| `engine/work/tests/support/record_claude.rs` | `ac4531efb2664ca81f588c17034b5f27418c8379788b6c4ef188a0897ea09a5f` |
+| `bastion.proto` | `1ac4d92d9d53254c45bc3235fe7381c4c9a7387a49a24641d2be0a1906050156` |
+| `session.jsonl` | `7a83cc3a4df85b87b49ff3e04718d661120d83d2f451329c50805d57aa70fa2b` |
+| `expected-client.json` | `1d0717fee8c785bdeba860ac8af90d7f9e1394361c29eb5c06a96411bd8c8629` |
+| `engine/work/tests/support/record_claude.rs` | `bf895557b3a9a35b8501da612e0e1e27f02dfd2edf6e7d21d7b1f10407b342ad` |
 
 `manifest.json` holds the same four hashes. Its key `record_claude_sha256`
 is the script of the stand-in `claude`: a replay runs the same script.

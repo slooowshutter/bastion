@@ -322,22 +322,34 @@ public final class WorkController: ObservableObject {
         } else {
             view = WorkPanelView()
             view.onSelectHost = { [weak self] id in self?.selectHost(id) }
-            view.list.onAction = { [weak self] action in self?.send(action) }
+            // Part 22, card A2205 (CONTRACTS-22.md 5.1): a workspace picked in the old list leaves Home first, as
+            // one picked in the Sidebar does (which leaves it itself). Both send their actions here: one path.
+            view.list.onAction = { [weak self, weak view] action in
+                if case .select = action { view?.leaveHome() }
+                self?.send(action)
+            }
+            view.sidebar.onAction = { [weak self] action in self?.send(action) }
             view.hostMenu = { [weak self] id in self?.hostMenu(id) }
-            view.list.rowMenu = { [weak self] id in
+            let rowMenu: (String) -> NSMenu? = { [weak self] id in
                 guard let self, let hostID = self.currentHostID else { return nil }
                 return self.rowMenu(id, hostID)
             }
+            view.list.rowMenu = rowMenu
+            view.sidebar.rowMenu = rowMenu
             panel = view
         }
         view.show(hosts: hosts().map(\.chip), currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
         // Card A926. The rows of part 8 in the web's list: a workspace that
         // moves or moved is read-only, one that moves has the turning arc.
         let workspaces = work(of: currentHostID)?.workspaces ?? []
-        view.list.moveStates = Dictionary(
+        let moveStates = Dictionary(
             workspaces.filter(WorkspaceMoveRows.isReadOnly).map { ($0.workspaceID, $0.state) }, uniquingKeysWith: { first, _ in first })
-        // Card A1711. The chip of each workspace's stage.
-        view.list.progress = WorkspaceStages.shown(in: work(of: currentHostID))
+        view.list.moveStates = moveStates
+        // Card A1711. The chip of each workspace's stage; card A2205: the Sidebar's groups and lines.
+        let progress = WorkspaceStages.shown(in: work(of: currentHostID))
+        view.list.progress = progress
+        view.sidebar.moveStates = moveStates
+        view.sidebar.progress = progress
         let hostID = currentHostID ?? ""
         view.showArchived(archivedRows(hostID)) { [weak self] action in self?.archivedAction(action, hostID) }
         shell.setPanel(view, width: WorkMetric.panelWidth)
@@ -1431,10 +1443,16 @@ public final class WorkController: ObservableObject {
 // MARK: - The views
 
 /// The panel over the left part of the window: the host chips when there is
-/// more than one host, and the full list under them.
+/// more than one host, and the full list under them. Part 22, card A2205
+/// (CONTRACTS-22.md 2.1 rule 4, 5): under the chips, the old list in the
+/// Classic layout, the Sidebar in the Notion layout; a change of the layout
+/// draws the other one at once.
 @MainActor
 final class WorkPanelView: FlippedView {
     let list = WorkspaceListView(sections: [], selectedWorkspaceID: nil)
+    let sidebar = SidebarView()
+    /// The layout the panel draws now.
+    private(set) var layoutShown = AppearanceSettings.current.layout
     var onSelectHost: (@MainActor (String) -> Void)?
     /// Card A926. The menu of a machine's chip, on its right click.
     var hostMenu: (@MainActor (String) -> NSMenu?)?
@@ -1477,6 +1495,37 @@ final class WorkPanelView: FlippedView {
         addSubview(archivedLine)
         footer.isHidden = true
         addSubview(footer)
+        addSubview(sidebar)
+        showLayout()
+        NotificationCenter.default.addObserver(self, selector: #selector(layoutChanged(_:)), name: AppearanceSettings.layoutDidChange, object: nil)
+    }
+
+    @objc private func layoutChanged(_ note: Notification) {
+        showLayout()
+    }
+
+    /// Part 22, card A2205. The old list and what goes with it in Classic, the Sidebar in Notion. The lines of
+    /// the machines that do not answer stay at the top of the old list's view in both (`layout`).
+    private func showLayout() {
+        layoutShown = AppearanceSettings.current.layout
+        let notion = layoutShown == .notion
+        sidebar.isHidden = !notion
+        sidebar.needsLayout = true
+        needsLayout = true
+    }
+
+    /// Part 22, card A2205. The lines of the machines that do not answer as the Notion layout last placed them.
+    private var placedNotices: [UnansweredNotice] = []
+
+    /// Part 22, card A2205. The app gives the old list its lines after the work draws (`AppModel.render`): in the
+    /// Notion layout the panel places them again when they changed.
+    func followNotices() {
+        if layoutShown == .notion, list.unanswered != placedNotices { needsLayout = true }
+    }
+
+    /// Part 22, card A2205. Leaves Home, through the responder chain: a workspace was picked in the old list.
+    func leaveHome() {
+        tryToPerform(#selector(HomeActions.leaveHome(_:)), with: self)
     }
 
     func showArchived(_ rows: [ArchivedRow], onAction: @escaping @MainActor (ArchivedListAction) -> Void) {
@@ -1502,6 +1551,8 @@ final class WorkPanelView: FlippedView {
         }
         if list.sections != sections { list.sections = sections }
         if list.selectedWorkspaceID != selectedWorkspaceID { list.selectedWorkspaceID = selectedWorkspaceID }
+        sidebar.sections = sections
+        sidebar.selectedWorkspaceID = selectedWorkspaceID
         // Card A914. The usual machine is the first host: the list of
         // another one names it on each row, as the web's rows away from home.
         let machine = hosts.first?.id == currentHostID ? nil : hosts.first { $0.id == currentHostID }
@@ -1545,6 +1596,7 @@ final class WorkPanelView: FlippedView {
         }
         makeChips()
         footer.applyColors()
+        sidebar.applyColors()
         needsLayout = true
     }
 
@@ -1566,6 +1618,12 @@ final class WorkPanelView: FlippedView {
             top = Theme.List.machineTop + Theme.List.machineHeight
         }
         chipLine.isHidden = true
+        edgeLine.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
+        if layoutShown == .notion {
+            layoutSidebar(top: top, width: width)
+            return
+        }
+        list.isHidden = false
         footer.isHidden = footer.name == nil
         let foot = footer.isHidden ? 0 : Theme.List.footerHeight + Theme.List.footerBottom
         footer.frame = NSRect(
@@ -1580,7 +1638,30 @@ final class WorkPanelView: FlippedView {
         archivedScroll.documentView?.frame = NSRect(x: 0, y: 0, width: width, height: wanted)
         archivedLine.frame = NSRect(x: 0, y: bounds.height - foot - shown, width: width, height: 1)
         list.frame = NSRect(x: 0, y: top, width: width, height: max(0, bounds.height - top - shown - foot))
-        edgeLine.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
+    }
+
+    /// Part 22, card A2205. The Notion layout: under the chips, the old list's lines of the machines that do not
+    /// answer (CONTRACTS-17.md 4.3 rule 3), which it lays out above its rows, so its view is cut to them; then
+    /// the Sidebar to the bottom, with its own footer.
+    private func layoutSidebar(top: CGFloat, width: CGFloat) {
+        footer.isHidden = true
+        archivedScroll.isHidden = true
+        archivedLine.isHidden = true
+        var below = top
+        placedNotices = list.unanswered
+        if list.unanswered.isEmpty {
+            list.isHidden = true
+        } else {
+            list.isHidden = false
+            list.frame = NSRect(x: 0, y: top, width: width, height: 0)
+            list.needsLayout = true
+            list.layoutSubtreeIfNeeded()
+            // The old list puts its rows under its lines: where they start is where the lines end.
+            let lines = list.subviews.first { $0 is NSScrollView }?.frame.minY ?? 0
+            list.frame.size.height = lines
+            below = top + lines
+        }
+        sidebar.frame = NSRect(x: 0, y: below, width: width, height: max(0, bounds.height - below))
     }
 }
 

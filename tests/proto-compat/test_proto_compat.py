@@ -274,7 +274,7 @@ BREAKS = [
      [("package bastion.v1;", "package bastion.v2;")],
      "package changed from bastion.v1 to bastion.v2"),
     ("file option changed",
-     [('option swift_prefix = "BN";', 'option swift_prefix = "PX";')],
+     [('option swift_prefix = "BN";', 'option swift_prefix = "BX";')],
      "file option"),
     ("file option added",
      [('option swift_prefix = "BN";',

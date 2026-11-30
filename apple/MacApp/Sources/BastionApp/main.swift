@@ -58,6 +58,9 @@ import BastionMacUI
 //                                              memory, ideas, talks or feedback (cards A1002 and A1102: the ideas, talks and feedback of a host in
 //                                              memory), at the fixture's moment. Shell → Dashboard, "+" and the command bar open
 //                                              it in the app and in every fixture
+//   BastionApp --fixture --sidebar             the dock window with the Sidebar's sample: stages and lines (part 22, A2205)
+//   BastionApp --fixture --home [page]         the dock window with Home on that page (Overview at first), beside the
+//                                              Sidebar (part 22, card A2206). With --screenshot: drawn into the PNG
 //   BastionApp --fixture --env <path>          the dock window with that env file of the sample in front, in its `.env` view
 //                                              (card A1301): web/.env.local or web/.env.example. With --screenshot: drawn into the PNG
 //   BastionApp --fixture --tour [step]         the one-minute tour on the sample (card A962), from that step: 1 to 6, or
@@ -184,6 +187,8 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 "Shell",
                 [
                     commands.item(.workspaces),
+                    // Part 22, card A2206. Home, right of the Sidebar (⇧⌘H).
+                    commands.item(.home),
                     // Card A955. The dock's other tab with an item here: the Dashboard.
                     DashboardMenu.makeItem(),
                     .separator(),
@@ -248,6 +253,15 @@ guard arguments.contains("--fixture") else {
             ?? Bundle.main.executableURL?.deletingLastPathComponent()
             ?? URL(fileURLWithPath: ".")
         var config = AppConfig.standard(bin: bin)
+        // The tokens of a build of the old name move to the new service, so
+        // that the hosts stay paired (OldName, 28 Nov 2026). Not for a try.
+        if value(after: "--root") == nil {
+            do {
+                try OldName.moveKeychainItems(from: OldName.prefix + ".hosts", to: AppModel.keychainService, dataProtection: false)
+            } catch {
+                FileHandle.standardError.write(Data("bastion: the tokens of the old name did not move: \(error)\n".utf8))
+            }
+        }
         // With `--root` the app is a try: its tokens are in a file of that
         // folder, and the Keychain is not used.
         var tokensFile: URL?
@@ -469,6 +483,13 @@ MainActor.assumeIsolated {
                 // The window takes the picture's size: SwiftUI draws the tab only inside its window.
                 dock.window?.setContentSize(size)
                 dock.showDashboardSample(choice(after: "--dashboard"))
+            }
+            // Part 22, card A2205. The Sidebar's sample: card A1711's stages and the lines of each workspace.
+            if arguments.contains("--sidebar") { dock.showSidebarSample() }
+            if arguments.contains("--home") {
+                // Part 22, card A2206. Home on that page (Overview at first), beside the Sidebar.
+                dock.window?.setContentSize(size)
+                dock.showHomeSample(choice(after: "--home"))
             }
             // Card A962. The tour on the sample: from `--tour`, from "Start the tour" of the sample's tab "Get started",
             // and from the Dev menu. Its layouts are never saved.

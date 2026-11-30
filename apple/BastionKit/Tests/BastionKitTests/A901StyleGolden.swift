@@ -325,6 +325,22 @@ let a901Golden = #"""
    "ui": null
   },
   {
+   "id": "notion",
+   "name": "Notion",
+   "note": "Notion's warm greys, flush panels and quiet tabs with a line under the one in front.",
+   "shape": "notion",
+   "colors": [
+    "#252525",
+    "#191919",
+    "#262626",
+    "#d4d4d4",
+    "#9b9b9b",
+    "#2383e2"
+   ],
+   "display": "system",
+   "ui": null
+  },
+  {
    "id": "affect",
    "name": "Affect",
    "note": "affectUI's near-black, soft 16 px cards, Inter and one blue.",
@@ -3059,6 +3075,142 @@ let a901Golden = #"""
     "shape": "cursor",
     "split": "line",
     "display": "jetbrains",
+    "ui": null
+   }
+  },
+  {
+   "theme": "notion",
+   "change": "own",
+   "custom": {},
+   "tokens": {
+    "window": "#252525",
+    "sheet": "#191919",
+    "frame": "#202020",
+    "work": "#1b1b1b",
+    "raised": "#262626",
+    "text": "#d4d4d4",
+    "soft": "#9b9b9b",
+    "faint": "#727272",
+    "accent": "#2383e2",
+    "line": null,
+    "lineAlpha": 0.09,
+    "panelRadius": 0,
+    "gap": 0,
+    "fillsTab": false,
+    "panelShadow": "inset 0 0 0 1px var(--theme-line), inset 0 1px 0 rgba(212,212,212,0.042), 0 1px 2px rgba(0,0,0,0.315), 0 18px 40px -22px rgba(0,0,0,0.630)",
+    "cardShadow": "inset 0 0 0 1px rgba(212,212,212,0.049), inset 0 1px 0 rgba(212,212,212,0.042), 0 1px 2px rgba(0,0,0,0.210), 0 12px 28px -16px rgba(0,0,0,0.525)",
+    "tabLine": true,
+    "tabBar": 40,
+    "depth": 70,
+    "shape": "notion",
+    "split": "line",
+    "display": "system",
+    "ui": null
+   }
+  },
+  {
+   "theme": "notion",
+   "change": "flat",
+   "custom": {
+    "depth": 0
+   },
+   "tokens": {
+    "window": "#252525",
+    "sheet": "#191919",
+    "frame": "#191919",
+    "work": "#191919",
+    "raised": "#262626",
+    "text": "#d4d4d4",
+    "soft": "#9b9b9b",
+    "faint": "#727272",
+    "accent": "#2383e2",
+    "line": null,
+    "lineAlpha": 0.09,
+    "panelRadius": 0,
+    "gap": 0,
+    "fillsTab": false,
+    "panelShadow": "inset 0 0 0 1px var(--theme-line), inset 0 1px 0 rgba(212,212,212,0.000), 0 1px 2px rgba(0,0,0,0.000), 0 18px 40px -22px rgba(0,0,0,0.000)",
+    "cardShadow": "inset 0 0 0 1px rgba(212,212,212,0.000), inset 0 1px 0 rgba(212,212,212,0.000), 0 1px 2px rgba(0,0,0,0.000), 0 12px 28px -16px rgba(0,0,0,0.000)",
+    "tabLine": true,
+    "tabBar": 40,
+    "depth": 0,
+    "shape": "notion",
+    "split": "line",
+    "display": "system",
+    "ui": null
+   }
+  },
+  {
+   "theme": "notion",
+   "change": "lined",
+   "custom": {
+    "split": "line",
+    "radius": 11,
+    "shape": "capsule",
+    "tabBar": 40,
+    "tabLine": false
+   },
+   "tokens": {
+    "window": "#252525",
+    "sheet": "#191919",
+    "frame": "#202020",
+    "work": "#1b1b1b",
+    "raised": "#262626",
+    "text": "#d4d4d4",
+    "soft": "#9b9b9b",
+    "faint": "#727272",
+    "accent": "#2383e2",
+    "line": null,
+    "lineAlpha": 0.09,
+    "panelRadius": 0,
+    "gap": 0,
+    "fillsTab": false,
+    "panelShadow": "inset 0 0 0 1px var(--theme-line), inset 0 1px 0 rgba(212,212,212,0.042), 0 1px 2px rgba(0,0,0,0.315), 0 18px 40px -22px rgba(0,0,0,0.630)",
+    "cardShadow": "inset 0 0 0 1px rgba(212,212,212,0.049), inset 0 1px 0 rgba(212,212,212,0.042), 0 1px 2px rgba(0,0,0,0.210), 0 12px 28px -16px rgba(0,0,0,0.525)",
+    "tabLine": false,
+    "tabBar": 40,
+    "depth": 70,
+    "shape": "capsule",
+    "split": "line",
+    "display": "system",
+    "ui": null
+   }
+  },
+  {
+   "theme": "notion",
+   "change": "recolored",
+   "custom": {
+    "depth": 35,
+    "gap": 12,
+    "line": "#445566",
+    "colors": {
+     "sheet": "#202830",
+     "accent": "#ff8800"
+    }
+   },
+   "tokens": {
+    "window": "#252525",
+    "sheet": "#202830",
+    "frame": "#21272d",
+    "work": "#20282f",
+    "raised": "#262626",
+    "text": "#d4d4d4",
+    "soft": "#9b9b9b",
+    "faint": "#727272",
+    "accent": "#ff8800",
+    "line": "#445566",
+    "lineAlpha": 1,
+    "panelRadius": 0,
+    "gap": 0,
+    "fillsTab": false,
+    "panelShadow": "inset 0 0 0 1px var(--theme-line), inset 0 1px 0 rgba(212,212,212,0.021), 0 1px 2px rgba(0,0,0,0.158), 0 18px 40px -22px rgba(0,0,0,0.315)",
+    "cardShadow": "inset 0 0 0 1px rgba(212,212,212,0.025), inset 0 1px 0 rgba(212,212,212,0.021), 0 1px 2px rgba(0,0,0,0.105), 0 12px 28px -16px rgba(0,0,0,0.262)",
+    "tabLine": true,
+    "tabBar": 40,
+    "depth": 35,
+    "shape": "notion",
+    "split": "line",
+    "display": "system",
     "ui": null
    }
   },

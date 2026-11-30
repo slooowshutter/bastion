@@ -25,7 +25,7 @@ import Testing
     let record = FixtureHost.recordID
 
     // "New workspace" offers the git projects of the connected host, by name.
-    #expect(PhoneRoot.projects(of: model.hosts).map(\.name) == ["fitfight", "bastion"])
+    #expect(PhoneRoot.projects(of: model.hosts).map(\.name) == ["bastion", "fitfight"])
 
     let workspaceID = try await model.newWorkspace(projectID: "proj-fixture", on: record)
     // Listed before the call returns: the screen that opens is not closed as gone.

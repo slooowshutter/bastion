@@ -81,6 +81,9 @@ final class DashboardModel: ObservableObject {
     /// Card A1002. Grows each time the tab comes forward (its tab clicked, or opened on a page): the pages that ask the
     /// hosts (Ideas, Feedback) ask again.
     @Published private(set) var forward = 0
+    /// Part 22, card A2207. How the pages are built now (CONTRACTS-22.md 2.1): the app's "Layout", read at each draw;
+    /// a change of it draws the page again at once. A test pins its own, as it pins the clock.
+    var layout: @MainActor () -> PageLayout = { AppearanceSettings.current.layout }
 
     init(style: StyleModel, defaults: UserDefaults = SettingsDefaults.app()) {
         self.style = style
@@ -89,6 +92,11 @@ final class DashboardModel: ObservableObject {
         page = defaults.string(forKey: Self.pageKey).flatMap(DashboardPageID.init(rawValue:)) ?? .overview
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
         NotificationCenter.default.addObserver(self, selector: #selector(appCame(_:)), name: SettingsWindowController.appRegistered, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(layoutChanged(_:)), name: AppearanceSettings.layoutDidChange, object: nil)
+    }
+
+    @objc private func layoutChanged(_ note: Notification) {
+        objectWillChange.send()
     }
 
     @objc private func appCame(_ note: Notification) {
@@ -103,6 +111,24 @@ final class DashboardModel: ObservableObject {
     /// Card A1002. The tab came forward.
     func cameForward() {
         forward += 1
+    }
+
+    // MARK: The window (part 22, card A2207)
+
+    /// The window whose Dashboard this is; nil for a model of no window.
+    var owner: DockWindowController? {
+        NSApplication.shared.windows.lazy.compactMap { $0.windowController as? DockWindowController }.first { $0.dashboard?.model === self }
+    }
+
+    /// Leaves Home through the window's responder chain (CONTRACTS-22.md 6.1), as a pick in the Sidebar does before
+    /// its workspace shows. Nothing while Home is off.
+    func leaveHome() {
+        owner?.window?.contentView?.tryToPerform(#selector(HomeActions.leaveHome(_:)), with: nil)
+    }
+
+    /// Brings the Sidebar's list forward (the tab of the workspaces), as the menu "Workspaces" does.
+    func showWorkspaces() {
+        owner?.review?.showWorkspaces()
     }
 
     @objc private func styleChanged(_ note: Notification) {

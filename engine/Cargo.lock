@@ -152,6 +152,169 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "bastion-agent"
+version = "0.1.0"
+dependencies = [
+ "bastion-core",
+ "bastion-protocol",
+ "bastion-store",
+ "prost",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "bastion-cli"
+version = "0.1.0"
+dependencies = [
+ "bastion-core",
+ "bastion-net",
+ "bastion-protocol",
+ "bastion-store",
+ "bastion-term",
+ "bastion-work",
+ "clap",
+ "prost",
+ "prost-reflect",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "bastion-core"
+version = "0.1.0"
+dependencies = [
+ "bastion-protocol",
+ "thiserror",
+]
+
+[[package]]
+name = "bastion-net"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64",
+ "bastion-agent",
+ "bastion-core",
+ "bastion-protocol",
+ "bastion-store",
+ "bastion-term",
+ "bytes",
+ "futures-util",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "percent-encoding",
+ "prost",
+ "rand 0.10.3",
+ "ring",
+ "rustix",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "bastion-protocol"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "prost-build",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "bastion-store"
+version = "0.1.0"
+dependencies = [
+ "bastion-core",
+ "bastion-protocol",
+ "prost",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "bastion-term"
+version = "0.1.0"
+dependencies = [
+ "bastion-core",
+ "bastion-protocol",
+ "bastion-store",
+ "libc",
+ "prost",
+ "pty-process",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "vt100",
+ "vte",
+]
+
+[[package]]
+name = "bastion-work"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bastion-agent",
+ "bastion-core",
+ "bastion-net",
+ "bastion-protocol",
+ "bastion-store",
+ "bastion-term",
+ "futures-util",
+ "prost",
+ "rand 0.10.3",
+ "ring",
+ "rusqlite",
+ "rustix",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -937,168 +1100,6 @@ name = "pin-project-lite"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
-
-[[package]]
-name = "bastion-agent"
-version = "0.1.0"
-dependencies = [
- "bastion-core",
- "bastion-protocol",
- "bastion-store",
- "prost",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "bastion-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "bastion-core",
- "bastion-net",
- "bastion-protocol",
- "bastion-store",
- "bastion-term",
- "bastion-work",
- "prost",
- "prost-reflect",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "bastion-core"
-version = "0.1.0"
-dependencies = [
- "bastion-protocol",
- "thiserror",
-]
-
-[[package]]
-name = "bastion-net"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64",
- "bytes",
- "futures-util",
- "hex",
- "http-body-util",
- "hyper",
- "hyper-util",
- "percent-encoding",
- "bastion-agent",
- "bastion-core",
- "bastion-protocol",
- "bastion-store",
- "bastion-term",
- "prost",
- "rand 0.10.3",
- "ring",
- "rustix",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite 0.30.0",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "bastion-protocol"
-version = "0.1.0"
-dependencies = [
- "prost",
- "prost-build",
- "serde_json",
- "thiserror",
- "uuid",
-]
-
-[[package]]
-name = "bastion-store"
-version = "0.1.0"
-dependencies = [
- "bastion-core",
- "bastion-protocol",
- "prost",
- "rusqlite",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "tracing",
-]
-
-[[package]]
-name = "bastion-term"
-version = "0.1.0"
-dependencies = [
- "libc",
- "bastion-core",
- "bastion-protocol",
- "bastion-store",
- "prost",
- "pty-process",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "vt100",
- "vte",
-]
-
-[[package]]
-name = "bastion-work"
-version = "0.1.0"
-dependencies = [
- "base64",
- "futures-util",
- "bastion-agent",
- "bastion-core",
- "bastion-net",
- "bastion-protocol",
- "bastion-store",
- "bastion-term",
- "prost",
- "rand 0.10.3",
- "ring",
- "rusqlite",
- "rustix",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-postgres",
- "tokio-rustls",
- "tracing",
-]
 
 [[package]]
 name = "pkg-config"

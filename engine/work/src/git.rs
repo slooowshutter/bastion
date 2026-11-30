@@ -338,6 +338,107 @@ pub async fn uncommitted(tools: &Tools, worktree: &Path, env: &Env) -> Result<u3
     Ok(u32::try_from(records).unwrap_or(u32::MAX))
 }
 
+/// Part 22 (CONTRACTS-22.md 3.2), card E2201: `(added, removed)`, the lines
+/// that the worktree adds and removes against the merge base of `HEAD` and
+/// the base, `refs/remotes/origin/<base>`, or `refs/heads/<base>` when the
+/// project has no origin. One run of
+/// `git diff --numstat -z -M --no-ext-diff --no-textconv --merge-base <base ref> --`
+/// (with several merge bases, `git merge-base` picks one and the diff runs
+/// against it):
+/// the commits of the branch and the changes not committed, of the files
+/// that git tracks, so an untracked file counts no line, and a binary file
+/// none either. `TOOL_FAILED` when the base or a merge base is missing.
+///
+/// As `uncommitted`, it runs every `GIT_STATE_INTERVAL` with no click: no
+/// file monitor, no external diff and no text conversion that the
+/// repository names runs. A clean filter of `.gitattributes` can still run.
+pub async fn lines_changed(tools: &Tools, worktree: &Path, base: &str, has_origin: bool, env: &Env) -> Result<(u32, u32), EngineError> {
+    let base_ref = if has_origin {
+        format!("refs/remotes/origin/{base}")
+    } else {
+        format!("refs/heads/{base}")
+    };
+    // `--merge-base` finds the base in the same process: one git run more
+    // for each look, not two.
+    let listed = match numstat(tools, worktree, env, &["--merge-base", &base_ref]).await {
+        Ok(listed) => listed,
+        // A criss-cross history (the base merged the branch, and the branch
+        // the base) has two best merge bases, and `--merge-base` refuses it.
+        // `git merge-base` picks one, as the contract counts (3.2 rule 1).
+        // Only after that failure: a missing base fails both, and the
+        // first cause is the one given.
+        Err(first) => match merge_base(tools, worktree, env, &base_ref).await {
+            Some(merge_base) => numstat(tools, worktree, env, &[&merge_base]).await?,
+            None => return Err(first),
+        },
+    };
+    let (added, removed) =
+        sum_numstat(&listed).ok_or_else(|| EngineError::internal("git diff --numstat", "a record that cannot be read"))?;
+    Ok((u32::try_from(added).unwrap_or(u32::MAX), u32::try_from(removed).unwrap_or(u32::MAX)))
+}
+
+/// `git diff --numstat -z` of the worktree against `against`, as
+/// `lines_changed` runs it. The output is one record for each changed file,
+/// never the diff itself, and `run_to_vec` caps it.
+async fn numstat(tools: &Tools, worktree: &Path, env: &Env, against: &[&str]) -> Result<Vec<u8>, EngineError> {
+    let mut args = vec![
+        "-c",
+        "core.fsmonitor=",
+        "--no-optional-locks",
+        "diff",
+        "--numstat",
+        "-z",
+        "-M",
+        "--no-ext-diff",
+        "--no-textconv",
+    ];
+    args.extend_from_slice(against);
+    args.push("--");
+    let (outcome, listed) = run_to_vec(&tools.git, &args, worktree, env, TOOL_TIMEOUT).await?;
+    outcome.ok("git diff --numstat")?;
+    Ok(listed)
+}
+
+/// One merge base of `HEAD` and `base_ref` (`git merge-base` picks one when
+/// there are several), or `None` when there is none or git fails.
+async fn merge_base(tools: &Tools, worktree: &Path, env: &Env, base_ref: &str) -> Option<String> {
+    let (outcome, out) = run_to_vec(&tools.git, &["merge-base", "HEAD", base_ref], worktree, env, TOOL_TIMEOUT)
+        .await
+        .ok()?;
+    outcome.ok("git merge-base").ok()?;
+    let hash = std::str::from_utf8(&out).ok()?.trim();
+    (!hash.is_empty() && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hash.to_string())
+}
+
+/// The sums of the two counts of the records of `git diff --numstat -z`.
+/// A record is `<added>\t<removed>\t<path>\0`, and the path can hold a tab
+/// or a newline; a rename or a copy has an empty path, and its two paths
+/// follow, each with its NUL. A binary file has `-` for both counts and
+/// counts nothing. `None` for a record that cannot be read.
+fn sum_numstat(listed: &[u8]) -> Option<(u64, u64)> {
+    let mut sum = (0u64, 0u64);
+    // Every record ends with a NUL: an output with no NUL at its end was cut.
+    let Some(records) = listed.strip_suffix(b"\0") else {
+        return listed.is_empty().then_some(sum);
+    };
+    let count = |text: &[u8]| std::str::from_utf8(text).ok()?.parse::<u64>().ok();
+    let mut fields = records.split(|byte| *byte == 0);
+    while let Some(record) = fields.next() {
+        let mut parts = record.splitn(3, |byte| *byte == b'\t');
+        let (plus, minus, path) = (parts.next()?, parts.next()?, parts.next()?);
+        if path.is_empty() {
+            fields.next()?;
+            fields.next()?;
+        }
+        if plus == b"-" && minus == b"-" {
+            continue;
+        }
+        sum.0 = sum.0.saturating_add(count(plus)?);
+        sum.1 = sum.1.saturating_add(count(minus)?);
+    }
+    Some(sum)
+}
+
 /// True when `git status --porcelain --ignored -- <path>` prints a line:
 /// the file has a change that is not committed, git does not track it, or
 /// git ignores it.
@@ -489,5 +590,69 @@ mod tests {
         }
         let counted = uncommitted(&tools(), &main, &env()).await.expect("counted");
         assert_eq!(usize::try_from(counted).expect("fits"), many);
+    }
+
+    /// The records of `--numstat -z`: a path with a tab or a newline, a
+    /// rename (two paths after it), a binary file; and what cannot be read.
+    #[test]
+    fn e2201_numstat_records_are_summed_by_their_two_counts() {
+        assert_eq!(sum_numstat(b""), Some((0, 0)));
+        let listed = [
+            &b"2\t1\tREADME.md\0"[..],
+            b"-\t-\tbin.dat\0",
+            b"3\t0\tline\nbreak\t.txt\0",
+            b"0\t4\t\0old.txt\0new\t.txt\0",
+        ]
+        .concat();
+        assert_eq!(sum_numstat(&listed), Some((5, 5)));
+        // A path that is only digits is a path, not a count.
+        assert_eq!(sum_numstat(b"1\t1\t7\0"), Some((1, 1)));
+        for bad in [
+            &b"2\t1\tREADME.md"[..],
+            b"2\t1\0",
+            b"2\tx\tREADME.md\0",
+            b"-\t1\tREADME.md\0",
+            b"1\t1\t\0old.txt\0",
+            b"\0",
+        ] {
+            assert_eq!(sum_numstat(bad), None, "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    /// CONTRACTS-22.md 3.2 rule 1 with no origin: against the local base.
+    /// The commits of the branch and the changes not committed, staged or
+    /// not, are summed; a rename counts its changed lines only; a binary
+    /// file and an untracked file count none; a name with a tab and a
+    /// newline is one record.
+    #[tokio::test]
+    async fn e2201_lines_changed_against_the_local_base() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        repo(&main);
+        std::fs::write(main.join("README.md"), "a\nb\nc\n").expect("write");
+        let fifty: String = (1..=50).map(|line| format!("line {line}\n")).collect();
+        std::fs::write(main.join("big.txt"), &fifty).expect("write");
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        let (tools, env) = (tools(), env());
+        let counted = || lines_changed(&tools, &main, "main", false, &env);
+        assert_eq!(counted().await.expect("at its base"), (0, 0));
+
+        git(&main, &["checkout", "-q", "-b", "ana/caracas"]);
+        std::fs::write(main.join("README.md"), "a\nb\nc\nd\n").expect("write");
+        git(&main, &["commit", "-q", "-am", "d"]);
+        git(&main, &["mv", "big.txt", "big\tmoved.txt"]);
+        std::fs::write(main.join("big\tmoved.txt"), format!("{fifty}line 51\n")).expect("write");
+        std::fs::write(main.join("README.md"), "a\nB\nc\nd\n").expect("write");
+        std::fs::write(main.join("new\nline.txt"), "one\ntwo\n").expect("write");
+        std::fs::write(main.join("bin.dat"), [0u8, 1, 2, 0, 3]).expect("write");
+        git(&main, &["add", "new\nline.txt", "bin.dat"]);
+        std::fs::write(main.join("untracked.txt"), "x\ny\nz\n").expect("write");
+        // README: +1 (d), then +1 -1 (b to B); the rename: +1; the new file: +2.
+        assert_eq!(counted().await.expect("counted"), (5, 1));
+
+        // A base that does not exist is a failure, not a zero.
+        let error = lines_changed(&tools, &main, "main", true, &env).await.expect_err("no origin/main");
+        assert_eq!(error.code, pb::ErrorCode::ToolFailed);
     }
 }

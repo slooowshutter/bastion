@@ -42,7 +42,8 @@ struct StatusBarPreset: Sendable {
     let items: [StatusBarItem.ID]
 }
 
-/// A look of the bar. Only "Classic" is built; the web has twenty.
+/// A look of the bar: the web's id, name and note. Card A2203: each look
+/// that the app draws (`StatusBarLooks`) has its own.
 struct StatusBarStyle: Sendable {
     let id: String
     let name: String
@@ -142,7 +143,9 @@ enum StatusBarCatalog {
         StatusBarPreset(id: "all", label: "Everything", note: "All \(entries.count) items", items: entries.map(\.id)),
     ]
 
-    /// The looks the app draws. The web's other nineteen are not built.
+    /// The look of the bar until the owner picks another, and for a saved
+    /// look this app does not know. Card A2203: every look the app draws,
+    /// with its name and note, is in `StatusBarLooks.all`, first this one.
     static let styles: [StatusBarStyle] = [
         StatusBarStyle(id: "classic", name: "Classic", note: "A bar in the accent color, as in VS Code")
     ]

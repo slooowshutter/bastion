@@ -35,6 +35,33 @@ final class DockRootView: NSView {
     /// (and under the banner of a newer host).
     private(set) var retryBanner: DockRetryBannerView?
     private var headerRightWidth: CGFloat = 0
+    /// Part 22, card A2206. The house at the right of the title bar, left of
+    /// the host chip and the review's state, in a window that has Home.
+    let homeButton: HomeButtonView
+    /// Part 22, card A2206 (CONTRACTS-22.md 6.2 rule 4). While Home is on, the
+    /// title bar says "Home" with the house in place of the workspace's name
+    /// and branch; what belongs to the workspace (the review's state, the
+    /// host chip) hides, and comes back as it was.
+    var isHome = false {
+        didSet {
+            guard isHome != oldValue else { return }
+            homeButton.isOn = isHome
+            homeButton.say(HomeText.button(homeOn: isHome, workspace: title))
+            window?.title = isHome ? HomeText.title : title
+            if isHome {
+                headerRightHidByHome = headerRight.map { !$0.isHidden } ?? false
+                headerRight?.isHidden = true
+            } else if headerRightHidByHome {
+                headerRight?.isHidden = false
+                headerRightHidByHome = false
+            }
+            hostChip.isHidden = isHome || hostChip.host == nil
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
+    /// The review's state was on the screen when Home came: it shows again when Home goes.
+    private var headerRightHidByHome = false
     /// Called after each layout, when the window may have changed its size.
     var onLayout: (() -> Void)?
     /// Card A922. A key with Command, before the views under it see it: the
@@ -48,10 +75,13 @@ final class DockRootView: NSView {
         self.dock = dock
         self.style = style
         hostChip = DockHostChipView(style: style)
+        homeButton = HomeButtonView(style: style)
         super.init(frame: .zero)
         addSubview(dock)
         hostChip.isHidden = true
         addSubview(hostChip, positioned: .above, relativeTo: dock)
+        homeButton.isHidden = true
+        addSubview(homeButton, positioned: .above, relativeTo: dock)
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
 
@@ -74,7 +104,8 @@ final class DockRootView: NSView {
         self.branch = branch
         self.isBranch = isBranch
         self.detail = detail
-        window?.title = title
+        window?.title = isHome ? HomeText.title : title
+        homeButton.say(HomeText.button(homeOn: isHome, workspace: title))
         needsDisplay = true
     }
 
@@ -94,7 +125,7 @@ final class DockRootView: NSView {
     func setHost(_ host: HostChip?) {
         guard host != hostChip.host else { return }
         hostChip.host = host
-        hostChip.isHidden = host == nil
+        hostChip.isHidden = host == nil || isHome
         needsLayout = true
     }
 
@@ -109,6 +140,11 @@ final class DockRootView: NSView {
             headerRight = view
             // Under the dock's sheets, which go on top of every view.
             if let view { addSubview(view, positioned: .above, relativeTo: dock) }
+            // Card A2206: one that comes while Home is on waits for Home to go.
+            if isHome, let view {
+                headerRightHidByHome = !view.isHidden
+                view.isHidden = true
+            }
         }
         headerRightWidth = view == nil ? 0 : width
         needsLayout = true
@@ -182,7 +218,7 @@ final class DockRootView: NSView {
 
     override func layout() {
         super.layout()
-        let bar = statusBar == nil ? 0 : StatusBarLook.height
+        let bar = statusBar?.height ?? 0
         let banner = newerHost == nil ? 0 : DockNewerHostView.height
         newerHost?.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: banner)
         let retry = retryBanner == nil ? 0 : DockRetryBannerView.height
@@ -199,13 +235,17 @@ final class DockRootView: NSView {
             let height = min(max(headerRight.fittingSize.height, DockMetrics.headerButton), DockMetrics.titleBar)
             headerRight.frame = CGRect(
                 x: bounds.width - DockMetrics.titleTrail - width, y: ((DockMetrics.titleBar - height) / 2).rounded(), width: width, height: height)
-            if width > 0 { right = headerRight.frame.minX - DockMetrics.hostGap }
+            if width > 0, !isHome { right = headerRight.frame.minX - DockMetrics.hostGap }
         }
         if !hostChip.isHidden {
             let size = hostChip.intrinsicContentSize
             hostChip.frame = CGRect(
                 x: right - size.width, y: ((DockMetrics.titleBar - size.height) / 2).rounded(), width: size.width, height: size.height)
+            right = hostChip.frame.minX - DockMetrics.hostGap
         }
+        // Card A2206. The house first among the buttons at the right, as the web's; alone there while Home is on.
+        let side = DockMetrics.headerButton
+        homeButton.frame = CGRect(x: right - side, y: ((DockMetrics.titleBar - side) / 2).rounded(), width: side, height: side)
         onLayout?()
     }
 
@@ -237,6 +277,10 @@ final class DockRootView: NSView {
                 ).fill()
             }
         }
+        if isHome {
+            drawHome(tokens)
+            return
+        }
         let name = nameText(tokens)
         let nameSize = name.size()
         name.draw(at: CGPoint(x: DockMetrics.titleLead, y: ((DockMetrics.titleBar - nameSize.height) / 2).rounded()))
@@ -261,11 +305,20 @@ final class DockRootView: NSView {
         }
     }
 
-    private func nameText(_ tokens: StyleTokens) -> NSAttributedString {
+    private func nameText(_ tokens: StyleTokens, _ text: String? = nil) -> NSAttributedString {
         let size = DockMetrics.windowTitle
         return NSAttributedString(
-            string: title,
+            string: text ?? title,
             attributes: [.font: tokens.font(size, .semibold), .foregroundColor: tokens.text.color(), .kern: DockMetrics.titleTracking * size])
+    }
+
+    /// Card A2206. The title of Home: the house in `soft`, then "Home" as a workspace's name is drawn (the web's 1643).
+    private func drawHome(_ tokens: StyleTokens) {
+        let size = HomeMetrics.glyph
+        let glyph = CGRect(x: DockMetrics.titleLead, y: (DockMetrics.titleBar - size) / 2, width: size, height: size)
+        HomeGlyph.draw(in: glyph, size: size, color: tokens.soft.color())
+        let name = nameText(tokens, HomeText.title)
+        name.draw(at: CGPoint(x: glyph.maxX + HomeMetrics.titleGap, y: ((DockMetrics.titleBar - name.size().height) / 2).rounded()))
     }
 
     private func branchText(_ tokens: StyleTokens) -> NSAttributedString {
@@ -277,7 +330,7 @@ final class DockRootView: NSView {
     /// spaces its parts, and no further than `titleSpacing` before the
     /// chips at the right. `nil` with no detail, or no room for it.
     var detailRect: CGRect? {
-        guard !detail.isEmpty else { return nil }
+        guard !detail.isEmpty, !isHome else { return nil }
         let tokens = style.tokens
         var x = DockMetrics.titleLead + ceil(nameText(tokens).size().width) + DockMetrics.titleSpacing
         if !branch.isEmpty {
@@ -285,7 +338,10 @@ final class DockRootView: NSView {
             x += ceil(branchText(tokens).size().width) + DockMetrics.titleSpacing
         }
         var right = bounds.width - DockMetrics.titleTrail
-        if !hostChip.isHidden {
+        if !homeButton.isHidden {
+            // Card A2206: the house is the first of the buttons at the right.
+            right = homeButton.frame.minX
+        } else if !hostChip.isHidden {
             right = hostChip.frame.minX
         } else if let headerRight, headerRightWidth > 0 {
             right = headerRight.frame.minX
@@ -428,6 +484,9 @@ public final class DockWindowController: NSWindowController {
     /// Card A955. The Dashboard's tab of this window, `nil` until its owner
     /// attaches one (`attachDashboard`). It follows the theme by itself.
     private(set) var dashboard: DashboardController?
+    /// Part 22, card A2206. Home, the place right of the Sidebar
+    /// (CONTRACTS-22.md 6): this window answers `HomeActions`.
+    private(set) lazy var home = HomePlace(owner: self, style: style)
     /// Card A932. What the status bar along the bottom shows. `nil` (the
     /// app until its model feeds one): no bar, and the dock to the bottom.
     var statusBar: (any StatusBarSource)? {
@@ -460,8 +519,10 @@ public final class DockWindowController: NSWindowController {
         root.onLayout = { [weak self] in self?.placeButtons() }
         root.keyEquivalent = { [weak self] event in
             guard let self else { return false }
-            return self.palette.keyEquivalent(event) || self.searchKey(event)
+            return self.palette.keyEquivalent(event) || self.searchKey(event) || self.home.key(event)
         }
+        // Card A2206. Home follows the Sidebar when the groups move.
+        dock.onPlace.append { [weak self] in self?.home.placed() }
         root.layoutSubtreeIfNeeded()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
@@ -497,6 +558,10 @@ public final class DockWindowController: NSWindowController {
         guard self.dashboard == nil else { return }
         self.dashboard = dashboard
         dashboard.join(self)
+        // Card A2206. Home shows the Dashboard: the house comes with it.
+        root.homeButton.isHidden = false
+        root.homeButton.onClick = { [weak self] in self?.home.toggle() }
+        root.needsLayout = true
     }
 
     /// Card A955. The Dashboard's tab comes forward on `page` (the page it
@@ -528,6 +593,8 @@ public final class DockWindowController: NSWindowController {
     public func showSearch() {
         guard let search, !root.hasSheet else { return }
         if palette.isOpen { palette.close() }
+        // Card A2206: the search is the workspace's, behind Home.
+        home.leave()
         search.show()
     }
 
@@ -581,5 +648,21 @@ public final class DockWindowController: NSWindowController {
             let size = button.frame.size
             button.setFrameOrigin(CGPoint(x: (local.x - size.width / 2).rounded(), y: (local.y - size.height / 2).rounded()))
         }
+    }
+}
+
+/// Part 22, card A2206 (CONTRACTS-22.md 6.1). The window answers what its
+/// views ask about Home, through the responder chain.
+extension DockWindowController: HomeActions {
+    @objc func showHome(_ sender: Any?) {
+        home.show(page: .overview)
+    }
+
+    @objc func showNeedsYou(_ sender: Any?) {
+        home.show(page: .needsYou)
+    }
+
+    @objc func leaveHome(_ sender: Any?) {
+        home.leave()
     }
 }

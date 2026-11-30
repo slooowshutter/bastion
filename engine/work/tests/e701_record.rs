@@ -60,10 +60,10 @@ const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const RECORD_CLAUDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/record_claude.rs");
 
 /// The SHA-256 of the three frozen files. They never change again.
-const PROTO_SHA256: &str = "0d6b1c4e505a5c3a5c015e7e92c45f150c09717f856b430c9883e8034552f1f2";
-const SESSION_SHA256: &str = "f1238a5608718f5c35893c0289c167001c7617de93d038c6c64f6e09800a2f36";
-const EXPECTED_SHA256: &str = "721e506addf2fee0f5fb34f2af18e45377f87c2ae0fb7a99860ecba325040e01";
-const RECORD_CLAUDE_SHA256: &str = "ac4531efb2664ca81f588c17034b5f27418c8379788b6c4ef188a0897ea09a5f";
+const PROTO_SHA256: &str = "1ac4d92d9d53254c45bc3235fe7381c4c9a7387a49a24641d2be0a1906050156";
+const SESSION_SHA256: &str = "7a83cc3a4df85b87b49ff3e04718d661120d83d2f451329c50805d57aa70fa2b";
+const EXPECTED_SHA256: &str = "1d0717fee8c785bdeba860ac8af90d7f9e1394361c29eb5c06a96411bd8c8629";
+const RECORD_CLAUDE_SHA256: &str = "bf895557b3a9a35b8501da612e0e1e27f02dfd2edf6e7d21d7b1f10407b342ad";
 
 /// How much earlier than a limit of the host a wait of the recorder ends,
 /// so that its panic names what did not come.

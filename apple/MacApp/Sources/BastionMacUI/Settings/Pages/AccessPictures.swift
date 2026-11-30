@@ -4,8 +4,9 @@ import SwiftUI
 
 // Part 21. The pictures of "What Bastion can reach": `BastionApp --fixture
 // --settings --access <case>` draws the sheet with the list of charlot (the
-// 14, read on 27 Nov 2026) or of this Mac's Local engine without Full Disk
-// Access, or the page Files and logs with its button. Nothing is sent.
+// 14, read on 27 Nov 2026, before the rename, its paths renamed since) or of
+// this Mac's Local engine without Full Disk Access, or the page Files and
+// logs with its button. Nothing is sent.
 
 public enum AccessPictures {
     public enum Case: String, CaseIterable, Sendable {
