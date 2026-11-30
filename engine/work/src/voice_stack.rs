@@ -452,7 +452,13 @@ impl Engine {
             if locale != language {
                 continue;
             }
-            let shown = voice.get("DisplayName").and_then(Value::as_str).unwrap_or(name);
+            // "en-US-Iris:MAI-Voice-2.1-Flash" is "Iris": the kind says the rest.
+            let shown = name
+                .split(':')
+                .next()
+                .and_then(|head| head.get(6..))
+                .filter(|short| !short.is_empty())
+                .unwrap_or(name);
             let gender = voice.get("Gender").and_then(Value::as_str).unwrap_or("");
             voices.push(pb::Voice {
                 voice_id: name.to_string(),
