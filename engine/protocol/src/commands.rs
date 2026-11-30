@@ -299,6 +299,11 @@ impl Body {
             // `cli`: a test sends up to hundreds of MB to a phone.
             Body::ReadTailnet(_) => v2("read_tailnet").by(Connection).beside(),
             Body::TestLink(_) => v2("test_link").by(Connection).beside().app_only(),
+            // Part 21 (CONTRACTS-8.md 21.1): `plutil`, `launchctl` and two
+            // reads of TCC.db, each up to `MACHINE_READ_TIMEOUT`. The list is
+            // the owner's: it names his folders and what macOS lets the
+            // engine do.
+            Body::ReadAccess(_) => v2("read_access").beside().app_only(),
         }
     }
 }

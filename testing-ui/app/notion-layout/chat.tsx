@@ -12,6 +12,7 @@ import { ArrowUp, BookOpen, Check, ChevronDown, FileSearch, FileText, FlaskConic
 import { Avatar, type AvatarSize } from "@/components/ui/avatar";
 import { efforts, hosts, models, type Chat, type ChatBlock, type ChatMessage, type ToolCall } from "../shared/data";
 import { useIde } from "../shared/ide-state";
+import { ArtifactCard } from "../shared/artifacts";
 import { FileIcon } from "../shared/icons";
 import { RichText, baseName, useDismiss } from "../shared/parts";
 import { AgentTagChip, clearAgentTags, removeAgentTag, useAgentTags } from "../data-area/kit";
@@ -323,6 +324,7 @@ function Message({ message, model, face }: { message: ChatMessage; model: string
             {message.blocks.map((block, index) => (
                 <Block key={index} block={block} id={`${message.id}-${index}`} />
             ))}
+            {message.artifacts?.map((id) => <ArtifactCard key={id} id={id} />)}
             {times ? (
                 <p className="flex items-center gap-2 pt-0.5 text-[12.5px] tabular-nums" style={{ color: n.faint }}>
                     <AgentFace seed={face} />

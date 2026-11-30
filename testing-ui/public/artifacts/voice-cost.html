@@ -1,0 +1,24 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Voice agent, cost of a minute</title><link rel="stylesheet" href="base.css"><script src="scheme.js"></script>
+<style>
+.row { display: grid; grid-template-columns: 200px 1fr 90px; gap: 16px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+.row:first-child { border-top: 0; }
+.stack { display: flex; height: 22px; border-radius: 6px; overflow: hidden; background: var(--tint); }
+.stack span { height: 100%; }
+.legend { display: flex; gap: 18px; color: var(--soft); font-size: 12.5px; margin: 0 0 6px; }
+.legend i { display: inline-block; width: 14px; height: 8px; border-radius: 4px; margin-right: 6px; vertical-align: middle; }
+.name b { display: block; font-weight: 600; } .name span { color: var(--soft); font-size: 12.5px; }
+.note { color: var(--soft); margin-top: 18px; }
+</style></head><body>
+<h1>Voice agent, cost of a minute</h1>
+<p class="sub">One minute of brainstorm with the phone locked, from the bench of 27 Nov.</p>
+<div class="card">
+  <div class="legend"><span><i style="background:var(--amber)"></i>Voice in and out</span><span><i style="background:var(--blue)"></i>The brain</span></div>
+  <div id="rows"></div>
+</div>
+<p class="note">Most of a minute is the voice, not the thinking. A local voice on the Mac makes a minute almost free, at about one second more per answer.</p>
+<script>
+const rows = [["ElevenLabs", "with Haiku as the brain", 0.083, 0.017], ["OpenAI Realtime", "one model for both", 0.046, 0.018], ["Local on the Mac", "speech to speech on MLX", 0.0, 0.004]];
+const max = 0.1;
+document.getElementById("rows").innerHTML = rows.map(([n, s, v, b]) => `<div class="row"><div class="name"><b>${n}</b><span>${s}</span></div><div class="stack"><span style="width:${v / max * 100}%;background:var(--amber)"></span><span style="width:${b / max * 100}%;background:var(--blue)"></span></div><div class="num" style="text-align:right;font-weight:600">$${(v + b).toFixed(3)}</div></div>`).join("");
+</script>
+</body></html>
