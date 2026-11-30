@@ -33,6 +33,18 @@ async fn e2306_live_voice_agent_settings() {
         build: "live-test".into(),
     };
     let mut client = Client::connect_ws(&url, &credentials).await.expect("connects");
+    // Providers to set first, when the run names them (the keys come in the environment, never in a file).
+    if let (Some(endpoint), Some(key)) = (var("BASTION_LIVE_SET_AZURE_ENDPOINT"), var("BASTION_LIVE_SET_AZURE_KEY")) {
+        let set = Body::SetVoiceProvider(pb::SetVoiceProvider {
+            provider_id: "azure".into(),
+            endpoint,
+            key,
+        });
+        match client.command(set).await.expect("set Azure").result {
+            Some(Outcome::VoiceProviders(_)) => println!("Azure set"),
+            other => panic!("set_voice_provider: {other:?}"),
+        }
+    }
     match client
         .command(Body::ListVoiceProviders(pb::ListVoiceProviders {}))
         .await

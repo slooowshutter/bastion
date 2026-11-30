@@ -199,7 +199,11 @@ impl Engine {
         let ears_choices = voice_providers::ears_choices(&now);
         let brain_choices = voice_providers::brain_choices(&now);
         let brain = chosen(&settings.brain, &brain_choices).unwrap_or(VOICE_DEFAULT_BRAIN).to_string();
-        let ears = chosen(&settings.ears, &ears_choices).unwrap_or_default().to_string();
+        // No ears chosen yet: the first that a provider gives.
+        let ears = chosen(&settings.ears, &ears_choices)
+            .or_else(|| ears_choices.first().map(|choice| choice.id.as_str()))
+            .unwrap_or_default()
+            .to_string();
         let problem = match (ears.is_empty(), voice_providers::default_voice(&now).is_none()) {
             (true, _) => NO_EARS.to_string(),
             (false, true) => NO_VOICE.to_string(),
