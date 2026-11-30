@@ -529,6 +529,19 @@ mod tests {
     }
 
     #[test]
+    fn e2101_read_access_needs_protocol_2() {
+        let command = pb::Command {
+            command_id: String::new(),
+            body: Some(Body::ReadAccess(pb::ReadAccess {})),
+        };
+        assert_eq!(
+            check_command(1, &command).expect_err("version 1").code,
+            pb::ErrorCode::InvalidArgument
+        );
+        assert!(check_command(2, &command).is_ok());
+    }
+
+    #[test]
     fn e1903_the_commands_of_part_19_need_protocol_2() {
         let bodies = [
             Body::ReadMachineHealth(pb::ReadMachineHealth {}),

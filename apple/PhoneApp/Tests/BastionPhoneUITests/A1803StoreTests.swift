@@ -50,7 +50,7 @@ final class A1803Host {
         switch body {
         case .listXPosts: return .xPosts(PhoneXSample.page())
         case .syncX:
-            var sync = PWXSync()
+            var sync = BNXSync()
             sync.reads = 1
             var account = PhoneXSample.account()
             account.lastSyncNew = 0
@@ -118,7 +118,7 @@ actor A1803Fetched {
             return .xPosts(page)
         case .syncX:
             synced = true
-            var sync = PWXSync()
+            var sync = BNXSync()
             sync.newPosts = 3
             sync.reads = 4
             sync.account = PhoneXSample.account()
@@ -156,7 +156,7 @@ actor A1803Fetched {
     host.answer = { body in
         if case .listXPosts = body {
             var page = PhoneXSample.page()
-            page.account = PWXAccount()
+            page.account = BNXAccount()
             return .xPosts(page)
         }
         return A1803Host.samples(body)
@@ -168,7 +168,7 @@ actor A1803Fetched {
     let waiting = A1803Host()
     waiting.answer = { body in
         if case .syncX = body {
-            var sync = PWXSync()
+            var sync = BNXSync()
             var account = PhoneXSample.account()
             account.problem = "X asks to wait until 17:05."
             sync.account = account
@@ -422,7 +422,7 @@ actor A1803Fetched {
     let bytes = Data((0..<10).map { UInt8($0) })
     host.answer = { body in
         if case .readXMedia(let read) = body {
-            var answer = PWXMediaChunk()
+            var answer = BNXMediaChunk()
             answer.mediaKey = read.mediaKey
             answer.offset = read.offset
             answer.totalBytes = UInt64(bytes.count)
@@ -480,7 +480,7 @@ actor A1803Fetched {
     let bytes = Data((0..<2_000).map { UInt8($0 % 251) })
     host.answer = { body in
         guard case .readXMedia(let read) = body else { return A1803Host.samples(body) }
-        var answer = PWXMediaChunk()
+        var answer = BNXMediaChunk()
         answer.totalBytes = UInt64(bytes.count)
         answer.data = bytes.subdata(in: Int(read.offset)..<min(bytes.count, Int(read.offset) + 700))
         return .xMediaChunk(answer)
@@ -552,17 +552,17 @@ actor A1803Fetched {
     let host = A1803Host()
     host.answer = { body in
         guard case .listXPosts = body else { return A1803Host.samples(body) }
-        var post = PWXPost()
+        var post = BNXPost()
         post.postID = "77"
         post.json = json
         post.seq = 1
         post.media = ["3_bad", "13_bad"].map { key in
-            var medium = PWXMedia()
+            var medium = BNXMedia()
             medium.mediaKey = key
             medium.state = "waiting"
             return medium
         }
-        var page = PWXPosts()
+        var page = BNXPosts()
         page.posts = [post]
         return .xPosts(page)
     }

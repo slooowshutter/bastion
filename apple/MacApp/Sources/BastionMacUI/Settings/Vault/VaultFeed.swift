@@ -253,7 +253,7 @@ final class VaultFeed: ObservableObject {
     private var reading: Int?
     private var vault: BNVault?
     private var listError: String?
-    private var account: PWXAccount?
+    private var account: BNXAccount?
     private var accountError: String?
     private var accountBusy: String?
     private var editing: Set<String> = []
@@ -611,7 +611,7 @@ final class VaultFeed: ObservableObject {
         guard isCurrent(number) else { return catcher.stop() }
         var begin = BNBeginXLogin()
         begin.redirectPort = UInt32(Limits.xLoginPort)
-        let login: PWXLogin
+        let login: BNXLogin
         switch await ask(.beginXLogin(begin), hostID: hostID) {
         case .success(.xLogin(let given)): login = given
         case .success: return signInFailed(DashboardCommandFailure.unexpected.text, number: number)
@@ -812,7 +812,7 @@ final class VaultFeed: ObservableObject {
     }
 
     /// An account of the host shown, unless a newer one is shown already.
-    private func take(_ account: PWXAccount, number: Int) {
+    private func take(_ account: BNXAccount, number: Int) {
         guard number > accountApplied else { return }
         accountApplied = number
         self.account = account
@@ -820,7 +820,7 @@ final class VaultFeed: ObservableObject {
         loadPhoto(of: account)
     }
 
-    private func loadPhoto(of account: PWXAccount) {
+    private func loadPhoto(of account: BNXAccount) {
         let address = account.profileImageURL
         guard account.signedIn, photos[address] == nil, !photosAsked.contains(address), let url = URL(string: address),
             url.scheme?.lowercased() == "https"
@@ -891,7 +891,7 @@ final class VaultFeed: ObservableObject {
     }
 
     /// "Last sync: 2 new · 3 reads · 14:02": its time alone today, with its day before.
-    static func syncText(_ account: PWXAccount, now: Date) -> String {
+    static func syncText(_ account: BNXAccount, now: Date) -> String {
         guard account.lastSyncMs > 0 else { return "No sync yet" }
         let date = Date(timeIntervalSince1970: Double(account.lastSyncMs) / 1000)
         let time = Calendar.current.isDate(date, inSameDayAs: now) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(date: .abbreviated, time: .shortened)
