@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use pitwall_term::procinfo;
-use pitwall_term::pty::{ExitStatus, Pty, PtyReader, SpawnSpec};
+use bastion_term::procinfo;
+use bastion_term::pty::{ExitStatus, Pty, PtyReader, SpawnSpec};
 
 const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// The laptop can be very busy. No test waits longer than this for one step.
@@ -103,10 +103,10 @@ async fn e03_exit_by_signal_has_the_signal_name() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e03_output_is_read_to_the_end() {
-    let (mut reader, _writer, mut control) = Pty::spawn(&sh("printf 'hello %s\\n' pitwall; exit 0")).expect("spawn").split();
+    let (mut reader, _writer, mut control) = Pty::spawn(&sh("printf 'hello %s\\n' bastion; exit 0")).expect("spawn").split();
     assert_eq!(
         read_all(&mut reader).await,
-        "hello pitwall\r\n",
+        "hello bastion\r\n",
         "a terminal turns a line feed into CR LF"
     );
     assert_eq!(control.wait().await.expect("status"), ExitStatus::Code(0));
@@ -160,7 +160,7 @@ async fn e03_environment_and_folder_are_exactly_the_spec() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut spec = sh("pwd; env; exit 0");
     spec.cwd = dir.path().to_path_buf();
-    spec.env.push(("PITWALL_TEST".into(), "yes".into()));
+    spec.env.push(("BASTION_TEST".into(), "yes".into()));
     let (mut reader, _writer, _control) = Pty::spawn(&spec).expect("spawn").split();
     let text = read_all(&mut reader).await;
     let real = dir.path().canonicalize().expect("canonical path");
@@ -168,7 +168,7 @@ async fn e03_environment_and_folder_are_exactly_the_spec() {
         text.contains(real.to_str().expect("utf-8 path")),
         "pwd is the folder of the spec: {text:?}"
     );
-    assert!(text.contains("PITWALL_TEST=yes"));
+    assert!(text.contains("BASTION_TEST=yes"));
     assert!(!text.contains("HOME="), "the environment of the test process leaked in: {text:?}");
     assert!(!text.contains("CARGO"), "the environment of the test process leaked in: {text:?}");
 }
@@ -180,11 +180,11 @@ async fn e03_spawn_errors_name_the_cause() {
     assert!(Pty::spawn(&empty).is_err(), "an empty argv");
 
     let mut missing = sh("exit 0");
-    missing.argv = vec!["/nonexistent/pitwall-no-such-program".into()];
+    missing.argv = vec!["/nonexistent/bastion-no-such-program".into()];
     assert!(Pty::spawn(&missing).is_err(), "a program that does not exist");
 
     let mut no_dir = sh("exit 0");
-    no_dir.cwd = PathBuf::from("/nonexistent/pitwall-no-such-folder");
+    no_dir.cwd = PathBuf::from("/nonexistent/bastion-no-such-folder");
     assert!(Pty::spawn(&no_dir).is_err(), "a folder that does not exist");
 }
 

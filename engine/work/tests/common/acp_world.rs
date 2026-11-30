@@ -6,7 +6,7 @@
 //! whole test binary, written into the temp folder of the target and run
 //! once before any engine starts (a new executable takes seconds to start
 //! the first time on this Mac). It finds the files of its test beside the
-//! root of the engine (`<top>/bin`, from `PITWALL_PROJECT_ROOT`): it writes
+//! root of the engine (`<top>/bin`, from `BASTION_PROJECT_ROOT`): it writes
 //! each start into `opencode-starts.jsonl` (its kind, arguments and
 //! process ID), answers `debug config` with the file `debug-config` (with
 //! the mode `slow-config` it first starts a background child in its group,
@@ -26,9 +26,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
 use serde_json::{Value, json};
 
 use super::codex_world::CodexWorld;
@@ -41,7 +41,7 @@ args = sys.argv[1:]
 if args[:1] == ["--version"]:
     print("1.18.28")
     sys.exit(0)
-root = os.environ.get("PITWALL_PROJECT_ROOT", "")
+root = os.environ.get("BASTION_PROJECT_ROOT", "")
 here = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(root))), "bin")
 def read(name, default=""):
     try:

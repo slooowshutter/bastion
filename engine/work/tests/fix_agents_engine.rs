@@ -5,11 +5,11 @@ mod common;
 
 use std::path::Path;
 
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
 use common::codex_world::{CodexWorld, notices};
 use common::write;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
 use serde_json::{Value, json};
 
 /// The flags of the replay agent of Codex.
@@ -185,9 +185,9 @@ async fn fix_agents_engine_an_old_claude_chat_gets_model_list() {
 /// `LIMIT_EXCEEDED` past that size.
 #[tokio::test(flavor = "multi_thread")]
 async fn fix_agents_engine_a_workspace_diff_past_the_memory_cap_works() {
-    use pitwall_work::checkpoint::worktree_tree;
-    use pitwall_work::diff::{Place, diff_workspace};
-    use pitwall_work::tools::Tools;
+    use bastion_work::checkpoint::worktree_tree;
+    use bastion_work::diff::{Place, diff_workspace};
+    use bastion_work::tools::Tools;
 
     let dir = tempfile::tempdir().expect("temp dir");
     let top = std::fs::canonicalize(dir.path()).expect("resolve");
@@ -196,7 +196,7 @@ async fn fix_agents_engine_a_workspace_diff_past_the_memory_cap_works() {
     write(&main.join("README.md"), "# test\n\nchanged\n");
     let real = common::tools(&top, "exit 1");
     let padded = top.join("padded-git");
-    let pad = pitwall_core::limits::TOOL_WHOLE_OUTPUT_MAX_BYTES + (1 << 20);
+    let pad = bastion_core::limits::TOOL_WHOLE_OUTPUT_MAX_BYTES + (1 << 20);
     write(
         &padded,
         &format!(

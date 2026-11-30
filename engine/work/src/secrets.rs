@@ -19,12 +19,12 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pitwall_core::{EngineError, Paths};
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::{EngineError, Paths};
+use bastion_protocol::pb::ErrorCode;
 
 use crate::helpers::lock;
 
-pub use pitwall_core::Secret;
+pub use bastion_core::Secret;
 
 const FOLDER_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
@@ -175,7 +175,7 @@ impl SecretStore {
 pub enum SecretError {
     #[error("the secrets file: {0}")]
     Io(#[from] std::io::Error),
-    #[error("The secrets file of the engine does not parse. Run `pitwall doctor` on the host.")]
+    #[error("The secrets file of the engine does not parse. Run `bastion doctor` on the host.")]
     Corrupt,
 }
 
@@ -224,7 +224,7 @@ fn encode(secrets: &BTreeMap<String, Secret>) -> std::io::Result<Vec<u8>> {
 }
 
 /// Makes the folder with mode 0700, or sets it to 0700. A symbolic link is
-/// refused, as `pitwall doctor` refuses it: its target may be anywhere.
+/// refused, as `bastion doctor` refuses it: its target may be anywhere.
 fn make_folder(folder: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(FOLDER_MODE).create(folder)?;
     let meta = std::fs::symlink_metadata(folder)?;

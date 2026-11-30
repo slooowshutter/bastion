@@ -1,9 +1,9 @@
 //! Tests of card S5e: migration 0004 and the new columns of the store
 //! (CONTRACTS-5.md section 21).
 
-use pitwall_protocol::pb;
-use pitwall_store::chats::CLAUDE_CAPABILITIES;
-use pitwall_store::{ChatRow, SCHEMA_VERSION, Store, StoreError};
+use bastion_protocol::pb;
+use bastion_store::chats::CLAUDE_CAPABILITIES;
+use bastion_store::{ChatRow, SCHEMA_VERSION, Store, StoreError};
 use rusqlite::Connection;
 
 const PART2: &str = include_str!("../../migrations/0001_part2.sql");
@@ -37,7 +37,7 @@ fn claude_capabilities() -> Vec<String> {
 #[test]
 fn s5e_a_store_of_version_3_moves_to_4_and_its_chats_get_the_claude_capabilities() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     store_of_version_3(&path);
 
     let store = Store::open(&path, 9_000).expect("open");
@@ -83,7 +83,7 @@ fn s5e_a_store_of_version_3_moves_to_4_and_its_chats_get_the_claude_capabilities
 #[test]
 fn s5e_the_table_agent_exists_and_is_empty() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     drop(Store::open(&path, 1).expect("open"));
     let conn = Connection::open(&path).expect("raw");
     let (count, strict): (i64, i64) = conn
@@ -124,9 +124,9 @@ fn s5e_the_table_agent_exists_and_is_empty() {
 /// the API of the store.
 fn store_with_chat() -> Store {
     let store = Store::open_in_memory(1).expect("open");
-    let project_id = pitwall_protocol::ids::new_id();
+    let project_id = bastion_protocol::ids::new_id();
     store
-        .insert_project(&pitwall_store::ProjectRow {
+        .insert_project(&bastion_store::ProjectRow {
             project_id: project_id.clone(),
             name: "app".into(),
             organization_id: store.first_organization_id().expect("an organization"),

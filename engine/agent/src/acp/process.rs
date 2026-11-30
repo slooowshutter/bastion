@@ -1,7 +1,7 @@
 //! Card E60 (the lead), round 1. The conversation with one ACP agent
 //! process (CONTRACTS-5.md section 7), and the command lines of an
 //! OpenCode process (7.1). Its environment is `agent_check::chat_env` of
-//! `pitwall-work`, the one rule of the variables of an agent (card E61).
+//! `bastion-work`, the one rule of the variables of an agent (card E61).
 //!
 //! `Conversation` knows the order of the wire: the handshake (7.2, 7.5), a
 //! prompt (7.3), an interrupt (7.4), the requests of the agent (7.6), the
@@ -21,10 +21,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{ACP_PROTOCOL_VERSION, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::{ACP_PROTOCOL_VERSION, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -77,7 +77,7 @@ pub fn command_line(program: &str, command: &[String]) -> Vec<String> {
 
 /// `<program> debug config` (7.1): the resolved config of OpenCode, in the
 /// folder of the workspace, with the environment of the chat and no
-/// `OPENCODE_CONFIG_CONTENT` (`agent_check::chat_env` of `pitwall-work`).
+/// `OPENCODE_CONFIG_CONTENT` (`agent_check::chat_env` of `bastion-work`).
 /// Only after the check of 5.10 passed: it loads the project's config and
 /// runs its plugins.
 pub fn debug_config_command(program: &str) -> Vec<String> {
@@ -1060,7 +1060,7 @@ mod tests {
             name: "OpenCode".to_string(),
             version: "0.1.0".to_string(),
             cwd: "/w".to_string(),
-            mcp_servers: vec![wire::hub_server("/bin/pitwall", "/root", "chat")],
+            mcp_servers: vec![wire::hub_server("/bin/bastion", "/root", "chat")],
             ..Setup::default()
         }
     }
@@ -1271,7 +1271,7 @@ mod tests {
         assert_eq!(sent[0]["id"], 1);
         assert_eq!(
             sent[0]["params"]["clientInfo"],
-            json!({"name":"pitwall","title":"Pitwall","version":"0.1.0"})
+            json!({"name":"bastion","title":"Bastion","version":"0.1.0"})
         );
 
         let steps = fake.agent(initialize_answer(
@@ -1282,7 +1282,7 @@ mod tests {
         assert_eq!(sent[0]["method"], "session/new");
         assert_eq!(sent[0]["id"], 2);
         assert_eq!(sent[0]["params"]["cwd"], "/w");
-        assert_eq!(sent[0]["params"]["mcpServers"][0]["name"], "pitwall");
+        assert_eq!(sent[0]["params"]["mcpServers"][0]["name"], "bastion");
         assert!(fake.conversation.images());
 
         let steps =
@@ -1455,7 +1455,7 @@ mod tests {
         assert_eq!(sent[0]["method"], "session/resume");
         assert_eq!(sent[0]["params"]["sessionId"], "old");
         assert_eq!(sent[0]["params"]["cwd"], "/w");
-        assert_eq!(sent[0]["params"]["mcpServers"][0]["name"], "pitwall");
+        assert_eq!(sent[0]["params"]["mcpServers"][0]["name"], "bastion");
 
         let (_, steps) = first(json!({"loadSession":true,"sessionCapabilities":{}}));
         assert_eq!(written(&steps)[0]["method"], "session/load");
@@ -1555,7 +1555,7 @@ mod tests {
         let first = parsed(&fake.conversation.prompt(&[Block::Text("hi")], None).expect("a prompt").line);
         assert_eq!(
             first["params"]["prompt"],
-            json!([{"type":"text","text":"<pitwall>\nBranch: main\n</pitwall>"},{"type":"text","text":"hi"}])
+            json!([{"type":"text","text":"<bastion>\nBranch: main\n</bastion>"},{"type":"text","text":"hi"}])
         );
         fake.agent(json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}));
         let second = parsed(&fake.conversation.prompt(&[Block::Text("two")], None).expect("a prompt").line);

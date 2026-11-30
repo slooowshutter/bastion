@@ -2,7 +2,7 @@
 //! (CONTRACTS-7.md 7.1), and the task that follows the chats of the engine
 //! and hands each notification to `push_rows::deliver` (7.3).
 //!
-//! The rule is the one of `NotifyRule.notifications` in PitwallKit
+//! The rule is the one of `NotifyRule.notifications` in BastionKit
 //! (CONTRACTS-6.md 8): `tests/fixtures/notify/rule.json` holds its table, and
 //! `e707a_rule_vectors` runs `rule` over it, as `a31_rule_vectors` runs the
 //! Swift rule. Time comes in as an `Instant` that the caller reads, so a test
@@ -17,17 +17,17 @@ use std::time::Instant;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::{AbortHandle, JoinSet};
 
-use pitwall_core::limits::{APNS_TIMEOUT, NOTIFY_MIN_GAP, SESSION_SUBSCRIBER_QUEUE};
-use pitwall_net::devices::DeviceStore;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::host_event::Event;
+use bastion_core::limits::{APNS_TIMEOUT, NOTIFY_MIN_GAP, SESSION_SUBSCRIBER_QUEUE};
+use bastion_net::devices::DeviceStore;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::host_event::Event;
 
 use crate::apns::{ApnsSender, ApnsUrls};
 use crate::engine::Engine;
 use crate::push_rows::{Push, PushAnswer, PushError, PushSender};
 
-/// The dot of a chat, as `AgentDot` of PitwallKit names it. The host gives
+/// The dot of a chat, as `AgentDot` of BastionKit names it. The host gives
 /// only the first four (7.1: "else `unread`"); `Idle` is here for the table
 /// of the rule, which the phone and the Mac share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -744,7 +744,7 @@ impl<S: PushSender> PushSender for Counted<'_, S> {
 async fn deliver_counted<S: PushSender>(
     sender: &S,
     state: &crate::push_rows::PushState,
-    store: &pitwall_store::SharedStore,
+    store: &bastion_store::SharedStore,
     devices: &DeviceStore,
     host_id: &str,
     notification: &Notification,
@@ -1792,22 +1792,22 @@ mod tests {
         ready_workspace(&engine);
         publish_chat(&engine, chat("c", S::Running, 0, 0));
         let devices = DeviceStore::open(&dir.path().join("phone/devices.json")).expect("the devices");
-        let phone = pitwall_protocol::ids::new_id();
+        let phone = bastion_protocol::ids::new_id();
         devices
-            .store_paired(&pitwall_net::devices::PairedDevice {
+            .store_paired(&bastion_net::devices::PairedDevice {
                 device_id: phone.clone(),
                 name: "phone".into(),
                 kind: pb::DeviceKind::Phone,
                 public_key: [vec![4u8], vec![7u8; 64]].concat(),
                 paired_ms: 1,
-                approved_by: pitwall_net::devices::CLI_DEVICE_ID.into(),
+                approved_by: bastion_net::devices::CLI_DEVICE_ID.into(),
             })
             .expect("a keyed device");
-        let store: pitwall_store::SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open_in_memory(1).expect("the store")));
+        let store: bastion_store::SharedStore = Arc::new(Mutex::new(bastion_store::Store::open_in_memory(1).expect("the store")));
         crate::push_rows::register_push(
             &store,
             &devices,
-            &pitwall_term::registry::Caller {
+            &bastion_term::registry::Caller {
                 device_id: phone.clone(),
                 local: false,
                 connection: 1,
@@ -1901,18 +1901,18 @@ mod tests {
     /// sends nothing; these tests watch a task of their own.
     async fn test_engine() -> (tempfile::TempDir, Engine) {
         let dir = tempfile::Builder::new().prefix("pw707a").tempdir_in("/tmp").expect("temp dir");
-        let paths = pitwall_core::Paths::new(dir.path().join("root"));
+        let paths = bastion_core::Paths::new(dir.path().join("root"));
         std::fs::create_dir_all(dir.path().join("root/state")).expect("state");
-        let store: pitwall_store::SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open(&paths.store(), 1_000).expect("store")));
-        let mut options = pitwall_term::registry::RegistryOptions::new(paths.clone());
+        let store: bastion_store::SharedStore = Arc::new(Mutex::new(bastion_store::Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = bastion_term::registry::RegistryOptions::new(paths.clone());
         options.shell = vec!["/bin/sh".into()];
         options.store = Some(store.clone());
-        let registry = pitwall_term::registry::Registry::load(options).await.expect("the registry");
+        let registry = bastion_term::registry::Registry::load(options).await.expect("the registry");
         let engine = Engine::start(crate::engine::EngineOptions {
             paths,
             store,
             registry,
-            tools: Err(pitwall_core::EngineError::not_found("no tools in this test")),
+            tools: Err(bastion_core::EngineError::not_found("no tools in this test")),
             home: dir.path().join("home"),
             documents_synced: false,
             desktop_synced: false,
@@ -2588,7 +2588,7 @@ mod tests {
         pub(super) static APPLE: std::cell::RefCell<Option<(ApnsUrls, PathBuf)>> = const { std::cell::RefCell::new(None) };
     }
 
-    /// The error lines of `pitwall_work`, kept by a subscriber of one thread.
+    /// The error lines of `bastion_work`, kept by a subscriber of one thread.
     #[derive(Clone, Default)]
     struct Errors(Arc<Mutex<Vec<String>>>);
 
@@ -2611,7 +2611,7 @@ mod tests {
         fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
         fn event(&self, event: &tracing::Event<'_>) {
             let metadata = event.metadata();
-            if *metadata.level() == tracing::Level::ERROR && metadata.target().starts_with("pitwall_work") {
+            if *metadata.level() == tracing::Level::ERROR && metadata.target().starts_with("bastion_work") {
                 let mut text = Text(String::new());
                 event.record(&mut text);
                 self.0.lock().expect("lock").push(text.0);
@@ -2660,7 +2660,7 @@ mod tests {
     /// the owner to the phone of a push row.
     #[tokio::test]
     async fn e708_task_of_a_real_engine_reaches_the_sender() {
-        use pitwall_net::devices::{CLI_DEVICE_ID, PairedDevice};
+        use bastion_net::devices::{CLI_DEVICE_ID, PairedDevice};
 
         let apple = crate::apns::test_apple::Apple::start(200, "").await;
         let urls = ApnsUrls {
@@ -2674,7 +2674,7 @@ mod tests {
         // A key, and a paired phone with a push row.
         crate::apns::test_apple::write_key(&engine.paths().state());
         let devices = DeviceStore::open(&engine.paths().devices_file()).expect("the devices");
-        let device_id = pitwall_protocol::ids::new_id();
+        let device_id = bastion_protocol::ids::new_id();
         devices
             .store_paired(&PairedDevice {
                 device_id: device_id.clone(),
@@ -2685,7 +2685,7 @@ mod tests {
                 approved_by: CLI_DEVICE_ID.into(),
             })
             .expect("a keyed device");
-        let caller = pitwall_term::registry::Caller {
+        let caller = bastion_term::registry::Caller {
             device_id,
             local: false,
             connection: 1,

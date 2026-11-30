@@ -1,0 +1,231 @@
+import AppKit
+import BastionKit
+import SwiftUI
+
+// Card A941. The Appearance page, the web's `Rows` of the section `appearance` (v11-palette.tsx, with
+// `SettingRow`; the rows in v11-settings.ts), with the rows the Mac can do: "Counts on tabs", which the dock's tab
+// art reads (`DockTabArt`), and "Motion", which every place that moves reads (`Motion`). The web's other rows are
+// left out: every theme is dark ("Light or dark"), and only SF Pro ships ("Interface font").
+// Card A951: "Chat text size", which the chat's list and composer read (`chatSize`), in the web's place.
+
+extension SettingsPage {
+    static let appearance = appearance(settings: nil)
+
+    /// The page on these values; nil: the app's (`AppearanceSettings.current`). A test gives its own.
+    static func appearance(settings: AppearanceSettings?) -> SettingsPage {
+        SettingsPage(
+            id: .appearance, label: "Appearance", glyph: .palette, category: "Appearance",
+            rows: { _ in AppearanceRow.all.map(\.row) },
+            view: { model in AnyView(AppearancePageView(model: model, settings: settings ?? .current)) },
+            results: { model, found in
+                let ids = Set(found.map(\.id))
+                return AnyView(AppearanceRowList(model: model, settings: settings ?? .current, rows: AppearanceRow.all.filter { ids.contains($0.id) }))
+            },
+            store: { _ in settings ?? .current })
+    }
+}
+
+/// The values of the Appearance page, in `UserDefaults` under `settings.appearance.<id>`, the web's initial values
+/// while none is saved. Each read goes to the defaults, so what reads a value sees a change at once.
+@MainActor
+final class AppearanceSettings: ObservableObject {
+    /// The values the app reads: in the app's defaults in the real app, in memory anywhere else (`SettingsDefaults`).
+    /// A test puts its own in front, and these back, with no wait in between.
+    static var current = AppearanceSettings(defaults: SettingsDefaults.app())
+
+    /// A value of the page, by the web's id after "appearance.".
+    enum Key: String, CaseIterable, Sendable {
+        case chatSize, tabCounts, motion
+
+        var defaultsKey: String { "settings.appearance.\(rawValue)" }
+    }
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+    }
+
+    /// "Counts on tabs": the changed files on the tab of Changes, the passed checks on the tab of Checks. A change
+    /// lays the docks out again, so their tabs take it at once.
+    var tabCounts: Bool {
+        get { defaults.object(forKey: Key.tabCounts.defaultsKey) as? Bool ?? true }
+        set {
+            write(newValue, .tabCounts)
+            for window in NSApp?.windows ?? [] { window.contentView.map(Self.layOutDocks) }
+        }
+    }
+
+    /// Card A951. Posted by a change of `chatSize`, with the values as its object: each open chat's list and
+    /// composer take the new size at once.
+    static let chatSizeDidChange = Notification.Name("bastion.appearance.chatSizeDidChange")
+
+    /// Card A951. "Chat text size": the size of the chat's text in points, one of `AppearanceRow.chatSizes` (the
+    /// web's `--chat-size`, 13.5 at first). A saved value the page does not know reads as the web's.
+    var chatSize: CGFloat {
+        get {
+            let saved = defaults.string(forKey: Key.chatSize.defaultsKey)
+            guard let saved, AppearanceRow.chatSizes.contains(where: { $0.value == saved }), let size = Double(saved) else {
+                return Self.defaultChatSize
+            }
+            return CGFloat(size)
+        }
+        set {
+            let value = Self.text(of: newValue)
+            guard AppearanceRow.chatSizes.contains(where: { $0.value == value }), newValue != chatSize else { return }
+            write(value, .chatSize)
+            NotificationCenter.default.post(name: Self.chatSizeDidChange, object: self)
+        }
+    }
+
+    /// The web's initial chat text size: the chat's own (`Theme.Chat.textSize`), where nothing moves.
+    static let defaultChatSize = Theme.Chat.textSize
+
+    /// A size as the page saves it: "13", "13.5".
+    static func text(of size: CGFloat) -> String {
+        size == size.rounded() ? String(Int(size)) : String(Double(size))
+    }
+
+    /// "Motion". A saved value the page does not know reads as the web's.
+    var motion: Motion.Choice {
+        get { defaults.string(forKey: Key.motion.defaultsKey).flatMap(Motion.Choice.init(rawValue:)) ?? .system }
+        set { write(newValue.rawValue, .motion) }
+    }
+
+    private func write(_ value: Any, _ key: Key) {
+        objectWillChange.send()
+        defaults.set(value, forKey: key.defaultsKey)
+    }
+
+    /// A dock lays out its groups again, which measure their tabs again (`DockGroupView.update`).
+    private static func layOutDocks(_ view: NSView) {
+        if let dock = view as? DockView {
+            dock.needsLayout = true
+            return
+        }
+        view.subviews.forEach(layOutDocks)
+    }
+}
+
+/// Card A944. "Restore the defaults" puts the web's values back; the docks lay their tabs out again.
+extension AppearanceSettings: SettingsStore {
+    var isChanged: Bool { chatSize != Self.defaultChatSize || !tabCounts || motion != .system }
+
+    func restore() {
+        if chatSize != Self.defaultChatSize { chatSize = Self.defaultChatSize }
+        if !tabCounts { tabCounts = true }
+        if motion != .system { motion = .system }
+    }
+}
+
+/// One row of the page: the web's `Setting`, in its words and order.
+struct AppearanceRow: Identifiable, Sendable {
+    enum Control: Sendable {
+        case toggle, motion, chatSize
+    }
+
+    let key: AppearanceSettings.Key
+    let label: String
+    var description: String?
+    /// More words that find it.
+    var keywords = ""
+    let control: Control
+
+    /// The web's id, as `appearance.motion`.
+    var id: String { "appearance.\(key.rawValue)" }
+
+    var row: SettingsPage.Row {
+        SettingsPage.Row(id: id, label: label, description: description, keywords: keywords)
+    }
+
+    /// The choices of "Motion", as the web names them.
+    static let motions = [
+        ThemeChoice(value: Motion.Choice.system.rawValue, label: "System"), ThemeChoice(value: Motion.Choice.less.rawValue, label: "Less"),
+        ThemeChoice(value: Motion.Choice.full.rawValue, label: "Full"),
+    ]
+
+    /// Card A951. The choices of "Chat text size", as the web names them, in points.
+    static let chatSizes = [
+        ThemeChoice(value: "13", label: "Small"), ThemeChoice(value: "13.5", label: "Default"), ThemeChoice(value: "14.5", label: "Large"),
+        ThemeChoice(value: "15.5", label: "Larger"),
+    ]
+
+    /// In the web's order: "Chat text size" after the web's two rows the Mac leaves out.
+    static let all: [AppearanceRow] = [
+        AppearanceRow(key: .chatSize, label: "Chat text size", description: nil, keywords: "font zoom bigger smaller", control: .chatSize),
+        AppearanceRow(
+            key: .tabCounts, label: "Counts on tabs", description: "The number of changed files and passed checks, beside the name of their tab.",
+            control: .toggle),
+        AppearanceRow(
+            key: .motion, label: "Motion", description: "Menus and folding groups move for a moment when they open.", keywords: "animation reduce",
+            control: .motion),
+    ]
+}
+
+/// The page: its title, then its rows. They have no group, so no heading.
+private struct AppearancePageView: View {
+    @ObservedObject var model: SettingsModel
+    let settings: AppearanceSettings
+
+    var body: some View {
+        SettingsPane(model: model, title: SettingsPage.appearance.label) {
+            AppearanceRowList(model: model, settings: settings, rows: AppearanceRow.all)
+        }
+    }
+}
+
+private struct AppearanceRowList: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var settings: AppearanceSettings
+    let rows: [AppearanceRow]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { row in
+                AppearanceRowView(model: model, settings: settings, row: row).settingsRow(row.id, model: model)
+            }
+        }
+    }
+}
+
+/// One row (the web's `SettingRow`): its name and what it does on the left, its control on the right.
+private struct AppearanceRowView: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var settings: AppearanceSettings
+    let row: AppearanceRow
+
+    var body: some View {
+        let tokens = model.tokens
+        HStack(spacing: SettingsMetrics.rowSpacing) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(row.label)
+                    .foregroundStyle(Color(tokens.text))
+                    .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
+                if let description = row.description {
+                    Text(description)
+                        .foregroundStyle(Color(tokens.soft))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .text(tokens, SettingsMetrics.descriptionFont)
+                        .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
+                        .padding(.top, SettingsMetrics.descriptionGap)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            switch row.control {
+            case .chatSize:
+                SegmentedControl(choices: AppearanceRow.chatSizes, value: AppearanceSettings.text(of: settings.chatSize), label: row.label, tokens: tokens) {
+                    value in
+                    if let size = Double(value) { settings.chatSize = CGFloat(size) }
+                }
+            case .toggle:
+                SettingsSwitch(on: settings.tabCounts, label: row.label) { settings.tabCounts = $0 }
+            case .motion:
+                SegmentedControl(choices: AppearanceRow.motions, value: settings.motion.rawValue, label: row.label, tokens: tokens) { value in
+                    if let choice = Motion.Choice(rawValue: value) { settings.motion = choice }
+                }
+            }
+        }
+        .padding(.vertical, SettingsMetrics.rowPadding)
+    }
+}

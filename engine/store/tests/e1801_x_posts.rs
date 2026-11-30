@@ -1,9 +1,9 @@
 //! Card E1801: the tables of the posts bookmarked on X, their media and
 //! folders (CONTRACTS-18.md sections 4 and 9), on a real SQLite store.
 
-use pitwall_protocol::pb;
-use pitwall_store::Store;
-use pitwall_store::x_posts::{XMediaFile, XMediaRow, XPostRow};
+use bastion_protocol::pb;
+use bastion_store::Store;
+use bastion_store::x_posts::{XMediaFile, XMediaRow, XPostRow};
 
 fn store() -> Store {
     Store::open_in_memory(1_000).expect("store")

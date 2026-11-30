@@ -1,8 +1,8 @@
-# Check of card E801b (commit 0e677c39), `pitwall machine probe`
+# Check of card E801b (commit 0e677c39), `bastion machine probe`
 
-Checker: Opus, read-only. Read: `git show 0e677c39`, `tasks/E801b.md`, `CONTRACTS-8.md` 1, 4.1 to 4.5, 11, 12, 14 (D1, D3), `AGENTS.md`, `engine/cli/src/machine_ssh.rs`, `engine/cli/tests/e801b_machine_probe.rs`, `engine/cli/tests/support/machine_fakes.rs`, `engine/cli/src/doctor.rs` (`git_new_enough`), `engine/net/src/pairing.rs` (`forbidden`), `engine/net/src/ws.rs` (`TailnetSelf::load`, `json_of`, `is_tailnet_address`), `apple/MacApp/Sources/PitwallMacUI/Hosts/AddMachineSheet.swift`. No real `ssh` was run.
+Checker: Opus, read-only. Read: `git show 0e677c39`, `tasks/E801b.md`, `CONTRACTS-8.md` 1, 4.1 to 4.5, 11, 12, 14 (D1, D3), `AGENTS.md`, `engine/cli/src/machine_ssh.rs`, `engine/cli/tests/e801b_machine_probe.rs`, `engine/cli/tests/support/machine_fakes.rs`, `engine/cli/src/doctor.rs` (`git_new_enough`), `engine/net/src/pairing.rs` (`forbidden`), `engine/net/src/ws.rs` (`TailnetSelf::load`, `json_of`, `is_tailnet_address`), `apple/MacApp/Sources/BastionMacUI/Hosts/AddMachineSheet.swift`. No real `ssh` was run.
 
-Test run (once, no gate running): `cd engine && cargo test -p pitwall-cli e801b_` passed 10 of 10 unit tests (`machine::tests`) and 19 of 19 acceptance tests.
+Test run (once, no gate running): `cd engine && cargo test -p bastion-cli e801b_` passed 10 of 10 unit tests (`machine::tests`) and 19 of 19 acceptance tests.
 
 Counts: 0 blocker, 1 major, 6 minor.
 
@@ -16,7 +16,7 @@ Counts: 0 blocker, 1 major, 6 minor.
 - `ssh` passes only when the status is `Some(0)`, the output was not cut, and the last line is `end ok`.
 - `required`, `--update` and `ready` follow 4.4 and rule 9. The OS-only checks come from the checked `os` word.
 - The key order of 4.5 comes from `#[derive(Serialize)]` structs. Nothing uses `json!` or `Map`.
-- Exit status: 2 with `pitwall: <text>` on standard error and nothing on standard output for `NotSshName`, `Options` and `LineEnd`; 0 only when `ready`; 1 otherwise.
+- Exit status: 2 with `bastion: <text>` on standard error and nothing on standard output for `NotSshName`, `Options` and `LineEnd`; 0 only when `ready`; 1 otherwise.
 - D3: the probe runs only ssh (with `BatchMode`, through E801a) and `tailscale status --json`, and writes nothing.
 - Timeouts. `run_script` kills and reaps ssh at `MACHINE_PROBE_TIMEOUT` (E801a). The client's `tailscale` runs at the same time under its own `MACHINE_PROBE_TIMEOUT` with `kill_on_drop(true)`, so when the time runs out it is dropped and gets SIGKILL. `tokio::join!` keeps one probe to about 60 s. There is no blocking call in async code.
 - Unit tests. The 7 cases the card lists all exist and test the rule: the JSON array, `UserID` as text against a number in both directions, the peer IPv4 among other addresses (garbage included), `disk_kib` with a sign, a space, full-width digits or an overflow, `tool gh` with no space, `end ok` first, and `clean` at 200 characters and with a lone U+200D. There are also tests for the 255 sentence and for `gb`.
@@ -31,8 +31,8 @@ Evidence: when nothing of the script comes back, `Said` is empty, and every chec
 - system: "build-box is unknown unknown."
 - tailscale: "Tailscale is not installed on build-box."
 - tailnet: "build-box is not on your tailnet as your own user."
-- root: "/opt/pitwall is missing, and sudo needs a password there.", with the command `sudo mkdir -p /opt/pitwall && sudo chown $USER /opt/pitwall`
-- disk: "build-box has 0 GB free. Pitwall needs 10 GB."
+- root: "/opt/bastion is missing, and sudo needs a password there.", with the command `sudo mkdir -p /opt/bastion && sudo chown $USER /opt/bastion`
+- disk: "build-box has 0 GB free. Bastion needs 10 GB."
 - git, gh, claude, codex, opencode: each "is needed" or "is not on the PATH".
 
 The sheet of A802 (`AddMachineSheet.swift`, `showsCopy`) shows each of these texts, with a Copy button for every failing line that has a command. So the owner reads 10 false statements about a machine the tool never reached, and is offered a sudo command. On a timeout, the `ssh` text itself can also be false: ssh may have connected and the script hung (for example `df` on a stale mount), yet the text says ssh must work with a key. The status (1) and the `ssh` line are right. The defect is the other lines. 4.4 has no text for "not checked", so this needs the lead's word.
@@ -43,7 +43,7 @@ Smallest fix: in `evaluate`, `let reached = said.os.is_some();` (`os` is the scr
 
 `engine/cli/src/machine.rs:283-291`.
 
-Evidence: the script prints `root other` for a link too (`elif [ -e "$PW_ROOT" ] || [ -L "$PW_ROOT" ]`), and `chown` without `-h` changes what the link points to. With test options the root is usually under `/tmp` (the drill, the Lima VM), where another user of the machine can plant `/tmp/pw-p8 -> /etc`, or own a real folder there. The probe then offers, with a Copy button, `sudo chown $USER /tmp/pw-p8`. That command changes the owner of the link's target, or takes the other user's folder. The `missing` command (`sudo mkdir -p … && sudo chown $USER …`) has the same race between the probe and the paste. 4.4 writes these commands for `/opt/pitwall`, whose parent only root can write to.
+Evidence: the script prints `root other` for a link too (`elif [ -e "$PW_ROOT" ] || [ -L "$PW_ROOT" ]`), and `chown` without `-h` changes what the link points to. With test options the root is usually under `/tmp` (the drill, the Lima VM), where another user of the machine can plant `/tmp/pw-p8 -> /etc`, or own a real folder there. The probe then offers, with a Copy button, `sudo chown $USER /tmp/pw-p8`. That command changes the owner of the link's target, or takes the other user's folder. The `missing` command (`sudo mkdir -p … && sudo chown $USER …`) has the same race between the probe and the paste. 4.4 writes these commands for `/opt/bastion`, whose parent only root can write to.
 
 Smallest fix: when `target.test` is true, leave both commands empty; the text stays, and the owner picks another `--root`. Keep both commands for the stable root.
 
@@ -59,9 +59,9 @@ Smallest fix: follow 4.4, `Some("missing writable") => target.test` (all accepta
 
 `engine/cli/src/machine.rs:301-305` (`gb(free.unwrap_or(0))`).
 
-Evidence: a value that fails its check (`df` printing something other than digits, a value that overflows, or no line at all) gives "build-box has 0 GB free. Pitwall needs 10 GB." This is a false statement. The check rightly fails, but the number is invented.
+Evidence: a value that fails its check (`df` printing something other than digits, a value that overflows, or no line at all) gives "build-box has 0 GB free. Bastion needs 10 GB." This is a false statement. The check rightly fails, but the number is invented.
 
-Smallest fix: when `free` is `None`, use the "not checked" value of finding 1 with no number in the text (for example "<name> did not say how much space is free. Pitwall needs <m> GB."; the text is for the lead).
+Smallest fix: when `free` is `None`, use the "not checked" value of finding 1 with no number in the text (for example "<name> did not say how much space is free. Bastion needs <m> GB."; the text is for the lead).
 
 ### 5. minor: one hanging client `tailscale` uses up the whole budget of the list
 
@@ -75,9 +75,9 @@ Smallest fix: wrap each `.output()` in `tokio::time::timeout(Duration::from_secs
 
 `engine/cli/src/machine.rs:431-433` and `617-628` (`TAILNET_V4`, `TAILNET_V6`, `on_tailnet`).
 
-Evidence: `pitwall_net::ws::is_tailnet_address` (`engine/net/src/ws.rs:30`) is public and checks the same two ranges, and the crate already uses `pitwall_net`. The builder's copy is correct, but if one of the two ever changes, the probe and the engine would disagree about what a tailnet address is.
+Evidence: `bastion_net::ws::is_tailnet_address` (`engine/net/src/ws.rs:30`) is public and checks the same two ranges, and the crate already uses `bastion_net`. The builder's copy is correct, but if one of the two ever changes, the probe and the engine would disagree about what a tailnet address is.
 
-Smallest fix: in `first_ipv4`, use `addresses.iter().all(|a| pitwall_net::ws::is_tailnet_address(*a))`, and delete the two constants and `on_tailnet` (about 18 lines).
+Smallest fix: in `first_ipv4`, use `addresses.iter().all(|a| bastion_net::ws::is_tailnet_address(*a))`, and delete the two constants and `on_tailnet` (about 18 lines).
 
 ### 7. minor: the builder's own defaults have no test
 

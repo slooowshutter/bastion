@@ -13,25 +13,25 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use bastion_core::limits::{
+    PROGRESS_EVERY, REVIEW_FILE_MAX_BYTES, TEST_ITEMS_MAX, TEST_LATER_FOR, TEST_NOTE_MAX_BYTES, TEST_TEXT_MAX_BYTES,
+};
+use bastion_net::version::{HostNumbers, check_command};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::{
+    CheckState, ErrorCode, LeftState, LeftWho, PullRequestState, SessionState, TestAnswer, WaitsOn, WorkspaceStage,
+};
+use bastion_store::test_answers::TestAnswerRow;
+use bastion_work::progress::{
+    Facts, READING_GIT, Review, ReviewError, ReviewItem, TEST_STEPS_MAX, fix_prompt, progress, read_review, test_items,
+};
 use common::claude_world::ClaudeWorld;
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::{git, write};
-use pitwall_core::limits::{
-    PROGRESS_EVERY, REVIEW_FILE_MAX_BYTES, TEST_ITEMS_MAX, TEST_LATER_FOR, TEST_NOTE_MAX_BYTES, TEST_TEXT_MAX_BYTES,
-};
-use pitwall_net::version::{HostNumbers, check_command};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::{
-    CheckState, ErrorCode, LeftState, LeftWho, PullRequestState, SessionState, TestAnswer, WaitsOn, WorkspaceStage,
-};
-use pitwall_store::test_answers::TestAnswerRow;
-use pitwall_work::progress::{
-    Facts, READING_GIT, Review, ReviewError, ReviewItem, TEST_STEPS_MAX, fix_prompt, progress, read_review, test_items,
-};
 use serde_json::json;
 
 // ------------------------------------------------------- the table (7.1 to 7.3)

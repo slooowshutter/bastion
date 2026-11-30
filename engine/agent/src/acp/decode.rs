@@ -84,7 +84,7 @@
 //!
 //! **Tool calls (8.3):** the table of 8.3 and the kinds of the ACP `kind`.
 //! The `title` of the `tool_call` frame is the name (`bash`, `write`): a
-//! name that starts with `pitwall_` is `mcp__pitwall__<the rest>` with the
+//! name that starts with `bastion_` is `mcp__bastion__<the rest>` with the
 //! kind `MCP`. `output` is the `content.text` of each entry of `content`
 //! whose `type` is `content`, joined with `\n`. A call whose approval the
 //! owner denied (`NoteState::deny_call`) ends `DECLINED`.
@@ -130,12 +130,12 @@
 
 use std::collections::BTreeMap;
 
-use pitwall_core::limits::{APPROVAL_CHOICES_MAX, EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES};
+use bastion_core::limits::{APPROVAL_CHOICES_MAX, EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES};
 // The tests of this file check the cut of an input and its mark.
 #[cfg(test)]
-use pitwall_core::limits::TOOL_INPUT_EVENT_MAX_BYTES;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_core::limits::TOOL_INPUT_EVENT_MAX_BYTES;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -424,7 +424,7 @@ impl Decoder {
     // ------------------------------------------------------------ notes
 
     fn push_note(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let kind = obj.get("pitwall").and_then(Value::as_str);
+        let kind = obj.get("bastion").and_then(Value::as_str);
         let mut events = Vec::new();
         if matches!(kind, Some("turn") | Some("exit"))
             && let Some(mut event) = self.close_part(ts_ms, raw_ref)
@@ -1088,7 +1088,7 @@ impl NoteState for State {
 // ------------------------------------------------------------ helpers
 
 /// The name and kind of a tool call: the `title` of the frame is the name,
-/// and `pitwall_` names the hub (8.3).
+/// and `bastion_` names the hub (8.3).
 fn name_kind(title: &str, acp_kind: &str) -> (String, pb::ToolKind) {
     match title.strip_prefix(OPENCODE_TOOL_PREFIX) {
         Some(rest) => (format!("{MCP_TOOL_PREFIX}{rest}"), pb::ToolKind::Mcp),

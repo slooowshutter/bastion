@@ -10,11 +10,11 @@ mod e809_world;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
-use pitwall_store::MoveRowState;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
+use bastion_store::MoveRowState;
 
 use common::archive_world::{BIG, big_file, status};
 use common::move_world::{
@@ -53,7 +53,7 @@ async fn e809b_first_move_ready_on_branch() {
         Some(manifest.head_commit.as_str()),
         "the branch at the moved head (step 7)"
     );
-    assert!(refs_under(&main, "refs/pitwall/move/").is_empty(), "the move ref is gone");
+    assert!(refs_under(&main, "refs/bastion/move/").is_empty(), "the move ref is gone");
     assert_eq!(move_row(&two.target, &manifest.move_id).state, MoveRowState::Finished);
     assert!(
         e809_world::intent_steps(&two.target, "move_in", id).is_empty(),
@@ -71,7 +71,7 @@ async fn e809b_first_move_ready_on_branch() {
     );
     for checkpoint in &rows {
         assert_eq!(
-            commit_of(&main, &format!("refs/pitwall/cp/{id}/{}", checkpoint.n)).as_deref(),
+            commit_of(&main, &format!("refs/bastion/cp/{id}/{}", checkpoint.n)).as_deref(),
             Some(checkpoint.commit_id.as_str()),
             "checkpoint {}",
             checkpoint.n

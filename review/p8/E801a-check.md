@@ -1,8 +1,8 @@
-# Check of card E801a (commit a882fc43), the SSH runner of `pitwall machine`
+# Check of card E801a (commit a882fc43), the SSH runner of `bastion machine`
 
-Checker: Opus, read-only. Read: `git show a882fc43`, `tasks/E801a.md`, `CONTRACTS-8.md` 4.1, 4.2, 4.3 (head), 4.5, 11, 12, 14.1 (D1, D2), `AGENTS.md`, `engine/cli/tests/e801a_machine_ssh.rs`, `engine/cli/tests/support/machine_fakes.rs`, `deploy/machine.sh`, `engine/cli/src/bin/pitwall.rs` (the `machine` entries), the builder's report. No real `ssh` or `scp` was run.
+Checker: Opus, read-only. Read: `git show a882fc43`, `tasks/E801a.md`, `CONTRACTS-8.md` 4.1, 4.2, 4.3 (head), 4.5, 11, 12, 14.1 (D1, D2), `AGENTS.md`, `engine/cli/tests/e801a_machine_ssh.rs`, `engine/cli/tests/support/machine_fakes.rs`, `deploy/machine.sh`, `engine/cli/src/bin/bastion.rs` (the `machine` entries), the builder's report. No real `ssh` or `scp` was run.
 
-Test run (once, no gate running, load average 88): `cd engine && cargo test -p pitwall-cli e801a_` gave 11 of 11 unit tests and 12 of 12 acceptance tests passed (`e801a_probe_timeout` included, this run).
+Test run (once, no gate running, load average 88): `cd engine && cargo test -p bastion-cli e801a_` gave 11 of 11 unit tests and 12 of 12 acceptance tests passed (`e801a_probe_timeout` included, this run).
 
 Counts: 0 blocker, 2 major, 5 minor.
 
@@ -24,11 +24,11 @@ Counts: 0 blocker, 2 major, 5 minor.
 
 `engine/cli/src/machine_ssh.rs:250` (`target`).
 
-Evidence: the check is `Path::new(root) == Path::new(STABLE_ROOT)`, a byte compare of the parts. A machine can be a Mac (4.1, `mac_lines`), whose default APFS volume is case-insensitive and where `/opt` is a firmlink (`/usr/share/firmlinks`: `/opt  opt`). On this Mac, `stat -f %i /opt /OPT /System/Volumes/Data/opt` prints the same inode three times. So `--root /OPT/pitwall`, `--root /opt/Pitwall` or `--root /System/Volumes/Data/opt/pitwall` (each passes rule 8, has no `..`, and is not `/opt/pitwall` by its parts) is accepted with `test: true`, and the script then works in the stable root: `mv -f "$staged/pitwalld" "$PW_ROOT/bin/pitwalld"` replaces the stable engine's programs, the test engine starts on the stable engine's `state/`, and `remove` deletes its `state/service.json`. Rule 7 says a test install "never takes ... the root ... of the stable engine". The unit test `e801a_stable_root_spelled_otherwise` covers `/opt/pitwall/`, `//`, `/./`, `..`, but not case or the firmlink.
+Evidence: the check is `Path::new(root) == Path::new(STABLE_ROOT)`, a byte compare of the parts. A machine can be a Mac (4.1, `mac_lines`), whose default APFS volume is case-insensitive and where `/opt` is a firmlink (`/usr/share/firmlinks`: `/opt  opt`). On this Mac, `stat -f %i /opt /OPT /System/Volumes/Data/opt` prints the same inode three times. So `--root /OPT/bastion`, `--root /opt/Bastion` or `--root /System/Volumes/Data/opt/bastion` (each passes rule 8, has no `..`, and is not `/opt/bastion` by its parts) is accepted with `test: true`, and the script then works in the stable root: `mv -f "$staged/bastiond" "$PW_ROOT/bin/bastiond"` replaces the stable engine's programs, the test engine starts on the stable engine's `state/`, and `remove` deletes its `state/service.json`. Rule 7 says a test install "never takes ... the root ... of the stable engine". The unit test `e801a_stable_root_spelled_otherwise` covers `/opt/bastion/`, `//`, `/./`, `..`, but not case or the firmlink.
 
 Smallest fix: compare without case and without the firmlink prefix, e.g.
 `let folded = root.to_ascii_lowercase(); let folded = folded.strip_prefix("/system/volumes/data").unwrap_or(&folded); if Path::new(folded) == Path::new(STABLE_ROOT) { refuse }`
-(the root is ASCII by rule 8), and add `/OPT/Pitwall` and `/System/Volumes/Data/opt/pitwall` to the unit test. The full fix is on the machine, for the lead (a contract change, card E802): the root step fails when `PW_TEST=1` and `[ "$PW_ROOT" -ef /opt/pitwall ]` (check that `dash` takes `-ef`), which also catches a symlink.
+(the root is ASCII by rule 8), and add `/OPT/Bastion` and `/System/Volumes/Data/opt/bastion` to the unit test. The full fix is on the machine, for the lead (a contract change, card E802): the root step fails when `PW_TEST=1` and `[ "$PW_ROOT" -ef /opt/bastion ]` (check that `dash` takes `-ef`), which also catches a symlink.
 
 ### 2. major: a timeout kills scp but not the ssh that scp runs (and not ssh's own children)
 
@@ -74,7 +74,7 @@ Smallest fix: in `scp_args`, pass a relative file as `./<file>`; in `copy`, retu
 
 `engine/cli/src/machine_ssh.rs:43`.
 
-Evidence: the number is in the contract text (4.1 rule 7) but not in section 12 or `limits.rs`, which the builder may not change; nothing else in `engine/` or `apple/` checks it, and the only other place it is written is the help text of `--label-suffix` in `engine/cli/src/bin/pitwall.rs:161`. A private constant is the right call within the card. AGENTS.md rule 8 wants it in `limits.rs` (and so does `ServerAliveInterval=10`, written in the code and in the test).
+Evidence: the number is in the contract text (4.1 rule 7) but not in section 12 or `limits.rs`, which the builder may not change; nothing else in `engine/` or `apple/` checks it, and the only other place it is written is the help text of `--label-suffix` in `engine/cli/src/bin/bastion.rs:161`. A private constant is the right call within the card. AGENTS.md rule 8 wants it in `limits.rs` (and so does `ServerAliveInterval=10`, written in the code and in the test).
 
 Smallest fix (for the lead): add `LABEL_SUFFIX_MAX` to section 12 and `limits.rs` in the next shared change, and use it here and in the help text.
 
@@ -82,5 +82,5 @@ Smallest fix (for the lead): add `LABEL_SUFFIX_MAX` to section 12 and `limits.rs
 
 1. **Gate-wait pattern: right, and better than the brief's.** `pgrep -f scripts/gate.sh` matches the waiting shell itself (its own command line holds that text), so a wait on it never ends. `^[^ ]*(bash|perl) [^ ]*scripts/gat[e]` needs the first word to be bash or perl and the second to be the gate path, so it matches `/bin/bash …/scripts/gate.sh …` and the lock holder `perl …/scripts/gate-lock.pl …` (it is waiting for or holding a full gate), and not a waiting shell or the short `perl -e … -- /bin/bash …` re-exec. Limits: it misses a gate started as `bash -x scripts/gate.sh` or `sh scripts/gate.sh`, and any check-then-start wait is a race (two waiters can both see none and start together); only a lock (as `gate-lock.pl` already does for full gates) closes that for card gates.
 2. **`e801a_probe_timeout`: the test is at fault** (finding 3). Smallest fix: wait 3 s instead of 500 ms at line 509; also write the pid first in the fake.
-3. **Safe defaults.** Refusing `..` in a test root: agreed. It is stricter than rule 8, but `..` could name `/opt/pitwall` and would also make `in_root` lie (`/tmp/../opt/pitwall`). The lead should write it into 4.1 rule 7. `/opt/pitwall/` (and `//`, `/./`) as the stable root: agreed, but not enough on a Mac (finding 1). scp's stdout to the tool's stderr: agreed. 4.5 keeps stdout for JSON lines only, and with `-q` and no terminal scp prints nothing there.
+3. **Safe defaults.** Refusing `..` in a test root: agreed. It is stricter than rule 8, but `..` could name `/opt/bastion` and would also make `in_root` lie (`/tmp/../opt/bastion`). The lead should write it into 4.1 rule 7. `/opt/bastion/` (and `//`, `/./`) as the stable root: agreed, but not enough on a Mac (finding 1). scp's stdout to the tool's stderr: agreed. 4.5 keeps stdout for JSON lines only, and with `-q` and no terminal scp prints nothing there.
 4. **Label suffix maximum as a private constant:** acceptable for the card; the lead adds it to `limits.rs` (finding 7).

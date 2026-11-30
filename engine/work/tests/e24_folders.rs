@@ -5,10 +5,10 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+use bastion_core::limits::{FOLDER_LIST_MAX, FOLDER_TOKENS_MAX};
+use bastion_protocol::pb::ErrorCode;
+use bastion_work::folders::{FolderTokens, icloud_refusal, list_folder};
 use common::write;
-use pitwall_core::limits::{FOLDER_LIST_MAX, FOLDER_TOKENS_MAX};
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_work::folders::{FolderTokens, icloud_refusal, list_folder};
 
 fn top() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("temp dir");

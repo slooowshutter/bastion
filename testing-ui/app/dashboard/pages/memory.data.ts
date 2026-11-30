@@ -292,7 +292,7 @@ const seeds: Seed[] = [
         text: "The dark modern design is out: too techy, too many colors and buttons",
         from: "decision",
         at: 9 * DAY,
-        question: "Does the first design of Pitwall go on?",
+        question: "Does the first design of Bastion go on?",
         quote: "No. Make ten new ones.",
         uses: 12,
         used: [["Conductor IDE rebuild", "Compared variant 10 with it: clearly calmer", 36]],

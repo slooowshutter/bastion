@@ -1,16 +1,16 @@
 //! Acceptance tests of card E17: workspaces, port blocks and intents.
 //! CONTRACTS-2.md sections 2, 6.1 (step 6) and 10.
 
-use pitwall_core::limits::{PORT_BLOCK, PORT_FIRST, PORT_LAST};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb::{self, ErrorCode, WorkspaceState, WorkspaceStep};
-use pitwall_store::{Store, StoreError};
+use bastion_core::limits::{PORT_BLOCK, PORT_FIRST, PORT_LAST};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb::{self, ErrorCode, WorkspaceState, WorkspaceStep};
+use bastion_store::{Store, StoreError};
 
 /// A store in a file with one project, made with the `sqlite3` program of
 /// the system, so that this card does not need the code of card E16.
 fn store_with_project() -> (tempfile::TempDir, Store, String) {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let store = Store::open(&path, 1_000).expect("open");
     let project_id = new_id();
     let sql = format!(

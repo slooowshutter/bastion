@@ -24,21 +24,21 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use bastion_core::limits::FOLDER_ACCESS_WAIT;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_term::registry::Upper;
 use common::codex_world::{CodexWorld, notices};
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::write;
-use pitwall_core::limits::FOLDER_ACCESS_WAIT;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_term::registry::Upper;
 
 /// The text of a look that macOS refuses (CONTRACTS-2.md 5.3b).
 const REFUSED: &str =
-    "macOS does not let the engine read this folder. On the host: System Settings > Privacy & Security > Files and Folders, allow pitwalld";
+    "macOS does not let the engine read this folder. On the host: System Settings > Privacy & Security > Files and Folders, allow bastiond";
 
 /// The most a command may take when its look fails (2.2 rule 4).
 fn at_once() -> Duration {
@@ -132,7 +132,7 @@ impl Drop for Refused {
 
 /// A diff of the workspace in a task of its own, whose git waits in the
 /// worktree tree while `hold` is there: it holds the line of the workspace.
-async fn held_diff(engine: &pitwall_work::engine::Engine, git_bin: &Git, workspace_id: &str) -> tokio::task::JoinHandle<pb::CommandResult> {
+async fn held_diff(engine: &bastion_work::engine::Engine, git_bin: &Git, workspace_id: &str) -> tokio::task::JoinHandle<pb::CommandResult> {
     git_bin.hold(true);
     let (engine, workspace_id) = (engine.clone(), workspace_id.to_string());
     let task = tokio::spawn(async move {

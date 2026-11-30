@@ -1,6 +1,6 @@
 {
  "name": "hub-resume",
- "asked": "the same process flags as `profile-commit`. Process 1: a turn that calls the tool `workspace_info` of the hub entry `pitwall` (a stand-in server) and one tool of the owner's own MCP server `node_repl`; an elicitation and a command approval are answered with accept. Process 2: `thread/resume` with `excludeTurns: true`, `cwd`, `model`, `approvalPolicy` and `developerInstructions`, then a turn that asks for the result of the first. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "asked": "the same process flags as `profile-commit`. Process 1: a turn that calls the tool `workspace_info` of the hub entry `bastion` (a stand-in server) and one tool of the owner's own MCP server `node_repl`; an elicitation and a command approval are answered with accept. Process 2: `thread/resume` with `excludeTurns: true`, `cwd`, `model`, `approvalPolicy` and `developerInstructions`, then a turn that asks for the result of the first. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
  "argv": [
   "codex",
   "app-server",
@@ -15,17 +15,17 @@
   "-c",
   "features.multi_agent=false",
   "-c",
-  "permissions.pitwall.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/worktrees/wt\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/worktrees/wt/commondir\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/worktrees/wt/gitdir\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/worktrees/wt/hooks\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/objects\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/refs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/refs/pitwall\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/logs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/packed-refs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/packed-refs.lock\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/packed-refs.new\" = \"write\"}",
+  "permissions.bastion.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/worktrees/wt\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/worktrees/wt/commondir\" = \"read\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/worktrees/wt/gitdir\" = \"read\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/worktrees/wt/hooks\" = \"read\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/objects\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/refs\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/refs/bastion\" = \"read\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/logs\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/packed-refs\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/packed-refs.lock\" = \"write\", \"/Users/owner/bastion-build/p5-turns/hub-resume/repo/.git/packed-refs.new\" = \"write\"}",
   "-c",
-  "permissions.pitwall.network.enabled=false",
+  "permissions.bastion.network.enabled=false",
   "-c",
-  "default_permissions=\"pitwall\"",
+  "default_permissions=\"bastion\"",
   "-c",
-  "mcp_servers.pitwall.command=\"python3\"",
+  "mcp_servers.bastion.command=\"python3\"",
   "-c",
-  "mcp_servers.pitwall.args=[\"/Users/owner/pitwall-build/p5-turns/hub-resume/../hub_stand_in.py\", \"--chat\", \"recording\"]"
+  "mcp_servers.bastion.args=[\"/Users/owner/bastion-build/p5-turns/hub-resume/../hub_stand_in.py\", \"--chat\", \"recording\"]"
  ],
- "work": "/Users/owner/pitwall-build/p5-turns/hub-resume",
+ "work": "/Users/owner/bastion-build/p5-turns/hub-resume",
  "ok": true,
  "failed_step": null,
  "error": null,

@@ -1,4 +1,4 @@
-{"t":0.523,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"pitwall-recorder\",\"title\":\"Pitwall recorder\",\"version\":\"0.1\"}}}"}
+{"t":0.523,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"bastion-recorder\",\"title\":\"Bastion recorder\",\"version\":\"0.1\"}}}"}
 {"t":1.152,"step":4,"p":1,"line":"{\"method\":\"initialized\"}"}
 {"t":1.152,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/private/tmp/pw-p5rec/commit-in-worktree/wt\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\"}}"}
 {"t":3.338,"step":7,"p":1,"line":"{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a1d05a-3fcb-7241-a2c6-16a8cadd64e0\",\"input\":[{\"type\":\"text\",\"text\":\"Create the file note.txt with the line: worktree commit test. Then run git add note.txt and git commit -m 'Add note'. Tell me the commit hash in one line.\"}],\"effort\":\"low\",\"sandboxPolicy\":{\"type\":\"workspaceWrite\",\"writableRoots\":[],\"networkAccess\":false,\"excludeSlashTmp\":true,\"excludeTmpdirEnvVar\":false}}}"}

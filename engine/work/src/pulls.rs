@@ -29,11 +29,11 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{CHECKS_MAX, PR_BODY_MAX_BYTES, PR_LIST_MAX, PR_TITLE_MAX, PUSH_TIMEOUT, TOOL_TIMEOUT};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{CheckState, ErrorCode, PullRequestState};
+use bastion_core::EngineError;
+use bastion_core::limits::{CHECKS_MAX, PR_BODY_MAX_BYTES, PR_LIST_MAX, PR_TITLE_MAX, PUSH_TIMEOUT, TOOL_TIMEOUT};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{CheckState, ErrorCode, PullRequestState};
 use serde_json::Value;
 
 use crate::git::Env;
@@ -67,7 +67,7 @@ pub const GH_FAILED: &str = "gh failed";
 
 /// The start of the name of the body file of `gh pr create`, in `tmp`. The
 /// whole name is this plus a new UUID.
-const BODY_PREFIX: &str = "pitwall-pr-";
+const BODY_PREFIX: &str = "bastion-pr-";
 
 /// `TOOL_FAILED` with one of the fixed texts.
 fn failed(text: &str) -> EngineError {

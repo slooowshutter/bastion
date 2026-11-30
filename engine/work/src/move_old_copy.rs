@@ -17,11 +17,11 @@
 
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::TOOL_TIMEOUT;
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_store::CheckpointRow;
+use bastion_core::EngineError;
+use bastion_core::limits::TOOL_TIMEOUT;
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_store::CheckpointRow;
 
 use crate::archive::{REMOVING, keep_git_parts, mark_removal};
 use crate::engine::{Engine, now_ms};
@@ -41,7 +41,7 @@ const GIT: &str = "git";
 #[cfg(test)]
 use crate::archive::{FOLDER_THERE, GIT_PARTS};
 #[cfg(test)]
-use pitwall_protocol::pb::ErrorCode;
+use bastion_protocol::pb::ErrorCode;
 #[cfg(test)]
 use std::path::PathBuf;
 
@@ -245,12 +245,12 @@ mod common;
 mod tests {
     use std::collections::BTreeMap;
 
-    use pitwall_core::Paths;
-    use pitwall_protocol::ids::new_id;
-    use pitwall_protocol::pb::command::Body;
-    use pitwall_protocol::pb::command_result::Result as Outcome;
-    use pitwall_protocol::pb::{WorkspaceState, WorkspaceStep};
-    use pitwall_store::{MoveRow, MoveRowState, MoveSide};
+    use bastion_core::Paths;
+    use bastion_protocol::ids::new_id;
+    use bastion_protocol::pb::command::Body;
+    use bastion_protocol::pb::command_result::Result as Outcome;
+    use bastion_protocol::pb::{WorkspaceState, WorkspaceStep};
+    use bastion_store::{MoveRow, MoveRowState, MoveSide};
 
     use super::common::engine_world::{EngineWorld, PATIENCE};
     use super::common::{git, write};
@@ -468,7 +468,7 @@ mod tests {
                     &self.main,
                     &[
                         "rev-parse",
-                        &format!("refs/pitwall/cp/{}/{}", self.f.workspace.workspace_id, kept[0].n)
+                        &format!("refs/bastion/cp/{}/{}", self.f.workspace.workspace_id, kept[0].n)
                     ]
                 )
                 .trim(),
@@ -485,7 +485,7 @@ mod tests {
             let old_copy = self.old_copy();
             let all = files_in(&old_copy);
             assert!(
-                all.keys().all(|path| !path.to_string_lossy().contains(".pitwall-kept-")),
+                all.keys().all(|path| !path.to_string_lossy().contains(".bastion-kept-")),
                 "nothing kept twice: {:?}",
                 all.keys()
             );
@@ -564,7 +564,7 @@ mod tests {
         o.keep().await;
         assert_eq!(std::fs::read_to_string(files.join("top.log")).expect("read"), "there before\n");
         assert_eq!(
-            std::fs::read_to_string(files.join("top.log.pitwall-kept-1")).expect("read"),
+            std::fs::read_to_string(files.join("top.log.bastion-kept-1")).expect("read"),
             "an ignored log\n"
         );
         o.w.registry.shutdown().await;
@@ -724,7 +724,7 @@ mod tests {
     /// 7.11 c: a checkpoint ref here at a number of the package, with
     /// another commit (as the checkpoint of an old copy that "Remove the
     /// half-made copy" left): step 4 keeps it under
-    /// `refs/pitwall/kept/<id>/<n>-<move_id>` before the package's comes.
+    /// `refs/bastion/kept/<id>/<n>-<move_id>` before the package's comes.
     #[tokio::test(flavor = "multi_thread")]
     async fn e809c_step_4_keeps_a_ref_that_the_package_replaces() {
         use super::common::move_world::{PERSONAL, Two, begin, carry, head_of, host_id, in_finish, move_workspace, ok, prepare, preview};
@@ -746,14 +746,14 @@ mod tests {
         assert!(checked.lacks.is_empty(), "{:?}", checked.lacks);
         let manifest = ok("prepare", prepare(&two.target, &id, &host_id(&two.source), &[], false).await);
         let main = two.source.main("alpha");
-        let name = format!("refs/pitwall/cp/{id}/{}", manifest.checkpoint_max);
+        let name = format!("refs/bastion/cp/{id}/{}", manifest.checkpoint_max);
         let planted = git(&main, &["rev-parse", "main"]).trim().to_string();
         git(&main, &["update-ref", &name, &planted]);
         let status = ok("begin", begin(&two.source, &manifest, PERSONAL, "", false).await);
         ok("carry", carry(&two.target, &two.source, &manifest, &status).await);
         ok("the send back", in_finish(&two.source, &manifest.move_id).await);
 
-        let kept = format!("refs/pitwall/kept/{id}/{}-{}", manifest.checkpoint_max, manifest.move_id);
+        let kept = format!("refs/bastion/kept/{id}/{}-{}", manifest.checkpoint_max, manifest.move_id);
         assert_eq!(git(&main, &["rev-parse", &kept]).trim(), planted, "kept");
         assert_ne!(git(&main, &["rev-parse", &name]).trim(), planted, "the package's");
         two.source.registry.shutdown().await;
@@ -768,7 +768,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn e809c_archive_refuses_a_foreign_git_folder() {
         use super::common::archive_world::{archive_body, choices, picture, preview, stored_when, work};
-        use pitwall_term::registry::Upper;
+        use bastion_term::registry::Upper;
         let mut w = EngineWorld::new("exit 1").await;
         let work = work(&w).await;
         let id = work.id().to_string();

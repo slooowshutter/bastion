@@ -238,7 +238,7 @@ function blocks(nodes: AxNode[], unmapped: string[]): Block[] {
     return out;
 }
 
-// "Big Bro 7:07:26 PM" or "Messaged Pitwall TODO 7:07:50 PM": the row's name ends with its time.
+// "Big Bro 7:07:26 PM" or "Messaged Bastion TODO 7:07:50 PM": the row's name ends with its time.
 const withoutTime = (name: string) => name.replace(/\s+\d{1,2}:\d{2}(:\d{2})?\s*[AP]M$/i, "").trim();
 
 function readEntries(log: AxNode, botName: string, unmapped: string[]): Entry[] {

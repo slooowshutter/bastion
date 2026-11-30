@@ -29,8 +29,8 @@
     "method": "initialize",
     "params": {
      "clientInfo": {
-      "name": "pitwall-recorder",
-      "title": "Pitwall recorder",
+      "name": "bastion-recorder",
+      "title": "Bastion recorder",
       "version": "0.1"
      }
     }

@@ -8,13 +8,13 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::{HUB_CALL_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_ARG_MAX_BYTES, SUBAGENTS_MAX};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{SessionState, ToolOrigin, ToolScope, ToolState};
+use bastion_core::limits::{HUB_CALL_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_ARG_MAX_BYTES, SUBAGENTS_MAX};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{SessionState, ToolOrigin, ToolScope, ToolState};
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, REPLAY};
 
@@ -210,7 +210,7 @@ async fn e413_allowed_tools_is_the_server() {
     // 5.4: the whole hub; no tool off and no sub-agent: the 14 arguments of e37.
     assert_eq!(args.len(), 14, "{args:?}");
     assert_eq!(args[10], "--mcp-config");
-    assert_eq!(args[12..14], ["--allowedTools", "mcp__pitwall"]);
+    assert_eq!(args[12..14], ["--allowedTools", "mcp__bastion"]);
     assert!(!args.iter().any(|arg| arg == "--disallowedTools" || arg == "--agents"), "{args:?}");
     w.stop().await;
 }
@@ -234,7 +234,7 @@ async fn e413_off_builtin_is_disallowed_at_next_start() {
     turns(&w, &chat.chat_id, 1).await;
     let first = argv(&w.starts()[0]);
     assert_eq!(first.len(), 16, "{first:?}");
-    assert_eq!(first[12..15], ["--allowedTools", "mcp__pitwall", "--disallowedTools"]);
+    assert_eq!(first[12..15], ["--allowedTools", "mcp__bastion", "--disallowedTools"]);
     assert_eq!(names(&first[15]), ["Bash", "WebSearch"]);
 
     // One more tool off: the next start has it, before `--resume` (22.5, row 6.2).
@@ -248,7 +248,7 @@ async fn e413_off_builtin_is_disallowed_at_next_start() {
     assert_eq!(starts.len(), 2);
     let second = argv(&starts[1]);
     assert_eq!(second.len(), 18, "{second:?}");
-    assert_eq!(second[12..15], ["--allowedTools", "mcp__pitwall", "--disallowedTools"]);
+    assert_eq!(second[12..15], ["--allowedTools", "mcp__bastion", "--disallowedTools"]);
     assert_eq!(names(&second[15]), ["Bash", "Read", "WebSearch"]);
     assert_eq!(second[16..18], ["--resume".to_string(), session]);
     w.stop().await;
@@ -286,7 +286,7 @@ async fn e413_agents_flag_holds_the_subagents() {
     assert_eq!(args.len(), 18, "{args:?}");
     assert_eq!(
         args[12..17],
-        ["--allowedTools", "mcp__pitwall", "--disallowedTools", "WebSearch", "--agents"]
+        ["--allowedTools", "mcp__bastion", "--disallowedTools", "WebSearch", "--agents"]
     );
     assert!(!args[17].contains('\n'), "one line: {}", args[17]);
     let agents: Value = serde_json::from_str(&args[17]).expect("the JSON of --agents");
@@ -345,7 +345,7 @@ async fn e413_tool_timeout_in_the_environment() {
     let env_file = w.top.join("env.txt");
     w.claude(&format!(
         "#!/bin/sh\ncase \" $* \" in *\" -p \"*) ;; *) env > '{env}' ;; esac\n\
-         PITWALL_FAKE_ARGV='{top}/argv.jsonl' exec python3 '{REPLAY}' --fixture text \"$@\"\n",
+         BASTION_FAKE_ARGV='{top}/argv.jsonl' exec python3 '{REPLAY}' --fixture text \"$@\"\n",
         env = env_file.display(),
         top = w.top.display(),
     ));

@@ -43,8 +43,8 @@ const everything: Item[] = [...tests, tiedFight, riviera, ...tasks, ...defaults]
 const groupOf = (item: Item): Group => (item.kind === "test" ? "test" : item.kind === "do" ? "do" : "defaults");
 const firstSentence = (text: string) => text.match(/^[^?.]*[?.]/)?.[0] ?? text;
 const sentence = (text: string) => (/[?.!]$/.test(text) ? text : `${text}.`);
-/** Every visible text says Bastion; the data of the Classic page still says Pitwall. */
-const brand = (text: string) => text.replaceAll("Pitwall", "Bastion");
+/** Every visible text says Bastion; the data of the Classic page still says Bastion. */
+const brand = (text: string) => text.replaceAll("Bastion", "Bastion");
 const proposalOf = (item: Item | undefined): Option | undefined => (item?.kind === "decide" ? item.options.find((option) => option.proposed) : undefined);
 const doneWords = (item: Done) => (item.by === "you" ? `${item.how}, by you at ${fmt.clock(item.at)}` : item.by === "engine" ? `Closed by the engine at ${fmt.clock(item.at)}: ${item.how.toLowerCase()}` : `Merged by Chief at ${fmt.clock(item.at)}: ${item.how.toLowerCase()}`);
 

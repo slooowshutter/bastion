@@ -1,0 +1,170 @@
+import BastionKit
+import SwiftUI
+
+// Card A1001. What the root builds for the Ideas tab: its parts at the
+// launch, its values from the store and the talk, and its actions. Card
+// A1101: the talks, the voice settings, and a Talk that waits for its host.
+// Card A1501 (CONTRACTS-15.md 4.5, 4.7): the shared inbox at the start, the
+// host records for the share extension, and the photos of the rows. Card
+// A1803 (CONTRACTS-18.md 7): the posts of X, Build it and Asks of that host.
+
+extension PhoneRoot {
+    /// An idea that is in no list any more.
+    static let ideaGone = "This idea is not on this phone any more. Pull the list of ideas to refresh it."
+
+    /// The store of the ideas, on `ideas-pending.json` of `folder` and the
+    /// first record of `model`, and the talk on it with the voice settings
+    /// of that host. Each time the connection of that record becomes ready,
+    /// the pending file goes out, the lists are asked again and the
+    /// settings are read (CONTRACTS-11.md 7.5). Card A1501: the store
+    /// takes what the share extension left before anything else (4.7), and
+    /// each change of the host records is copied for the extension
+    /// (`SharedHosts`), in the shared folder of `shared` (the App Group).
+    /// Card A1803: `xFetch` reads X's addresses (the fixture's own pictures).
+    static func ideasParts(
+        model: PhoneModel, folder: PhoneFolder, shared: SharedFolder? = SharedFolder.standard(),
+        xFetch: @escaping @Sendable (URL) async throws -> Data = XStore.download
+    ) -> (IdeasStore, VoiceTalk) {
+        let host = IdeasHost.firstRecord(of: model)
+        let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: host, inbox: shared?.inbox, x: XStore(host: host, fetch: xFetch))
+        ideas.takeShared()
+        if let hosts = shared?.hosts {
+            model.recordsChanged = { records in
+                do {
+                    try hosts.write(records)
+                } catch {
+                    ideasLog.error("the host records cannot be shared with the extension: \(String(describing: error), privacy: .public)")
+                }
+            }
+        }
+        let talk = VoiceTalk(store: ideas)
+        model.ideasReady = { [weak model, weak ideas, weak talk] recordID in
+            guard recordID == model?.hosts.first?.id else { return }
+            ideas?.connected()
+            if let settings = talk?.settings { Task { await settings.connected() } }
+        }
+        return (ideas, talk)
+    }
+
+    /// The values of the Ideas tab: every idea, newest first, in its
+    /// section, the talks, the pill of the first record (no color while it
+    /// shows a row), the notes of the lists, the talk and the voice settings.
+    /// Card A1501: the first photo of each row, from `pictures` when given.
+    /// Card A1803: the posts, the line of the sync, the asks and Build it.
+    static func ideasValues(ideas: IdeasStore, talk: VoiceTalk, hosts: [PhoneHost], now: Date, pictures: IdeaPhotoCache? = nil) -> IdeasValues {
+        let first = hosts.first
+        let ready = ideas.hostReady
+        let settings = talk.settings.settings
+        let all = ideas.all
+        let tiles = thumbs(of: all, pictures: pictures)
+        var values = IdeasValues(
+            host: first.map { machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: PhoneTheme.Color.mute),
+            hostMuted: first?.row != nil,
+            sections: IdeasScreen.sections(
+                all, pending: Set(ideas.pending.map(\.ideaID)), now: now,
+                tile: { tiles[$0.photoID] ?? IdeaPhotoTile(id: $0.photoID, width: $0.width, height: $0.height) }),
+            note: IdeasScreen.note(list: ideas.list, hostReady: ready, hostName: ideas.hostName),
+            talk: IdeasTalkValues(
+                phase: talk.phase, lines: talk.transcript, end: talk.end, title: talk.phase == .idle ? nil : talk.title,
+                resumable: talk.resumable && talk.talkID != nil, host: ideas.hostName, unavailable: talkUnavailable(first)),
+            voice: IdeasVoiceValues(voiceName: settings.voiceName, music: settings.music),
+            talks: TalksPage.sections(ideas.talks, now: now),
+            talksNote: IdeasScreen.note(list: ideas.talksList, hostReady: ready, hostName: ideas.hostName),
+            stale: !ready && (ideas.list == .loaded || ideas.talksList == .loaded))
+        ideas.x.fill(&values, now: now)
+        return values
+    }
+
+    /// The first photo of each idea at the size of a row, as `pictures` has it.
+    static func thumbs(of ideas: [PhoneIdea], pictures: IdeaPhotoCache?) -> [String: IdeaPhotoTile] {
+        guard let pictures else { return [:] }
+        var tiles: [String: IdeaPhotoTile] = [:]
+        for photo in ideas.compactMap(\.photos.first) { tiles[photo.photoID] = pictures.tile(photo, .thumb) }
+        return tiles
+    }
+
+    /// "Talk needs charlot. <the line of the Workspaces tab for it>" while
+    /// the connection of the ideas host is not ready (CONTRACTS-11.md 7.3);
+    /// nil while it is.
+    static func talkUnavailable(_ host: PhoneHost?) -> String? {
+        guard let host, host.state != .ready else { return nil }
+        let name = host.record.name.isEmpty ? "your Mac" : host.record.name
+        let reason: String
+        if let row = hostRow(of: host) {
+            reason = PairingTexts.hostText(row.row, name: row.name)
+        } else if host.state == .connecting || host.state == .handshaking {
+            reason = "Connecting to \(name)…"
+        } else {
+            reason = "\(name) is not connected."
+        }
+        return "Talk needs \(name). \(reason)"
+    }
+
+    /// The actions of the Ideas tab: Talk, Stop and Resume on the talk,
+    /// Return in the field saves a typed idea, a row opens its idea or its
+    /// talk, the row of the voice settings opens the sheet. Card A1803: a
+    /// post's row opens it, a started ask opens its workspace.
+    static func ideasActions(
+        ideas: IdeasStore, talk: VoiceTalk, open: @escaping @MainActor @Sendable (String) -> Void,
+        openTalk: @escaping @MainActor @Sendable (String) -> Void = { _ in }, voice: @escaping @MainActor @Sendable () -> Void = {},
+        compose: @escaping @MainActor @Sendable (String) -> Void = { _ in },
+        loadPhoto: @escaping @MainActor @Sendable (String) async -> Void = { _ in },
+        openPost: @escaping @MainActor @Sendable (String) -> Void = { _ in }, openAsk: @escaping @MainActor @Sendable (String) -> Void = { _ in }
+    ) -> IdeasActions {
+        var actions = IdeasActions(
+            talk: { talk.start() },
+            stop: { talk.stop() },
+            save: { text in
+                guard let idea = PhoneIdea.typed(text, id: BastionID.make(), now: Date()) else { return false }
+                ideas.save(idea)
+                return true
+            },
+            open: open,
+            refresh: { await ideas.refreshAll() },
+            resume: { resumeLast(talk: talk, ideas: ideas) },
+            openTalk: openTalk,
+            voice: voice,
+            compose: compose,
+            loadPhoto: loadPhoto, openPost: openPost, openAsk: openAsk)
+        ideas.x.fill(&actions)
+        return actions
+    }
+
+    /// Resume under the end line: the talk that just ended, with its title
+    /// when the list knows it.
+    static func resumeLast(talk: VoiceTalk, ideas: IdeasStore) {
+        guard let talkID = talk.talkID else { return }
+        let title = talk.title ?? ideas.talks.first { $0.talkID == talkID }?.title ?? ""
+        talk.resume(talkID: talkID, title: title)
+    }
+
+    /// Whether Resume of a talk screen can run now.
+    static func talkResume(ideas: IdeasStore, talk: VoiceTalk) -> TalkResume {
+        if talk.isRunning { return .talking }
+        return ideas.hostReady ? .ready : .needsHost(ideas.hostName)
+    }
+
+    /// What the Voice sheet shows, from the settings of the host.
+    static func voiceSheetValues(talk: VoiceTalk, ideas: IdeasStore) -> VoiceSheetValues {
+        let store = talk.settings
+        return VoiceSheetValues(
+            music: store.settings.music, voiceID: store.settings.voiceID, voiceName: store.settings.voiceName, voices: store.voices,
+            list: store.voicesList, ready: ideas.hostReady, host: ideas.hostName, failure: store.failure)
+    }
+
+    static func voiceSheetActions(talk: VoiceTalk) -> VoiceSheetActions {
+        let store = talk.settings
+        return VoiceSheetActions(
+            music: { store.setMusic($0) }, choose: { store.choose($0) }, load: { await store.loadVoices() }, closed: { store.stopPreview() })
+    }
+}
+
+extension View {
+    /// One tab of the root: on screen, or kept alive out of sight, with no
+    /// touch and no VoiceOver.
+    func phoneTab(shown: Bool) -> some View {
+        opacity(shown ? 1 : 0)
+            .allowsHitTesting(shown)
+            .accessibilityHidden(!shown)
+    }
+}

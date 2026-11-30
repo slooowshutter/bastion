@@ -23,7 +23,7 @@
   "git config user.email recorder@example.com",
   "git config user.name Recorder",
   "echo .pw-recorder > .gitignore",
-  "echo 'A temp repository of the Pitwall recorder.' > README.md",
+  "echo 'A temp repository of the Bastion recorder.' > README.md",
   "git add -A",
   "git commit -q -m first"
  ],
@@ -37,8 +37,8 @@
     "method": "initialize",
     "params": {
      "clientInfo": {
-      "name": "pitwall-recorder",
-      "title": "Pitwall recorder",
+      "name": "bastion-recorder",
+      "title": "Bastion recorder",
       "version": "0.1"
      }
     }

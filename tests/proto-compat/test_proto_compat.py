@@ -31,10 +31,10 @@ def _script():
 
 SCRIPT = _script()
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "protocol", "v1")
-FROZEN = os.path.join(FIXTURES, "pitwall.proto")
+FROZEN = os.path.join(FIXTURES, "bastion.proto")
 SESSION = os.path.join(FIXTURES, "session.jsonl")
 PATCH = os.path.join(ROOT, "tasks", "C7-proto.patch")
-NEW_PROTO = os.path.join(ROOT, "proto", "pitwall", "v1", "pitwall.proto")
+NEW_PROTO = os.path.join(ROOT, "proto", "bastion", "v1", "bastion.proto")
 
 
 def run(*args):
@@ -204,14 +204,14 @@ def test_breaking_patch_is_additive():
     with tempfile.TemporaryDirectory() as tmp:
         # The patch of C7 is made on the frozen schema of version 1, so a
         # later part that adds to proto/ cannot break this test.
-        os.makedirs(os.path.join(tmp, "proto", "pitwall", "v1"))
-        shutil.copyfile(FROZEN, os.path.join(tmp, "proto", "pitwall", "v1", "pitwall.proto"))
+        os.makedirs(os.path.join(tmp, "proto", "bastion", "v1"))
+        shutil.copyfile(FROZEN, os.path.join(tmp, "proto", "bastion", "v1", "bastion.proto"))
         with open(PATCH, encoding="utf-8") as handle:
             patched = subprocess.run(
                 ["patch", "-p1", "-d", tmp], stdin=handle,
                 capture_output=True, text=True)
         assert patched.returncode == 0, patched.stdout + patched.stderr
-        new = os.path.join(tmp, "proto", "pitwall", "v1", "pitwall.proto")
+        new = os.path.join(tmp, "proto", "bastion", "v1", "bastion.proto")
         result = run("breaking", "--old", FROZEN, "--new", new)
         assert result.returncode == 0, result.stderr
 
@@ -271,14 +271,14 @@ BREAKS = [
      "enum value RejectCode.2 changed name from REJECT_CODE_REVOKED "
      "to REJECT_CODE_REMOVED"),
     ("package changed",
-     [("package pitwall.v1;", "package pitwall.v2;")],
-     "package changed from pitwall.v1 to pitwall.v2"),
+     [("package bastion.v1;", "package bastion.v2;")],
+     "package changed from bastion.v1 to bastion.v2"),
     ("file option changed",
-     [('option swift_prefix = "PW";', 'option swift_prefix = "PX";')],
+     [('option swift_prefix = "BN";', 'option swift_prefix = "PX";')],
      "file option"),
     ("file option added",
-     [('option swift_prefix = "PW";',
-       'option swift_prefix = "PW";\noption java_package = "x";')],
+     [('option swift_prefix = "BN";',
+       'option swift_prefix = "BN";\noption java_package = "x";')],
      "file option"),
 ]
 

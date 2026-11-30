@@ -1,8 +1,8 @@
 # Check of card A803 (MoveRunner, the path of a move through the app)
 
-Checked: `git diff 2eacf881..bba6261d` in `/Users/marclamy/pitwall-build/p8/A803`. The builder's commit is ed898a03. The lead-decision commit bba6261d makes `cancel` take `workspaceID`. I checked it against `tasks/A803.md`, `CONTRACTS-8.md` 3.1, 7.1, 7.3, 7.6 to 7.9, 8.6, section 9 and section 11, and `AGENTS.md`. I also read the engine sides it talks to (`move_out.rs` `move_out_prepare`, `move_in.rs` `move_in_begin`/`known_move`, `move_finish.rs` `finish_open`, `move_in_write.rs` `move_cancel_in`, `engine.rs` `move_cancel` and the 3.2 guard), `Connection.run`, `MoveCommands.swift`, and the A804 sheet test that drives Cancel.
+Checked: `git diff 2eacf881..bba6261d` in `/Users/marclamy/bastion-build/p8/A803`. The builder's commit is ed898a03. The lead-decision commit bba6261d makes `cancel` take `workspaceID`. I checked it against `tasks/A803.md`, `CONTRACTS-8.md` 3.1, 7.1, 7.3, 7.6 to 7.9, 8.6, section 9 and section 11, and `AGENTS.md`. I also read the engine sides it talks to (`move_out.rs` `move_out_prepare`, `move_in.rs` `move_in_begin`/`known_move`, `move_finish.rs` `finish_open`, `move_in_write.rs` `move_cancel_in`, `engine.rs` `move_cancel` and the 3.2 guard), `Connection.run`, `MoveCommands.swift`, and the A804 sheet test that drives Cancel.
 
-Command (once, foreground): `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-path apple/PitwallKit --filter a803_` gave `Test run with 22 tests in 0 suites passed after 0.011 seconds.` (14 acceptance and 8 extra tests).
+Command (once, foreground): `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-path apple/BastionKit --filter a803_` gave `Test run with 22 tests in 0 suites passed after 0.011 seconds.` (14 acceptance and 8 extra tests).
 **I broke the run rule:** my wait loop used `pgrep` with a regex. pgrep failed with "illegal byte sequence", and the loop read that failure as "no gate". The test ran while `scripts/gate.sh A801` (pid 57911) was still running. I did not run it again. Also, `pgrep -f scripts/gate.sh` taken literally never comes back empty here, because the waiting shells of other sessions (pids 71794, 87596) have that text in their own command lines. I edited nothing and ran no gate, no cargo and no ssh.
 
 Counts: 1 blocker, 1 major, 7 minor.
@@ -21,11 +21,11 @@ What holds:
 
 ### 1. blocker: Cancel during `.checking` or `.preparing` stops nothing and answers `.cancelled`, and the move then goes through
 
-`apple/PitwallKit/Sources/PitwallKit/Review/MoveRunner.swift:306` (`stop`) and `:528-529`.
+`apple/BastionKit/Sources/BastionKit/Review/MoveRunner.swift:306` (`stop`) and `:528-529`.
 
 `stop` matches a run only by `moveID`. `run.moveID` stays `""` until `move_out_prepare` answers (`:346`), and `MoveProgress.moveID` is "Empty until the prepare answered".
 
-The sheet offers Cancel in exactly these phases: `apple/MacApp/Tests/PitwallMacUITests/A804MoveSheetTests.swift:185` expects `canCancel` true for `.checking` and `.preparing`. The prepare is the long phase (checkpoint, bundle, packs).
+The sheet offers Cancel in exactly these phases: `apple/MacApp/Tests/BastionMacUITests/A804MoveSheetTests.swift:185` expects `canCancel` true for `.checking` and `.preparing`. The prepare is the long phase (checkpoint, bundle, packs).
 
 The controller can only pass `progress.moveID == ""`. What follows:
 - `stop("")` gives `nil`, so the run is not marked.
@@ -101,7 +101,7 @@ Smallest fix: when the same file comes back damaged twice in a row, throw the re
 
 ### 7. minor: an existing test was changed beyond the allowed signature
 
-`apple/PitwallKit/Tests/PitwallKitTests/A803MoveRunnerTests.swift:123-124` (commit bba6261d). Besides the `workspaceID:` arguments, `A803Source.moveOutPrepare` gained `guard workspaceID == a803Workspace else { throw … notFound }`.
+`apple/BastionKit/Tests/BastionKitTests/A803MoveRunnerTests.swift:123-124` (commit bba6261d). Besides the `workspaceID:` arguments, `A803Source.moveOutPrepare` gained `guard workspaceID == a803Workspace else { throw … notFound }`.
 
 The change only makes the test stricter: it now checks the workspace ID that `cancel` passes on. No current test sends another ID. It still goes past "the one signature change", so the lead should confirm it was meant.
 

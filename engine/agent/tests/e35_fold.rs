@@ -3,11 +3,11 @@
 //!
 //! The events are made by hand here, so that this card needs no decoder.
 
-use pitwall_agent::decode::AgentKind;
-use pitwall_agent::usage::{FoldContext, fold};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
-use pitwall_store::{LimitSampleRow, ToolCallRow, UsageTurnRow};
+use bastion_agent::decode::AgentKind;
+use bastion_agent::usage::{FoldContext, fold};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
+use bastion_store::{LimitSampleRow, ToolCallRow, UsageTurnRow};
 
 const HAIKU: &str = "claude-haiku-5-5";
 const SONNET: &str = "claude-sonnet-5-5";
@@ -450,7 +450,7 @@ fn e35_the_source_of_a_tool() {
         ("Bash", "builtin"),
         ("mcp__github__create_issue", "mcp:github"),
         ("mcp__my_server__do__one__thing", "mcp:my_server"),
-        ("mcp__pitwall-hub__list", "mcp:pitwall-hub"),
+        ("mcp__bastion-hub__list", "mcp:bastion-hub"),
         // Not of the form mcp__<server>__<tool>.
         ("mcp__solo", "builtin"),
         ("mcp____tool", "builtin"),

@@ -1,8 +1,8 @@
-import PitwallPhoneUI
+import BastionPhoneUI
 import UIKit
 
 /// The principal class of the share extension (CONTRACTS-15.md 5.1). The
-/// card and everything it does live in `PitwallPhoneUI`, so this class only
+/// card and everything it does live in `BastionPhoneUI`, so this class only
 /// hosts what `ShareExtensionEntry` gives for the request of the extension.
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {

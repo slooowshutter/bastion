@@ -16,13 +16,13 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use bastion_agent::Source;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_inventory_action::Action;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
 use common::codex_world::{CodexWorld, notices};
 use common::write;
-use pitwall_agent::Source;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_inventory_action::Action;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
 use serde_json::{Value, json};
 
 /// The notice of CONTRACTS-4.md 10.6.
@@ -149,15 +149,15 @@ async fn e1203_codex_auto_starts_beside_a_name_that_ask_cannot_turn_off() {
     c.w.engine.stop_agents().await;
 }
 
-/// In `AUTO` too, a server of the owner named `pitwall` refuses the start:
+/// In `AUTO` too, a server of the owner named `bastion` refuses the start:
 /// it would merge with the hub entry (5.8 rule 2).
 #[tokio::test(flavor = "multi_thread")]
-async fn e1203_codex_auto_refuses_an_owner_server_named_pitwall() {
+async fn e1203_codex_auto_refuses_an_owner_server_named_bastion() {
     let c = CodexWorld::new("text", &[]).await;
-    c.set("side-mode", "pitwall-server");
+    c.set("side-mode", "bastion-server");
     let chat = c.chat().await;
     c.send(&chat.chat_id, "one").await;
-    let notice = c.notice(&chat.chat_id, "is named pitwall").await;
+    let notice = c.notice(&chat.chat_id, "is named bastion").await;
     assert_eq!(notice.action, "fix_on_host");
     assert!(c.chat_starts().is_empty());
 }
@@ -251,7 +251,7 @@ for line in sys.stdin:
         emit({"id": id_, "result": {"userAgent": "stand-in"}})
     elif method in ("thread/start", "thread/resume"):
         emit({"id": id_, "result": {"thread": {"id": THREAD, "cliVersion": "0.153.4"}, "model": "gpt-5.6-luna"}})
-        emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "pitwall", "status": "ready"}})
+        emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "bastion", "status": "ready"}})
     elif method == "turn/start":
         turns += 1
         turn = "turn-%d" % turns
@@ -294,7 +294,7 @@ async fn e1203_codex_running_turn_stops_at_its_end_when_the_mode_changes() {
 
 /// The program of `opencode` in these tests. It finds the files of its
 /// test beside the root of the engine (`<top>/bin`, from
-/// `PITWALL_PROJECT_ROOT`), writes each start with its
+/// `BASTION_PROJECT_ROOT`), writes each start with its
 /// `OPENCODE_CONFIG_CONTENT` into `e1203-starts.jsonl`, answers `debug
 /// config` with the file `debug-config`, answers `debug agent <name>` as
 /// OpenCode resolves the rules of that agent (a wildcard `allow` of the
@@ -309,7 +309,7 @@ args = sys.argv[1:]
 if args[:1] == ["--version"]:
     print("1.18.28")
     sys.exit(0)
-root = os.environ.get("PITWALL_PROJECT_ROOT", "")
+root = os.environ.get("BASTION_PROJECT_ROOT", "")
 here = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(root))), "bin")
 def read(name, default=""):
     try:
@@ -651,15 +651,15 @@ async fn e1203_codex_an_allowed_project_config_does_not_turn_on_a_server_off_in_
 }
 
 /// `AUTO` (card E1203c, 9.6): the owner's own OpenCode server named
-/// `pitwall` is turned off beside the hub entry, as in `ASK`; his other
+/// `bastion` is turned off beside the hub entry, as in `ASK`; his other
 /// servers stay on.
 #[tokio::test(flavor = "multi_thread")]
-async fn e1203_opencode_auto_turns_off_an_owner_server_named_pitwall() {
+async fn e1203_opencode_auto_turns_off_an_owner_server_named_bastion() {
     let o = OpenCode::new().await;
-    o.c.set("debug-config", r#"{"mcp": {"pitwall": {}, "gitnexus": {}}, "agent": {}}"#);
+    o.c.set("debug-config", r#"{"mcp": {"bastion": {}, "gitnexus": {}}, "agent": {}}"#);
     let chat = o.chat_with_prompt().await;
     o.c.turns(&chat.chat_id, 1).await;
-    assert_eq!(o.contents()[0]["mcp"], json!({"pitwall": {"enabled": false}}));
+    assert_eq!(o.contents()[0]["mcp"], json!({"bastion": {"enabled": false}}));
     o.c.w.engine.stop_agents().await;
 }
 

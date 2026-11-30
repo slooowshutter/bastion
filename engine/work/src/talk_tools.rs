@@ -22,16 +22,16 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pitwall_agent::hub;
-use pitwall_core::limits::{
+use bastion_agent::hub;
+use bastion_core::limits::{
     IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, PROMPT_TEXT_MAX_BYTES, VOICE_WEB_SEARCH_ANSWER_MAX_BYTES, VOICE_WEB_SEARCH_TIMEOUT,
     VOICE_WEB_SEARCH_TURNS,
 };
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{WorkspaceState, WorkspaceStep};
-use pitwall_store::ProjectRow;
-use pitwall_store::ideas::FoundIdea;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{WorkspaceState, WorkspaceStep};
+use bastion_store::ProjectRow;
+use bastion_store::ideas::FoundIdea;
 use serde_json::{Map, Value};
 use tokio::io::AsyncReadExt;
 
@@ -926,13 +926,13 @@ mod tests {
     /// `git` for the to-do file.
     async fn test_engine() -> (tempfile::TempDir, Engine) {
         let dir = tempfile::Builder::new().prefix("pwev1").tempdir_in("/tmp").expect("temp dir");
-        let paths = pitwall_core::Paths::new(dir.path().join("root"));
+        let paths = bastion_core::Paths::new(dir.path().join("root"));
         std::fs::create_dir_all(dir.path().join("root/state")).expect("state");
-        let store: pitwall_store::SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open(&paths.store(), 1_000).expect("store")));
-        let mut options = pitwall_term::registry::RegistryOptions::new(paths.clone());
+        let store: bastion_store::SharedStore = Arc::new(Mutex::new(bastion_store::Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = bastion_term::registry::RegistryOptions::new(paths.clone());
         options.shell = vec!["/bin/sh".into()];
         options.store = Some(store.clone());
-        let registry = pitwall_term::registry::Registry::load(options).await.expect("the registry");
+        let registry = bastion_term::registry::Registry::load(options).await.expect("the registry");
         let engine = Engine::start(crate::engine::EngineOptions {
             paths,
             store,
@@ -1018,7 +1018,7 @@ mod tests {
         assert!(engine.talk_tool("save_feedback", &untitled, "talk-1", "phone-1").is_error);
         assert_eq!(engine.list_feedback().expect("the feedback").feedback.len(), 1);
         // FEEDBACK_PER_HOUR for one talk.
-        for _ in 1..pitwall_core::limits::FEEDBACK_PER_HOUR {
+        for _ in 1..bastion_core::limits::FEEDBACK_PER_HOUR {
             assert!(!engine.talk_tool("save_feedback", &said("error"), "talk-1", "phone-1").is_error);
         }
         let more = engine.talk_tool("save_feedback", &said("error"), "talk-1", "phone-1");
@@ -1069,7 +1069,7 @@ mod tests {
                     name: format!("Org of {name}"),
                     ..Default::default()
                 })?;
-                s.insert_project(&pitwall_store::ProjectRow {
+                s.insert_project(&bastion_store::ProjectRow {
                     project_id: new_id(),
                     name: name.into(),
                     organization_id: organization_id.clone(),
@@ -1103,7 +1103,7 @@ mod tests {
             &work,
             "# To do\n\n## 1. First\n\nWalk text.\n\n## 2. Voice agent\n\nWeb search by voice.\n",
         );
-        add_project(&engine, "Pitwall", &main, &origin);
+        add_project(&engine, "Bastion", &main, &origin);
         let call = |name: &'static str, json: Value| {
             let engine = engine.clone();
             async move { engine.talk_tool_apart(name, &arguments(json), "talk-1", None).await }
@@ -1113,12 +1113,12 @@ mod tests {
         assert_eq!((listed.is_error, listed.text.as_str()), (false, "1: First\n2: Voice agent"));
         // Within VOICE_TODO_CACHE the text read is used again.
         push_todo(&work, "# To do\n\n## 1. First\n\nNewer text.\n");
-        let read = call("read_todo", serde_json::json!({"project": "PITWALL", "section": 1})).await;
+        let read = call("read_todo", serde_json::json!({"project": "BASTION", "section": 1})).await;
         assert_eq!((read.is_error, read.text.as_str()), (false, "## 1. First\n\nWalk text."));
         let unknown = call("read_todo", serde_json::json!({"project": "Bastion", "section": "1"})).await;
         assert_eq!(
             (unknown.is_error, unknown.text.as_str()),
-            (true, "No project is named Bastion. The projects are: Pitwall.")
+            (true, "No project is named Bastion. The projects are: Bastion.")
         );
 
         // A second project with no to-do file: a name is needed only when two have one.
@@ -1213,7 +1213,7 @@ mod tests {
 
     /// The workspace that `answer` names, once its chat has a first
     /// message: the workspace and the chat.
-    async fn started(engine: &Engine, answer: &ToolAnswer) -> (pb::Workspace, pitwall_store::ChatRow) {
+    async fn started(engine: &Engine, answer: &ToolAnswer) -> (pb::Workspace, bastion_store::ChatRow) {
         assert!(!answer.is_error, "{}", answer.text);
         let name = answer
             .text
@@ -1221,7 +1221,7 @@ mod tests {
             .and_then(|rest| rest.strip_suffix(" is writing it. The PR will show on your Mac."))
             .unwrap_or_else(|| panic!("{}", answer.text))
             .to_string();
-        let find = || -> Option<(pb::Workspace, pitwall_store::ChatRow)> {
+        let find = || -> Option<(pb::Workspace, bastion_store::ChatRow)> {
             let projects = engine.store(|s| s.projects()).ok()?;
             let spaces = engine.store(|s| s.workspaces_of(&projects[0].project_id)).ok()?;
             let space = spaces.into_iter().find(|space| space.name == name)?;
@@ -1253,7 +1253,7 @@ mod tests {
         todo_project(
             &engine,
             top,
-            "Pitwall",
+            "Bastion",
             "# To do\n\n## 1. First\n\nText.\n\n## 2. Voice agent\n\n### 2.1 Search\n\nWeb.\n",
         );
         let call = |name: &'static str, json: Value| {
@@ -1304,7 +1304,7 @@ mod tests {
             ),
             (
                 call("add_todo", serde_json::json!({"project": "Bastion", "title": "t", "what": "w"})).await,
-                "No project is named Bastion. The projects are: Pitwall.",
+                "No project is named Bastion. The projects are: Bastion.",
             ),
             (
                 call("add_todo", serde_json::json!({"title": " ", "what": "w"})).await,
@@ -1330,7 +1330,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn ev2_a_change_that_fails_after_its_answer_is_on_the_feedback_page() {
-        use pitwall_protocol::pb::host_event::Event;
+        use bastion_protocol::pb::host_event::Event;
         let (_dir, engine) = test_engine().await;
         let pending = |subject: &str| talk_todo_pr::Pending {
             workspace_id: "ws-1".into(),

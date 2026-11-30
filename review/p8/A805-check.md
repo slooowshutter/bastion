@@ -6,11 +6,11 @@ What passes: only the four files of "You may change" were edited, and the header
 
 Counts: 0 blockers, 2 major, 8 minor.
 
-1. **Major.** `apple/MacApp/Sources/PitwallMacUI/Work/WorkspaceHeader.swift:369, 401, 408-419`. "Take offline" and "Send back to <host>" are on while a move runs, in a menu that AppKit shows.
+1. **Major.** `apple/MacApp/Sources/BastionMacUI/Work/WorkspaceHeader.swift:369, 401, 408-419`. "Take offline" and "Send back to <host>" are on while a move runs, in a menu that AppKit shows.
    Evidence: `add` makes `NSMenu()` with `autoenablesItems` true, and the caller's menu (card A806) is not known. Only the submenu sets `autoenablesItems = false` (line 378). With auto-enable on, `NSMenuItem.isEnabled` has no effect. AppKit enables any item whose target answers the action, and `MoveMenuTarget` answers `fire` and has no `validateMenuItem`. So `entry.isEnabled = item.isOn` is overwritten when the menu opens, and section 9 ("All are off while a move runs in the app") fails for the top-level items. The "Move to" parent has the same problem. `fire()` also never checks `isOn`. `MoveRunner` answers `busy`, so a second move does not start, but the owner still gets a sheet and a check for nothing. The tests miss this because `performActionForItem(at:)` and `isEnabled` are read without `menu.update()`.
    Fix: make `MoveMenuTarget` conform to `NSMenuItemValidation` with `func validateMenuItem(_:) -> Bool { item.isOn }`, and add `guard item.isOn else { return }` in `fire()`. Add an `a805_` test that builds the menu with `moveRuns` true, calls `menu.update()` and expects every move item off.
 
-2. **Major (look).** `apple/MacApp/Sources/PitwallMacUI/Review/OldCopyView.swift:186-188, 333-336`. Pictures `a805-sheet-old-copy.png` and `a805-sheet-half-made.png`. The sheet has the wrong height and the problem line is in the wrong place.
+2. **Major (look).** `apple/MacApp/Sources/BastionMacUI/Review/OldCopyView.swift:186-188, 333-336`. Pictures `a805-sheet-old-copy.png` and `a805-sheet-half-made.png`. The sheet has the wrong height and the problem line is in the wrong place.
    Evidence: the sheet is a fixed 440×360, while `DeleteWorkspaceSheet` is 440×280. In the first state and in the half-made sheet, about 130 pt of empty space sits between the field and the buttons. The problem line ("this workspace is moving") is pinned just above the buttons, far from the field it concerns. `DeleteWorkspaceSheet` puts it `gap` under the field. The fixed height also does not grow with the text: a long host name (four lines of body text) or a three-line second text pushes the second field into the problem line at `buttonsY - gap - textLineHeight`.
    Fix: lay the problem out `gap` under the last field, as `DeleteWorkspaceSheet` does. Make `size` 440×280. Override `intrinsicContentSize` (or set the frame height in `refresh`) to the height the content needs, so the sheet grows only when the second text and field show. Shoot the pictures again.
 
@@ -35,7 +35,7 @@ Counts: 0 blockers, 2 major, 8 minor.
    Evidence: each `.typed` that the model echoes back changes `model.typed`, so `didSet` sets `nameField.stringValue` while the field is being edited. That replaces the editor's text and likely moves the caret to the end, so typing in the middle of the name jumps. `DeleteWorkspaceSheet` never writes its field from the model.
    Fix: write only when `nameField.stringValue != model.typed`, and the same for `againField`.
 
-9. **Minor (tests).** `apple/MacApp/Tests/PitwallMacUITests/A805ExtraTests.swift`.
+9. **Minor (tests).** `apple/MacApp/Tests/BastionMacUITests/A805ExtraTests.swift`.
    Evidence: no test checks that an off item cannot be picked from the menu as AppKit shows it (finding 1). None checks that `typedAgain` equal to the name, with no refusal first, leaves `evenIfChanged` false, or that a second refusal clears a stale `typedAgain`.
    Fix: add those three tests.
 

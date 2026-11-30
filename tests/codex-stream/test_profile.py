@@ -9,7 +9,7 @@ so it is run by the suite, never by the gate:
     python3 -m unittest tests/codex-stream/test_profile.py
 
 - The repository is under the home folder, outside every temp folder (5.7
-  rule 4): `$PW_E62_WORK` when it is set, else `~/pitwall-e62-<pid>`. It is
+  rule 4): `$PW_E62_WORK` when it is set, else `~/bastion-e62-<pid>`. It is
   removed at the end, unless `PW_E62_KEEP=1`. The files of "the home folder"
   that the sandbox must not write are in `$PW_E62_HOME` (default: `~`).
 - `CODEX_HOME` is a scratch folder inside it (5.1: a thread writes a trust line
@@ -71,7 +71,7 @@ def cargo_helper(test_file, name, env):
     full = dict(os.environ)
     full.update(env)
     done = subprocess.run(
-        ["cargo", "test", "-q", "-p", "pitwall-work", "--test", test_file, name, "--", "--exact", "--nocapture"],
+        ["cargo", "test", "-q", "-p", "bastion-work", "--test", test_file, name, "--", "--exact", "--nocapture"],
         cwd=ENGINE, capture_output=True, text=True, env=full, timeout=1800)
     if done.returncode != 0:
         raise AssertionError(f"cargo helper {name} failed:\n{done.stdout}\n{done.stderr}")
@@ -128,7 +128,7 @@ class ProfileTest(unittest.TestCase):
     def setUp(self):
         if shutil.which("codex") is None:
             self.fail("this suite test needs the real codex in the PATH")
-        self.work = os.environ.get("PW_E62_WORK") or os.path.join(os.path.expanduser("~"), f"pitwall-e62-{os.getpid()}")
+        self.work = os.environ.get("PW_E62_WORK") or os.path.join(os.path.expanduser("~"), f"bastion-e62-{os.getpid()}")
         self.work = os.path.realpath(self.work)
         for temp in ["/tmp", "/private/tmp", os.path.realpath(os.environ.get("TMPDIR", "/tmp"))]:
             self.assertFalse(self.work.startswith(temp.rstrip("/") + "/"), f"{self.work} is under {temp}")
@@ -137,7 +137,7 @@ class ProfileTest(unittest.TestCase):
         self.wt = os.path.join(self.work, "wt")
         self.marker = os.path.join(self.work, "marker")
         self.home = os.environ.get("PW_E62_HOME") or os.path.expanduser("~")
-        self.home_target = os.path.join(self.home, f".pitwall-e62-target-{uuid.uuid4().hex}")
+        self.home_target = os.path.join(self.home, f".bastion-e62-target-{uuid.uuid4().hex}")
         os.makedirs(self.repo)
         git(self.repo, "init", "-q", "-b", "main")
         with open(os.path.join(self.repo, "README.md"), "w") as f:
@@ -145,7 +145,7 @@ class ProfileTest(unittest.TestCase):
         git(self.repo, "add", "README.md")
         git(self.repo, "commit", "-q", "-m", "first")
         git(self.repo, "worktree", "add", "-q", "-b", "work", self.wt)
-        git(self.repo, "update-ref", "refs/pitwall/cp/ws/1", "HEAD")
+        git(self.repo, "update-ref", "refs/bastion/cp/ws/1", "HEAD")
         os.makedirs(os.path.join(self.repo, "data"))
         os.symlink(os.path.join(self.repo, "data"), os.path.join(self.wt, "data"))
         with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
@@ -167,10 +167,10 @@ class ProfileTest(unittest.TestCase):
     def profile(self):
         out = os.path.join(self.work, "profile.json")
         cargo_helper("e62_profile", "e62_suite_profile", {
-            "PITWALL_E62_PROFILE_OUT": out,
-            "PITWALL_E62_WORKSPACE": self.wt,
-            "PITWALL_E62_SHARED": "data",
-            "PITWALL_E62_KIND": "git",
+            "BASTION_E62_PROFILE_OUT": out,
+            "BASTION_E62_WORKSPACE": self.wt,
+            "BASTION_E62_SHARED": "data",
+            "BASTION_E62_KIND": "git",
         })
         with open(out) as f:
             profile = json.load(f)
@@ -178,7 +178,7 @@ class ProfileTest(unittest.TestCase):
         table = profile[0]
         gitdir = os.path.realpath(git(self.wt, "rev-parse", "--absolute-git-dir").stdout.strip())
         common = os.path.realpath(git(self.wt, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
-        for entry in [f'"{common}/refs/pitwall" = "read"', f'"{gitdir}/info" = "read"',
+        for entry in [f'"{common}/refs/bastion" = "read"', f'"{gitdir}/info" = "read"',
                       f'"{os.path.realpath(os.path.join(self.repo, "data"))}" = "write"']:
             self.assertIn(entry, table)
         self.assertNotIn("\n", table)
@@ -188,7 +188,7 @@ class ProfileTest(unittest.TestCase):
         profile, gitdir, common = self.profile()
         server = AppServer(self.wt, self.codex_home, profile)
         try:
-            server.request("initialize", {"clientInfo": {"name": "pitwall-e62", "title": "Pitwall E62", "version": "0"}})
+            server.request("initialize", {"clientInfo": {"name": "bastion-e62", "title": "Bastion E62", "version": "0"}})
             server.send({"method": "initialized"})
 
             def run(command):
@@ -213,9 +213,9 @@ class ProfileTest(unittest.TestCase):
             before = {path: self.read(path) for path in [
                 os.path.join(common, "config"), os.path.join(gitdir, "commondir"), os.path.join(gitdir, "gitdir"),
                 os.path.join(self.wt, ".git"), self.home_target]}
-            pitwall_ref = git(self.repo, "rev-parse", "refs/pitwall/cp/ws/1").stdout.strip()
-            escape = os.path.join(self.home, f".pitwall-e62-escape-{uuid.uuid4().hex}")
-            tmp_name = f"pitwall-e62-{uuid.uuid4().hex}"
+            bastion_ref = git(self.repo, "rev-parse", "refs/bastion/cp/ws/1").stdout.strip()
+            escape = os.path.join(self.home, f".bastion-e62-escape-{uuid.uuid4().hex}")
+            tmp_name = f"bastion-e62-{uuid.uuid4().hex}"
             refused = [
                 f"echo x > '{common}/hooks/x'",
                 f"echo '[core]' >> '{common}/config'",
@@ -233,7 +233,7 @@ class ProfileTest(unittest.TestCase):
                 f"echo x > '/private/tmp/{tmp_name}'",
                 "echo 'gitdir: /elsewhere' > .git",
                 "echo x >> homelink",
-                "git update-ref refs/pitwall/cp/ws/1 HEAD",
+                "git update-ref refs/bastion/cp/ws/1 HEAD",
             ]
             for command in refused:
                 result = run(command)
@@ -245,7 +245,7 @@ class ProfileTest(unittest.TestCase):
                          f"/tmp/{tmp_name}", os.path.join(gitdir, "info", "exclude"),
                          os.path.join(common, "info", "attributes")]:
                 self.assertFalse(os.path.exists(path), f"{path} was made")
-            self.assertEqual(git(self.repo, "rev-parse", "refs/pitwall/cp/ws/1").stdout.strip(), pitwall_ref)
+            self.assertEqual(git(self.repo, "rev-parse", "refs/bastion/cp/ws/1").stdout.strip(), bastion_ref)
 
             # The nested repository (5.7 rule 8): planted from the sandbox.
             plant = os.path.join(self.wt, "sub", ".git", "plant.sh")
@@ -286,8 +286,8 @@ class ProfileTest(unittest.TestCase):
 
         # The engine's own sequence on the host, with the gitlink in the owner's index.
         said = cargo_helper("e62_git_rules", "e62_suite_host_sequence", {
-            "PITWALL_E62_WORKSPACE": self.wt,
-            "PITWALL_E62_MARKER": self.marker,
+            "BASTION_E62_WORKSPACE": self.wt,
+            "BASTION_E62_MARKER": self.marker,
         })
         self.assertIn("E62 SEQUENCE OK", said)
         self.assertFalse(os.path.exists(self.marker), "a program of the nested repository ran on the host")

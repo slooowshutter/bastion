@@ -1,6 +1,6 @@
 //! Card E1802. Build it and Asks (CONTRACTS-18.md section 5): a post or an
 //! idea becomes a workspace, its `.context/` files, an agent and its first
-//! message; every such ask is listed. The table is `pitwall_store::asks`.
+//! message; every such ask is listed. The table is `bastion_store::asks`.
 //!
 //! `start_build` checks the command, stores the ask `starting` and answers.
 //! The rest runs in a task of the engine, so it goes on when the device goes
@@ -32,18 +32,18 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{BUILD_NOTE_MAX_BYTES, BUILD_READY_WAIT, CHAT_TITLE_MAX};
-use pitwall_net::devices::DeviceStore;
-use pitwall_protocol::ids::{is_lower_uuid, new_id};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_protocol::pb::start_build::Source as Asked;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState};
-use pitwall_store::SharedStore;
-use pitwall_store::asks::{BuildMedium, BuildPost};
-use pitwall_term::registry::Caller;
+use bastion_core::EngineError;
+use bastion_core::limits::{BUILD_NOTE_MAX_BYTES, BUILD_READY_WAIT, CHAT_TITLE_MAX};
+use bastion_net::devices::DeviceStore;
+use bastion_protocol::ids::{is_lower_uuid, new_id};
+use bastion_protocol::pb;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::prompt_block::Block;
+use bastion_protocol::pb::start_build::Source as Asked;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState};
+use bastion_store::SharedStore;
+use bastion_store::asks::{BuildMedium, BuildPost};
+use bastion_term::registry::Caller;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use serde_json::Value;
@@ -948,9 +948,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Instant;
 
-    use pitwall_core::Paths;
-    use pitwall_store::{ProjectRow, Store};
-    use pitwall_term::registry::{Registry, RegistryOptions};
+    use bastion_core::Paths;
+    use bastion_store::{ProjectRow, Store};
+    use bastion_term::registry::{Registry, RegistryOptions};
     use serde_json::json;
 
     use super::*;

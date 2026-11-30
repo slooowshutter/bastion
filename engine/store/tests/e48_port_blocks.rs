@@ -4,16 +4,16 @@
 
 use std::collections::HashSet;
 
-use pitwall_core::limits::{PORT_BLOCK, PORT_FIRST, PORT_LAST};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_store::{Store, StoreError};
+use bastion_core::limits::{PORT_BLOCK, PORT_FIRST, PORT_LAST};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_store::{Store, StoreError};
 
 /// A store in a file with one project (as `e17_workspaces.rs` makes it),
 /// and a way to add a workspace to it.
 fn store() -> ((tempfile::TempDir, Store), impl Fn(&Store) -> String) {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let store = Store::open(&path, 1_000).expect("open");
     let project_id = new_id();
     let sql = format!(

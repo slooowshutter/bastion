@@ -61,7 +61,7 @@ export const useUrgentCount = () =>
 
 // Actions ------------------------------------------------------------------------------------------------------------
 
-const nextPr: Record<string, number> = { pitwall: 92, fitfight: 319, "voice-agent": 65, blend: 88, pitlane: 23 };
+const nextPr: Record<string, number> = { bastion: 92, fitfight: 319, "voice-agent": 65, blend: 88, pitlane: 23 };
 const projectName = (id: string) => watched.find((project) => project.id === id)?.name ?? id;
 
 /** A workspace per project with the update, the gate run, and a draft PR. An update that closes other alerts takes them along. */

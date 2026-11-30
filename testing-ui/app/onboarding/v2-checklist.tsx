@@ -23,7 +23,7 @@ export default function Checklist({ flow, act }: { flow: Flow; act: Actions }) {
             <header className="relative flex h-11 shrink-0 items-center gap-3 pl-5 pr-3">
                 <Lights />
                 <h1 className="ml-3 text-[14px] font-semibold tracking-[-0.01em]" style={{ color: o.text }}>
-                    Pitwall
+                    Bastion
                 </h1>
                 <span className="absolute left-1/2 top-1/2 flex h-7 w-[min(400px,30vw)] -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-lg pl-2.5 pr-1.5 text-[12.5px]" style={{ background: o.tint, color: o.mute }}>
                     <Search size={13} strokeWidth={stroke} className="shrink-0" />
@@ -69,7 +69,7 @@ function TabBar() {
                     color: o.text,
                 }}
             >
-                <AgentMark seed="pitwall" size={15} tile={false} />
+                <AgentMark seed="bastion" size={15} tile={false} />
                 Get started
                 <span className="ml-1 flex size-5 items-center justify-center rounded-[5px]" style={{ color: o.mute }} aria-hidden>
                     <X size={13} strokeWidth={stroke} />
@@ -97,7 +97,7 @@ function Steps({ flow, act }: { flow: Flow; act: Actions }) {
     return (
         <div className="flex min-h-0 flex-col overflow-y-auto px-8 pb-7 pt-9" style={{ boxShadow: `inset -1px 0 0 ${o.line}` }}>
             <h2 className="text-[22px] font-semibold leading-7 tracking-[-0.015em]" style={{ color: o.text }}>
-                Set up Pitwall
+                Set up Bastion
             </h2>
             <p className="mt-1 text-[13.5px]" style={{ color: o.mute }}>
                 {copy.welcome.length}

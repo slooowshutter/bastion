@@ -13,15 +13,15 @@ mod support;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event as HostEvent;
-use pitwall_protocol::pb::{ApprovalBy, ApprovalOption, ApprovalOutcome, ErrorCode, SessionState, ToolState};
-use pitwall_term::registry::{Caller, Upper};
-use pitwall_work::engine::Waits;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event as HostEvent;
+use bastion_protocol::pb::{ApprovalBy, ApprovalOption, ApprovalOutcome, ErrorCode, SessionState, ToolState};
+use bastion_term::registry::{Caller, Upper};
+use bastion_work::engine::Waits;
 use serde_json::{Value, json};
 use support::{HOLD_AGENT, P4World, PATIENCE, cancelled, device, in_turn, mcp, result_text, short_waits, stdin_log, tools_call};
 
@@ -240,7 +240,7 @@ async fn e411_allow_once_runs_the_call() {
     // The question (section 9 rule 2).
     let uuid = asked.request_id.strip_prefix("hub-").expect("the prefix hub-");
     assert!(is_uuid_v4(uuid), "{}", asked.request_id);
-    assert_eq!(asked.tool_name, "mcp__pitwall__echo__echo");
+    assert_eq!(asked.tool_name, "mcp__bastion__echo__echo");
     assert_eq!(asked.title, "echo: echo");
     assert!(
         asked.description.ends_with("Answers ok when it got the token."),

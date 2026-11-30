@@ -301,7 +301,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::*;
     use crate::FIRST_ORGANIZATION_ID;

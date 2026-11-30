@@ -3,7 +3,7 @@
 //! devices that get a push, and its payload (CONTRACTS-7.md 7.3, 7.4, 12.2,
 //! 12.3).
 //!
-//! The rows are in the SQLite store (`pitwall_store::push`), the presence in
+//! The rows are in the SQLite store (`bastion_store::push`), the presence in
 //! memory only (`PushState`). The sender to Apple is `apns::ApnsSender`
 //! (card E708); a test gives its own `PushSender`.
 //!
@@ -32,15 +32,15 @@ use std::future::Future;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{APNS_PAYLOAD_MAX_BYTES, NOTIFY_MIN_GAP, PUSH_BODY_MAX, PUSH_TITLE_MAX, PUSH_TOKEN_MAX_CHARS, PUSH_TOPIC_MAX};
-use pitwall_net::devices::{DeviceEntry, DeviceStore};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::PushTargetRow;
-use pitwall_store::push::{BadPushRow, token_in_log};
-use pitwall_store::{SharedStore, Store, StoreError};
-use pitwall_term::registry::Caller;
+use bastion_core::EngineError;
+use bastion_core::limits::{APNS_PAYLOAD_MAX_BYTES, NOTIFY_MIN_GAP, PUSH_BODY_MAX, PUSH_TITLE_MAX, PUSH_TOKEN_MAX_CHARS, PUSH_TOPIC_MAX};
+use bastion_net::devices::{DeviceEntry, DeviceStore};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::PushTargetRow;
+use bastion_store::push::{BadPushRow, token_in_log};
+use bastion_store::{SharedStore, Store, StoreError};
+use bastion_term::registry::Caller;
 
 use crate::helpers::lock;
 use crate::push::{Notification, NotifyKind};
@@ -660,8 +660,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use pitwall_net::devices::{CLI_DEVICE_ID, PairedDevice};
-    use pitwall_protocol::ids::new_id;
+    use bastion_net::devices::{CLI_DEVICE_ID, PairedDevice};
+    use bastion_protocol::ids::new_id;
 
     use super::*;
 

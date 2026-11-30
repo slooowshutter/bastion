@@ -6,8 +6,8 @@
 //! (`missing_tool`, `bad_design`, `error`; `new`, `accepted`, `dropped`);
 //! a row holds the enums. `UNSPECIFIED` is never stored.
 
-use pitwall_core::limits::{FEEDBACK_LIST_MAX, FEEDBACK_PER_HOUR};
-use pitwall_protocol::pb;
+use bastion_core::limits::{FEEDBACK_LIST_MAX, FEEDBACK_PER_HOUR};
+use bastion_protocol::pb;
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Result, Store, StoreError};

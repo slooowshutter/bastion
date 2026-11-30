@@ -14,9 +14,9 @@
 
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb;
-use pitwall_term::registry::OpenSpec;
+use bastion_core::EngineError;
+use bastion_protocol::pb;
+use bastion_term::registry::OpenSpec;
 
 use crate::agent_check::{agent_env, engine_env, is_found};
 use crate::engine::Engine;
@@ -193,9 +193,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use pitwall_core::Paths;
-    use pitwall_store::{SharedStore, Store};
-    use pitwall_term::registry::{Registry, RegistryOptions};
+    use bastion_core::Paths;
+    use bastion_store::{SharedStore, Store};
+    use bastion_term::registry::{Registry, RegistryOptions};
 
     use super::*;
     use crate::engine::EngineOptions;
@@ -332,7 +332,7 @@ mod tests {
             let store = store.lock().expect("the store");
             let mut organization = store.first_organization().expect("an organization");
             organization.accounts.push(pb::AgentAccount {
-                account_id: pitwall_protocol::ids::new_id(),
+                account_id: bastion_protocol::ids::new_id(),
                 agent: "codex".into(),
                 name: "b".into(),
             });
@@ -366,6 +366,6 @@ mod tests {
         };
         // The folder of `b`, and the terminal's own `TERM_PROGRAM`, not one
         // of the engine.
-        assert_eq!(line, format!("{} [Pitwall]", home.join(".codex-b").display()));
+        assert_eq!(line, format!("{} [Bastion]", home.join(".codex-b").display()));
     }
 }

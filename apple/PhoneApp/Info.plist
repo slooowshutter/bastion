@@ -25,7 +25,7 @@
 			<string>com.marclamy.bastion.pair</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>pitwall</string>
+				<string>bastion</string>
 			</array>
 		</dict>
 	</array>
@@ -42,7 +42,7 @@
 	<string>Bastion uses the camera to read the pairing code that your Mac shows.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Bastion listens while you talk to your voice agent.</string>
-	<key>PitwallPush</key>
+	<key>BastionPush</key>
 	<true/>
 	<key>UIBackgroundModes</key>
 	<array>

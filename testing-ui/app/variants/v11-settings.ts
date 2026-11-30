@@ -1,4 +1,4 @@
-// Every setting of Pitwall, for the Settings window and the command palette of Graphite Dock (v11).
+// Every setting of Bastion, for the Settings window and the command palette of Graphite Dock (v11).
 // Fake values: nothing here reaches an engine. The rows that change the look of v11 say so in `live`.
 
 import type { LucideIcon } from "lucide-react";
@@ -417,7 +417,7 @@ export const settings: Setting[] = [
     { id: "notify.needsYou", section: "notifications", group: "Tell me", label: "When an agent needs me", description: "A command to allow, or a question.", kind: "toggle", initial: true },
     { id: "notify.done", section: "notifications", group: "Tell me", label: "When an agent finishes", kind: "toggle", initial: true },
     { id: "notify.failed", section: "notifications", group: "Tell me", label: "When a check fails", kind: "toggle", initial: true },
-    { id: "notify.background", section: "notifications", group: "Tell me", label: "Only while Pitwall is in the background", kind: "toggle", initial: false },
+    { id: "notify.background", section: "notifications", group: "Tell me", label: "Only while Bastion is in the background", kind: "toggle", initial: false },
     {
         id: "notify.sound",
         section: "notifications",
@@ -448,12 +448,12 @@ export const settings: Setting[] = [
     { id: "project.branchPrefix", section: "projects", project: true, group: "Branches", label: "Branch prefix", kind: "text", initial: "bern/", mono: true, byRepo: { "voice-agent": "amman-v2/" } },
     { id: "project.copy", section: "projects", project: true, group: "Files", label: "Files to copy", description: "Copied from the main folder into each new workspace.", kind: "text", initial: ".env*", mono: true },
     { id: "project.shared", section: "projects", project: true, group: "Files", label: "Shared folders", description: "Linked, not copied, so every workspace sees the same files.", kind: "text", initial: "", placeholder: "None", mono: true, byRepo: { fitfight: "FitFight/Pods" } },
-    { id: "project.setup", section: "projects", project: true, group: "Setup", label: "Setup command", description: "Typed into a Setup terminal when a workspace is made.", kind: "text", initial: "pnpm install", mono: true, byRepo: { pitwall: "cargo build", "voice-agent": "uv sync" } },
+    { id: "project.setup", section: "projects", project: true, group: "Setup", label: "Setup command", description: "Typed into a Setup terminal when a workspace is made.", kind: "text", initial: "pnpm install", mono: true, byRepo: { bastion: "cargo build", "voice-agent": "uv sync" } },
     { id: "project.setupAuto", section: "projects", project: true, group: "Setup", label: "Run it by itself", description: "Off: the command waits in the Setup tab for you to press Return.", kind: "toggle", initial: false, byRepo: { fitfight: true } },
-    { id: "project.rebuildable", section: "projects", project: true, group: "Setup", label: "Rebuildable folders", description: "Left out of copies and backups, since the setup command makes them again.", kind: "text", initial: "node_modules, .next", mono: true, byRepo: { pitwall: "target", "voice-agent": ".venv" } },
-    { id: "project.run", section: "projects", project: true, group: "Run", label: "Run command", description: "The Run button of a workspace starts it, on the workspace's own port.", kind: "text", initial: "pnpm dev --port $PITWALL_PORT", mono: true, byRepo: { pitwall: "cargo run", "voice-agent": "uv run agent.py" } },
+    { id: "project.rebuildable", section: "projects", project: true, group: "Setup", label: "Rebuildable folders", description: "Left out of copies and backups, since the setup command makes them again.", kind: "text", initial: "node_modules, .next", mono: true, byRepo: { bastion: "target", "voice-agent": ".venv" } },
+    { id: "project.run", section: "projects", project: true, group: "Run", label: "Run command", description: "The Run button of a workspace starts it, on the workspace's own port.", kind: "text", initial: "pnpm dev --port $BASTION_PORT", mono: true, byRepo: { bastion: "cargo run", "voice-agent": "uv run agent.py" } },
     { id: "project.archive", section: "projects", project: true, group: "Run", label: "Archive command", description: "Runs before a workspace is archived, to stop what it started.", kind: "text", initial: "", placeholder: "None", mono: true, byRepo: { blend: "docker compose down" } },
-    { id: "project.check", section: "projects", project: true, group: "Run", label: "Check command", description: "Runs before a pull request opens. The branch is done when it passes.", kind: "text", initial: "pnpm test", mono: true, byRepo: { pitwall: "cargo test", "voice-agent": "uv run pytest" } },
+    { id: "project.check", section: "projects", project: true, group: "Run", label: "Check command", description: "Runs before a pull request opens. The branch is done when it passes.", kind: "text", initial: "pnpm test", mono: true, byRepo: { bastion: "cargo test", "voice-agent": "uv run pytest" } },
     { id: "project.preview", section: "projects", project: true, group: "Run", label: "Preview path", description: "Run opens the dev server at this path.", kind: "text", initial: "/", mono: true, byRepo: { fitfight: "/fights" } },
     { id: "project.model", section: "projects", project: true, group: "New chats", label: "Model", description: "New chats of this project start with it.", kind: "choice", initial: models[0].id, options: models.map((model) => ({ value: model.id, label: model.name, note: model.agent })) },
     { id: "project.effort", section: "projects", project: true, group: "New chats", label: "Effort", kind: "choice", initial: "Extra high", options: efforts.map((effort) => ({ value: effort, label: effort })), byRepo: { blend: "High" } },

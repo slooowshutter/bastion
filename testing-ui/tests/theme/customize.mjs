@@ -21,7 +21,7 @@ page.on("console", (message) => message.type() === "error" && !message.text().in
 await page.goto(`http://localhost:${port}/?bare`, { waitUntil: "networkidle", timeout: 120000 });
 await page.evaluate(() => {
     localStorage.clear();
-    localStorage.setItem("pitwall-themes.variant", "cursor");
+    localStorage.setItem("bastion-themes.variant", "cursor");
 });
 await page.reload({ waitUntil: "networkidle" });
 await page.waitForSelector(".dv-groupview");
@@ -149,7 +149,7 @@ await closeSettings();
 const back = await surfaces();
 check((await lines()) && back.work !== back.frame && !(await red()).includes("rgb(255, 0, 0)"), "Reset to defaults gives back the lines, the depth and the code colors");
 
-await page.evaluate(() => localStorage.setItem("pitwall-themes.variant", "graphite"));
+await page.evaluate(() => localStorage.setItem("bastion-themes.variant", "graphite"));
 await page.reload({ waitUntil: "networkidle" });
 await page.waitForSelector(".dv-groupview");
 await page.waitForTimeout(600);

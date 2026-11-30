@@ -21,10 +21,10 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
+use bastion_core::EngineError;
+use bastion_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
 
 use crate::helpers::{open_below, open_folder};
 
@@ -223,7 +223,7 @@ fn write_part(attachments: &Path, folder: &Path, part_path: &Path, complete: &Pa
 /// `clean_name(&part.name)`. The steps, in this order:
 ///
 /// 1. **The checks**, each `INVALID_ARGUMENT`, before anything on the disk:
-///    - `part.upload_id` is not a UUID v4 (`pitwall_protocol::ids::is_valid_id`).
+///    - `part.upload_id` is not a UUID v4 (`bastion_protocol::ids::is_valid_id`).
 ///    - `part.media_type` is not `<type>/<subtype>`: it must have 3 to
 ///      `MEDIA_TYPE_MAX` characters, every one printable ASCII with no space
 ///      (0x21 to 0x7E), exactly one `/`, and text at both sides of it.

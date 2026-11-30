@@ -8,13 +8,13 @@ mod support;
 use std::path::Path;
 use std::time::Instant;
 
+use bastion_core::limits::{DEBUG_FILES_KEPT, DEBUG_KEEP_DAYS, ENGINE_LOG_KEEP_MB};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
 use common::claude_world::ClaudeWorld;
 use common::codex_world::turn_completed;
-use pitwall_core::limits::{DEBUG_FILES_KEPT, DEBUG_KEEP_DAYS, ENGINE_LOG_KEEP_MB};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
 use support::{P4World, PATIENCE, app, cli};
 
 fn files_of(outcome: Result<Outcome, pb::Error>) -> pb::LogFiles {
@@ -63,9 +63,9 @@ async fn e1204_the_logs_are_the_apps_only() {
     let w = P4World::new().await;
     for body in [
         Body::ListLogFiles(pb::ListLogFiles {}),
-        action("engine_log:state/pitwalld.log", true),
+        action("engine_log:state/bastiond.log", true),
         settings(Some("debug"), &[]),
-        read("engine_log:state/pitwalld.log", 0),
+        read("engine_log:state/bastiond.log", 0),
     ] {
         let error = w.refused(&cli(), body).await;
         assert_eq!(
@@ -80,7 +80,7 @@ async fn e1204_the_list_has_every_entry_its_total_the_level_and_the_retention() 
     let w = P4World::new().await;
     let paths = w.paths();
     write(&paths.log_file(), "one line\n");
-    write(&paths.state().join("pitwalld.err.log"), "a panic\n");
+    write(&paths.state().join("bastiond.err.log"), "a panic\n");
     write(&paths.chat("c1").join("claude-1.txt"), "debug\n");
     write(&paths.chat("c1").join("000001.seg"), "journal");
     let files = list(&w).await;
@@ -123,9 +123,9 @@ async fn e1204_only_the_logs_are_cleared_and_only_debug_files_deleted() {
         ("chat_journal:state/chats/c1", true),
         ("terminal_log:state/terminals/t1", false),
         ("terminal_log:state/terminals/t1", true),
-        ("database:state/pitwall.db", false),
-        ("database:state/pitwall.db", true),
-        ("engine_log:state/pitwalld.log", false),
+        ("database:state/bastion.db", false),
+        ("database:state/bastion.db", true),
+        ("engine_log:state/bastiond.log", false),
         ("claude_debug:state/chats/c1/claude-2.txt", true),
     ] {
         let error = w.refused(&app(), action(id, clear)).await;
@@ -133,7 +133,7 @@ async fn e1204_only_the_logs_are_cleared_and_only_debug_files_deleted() {
     }
     for id in [
         "chat_journal:state/chats/../..",
-        "engine_log:../pitwalld.log",
+        "engine_log:../bastiond.log",
         "claude_debug:state/chats/c1/../../x",
     ] {
         let error = w.refused(&app(), action(id, false)).await;
@@ -149,7 +149,7 @@ async fn e1204_only_the_logs_are_cleared_and_only_debug_files_deleted() {
     );
     assert!(std::fs::metadata(paths.store()).expect("the database").len() >= db_before);
 
-    let files = files_of(w.run(action("engine_log:state/pitwalld.log", true)).await);
+    let files = files_of(w.run(action("engine_log:state/bastiond.log", true)).await);
     assert_eq!(std::fs::metadata(paths.log_file()).expect("still there").len(), 0);
     let log = files.files.iter().find(|file| file.kind == "engine_log").expect("listed");
     assert_eq!(log.size, 0);
@@ -232,16 +232,16 @@ async fn e1204_a_debug_file_is_read_redacted_and_a_log_as_it_is() {
         other => panic!("a chunk: {other:?}"),
     };
     assert_eq!((chunk.offset, chunk.data.as_slice()), (next, &text.as_bytes()[plain.len()..]));
-    let chunk = match w.run(read("engine_log:state/pitwalld.log", 3)).await {
+    let chunk = match w.run(read("engine_log:state/bastiond.log", 3)).await {
         Ok(Outcome::LogChunk(chunk)) => chunk,
         other => panic!("a chunk: {other:?}"),
     };
     assert_eq!((chunk.offset, chunk.data.as_slice(), chunk.size), (3, b"3456789".as_slice(), 10));
-    assert_eq!(chunk.id, "engine_log:state/pitwalld.log");
+    assert_eq!(chunk.id, "engine_log:state/bastiond.log");
     for (id, code) in [
         ("chat_journal:state/chats/c1", ErrorCode::FailedPrecondition),
         ("keeper_log:state/keeper.log", ErrorCode::NotFound),
-        ("claude_debug:state/chats/c1/../../pitwalld.log", ErrorCode::InvalidArgument),
+        ("claude_debug:state/chats/c1/../../bastiond.log", ErrorCode::InvalidArgument),
     ] {
         assert_eq!(w.refused(&app(), read(id, 0)).await.code, code as i32, "{id}");
     }
@@ -252,10 +252,10 @@ async fn e1204_the_retention_runs_at_the_engines_start() {
     let mut w = P4World::new().await;
     let paths = w.paths();
     files_of(w.run(settings(None, &[("engine_log", 0, 1), ("engine_out", 0, 0)])).await);
-    let line = "2026-11-22T18:43:07.773Z  INFO pitwall: a line of the engine log\n";
+    let line = "2026-11-22T18:43:07.773Z  INFO bastion: a line of the engine log\n";
     let big = line.repeat(2 * 1024 * 1024 / line.len() + 1);
     write(&paths.log_file(), &big);
-    write(&paths.state().join("pitwalld.out.log"), &big);
+    write(&paths.state().join("bastiond.out.log"), &big);
     for n in 1..=5 {
         write(&paths.chat("c1").join(format!("claude-{n}.txt")), "debug\n");
     }
@@ -269,7 +269,7 @@ async fn e1204_the_retention_runs_at_the_engines_start() {
     let kept = std::fs::read_to_string(paths.log_file()).expect("the log");
     assert!(kept.len() as u64 > limit / 2 && big.ends_with(&kept) && kept.starts_with("2026-"));
     // No limit: as it was.
-    assert_eq!(std::fs::read_to_string(paths.state().join("pitwalld.out.log")).expect("out"), big);
+    assert_eq!(std::fs::read_to_string(paths.state().join("bastiond.out.log")).expect("out"), big);
     while (1..=5)
         .filter(|n| paths.chat("c1").join(format!("claude-{n}.txt")).exists())
         .count()
@@ -289,11 +289,11 @@ async fn e1204_the_service_output_of_the_mac_engine_and_of_the_keeper_are_logs()
     let error = w.refused(&app(), settings(None, &[("keeper_out", 0, 5)])).await;
     assert_eq!(error.code, ErrorCode::InvalidArgument as i32);
     files_of(w.run(settings(None, &[("engine_log", 0, 1), ("engine_out", 0, 1)])).await);
-    let line = "2026-11-22T18:43:07.773Z  INFO pitwall: a line of a service\n";
+    let line = "2026-11-22T18:43:07.773Z  INFO bastion: a line of a service\n";
     let big = line.repeat(2 * 1024 * 1024 / line.len() + 1);
     let names = [
-        "dev.pitwall.local.err.log",
-        "dev.pitwall.local.out.log",
+        "com.marclamy.bastion.local.err.log",
+        "com.marclamy.bastion.local.out.log",
         "keeper.err.log",
         "keeper.out.log",
     ];
@@ -310,8 +310,8 @@ async fn e1204_the_service_output_of_the_mac_engine_and_of_the_keeper_are_logs()
     assert_eq!(
         listed,
         [
-            ("engine_err:state/dev.pitwall.local.err.log".to_string(), true),
-            ("engine_out:state/dev.pitwall.local.out.log".to_string(), true),
+            ("engine_err:state/com.marclamy.bastion.local.err.log".to_string(), true),
+            ("engine_out:state/com.marclamy.bastion.local.out.log".to_string(), true),
             ("keeper_err:state/keeper.err.log".to_string(), true),
             ("keeper_out:state/keeper.out.log".to_string(), true),
         ]

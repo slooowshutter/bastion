@@ -9,7 +9,7 @@ use strict; use warnings;
 use Fcntl qw(:flock);
 use Time::HiRes qw(time);
 $| = 1;
-my $lock = $ENV{PITWALL_GATE_LOCK_FILE} || "/tmp/pitwall-full-gate.lock";
+my $lock = $ENV{BASTION_GATE_LOCK_FILE} || "/tmp/bastion-full-gate.lock";
 open(my $fh, ">>", $lock) or die "cannot open $lock: $!\n";
 if (!flock($fh, LOCK_EX | LOCK_NB)) {
     print "wait  another full gate runs on this Mac (lock $lock)\n";

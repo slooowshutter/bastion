@@ -1,18 +1,18 @@
-# 09: Is Pitwall a software factory?
+# 09: Is Bastion a software factory?
 
 Written on 11 Nov 2026, after note 26 of the owner. Read-only research. VERIFIED means a page was read today. UNVERIFIED means only search summaries or second-hand reports.
 
 ## 1. Recommendation in 10 lines
 
-1. Yes. With the main agent, the board and proof of work (note 25), Pitwall becomes the control room of a software factory for one person.
+1. Yes. With the main agent, the board and proof of work (note 25), Bastion becomes the control room of a software factory for one person.
 2. "Software factory" is the 2026 name for agents that carry work from intent to production, with humans at a few gates.
 3. Dan Shapiro's ladder places it: level 4, "engineering team". You write specs and plans, and agents do the work. Level 5, the "dark factory", means nobody reads the code.
 4. Build a "lit" factory (Addy Osmani's word): a human still reads what is risky before it ships. Do not aim for dark.
-5. Every serious source says the bottleneck is verification, not code generation. So the core of Pitwall is the checks, not the chat.
+5. Every serious source says the bottleneck is verification, not code generation. So the core of Bastion is the checks, not the chat.
 6. Copy StrongDM's best idea: hidden scenarios. These are end-to-end stories that the builder agent cannot see or change, and the main agent runs them before "done".
 7. Copy Augment's best idea: a risk lane for each change. Low risk passes with evidence, and high risk goes to you.
 8. Measure the factory: yield (idea to merge), lead time, your touches per card, reverts, tokens per merged card.
-9. This repository already runs as a lit factory: contracts and acceptance tests first, sandboxed builders that cannot change tests, a gate, a lead who reviews. Pitwall can make this method a product.
+9. This repository already runs as a lit factory: contracts and acceptance tests first, sandboxed builders that cannot change tests, a gate, a lead who reviews. Bastion can make this method a product.
 10. The throughput limit is your subscription limit, not money. StrongDM's "$1,000 of tokens per engineer per day" is API pricing and does not apply.
 
 ## 2. Findings with evidence
@@ -44,7 +44,7 @@ Written on 11 Nov 2026, after note 26 of the owner. Read-only research. VERIFIED
 
 ## 3. Options compared
 
-| | Dark factory (StrongDM) | Lit factory (Osmani, Augment) | Pitwall today (plan) |
+| | Dark factory (StrongDM) | Lit factory (Osmani, Augment) | Bastion today (plan) |
 |---|---|---|---|
 | Who reads code | Nobody | You, for risky changes | You, every diff |
 | Checks | Hidden scenarios, satisfaction score, service twins | Tests, risk lanes, evidence | Tests that the agent runs |
@@ -57,7 +57,7 @@ Written on 11 Nov 2026, after note 26 of the owner. Read-only research. VERIFIED
 - Comprehension debt: if you stop reading, you stop understanding FitFight. Keep risky areas lit.
 - Limits: a night shift on subscriptions stops at the 5-hour and weekly windows. PLAN.md section 6 still applies to any account change.
 - Gamed checks: an agent that can edit its own tests will pass them. Scenarios must live outside the workspace.
-- "Factory" is a crowded word in 2026. If Pitwall is sold one day, the name of the category is taken.
+- "Factory" is a crowded word in 2026. If Bastion is sold one day, the name of the category is taken.
 - Not checked: the licenses of Attractor and CXDB, the Faros numbers, the Factory AI funding.
 
 ## 5. What to prototype first

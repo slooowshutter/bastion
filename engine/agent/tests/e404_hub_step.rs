@@ -2,9 +2,9 @@
 //! (CONTRACTS-4.md sections 5.2, 5.3 and 6.5 rules 4 and 5; CONTRACTS-3.md
 //! section 16.2). The hub tools are built by hand.
 
-use pitwall_agent::hub::{CallOutcome, HubContext, HubStep, call_reply, handle, step};
-use pitwall_agent::tools::{HubTool, HubToolKind};
-use pitwall_core::limits::{EVENT_TEXT_MAX_BYTES, HUB_RESULT_MAX_BYTES};
+use bastion_agent::hub::{CallOutcome, HubContext, HubStep, call_reply, handle, step};
+use bastion_agent::tools::{HubTool, HubToolKind};
+use bastion_core::limits::{EVENT_TEXT_MAX_BYTES, HUB_RESULT_MAX_BYTES};
 use serde_json::{Value, json};
 
 const OFF_TEXT: &str = "This tool is off in Bastion.";
@@ -12,9 +12,9 @@ const OFF_TEXT: &str = "This tool is off in Bastion.";
 fn context() -> HubContext {
     HubContext {
         engine_build: "0.1.0+test".into(),
-        project: "Pitwall".into(),
+        project: "Bastion".into(),
         host: "Mac of the owner".into(),
-        folder: "/Users/owner/pitwall/workspaces/caracas".into(),
+        folder: "/Users/owner/bastion/workspaces/caracas".into(),
         branch: "caracas".into(),
         start_ref: "origin/main".into(),
         port: Some(3_000),
@@ -403,9 +403,9 @@ fn e404_unknown_tool() {
     assert_eq!(value, error(json!(52), -32602, "unknown tool device_run"));
 
     // The full form of a name is not a hub name.
-    let message = call(json!(53), "mcp__pitwall__notion__search", None);
+    let message = call(json!(53), "mcp__bastion__notion__search", None);
     let value = reply_of(step(&message, &context(), &tools()));
-    assert_eq!(value, error(json!(53), -32602, "unknown tool mcp__pitwall__notion__search"));
+    assert_eq!(value, error(json!(53), -32602, "unknown tool mcp__bastion__notion__search"));
 
     // No name, or a name that is not a text: the name is empty.
     for params in [json!({}), json!({"name": 5})] {

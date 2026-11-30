@@ -6,7 +6,7 @@
 use rusqlite::{OptionalExtension, Row};
 use serde_json;
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 
 use crate::{Result, Store, StoreError};
 
@@ -299,7 +299,7 @@ fn classify(error: rusqlite::Error, what: String) -> StoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     fn store() -> Store {
         Store::open_in_memory(1_000).expect("open")

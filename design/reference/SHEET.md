@@ -1,6 +1,6 @@
 # Design 15, "Focus": the sheet for the Mac app
 
-Source: `design/explorer/app/test/ide/variants/v15-focus-peek.tsx` (line numbers below). The same values are in code in `apple/MacApp/Sources/PitwallMacUI/Theme.swift`. A view takes every color, size and font from `Theme`.
+Source: `design/explorer/app/test/ide/variants/v15-focus-peek.tsx` (line numbers below). The same values are in code in `apple/MacApp/Sources/BastionMacUI/Theme.swift`. A view takes every color, size and font from `Theme`.
 
 The screenshots in this folder are the reference, at 1512 by 945 points and 2 pixels for each point. Make them again with `design/explorer/shot-v15.mjs`.
 

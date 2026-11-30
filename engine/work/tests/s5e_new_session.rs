@@ -8,18 +8,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bastion_agent::{RecordRef, Source, journal};
+use bastion_core::Paths;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_store::chats::CLAUDE_CAPABILITIES;
+use bastion_store::{SharedStore, Store};
+use bastion_term::registry::{Registry, RegistryOptions, Upper};
+use bastion_work::engine::{Engine, EngineOptions, restart_place};
 use common::write;
-use pitwall_agent::{RecordRef, Source, journal};
-use pitwall_core::Paths;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_store::chats::CLAUDE_CAPABILITIES;
-use pitwall_store::{SharedStore, Store};
-use pitwall_term::registry::{Registry, RegistryOptions, Upper};
-use pitwall_work::engine::{Engine, EngineOptions, restart_place};
 use serde_json::{Value, json};
 
 const PATIENCE: Duration = Duration::from_secs(90);
@@ -299,7 +299,7 @@ impl World {
             .map(|record| record.expect("a record"))
             .filter(|record| record.source == Source::Engine)
             .map(|record| serde_json::from_slice::<Value>(&record.payload).expect("JSON"))
-            .filter(|note| note["pitwall"] == "process")
+            .filter(|note| note["bastion"] == "process")
             .collect()
     }
 
@@ -426,7 +426,7 @@ async fn s5e_a_chat_of_an_unknown_agent_reads_and_does_not_start() {
     {
         let store = w.store.lock().expect("lock");
         store
-            .insert_chat(&pitwall_store::ChatRow {
+            .insert_chat(&bastion_store::ChatRow {
                 chat_id: chat_id.clone(),
                 workspace_id,
                 agent: "gone".into(),

@@ -1,6 +1,6 @@
-# Pitwall: contract of part 13, the database browser (Postgres and SQLite, read only)
+# Bastion: contract of part 13, the database browser (Postgres and SQLite, read only)
 
-Date: 22 Nov 2026, first version, by the lead of part 13. (First written as part 11; renamed on 23 Nov because two other workspaces took parts 11 and 12, their card IDs and their protocol numbers: the voice agent version 2, `Command` 106 to 110 and `CommandResult` 71 to 74, and the start of a chat, `Command` 111 to 120 and `CommandResult` 75 to 80. This part's arms come after theirs.) The owner's ask is `docs/TODO.md` section 12, and his words of 22 Nov are in `notes/2026-11-22-owner-notes-data.md`. This file and `proto/pitwall/v1/pitwall.proto` (the block "part 13") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-12.md` do, and every rule of those files still holds. Only the lead changes this file.
+Date: 22 Nov 2026, first version, by the lead of part 13. (First written as part 11; renamed on 23 Nov because two other workspaces took parts 11 and 12, their card IDs and their protocol numbers: the voice agent version 2, `Command` 106 to 110 and `CommandResult` 71 to 74, and the start of a chat, `Command` 111 to 120 and `CommandResult` 75 to 80. This part's arms come after theirs.) The owner's ask is `docs/TODO.md` section 12, and his words of 22 Nov are in `notes/2026-11-22-owner-notes-data.md`. This file and `proto/bastion/v1/bastion.proto` (the block "part 13") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-12.md` do, and every rule of those files still holds. Only the lead changes this file.
 
 **What it builds.** The Mac app's Data tab, ported from the web's Data area (`testing-ui/app/data-area/`): the databases that the engine finds in a workspace, the tables of one, their rows, their structure, and a SQL console. Postgres (any host: local, Supabase, Neon, any other) and SQLite files. Beside it, the web's `.env` view in the Mac app's file tabs.
 
@@ -17,7 +17,7 @@ Date: 22 Nov 2026, first version, by the lead of part 13. (First written as part
 
 ## 1. Limits
 
-Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Sources/PitwallKit/Limits.swift` (both by E1301), each with its doc comment and this section. The walk of the finder uses `FILE_LIST_MAX`, and a file it reads uses `FILE_READ_MAX_BYTES`: they exist, and are not written again.
+Written once in `engine/core/src/limits.rs` and once in `apple/BastionKit/Sources/BastionKit/Limits.swift` (both by E1301), each with its doc comment and this section. The walk of the finder uses `FILE_LIST_MAX`, and a file it reads uses `FILE_READ_MAX_BYTES`: they exist, and are not written again.
 
 | Name | Value | For |
 |---|---|---|
@@ -233,7 +233,7 @@ A run of `read_data_rows`, `run_data_query` or `read_data_cell` with that ID: Po
 
 ## 4. The schema (E1301)
 
-The block "part 13" of `proto/pitwall/v1/pitwall.proto`, each message and field with a comment in the style of the file (what it holds, its limit, the section of this file).
+The block "part 13" of `proto/bastion/v1/bastion.proto`, each message and field with a comment in the style of the file (what it holds, its limit, the section of this file).
 
 ```proto
 // Command arms
@@ -342,7 +342,7 @@ One dock tab, `data`, per window, for the selected workspace, in the web's look.
 | E1302 | Postgres: 3.3, 3.4, 3.5 to 3.9 and 3.11; tests `e1302_` | E1301 | Opus |
 | E1303 | SQLite: the same sections; tests `e1303_` | E1301 | Opus |
 | A1301 | The `.env` view (5.1); tests `a1301_` | Nothing | Opus |
-| A1302 | PitwallKit's data commands; the Data tab's frame, home, browser and rows (5.2 rules 1 to 4, 7 to 9); tests `a1302_` | E1301, A1301 (both change `main.swift`) | Opus |
+| A1302 | BastionKit's data commands; the Data tab's frame, home, browser and rows (5.2 rules 1 to 4, 7 to 9); tests `a1302_` | E1301, A1301 (both change `main.swift`) | Opus |
 | A1303 | Structure and console (5.2 rules 5 and 6); tests `a1303_` | A1302 | Opus |
 
 ## 8. Decisions of the lead
@@ -354,7 +354,7 @@ One dock tab, `data`, per window, for the selected workspace, in the web's look.
 5. **Two sessions for each connection** (3.3), so a long console statement never blocks the grid.
 6. **`OFFSET` paging** (3.7). Page n reads n × 200 rows on the server. Ceiling: a scroll of thousands of pages gets slow; keyset paging on the primary key is the upgrade if the owner meets it.
 7. **A narrow finder** (section 2): Postgres and SQLite, the two kinds the browser opens. The 85 kinds of `docs/TODO.md` 12.12 (the big regex) come with the stores that use them.
-8. **Two dependencies.** `tokio-postgres` 0.7.18 (`default-features = false`, `features = ["runtime"]`), approved by the owner on 22 Nov. It brings `unicode-normalization` and `unicode-properties` (through `stringprep`, used by SCRAM passwords), whose license is "(MIT or Apache 2.0) and Unicode 3.0": the first crates outside the list of ARCHITECTURE.md section 3 whose code ships in the engine. Unicode 3.0 is permissive (OSI approved, keep the notice). The owner said yes on 22 Nov: E1301 adds both to `engine/deny.toml` as exceptions and to `LICENSES.md` (the notice is kept there). And `rusqlite`, already in the engine (`pitwall-store`), added to `pitwall-work`. Checked on 22 Nov with `cargo deny check licenses` on a probe crate: these two crates are the only findings.
+8. **Two dependencies.** `tokio-postgres` 0.7.18 (`default-features = false`, `features = ["runtime"]`), approved by the owner on 22 Nov. It brings `unicode-normalization` and `unicode-properties` (through `stringprep`, used by SCRAM passwords), whose license is "(MIT or Apache 2.0) and Unicode 3.0": the first crates outside the list of ARCHITECTURE.md section 3 whose code ships in the engine. Unicode 3.0 is permissive (OSI approved, keep the notice). The owner said yes on 22 Nov: E1301 adds both to `engine/deny.toml` as exceptions and to `LICENSES.md` (the notice is kept there). And `rusqlite`, already in the engine (`bastion-store`), added to `bastion-work`. Checked on 22 Nov with `cargo deny check licenses` on a probe crate: these two crates are the only findings.
 9. **A folder swapped for a link between the path check and SQLite's open is accepted** (security review of E1303, 23 Nov). `SQLITE_OPEN_NOFOLLOW` covers the file, not the folders above it, so a process that swaps a folder at that moment makes the engine open a SQLite file outside the workspace, read only, and show it to the owner. Only a process of the owner's user on the host can do that, and it can read that file itself already (ARCHITECTURE.md section 11: such a process has full control). The fix, if the threat model changes: open each folder with `O_NOFOLLOW` relative to the one before (`openat`) and hand SQLite the file by `/dev/fd/N`.
 10. **No new number in two places:** the walk reuses `FILE_LIST_MAX` and the reads `FILE_READ_MAX_BYTES`.
 

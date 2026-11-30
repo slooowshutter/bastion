@@ -8,13 +8,13 @@
 #   --model <name>, anywhere after <ID>: the OpenCode model (default DeepSeek V4.1 Flash).
 #     It must be declared in opencode.json, and end with :nitro.
 #
-# PITWALL_BUILD sets the build folder (default ~/pitwall-build), so that
-# parts built at the same time keep apart, e.g. PITWALL_BUILD=~/pitwall-build/p5.
+# BASTION_BUILD sets the build folder (default ~/bastion-build), so that
+# parts built at the same time keep apart, e.g. BASTION_BUILD=~/bastion-build/p5.
 #
-# The folder of the card is ~/pitwall-build/<ID>: a clone of this repository
+# The folder of the card is ~/bastion-build/<ID>: a clone of this repository
 # on the branch card/<ID>. The builder runs through scripts/sandboxed.sh of
-# THIS repository. Its log is ~/pitwall-build/logs/<ID>.log, and the commit
-# it started from is in ~/pitwall-build/logs/<ID>.base. A builder cannot
+# THIS repository. Its log is ~/bastion-build/logs/<ID>.log, and the commit
+# it started from is in ~/bastion-build/logs/<ID>.base. A builder cannot
 # write in the logs folder. The script returns at once. A new card also
 # starts scripts/sweep-caches.sh in the background (its log: logs/sweep.log).
 set -euo pipefail
@@ -31,8 +31,8 @@ id="${1:?usage: scripts/start-card.sh <ID> [--model <name>] [--again|--more <not
 # the lead's tools, or a folder that holds other cards.
 [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] && [ "$id" != logs ] && [ "$id" != lead-bin ] || { echo "bad card ID $id" >&2; exit 2; }
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
-build="${PITWALL_BUILD:-$HOME/pitwall-build}"
-case "$build" in "$HOME/pitwall-build"|"$HOME/pitwall-build/"?*) ;; *) echo "PITWALL_BUILD must be under ~/pitwall-build" >&2; exit 2 ;; esac
+build="${BASTION_BUILD:-$HOME/bastion-build}"
+case "$build" in "$HOME/bastion-build"|"$HOME/bastion-build/"?*) ;; *) echo "BASTION_BUILD must be under ~/bastion-build" >&2; exit 2 ;; esac
 tree="$build/$id"
 log="$build/logs/$id.log"
 mkdir -p "$build/logs"
@@ -53,7 +53,7 @@ make_folder() {
     git -C "$tree" remote remove origin
     git -C "$root" rev-parse HEAD > "$build/logs/$id.base"
     # Build caches inside the folder of the card, cloned in an instant on APFS.
-    for cache in engine/target apple/PitwallKit/.build apple/MacApp/.build apple/PhoneApp/.build tests/chatlist/.build; do
+    for cache in engine/target apple/BastionKit/.build apple/MacApp/.build apple/PhoneApp/.build tests/chatlist/.build; do
         [ -d "$root/$cache" ] && cp -cR "$root/$cache" "$tree/$cache" 2>/dev/null || true
     done
     # The module caches of Swift hold paths of the repository of the lead,

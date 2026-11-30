@@ -1,4 +1,4 @@
-# The script of `pitwall machine` (CONTRACTS-8.md 4.3). The tool sends it to
+# The script of `bastion machine` (CONTRACTS-8.md 4.3). The tool sends it to
 # `/bin/sh -s`, after its PW_ lines. The mode probe changes nothing.
 set -u
 LC_ALL=C
@@ -8,10 +8,10 @@ user=$(id -un)
 case "$(uname -s)" in Darwin) os=macos ;; Linux) os=linux ;; *) os=other ;; esac
 case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x86_64 ;; *) arch=other ;; esac
 jobpath=$(printf '%s' "$PW_PATH" | sed "s|@HOME@|$HOME|g")
-engine=dev.pitwall.engine${PW_SUFFIX:+.$PW_SUFFIX}
-keeper=dev.pitwall.keeper${PW_SUFFIX:+.$PW_SUFFIX}
-unit_engine=pitwall-engine${PW_SUFFIX:+-$PW_SUFFIX}.service
-unit_keeper=pitwall-keeper${PW_SUFFIX:+-$PW_SUFFIX}.service
+engine=com.marclamy.bastion.engine${PW_SUFFIX:+.$PW_SUFFIX}
+keeper=com.marclamy.bastion.keeper${PW_SUFFIX:+.$PW_SUFFIX}
+unit_engine=bastion-engine${PW_SUFFIX:+-$PW_SUFFIX}.service
+unit_keeper=bastion-keeper${PW_SUFFIX:+-$PW_SUFFIX}.service
 if [ "$PW_IN_ROOT" = 1 ]; then agents=$PW_ROOT/state/services; else agents=$HOME/Library/LaunchAgents; fi
 units=$HOME/.config/systemd/user
 staged=$PW_ROOT/state/tmp/install
@@ -23,7 +23,7 @@ fi
 say() { printf '%s %s\n' "$1" "$2"; }
 fail() { say fail "$1"; exit 1; }
 on_path() { (PATH=$jobpath; command -v "$1") 2> /dev/null; }
-tool() { (PATH=$jobpath; "$PW_ROOT/bin/pitwall" --root "$PW_ROOT" "$@"); }
+tool() { (PATH=$jobpath; "$PW_ROOT/bin/bastion" --root "$PW_ROOT" "$@"); }
 gui_job() { launchctl print "gui/$uid/$1" > /dev/null 2>&1; }
 linger() { loginctl show-user "$user" -p Linger --value 2> /dev/null; }
 # The root is a folder of this user, not a link: a link under /tmp can be another user's, and can change.
@@ -31,10 +31,10 @@ mine() { [ ! -L "$PW_ROOT" ] && [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; }
 # One certificate and a fixed identifier keep macOS's privacy grants from one
 # build to the next (deploy/signing-keychain.sh). With no keychain: ad-hoc.
 sign() {
-    kc=$HOME/Library/Keychains/pitwall-signing.keychain-db
+    kc=$HOME/Library/Keychains/bastion-signing.keychain-db
     if [ -f "$kc" ]; then
         security unlock-keychain -p "" "$kc" \
-            && codesign --force --sign "Pitwall Engine Signing" --identifier "dev.pitwall.$2" --timestamp=none "$1"
+            && codesign --force --sign "Bastion Engine Signing" --identifier "com.marclamy.bastion.$2" --timestamp=none "$1"
     else codesign --force --sign - "$1"; fi
 }
 
@@ -73,7 +73,7 @@ probe() {
         say linger "$(linger || echo unknown)"
     fi
     # A root under /tmp can be another user's: run only a program of this user, in a root of this user.
-    if mine && [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ]; then say engine "$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)"; else say engine none; fi
+    if mine && [ -O "$PW_ROOT/bin/bastiond" ] && [ -x "$PW_ROOT/bin/bastiond" ]; then say engine "$("$PW_ROOT/bin/bastiond" --build 2> /dev/null)"; else say engine none; fi
 }
 
 make_root() {
@@ -92,7 +92,7 @@ make_root() {
 
 # The turns of chats that run end first, unless PW_NOW. The tool of now asks its engine.
 wait_turns() {
-    if [ "$PW_NOW" = 0 ] && [ -x "$PW_ROOT/bin/pitwall" ]; then
+    if [ "$PW_NOW" = 0 ] && [ -x "$PW_ROOT/bin/bastion" ]; then
         tries=0
         while :; do
             busy=$(tool chat list 2> /dev/null | awk '$2 == "running" || $2 == "starting"' | grep -c . || true)
@@ -105,26 +105,26 @@ wait_turns() {
     fi
 }
 
-# The engine that an update replaces stays as pitwalld.prev and pitwall.prev, for
+# The engine that an update replaces stays as bastiond.prev and bastion.prev, for
 # the mode back (CONTRACTS-8.md 5.6). The same build again keeps the one before it.
 keep_previous() {
-    { [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwall" ]; } || return 0
-    old=$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)
+    { [ -O "$PW_ROOT/bin/bastiond" ] && [ -x "$PW_ROOT/bin/bastiond" ] && [ -x "$PW_ROOT/bin/bastion" ]; } || return 0
+    old=$("$PW_ROOT/bin/bastiond" --build 2> /dev/null)
     if [ -n "$old" ] && [ "$old" != "$PW_BUILD" ]; then
-        { mv -f "$PW_ROOT/bin/pitwalld" "$PW_ROOT/bin/pitwalld.prev" \
-            && mv -f "$PW_ROOT/bin/pitwall" "$PW_ROOT/bin/pitwall.prev"; } || fail program
+        { mv -f "$PW_ROOT/bin/bastiond" "$PW_ROOT/bin/bastiond.prev" \
+            && mv -f "$PW_ROOT/bin/bastion" "$PW_ROOT/bin/bastion.prev"; } || fail program
     fi
 }
 
 install_programs() {
-    for program in pitwalld pitwall; do
+    for program in bastiond bastion; do
         chmod 0755 "$staged/$program" || fail program
         if [ "$os" = macos ]; then sign "$staged/$program" "$program" > /dev/null 2>&1 || fail codesign; fi
     done
-    [ "$("$staged/pitwalld" --build 2> /dev/null)" = "$PW_BUILD" ] || fail build
+    [ "$("$staged/bastiond" --build 2> /dev/null)" = "$PW_BUILD" ] || fail build
     wait_turns
     keep_previous
-    { mv -f "$staged/pitwalld" "$PW_ROOT/bin/pitwalld" && mv -f "$staged/pitwall" "$PW_ROOT/bin/pitwall"; } || fail program
+    { mv -f "$staged/bastiond" "$PW_ROOT/bin/bastiond" && mv -f "$staged/bastion" "$PW_ROOT/bin/bastion"; } || fail program
     say step programs
 }
 
@@ -206,16 +206,16 @@ trade() {
 # engine of now trade places, so a second back goes forward again. The services stay.
 back() {
     mine || fail root_owner
-    for program in pitwalld pitwall; do
+    for program in bastiond bastion; do
         { [ -O "$PW_ROOT/bin/$program.prev" ] && [ -x "$PW_ROOT/bin/$program.prev" ]; } || fail no_previous
     done
     # A previous engine that does not run here is none: refused before anything moves.
-    previous=$("$PW_ROOT/bin/pitwalld.prev" --build 2> /dev/null) && [ -n "$previous" ] || fail no_previous
+    previous=$("$PW_ROOT/bin/bastiond.prev" --build 2> /dev/null) && [ -n "$previous" ] || fail no_previous
     wait_turns
     # The two programs trade as a pair: when the second cannot, the first trades back.
-    trade pitwalld || fail program
-    if ! trade pitwall; then
-        trade pitwalld
+    trade bastiond || fail program
+    if ! trade bastion; then
+        trade bastiond
         fail program
     fi
     say step programs

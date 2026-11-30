@@ -10,8 +10,8 @@
 //!   there (mode 0600) with each secret replaced by `<secret>`, lines cut at
 //!   `AGENT_STDERR_LINE_MAX`, moved to `stderr.log.1` at
 //!   `MCP_STDERR_LOG_BYTES`; the stop sequence of an agent.
-//! - An HTTP server (6.3): `pitwall_net::mcp_http::HttpTransport`, with the
-//!   OAuth of `pitwall_net::oauth`.
+//! - An HTTP server (6.3): `bastion_net::mcp_http::HttpTransport`, with the
+//!   OAuth of `bastion_net::oauth`.
 //! - States (6.4): `OFF`, `CONNECTING`, `READY`, `NEEDS_LOGIN`, `FAILED`
 //!   with a fixed text of section 18; retry from `FAILED` with `Retry`.
 //! - The `PATH` of the login shell (6.2 rule 8) is a lazy item of
@@ -39,23 +39,23 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use pitwall_agent::hub::CallOutcome;
-use pitwall_agent::mcp_client::{McpClient, McpClientError, McpTransport, ServerEvent, ServerTool, StdioTransport};
-use pitwall_agent::tools::assign_hub_names;
-use pitwall_core::limits::{
+use bastion_agent::hub::CallOutcome;
+use bastion_agent::mcp_client::{McpClient, McpClientError, McpTransport, ServerEvent, ServerTool, StdioTransport};
+use bastion_agent::tools::assign_hub_names;
+use bastion_core::limits::{
     AGENT_KILL_WAIT, AGENT_STDERR_LINE_MAX, AGENT_STOP_WAIT, MCP_COMMAND_ARG_MAX_BYTES, MCP_COMMAND_ARGS_MAX, MCP_ENV_MAX,
     MCP_ENV_NAME_MAX, MCP_HEADER_NAME_MAX, MCP_SECRET_LINE_MIN_BYTES, MCP_SERVER_NAME_MAX, MCP_SERVERS_MAX, MCP_STDERR_LOG_BYTES,
     MCP_URL_MAX_BYTES, OAUTH_REFRESH_EARLY, SECRET_MAX_BYTES,
 };
-use pitwall_core::{EngineError, Secret};
-use pitwall_net::mcp_http::{HttpError, HttpTransport, HttpWaits, LoginHeader, TokenSource};
-use pitwall_net::oauth::{self, Discovery, Flows, OAuthClient, OAuthError, Token};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::McpServerState as State;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_store::{McpServerRow, McpToolRow};
+use bastion_core::{EngineError, Secret};
+use bastion_net::mcp_http::{HttpError, HttpTransport, HttpWaits, LoginHeader, TokenSource};
+use bastion_net::oauth::{self, Discovery, Flows, OAuthClient, OAuthError, Token};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::McpServerState as State;
+use bastion_protocol::pb::host_event::Event;
+use bastion_store::{McpServerRow, McpToolRow};
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -69,7 +69,7 @@ use crate::secrets::SecretStore;
 /// The MCP version of `initialize` (6.4 rule 1): the `MCP-Protocol-Version` of each later request.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The text before the `PATH` in the output of the login shell (6.2 rule 8).
-const PATH_MARKER: &str = "@@PITWALL-PATH@@";
+const PATH_MARKER: &str = "@@BASTION-PATH@@";
 /// The variables of the engine that a stdio server gets (6.2 rule 2).
 const PASSED_VARIABLES: &[&str] = &["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"];
 /// The header names that `HEADER` may not take (6.1).
@@ -367,8 +367,8 @@ pub(crate) fn check_server(server: &pb::McpServer) -> Result<(pb::McpTransport, 
             "the name of a server is 1 to {MCP_SERVER_NAME_MAX} characters of a-z, 0-9 and -, the first a letter"
         ));
     }
-    if name == "pitwall" {
-        return invalid("pitwall is the name of the hub");
+    if name == "bastion" {
+        return invalid("bastion is the name of the hub");
     }
     let transport = pb::McpTransport::try_from(server.transport).unwrap_or(pb::McpTransport::Unspecified);
     let auth = pb::McpAuth::try_from(server.auth).unwrap_or(pb::McpAuth::Unspecified);
@@ -1340,7 +1340,7 @@ impl Engine {
         tokio::spawn(copy_stderr(stderr, log, hidden));
         match McpClient::start(
             StdioTransport::new(stdin, stdout),
-            pitwall_core::BUILD,
+            bastion_core::BUILD,
             self.inner.waits.mcp_connect,
         )
         .await
@@ -1407,7 +1407,7 @@ impl Engine {
             inner: transport,
             seen: seen.clone(),
         };
-        match McpClient::start(watched, pitwall_core::BUILD, self.inner.waits.mcp_connect).await {
+        match McpClient::start(watched, bastion_core::BUILD, self.inner.waits.mcp_connect).await {
             Ok((client, tools, events)) => Ok(Link {
                 client,
                 tools,
@@ -1791,7 +1791,7 @@ fn with_lines(secrets: Vec<Secret>) -> Vec<Secret> {
 async fn emit(log: &mut StderrLog, tail: &mut Vec<u8>, line: &mut Vec<u8>, read_end: &mut Vec<u8>, hidden: &[Secret]) -> bool {
     let clean = redact(tail, line, hidden);
     let text = String::from_utf8_lossy(&clean);
-    let mut out = pitwall_core::text::head(&text, AGENT_STDERR_LINE_MAX).as_bytes().to_vec();
+    let mut out = bastion_core::text::head(&text, AGENT_STDERR_LINE_MAX).as_bytes().to_vec();
     out.push(b'\n');
     *tail = std::mem::take(read_end);
     line.clear();
@@ -2162,13 +2162,13 @@ mod tests {
 
     /// An engine on a temp root, with no tools.
     async fn engine(dir: &Path) -> Engine {
-        let paths = pitwall_core::Paths::new(dir.join("root"));
+        let paths = bastion_core::Paths::new(dir.join("root"));
         std::fs::create_dir_all(dir.join("root/state")).expect("state");
-        let store: pitwall_store::SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open(&paths.store(), 1_000).expect("store")));
-        let mut options = pitwall_term::registry::RegistryOptions::new(paths.clone());
+        let store: bastion_store::SharedStore = Arc::new(Mutex::new(bastion_store::Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = bastion_term::registry::RegistryOptions::new(paths.clone());
         options.shell = vec!["/bin/sh".into()];
         options.store = Some(store.clone());
-        let registry = pitwall_term::registry::Registry::load(options).await.expect("the registry");
+        let registry = bastion_term::registry::Registry::load(options).await.expect("the registry");
         Engine::start(crate::engine::EngineOptions {
             paths,
             store,
@@ -2185,7 +2185,7 @@ mod tests {
     /// A stdio server that is off, so no runner starts.
     fn off_server(name: &str, env: &[&str]) -> pb::McpServer {
         pb::McpServer {
-            server_id: pitwall_protocol::ids::new_id(),
+            server_id: bastion_protocol::ids::new_id(),
             name: name.into(),
             transport: pb::McpTransport::Stdio as i32,
             command: vec!["/bin/cat".into()],
@@ -2286,7 +2286,7 @@ mod tests {
         let engine = engine(dir.path()).await;
         let program = off_server("program", &["A"]);
         let site = pb::McpServer {
-            server_id: pitwall_protocol::ids::new_id(),
+            server_id: bastion_protocol::ids::new_id(),
             name: "site".into(),
             transport: pb::McpTransport::Http as i32,
             url: "https://a.example.com/mcp".into(),
@@ -2433,7 +2433,7 @@ mod tests {
     #[test]
     fn e410_header_name_checks() {
         let base = pb::McpServer {
-            server_id: pitwall_protocol::ids::new_id(),
+            server_id: bastion_protocol::ids::new_id(),
             name: "web".into(),
             transport: pb::McpTransport::Http as i32,
             url: "https://example.com/mcp".into(),

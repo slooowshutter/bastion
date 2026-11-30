@@ -10,13 +10,13 @@ license = "UNLICENSED"
 publish = false
 
 [workspace.dependencies]
-pitwall-protocol = { path = "protocol" }
-pitwall-core = { path = "core" }
-pitwall-term = { path = "term" }
-pitwall-net = { path = "net" }
-pitwall-store = { path = "store" }
-pitwall-work = { path = "work" }
-pitwall-agent = { path = "agent" }
+bastion-protocol = { path = "protocol" }
+bastion-core = { path = "core" }
+bastion-term = { path = "term" }
+bastion-net = { path = "net" }
+bastion-store = { path = "store" }
+bastion-work = { path = "work" }
+bastion-agent = { path = "agent" }
 
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
 hyper = { version = "1.12", features = ["server", "client", "http1"] }

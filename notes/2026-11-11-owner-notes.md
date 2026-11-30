@@ -119,7 +119,7 @@ Answer given (11 Nov, new workspace): not complete. The engine, protocol and ter
 7. Checkpoints: a snapshot of the code at each agent turn in a hidden local git ref (undo to a turn, crash backup, base of the move in 3).
 8. Master copy of `.env` files: one per project on the host, outside git.
 9. One optional setup command per project (for example `pnpm install`), run when a workspace is created.
-10. A port range per workspace (`PITWALL_PORT`), and the engine detects listening ports.
+10. A port range per workspace (`BASTION_PORT`), and the engine detects listening ports.
 11. `localhost` forwarding to the laptop, because `http://home-mac:3000` breaks login redirects and browser features that need a secure origin.
 12. GitHub login, git identity and SSH key per organization, on one host.
 13. Archive: snapshot uncommitted and unpushed work first, never delete a remote branch.
@@ -272,7 +272,7 @@ Done and tested on the laptop on 11 Nov:
 
 ## Note 19: the start of the build of part 1
 
-> You are the lead for the Pitwall build. The plan is final and committed in this repo.
+> You are the lead for the Bastion build. The plan is final and committed in this repo.
 >
 > Read first, in this order:
 > 1. IMPLEMENTATION.md, all of it. Section 15 says how a conversation starts and ends.
@@ -293,7 +293,7 @@ Done and tested on the laptop on 11 Nov:
 > Rules:
 > - Work in this workspace, on its current branch. Do not rename the branch.
 > - Builders: the exact command of IMPLEMENTATION.md section 3, each in its own folder
->   under ~/pitwall-build. Never a secret in a card.
+>   under ~/bastion-build. Never a secret in a card.
 > - Commit each finished output and each merged card. Do not push.
 > - Sub-agents of yours only on Fable 5.2.
 > - Verify every claim yourself by running it. A report is a claim, not a fact.
@@ -348,7 +348,7 @@ Checked by the lead right after the message: the `codex` that the shell finds is
 
 (From the planning conversation.)
 
-Done: `docs/TODO.md`. Section 1 is the MCP page: one row for each MCP server, one column for each agent and editor, and one single block when a server is on everywhere. Section 2 lists the 49 settings of Conductor's public reference, plus 3 that only the owner's settings file shows, each with "you use it", "in Pitwall today" and a proposal. Not done: the settings that only Conductor's settings window shows. The reference marks none as experimental.
+Done: `docs/TODO.md`. Section 1 is the MCP page: one row for each MCP server, one column for each agent and editor, and one single block when a server is on everywhere. Section 2 lists the 49 settings of Conductor's public reference, plus 3 that only the owner's settings file shows, each with "you use it", "in Bastion today" and a proposal. Not done: the settings that only Conductor's settings window shows. The reference marks none as experimental.
 
 ## Note 22: sandbox the builders
 

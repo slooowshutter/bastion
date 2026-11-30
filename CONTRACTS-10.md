@@ -1,6 +1,6 @@
-# Pitwall: contract of part 10, ideas by voice and agent feedback
+# Bastion: contract of part 10, ideas by voice and agent feedback
 
-Date: 21 Nov 2026, first version, by the lead of part 10. The owner's ask is in `docs/TODO.md` sections 73 (the voice agent, version 1) and 40.1 (agent feedback), his words in `notes/2026-11-21-owner-notes-voice.md`. This file and `proto/pitwall/v1/pitwall.proto` (the block "part 10") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-9.md` do, and every rule of those files still holds. Only the lead changes this file.
+Date: 21 Nov 2026, first version, by the lead of part 10. The owner's ask is in `docs/TODO.md` sections 73 (the voice agent, version 1) and 40.1 (agent feedback), his words in `notes/2026-11-21-owner-notes-voice.md`. This file and `proto/bastion/v1/bastion.proto` (the block "part 10") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-9.md` do, and every rule of those files still holds. Only the lead changes this file.
 
 **What it builds.** The owner walks with music on and the phone locked, talks to a voice agent (ElevenLabs), brainstorms, and the agent saves each idea into the engine's database. He reads the ideas later on the phone and the Mac. Every agent in a chat can send feedback (a missing tool, a bad design, an error) with a new hub tool; the owner reads it on the Mac. No Chief: the voice agent starts no work.
 
@@ -10,7 +10,7 @@ Date: 21 Nov 2026, first version, by the lead of part 10. The owner's ask is in 
 
 ## 1. Limits
 
-Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Sources/PitwallKit/Limits.swift` (both by E1001).
+Written once in `engine/core/src/limits.rs` and once in `apple/BastionKit/Sources/BastionKit/Limits.swift` (both by E1001).
 
 | Name | Value | For |
 |---|---|---|
@@ -64,7 +64,7 @@ CREATE INDEX feedback_by_created ON feedback (created_ms DESC);
 
 ### 2.2 The commands
 
-Any paired app device may send them. The device `cli` cannot: an agent on the host can run the `pitwall` tool and speak as `cli` (the rule of `Engine::guard`), and these are the owner's ideas, feedback and voice. From `cli`, every command of this table is refused with `FAILED_PRECONDITION` "Use the app.", except `set_voice_key` while no voice key is stored (the first setup with `pitwall voice key`, section 4). None is stored as a command result for replay beyond the usual rules; none is refused for a workspace state.
+Any paired app device may send them. The device `cli` cannot: an agent on the host can run the `bastion` tool and speak as `cli` (the rule of `Engine::guard`), and these are the owner's ideas, feedback and voice. From `cli`, every command of this table is refused with `FAILED_PRECONDITION` "Use the app.", except `set_voice_key` while no voice key is stored (the first setup with `bastion voice key`, section 4). None is stored as a command result for replay beyond the usual rules; none is refused for a workspace state.
 
 | Command | Result | Rules |
 |---|---|---|
@@ -80,7 +80,7 @@ Any paired app device may send them. The device `cli` cannot: an agent on the ho
 
 Added to the engine tools of every chat (CONTRACTS-3.md 16.4, `engine/agent/src/hub.rs`), beside `workspace_info`, and allowed with no approval wherever `workspace_info` is (for example the `--allowedTools` of a Claude chat).
 
-- Description: `Send feedback to the owner of Pitwall: a tool you needed and did not have, a screen, tool or flow that got in your way, or an error. Write what you tried, what happened and what you expected. Never paste a secret, a token or a password.`
+- Description: `Send feedback to the owner of Bastion: a tool you needed and did not have, a screen, tool or flow that got in your way, or an error. Write what you tried, what happened and what you expected. Never paste a secret, a token or a password.`
 - `inputSchema`: `{"type":"object","properties":{"kind":{"type":"string","enum":["missing_tool","bad_design","error"]},"title":{"type":"string","description":"One line."},"details":{"type":"string"}},"required":["kind","title","details"]}`
 - Rules: `title` trimmed, 1 to `FEEDBACK_TITLE_MAX_BYTES`; `details` at most `FEEDBACK_DETAILS_MAX_BYTES`; a bad argument is a tool error (`isError` true) with the reason. When the chat already sent `FEEDBACK_PER_HOUR` in the last 60 minutes: `isError` true, `Too much feedback from this chat. Try again in an hour.`, nothing stored.
 - Stored with `state` `new`, a new UUID, and the chat's `chat_id`, `workspace_id` (empty when none), `project_id`, `agent`, and `model` (the chat's, empty when none).
@@ -91,8 +91,8 @@ Added to the engine tools of every chat (CONTRACTS-3.md 16.4, `engine/agent/src/
 
 - **Where.** `state/voice.json`, mode 0600, written atomically: `{"api_key": "...", "agent_id": "..."}`. A path of its own in `engine/core/src/paths.rs` (`voice_file`). The key is never logged, never in a reply, an error or a test fixture that looks real.
 - **`set_voice_key { api_key, agent_id }`.** From `cli`, only while no key is stored; when one is, it is refused with `FAILED_PRECONDITION` "A voice key is set. Change it from the app, or delete state/voice.json on the host." (an agent speaking as `cli` must not point the phone at another agent). Both trimmed. `api_key` empty: the file is removed (voice off; `agent_id` ignored). Else both must be non-empty printable ASCII with no space, else `INVALID_ARGUMENT`.
-- **`start_voice`.** No file: `NOT_FOUND` "Voice is off on this host. Run: pitwall voice key". Else one HTTPS `GET https://api.elevenlabs.io/v1/convai/conversation/get-signed-url?agent_id=<agent_id>` with the header `xi-api-key: <api_key>`, through the engine's existing HTTPS client (the one of part 4's outside MCP servers), within `VOICE_START_TIMEOUT`. A 200 with a JSON body whose `signed_url` starts with `wss://`: answer it. Anything else: `TOOL_FAILED` "ElevenLabs refused the voice key (HTTP <status>)." or "ElevenLabs could not be reached." (the body goes to the engine log only, never the key).
-- **CLI.** `pitwall voice key --agent <agent_id>` reads the API key from stdin (never from the command line, which other users can see), sends `set_voice_key`. `pitwall voice off` sends it with an empty key.
+- **`start_voice`.** No file: `NOT_FOUND` "Voice is off on this host. Run: bastion voice key". Else one HTTPS `GET https://api.elevenlabs.io/v1/convai/conversation/get-signed-url?agent_id=<agent_id>` with the header `xi-api-key: <api_key>`, through the engine's existing HTTPS client (the one of part 4's outside MCP servers), within `VOICE_START_TIMEOUT`. A 200 with a JSON body whose `signed_url` starts with `wss://`: answer it. Anything else: `TOOL_FAILED` "ElevenLabs refused the voice key (HTTP <status>)." or "ElevenLabs could not be reached." (the body goes to the engine log only, never the key).
+- **CLI.** `bastion voice key --agent <agent_id>` reads the API key from stdin (never from the command line, which other users can see), sends `set_voice_key`. `bastion voice off` sends it with an empty key.
 
 ## 5. The iPhone app (A1001)
 

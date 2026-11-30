@@ -5,10 +5,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bastion_core::limits::{MAX_MESSAGE_FRAME, MAX_SOCKET_PATH};
+use bastion_net::carrier::{CarrierError, CarrierRx, CarrierTx};
+use bastion_net::local::{self, LocalListener};
 use bytes::Bytes;
-use pitwall_core::limits::{MAX_MESSAGE_FRAME, MAX_SOCKET_PATH};
-use pitwall_net::carrier::{CarrierError, CarrierRx, CarrierTx};
-use pitwall_net::local::{self, LocalListener};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 
@@ -20,7 +20,7 @@ fn short_dir() -> tempfile::TempDir {
 }
 
 fn socket_in(dir: &tempfile::TempDir) -> PathBuf {
-    dir.path().join("state").join("pitwalld.sock")
+    dir.path().join("state").join("bastiond.sock")
 }
 
 async fn patient<T>(what: &str, future: impl Future<Output = T>) -> T {
@@ -243,7 +243,7 @@ async fn e09_a_stale_file_is_replaced_and_a_live_socket_is_not() {
 #[tokio::test]
 async fn e09_a_path_that_is_too_long_is_refused_with_its_cause() {
     let dir = short_dir();
-    let long = dir.path().join("x".repeat(MAX_SOCKET_PATH)).join("pitwalld.sock");
+    let long = dir.path().join("x".repeat(MAX_SOCKET_PATH)).join("bastiond.sock");
     let error = LocalListener::bind(&long).err().expect("a path over the limit");
     let text = error.to_string();
     assert!(text.contains(&MAX_SOCKET_PATH.to_string()), "the error names the limit: {text}");

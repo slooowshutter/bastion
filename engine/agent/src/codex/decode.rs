@@ -96,7 +96,7 @@
 //!   action. The decoder keeps `params.error.codexErrorInfo` of the open
 //!   turn when `willRetry` is false, for 12.4. With `willRetry` true, an
 //!   `api_retry` follows the notice (CONTRACTS-3.md 5.11, to-do 24).
-//! - `mcpServer/startupStatus/updated` with `params.name` `pitwall` and
+//! - `mcpServer/startupStatus/updated` with `params.name` `bastion` and
 //!   `params.status` `failed`: `notice` level `ERROR`, text "The tools of
 //!   Bastion did not start in this chat.", action `retry`. Every other
 //!   start notification: none.
@@ -128,12 +128,12 @@
 
 use std::collections::BTreeMap;
 
-use pitwall_core::limits::ITEM_TEXT_EVENT_MAX_BYTES;
+use bastion_core::limits::ITEM_TEXT_EVENT_MAX_BYTES;
 // The tests of this file check the cut of an input.
 #[cfg(test)]
-use pitwall_core::limits::TOOL_INPUT_EVENT_MAX_BYTES;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_core::limits::TOOL_INPUT_EVENT_MAX_BYTES;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -336,13 +336,13 @@ impl Decoder {
     fn push_note(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
         // A `process` note starts a new process: the offsets of the deltas
         // of the process that ended are dropped (CONTRACTS-3.md 5.3).
-        if get_str(obj, "pitwall") == "process" {
+        if get_str(obj, "bastion") == "process" {
             self.stream.offsets.clear();
         }
         // A turn that ends by the note `exit` gets its sums before its
         // `turn_completed` (6.3). The usage is read before `notes_events`
         // drops the turn.
-        let exit_usage = match get_str(obj, "pitwall") {
+        let exit_usage = match get_str(obj, "bastion") {
             "exit" => self
                 .turn_usage()
                 .map(|usage| make(ts_ms, &self.state.turn_id(), "", raw_ref, Body::UsageUpdated(usage))),
@@ -353,7 +353,7 @@ impl Decoder {
                 // An allowed approval of a call that the decoder does not
                 // know gets no `item_updated` (9.2): with no name and no end,
                 // it would be a tool row that runs for ever.
-                if get_str(obj, "pitwall") == "approval" {
+                if get_str(obj, "bastion") == "approval" {
                     events.retain(|event| !matches!(event.body, Some(Body::ItemUpdated(_))) || self.knows_call(&event.item_id));
                 }
                 if let Some(usage) = exit_usage {
@@ -1397,7 +1397,7 @@ fn is_limit(failed: bool, error_info: &str, stored_info: &str, message: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitwall_core::limits::EVENT_TEXT_MAX_BYTES;
+    use bastion_core::limits::EVENT_TEXT_MAX_BYTES;
     use serde_json::json;
 
     const AT: RecordRef = RecordRef { segment: 1, offset: 0 };
@@ -1526,9 +1526,9 @@ mod tests {
         let mut decoder = with_thread();
         open_turn(&mut decoder, 1);
         let started =
-            json!({"type":"mcpToolCall","id":"exec-1","server":"pitwall","tool":"workspace_info","status":"inProgress","arguments":{}});
+            json!({"type":"mcpToolCall","id":"exec-1","server":"bastion","tool":"workspace_info","status":"inProgress","arguments":{}});
         agent(&mut decoder, json!({"method":"item/started","params":{"item":started}}));
-        let failed = json!({"type":"mcpToolCall","id":"exec-1","server":"pitwall","tool":"workspace_info","status":"failed","arguments":{},"error":{"message":"boom"}});
+        let failed = json!({"type":"mcpToolCall","id":"exec-1","server":"bastion","tool":"workspace_info","status":"failed","arguments":{},"error":{"message":"boom"}});
         let events = agent(&mut decoder, json!({"method":"item/completed","params":{"item":failed}}));
         assert_eq!(completed(&events[0]).status(), pb::ToolStatus::Failed);
         assert_eq!(completed(&events[0]).output, "boom");
@@ -2013,7 +2013,7 @@ mod tests {
         turn_with_native(&mut decoder);
         let request = |mode: &str| {
             json!({"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"t","turnId":"u",
-                "serverName":"pitwall","mode":mode,"message":"Open this?","_meta":{"codex_approval_kind":"mcp_tool_call"}}})
+                "serverName":"bastion","mode":mode,"message":"Open this?","_meta":{"codex_approval_kind":"mcp_tool_call"}}})
         };
         let events = agent(&mut decoder, request("url"));
         assert_eq!(raw_of(&events[0]), "mcpServer/elicitation/request");

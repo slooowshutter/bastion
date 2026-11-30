@@ -2,7 +2,7 @@
 // computes it, so the Swift port is checked against the source and not
 // against a copy made by hand.
 //
-//   node scripts/gen-style-golden.mjs <path of typescript.js> > apple/PitwallKit/Tests/PitwallKitTests/A901StyleGolden.swift
+//   node scripts/gen-style-golden.mjs <path of typescript.js> > apple/BastionKit/Tests/BastionKitTests/A901StyleGolden.swift
 //
 // It compiles `testing-ui/app/variants/theme-explorer.tsx` with TypeScript,
 // with React and the CSS stubbed (nothing of them runs at load), and calls

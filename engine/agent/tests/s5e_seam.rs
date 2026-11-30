@@ -9,12 +9,12 @@
 
 use std::collections::BTreeSet;
 
-use pitwall_agent::claude::decode::{DECODER_VERSION, Decoder};
-use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
-use pitwall_agent::journal::{RecordRef, Source};
-use pitwall_agent::notes;
-use pitwall_core::limits::JOURNAL_RECORD_HEAD;
-use pitwall_protocol::pb;
+use bastion_agent::claude::decode::{DECODER_VERSION, Decoder};
+use bastion_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
+use bastion_agent::journal::{RecordRef, Source};
+use bastion_agent::notes;
+use bastion_core::limits::JOURNAL_RECORD_HEAD;
+use bastion_protocol::pb;
 use serde_json::Value;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/claude-stream");

@@ -1,10 +1,10 @@
 //! Card E1101: the tables of part 11 (CONTRACTS-11.md 2.1, 2.2, section 5)
 //! and `find_ideas` (section 4), on a real SQLite store.
 
-use pitwall_core::limits::{TALK_FIRST_LINE_MAX_BYTES, TALK_LINES_MAX, TALK_LIST_BYTES};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::TalkEndReason;
-use pitwall_store::{PartToSummarize, Store};
+use bastion_core::limits::{TALK_FIRST_LINE_MAX_BYTES, TALK_LINES_MAX, TALK_LIST_BYTES};
+use bastion_protocol::pb;
+use bastion_protocol::pb::TalkEndReason;
+use bastion_store::{PartToSummarize, Store};
 use prost::Message;
 use rusqlite::Connection;
 
@@ -44,7 +44,7 @@ fn e1101_a_store_of_part_10_moves_to_9_and_keys_hold() {
         include_str!("../../migrations/0008_part10.sql"),
     ];
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let conn = Connection::open(&path).expect("raw");
     for sql in PART_10 {
         conn.execute_batch(sql).expect("a file of before");
@@ -59,7 +59,7 @@ fn e1101_a_store_of_part_10_moves_to_9_and_keys_hold() {
     drop(conn);
 
     let store = Store::open(&path, 2).expect("open again");
-    assert_eq!(store.version().expect("version"), pitwall_store::SCHEMA_VERSION);
+    assert_eq!(store.version().expect("version"), bastion_store::SCHEMA_VERSION);
     let old = store.idea("old").expect("read").expect("there");
     assert_eq!((old.transcript.as_str(), old.talk_id.as_str()), ("Owner: hi", ""));
 
@@ -253,7 +253,7 @@ fn e1101_voice_settings_are_one_row_and_the_last_write_wins() {
 /// process.
 #[test]
 fn e1101_find_ideas_dates_in_the_time_zone_of_the_host() {
-    const CHILD: &str = "PITWALL_E1101_TZ_CHILD";
+    const CHILD: &str = "BASTION_E1101_TZ_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().expect("this test"))
             .args(["e1101_find_ideas_dates_in_the_time_zone_of_the_host", "--exact", "--nocapture"])

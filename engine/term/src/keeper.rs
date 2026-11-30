@@ -1,7 +1,7 @@
 //! Card E29 (lead). The Keeper: a small process that keeps one duplicate of
 //! each PTY master, so that a terminal lives through a restart of the engine
 //! (ARCHITECTURE.md section 4.2, CONTRACTS-2.md section 8). This file has the
-//! server (the role `keeper` of `pitwalld`) and the client inside the engine.
+//! server (the role `keeper` of `bastiond`) and the client inside the engine.
 //!
 //! The wire, on a Unix socket. Numbers are big-endian:
 //!
@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pitwall_core::limits::{KEEPER_ID_MAX, KEEPER_MAX, KEEPER_WAIT};
+use bastion_core::limits::{KEEPER_ID_MAX, KEEPER_MAX, KEEPER_WAIT};
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
 };

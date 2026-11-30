@@ -1,14 +1,14 @@
-//! Card E22. The project file `pitwall.json` and the rules of a settings
+//! Card E22. The project file `bastion.json` and the rules of a settings
 //! path (CONTRACTS-2.md sections 4 and 3.1). Only the disk.
 
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::PROJECT_FILE_MAX_BYTES;
-use pitwall_protocol::pb::{self, ErrorCode};
+use bastion_core::EngineError;
+use bastion_core::limits::PROJECT_FILE_MAX_BYTES;
+use bastion_protocol::pb::{self, ErrorCode};
 
 /// The name of the file, at the top of the main folder.
-pub const PROJECT_FILE: &str = "pitwall.json";
+pub const PROJECT_FILE: &str = "bastion.json";
 
 /// The six keys the engine writes, in the order of the contract (section 4).
 /// Every other key of an old file is kept.
@@ -82,7 +82,7 @@ pub fn check_branch_name(name: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Reads `<main>/pitwall.json`. Never an error: a file that cannot be read
+/// Reads `<main>/bastion.json`. Never an error: a file that cannot be read
 /// is `Broken` (section 4 lists the cases, and `check_settings` is one).
 pub fn read(main: &Path) -> FileState {
     let path = main.join(PROJECT_FILE);
@@ -105,7 +105,7 @@ pub fn read(main: &Path) -> FileState {
     }
 }
 
-/// Writes the five settings into `<main>/pitwall.json`: `version` 1, the
+/// Writes the five settings into `<main>/bastion.json`: `version` 1, the
 /// keys in the order of the contract, 2 spaces of indent, a line end at the
 /// end. A key of the old file that the engine does not know stays, after the
 /// known ones, in the order of the names. An old file that `read` calls `Broken` is

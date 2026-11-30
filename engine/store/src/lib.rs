@@ -17,8 +17,8 @@
 
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_protocol::pb::ErrorCode;
 use rusqlite::Connection;
 
 pub mod agents;
@@ -277,7 +277,7 @@ impl Store {
     }
 
     /// Opens the database of an engine for a tool that may run beside that
-    /// engine (`pitwall chat rebuild-usage`), only when its version is
+    /// engine (`bastion chat rebuild-usage`), only when its version is
     /// `SCHEMA_VERSION`: no migration runs, and no backup is written or put
     /// back. Else `StoreError::Refused` that says both versions, and the
     /// file is not changed: a tool of another build never changes the store
@@ -298,7 +298,7 @@ impl Store {
     }
 
     /// Opens a database that an engine owns, to read it: no migration runs,
-    /// nothing is made, and no write is possible. For `pitwall doctor` and
+    /// nothing is made, and no write is possible. For `bastion doctor` and
     /// for tests that look at the store of a running engine. An error when
     /// the file is missing.
     pub fn open_read_only(path: &Path) -> Result<Store> {
@@ -356,7 +356,7 @@ impl Store {
                     [chats::list_text(&chats::CLAUDE_CAPABILITIES.map(String::from))],
                 )?;
             }
-            schema_migrations::record(&tx, version, file, sql, pitwall_core::BUILD, now_ms)?;
+            schema_migrations::record(&tx, version, file, sql, bastion_core::BUILD, now_ms)?;
             tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
         }
@@ -378,7 +378,7 @@ impl Store {
         Ok(self.conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
     }
 
-    /// For `pitwall doctor`: `Ok` when this build can use the database as
+    /// For `bastion doctor`: `Ok` when this build can use the database as
     /// it is, that is when its version is not above `SCHEMA_VERSION`, or
     /// every newer migration is recorded as one that only adds. Else the
     /// `StoreError::Newer` with which `open` refuses it. Reads only.
@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn p20_a_new_store_has_the_schema_and_one_organization() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("pitwall.db");
+        let path = dir.path().join("bastion.db");
         let store = Store::open(&path, 1_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
         assert_eq!(SCHEMA_VERSION, 17);
@@ -452,7 +452,7 @@ mod tests {
             .expect("one organization");
         assert_eq!((name.as_str(), created), (FIRST_ORGANIZATION, 1_000));
         assert_eq!(store.first_organization_id().expect("id"), FIRST_ORGANIZATION_ID);
-        assert!(pitwall_protocol::ids::is_valid_id(FIRST_ORGANIZATION_ID));
+        assert!(bastion_protocol::ids::is_valid_id(FIRST_ORGANIZATION_ID));
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&path).expect("file").permissions().mode() & 0o777, 0o600);
         drop(store);
@@ -469,7 +469,7 @@ mod tests {
     #[test]
     fn p20_a_store_of_a_newer_build_is_refused_and_not_changed() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("pitwall.db");
+        let path = dir.path().join("bastion.db");
         drop(Store::open(&path, 1).expect("open"));
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
@@ -483,7 +483,7 @@ mod tests {
     #[test]
     fn p30_a_store_of_part_2_moves_to_version_2_and_keeps_its_rows() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("pitwall.db");
+        let path = dir.path().join("bastion.db");
         // A store as a build of part 2 left it: the first file only.
         let conn = Connection::open(&path).expect("raw");
         conn.execute_batch(MIGRATIONS[0]).expect("the first file");
@@ -528,7 +528,7 @@ mod tests {
     #[test]
     fn p60_a_store_of_part_3_moves_to_version_3_and_keeps_its_rows() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("pitwall.db");
+        let path = dir.path().join("bastion.db");
         // A store as a build of part 3 left it: the first two files.
         let conn = Connection::open(&path).expect("raw");
         conn.execute_batch(MIGRATIONS[0]).expect("the first file");
@@ -600,7 +600,7 @@ mod tests {
     #[test]
     fn s7d_a_store_of_version_5_moves_to_6_and_keeps_its_chat() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("pitwall.db");
+        let path = dir.path().join("bastion.db");
         let conn = Connection::open(&path).expect("raw");
         for sql in &MIGRATIONS[..5] {
             conn.execute_batch(sql).expect("a file of before");
@@ -685,7 +685,7 @@ mod tests {
     #[test]
     fn s8_a_store_of_version_6_moves_to_7_with_the_columns_of_a_move() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("pitwall.db");
+        let path = dir.path().join("bastion.db");
         let conn = Connection::open(&path).expect("raw");
         for sql in &MIGRATIONS[..6] {
             conn.execute_batch(sql).expect("a file of before");
@@ -712,7 +712,7 @@ mod tests {
             ),
             ("", 0, "", "")
         );
-        workspace.state = pitwall_protocol::pb::WorkspaceState::Moved as i32;
+        workspace.state = bastion_protocol::pb::WorkspaceState::Moved as i32;
         workspace.moved_to_host_id = "host-b".into();
         workspace.moved_ms = 8_000;
         workspace.came_from_host_id = "host-c".into();
@@ -743,7 +743,7 @@ mod tests {
     #[test]
     fn p20_a_read_only_open_changes_nothing_and_cannot_write() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("pitwall.db");
+        let path = dir.path().join("bastion.db");
         assert!(
             Store::open_read_only(&path).is_err(),
             "a missing file is an error, and none is made"

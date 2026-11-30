@@ -1,7 +1,7 @@
-diff --git a/proto/pitwall/v1/pitwall.proto b/proto/pitwall/v1/pitwall.proto
+diff --git a/proto/bastion/v1/bastion.proto b/proto/bastion/v1/bastion.proto
 index 4bc9092..e94b2a5 100644
---- a/proto/pitwall/v1/pitwall.proto
-+++ b/proto/pitwall/v1/pitwall.proto
+--- a/proto/bastion/v1/bastion.proto
++++ b/proto/bastion/v1/bastion.proto
 @@ -27,6 +27,14 @@ message ClientMessage {
      Subscribe subscribe = 3;
      Unsubscribe unsubscribe = 4;
@@ -57,7 +57,7 @@ index 4bc9092..e94b2a5 100644
  
 @@ -105,8 +130,15 @@ enum RejectCode {
    REJECT_CODE_UNKNOWN_DEVICE = 1;
-   // The device was removed with `pitwall token revoke`.
+   // The device was removed with `bastion token revoke`.
    REJECT_CODE_REVOKED = 2;
 -  // `protocol` or `build` differs from the host.
 +  // `protocol` or `build` differs from the host. Part 7: the two version
@@ -303,7 +303,7 @@ index 4bc9092..e94b2a5 100644
 +  string offer_id = 1;
 +  // PAIR_CODE_CHARS characters of Crockford base32, upper case, no dash.
 +  string code = 2;
-+  // pitwall://pair?v=1&host=...&port=...&name=...&code=... (CONTRACTS-7.md 5.1).
++  // bastion://pair?v=1&host=...&port=...&name=...&code=... (CONTRACTS-7.md 5.1).
 +  string link = 3;
 +  uint64 expires_ms = 4;
 +}
@@ -335,7 +335,7 @@ index 4bc9092..e94b2a5 100644
 +  // The device token of Apple, as lower-case hex.
 +  string token = 1;
 +  PushEnvironment environment = 2;
-+  // The bundle ID of the app, for example "dev.pitwall.phone".
++  // The bundle ID of the app, for example "com.marclamy.bastion".
 +  string topic = 3;
 +}
 +

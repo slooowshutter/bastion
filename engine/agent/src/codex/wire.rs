@@ -21,13 +21,13 @@
 use crate::hub::SERVER_NAME;
 use crate::rpc::{self, Dialect};
 use crate::tools::Family;
-use pitwall_core::limits::HUB_CALL_MAX;
-use pitwall_protocol::pb;
+use bastion_core::limits::HUB_CALL_MAX;
+use bastion_protocol::pb;
 use serde_json::{Value, json};
 
 /// The name of the permission profile of a chat (5.7). The same word as
 /// the hub, and its own name.
-const PROFILE: &str = "pitwall";
+const PROFILE: &str = "bastion";
 
 /// The compact JSON text of a value, with U+007F (DEL) written as
 /// `\u007f`: `serde_json` escapes a `"`, a `\` and the control characters
@@ -57,7 +57,7 @@ pub enum Access {
     Write,
 }
 
-/// One entry of the filesystem table of the profile `pitwall`, after the
+/// One entry of the filesystem table of the profile `bastion`, after the
 /// four fixed ones (5.7): an absolute path and its access. Card E62 builds
 /// the list (`sandbox_profile`); this file only writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +74,7 @@ pub struct ChatArgs<'a> {
     /// The names of the MCP servers of the owner's config, from
     /// `config/read` (5.8 rule 2), in their order.
     pub owner_servers: &'a [String],
-    /// The absolute path of the `pitwall` tool (the hub, section 14).
+    /// The absolute path of the `bastion` tool (the hub, section 14).
     pub tool: &'a str,
     /// The root of the engine.
     pub root: &'a str,
@@ -89,8 +89,8 @@ pub struct ChatArgs<'a> {
 /// 4). The start then fails with the notice of that rule.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ArgsError {
-    /// A server of the owner is named `pitwall` (5.8 rule 2).
-    #[error("an MCP server of the owner's Codex config is named pitwall")]
+    /// A server of the owner is named `bastion` (5.8 rule 2).
+    #[error("an MCP server of the owner's Codex config is named bastion")]
     HubName,
     /// A server name that a bare TOML key cannot hold (5.8 rule 4).
     #[error("the MCP server {0} has a name that cannot be turned off")]
@@ -205,29 +205,29 @@ pub fn filesystem_table(profile: &[ProfileEntry]) -> String {
 /// 5. `-c`, `features.apps=false`, `-c`, `features.plugins=false`;
 /// 6. for each name of `args.owner_servers` in its order:
 ///    `-c`, `mcp_servers.<name>.enabled=false`;
-/// 7. `-c`, `mcp_servers.pitwall.command=<tool as a JSON string>`;
-/// 8. `-c`, `mcp_servers.pitwall.args=<["--root",<root>,"mcp","--chat",<chat_id>] as compact JSON>`;
-/// 9. `-c`, `permissions.pitwall.filesystem=<filesystem_table(args.profile)>`;
-/// 10. `-c`, `permissions.pitwall.network.enabled=false`;
-/// 11. `-c`, `default_permissions="pitwall"`;
+/// 7. `-c`, `mcp_servers.bastion.command=<tool as a JSON string>`;
+/// 8. `-c`, `mcp_servers.bastion.args=<["--root",<root>,"mcp","--chat",<chat_id>] as compact JSON>`;
+/// 9. `-c`, `permissions.bastion.filesystem=<filesystem_table(args.profile)>`;
+/// 10. `-c`, `permissions.bastion.network.enabled=false`;
+/// 11. `-c`, `default_permissions="bastion"`;
 /// 12. with a model provider: `-c`, `model_provider=<provider as a JSON string>`.
 ///
 /// No model and no effort (5.1: they go in the protocol). `HubName` when
-/// an owner server is named `pitwall`; else `ServerName` for the first
+/// an owner server is named `bastion`; else `ServerName` for the first
 /// name that `server_name_ok` refuses.
 pub fn chat_args(args: &ChatArgs<'_>) -> Result<Vec<String>, ArgsError> {
     build_chat_args(args, &[])
 }
 
 /// `chat_args` with the flags of part 4 (CONTRACTS-4.md 22.6, card E417)
-/// right after the two `mcp_servers.pitwall` flags (entries 7 and 8):
+/// right after the two `mcp_servers.bastion` flags (entries 7 and 8):
 /// `tool_flags(off)`. The same errors as `chat_args`.
 pub fn chat_args_with_tools(args: &ChatArgs<'_>, off: &[String]) -> Result<Vec<String>, ArgsError> {
     build_chat_args(args, &tool_flags(off))
 }
 
 /// The flags of part 4, each `-c` and its `<key>=<value>` as two entries:
-/// `-c`, `mcp_servers.pitwall.tool_timeout_sec=<HUB_CALL_MAX in seconds>`
+/// `-c`, `mcp_servers.bastion.tool_timeout_sec=<HUB_CALL_MAX in seconds>`
 /// (CONTRACTS-4.md 5.4: a call of the hub can wait for a card and then for
 /// a nested turn, and Codex stops an MCP call after 60 seconds by
 /// default), then for each built-in tool of Codex (10.3) that `off` names,
@@ -304,14 +304,14 @@ pub fn side_args(rest: &[String], model_provider: &str) -> Vec<String> {
     result
 }
 
-/// `{"id":<id>,"method":"initialize","params":{"clientInfo":{"name":"pitwall","title":"Pitwall","version":<version>}}}`
+/// `{"id":<id>,"method":"initialize","params":{"clientInfo":{"name":"bastion","title":"Bastion","version":<version>}}}`
 /// (5.2 step 1). `version` is the build of the engine.
 pub fn initialize(id: u64, version: &str) -> Vec<u8> {
     rpc::request(
         Dialect::Bare,
         id,
         "initialize",
-        Some(json!({"clientInfo": {"name": "pitwall", "title": "Pitwall", "version": version}})),
+        Some(json!({"clientInfo": {"name": "bastion", "title": "Bastion", "version": version}})),
     )
 }
 
@@ -508,7 +508,7 @@ mod tests {
         .expect("arguments");
         let args = chat
             .iter()
-            .find_map(|arg| arg.strip_prefix("mcp_servers.pitwall.args="))
+            .find_map(|arg| arg.strip_prefix("mcp_servers.bastion.args="))
             .expect("the arguments flag");
         let list: Value = serde_json::from_str(args).expect("a JSON list");
         assert_eq!(list[1], json!(path));
@@ -605,17 +605,17 @@ mod tests {
                 .unwrap_or_else(|| panic!("the flag {key}"))
         };
 
-        let command = flag("mcp_servers.pitwall.command=");
+        let command = flag("mcp_servers.bastion.command=");
         assert!(command.contains(r"\u007f"), "{command}");
         assert_eq!(serde_json::from_str::<String>(command).expect("a JSON string"), tool);
 
-        let list = flag("mcp_servers.pitwall.args=");
+        let list = flag("mcp_servers.bastion.args=");
         assert!(list.contains(r"\u007f"), "{list}");
         let list: Value = serde_json::from_str(list).expect("a JSON list");
         assert_eq!(list[1], json!(root));
         assert_eq!(list[4], json!(chat_id));
 
-        let table = flag("permissions.pitwall.filesystem=");
+        let table = flag("permissions.bastion.filesystem=");
         assert!(table.contains(r"\u007f"), "{table}");
         let key = table
             .strip_prefix(r#"{":minimal" = "read", ":root" = "read", ":project_roots" = {"." = "write"}, ":tmpdir" = "write", "#)

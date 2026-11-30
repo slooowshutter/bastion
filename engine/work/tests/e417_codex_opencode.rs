@@ -20,17 +20,17 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use bastion_agent::Source;
+use bastion_agent::tools::{Family, offered_hub_tools};
+use bastion_core::limits::{HUB_CALL_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_MAX};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_store::{McpServerRow, McpToolRow, Store, SubAgentRow};
+use bastion_work::tool_memory::{ChatFacts, ToolMemory};
 use common::codex_world::{CodexWorld, notices, turn_completed};
 use common::write;
-use pitwall_agent::Source;
-use pitwall_agent::tools::{Family, offered_hub_tools};
-use pitwall_core::limits::{HUB_CALL_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_MAX};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_store::{McpServerRow, McpToolRow, Store, SubAgentRow};
-use pitwall_work::tool_memory::{ChatFacts, ToolMemory};
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, device, mcp, tools_list};
 
@@ -300,9 +300,9 @@ async fn e417_codex_chat_starts_with_its_tool_flags() {
     let argv = CodexWorld::argv(starts.last().expect("a start of the chat"));
     let at = argv
         .iter()
-        .position(|arg| arg.starts_with("mcp_servers.pitwall.args="))
+        .position(|arg| arg.starts_with("mcp_servers.bastion.args="))
         .expect("the hub's arguments");
-    let timeout = format!("mcp_servers.pitwall.tool_timeout_sec={}", HUB_CALL_MAX.as_secs());
+    let timeout = format!("mcp_servers.bastion.tool_timeout_sec={}", HUB_CALL_MAX.as_secs());
     assert_eq!(
         argv[at + 1..at + 9],
         [
@@ -317,7 +317,7 @@ async fn e417_codex_chat_starts_with_its_tool_flags() {
         ],
         "{argv:?}"
     );
-    assert!(argv[at + 10].starts_with("permissions.pitwall.filesystem="), "{argv:?}");
+    assert!(argv[at + 10].starts_with("permissions.bastion.filesystem="), "{argv:?}");
     assert!(
         !argv.iter().any(|arg| arg.contains("view_image")),
         "the workspace turned it on: {argv:?}"
@@ -329,7 +329,7 @@ async fn e417_codex_chat_starts_with_its_tool_flags() {
 
 /// The program of `opencode` in these tests. It finds the files of its
 /// test beside the root of the engine (`<top>/bin`, from
-/// `PITWALL_PROJECT_ROOT`), writes each start with its
+/// `BASTION_PROJECT_ROOT`), writes each start with its
 /// `OPENCODE_CONFIG_CONTENT` into `e417-starts.jsonl`, answers `debug
 /// config` with the file `debug-config` (with the file `hold-config`, once
 /// the file `go` is there), answers `debug agent <name>` as
@@ -344,7 +344,7 @@ args = sys.argv[1:]
 if args[:1] == ["--version"]:
     print("1.18.28")
     sys.exit(0)
-root = os.environ.get("PITWALL_PROJECT_ROOT", "")
+root = os.environ.get("BASTION_PROJECT_ROOT", "")
 here = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(root))), "bin")
 def read(name, default=""):
     try:
@@ -646,7 +646,7 @@ for line in sys.stdin:
         emit({"id": id_, "result": {"userAgent": "stand-in"}})
     elif method in ("thread/start", "thread/resume"):
         emit({"id": id_, "result": {"thread": {"id": THREAD, "cliVersion": "0.153.4"}, "model": "gpt-5.6-luna", "approvalPolicy": "on-request"}})
-        emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "pitwall", "status": "ready"}})
+        emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "bastion", "status": "ready"}})
     elif method == "turn/start":
         turns += 1
         turn = "turn-%d" % turns
@@ -762,7 +762,7 @@ async fn panel(c: &CodexWorld, chat_id: &str) -> pb::ChatTools {
 
 /// The family of an OpenCode chat comes from the entry of its agent: its
 /// panel lists the built-in tools of OpenCode (10.3) with their switches
-/// and names its hub tools `pitwall_<hub name>` (5.1). A switch turned off
+/// and names its hub tools `bastion_<hub name>` (5.1). A switch turned off
 /// there stops the idle process (10.6), and the next start has its `deny`
 /// rule (10.5).
 #[tokio::test(flavor = "multi_thread")]
@@ -795,7 +795,7 @@ async fn e417_opencode_panel_lists_its_tools_and_a_switch_counts_at_the_next_sta
         .iter()
         .find(|row| row.key == "hub:workspace_info")
         .expect("the row of workspace_info");
-    assert_eq!(info.name, "pitwall_workspace_info");
+    assert_eq!(info.name, "bastion_workspace_info");
 
     o.c.send(&chat.chat_id, &prompt_of("hub-resume", 1)).await;
     o.c.turns(&chat.chat_id, 1).await;

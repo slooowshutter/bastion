@@ -1,17 +1,17 @@
 #!/bin/sh
 # Card E48: the scan of the ports on Linux (CONTRACTS-6.md 11.1, `/proc`),
 # with the real engine. Runs inside a Linux container or VM, in the folder
-# of `pitwalld` and `pitwall`. Plain sh: Alpine has busybox, not bash.
+# of `bastiond` and `bastion`. Plain sh: Alpine has busybox, not bash.
 #
 # By hand, with a Docker that runs (as `scripts/test-linux-vm.sh --docker`):
 #   scripts/build-linux.sh
 #   out=engine/target/aarch64-unknown-linux-musl/release
 #   docker run --rm -v "$PWD/$out:/bin-ro:ro" -v "$PWD/tests/linux:/t:ro" alpine \
-#     sh -c 'apk add -q --no-cache git github-cli && mkdir /pw && cp /bin-ro/pitwalld /bin-ro/pitwall /t/ports-test.sh /pw && cd /pw && sh ./ports-test.sh'
+#     sh -c 'apk add -q --no-cache git github-cli && mkdir /pw && cp /bin-ro/bastiond /bin-ro/bastion /t/ports-test.sh /pw && cd /pw && sh ./ports-test.sh'
 # (a project needs `git` and `gh` in the PATH of the engine, also a plain folder).
 set -eu
 root=/tmp/pw-linux-ports
-log="$root/state/pitwalld.log"
+log="$root/state/bastiond.log"
 engine=""
 
 fail() {
@@ -25,16 +25,16 @@ fail() {
     fi
     exit 1
 }
-tool() { ./pitwall --root "$root" "$@"; }
+tool() { ./bastion --root "$root" "$@"; }
 
 rm -rf "$root" /tmp/pw-linux-project
 mkdir -p /tmp/pw-linux-project
 echo "plain" > /tmp/pw-linux-project/notes.txt
-SHELL=/bin/sh HOME=/tmp ./pitwalld --role local --root "$root" &
+SHELL=/bin/sh HOME=/tmp ./bastiond --role local --root "$root" &
 engine=$!
 
 tries=0
-while [ ! -S "$root/state/pitwalld.sock" ] || [ ! -f "$root/state/pitwall.db" ]; do
+while [ ! -S "$root/state/bastiond.sock" ] || [ ! -f "$root/state/bastion.db" ]; do
     tries=$((tries + 1))
     [ "$tries" -le 100 ] || fail "the engine was not ready in 10 seconds"
     kill -0 "$engine" 2> /dev/null || fail "the engine ended at its start"

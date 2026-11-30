@@ -1,6 +1,6 @@
 #!/bin/bash
 # Test D5 (IMPLEMENTATION.md section 10, first half of test 5 of ARCHITECTURE.md
-# section 16): the real Keeper (`pitwalld --role keeper`, card E29) under its
+# section 16): the real Keeper (`bastiond --role keeper`, card E29) under its
 # own LaunchAgent holds a PTY. A small stand-in engine under
 # another LaunchAgent takes it over a Unix socket. The engine is restarted 20
 # times in the planned way (bootout and bootstrap, as deploy-host.sh does) and
@@ -18,8 +18,8 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
 root="/tmp/pw-d5"
 uid="$(id -u)"
-keeper_label="dev.pitwall.d5-keeper.test"
-engine_label="dev.pitwall.d5-engine.test"
+keeper_label="com.marclamy.bastion.d5-keeper.test"
+engine_label="com.marclamy.bastion.d5-engine.test"
 agents="$HOME/Library/LaunchAgents"
 sock="$root/state/keeper.sock"
 restarts="${D5_RESTARTS:-20}"
@@ -34,10 +34,10 @@ cleanup() {
 trap cleanup EXIT
 cleanup
 
-(cd "$repo/engine" && cargo build -q -p pitwall-term --example d5_keeper && cargo build -q -p pitwall-cli --bin pitwalld)
+(cd "$repo/engine" && cargo build -q -p bastion-term --example d5_keeper && cargo build -q -p bastion-cli --bin bastiond)
 mkdir -p "$root"
 cp "$repo/engine/target/debug/examples/d5_keeper" "$root/d5_keeper"
-cp "$repo/engine/target/debug/pitwalld" "$root/pitwalld"
+cp "$repo/engine/target/debug/bastiond" "$root/bastiond"
 bin="$root/d5_keeper"
 
 # The same keys as deploy/launchagent.plist.template.
@@ -73,7 +73,7 @@ engine_runs() { [ -n "$(engine_pid)" ]; }
 engine_gone() { ! launchctl print "gui/$uid/$engine_label" >/dev/null 2>&1; }
 log_grows() { local a b; a=$(stat -f %z "$root/log"); sleep 0.05; b=$(stat -f %z "$root/log"); [ "$b" -gt "$a" ]; }
 
-plist "$keeper_label" false "$root/pitwalld" --role keeper --root "$root"
+plist "$keeper_label" false "$root/bastiond" --role keeper --root "$root"
 plist "$engine_label" false "$bin" engine "$sock" "$root"
 launchctl bootstrap "gui/$uid" "$agents/$keeper_label.plist"
 wait_for test -S "$sock"

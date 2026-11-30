@@ -5,7 +5,7 @@
 # files, its link, its own port and a finished setup, and a restart of the
 # engine that stops no terminal.
 #
-#   tests/workspace/test16.sh [folder of pitwalld and pitwall]
+#   tests/workspace/test16.sh [folder of bastiond and bastion]
 #
 # With no folder, it builds the engine of this repository. Everything is in
 # /tmp/pw-test16, removed at the end. The lead runs it by hand: it is not in
@@ -63,15 +63,15 @@ if [ $# -ge 1 ]; then
     bin="$1"
 else
     repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
-    (cd "$repo/engine" && cargo build -q -p pitwall-cli)
+    (cd "$repo/engine" && cargo build -q -p bastion-cli)
     bin="$repo/engine/target/debug"
 fi
 mkdir -p "$top/bin" "$root" "$top/home"
-cp "$bin/pitwalld" "$bin/pitwall" "$top/bin/"
-tool() { "$top/bin/pitwall" --root "$root" "$@"; }
+cp "$bin/bastiond" "$bin/bastion" "$top/bin/"
+tool() { "$top/bin/bastion" --root "$root" "$@"; }
 fail() {
     echo "TEST 16 FAILED: $1"
-    [ ! -f "$root/state/pitwalld.log" ] || tail -30 "$root/state/pitwalld.log"
+    [ ! -f "$root/state/bastiond.log" ] || tail -30 "$root/state/bastiond.log"
     exit 1
 }
 wait_for() { # what, command...
@@ -84,7 +84,7 @@ wait_for() { # what, command...
     done
 }
 start_engine() {
-    SHELL=/bin/sh "$top/bin/pitwalld" --role local --root "$root" &
+    SHELL=/bin/sh "$top/bin/bastiond" --role local --root "$root" &
     engine=$!
     echo "$engine" >> "$pids"
     wait_for "the start of the engine" tool term list
@@ -95,13 +95,13 @@ has() { grep "$@" > /dev/null; }
 quiet_git() { git -c user.name=test -c user.email=test@example.com -c init.defaultBranch=main "$@"; }
 
 # A project with an origin, a secret file that git ignores, and its settings
-# in pitwall.json.
+# in bastion.json.
 main="$top/home/alpha"
 mkdir -p "$main"
 quiet_git init -q --bare "$top/alpha.git"
 quiet_git -C "$main" init -q
-cat > "$main/pitwall.json" <<'JSON'
-{"copyList": [".env*"], "sharedFolders": ["data"], "setupCommand": "echo port=$PITWALL_PORT ws=$PITWALL_WORKSPACE base=$PITWALL_BASE_BRANCH > setup.out"}
+cat > "$main/bastion.json" <<'JSON'
+{"copyList": [".env*"], "sharedFolders": ["data"], "setupCommand": "echo port=$BASTION_PORT ws=$BASTION_WORKSPACE base=$BASTION_BASE_BRANCH > setup.out"}
 JSON
 echo ".env*" > "$main/.gitignore"
 echo "SECRET=1" > "$main/.env"
@@ -110,7 +110,7 @@ quiet_git -C "$main" commit -q -m first
 quiet_git -C "$main" remote add origin "$top/alpha.git"
 quiet_git -C "$main" push -q origin main
 
-"$top/bin/pitwalld" --role keeper --root "$root" &
+"$top/bin/bastiond" --role keeper --root "$root" &
 keeper=$!
 echo "$keeper" >> "$pids"
 wait_for "the start of the Keeper" test -S "$root/state/keeper.sock"

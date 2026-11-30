@@ -1,4 +1,4 @@
-//! Card E801b. `pitwall machine probe` (CONTRACTS-8.md 4.4, 4.5): the lines
+//! Card E801b. `bastion machine probe` (CONTRACTS-8.md 4.4, 4.5): the lines
 //! of the script in the mode `probe`, the cleaning of what a machine prints,
 //! the checks of 4.4 (and the fewer required ones of `--update`), the
 //! tailnet rule (D1), and the JSON lines of the tool.
@@ -14,9 +14,9 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
 
-use pitwall_core::limits::{DEVICE_NAME_MAX, DISK_LOW_BYTES, GIT_MIN_VERSION, MACHINE_DISK_MIN_BYTES, MACHINE_PROBE_TIMEOUT};
-use pitwall_net::pairing::forbidden;
-use pitwall_net::ws::is_tailnet_address;
+use bastion_core::limits::{DEVICE_NAME_MAX, DISK_LOW_BYTES, GIT_MIN_VERSION, MACHINE_DISK_MIN_BYTES, MACHINE_PROBE_TIMEOUT};
+use bastion_net::pairing::forbidden;
+use bastion_net::ws::is_tailnet_address;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
@@ -164,7 +164,7 @@ fn json_line(line: &impl Serialize) -> String {
 
 /// A value of the machine as the tool may show it (4.1 rule 5): the control
 /// characters and the scalars that the name rule of CONTRACTS-7.md section 1
-/// forbids taken out (`pitwall_net::pairing::forbidden`), then cut to
+/// forbids taken out (`bastion_net::pairing::forbidden`), then cut to
 /// `SHOWN_MAX` characters.
 pub fn clean(value: &str) -> String {
     value
@@ -712,16 +712,16 @@ async fn client_status(programs: &[PathBuf]) -> Option<Value> {
     })
 }
 
-/// `pitwall machine probe <ssh name> [--update] [test options]`: one JSON
+/// `bastion machine probe <ssh name> [--update] [test options]`: one JSON
 /// line for each check, then the end line, on standard output and nothing
-/// else there. Status 0 only when `ready`; 2 with `pitwall: not an SSH name`
+/// else there. Status 0 only when `ready`; 2 with `bastion: not an SSH name`
 /// (or the text of a test option) on standard error for a refused argument;
 /// 1 otherwise.
 pub async fn probe(args: &MachineArgs, update: bool) -> ExitCode {
     let probed = match probe_with(&Programs::default(), &local_tailscale(), args, update).await {
         Ok(probed) => probed,
         Err(error) => {
-            log(&format!("pitwall: {error}")).await;
+            log(&format!("bastion: {error}")).await;
             match not_answered(args, &error, update) {
                 Some(probed) => probed,
                 None => return ExitCode::from(2),
@@ -740,7 +740,7 @@ pub async fn probe(args: &MachineArgs, update: bool) -> ExitCode {
     }
     .await
     {
-        log(&format!("pitwall: the lines could not be written: {error}")).await;
+        log(&format!("bastion: the lines could not be written: {error}")).await;
         return ExitCode::FAILURE;
     }
     if probed.end.ready { ExitCode::SUCCESS } else { ExitCode::FAILURE }
@@ -778,7 +778,7 @@ async fn log(line: &str) {
 
 #[cfg(test)]
 mod tests {
-    use pitwall_core::limits::PORT_STABLE;
+    use bastion_core::limits::PORT_STABLE;
     use serde_json::json;
 
     use super::*;
@@ -786,7 +786,7 @@ mod tests {
     fn stable() -> Target {
         Target {
             ssh_name: "build-box".into(),
-            root: "/opt/pitwall".into(),
+            root: "/opt/bastion".into(),
             port: PORT_STABLE,
             suffix: String::new(),
             test: false,

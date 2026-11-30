@@ -1,4 +1,4 @@
-// The FitFight workspaces, and the Pitwall rebuild, as each branch is right now.
+// The FitFight workspaces, and the Bastion rebuild, as each branch is right now.
 // Diff lines are read from the files below, so a diff and its file never disagree.
 
 import { fitfightBase, fitfightFolders, type DiffLine, type Project } from "./data";
@@ -25,9 +25,9 @@ function del(oldLine: number, text: string): DiffLine {
     return { kind: "del", text, oldLine };
 }
 
-// Conductor IDE rebuild (the Pitwall repo) ---------------------------------------------------------
+// Conductor IDE rebuild (the Bastion repo) ---------------------------------------------------------
 
-const brief = `# Brief: twenty designs of Pitwall
+const brief = `# Brief: twenty designs of Bastion
 
 Each design is one file in \`app/variants/\`. All twenty show the same content
 and work the same way. Only the look changes.
@@ -138,7 +138,7 @@ export function useRows() {
 `;
 
 const playgroundPackage = `{
-    "name": "pitwall-testing-ui",
+    "name": "bastion-testing-ui",
     "private": true,
     "version": "0.1.0",
     "scripts": {
@@ -322,7 +322,7 @@ const ideRebuild: Project = {
             running: true,
             lines: [
                 { kind: "prompt", text: "npm run dev" },
-                { kind: "dim", text: "> pitwall-testing-ui@0.1.0 dev" },
+                { kind: "dim", text: "> bastion-testing-ui@0.1.0 dev" },
                 { kind: "dim", text: "> next dev --port 4318" },
                 { kind: "out", text: "" },
                 { kind: "out", text: "   Next.js 16.0.1 (Turbopack)" },
@@ -340,7 +340,7 @@ const ideRebuild: Project = {
             host: "home",
             lines: [
                 { kind: "prompt", text: "npm run shot -- v07" },
-                { kind: "dim", text: "> pitwall-testing-ui@0.1.0 shot" },
+                { kind: "dim", text: "> bastion-testing-ui@0.1.0 shot" },
                 { kind: "dim", text: "> node shot.mjs v07" },
                 { kind: "out", text: "" },
                 { kind: "ok", text: "  ✔ shots/v07-chat.png" },

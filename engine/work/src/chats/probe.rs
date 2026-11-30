@@ -8,12 +8,12 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use pitwall_agent::claude::probe::{self, ProbeSpec};
-use pitwall_agent::claude::usage_text::{ProbeWindow, parse_usage};
-use pitwall_agent::codex::side::parse_rate_limits;
-use pitwall_agent::decode::AgentKind;
-use pitwall_core::limits::{PROBE_BACKOFF_FIRST, PROBE_BACKOFF_MAX, PROBE_MIN_INTERVAL, PROBE_WAIT};
-use pitwall_store::{LimitSampleRow, UsageRows};
+use bastion_agent::claude::probe::{self, ProbeSpec};
+use bastion_agent::claude::usage_text::{ProbeWindow, parse_usage};
+use bastion_agent::codex::side::parse_rate_limits;
+use bastion_agent::decode::AgentKind;
+use bastion_core::limits::{PROBE_BACKOFF_FIRST, PROBE_BACKOFF_MAX, PROBE_MIN_INTERVAL, PROBE_WAIT};
+use bastion_store::{LimitSampleRow, UsageRows};
 
 use super::{claude_program, config_dir};
 use crate::engine::{Engine, now_ms};
@@ -71,8 +71,8 @@ impl Engine {
             Err(error) => return tracing::error!(%error, agent_id, "the entry of a limit probe could not be read"),
         };
         let kind = match agent.kind() {
-            pitwall_protocol::pb::AgentKind::Claude => AgentKind::Claude,
-            pitwall_protocol::pb::AgentKind::Codex if agent.model_provider.is_none() => AgentKind::Codex,
+            bastion_protocol::pb::AgentKind::Claude => AgentKind::Claude,
+            bastion_protocol::pb::AgentKind::Codex if agent.model_provider.is_none() => AgentKind::Codex,
             _ => return,
         };
         let key = (kind, account.to_string());
@@ -124,7 +124,7 @@ impl Engine {
     /// One probe of a Codex account (CONTRACTS-5.md 12.3): a side process
     /// that sends `account/rateLimits/read`, with no model request and no
     /// thread; the windows of `parse_rate_limits` (card E54). As `run_probe`.
-    async fn run_codex_probe(&self, agent: &pitwall_protocol::pb::Agent, account: &str) -> (u64, Vec<ProbeWindow>, String) {
+    async fn run_codex_probe(&self, agent: &bastion_protocol::pb::Agent, account: &str) -> (u64, Vec<ProbeWindow>, String) {
         let ts_ms = now_ms();
         match self.side_ask(agent, account, super::codex::Ask::Limits).await {
             Ok(answer) => {

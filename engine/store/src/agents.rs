@@ -10,11 +10,11 @@
 //! No value of `env` is ever written to a log or to the text of an error:
 //! an error names the variable, never its value.
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     AGENT_ARG_MAX_BYTES, AGENT_ARGS_MAX, AGENT_ENTRY_MAX_BYTES, AGENT_ENV_MAX, AGENT_ENV_NAME_MAX, AGENT_ENV_VALUE_MAX_BYTES, AGENT_ID_MAX,
     AGENT_MODELS_MAX, AGENT_NAME_MAX, AGENTS_MAX, EVENT_NAME_MAX_BYTES,
 };
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use prost::Message;
 use rusqlite::OptionalExtension;
 
@@ -35,7 +35,7 @@ pub const BUILT_IN: [(&str, pb::AgentKind, &str, &[&str], &str); 3] = [
 /// and `OPENCODE_CONFIG` itself (which would load a workspace file that
 /// 5.10 never checks), `XDG_` holds `XDG_CONFIG_HOME` and `XDG_DATA_HOME`
 /// (the config and the data folders of OpenCode).
-pub const ENGINE_VARIABLE_PREFIXES: [&str; 5] = ["CODEX_", "CLAUDE_CONFIG", "OPENCODE_CONFIG", "PITWALL_", "XDG_"];
+pub const ENGINE_VARIABLE_PREFIXES: [&str; 5] = ["CODEX_", "CLAUDE_CONFIG", "OPENCODE_CONFIG", "BASTION_", "XDG_"];
 
 /// The whole names of variables that are refused for the same reason
 /// (3.1): `HOME` moves every config folder of an agent.
@@ -199,8 +199,8 @@ pub fn provider_ok(provider: &str) -> bool {
 ///    `PASSWORD`, compared with no case (`API_KEY`, `github_token`,
 ///    `MyPassword`), is refused. A name that starts with one of
 ///    `ENGINE_VARIABLE_PREFIXES` (`CODEX_`, `CLAUDE_CONFIG`,
-///    `OPENCODE_CONFIG`, `PITWALL_`, `XDG_`; so `OPENCODE_CONFIG` itself,
-///    `XDG_DATA_HOME` and `PITWALL_` alone too), or that is one of
+///    `OPENCODE_CONFIG`, `BASTION_`, `XDG_`; so `OPENCODE_CONFIG` itself,
+///    `XDG_DATA_HOME` and `BASTION_` alone too), or that is one of
 ///    `ENGINE_VARIABLE_NAMES` (`HOME`), is refused (3.1, the names that the
 ///    engine sets itself or that move an agent's config). These are
 ///    compared with their case as written here: `codex_home` and

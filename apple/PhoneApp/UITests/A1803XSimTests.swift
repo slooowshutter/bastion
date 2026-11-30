@@ -5,7 +5,7 @@ import XCTest
 /// post with a video, a long post that quotes another, Build it from a post to
 /// a new workspace, and the Asks page that opens a workspace. No script is
 /// needed: `xcodebuild test ... -only-testing:
-/// PitwallPhoneUITests/A1803XSimTests`. With `TEST_RUNNER_SHOTS=<folder>` it
+/// BastionPhoneUITests/A1803XSimTests`. With `TEST_RUNNER_SHOTS=<folder>` it
 /// leaves a picture of each step there.
 @MainActor
 final class A1803XSimTests: XCTestCase {

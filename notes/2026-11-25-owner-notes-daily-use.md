@@ -12,7 +12,7 @@ Answer (proposal, read from the docs and git, not from a live run): parts 1 to 8
 2. Every wait shows its steps: clone (bug 5) and a new workspace's setup in its Setup terminal (to-do 34).
 3. The first-run UX pass of to-do 18: one default organization, the Mac's GitHub login, one sheet to add a project.
 4. Limits: continue by itself at the reset (to-do 23) and the "Retrying (3/10)" line (to-do 24).
-5. Merge E49, `pitwall import conductor`: written on 13 Nov on branch `lead/E49`, never merged.
+5. Merge E49, `bastion import conductor`: written on 13 Nov on branch `lead/E49`, never merged.
 
 Then a dogfood week: every new workspace in Bastion for 7 days, each friction into `docs/BUGS.md` the same day, one fix train a day. Parked until it passes: Chief, voice v2, notebooks, the database browser, ideas, new testing-ui pages, profiles.
 

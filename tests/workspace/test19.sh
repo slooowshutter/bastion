@@ -4,7 +4,7 @@
 # in a terminal of a workspace, opens at localhost on the client through a
 # forward, with hot reload over a WebSocket.
 #
-#   tests/workspace/test19.sh [folder of pitwalld and pitwall]
+#   tests/workspace/test19.sh [folder of bastiond and bastion]
 #
 # With no folder, it builds the engine of this repository. Everything is in
 # /tmp/pw-test19, removed at the end. The lead runs it by hand: it is not in
@@ -12,7 +12,7 @@
 #
 # The host and the client are this one machine: the engine runs with the
 # role `host` on the tailnet address of this Mac, and the client side of the
-# forward is `pitwall forward`, which does what the app does (card A33).
+# forward is `bastion forward`, which does what the app does (card A33).
 # Without Tailscale the engine runs with the role `local`, which has no
 # WebSocket: then only the list of the ports is tested, and the test says so.
 #
@@ -78,15 +78,15 @@ if [ $# -ge 1 ]; then
     bin="$1"
 else
     repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
-    (cd "$repo/engine" && cargo build -q -p pitwall-cli)
+    (cd "$repo/engine" && cargo build -q -p bastion-cli)
     bin="$repo/engine/target/debug"
 fi
 mkdir -p "$top/bin" "$root" "$top/home"
-cp "$bin/pitwalld" "$bin/pitwall" "$top/bin/"
-tool() { "$top/bin/pitwall" --root "$root" "$@"; }
+cp "$bin/bastiond" "$bin/bastion" "$top/bin/"
+tool() { "$top/bin/bastion" --root "$root" "$@"; }
 fail() {
     echo "TEST 19 FAILED: $1"
-    [ ! -f "$root/state/pitwalld.log" ] || tail -30 "$root/state/pitwalld.log"
+    [ ! -f "$root/state/bastiond.log" ] || tail -30 "$root/state/bastiond.log"
     exit 1
 }
 wait_for() { # what, command...
@@ -100,7 +100,7 @@ wait_for() { # what, command...
 }
 has() { grep "$@" > /dev/null; }
 quiet_git() { git -c user.name=test -c user.email=test@example.com -c init.defaultBranch=main "$@"; }
-in_log() { has "$1" "$root/state/pitwalld.log"; }
+in_log() { has "$1" "$root/state/bastiond.log"; }
 
 # The tailnet address of this machine, when Tailscale runs.
 tailnet="$(tailscale status --json 2>/dev/null | python3 -c '
@@ -111,10 +111,10 @@ if status.get("BackendState") == "Running":
 ' 2>/dev/null || true)"
 engine_port=$((20000 + $$ % 20000))
 if [ -n "$tailnet" ]; then
-    SHELL=/bin/sh "$top/bin/pitwalld" --role host --name "Test 19" --port "$engine_port" --root "$root" &
+    SHELL=/bin/sh "$top/bin/bastiond" --role host --name "Test 19" --port "$engine_port" --root "$root" &
     echo $! >> "$pids"
 else
-    SHELL=/bin/sh "$top/bin/pitwalld" --role local --root "$root" &
+    SHELL=/bin/sh "$top/bin/bastiond" --role local --root "$root" &
     echo $! >> "$pids"
 fi
 engine=$!
@@ -322,7 +322,7 @@ wait_for "the end of the forward to a server that ended" gone
 unlisted() { ! tool workspace ports "$ws" | has "^$port "; }
 wait_for "the port to leave the list" unlisted
 
-has "$(cat "$top/token")" "$root/state/pitwalld.log" && fail "the token is in the log of the engine"
+has "$(cat "$top/token")" "$root/state/bastiond.log" && fail "the token is in the log of the engine"
 
 echo "TEST 19 PASSED: a dev server on 127.0.0.1 of the host opens at localhost through a forward, with hot reload over a WebSocket and a 50 MB download. A bad token is 403, a port outside the workspace is 404"
 echo "NOT TESTED HERE (needs a tailnet with two machines): a peer that is another device, the forward of the app with a browser, a Linux host"

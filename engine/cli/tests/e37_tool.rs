@@ -1,5 +1,5 @@
-//! Test of card E37: the chats through the real `pitwalld` and the tool
-//! `pitwall`, as two processes and with no app. `claude` is a wrapper
+//! Test of card E37: the chats through the real `bastiond` and the tool
+//! `bastion`, as two processes and with no app. `claude` is a wrapper
 //! script around the replay agent of `tests/claude-stream/`: the real
 //! `claude` never runs here. CONTRACTS-3.md sections 6, 8 and 11.
 
@@ -7,10 +7,10 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use pitwall_core::Paths;
+use bastion_core::Paths;
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_pitwalld");
-const TOOL: &str = env!("CARGO_BIN_EXE_pitwall");
+const ENGINE: &str = env!("CARGO_BIN_EXE_bastiond");
+const TOOL: &str = env!("CARGO_BIN_EXE_bastion");
 const REPLAY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/claude-stream/replay_agent.py");
 
 /// Kills what a test started, also when the test fails.
@@ -37,7 +37,7 @@ fn start(top: &Path) -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("pitwalld starts")
+        .expect("bastiond starts")
 }
 
 fn tool(top: &Path, args: &[&str]) -> Output {
@@ -54,7 +54,7 @@ fn ok(top: &Path, args: &[&str]) -> String {
     let output = tool(top, args);
     assert!(
         output.status.success(),
-        "pitwall {args:?}: {}",
+        "bastion {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).expect("utf-8")
@@ -162,7 +162,7 @@ fn e37_a_chat_from_the_command_line_with_the_real_engine() {
     assert_eq!(ok(top, &["chat", "raw", &chat]), "", "the fixture has no frame without a rule");
     let rebuilt = ok(top, &["chat", "rebuild-usage", &chat]);
     assert!(rebuilt.contains(&format!("{} events", numbers.len())), "{rebuilt}");
-    let store = pitwall_store::Store::open_read_only(&Paths::new(top.join("root")).store()).expect("the store");
+    let store = bastion_store::Store::open_read_only(&Paths::new(top.join("root")).store()).expect("the store");
     assert_eq!(store.usage_turns_of(&chat).expect("rows").len(), 1);
     drop(store);
     assert_eq!(ok(top, &["checkpoint", "list", &workspace]), "", "a plain folder has no checkpoint");

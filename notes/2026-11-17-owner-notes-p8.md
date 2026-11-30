@@ -8,7 +8,7 @@ Each message of the owner to the lead of part 8, word for word.
 >
 > Roles: you are the lead (Claude Fable 5.2) and stay thin. Builders and checks are Claude Code sub-agents: Sonnet for plain cards and screens, Opus for hard or security cards and for the one check round per card. No OpenRouter. One builder and one gate at a time. A second check round only for a security card or a blocker.
 >
-> Your numbers: build folder ~/pitwall-build/p8, migration 0006, ports from 48000. Never build or clone under ~/Documents. The code keeps the name Pitwall.
+> Your numbers: build folder ~/bastion-build/p8, migration 0006, ports from 48000. Never build or clone under ~/Documents. The code keeps the name Bastion.
 >
 > Step 1, then stop for my word: read PLAN.md, ARCHITECTURE.md (section 22.10 for move and take offline) and IMPLEMENTATION.md. Then give me the scope of part 8 as a numbered list with your recommendation for each: the SSH connector, the install on a new machine, move, take offline, a VM that the app creates, a relay, our own provider. Say what can be built and tested now with my two Macs, and what should wait.
 >
@@ -62,7 +62,7 @@ Answer: the chat now runs on account a (18% of its week); part 8 goes on with S8
 
 ## p8-6, 19 Nov 2026: delete merged card folders
 
-> From now on, when a card is merged, delete its whole folder under ~/pitwall-build/p8, not only its build output. Keep a folder only if it has uncommitted files or a commit that isn't on your branch.
+> From now on, when a card is merged, delete its whole folder under ~/bastion-build/p8, not only its build output. Keep a folder only if it has uncommitted files or a commit that isn't on your branch.
 
 ## p8-7, 19 Nov 2026: one gate for up to three cards
 

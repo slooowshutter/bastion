@@ -1,4 +1,4 @@
-//! The role `host` of `pitwalld` on a real tailnet address (IMPLEMENTATION.md
+//! The role `host` of `bastiond` on a real tailnet address (IMPLEMENTATION.md
 //! step I2, CONTRACTS.md sections 4 and 11). It needs Tailscale in the state
 //! `Running` on this machine. Without it the test prints why and passes,
 //! because a builder and the gate have no tailnet.
@@ -7,12 +7,12 @@ use std::net::{IpAddr, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use pitwall_core::BUILD;
-use pitwall_net::client::{Client, ClientError, Credentials};
-use pitwall_protocol::pb::{self, RejectCode};
+use bastion_core::BUILD;
+use bastion_net::client::{Client, ClientError, Credentials};
+use bastion_protocol::pb::{self, RejectCode};
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_pitwalld");
-const TOOL: &str = env!("CARGO_BIN_EXE_pitwall");
+const ENGINE: &str = env!("CARGO_BIN_EXE_bastiond");
+const TOOL: &str = env!("CARGO_BIN_EXE_bastion");
 
 /// The tailnet addresses of this machine, when Tailscale runs.
 fn tailnet_addresses() -> Option<Vec<IpAddr>> {
@@ -54,7 +54,7 @@ async fn i2_the_role_host_serves_the_owner_on_the_tailnet_and_nobody_on_loopback
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("pitwalld starts");
+        .expect("bastiond starts");
     let mut engine = Stop(engine);
     let engine = &mut engine.0;
     let tool = |args: &[&str]| {
@@ -71,7 +71,7 @@ async fn i2_the_role_host_serves_the_owner_on_the_tailnet_and_nobody_on_loopback
             let mut text = String::new();
             use std::io::Read;
             engine.stderr.take().expect("stderr").read_to_string(&mut text).expect("read");
-            panic!("pitwalld --role host ended with {status}: {text}");
+            panic!("bastiond --role host ended with {status}: {text}");
         }
         assert!(
             started.elapsed() < Duration::from_secs(10),
@@ -164,21 +164,21 @@ async fn i2_the_role_host_serves_the_owner_on_the_tailnet_and_nobody_on_loopback
 }
 
 /// A host on another machine (the home Mac), from this one. It runs only with
-/// `PITWALL_I2_URL` (ws://<tailnet address>:<port>/v1/socket), `PITWALL_I2_BUILD`
-/// (the build string of that host) and `PITWALL_I2_PAIR` (a file with the two
-/// lines that `pitwall token new` printed). It opens a terminal there, types
+/// `BASTION_I2_URL` (ws://<tailnet address>:<port>/v1/socket), `BASTION_I2_BUILD`
+/// (the build string of that host) and `BASTION_I2_PAIR` (a file with the two
+/// lines that `bastion token new` printed). It opens a terminal there, types
 /// into `cat`, and prints the key-to-echo delay (test 2 of ARCHITECTURE.md
 /// section 16).
 #[tokio::test]
 async fn i2_a_host_on_another_machine_serves_a_terminal() {
-    use pitwall_net::client::Incoming;
-    use pitwall_protocol::ids::StreamName;
+    use bastion_net::client::Incoming;
+    use bastion_protocol::ids::StreamName;
     let (Ok(url), Ok(build), Ok(pair)) = (
-        std::env::var("PITWALL_I2_URL"),
-        std::env::var("PITWALL_I2_BUILD"),
-        std::env::var("PITWALL_I2_PAIR"),
+        std::env::var("BASTION_I2_URL"),
+        std::env::var("BASTION_I2_BUILD"),
+        std::env::var("BASTION_I2_PAIR"),
     ) else {
-        eprintln!("i2: SKIPPED, no PITWALL_I2_URL, PITWALL_I2_BUILD and PITWALL_I2_PAIR");
+        eprintln!("i2: SKIPPED, no BASTION_I2_URL, BASTION_I2_BUILD and BASTION_I2_PAIR");
         return;
     };
     let pair = std::fs::read_to_string(pair).expect("the pair file");
@@ -321,21 +321,21 @@ async fn i2_a_host_on_another_machine_serves_a_terminal() {
 /// The hour drill with no hands (test 3 of ARCHITECTURE.md section 16): a
 /// terminal of the host printed one line each second, "drill <n> <time>",
 /// with no viewer. A client that connects after it must get every line. It
-/// runs with the three variables above and `PITWALL_I2_DRILL` (the terminal
-/// ID) and `PITWALL_I2_DRILL_LINES` (how many lines).
+/// runs with the three variables above and `BASTION_I2_DRILL` (the terminal
+/// ID) and `BASTION_I2_DRILL_LINES` (how many lines).
 #[tokio::test]
 async fn i2_a_viewer_that_comes_after_an_hour_gets_the_whole_hour() {
-    use pitwall_net::client::Incoming;
-    use pitwall_protocol::ids::StreamName;
+    use bastion_net::client::Incoming;
+    use bastion_protocol::ids::StreamName;
     let var = |name: &str| std::env::var(name).ok();
     let (Some(url), Some(build), Some(pair), Some(terminal), Some(lines)) = (
-        var("PITWALL_I2_URL"),
-        var("PITWALL_I2_BUILD"),
-        var("PITWALL_I2_PAIR"),
-        var("PITWALL_I2_DRILL"),
-        var("PITWALL_I2_DRILL_LINES"),
+        var("BASTION_I2_URL"),
+        var("BASTION_I2_BUILD"),
+        var("BASTION_I2_PAIR"),
+        var("BASTION_I2_DRILL"),
+        var("BASTION_I2_DRILL_LINES"),
     ) else {
-        eprintln!("i2: SKIPPED, no PITWALL_I2_DRILL");
+        eprintln!("i2: SKIPPED, no BASTION_I2_DRILL");
         return;
     };
     let lines: u32 = lines.parse().expect("a number of lines");

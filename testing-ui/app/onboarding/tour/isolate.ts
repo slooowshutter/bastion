@@ -5,7 +5,7 @@
 // The page calls `isolate()` before the dock first reads its storage, and calls what it returns when it unmounts.
 // The storage goes back to normal a moment later, once the dock has written its last layout into the tour's keys.
 
-const SHARED = new Set(["pitwall-themes.variant", "pitwall-themes.custom"]);
+const SHARED = new Set(["bastion-themes.variant", "bastion-themes.custom"]);
 const key = (name: string) => (SHARED.has(name) ? name : `tour.${name}`);
 
 let holders = 0;

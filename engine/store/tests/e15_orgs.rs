@@ -1,9 +1,9 @@
 //! Acceptance tests of card E15: the engine values, organizations with their
 //! accounts, and GitHub logins. CONTRACTS-2.md section 2.
 
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_store::{FIRST_ORGANIZATION, GitLoginRow, Store, StoreError};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_store::{FIRST_ORGANIZATION, GitLoginRow, Store, StoreError};
 
 fn store() -> Store {
     Store::open_in_memory(1_000).expect("open")
@@ -156,7 +156,7 @@ fn e15_logins_and_the_organizations_that_use_them() {
 #[test]
 fn e15_everything_is_still_there_after_a_reopen() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let mut work = organization("Work", 2_000);
     work.accounts = vec![account("claude", "Claude a")];
     {

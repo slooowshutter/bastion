@@ -4,11 +4,11 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::{EngineError, Paths};
-use pitwall_protocol::pb;
-use pitwall_work::secrets::{Secret, SecretError, SecretStore};
+use bastion_core::{EngineError, Paths};
+use bastion_protocol::pb;
+use bastion_work::secrets::{Secret, SecretError, SecretStore};
 
-const CORRUPT_TEXT: &str = "The secrets file of the engine does not parse. Run `pitwall doctor` on the host.";
+const CORRUPT_TEXT: &str = "The secrets file of the engine does not parse. Run `bastion doctor` on the host.";
 
 /// A root with its `state/` folder, as an engine has it.
 fn root() -> (tempfile::TempDir, Paths) {

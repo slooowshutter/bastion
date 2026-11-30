@@ -4,16 +4,16 @@ mod common;
 
 use std::time::Duration;
 
+use bastion_core::EngineError;
+use bastion_protocol::frame::FLAG_SNAPSHOT;
+use bastion_protocol::message::{HostFrame, decode_host};
+use bastion_protocol::pb::host_message::Body;
+use bastion_protocol::pb::{self, ResetReason};
+use bastion_protocol::position::{Advance, TermCursor};
+use bastion_term::resume::{self, ResumePlan};
+use bastion_term::screen::Screen;
+use bastion_term::session::TerminalSession;
 use common::{PATIENCE, log_from, sh, small_log, start, wait_for};
-use pitwall_core::EngineError;
-use pitwall_protocol::frame::FLAG_SNAPSHOT;
-use pitwall_protocol::message::{HostFrame, decode_host};
-use pitwall_protocol::pb::host_message::Body;
-use pitwall_protocol::pb::{self, ResetReason};
-use pitwall_protocol::position::{Advance, TermCursor};
-use pitwall_term::resume::{self, ResumePlan};
-use pitwall_term::screen::Screen;
-use pitwall_term::session::TerminalSession;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 

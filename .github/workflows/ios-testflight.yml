@@ -90,8 +90,8 @@ jobs:
           build="$(date -u +%Y%m%d%H%M)"
           echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
           xcodegen generate --quiet
-          xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone -configuration Release \
-            -destination "generic/platform=iOS" -archivePath "$RUNNER_TEMP/Pitwall.xcarchive" \
+          xcodebuild -project BastionPhone.xcodeproj -scheme BastionPhone -configuration Release \
+            -destination "generic/platform=iOS" -archivePath "$RUNNER_TEMP/Bastion.xcarchive" \
             -derivedDataPath "$RUNNER_TEMP/dd" \
             -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
             -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" \
@@ -119,7 +119,7 @@ jobs:
             <key>manageAppVersionAndBuildNumber</key><false/>
           </dict></plist>
           PLIST
-          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Pitwall.xcarchive" \
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Bastion.xcarchive" \
             -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" \

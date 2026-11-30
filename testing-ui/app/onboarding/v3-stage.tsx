@@ -179,7 +179,7 @@ function Thing({ flow, act }: { flow: Flow; act: Actions }) {
         case "welcome":
             return (
                 <div className="flex justify-center">
-                    <AgentMark seed="pitwall" size={232} style={{ boxShadow: "inset 0 0 0 1px var(--theme-line), 0 40px 80px -40px rgba(0,0,0,0.8)" }} />
+                    <AgentMark seed="bastion" size={232} style={{ boxShadow: "inset 0 0 0 1px var(--theme-line), 0 40px 80px -40px rgba(0,0,0,0.8)" }} />
                 </div>
             );
         case "where":

@@ -11,8 +11,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb;
+use bastion_core::EngineError;
+use bastion_protocol::pb;
 use rusqlite::{Connection, OpenFlags};
 
 use super::runner::MachineRunner;
@@ -29,10 +29,10 @@ pub(crate) const MDFIND: &str = "/usr/bin/mdfind";
 pub(crate) const SYSTEM_TCC: &str = "/Library/Application Support/com.apple.TCC/TCC.db";
 
 /// The Mac app as TCC.db names it.
-pub(crate) const APP_ID: &str = "dev.pitwall.mac";
+pub(crate) const APP_ID: &str = "com.marclamy.bastion.mac";
 
-/// The jobs of Bastion in the user's launchd folder: `dev.pitwall.*.plist`.
-const JOB_PREFIX: &str = "dev.pitwall.";
+/// The jobs of Bastion in the user's launchd folder: `com.marclamy.bastion.*.plist`.
+const JOB_PREFIX: &str = "com.marclamy.bastion.";
 
 const PRIVACY_PAGE: &str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension";
 const LOGIN_ITEMS_PAGE: &str = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension";
@@ -329,7 +329,7 @@ fn ms(seconds: i64) -> u64 {
     u64::try_from(seconds).unwrap_or(0).saturating_mul(1_000)
 }
 
-/// The group "Starts by itself" (21.2): each `dev.pitwall.*.plist` of the
+/// The group "Starts by itself" (21.2): each `com.marclamy.bastion.*.plist` of the
 /// user's launchd folder, what it runs and when, and whether it runs now.
 /// `None` when there is none.
 pub(crate) async fn jobs_group(runner: &dyn MachineRunner, home: &Path) -> Option<pb::AccessGroup> {
@@ -552,7 +552,7 @@ impl Engine {
             tracing::warn!(%error, "the organizations could not be read for the access list");
             Vec::new()
         });
-        for spec in pitwall_agent::decode::AGENTS.iter().filter(|spec| !spec.config_folder.is_empty()) {
+        for spec in bastion_agent::decode::AGENTS.iter().filter(|spec| !spec.config_folder.is_empty()) {
             let mut accounts: Vec<String> = organizations
                 .iter()
                 .flat_map(|organization| organization.accounts.iter())
@@ -606,7 +606,7 @@ mod tests {
     use super::super::runner::fake::FakeRunner;
     use super::*;
 
-    const ENGINE_EXE: &str = "/opt/pitwall/bin/pitwalld";
+    const ENGINE_EXE: &str = "/opt/bastion/bin/bastiond";
 
     fn tcc_db(path: &Path, rows: &[(&str, &str, &str, i64, i64)]) {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
@@ -711,36 +711,40 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let agents = dir.path().join("Library/LaunchAgents");
         std::fs::create_dir_all(&agents).expect("agents");
-        std::fs::write(agents.join("dev.pitwall.engine.plist"), "").expect("job");
+        std::fs::write(agents.join("com.marclamy.bastion.engine.plist"), "").expect("job");
         std::fs::write(agents.join("com.other.app.plist"), "").expect("other");
         let runner = FakeRunner::mac();
         runner.said(
             PLUTIL,
             0,
-            r#"{"Label":"dev.pitwall.engine","ProgramArguments":["/opt/pitwall/bin/pitwalld","--role","host"],"RunAtLoad":true,"KeepAlive":{"SuccessfulExit":false}}"#,
+            r#"{"Label":"com.marclamy.bastion.engine","ProgramArguments":["/opt/bastion/bin/bastiond","--role","host"],"RunAtLoad":true,"KeepAlive":{"SuccessfulExit":false}}"#,
             "",
         );
         runner.said(
             LAUNCHCTL,
             0,
-            "PID\tStatus\tLabel\n812\t0\tdev.pitwall.engine\n-\t0\tdev.pitwall.engine.test\n",
+            "PID\tStatus\tLabel\n812\t0\tcom.marclamy.bastion.engine\n-\t0\tcom.marclamy.bastion.engine.test\n",
             "",
         );
         let group = jobs_group(&runner, dir.path()).await.expect("a group");
         assert_eq!(group.rows.len(), 1);
         let row = &group.rows[0];
-        assert_eq!(row.title, "dev.pitwall.engine");
+        assert_eq!(row.title, "com.marclamy.bastion.engine");
         assert_eq!(
             row.detail,
-            "Runs /opt/pitwall/bin/pitwalld --role host. Starts at login, and again if it stops."
+            "Runs /opt/bastion/bin/bastiond --role host. Starts at login, and again if it stops."
         );
         assert_eq!((row.state.as_str(), row.on), ("Running", true));
-        assert!(row.path.ends_with("Library/LaunchAgents/dev.pitwall.engine.plist"), "{}", row.path);
+        assert!(
+            row.path.ends_with("Library/LaunchAgents/com.marclamy.bastion.engine.plist"),
+            "{}",
+            row.path
+        );
         // The same job, stopped, then unloaded.
         let stopped = job_row(
-            "dev.pitwall.engine.test",
+            "com.marclamy.bastion.engine.test",
             &serde_json::Value::Null,
-            "-\t0\tdev.pitwall.engine.test\n",
+            "-\t0\tcom.marclamy.bastion.engine.test\n",
             String::new(),
         );
         assert_eq!(
@@ -748,7 +752,7 @@ mod tests {
             ("Not running", "Starts when asked.")
         );
         assert_eq!(
-            job_row("dev.pitwall.gone", &serde_json::Value::Null, "", String::new()).state,
+            job_row("com.marclamy.bastion.gone", &serde_json::Value::Null, "", String::new()).state,
             "Not loaded"
         );
         // No job: no group.
@@ -756,17 +760,17 @@ mod tests {
     }
 
     /// The real list of the Mac it runs on, for the engines of the 16 and
-    /// the 14: `cargo test -p pitwall-work e2101_live -- --ignored --nocapture`.
+    /// the 14: `cargo test -p bastion-work e2101_live -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore = "reads the TCC.db and launchd of the Mac it runs on"]
     async fn e2101_live_this_mac() {
         let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
         let clients = vec![
             APP_ID.to_string(),
-            home.join("Library/Application Support/Pitwall/local/bin/pitwalld")
+            home.join("Library/Application Support/Bastion/local/bin/bastiond")
                 .display()
                 .to_string(),
-            "/opt/pitwall/bin/pitwalld".to_string(),
+            "/opt/bastion/bin/bastiond".to_string(),
         ];
         let mut tcc = read_tcc(&user_tcc(&home), Path::new(SYSTEM_TCC), &clients);
         let runner = super::super::runner::SystemRunner;

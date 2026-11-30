@@ -39,7 +39,7 @@ STEPS = [
 def main():
     data = b""
     for step in STEPS:
-        done = subprocess.run(["protoc", "--encode=pitwall.v1.HostMessage", "-I", str(ROOT / "proto"), "pitwall/v1/pitwall.proto"],
+        done = subprocess.run(["protoc", "--encode=bastion.v1.HostMessage", "-I", str(ROOT / "proto"), "bastion/v1/bastion.proto"],
                               input=step.encode(), capture_output=True, check=False)
         if done.returncode != 0:
             sys.exit(f"protoc failed for: {step}\n{done.stderr.decode()}")

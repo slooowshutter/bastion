@@ -19,7 +19,7 @@ import { claudeAccounts } from "../variants/v11-settings";
 import { Button, Heading, Page, Status, Tag, mono, n, stroke, tones, type Tone } from "./notion";
 import { claudesWeb, running as runningAtStart, type Running } from "./running";
 
-const projectName: Record<string, string> = { fitfight: "FitFight", pitwall: "Bastion", "voice-agent": "Voice agent", pitlane: "Pitlane", blend: "Blend" };
+const projectName: Record<string, string> = { fitfight: "FitFight", bastion: "Bastion", "voice-agent": "Voice agent", pitlane: "Pitlane", blend: "Blend" };
 const workspaceById = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
 
 /** "now", "4m", "2h", "Sat": how long ago, in minutes, for the order of the list. "Now" is Sunday. */
@@ -132,7 +132,7 @@ function needsOf(dash: Dashboard, approval: string, now: number, answer: (id: st
     const testList = approval === "allowed" || approval === "always" ? [tiedFight, ...tests] : tests;
     const others = [...testList, ...tasks, ...defaults].map((item): Need => {
         const look = kindLook[item.kind];
-        const base = { id: item.id, kind: item.kind, tone: look.tone, icon: look.icon, title: item.title, workspace: item.workspace, project: item.project === "Pitwall" ? "Bastion" : item.project, waited: item.waited };
+        const base = { id: item.id, kind: item.kind, tone: look.tone, icon: look.icon, title: item.title, workspace: item.workspace, project: item.project === "Bastion" ? "Bastion" : item.project, waited: item.waited };
         if (item.kind === "test") {
             const link = item.links[0];
             return {

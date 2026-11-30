@@ -8,8 +8,8 @@ use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::MACHINE_READ_TIMEOUT;
+use bastion_core::EngineError;
+use bastion_core::limits::MACHINE_READ_TIMEOUT;
 
 /// `caffeinate`: `-i` stops idle sleep only, so the screen still turns off
 /// and locks; `-w` ends it with the engine. Never `-d`.

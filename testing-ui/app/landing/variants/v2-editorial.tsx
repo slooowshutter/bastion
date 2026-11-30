@@ -384,7 +384,7 @@ function useLive() {
         };
         read();
         const themed = new MutationObserver(corner);
-        themed.observe(root, { attributes: true, attributeFilter: ["style", "data-pitwall-theme"] });
+        themed.observe(root, { attributes: true, attributeFilter: ["style", "data-bastion-theme"] });
         const again = setInterval(read, 600);
         return () => {
             themed.disconnect();

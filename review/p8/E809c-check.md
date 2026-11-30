@@ -2,10 +2,10 @@
 
 Checked: the builder's commit b5698ee3 (only `engine/work/src/move_old_copy.rs`, +605 −6) and the lead's test fix df1e74fe (`engine/work/tests/e809c_old_copy.rs`, +7). I checked them against `tasks/E809c.md` and its Traps; `CONTRACTS-8.md` 7.8 step 6, 7.9, 7.10, 7.11, 10.2 and 11; `CONTRACTS-6.md` 7.3 to 7.6 and decision 35; and `AGENTS.md`. I also read the code the card calls: `archive.rs` (`own_git_folder`, `drop_worktree`, `lost_of`, `keep_index`, archive step 7), `checkpoint.rs` (`take_after`, `take_all`, `keep_index`), `moves.rs`, `move_build.rs` (steps 8 and 9), `move_chats_in.rs` (step 12) and `move_finish.rs` (step 4).
 
-Commands, in `/Users/marclamy/pitwall-build/p8/E809c/engine`, each run once in the foreground:
+Commands, in `/Users/marclamy/bastion-build/p8/E809c/engine`, each run once in the foreground:
 
-- `cargo test -p pitwall-work --test e809c_old_copy`: `test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.33s`
-- `cargo test -p pitwall-work e809c_`: lib `ok. 5 passed; 0 failed; ... 508 filtered out` (`e809c_old_copy_kept_whole`, `_name_taken_in_old_copy_keeps_both`, `_run_again_after_each_point`, `_worktree_gone_skips_points_2_to_4`, `_foreign_folder_stays`), then the 5 acceptance tests `ok. 5 passed; 0 failed`.
+- `cargo test -p bastion-work --test e809c_old_copy`: `test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.33s`
+- `cargo test -p bastion-work e809c_`: lib `ok. 5 passed; 0 failed; ... 508 filtered out` (`e809c_old_copy_kept_whole`, `_name_taken_in_old_copy_keeps_both`, `_run_again_after_each_point`, `_worktree_gone_skips_points_2_to_4`, `_foreign_folder_stays`), then the 5 acceptance tests `ok. 5 passed; 0 failed`.
 
 To confirm finding 1, I ran one git experiment (git 2.54.0) in `/tmp/e809c-check.*`, a folder my own command made, and removed it afterwards. I ran no gate and no ssh, and edited nothing in the folder.
 
@@ -48,11 +48,11 @@ Smallest fix: when a `BEFORE_MOVE_IN` row above `package_max` exists, and the ma
 
 ### 3. major (contract, not the builder): the old copy's checkpoint ref is written over after "Remove the half-made copy"
 
-`CONTRACTS-8.md:593` (7.9) and `:608` (7.11 point 2: "nothing overwrites it"); `engine/work/src/move_finish.rs:810` (step 4: `+refs/pitwall/cp/<id>/*:refs/pitwall/cp/<id>/*`).
+`CONTRACTS-8.md:593` (7.9) and `:608` (7.11 point 2: "nothing overwrites it"); `engine/work/src/move_finish.rs:810` (step 4: `+refs/bastion/cp/<id>/*:refs/bastion/cp/<id>/*`).
 
-Evidence: step 6 numbers its checkpoint q = m + 1, where m is the highest number of the package. 7.9 then lets the owner remove a half-made copy. That removes the workspace rows but keeps `refs/pitwall/cp/<id>/q` "to hold the checkpoint of the old copy". The source, cancelled back to `READY`, still has `checkpoint_seq = m`, so its next checkpoint is also m + 1 = q. A later move of the workspace to this host force-fetches all of the source's checkpoint refs at step 4 and writes the source's q over the old copy's q. The old copy's tracked work then has no ref left. The builder followed the contract here.
+Evidence: step 6 numbers its checkpoint q = m + 1, where m is the highest number of the package. 7.9 then lets the owner remove a half-made copy. That removes the workspace rows but keeps `refs/bastion/cp/<id>/q` "to hold the checkpoint of the old copy". The source, cancelled back to `READY`, still has `checkpoint_seq = m`, so its next checkpoint is also m + 1 = q. A later move of the workspace to this host force-fetches all of the source's checkpoint refs at step 4 and writes the source's q over the old copy's q. The old copy's tracked work then has no ref left. The builder followed the contract here.
 
-Smallest fix (the lead; cards E809b and E809d): when the half-made copy is removed, move the step-6 ref to a name that no package uses (for example `refs/pitwall/old-copy/<move_id>`). Or make step 4 refuse to force a number that exists here with another commit.
+Smallest fix (the lead; cards E809b and E809d): when the half-made copy is removed, move the step-6 ref to a name that no package uses (for example `refs/bastion/old-copy/<move_id>`). Or make step 4 refuse to force a number that exists here with another commit.
 
 ### 4. minor: a worktree folder that is gone skips the git parts that git still holds; step 9's prune then deletes them
 
@@ -112,7 +112,7 @@ Smallest fix: run the check inside the `spawn_blocking` of `kept`, by passing th
 
 Evidence: the per-worktree refs (`refs/worktree/*`, `refs/bisect/*`, `refs/rewritten/*`) and the `HEAD` reflog are kept as files outside the repository. No ref in the repository names those commits any more, so the owner's next `git gc` prunes them once `gc.pruneExpire` has passed. Decision 35 says these parts "can hold commits that are nowhere else". The archive has the same gap. `modules/` is fine, because it moves whole object stores.
 
-Smallest fix (lead): before the move, write each commit those refs name under `refs/pitwall/old-copy/<move_id>/...` (and under `refs/pitwall/archive/<id>/...` for the archive).
+Smallest fix (lead): before the move, write each commit those refs name under `refs/bastion/old-copy/<move_id>/...` (and under `refs/bastion/archive/<id>/...` for the archive).
 
 ### 11. minor (contract): the old copy's agent session files are not kept, and step 12 writes over them
 
@@ -141,7 +141,7 @@ Smallest fix: add `e809c_old_copy_equal_to_package_makes_no_row` (no `BEFORE_MOV
 
 Checked: the lead's change to `CONTRACTS-8.md` 7.11 (8d6a80d4) and the builder's fixes (b8ed9bf4, `git diff 8d6a80d4..b8ed9bf4`). The fixes touch `move_old_copy.rs`, `archive.rs` (`own_git_folder`) and `move_finish.rs` (step 4).
 
-Command, in `engine/`, run once in the foreground: `cargo test -p pitwall-work --test e809c_old_copy` gave `test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.88s`. I edited nothing.
+Command, in `engine/`, run once in the foreground: `cargo test -p bastion-work --test e809c_old_copy` gave `test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.88s`. I edited nothing.
 
 Counts this round: 0 blockers, 1 major (new, in `archive.rs`, which is the builder's open question), 2 new minors. All three majors of round 1 are fixed.
 
@@ -158,7 +158,7 @@ Counts this round: 0 blockers, 1 major (new, in `archive.rs`, which is the build
   - Then, as archive step 7 does, it checks `head_of` and `check_objects_within` before anything is removed. That also fixes round-1 finding 6.
   - `e809c_resend_takes_the_checkpoint_again` gives two rows, with the edit in the newer one. `e809c_old_copy_equal_makes_no_checkpoint` covers the case with no new row (round-1 finding 12).
 - **Finding 3 (step 4 writing over a ref of the old copy): fixed.**
-  - `move_finish.rs:807-832` reads `refs/pitwall/cp/<id>/*` here and `git bundle list-heads`. For each ref of the package whose commit here is a different one, it writes `refs/pitwall/kept/<id>/<n>-<move_id>` before the forced fetch. The `index-<n>` refs are included.
+  - `move_finish.rs:807-832` reads `refs/bastion/cp/<id>/*` here and `git bundle list-heads`. For each ref of the package whose commit here is a different one, it writes `refs/bastion/kept/<id>/<n>-<move_id>` before the forced fetch. The `index-<n>` refs are included.
   - It is safe to run again: a second run of step 4 finds the package's commit already there. A stop between the `update-ref` and the fetch writes the same value again.
   - `e809c_step_4_keeps_a_ref_that_the_package_replaces` covers it.
 

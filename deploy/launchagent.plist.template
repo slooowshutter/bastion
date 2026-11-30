@@ -6,7 +6,7 @@
     <string>@LABEL@</string>
     <key>ProgramArguments</key>
     <array>
-        <string>@ROOT@/bin/pitwalld</string>
+        <string>@ROOT@/bin/bastiond</string>
         <string>--role</string>
         <string>host</string>
         <string>--root</string>
@@ -46,8 +46,8 @@
         <string>en_US.UTF-8</string>
     </dict>
     <key>StandardOutPath</key>
-    <string>@ROOT@/state/pitwalld.out.log</string>
+    <string>@ROOT@/state/bastiond.out.log</string>
     <key>StandardErrorPath</key>
-    <string>@ROOT@/state/pitwalld.err.log</string>
+    <string>@ROOT@/state/bastiond.err.log</string>
 </dict>
 </plist>

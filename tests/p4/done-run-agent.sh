@@ -29,9 +29,9 @@ n="$(count_events "$chat" turn_completed)"
 step 2 "It calls run_agent with OpenCode and $model (item 4)"
 since="$(now_ms)"
 hands "In that chat, send this prompt:" \
-      "  Use the tool run_agent of the MCP server pitwall with the agent opencode, the model $model and the task: What is 17 times 23? Reply with the number only. Then tell me its answer." \
+      "  Use the tool run_agent of the MCP server bastion with the agent opencode, the model $model and the task: What is 17 times 23? Reply with the number only. Then tell me its answer." \
       "A card \"Run another agent\" shows. Click Allow once."
-wait_until "the card of run_agent" "$wait_s" chat_has "$chat" approval_requested "mcp__pitwall__run_agent"
+wait_until "the card of run_agent" "$wait_s" chat_has "$chat" approval_requested "mcp__bastion__run_agent"
 wait_until "the card is answered: allow once, by the owner" "$wait_s" chat_has "$chat" approval_resolved "allow_once by user"
 nested_made() { test -n "$(q "select chat_id from chat where parent_chat_id = '$chat' limit 1")"; }
 wait_until "the nested chat in the store" "$wait_s" nested_made
@@ -46,7 +46,7 @@ check "the Claude chat shows the event nested_run" chat_has "$chat" nested_run "
 wait_until "the end of the nested turn" "$wait_s" turns_done "$nested" 1
 check "the nested turn completed" last_turn_completed "$nested"
 wait_until "the end of the Claude turn" "$wait_s" turns_done "$chat" $((n + 1))
-check "the call of run_agent completed with the answer 391" chat_has "$chat" item_completed "tool_call  mcp__pitwall__run_agent completed.*391"
+check "the call of run_agent completed with the answer 391" chat_has "$chat" item_completed "tool_call  mcp__bastion__run_agent completed.*391"
 check "the Claude chat names the answer 391" chat_has "$chat" assistant_text "391"
 check "the nested chat has usage rows of its own" test "$(q "select count(*) from usage_turn where chat_id = '$nested'")" -ge 1
 

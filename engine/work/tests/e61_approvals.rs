@@ -6,14 +6,14 @@
 
 mod common;
 
+use bastion_agent::Source;
+use bastion_agent::notes;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
 use common::acp_world::AcpWorld;
 use common::codex_world::{CodexWorld, approvals, items, turn_completed};
-use pitwall_agent::Source;
-use pitwall_agent::notes;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
 use serde_json::{Value, json};
 
 /// The flags of the replay agent of Codex for every row but the one of
@@ -54,7 +54,7 @@ fn note_before_answer(c: &CodexWorld, chat_id: &str) -> Value {
     let journal = c.journal(chat_id);
     let note = journal
         .iter()
-        .position(|(source, line)| *source == Source::Engine && line["pitwall"] == "approval")
+        .position(|(source, line)| *source == Source::Engine && line["bastion"] == "approval")
         .expect("the note");
     let line = journal
         .iter()
@@ -82,7 +82,7 @@ async fn e61_codex_allow_once_writes_accept() {
     let note = note_before_answer(&c, &chat.chat_id);
     assert_eq!(
         note,
-        json!({"pitwall": "approval", "request_id": asked.request_id, "outcome": "allow_once", "by": "user", "choice": ""})
+        json!({"bastion": "approval", "request_id": asked.request_id, "outcome": "allow_once", "by": "user", "choice": ""})
     );
     let call = items(&events)
         .into_iter()
@@ -150,7 +150,7 @@ async fn e61_codex_the_mcp_question_with_allow_once() {
     let chat = c.chat().await;
     c.send(&chat.chat_id, "Call the tool workspace_info").await;
     let asked = first_approval(&c, &chat.chat_id).await;
-    assert_eq!(asked.tool_name, "mcp__pitwall__workspace_info");
+    assert_eq!(asked.tool_name, "mcp__bastion__workspace_info");
     c.answer(&chat.chat_id, &asked.request_id, pb::ApprovalOption::AllowOnce).await;
     c.turns(&chat.chat_id, 1).await;
     assert_eq!(

@@ -9,10 +9,10 @@
 #                                              image that has `sh` (alpine, for one)
 #
 # The VM stays up at the end, so the next run is fast. To remove it:
-#   limactl delete -f pitwall-test
+#   limactl delete -f bastion-test
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
-vm=pitwall-test
+vm=bastion-test
 need_lima() { command -v limactl > /dev/null || { echo "test-linux-vm.sh: limactl is not installed" >&2; exit 1; }; }
 
 state() { limactl list --format '{{.Name}} {{.Status}}' 2> /dev/null | awk -v vm="$vm" '$1 == vm { print $2 }'; }
@@ -31,8 +31,8 @@ out="$root/engine/target/aarch64-unknown-linux-musl/release"
 if [ "${1:-}" = "--docker" ]; then
     image="${2:?test-linux-vm.sh: --docker wants an image}"
     stage="$(mktemp -d)"
-    cp "$out/pitwalld" "$out/pitwall" "$root/tests/linux/terminal-test.sh" "$stage/"
-    container="$(docker create --entrypoint sh "$image" -c 'cd /pw && chmod +x pitwalld pitwall && sh ./terminal-test.sh')"
+    cp "$out/bastiond" "$out/bastion" "$root/tests/linux/terminal-test.sh" "$stage/"
+    container="$(docker create --entrypoint sh "$image" -c 'cd /pw && chmod +x bastiond bastion && sh ./terminal-test.sh')"
     trap 'docker rm -f "$container" > /dev/null; rm -rf "$stage"' EXIT
     docker cp "$stage/." "$container:/pw"
     docker start -a "$container"
@@ -53,7 +53,7 @@ case "$(state)" in
 esac
 
 echo "test-linux-vm.sh: copying the programs and the test into the VM"
-limactl shell "$vm" sh -c 'rm -rf /tmp/pitwall-e14 && mkdir -p /tmp/pitwall-e14'
-limactl copy "$out/pitwalld" "$out/pitwall" "$root/tests/linux/terminal-test.sh" "$vm:/tmp/pitwall-e14/"
-limactl shell "$vm" sh -c 'cd /tmp/pitwall-e14 && chmod +x pitwalld pitwall && sh ./terminal-test.sh'
+limactl shell "$vm" sh -c 'rm -rf /tmp/bastion-e14 && mkdir -p /tmp/bastion-e14'
+limactl copy "$out/bastiond" "$out/bastion" "$root/tests/linux/terminal-test.sh" "$vm:/tmp/bastion-e14/"
+limactl shell "$vm" sh -c 'cd /tmp/bastion-e14 && chmod +x bastiond bastion && sh ./terminal-test.sh'
 echo "test-linux-vm.sh: the VM $vm is still up. Remove it with: limactl delete -f $vm"

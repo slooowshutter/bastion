@@ -6,7 +6,7 @@
 //! `{"api_key":"…","agent_id":"…"}`. The key is a secret: it is never
 //! logged and never in a reply or an error text. It leaves the host only in
 //! the `xi-api-key` header of the one request of `start_voice`, through the
-//! HTTPS client of the outside MCP servers (`pitwall_net::mcp_http`).
+//! HTTPS client of the outside MCP servers (`bastion_net::mcp_http`).
 //!
 //! Card E1101 (CONTRACTS-11.md): the same key, in the same header, gives a
 //! talk its signed address (3.2 step 4), lists the voices (`list_voices`,
@@ -22,16 +22,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, MCP_MESSAGE_MAX_BYTES, OAUTH_BODY_MAX_BYTES, VOICE_CREDITS_LOW, VOICE_START_TIMEOUT,
     VOICES_MAX,
 };
-use pitwall_core::{EngineError, Paths, Secret};
-use pitwall_net::devices::CLI_DEVICE_ID;
-use pitwall_net::mcp_http::{self, HttpWaits};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_term::registry::Caller;
+use bastion_core::{EngineError, Paths, Secret};
+use bastion_net::devices::CLI_DEVICE_ID;
+use bastion_net::mcp_http::{self, HttpWaits};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_term::registry::Caller;
 use serde_json::{Value, json};
 
 use crate::engine::Engine;
@@ -49,7 +49,7 @@ pub(crate) const API: &str = "https://api.elevenlabs.io";
 const SIGNED_PATH: &str = "/v1/convai/conversation/get-signed-url";
 
 /// The `NOT_FOUND` of `start_voice` with no key.
-pub const VOICE_OFF: &str = "Voice is off on this host. Run: pitwall voice key";
+pub const VOICE_OFF: &str = "Voice is off on this host. Run: bastion voice key";
 
 /// The `TOOL_FAILED` of `start_voice` when no answer came.
 pub const UNREACHABLE: &str = "ElevenLabs could not be reached.";
@@ -67,7 +67,7 @@ pub const KEY_IS_SET: &str = "A voice key is set. Change it from the app, or del
 /// The `FAILED_PRECONDITION` of the Vault's ElevenLabs row with no voice
 /// file to keep the agent of (CONTRACTS-18.md 2.2): the Vault holds the key
 /// only, and the agent is set once with the key by the tool.
-pub const NO_AGENT: &str = "Voice has no agent on this host yet. Run: pitwall voice key --agent <agent_id>";
+pub const NO_AGENT: &str = "Voice has no agent on this host yet. Run: bastion voice key --agent <agent_id>";
 
 /// One write of the voice file at a time in this process (`set_voice_key`
 /// and the Vault), so the look at the file and the write that follows are
@@ -269,7 +269,7 @@ fn voices_of(status: u16, body: &[u8]) -> Result<pb::VoiceList, EngineError> {
 ///    of `set_push_key`, CONTRACTS-7.md 8.1), nothing changes.
 /// 2. From the device `cli` while the voice file exists (any file there,
 ///    also one that does not parse): `FAILED_PRECONDITION` `KEY_IS_SET`,
-///    also for an empty key (`pitwall voice off`). A file that cannot be
+///    also for an empty key (`bastion voice off`). A file that cannot be
 ///    looked at is `INTERNAL` with its cause: the rule fails closed.
 /// 3. Both are trimmed. An empty `api_key` removes the file (a missing one
 ///    is fine): voice is off, and `agent_id` is not looked at.
@@ -550,7 +550,7 @@ mod tests {
         }
     }
 
-    /// The tool `pitwall`, or an agent on the host that runs it.
+    /// The tool `bastion`, or an agent on the host that runs it.
     fn cli() -> Caller {
         Caller {
             device_id: CLI_DEVICE_ID.into(),

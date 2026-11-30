@@ -12,7 +12,7 @@ Answer: the screen is the Data area of the web reference (`testing-ui`), with ma
 
 > Yes, sorry, I meant in testflight when I used the app to quickly, the app from TestFlight. Is also  de main app like where is the data that is running directly inside the mobile app? TestFlight right now located? Is it directly inside the main app or the computer?  14-inch MacBook Air home? And then when I do, for example the live the live voice agent and I create some LEDs and some thoughts are created. How Do we actually store them? What are they storing? Database? Because I see them as IDs, you know, they have an extracted by the Agent how are there
 
-Answer: the phone keeps nothing for long; it shows the host engine on charlot. A voice idea is saved by the agent's `save_idea` tool (title, body, summary written by the agent, the transcript added by the phone, a random UUID as its ID) into the table `idea` of charlot's `pitwall.db`; an idea that cannot be sent waits in the phone's `ideas-pending.json` (CONTRACTS-10.md).
+Answer: the phone keeps nothing for long; it shows the host engine on charlot. A voice idea is saved by the agent's `save_idea` tool (title, body, summary written by the agent, the transcript added by the phone, a random UUID as its ID) into the table `idea` of charlot's `bastion.db`; an idea that cannot be sent waits in the phone's `ideas-pending.json` (CONTRACTS-10.md).
 
 ## db-3, 22 Nov 2026: the web has more than the app; which to build first; the web server does not start
 

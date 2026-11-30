@@ -87,15 +87,15 @@
 //!
 //! **`raw`.** `native_type` is `<type>`, or `<type>/<subtype>` when the
 //! frame has a text `subtype` (for a `control_request`: `request.subtype`).
-//! A note of an unknown kind is `pitwall/<kind>`. An object with no text
-//! `type` and no text `pitwall` is `unknown`. A `raw` event of a record
+//! A note of an unknown kind is `bastion/<kind>`. An object with no text
+//! `type` and no text `bastion` is `unknown`. A `raw` event of a record
 //! with a place is stored.
 
 use std::collections::BTreeMap;
 
-use pitwall_core::limits::{ITEM_TEXT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES, TOOL_TITLE_MAX};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_core::limits::{ITEM_TEXT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES, TOOL_TITLE_MAX};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -299,13 +299,13 @@ impl Decoder {
         };
         // Where the process runs, for the notice of a login that failed
         // (CONTRACTS-12.md 7.1). A note of no place changes no state.
-        if source == Source::Engine && raw_ref.is_some() && get_str(parsed, "pitwall") == "process" {
+        if source == Source::Engine && raw_ref.is_some() && get_str(parsed, "bastion") == "process" {
             self.state.host = get_str(parsed, "host").to_string();
             self.state.account = get_str(parsed, "account").to_string();
         }
         let mut events = match source {
             // CONTRACTS-12.md 2.3: the steps of a start of a Claude process.
-            Source::Engine if parsed.get("pitwall").and_then(Value::as_str) == Some("start_steps") => {
+            Source::Engine if parsed.get("bastion").and_then(Value::as_str) == Some("start_steps") => {
                 let start = crate::notes::start_steps_of(parsed);
                 vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::StartSteps(start))]
             }
@@ -1042,8 +1042,8 @@ impl Default for Decoder {
 // ------------------------------------------------------------ helpers
 
 fn raw_native_type(obj: &Value) -> String {
-    if let Some(kind) = obj.get("pitwall").and_then(Value::as_str) {
-        return format!("pitwall/{kind}");
+    if let Some(kind) = obj.get("bastion").and_then(Value::as_str) {
+        return format!("bastion/{kind}");
     }
     let Some(native) = obj.get("type").and_then(Value::as_str) else {
         return "unknown".to_string();

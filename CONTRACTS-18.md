@@ -1,6 +1,6 @@
-# Pitwall: contract of part 18, the Vault, bookmarks from X, Build it, and Asks
+# Bastion: contract of part 18, the Vault, bookmarks from X, Build it, and Asks
 
-Date: 25 Nov 2026, first version, by the lead of part 18. The owner's asks are `docs/TODO.md` 63.8 and the owner's words in `notes/2026-11-25-owner-notes-x.md` (x-1 to x-5). This file and `proto/pitwall/v1/pitwall.proto` (the block "part 18") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-15.md` do, and every rule of those files still holds, except where a section below says it replaces one. Only the lead changes this file.
+Date: 25 Nov 2026, first version, by the lead of part 18. The owner's asks are `docs/TODO.md` 63.8 and the owner's words in `notes/2026-11-25-owner-notes-x.md` (x-1 to x-5). This file and `proto/bastion/v1/bastion.proto` (the block "part 18") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-15.md` do, and every rule of those files still holds, except where a section below says it replaces one. Only the lead changes this file.
 
 **What it builds.**
 
@@ -18,7 +18,7 @@ Date: 25 Nov 2026, first version, by the lead of part 18. The owner's asks are `
 
 ## 1. Limits
 
-Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Sources/PitwallKit/Limits.swift`.
+Written once in `engine/core/src/limits.rs` and once in `apple/BastionKit/Sources/BastionKit/Limits.swift`.
 
 | Name | Value | For |
 |---|---|---|
@@ -47,7 +47,7 @@ Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Source
 | `elevenlabs` | ElevenLabs | "Talk, the voice agent" | `state/voice.json`, the file of part 10: the row is a view on it, so `voice.rs` keeps reading its own file |
 | a UUID in lower case | the owner's name for it | "Added by you" | `state/vault.json` |
 
-`state/vault.json` is written as `voice.json` is (`voice::set_voice_key`): a new file of mode 0600, then a rename, then an fsync of the folder; the folder `state/` as it is. Its shape: `{"keys":[{"key_id":…,"name":…,"value":…,"set_ms":…}]}`. A file that does not parse is moved aside as `vault.json.broken-<ms>` and the Vault starts empty; the engine logs it, never its content. Values are `pitwall_core::Secret` in memory and never logged, never in an error, never in an answer.
+`state/vault.json` is written as `voice.json` is (`voice::set_voice_key`): a new file of mode 0600, then a rename, then an fsync of the folder; the folder `state/` as it is. Its shape: `{"keys":[{"key_id":…,"name":…,"value":…,"set_ms":…}]}`. A file that does not parse is moved aside as `vault.json.broken-<ms>` and the Vault starts empty; the engine logs it, never its content. Values are `bastion_core::Secret` in memory and never logged, never in an error, never in an answer.
 
 `pub(crate) fn vault_value(&self, key_id) -> Option<Secret>` is how other modules read a key (E1801 reads `x_client_id`).
 
@@ -175,7 +175,7 @@ Against a fake X: a loopback HTTP server in the test that answers like X (the en
 
 1. **The workspace**, made as `create_workspace` makes one in that project (a new branch from the project's default), with the title of 5.3 when the workspace takes a title.
 2. **Wait** for it to be ready, up to `BUILD_READY_WAIT`.
-3. **The files**, into the workspace's `.context/` (gitignored by Pitwall's own rule): for a post, `.context/x-post-<post_id>/post.json` (the JSON of 4.2), `post.md` (5.2) and every `stored` medium (`<media_key>.<ext>`); for an idea, `.context/idea-<idea_id>/idea.md` (title, body, summary, transcript, link, date) and its photos (`<photo_id>.jpg`).
+3. **The files**, into the workspace's `.context/` (gitignored by Bastion's own rule): for a post, `.context/x-post-<post_id>/post.json` (the JSON of 4.2), `post.md` (5.2) and every `stored` medium (`<media_key>.<ext>`); for an idea, `.context/idea-<idea_id>/idea.md` (title, body, summary, transcript, link, date) and its photos (`<photo_id>.jpg`).
 4. **The chat**: `create_chat` with the agent, model and effort, then `send_prompt` with one text block, the message of 5.2.
 5. `state` `started`, with `workspace_id` and `chat_id`. Any step that fails: `state` `failed`, `problem` the cause in one line ("The workspace was not ready after 10 minutes.", the error of `create_workspace`, …). Whatever was made stays (the workspace, the files): nothing is deleted.
 
@@ -283,11 +283,11 @@ Tests with the prefix `a1803_`: the merged list and filters, the values of a pos
 
 ### 8.1 `XPostContent`
 
-`apple/PitwallKit/Sources/PitwallKit/X/XPostContent.swift`: reads the JSON of 4.2 into what both apps draw. `init?(json: String)`; fields: `id`, `authorName`, `username`, `avatarURL` (the `_normal` photo turned to `_400x400`), `verified`, `createdAt`, `text` (the long text of `note_post` or `note_tweet` when present, else `text`), `links` (from `entities.urls`: range, shown text, expanded URL; X's `t.co` address of an attached medium removed from the text), `mentions`, `hashtags`, `media` (`key`, `kind` photo/video/gif, `url`, `previewURL`, `width`, `height`, `durationMs`, `bestVideoURL` the mp4 with the highest bit rate, `altText`), `metrics` (replies, reposts, likes, quotes, bookmarks, views), `quoted` (an `XPostContent` of the quoted post from `includes`), `link` (`https://x.com/<username>/status/<id>`). Both key names of 4.3. Tests `a1800_` with fixture JSON of each kind.
+`apple/BastionKit/Sources/BastionKit/X/XPostContent.swift`: reads the JSON of 4.2 into what both apps draw. `init?(json: String)`; fields: `id`, `authorName`, `username`, `avatarURL` (the `_normal` photo turned to `_400x400`), `verified`, `createdAt`, `text` (the long text of `note_post` or `note_tweet` when present, else `text`), `links` (from `entities.urls`: range, shown text, expanded URL; X's `t.co` address of an attached medium removed from the text), `mentions`, `hashtags`, `media` (`key`, `kind` photo/video/gif, `url`, `previewURL`, `width`, `height`, `durationMs`, `bestVideoURL` the mp4 with the highest bit rate, `altText`), `metrics` (replies, reposts, likes, quotes, bookmarks, views), `quoted` (an `XPostContent` of the quoted post from `includes`), `link` (`https://x.com/<username>/status/<id>`). Both key names of 4.3. Tests `a1800_` with fixture JSON of each kind.
 
 ### 8.2 Commands
 
-The generated Swift and the `Connection` helpers of the new commands, beside the existing ones (`ChatCommands.swift`'s shape), in `apple/PitwallKit/Sources/PitwallKit/Connection/PartEighteenCommands.swift`.
+The generated Swift and the `Connection` helpers of the new commands, beside the existing ones (`ChatCommands.swift`'s shape), in `apple/BastionKit/Sources/BastionKit/Connection/PartEighteenCommands.swift`.
 
 ## 9. The store (the lead)
 

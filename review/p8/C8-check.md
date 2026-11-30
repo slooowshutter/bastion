@@ -1,6 +1,6 @@
 # Check of CONTRACTS-8.md (card C8), branch card/C8 at f9590f1e
 
-Checked against the code of this clone, CONTRACTS.md to CONTRACTS-7.md, and the drafts of commit f9590f1e. Commands run: `python3 scripts/proto-compat.py breaking` against v1 and v2 (both pass), `python3 scripts/migrations-check.py check --base 22e14143` (passes), the seven migrations applied in MIGRATIONS order to a temp SQLite file (pass), `cargo check -p pitwall-protocol` (passes), `cargo check --workspace --all-targets` (fails, see 12), and one `git bundle create --stdin` in a temp folder.
+Checked against the code of this clone, CONTRACTS.md to CONTRACTS-7.md, and the drafts of commit f9590f1e. Commands run: `python3 scripts/proto-compat.py breaking` against v1 and v2 (both pass), `python3 scripts/migrations-check.py check --base 22e14143` (passes), the seven migrations applied in MIGRATIONS order to a temp SQLite file (pass), `cargo check -p bastion-protocol` (passes), `cargo check --workspace --all-targets` (fails, see 12), and one `git bundle create --stdin` in a temp folder.
 
 Counts: 3 blocker, 19 major, 18 minor.
 
@@ -40,7 +40,7 @@ These steps can fail for good:
 
 Every resend fails the same way, and the move is stuck.
 **Fix:**
-- Allow `move_cancel` on the target until step 5 begins. Steps 3 and 4 only add a project, refs and `refs/pitwall/move/<id>/head`; the cancel removes that last ref.
+- Allow `move_cancel` on the target until step 5 begins. Steps 3 and 4 only add a project, refs and `refs/bastion/move/<id>/head`; the cancel removes that last ref.
 - Write the workspace row in `MOVING` (with `error` on a failure) at the start of step 5, before the old copy or the branch is touched, so that every later failure has a row to resume or delete.
 - Add the "folder exists" case to the PROJECT lack for an origin too.
 
@@ -111,12 +111,12 @@ The source worktree stays on disk from prepare step 3 until the owner removes it
 **Fix:** S8 adds the dispatch for `move_out` and `move_in` (a skeleton `intent_at_start` and `go_on` in `move_out.rs` and `move_finish.rs`), in the same place in the start order as archive intents (before `load_chats`, with `go_on` after it).
 
 ### 12. Major. 15: the file lists of the cards cannot hold the work
-- **The four new `workspace` columns.** `engine/store/src/workspaces.rs` (`WORKSPACE_COLUMNS`, `workspace_of`, `insert_workspace`, `update_workspace`) must read and write them. No card has that file, and both E806 and E809 need it. `cargo check --workspace --all-targets` on f9590f1e already fails: `error[E0063]: missing fields came_from_host_id, move_id, moved_ms and 1 other field in initializer of pitwall_protocol::pb::Workspace` in `pitwall-store`.
+- **The four new `workspace` columns.** `engine/store/src/workspaces.rs` (`WORKSPACE_COLUMNS`, `workspace_of`, `insert_workspace`, `update_workspace`) must read and write them. No card has that file, and both E806 and E809 need it. `cargo check --workspace --all-targets` on f9590f1e already fails: `error[E0063]: missing fields came_from_host_id, move_id, moved_ms and 1 other field in initializer of bastion_protocol::pb::Workspace` in `bastion-store`.
 - **E806 needs private helpers of `archive.rs`.** `archivable` (the 7.2 refusals with their texts, l.237), `lost_of` (l.283), `worktree_folder` (l.227), `keep_index` (l.715) and `crash_point` (l.156) are private. Only E809 may change `archive.rs`, and only `delete_now`.
 - **E809 needs `intent_at_start` in `archive.rs` too.** A `delete` intent of a `MOVED` or half-made workspace falls into the `(kind, state)` arm and is closed at the next start (l.1316-1326), against "a crash in the middle goes on".
 - **E807 cannot add a chat to a running engine.** `load` of `chats/start.rs` is private (l.258), and `load_chats` runs only at start (l.568).
 - **`checkpoint.rs`** (finding 9).
-- **`PitwallMacUI/Hosts/HostChipMenu.swift`**, where "Add a machine…" goes, is in no card.
+- **`BastionMacUI/Hosts/HostChipMenu.swift`**, where "Add a machine…" goes, is in no card.
 
 **Fix:** S8 adds the four columns to `workspaces.rs`, makes those `archive.rs` helpers `pub(crate)`, adds a `pub(crate)` "load one chat" to `chats/start.rs`, and changes the two `checkpoint.rs` lines. Add `HostChipMenu.swift` to A802. Add the `intent_at_start` arm to E809's list.
 
@@ -149,14 +149,14 @@ Before git 2.42, `rev-list --stdin` (and so `git bundle create --stdin`) accepts
 `rust-toolchain.toml` lists only `aarch64-unknown-linux-musl`, and the installed toolchains hold only `aarch64-apple-darwin` and `aarch64-unknown-linux-musl` (`~/.rustup/toolchains/*/lib/rustlib`). Adding `x86_64-unknown-linux-musl` needs a download (the builder's sandbox has no network) and a change to `rust-toolchain.toml`, which is not in E804's list.
 **Fix:** the lead installs the target and adds it to `rust-toolchain.toml` in S8, or E804 becomes a lead card with that file in its list.
 
-### 18. Major. 15.2 A801: `MachineTool` in PitwallKit breaks the iPhone build
-PitwallKit builds for `.iOS(.v17)` (`apple/PitwallKit/Package.swift:9`), and the lead's full gate builds the iPhone app for the Simulator (`scripts/gate.sh`). `MachineTool` "runs the tool" as a child process, and `Foundation.Process` does not exist on iOS. The Mac app already runs its child processes in PitwallMacUI (`Hosts/LocalEngine.swift`).
-**Fix:** keep the line parser in `PitwallKit/Hosts/MachineLines.swift`, and put the runner in `PitwallMacUI/Hosts/MachineTool.swift`.
+### 18. Major. 15.2 A801: `MachineTool` in BastionKit breaks the iPhone build
+BastionKit builds for `.iOS(.v17)` (`apple/BastionKit/Package.swift:9`), and the lead's full gate builds the iPhone app for the Simulator (`scripts/gate.sh`). `MachineTool` "runs the tool" as a child process, and `Foundation.Process` does not exist on iOS. The Mac app already runs its child processes in BastionMacUI (`Hosts/LocalEngine.swift`).
+**Fix:** keep the line parser in `BastionKit/Hosts/MachineLines.swift`, and put the runner in `BastionMacUI/Hosts/MachineTool.swift`.
 
 ### 19. Major. 16.2, 4.4, D11: the drill cannot run as written, and it would write in the owner's projects folder
 - **The probe stops the drill install.** The `root` check passes only for `mine`, or for `missing` with `sudo yes`. `/tmp/pw-p8` is missing on the 14, and the owner's `sudo` asks for a password there. So the required check fails, although `make_root` does a plain `mkdir -p` there.
 - **The drill writes in the owner's projects folder.** The 16's throwaway Local engine makes the no-origin project with `git init` in `<projects folder>/<name>`. The projects folder is `~/Documents/Code` when that folder exists (`engine/work/src/engine.rs:563-577`), so the drill makes a project in the owner's real, iCloud-synced projects folder. D11 says "never the owner's projects".
-- **Step 5 breaks 4.1 rule 7.** `pitwall machine remove … --root /tmp/pw-p8 --label-suffix p8` has no `--port`, and rule 7 says the test options are given together or not at all.
+- **Step 5 breaks 4.1 rule 7.** `bastion machine remove … --root /tmp/pw-p8 --label-suffix p8` has no `--port`, and rule 7 says the test options are given together or not at all.
 
 **Fix:**
 - The probe also prints `root missing writable` when the parent can be written, and the check passes on that.
@@ -164,7 +164,7 @@ PitwallKit builds for `.iOS(.v17)` (`apple/PitwallKit/Package.swift:9`), and the
 - Add `--port 48000` to step 5.
 
 ### 20. Major. 6.1, 7.10, 15.2 E810: `doctor` cannot know which jobs or units are its own
-`pitwalld` gets only `--role`, `--root` and `--port`, so `pitwall doctor` does not know the label suffix. The `service` check then looks at the stable `dev.pitwall.engine` and `pitwall-engine.service`. That gives a wrong answer for every test install (the drill, I801 "doctor green", `--test`) and a failure for the Local engine of the app, which has no service. 7.10 and 7.11 also speak of a "warning" of `doctor`, and `doctor` prints only `ok` or `FAIL` (`engine/cli/src/bin/pitwall.rs:471`). A `FAIL` for every `old-copy/` kept on purpose makes `doctor` red for good.
+`bastiond` gets only `--role`, `--root` and `--port`, so `bastion doctor` does not know the label suffix. The `service` check then looks at the stable `com.marclamy.bastion.engine` and `bastion-engine.service`. That gives a wrong answer for every test install (the drill, I801 "doctor green", `--test`) and a failure for the Local engine of the app, which has no service. 7.10 and 7.11 also speak of a "warning" of `doctor`, and `doctor` prints only `ok` or `FAIL` (`engine/cli/src/bin/bastion.rs:471`). A `FAIL` for every `old-copy/` kept on purpose makes `doctor` red for good.
 **Fix:**
 - The install writes `state/service.json` (the two labels or unit names).
 - The `service` check reads that file, and passes as "no service" when there is none.
@@ -193,19 +193,19 @@ So those cases end in a state the app cannot leave.
 ### 23. Minor. 3.2, 11: the guard fails open, blocks the thread, and claims too much
 - **Fails open.** `DeviceStore::is_keyed` answers `false` when `devices.json` cannot be read (`engine/net/src/devices.rs:215-221`). So the guard lets a phone through exactly when the file read fails.
 - **Blocks.** `Engine::guard` is a sync function on the async path (`engine.rs:820`), and the engine holds no `DeviceStore`. Opening and reading the file there is a blocking call in an async function (AGENTS rule 9).
-- **Claims too much.** 11 says part 8 "closes the one-command path". But an agent can run `pitwall token new x`, which works with no engine (CONTRACTS.md 9.3, l.474), and then speak as a non-`cli` token device.
+- **Claims too much.** 11 says part 8 "closes the one-command path". But an agent can run `bastion token new x`, which works with no engine (CONTRACTS.md 9.3, l.474), and then speak as a non-`cli` token device.
 
 **Fix:** allow the move commands only when `caller.device_id != cli` and `DeviceStore::is_approver(device_id)` is true. `is_approver` fails closed and means exactly "a token device that is not revoked". Read it with `spawn_blocking` before `guard`. Reword the row of 11.
 
 ### 24. Minor. 3.3, 15.1 S8: S8 is bigger than it says
 - **No rewrite hook.** `version.rs` today only drops events and `pair_offer` (`HostNumbers`). Nothing rewrites enum values inside `Workspace` or `Checkpoint` in snapshots, `host` events, command results (`list_checkpoints`) or `session:` events (`CheckpointEvent`). Sending `MOVING` as `ARCHIVING` needs a new pass in `conn.rs` and in the session path.
-- **Exhaustive matches that break.** `engine/agent/src/notes.rs:209-217` (`kind_name`) does not compile with two new `CheckpointKind` values. `PitwallKit/Tests/PitwallKitTests/A712CompatTests.swift:315-326`, an existing test, does not compile with `.moving`.
+- **Exhaustive matches that break.** `engine/agent/src/notes.rs:209-217` (`kind_name`) does not compile with two new `CheckpointKind` values. `BastionKit/Tests/BastionKitTests/A712CompatTests.swift:315-326`, an existing test, does not compile with `.moving`.
 - **Notes.** It is not said whether a move checkpoint writes a `checkpoint` note into a chat. An archive writes none.
 
 **Fix:** list these three files in S8, and say "no note in any chat" as for the archive.
 
 ### 25. Minor. 5.4: `deploy-host.sh` takes on the probe's required checks, and its dry run stops matching the real run
-Through `pitwall machine install`, a deploy to an existing host now needs every required probe check to pass: iCloud off, a desktop session, 10 GB free, the tailnet rule run from the developer's Mac. Any of these can refuse the 14 where today's script works. `--dry-run <host>` keeps today's code, so it prints steps that the real run no longer takes. That breaks the script's own rule: "the dry run and the real run cannot differ".
+Through `bastion machine install`, a deploy to an existing host now needs every required probe check to pass: iCloud off, a desktop session, 10 GB free, the tailnet rule run from the developer's Mac. Any of these can refuse the 14 where today's script works. `--dry-run <host>` keeps today's code, so it prints steps that the real run no longer takes. That breaks the script's own rule: "the dry run and the real run cannot differ".
 **Fix:** say which checks `deploy-host.sh` may skip (for example a `--deploy` mode that keeps only `ssh`, `system` and `root`), and make `--dry-run <host>` print the tool's command line.
 
 ### 26. Minor. 6.1: the Linux table misses one piece and misstates two
@@ -235,7 +235,7 @@ A fetch into the checked-out branch of a non-bare repository is refused ("refusi
 **Fix:** `git clone --branch <base> <bundle> <folder>`, then `git remote remove origin`.
 
 ### 31. Minor. 7.8 step 10: `shared.pack` with `Conflict::Beside` writes into a shared folder that other workspaces use
-When `<main>/<entry>` exists and is not empty, the moved files are merged into a folder that other workspaces of the target use. A file with the same name gets a `.pitwall-kept-n` name.
+When `<main>/<entry>` exists and is not empty, the moved files are merged into a folder that other workspaces of the target use. A file with the same name gets a `.bastion-kept-n` name.
 **Fix:** in that case put the folder in `state/moves/<id>/old-copy/shared/<entry>`, and say so in the sheet.
 
 ### 32. Minor. 7.3, 7.7, 7.8: the disk checks are too narrow
@@ -312,7 +312,7 @@ Commands run:
 | 15 Bundle stdin needs git 2.42 | Fixed | 7.4: revisions and `^<object>` lines only |
 | 16 Linux `--build` on the Mac | Fixed | `BUILD` file (5.1, E804, `e803a_linux_build_file_checked`) |
 | 17 x86_64 target | Fixed | E804 is a lead card, with `rust-toolchain.toml` |
-| 18 `Process` in PitwallKit | Fixed | A801 parser in Kit, A808 runner in PitwallMacUI |
+| 18 `Process` in BastionKit | Fixed | A801 parser in Kit, A808 runner in BastionMacUI |
 | 19 Drill | Fixed | `missing writable`, `projects_folder` under each drill root, `--port` in remove. The app's `--root` puts the Local root exactly at that folder (`main.swift:218-221`) |
 | 20 `doctor` services | Fixed | `state/service.json`; `moves` counts the kept folders |
 | 21 Card sizes and needs | **Still open in part** | Finding 21b. E806a now needs E807a, which is right |
@@ -355,7 +355,7 @@ So a common flow is refused: Take offline A→B, "Remove the old copy" on A, the
 **Fix:** move `e809a_send_back_port_taken` to E809b, or write it to stop at step 5 and check `port_base` there.
 
 ### 44. Major (new). The drafts: `cargo check --workspace --all-targets` fails on the new field `DeleteWorkspace.even_if_changed`
-Section 18 says "`cargo check --workspace` passes". That holds without `--all-targets`. With it, 13 test targets of `pitwall-work` fail (the lib test, `e56_cli_guard`, `e21_shared`, `e419_wiring` and others) with `error[E0063]: missing field even_if_changed in initializer of pitwall_protocol::pb::DeleteWorkspace` at `engine/work/tests/common/archive_world.rs:255`. The gate runs `cargo clippy --workspace --all-targets`, so S8 fails its gate as listed. `archive_world.rs` is an existing test helper, so it must be named, as `A712CompatTests.swift` is.
+Section 18 says "`cargo check --workspace` passes". That holds without `--all-targets`. With it, 13 test targets of `bastion-work` fail (the lib test, `e56_cli_guard`, `e21_shared`, `e419_wiring` and others) with `error[E0063]: missing field even_if_changed in initializer of bastion_protocol::pb::DeleteWorkspace` at `engine/work/tests/common/archive_world.rs:255`. The gate runs `cargo clippy --workspace --all-targets`, so S8 fails its gate as listed. `archive_world.rs` is an existing test helper, so it must be named, as `A712CompatTests.swift` is.
 **Fix:** add `even_if_changed: false` (or `..Default::default()`) at `archive_world.rs:255` in the drafts, and list that file in 15.1 as a change of an existing test.
 
 ### Minors where a fix is wrong

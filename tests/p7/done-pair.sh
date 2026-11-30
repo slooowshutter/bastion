@@ -2,7 +2,7 @@
 # CONTRACTS-7.md 16.1 rows 2 and 5: pairing with the link, against p7_host,
 # then the key kept across a start of the app.
 #   tests/p7/done-pair.sh
-# Builds, installs the app fresh on the Simulator device "Pitwall p7", and
+# Builds, installs the app fresh on the Simulator device "Bastion p7", and
 # ends with one line: "done-pair: passed" or "done-pair: failed (...)".
 source "$(dirname "$0")/lib.sh"
 
@@ -21,7 +21,7 @@ grep "$P7_DEVICE_ID" "$P7_WORK/tokens.txt" | grep -qw key || fail "token list do
 # The pinned host key of the phone is the host's: SHA-256 of `hostKey` in
 # hosts.json of the app container equals the fingerprint of `doctor`.
 data="$(xcrun simctl get_app_container "$P7_UDID" "$P7_BUNDLE" data)" || fail "get_app_container"
-hosts="$data/Library/Application Support/Pitwall/hosts.json"
+hosts="$data/Library/Application Support/Bastion/hosts.json"
 [ -f "$hosts" ] || fail "no hosts.json in the app container"
 pinned="$(/usr/bin/python3 -I - "$hosts" <<'PY'
 import hashlib, json, sys

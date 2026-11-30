@@ -261,15 +261,15 @@ const plans: Record<string, Plan> = {
         cost: 11.3,
         steps: [
             ["read", "Read section 16 of the specification", "docs/spec/16-data.md", 0.9],
-            ["edit", "Wrote card E61", "crates/pitwall-work/src/cards/e61.rs\n+412 -9", 188],
+            ["edit", "Wrote card E61", "crates/bastion-work/src/cards/e61.rs\n+412 -9", 188],
             ["bash", "Ran the gate of E61", "$ ./gate.sh E61\npassed in 1 min 34 s", 94],
-            ["edit", "Wrote card E62", "crates/pitwall-work/src/cards/e62.rs\n+377 -4", 171],
+            ["edit", "Wrote card E62", "crates/bastion-work/src/cards/e62.rs\n+377 -4", 171],
             ["sub-agent", "Asked the reviewer to check E62", "E62 keeps its contract", 284],
             ["bash", "Ran the gate of E62", "$ ./gate.sh E62\npassed in 1 min 41 s", 101],
         ],
         last: ["edit", "Writing the checker of section 16", "tools/check_section_16.py"],
         subs: [
-            { role: "reviewer", task: "Check card E62 against its contract", started: 31, ended: 26, cost: 0.62, steps: [["read", "Read the contract of E62", "contracts/E62.md", 0.5], ["read", "Read the card", "crates/pitwall-work/src/cards/e62.rs", 1.9]] },
+            { role: "reviewer", task: "Check card E62 against its contract", started: 31, ended: 26, cost: 0.62, steps: [["read", "Read the contract of E62", "contracts/E62.md", 0.5], ["read", "Read the card", "crates/bastion-work/src/cards/e62.rs", 1.9]] },
             { role: "test-writer", task: "Write the tests of the checker", started: 4, cost: 0.48, steps: [["read", "Read the checker", "tools/check_section_16.py", 0.6]], last: ["edit", "Writing test_check_section_16.py", "tools/test_check_section_16.py"] },
         ],
     },
@@ -280,7 +280,7 @@ const plans: Record<string, Plan> = {
         ended: 9,
         cost: 1.86,
         steps: [
-            ["read", "Read the frozen schema", "proto/frozen/pitwall.v1.binpb", 0.8],
+            ["read", "Read the frozen schema", "proto/frozen/bastion.v1.binpb", 0.8],
             ["edit", "Wrote the check", "tools/proto_compat.py\n+4,028 -71, with the recorded cases", 64],
             ["bash", "Ran the check", "$ python tools/proto_compat.py\n0 breaking changes", 4.1],
         ],
@@ -416,7 +416,7 @@ export function toolsOf(agent: DashAgent): ToolId[] {
     if (agent.kind === "chief") return ["read", "search", "sub-agent"];
     if (agent.kind === "sub") return subTools[agent.name] ?? ["read", "search"];
     const repo = workspaceById.get(agent.id)?.repo;
-    return [...builtIn, ...(repo === "fitfight" ? (["github", "supabase"] as ToolId[]) : repo === "pitwall" ? (["github"] as ToolId[]) : [])];
+    return [...builtIn, ...(repo === "fitfight" ? (["github", "supabase"] as ToolId[]) : repo === "bastion" ? (["github"] as ToolId[]) : [])];
 }
 
 // What happened since the owner last looked ---------------------------------------------------------------------------------

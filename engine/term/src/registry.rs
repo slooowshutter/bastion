@@ -8,18 +8,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pitwall_core::{EngineError, Paths, limits};
-use pitwall_protocol::ids::{is_valid_id, new_id};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
+use bastion_core::{EngineError, Paths, limits};
+use bastion_protocol::ids::{is_valid_id, new_id};
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch::Receiver as WatchReceiver;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
-use pitwall_store::{SharedStore, TerminalRow};
+use bastion_store::{SharedStore, TerminalRow};
 
 use crate::keeper::KeeperClient;
 use crate::procinfo;
@@ -91,7 +91,7 @@ impl RegistryOptions {
 }
 
 /// The engine above the registry: it runs the commands of part 2
-/// (CONTRACTS-2.md section 5). The crate `pitwall-work` has it. The registry
+/// (CONTRACTS-2.md section 5). The crate `bastion-work` has it. The registry
 /// only knows that it can be there.
 pub trait Upper: Send + Sync + 'static {
     /// True when the upper engine runs this command, and not the registry.
@@ -1363,7 +1363,7 @@ impl Registry {
         let lang_set = env.iter().any(|(name, _)| name == "LANG");
         set(&mut env, "TERM", "xterm-256color");
         set(&mut env, "COLORTERM", "truecolor");
-        set(&mut env, "TERM_PROGRAM", "Pitwall");
+        set(&mut env, "TERM_PROGRAM", "Bastion");
         if !lang_set {
             env.push(("LANG".to_string(), "en_US.UTF-8".to_string()));
         }
@@ -2025,7 +2025,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn e10_a_result_goes_to_the_store_once_and_answers_the_next_engine() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let store: SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open_in_memory(1).expect("store")));
+        let store: SharedStore = Arc::new(Mutex::new(bastion_store::Store::open_in_memory(1).expect("store")));
         let mut with_store = options(dir.path());
         with_store.store = Some(store.clone());
         let registry = Registry::load(with_store.clone()).await.expect("load");

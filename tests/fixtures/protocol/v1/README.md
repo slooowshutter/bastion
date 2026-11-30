@@ -12,7 +12,7 @@ each file is. This file says how `expected-client.json` is made from
 
 | File | SHA-256 |
 |---|---|
-| `pitwall.proto` | `0d6b1c4e505a5c3a5c015e7e92c45f150c09717f856b430c9883e8034552f1f2` |
+| `bastion.proto` | `0d6b1c4e505a5c3a5c015e7e92c45f150c09717f856b430c9883e8034552f1f2` |
 | `session.jsonl` | `f1238a5608718f5c35893c0289c167001c7617de93d038c6c64f6e09800a2f36` |
 | `expected-client.json` | `721e506addf2fee0f5fb34f2af18e45377f87c2ae0fb7a99860ecba325040e01` |
 | `engine/work/tests/support/record_claude.rs` | `ac4531efb2664ca81f588c17034b5f27418c8379788b6c4ef188a0897ea09a5f` |
@@ -31,7 +31,7 @@ Every ID in `expected-client.json` is written `<id:N>`. To find N:
    At each place, take the next 36 bytes. If they are an ID, the ID gets
    the next free number (from 1) unless it has one, and the scan goes on
    after those 36 bytes. If not, the scan moves on by one byte.
-4. An ID is what `is_valid_id` of `pitwall_protocol::ids` takes: 36 ASCII
+4. An ID is what `is_valid_id` of `bastion_protocol::ids` takes: 36 ASCII
    characters, `0-9` and `a-f`, `-` at the places 8, 13, 18 and 23
    (from 0), and `4` at place 14.
 

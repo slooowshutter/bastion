@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
+use bastion_core::Secret;
+use bastion_core::limits::{OAUTH_BODY_MAX_BYTES, OAUTH_FLOWS_MAX};
+use bastion_protocol::pb;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use pitwall_core::Secret;
-use pitwall_core::limits::{OAUTH_BODY_MAX_BYTES, OAUTH_FLOWS_MAX};
-use pitwall_protocol::pb;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -543,7 +543,7 @@ async fn probe(url: &str, loopback: bool, waits: HttpWaits) -> Result<(Option<St
         "params": {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {},
-            "clientInfo": {"name": "pitwall", "version": env!("CARGO_PKG_VERSION")}
+            "clientInfo": {"name": "bastion", "version": env!("CARGO_PKG_VERSION")}
         }
     });
     let headers = [

@@ -1,8 +1,8 @@
-//! Card E12. `pitwall frames --json`: a frame as JSON, for people and
+//! Card E12. `bastion frames --json`: a frame as JSON, for people and
 //! agents. This is the only JSON mapper of the product
 //! (ARCHITECTURE.md section 5.1). CONTRACTS.md section 2.4 fixes the form.
 
-use pitwall_protocol::frame::{self, FLAG_INPUT};
+use bastion_protocol::frame::{self, FLAG_INPUT};
 use prost_reflect::{DescriptorPool, DynamicMessage};
 
 /// Who sent a frame. A message frame does not say it itself.
@@ -24,8 +24,8 @@ impl Direction {
 
     fn message_name(self) -> &'static str {
         match self {
-            Direction::Client => "pitwall.v1.ClientMessage",
-            Direction::Host => "pitwall.v1.HostMessage",
+            Direction::Client => "bastion.v1.ClientMessage",
+            Direction::Host => "bastion.v1.HostMessage",
         }
     }
 }
@@ -35,7 +35,7 @@ impl Direction {
 /// A message frame:
 /// `{"kind":"message","direction":"client","message":{...}}`. The message is
 /// the proto3 JSON form of the envelope, made with `prost-reflect` and its
-/// default options from `pitwall_protocol::FILE_DESCRIPTOR_SET`.
+/// default options from `bastion_protocol::FILE_DESCRIPTOR_SET`.
 ///
 /// A terminal frame:
 /// `{"kind":"terminal","flags":1,"stream":3,"epoch":2,"offset":"0","payload_len":5,"payload":"aGVsbG8="}`.
@@ -55,7 +55,7 @@ pub fn frame_to_json(frame: &[u8], direction: Direction) -> Result<String, Strin
 
 /// The proto3 JSON form of an envelope, wrapped with its kind and direction.
 fn message_to_json(body: &[u8], direction: Direction) -> Result<String, String> {
-    let pool = DescriptorPool::decode(pitwall_protocol::FILE_DESCRIPTOR_SET)
+    let pool = DescriptorPool::decode(bastion_protocol::FILE_DESCRIPTOR_SET)
         .map_err(|error| format!("the schema of the protocol cannot be read: {error}"))?;
     let descriptor = pool
         .get_message_by_name(direction.message_name())

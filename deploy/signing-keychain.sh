@@ -11,22 +11,22 @@
 # program to macOS: a grant is given once and stays.
 #
 # machine.sh, deploy-host.sh --local and the app build sign with it when
-# ~/Library/Keychains/pitwall-signing.keychain-db exists, ad-hoc otherwise.
+# ~/Library/Keychains/bastion-signing.keychain-db exists, ad-hoc otherwise.
 set -euo pipefail
 
-name="Pitwall Engine Signing"
-kc="$HOME/Library/Keychains/pitwall-signing.keychain-db"
+name="Bastion Engine Signing"
+kc="$HOME/Library/Keychains/bastion-signing.keychain-db"
 
 # codesign finds an identity that is not trusted only in a keychain of the
 # search list. The list keeps its order, with this keychain added at its end.
 add_to_search_list='
-kc="$HOME/Library/Keychains/pitwall-signing.keychain-db"
+kc="$HOME/Library/Keychains/bastion-signing.keychain-db"
 list=$(security list-keychains -d user | tr -d "\"")
-case "$list" in *pitwall-signing*) ;; *) security list-keychains -d user -s $list "$kc" ;; esac'
+case "$list" in *bastion-signing*) ;; *) security list-keychains -d user -s $list "$kc" ;; esac'
 
 if [ $# -eq 1 ]; then
     [ -f "$kc" ] || { echo "signing-keychain.sh: no keychain here yet. Run it with no host first" >&2; exit 1; }
-    scp -q "$kc" "$1:Library/Keychains/pitwall-signing.keychain-db"
+    scp -q "$kc" "$1:Library/Keychains/bastion-signing.keychain-db"
     # bash, not the login shell: zsh does not split $list into paths.
     ssh "$1" bash -s <<< "$add_to_search_list"
     echo "the keychain is on $1"

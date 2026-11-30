@@ -13,7 +13,7 @@
   "-c",
   "service_tier=\"default\""
  ],
- "work": "/Users/owner/pitwall-rec-5820/work-picture",
+ "work": "/Users/owner/bastion-rec-5820/work-picture",
  "ok": true,
  "failed_step": null,
  "error": null,

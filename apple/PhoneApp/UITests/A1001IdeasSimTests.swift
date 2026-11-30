@@ -4,7 +4,7 @@ import XCTest
 /// ideas of the fixture host, a typed idea that Return saves, an idea with
 /// its transcript (`read_idea`), and Talk on a host with no voice key. No
 /// script is needed: `xcodebuild test ... -only-testing:
-/// PitwallPhoneUITests/A1001IdeasSimTests`. With `TEST_RUNNER_SHOTS=<folder>`
+/// BastionPhoneUITests/A1001IdeasSimTests`. With `TEST_RUNNER_SHOTS=<folder>`
 /// it leaves a picture of each step there.
 @MainActor
 final class A1001IdeasSimTests: XCTestCase {
@@ -44,7 +44,7 @@ final class A1001IdeasSimTests: XCTestCase {
         Sim.wait(app, "talk.start").tap()
         Sim.tapAlert(["Allow", "OK"], 5)
         let end = Sim.wait(app, "talk.end", 20, "(the end of a talk that cannot start)")
-        XCTAssertEqual(end.label, "Voice is off on this host. Run: pitwall voice key")
+        XCTAssertEqual(end.label, "Voice is off on this host. Run: bastion voice key")
         Sim.wait(app, "talk.start", 5)
         Sim.shot("a1001-talk-refused")
 

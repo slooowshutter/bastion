@@ -1,6 +1,6 @@
 {
  "name": "hub-resume",
- "asked": "with `instructions` (one file outside the workspace) beside `permission` in OPENCODE_CONFIG_CONTENT, and the hub entry `pitwall` (a stand-in server) in `mcpServers` of `session/new`: process 1, a prompt that calls the tool `workspace_info` and says the code word of the instruction file; a `session/request_permission` is answered with `once`. Process 2: `session/resume` with the same `mcpServers`, then a prompt that asks for what the first answered. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "asked": "with `instructions` (one file outside the workspace) beside `permission` in OPENCODE_CONFIG_CONTENT, and the hub entry `bastion` (a stand-in server) in `mcpServers` of `session/new`: process 1, a prompt that calls the tool `workspace_info` and says the code word of the instruction file; a `session/request_permission` is answered with `once`. Process 2: `session/resume` with the same `mcpServers`, then a prompt that asks for what the first answered. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
  "argv": [
   "opencode",
   "acp"
@@ -14,7 +14,7 @@
   "git config user.email recorder@example.com",
   "git config user.name Recorder",
   "echo .pw-recorder > .gitignore",
-  "echo 'A temp repository of the Pitwall recorder.' > README.md",
+  "echo 'A temp repository of the Bastion recorder.' > README.md",
   "git add -A",
   "git commit -q -m first",
   "cp \"$PW_TESTS/codex-stream/hub_stand_in.py\" ../hub_stand_in.py",
@@ -52,8 +52,8 @@
       "terminal": false
      },
      "clientInfo": {
-      "name": "pitwall-recorder",
-      "title": "Pitwall recorder",
+      "name": "bastion-recorder",
+      "title": "Bastion recorder",
       "version": "0.1"
      }
     }
@@ -76,7 +76,7 @@
      "cwd": "${work}",
      "mcpServers": [
       {
-       "name": "pitwall",
+       "name": "bastion",
        "command": "python3",
        "args": [
         "${work}/../hub_stand_in.py",
@@ -130,7 +130,7 @@
      "prompt": [
       {
        "type": "text",
-       "text": "Call the tool workspace_info of the MCP server pitwall, one time (its name can be pitwall_workspace_info). Reply in one line with the branch that it named and the code word of this workspace from your instructions. Use no shell command."
+       "text": "Call the tool workspace_info of the MCP server bastion, one time (its name can be bastion_workspace_info). Reply in one line with the branch that it named and the code word of this workspace from your instructions. Use no shell command."
       }
      ]
     }
@@ -173,8 +173,8 @@
       "terminal": false
      },
      "clientInfo": {
-      "name": "pitwall-recorder",
-      "title": "Pitwall recorder",
+      "name": "bastion-recorder",
+      "title": "Bastion recorder",
       "version": "0.1"
      }
     }
@@ -198,7 +198,7 @@
      "cwd": "${work}",
      "mcpServers": [
       {
-       "name": "pitwall",
+       "name": "bastion",
        "command": "python3",
        "args": [
         "${work}/../hub_stand_in.py",

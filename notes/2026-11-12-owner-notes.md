@@ -4,11 +4,11 @@ Word for word, as PLAN.md section 7 asks. The numbers go on from `2026-11-11-own
 
 ## Note 39: the rest of part 3, then part 6 (build order, third lead)
 
-> You are the lead for the Pitwall build. The state is in the repo.
+> You are the lead for the Bastion build. The state is in the repo.
 >
 > If you are a new conversation, read first: IMPLEMENTATION.md (all of it; sections 15
 > and 16 say how to start and where the last one stopped), then
-> ~/pitwall-build/logs/lead-2.report.md, CONTRACTS-3.md, and the top section of
+> ~/bastion-build/logs/lead-2.report.md, CONTRACTS-3.md, and the top section of
 > notes/2026-11-11-home-mac-by-hand.md. Then run scripts/gate.sh to see the real state.
 >
 > News from me:
@@ -31,7 +31,7 @@ Word for word, as PLAN.md section 7 asks. The numbers go on from `2026-11-11-own
 >    c. The tool hub.
 >    d. The usage limit check, and a limit sample at each send and each turn end.
 >    e. The long tests of P3.10. Start the 24-hour one early, in the background.
-> 2. For every new view of the app: save a screenshot to ~/pitwall-build/shots/ and
+> 2. For every new view of the app: save a screenshot to ~/bastion-build/shots/ and
 >    compare it with design/reference/. I judge the look from those pictures.
 > 3. When the code of part 3 is merged and its tests pass, do not stop. Start part 6
 >    (IMPLEMENTATION.md section 13): contracts first, then a checker, then the cards.
@@ -43,7 +43,7 @@ Word for word, as PLAN.md section 7 asks. The numbers go on from `2026-11-11-own
 >   You write the contracts, the hard parts and the reviews.
 > - Checkers and sub-agents run on Claude Fable 5.2 only. If you are not Claude,
 >   start them with: claude -p --model claude-fable-5-2
-> - Never build or clone under ~/Documents. Use ~/pitwall-build or /tmp.
+> - Never build or clone under ~/Documents. Use ~/bastion-build or /tmp.
 > - Verify every claim by running it. In each report say what you ran,
 >   what the result was, and what you did not run.
 > - Commit only files you changed. Do not push. Do not run test D3 without asking me.
@@ -72,13 +72,13 @@ Answer: `docs/TODO.md` section 15.9 is now "To be confirmed": nothing in section
 
 > I think what we build this app we would integrate to have logs for everything. I don't know how it deep we can go into logging. I think we can go pretty pretty low to computer memory. This  an unload logs but I would want to add a lot of logs both on the local and the remote because while we develop everything it will be nice that the agent or whatever, something bugs or doesn't work or whatever. They can go and look at the trace of what was trying to do, what the user clicked on or whatever, like what was happening. And then log of like the process that runs. And everything that's in the game component. Maybe also some feature in the settings to clear the logs or like to clear the logs after a certain amount of days maybe. Maybe something like, I don't know, because seven days or two weeks or a month. We can I don't know. But then something maybe we might need to build something like that so that while we build and develop the app we can have something good. You know what I mean? And we can investigate if anything bugs out
 
-Answer: added as `docs/TODO.md` section 17, "Logs". One log format for the app on the laptop and the engine on the host, with one trace ID from a click to the end of each program that the engine starts. It records clicks and shortcuts (never typed text), errors shown on screen, every message between app and host, every step of the engine, every program with its exit and memory, memory and CPU every 10 seconds, hangs and crashes. The laptop copies its lines to the host, so an agent on the home Mac reads one story with `pitwall logs`. A "Logs" settings page keeps 7, 14 or 30 days under a size limit, and has "Clear logs". The cleanup never touches terminal history, chats or usage. Nothing is decided: section 17.10 lists eight points to be confirmed. "Still to do for this list" moved down one section.
+Answer: added as `docs/TODO.md` section 17, "Logs". One log format for the app on the laptop and the engine on the host, with one trace ID from a click to the end of each program that the engine starts. It records clicks and shortcuts (never typed text), errors shown on screen, every message between app and host, every step of the engine, every program with its exit and memory, memory and CPU every 10 seconds, hangs and crashes. The laptop copies its lines to the host, so an agent on the home Mac reads one story with `bastion logs`. A "Logs" settings page keeps 7, 14 or 30 days under a size limit, and has "Clear logs". The cleanup never touches terminal history, chats or usage. Nothing is decided: section 17.10 lists eight points to be confirmed. "Still to do for this list" moved down one section.
 
 ## Note 42: where is the VM, do we need it (the Mac runs hot)
 
 > Hey, just to clarify, but where are you using virtualization inside this app? Right, a virtual machine. Are we creating a sandbox on the Mac directly? And my question is, do we actually need? Do I need? Because I feel like you can assume a lot of like RAM and CPU. It makes my computer pretty hot.
 
-Answer: Pitwall runs no VM. The builder sandbox is `sandbox-exec` (macOS kernel rules, no VM, almost no cost) and stays. Card E14 ran its one Linux test in a throwaway Docker container; its Lima VM never finished its download and is gone. The VM that runs is Colima (Docker, 2 CPUs, 2 GB, up since 1 Nov): 15 Supabase containers of fitfight-brisbane and fitfight-winnipeg, plus a `pitwall-pg` Postgres that this repository does not use. The heat comes from the builds: 69 card folders in `~/pitwall-build`, each with its own Rust and Swift build folder, so each card compiles everything from zero, up to 8 at once (load average 31 on 14 cores), and XProtect scans each new binary. Four proposals, waiting for the owner.
+Answer: Bastion runs no VM. The builder sandbox is `sandbox-exec` (macOS kernel rules, no VM, almost no cost) and stays. Card E14 ran its one Linux test in a throwaway Docker container; its Lima VM never finished its download and is gone. The VM that runs is Colima (Docker, 2 CPUs, 2 GB, up since 1 Nov): 15 Supabase containers of fitfight-brisbane and fitfight-winnipeg, plus a `bastion-pg` Postgres that this repository does not use. The heat comes from the builds: 69 card folders in `~/bastion-build`, each with its own Rust and Swift build folder, so each card compiles everything from zero, up to 8 at once (load average 31 on 14 cores), and XProtect scans each new binary. Four proposals, waiting for the owner.
 
 ## Note 41: go on
 
@@ -152,17 +152,17 @@ Answer: added as `docs/TODO.md` section 21. A catalog of 1,000 tools in two leve
 
 Answer: the phone cannot wake a Mac that sleeps (Tailscale traffic does not wake it). Locked is not asleep: a locked Mac keeps programs, network and logins running. Stopping idle sleep the way `caffeinate -i` does leaves the screen to turn off and lock as usual. Added to `docs/TODO.md` section 2 as a new table, "Settings that Conductor does not have", with the first row "Keep this Mac awake" (Off, While work runs, Always; default While work runs), the line that says the Mac still locks, its limits (lid closed, Apple menu → Sleep, battery), and the macOS setting that does it today on power. The menu bar item of 3.5 is now a shortcut to this setting.
 
-## Note 52: the agents' own settings inside Pitwall's settings, and versions that do not match (idea only, no build)
+## Note 52: the agents' own settings inside Bastion's settings, and versions that do not match (idea only, no build)
 
 > Yeah, also um, there's this thing I want to add also inside to-do .md which is the, you know you said the app, I should be able to open if I can as, as most as I can. Of course. Change the settings of whatever harness I'm using. So OpenCode and everything. So I don't have to, if I want to change the settings of OpenCode, I can go directly inside the settings of my app and change them. But then the question is what settings can we modify? And also what if for example the user has like the latest version of the code of like our app but then an old version of OpenCode or the newer version of OpenCode but then old version of the app? That's also one thing I'm mixed. With
 
-Answer: added as `docs/TODO.md` section 22. Each agent can describe and change its own settings through its own interface, checked on 12 Nov: Codex's `config/read` and `config/value/write` in `codex app-server` (with the source of each value and a refusal when the file changed meanwhile), OpenCode's `GET` and `PATCH /config` in `opencode serve` (and its full settings schema at `/doc`), and Claude Code's `get_settings` and `update_settings` control requests (which write only a few keys, so Pitwall edits the rest of Claude's file one key at a time). The page has three levels: about ten main settings for each agent, made by hand; every setting, built from the installed agent's own schema; and the file. Versions: Pitwall asks the installed agent instead of keeping a list, so a newer agent brings its new settings by itself, and a setting that an older agent lacks shows greyed with "Update". Codex and OpenCode ignore an unknown key with no error, so Pitwall never writes one. The page shows the version of Pitwall's pinned copy and of the terminal copy, because they share one file (this Mac has Claude Code 2.1.6 and 2.1.322 today). "Still to do for this list" is now section 23.
+Answer: added as `docs/TODO.md` section 22. Each agent can describe and change its own settings through its own interface, checked on 12 Nov: Codex's `config/read` and `config/value/write` in `codex app-server` (with the source of each value and a refusal when the file changed meanwhile), OpenCode's `GET` and `PATCH /config` in `opencode serve` (and its full settings schema at `/doc`), and Claude Code's `get_settings` and `update_settings` control requests (which write only a few keys, so Bastion edits the rest of Claude's file one key at a time). The page has three levels: about ten main settings for each agent, made by hand; every setting, built from the installed agent's own schema; and the file. Versions: Bastion asks the installed agent instead of keeping a list, so a newer agent brings its new settings by itself, and a setting that an older agent lacks shows greyed with "Update". Codex and OpenCode ignore an unknown key with no error, so Bastion never writes one. The page shows the version of Bastion's pinned copy and of the terminal copy, because they share one file (this Mac has Claude Code 2.1.6 and 2.1.322 today). "Still to do for this list" is now section 23.
 
 ## Note 53: continue by itself when a usage limit resets, as a setting (idea only, no build)
 
 > Hello. Can you add a new feature inside the to-do.md so that whenever a user gets their usage limit for cloud or whatever the five-hour subscription, the weekly subscription, whatever, we put an automatic—maybe this could be a settings inside the app also—where the user can choose so that we put a cron job at the end of the limit so that the task goes on automatically.
 
-Answer: added as `docs/TODO.md` section 23, and as a row "Continue at the reset" in the settings table of section 2 (on by default, longest wait: any, so the weekly window is covered). No cron job: the engine runs all the time on the host and keeps one row on disk for each waiting chat. At the reset it checks the limit through the agent's own usage command (no model request), then sends the owner's queued messages, or one fixed line "The usage limit reset at 15:40. Continue the task from where you stopped." The failover to the next account still comes first. Anthropic shipped the same idea: a box "Auto-continue when limits reset" in Claude Code Desktop (August 2026, not for the weekly limit), and the setting `autoContinueAtUsageLimit` in the terminal (checked in 2.1.322; it stops when the reset is more than 24 hours away). Codex has none. Pitwall turns Claude Code's own wait off in its chats, so a chat never continues twice. "Still to do for this list" is now section 24.
+Answer: added as `docs/TODO.md` section 23, and as a row "Continue at the reset" in the settings table of section 2 (on by default, longest wait: any, so the weekly window is covered). No cron job: the engine runs all the time on the host and keeps one row on disk for each waiting chat. At the reset it checks the limit through the agent's own usage command (no model request), then sends the owner's queued messages, or one fixed line "The usage limit reset at 15:40. Continue the task from where you stopped." The failover to the next account still comes first. Anthropic shipped the same idea: a box "Auto-continue when limits reset" in Claude Code Desktop (August 2026, not for the weekly limit), and the setting `autoContinueAtUsageLimit` in the terminal (checked in 2.1.322; it stops when the reset is more than 24 hours away). Codex has none. Bastion turns Claude Code's own wait off in its chats, so a chat never continues twice. "Still to do for this list" is now section 24.
 
 ## Note 54: "go on" after a break in the connection (to lead 3, about 19:00)
 
@@ -192,7 +192,7 @@ Answer: the real count of the turn that wrote section 25 is now in `docs/TODO.md
 
 > add that too
 
-Answer: "add that" read as point 1 of the last answer, (b) "Set up this project". Added as `docs/TODO.md` 28.6 and as a row of 28.1, and choice 4 of 28.5 is now decided: both. When a project is added, an agent reads the repository (lock files, README, `.env.example`, Docker, ports, and the owner's own Conductor settings of the project) and fills in a form: setup command, copy list, shared folders, the dev server on `$PITWALL_PORT`, archive command, and the keys missing from the master `.env`. It changes nothing. The owner accepts the form, then "Try it" makes a workspace and runs the setup; on a failure the agent proposes a fix, at most 3 times. Another session numbered its notes at the same time: notes 55 and 57 are its own.
+Answer: "add that" read as point 1 of the last answer, (b) "Set up this project". Added as `docs/TODO.md` 28.6 and as a row of 28.1, and choice 4 of 28.5 is now decided: both. When a project is added, an agent reads the repository (lock files, README, `.env.example`, Docker, ports, and the owner's own Conductor settings of the project) and fills in a form: setup command, copy list, shared folders, the dev server on `$BASTION_PORT`, archive command, and the keys missing from the master `.env`. It changes nothing. The owner accepts the form, then "Try it" makes a workspace and runs the setup; on a failure the agent proposes a fix, at most 3 times. Another session numbered its notes at the same time: notes 55 and 57 are its own.
 
 ## Note 59: "go on" (to lead 3, about 22:00)
 

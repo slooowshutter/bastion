@@ -84,7 +84,7 @@ const upstashClients: ClientGroup[] = [
     { name: "standings-api", addr: "10.0.3.18", count: 8, blocked: 0, what: "Reads the leaderboards" },
     { name: "cron", addr: "10.0.3.25", count: 3, blocked: 0, what: "Nightly totals and the weekly email" },
     { name: "analytics-sink", addr: "10.0.5.2", count: 2, blocked: 0, what: "Reads events:activity for BigQuery" },
-    { name: "pitwall", addr: "82.65.14.201", count: 1, blocked: 0, what: "This screen" },
+    { name: "bastion", addr: "82.65.14.201", count: 1, blocked: 0, what: "This screen" },
 ];
 
 const upstash: ServerFacts = {
@@ -154,7 +154,7 @@ function localBase(): Omit<ServerFacts, "hits" | "misses" | "uptime"> {
             groups: [
                 { name: "web", addr: "172.18.0.1", count: 1, blocked: 0, what: "next dev, on this machine" },
                 { name: "worker", addr: "172.18.0.4", count: 1, blocked: 1, what: "The strava-sync worker, waiting for a job" },
-                { name: "pitwall", addr: "172.18.0.1", count: 1, blocked: 0, what: "This screen" },
+                { name: "bastion", addr: "172.18.0.1", count: 1, blocked: 0, what: "This screen" },
             ],
         },
         databases: [{ db: 0, keys: keys.length, withTtl: withTtl.length, avgTtlSeconds: Math.round(withTtl.reduce((sum, key) => sum + (key.ttl ?? 0), 0) / Math.max(1, withTtl.length)) }],
@@ -583,7 +583,7 @@ export function runLine(line: string, world: ConsoleWorld, confirmed = false): O
             reason:
                 name === "EVAL"
                     ? `EVAL can write, and ${label} is read only. EVAL_RO runs a script that only reads.`
-                    : `${name} writes, and ${label} is read only: Pitwall uses ${world.facts.readOnlyBy ?? "a read-only key"} until you turn edits on for it.`,
+                    : `${name} writes, and ${label} is read only: Bastion uses ${world.facts.readOnlyBy ?? "a read-only key"} until you turn edits on for it.`,
         };
     if (doc.asks && !confirmed) {
         if (name === "KEYS")
@@ -765,7 +765,7 @@ export function runLine(line: string, world: ConsoleWorld, confirmed = false): O
                 items: world.facts.clients.groups.flatMap((group, groupIndex) =>
                     Array.from({ length: group.count }, (_, i) => {
                         const random = seeded(groupIndex * 97 + i);
-                        return text(`id=${4_812 + groupIndex * 40 + i} addr=${group.addr}:${40_000 + Math.floor(random() * 20_000)} name=${group.name} db=0 cmd=${i < group.blocked ? "bzpopmin" : group.name === "pitwall" ? "client|list" : "hgetall"} idle=${Math.floor(random() * 9)}`);
+                        return text(`id=${4_812 + groupIndex * 40 + i} addr=${group.addr}:${40_000 + Math.floor(random() * 20_000)} name=${group.name} db=0 cmd=${i < group.blocked ? "bzpopmin" : group.name === "bastion" ? "client|list" : "hgetall"} idle=${Math.floor(random() * 9)}`);
                     }),
                 ),
                 note: `${world.facts.clients.connected} clients`,

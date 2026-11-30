@@ -4,17 +4,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pitwall_agent::tools::{
+use bastion_agent::tools::{
     ChatToolsInput, Family, HubTool, HubToolKind, ServerFacts, ToolKey, assign_hub_names, chat_tools, hub_name, is_model_name,
     offered_hub_tools, parse_key,
 };
-use pitwall_core::limits::{
+use bastion_core::limits::{
     CHAT_TOOLS_MAX_BYTES, DEVICE_APPROVAL_WAIT, DEVICE_REPLY_MARGIN, DEVICE_RUN_DEFAULT_TIMEOUT, DEVICE_RUN_MAX_TIMEOUT, HUB_APPROVAL_WAIT,
     HUB_CALL_MAX, HUB_DESCRIPTION_MAX_BYTES, HUB_NAME_MAX, HUB_TOOLS_MAX, MCP_CALL_MAX, MCP_TOOL_SCHEMA_MAX_BYTES, RUN_AGENT_MAX,
     SUBAGENT_MODEL_MAX_BYTES, TOOL_DESCRIPTION_SHOW_BYTES, TOOL_KEY_MAX_BYTES,
 };
-use pitwall_protocol::pb;
-use pitwall_store::McpToolRow;
+use bastion_protocol::pb;
+use bastion_store::McpToolRow;
 use prost::Message;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -195,7 +195,7 @@ fn assert_offered(row: &pb::ToolEntry) {
 }
 
 /// The built-in list of the fixture, as the engine gives it (10.3: without
-/// the names that start with `mcp__pitwall__`).
+/// the names that start with `mcp__bastion__`).
 fn fixture_builtins() -> Vec<String> {
     let text = std::fs::read_to_string(FIXTURE).expect("the fixture init-agent-mcp.json");
     let frame: Value = serde_json::from_str(&text).expect("the fixture is JSON");
@@ -204,7 +204,7 @@ fn fixture_builtins() -> Vec<String> {
         .expect("tools is a list")
         .iter()
         .map(|name| name.as_str().expect("a tool name is a string").to_string())
-        .filter(|name| !name.starts_with("mcp__pitwall__"))
+        .filter(|name| !name.starts_with("mcp__bastion__"))
         .collect()
 }
 
@@ -610,7 +610,7 @@ fn e403_rows_in_order() {
     assert!(
         list.tools
             .iter()
-            .all(|row| !row.name.starts_with("mcp__pitwall__") || row.key.starts_with("hub:"))
+            .all(|row| !row.name.starts_with("mcp__bastion__") || row.key.starts_with("hub:"))
     );
 
     let row = entry(&list, "builtin:claude:Task");
@@ -634,12 +634,12 @@ fn e403_rows_in_order() {
     }
     for tool in ["workspace_info", "run_agent", "device_run"] {
         let row = entry(&list, &format!("hub:{tool}"));
-        assert_eq!(row.name, format!("mcp__pitwall__{tool}"));
+        assert_eq!(row.name, format!("mcp__bastion__{tool}"));
         assert_eq!((row.origin(), row.server.as_str()), (pb::ToolOrigin::Engine, ""), "{row:?}");
         assert_offered(row);
     }
     let row = entry(&list, "hub:alpha__zed");
-    assert_eq!(row.name, "mcp__pitwall__alpha__zed");
+    assert_eq!(row.name, "mcp__bastion__alpha__zed");
     assert_eq!((row.origin(), row.server.as_str()), (pb::ToolOrigin::Outside, "alpha"));
     assert_eq!(row.description, "The tool zed.");
     assert_eq!((row.state(), row.scope()), (pb::ToolState::On, pb::ToolScope::Default));
@@ -1023,9 +1023,9 @@ fn e403_names_for_each_family() {
 
     let servers = vec![ready("notion", &["search"])];
     for (input, prefix, family) in [
-        (claude(), "mcp__pitwall__", "claude"),
-        (codex(), "mcp__pitwall__", "codex"),
-        (opencode(), "pitwall_", "opencode"),
+        (claude(), "mcp__bastion__", "claude"),
+        (codex(), "mcp__bastion__", "codex"),
+        (opencode(), "bastion_", "opencode"),
     ] {
         let input = ChatToolsInput {
             servers: servers.clone(),

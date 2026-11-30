@@ -6,11 +6,11 @@
 
 mod replay;
 
-use pitwall_agent::claude::decode::LimitTurn;
-use pitwall_agent::decode::{AgentKind, AnyDecoder, DecodeError};
-use pitwall_agent::journal::Source;
-use pitwall_agent::notes;
-use pitwall_protocol::pb;
+use bastion_agent::claude::decode::LimitTurn;
+use bastion_agent::decode::{AgentKind, AnyDecoder, DecodeError};
+use bastion_agent::journal::Source;
+use bastion_agent::notes;
+use bastion_protocol::pb;
 use replay::*;
 use serde_json::{Value, json};
 
@@ -378,9 +378,9 @@ fn e51_hub_the_mcp_question_is_an_approval_of_the_running_call() {
     let asked = approval(&events[0]);
     assert_eq!(asked.request_id, "1:0");
     assert_eq!(events[0].item_id, HUB_CALL, "the newest mcpToolCall of the server that runs");
-    assert_eq!(asked.tool_name, "mcp__pitwall__workspace_info");
+    assert_eq!(asked.tool_name, "mcp__bastion__workspace_info");
     assert_eq!(asked.title, "workspace_info");
-    assert_eq!(asked.description, "Allow the pitwall MCP server to run tool \"workspace_info\"?");
+    assert_eq!(asked.description, "Allow the bastion MCP server to run tool \"workspace_info\"?");
     assert_eq!(parsed(&asked.input_json), json!({}));
     assert_eq!(
         asked.options().collect::<Vec<_>>(),
@@ -397,7 +397,7 @@ fn e51_hub_the_call_is_named_for_the_hub_and_holds_its_text() {
     let (_, run) = run("hub");
     let calls = completions(&run.stored(), HUB_CALL);
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].name, "mcp__pitwall__workspace_info");
+    assert_eq!(calls[0].name, "mcp__bastion__workspace_info");
     assert_eq!(calls[0].tool_kind(), pb::ToolKind::Mcp);
     assert_eq!(calls[0].title, "workspace_info");
     assert_eq!(parsed(&calls[0].input_json), json!({}));
@@ -699,7 +699,7 @@ fn e51_unknown_frames_are_raw() {
     );
     assert_eq!(raw_type(&live.agent(&json!({"id":99,"result":{}}))[0]), "response");
     assert_eq!(raw_type(&live.agent(&json!({"what":1}))[0]), "unknown");
-    assert_eq!(raw_type(&live.note(br#"{"pitwall":"later"}"#.to_vec())[0]), "pitwall/later");
+    assert_eq!(raw_type(&live.note(br#"{"bastion":"later"}"#.to_vec())[0]), "bastion/later");
     live.turn(1);
     let other = live.agent(&json!({"method":"item/started","params":{"item":{"type":"webSearch","id":"ws_1"}}}));
     assert_eq!(raw_type(&other[0]), "item/webSearch");
