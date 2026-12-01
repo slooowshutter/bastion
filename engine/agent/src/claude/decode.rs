@@ -299,13 +299,13 @@ impl Decoder {
         };
         // Where the process runs, for the notice of a login that failed
         // (CONTRACTS-12.md 7.1). A note of no place changes no state.
-        if source == Source::Engine && raw_ref.is_some() && get_str(parsed, "bastion") == "process" {
+        if source == Source::Engine && raw_ref.is_some() && crate::notes::kind(parsed) == Some("process") {
             self.state.host = get_str(parsed, "host").to_string();
             self.state.account = get_str(parsed, "account").to_string();
         }
         let mut events = match source {
             // CONTRACTS-12.md 2.3: the steps of a start of a Claude process.
-            Source::Engine if parsed.get("bastion").and_then(Value::as_str) == Some("start_steps") => {
+            Source::Engine if crate::notes::kind(parsed) == Some("start_steps") => {
                 let start = crate::notes::start_steps_of(parsed);
                 vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::StartSteps(start))]
             }
@@ -1042,7 +1042,7 @@ impl Default for Decoder {
 // ------------------------------------------------------------ helpers
 
 fn raw_native_type(obj: &Value) -> String {
-    if let Some(kind) = obj.get("bastion").and_then(Value::as_str) {
+    if let Some(kind) = crate::notes::kind(obj) {
         return format!("bastion/{kind}");
     }
     let Some(native) = obj.get("type").and_then(Value::as_str) else {
