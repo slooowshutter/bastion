@@ -92,6 +92,13 @@ pub mod tools;
 // Part 18, card E1803 (CONTRACTS-18.md section 2): the Vault.
 mod vault;
 pub mod voice;
+mod voice_chat;
+#[cfg(test)]
+mod voice_live_test;
+mod voice_local;
+mod voice_out;
+mod voice_providers;
+mod voice_stack;
 // Part 18, card E1801 (CONTRACTS-18.md sections 3 and 4): X.
 mod x;
 

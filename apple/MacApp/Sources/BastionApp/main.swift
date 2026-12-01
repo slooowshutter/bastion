@@ -431,6 +431,15 @@ MainActor.assumeIsolated {
                 try png.write(to: URL(fileURLWithPath: path))
                 exit(0)
             }
+            if let sample = value(after: "--voice"), let path = value(after: "--screenshot") {
+                // Part 23. The Voice page with charlot's voice agent in one of its states.
+                let custom = value(after: "--size") == nil ? nil : size
+                guard let png = try SettingsWindowController.voicePicture(style: style, sample: sample, size: custom) else {
+                    fail("--voice wants one of: \(VoicePictures.Case.allCases.map(\.rawValue).joined(separator: ", "))")
+                }
+                try png.write(to: URL(fileURLWithPath: path))
+                exit(0)
+            }
             if let path = value(after: "--screenshot") {
                 try SettingsWindowController.picture(style: style, size: value(after: "--size") == nil ? nil : size).write(to: URL(fileURLWithPath: path))
                 exit(0)

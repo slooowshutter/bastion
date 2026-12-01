@@ -470,8 +470,21 @@ fn open_log(path: &Path) -> Result<File, String> {
         .map_err(|error| format!("the log {}: {error}", path.display()))
 }
 
+/// The network libraries never log below `info`, whatever the level: at
+/// `debug` and `trace` they write the head of each request, and its headers
+/// carry keys (Azure Speech's, CONTRACTS-23.md) and signed addresses.
+const QUIET_LIBRARIES: &str = "tungstenite=info,tokio_tungstenite=info,hyper=info,hyper_util=info,h2=info,rustls=info";
+
+/// The filter of `level`, with `QUIET_LIBRARIES`.
+fn filter_of(level: &str) -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::new(format!("{level},{QUIET_LIBRARIES}"))
+}
+
 fn start_log_to(file: File) -> Result<(), String> {
-    let filter = tracing_subscriber::EnvFilter::try_from_env("BASTION_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let filter = match std::env::var("BASTION_LOG") {
+        Ok(level) if !level.trim().is_empty() => filter_of(&level),
+        _ => filter_of("info"),
+    };
     // The writer comes before the filter: the reload layer is typed with it.
     let builder = tracing_subscriber::fmt()
         .with_ansi(false)
@@ -483,7 +496,7 @@ fn start_log_to(file: File) -> Result<(), String> {
     // The level that the app sets applies at once (CONTRACTS-12.md 10.2).
     bastion_core::log_level::install(Box::new(move |level| {
         handle
-            .reload(tracing_subscriber::EnvFilter::new(level))
+            .reload(filter_of(level))
             .map_err(|error| bastion_core::EngineError::internal("the log level", error))
     }))
     .map_err(|error| error.message)

@@ -3,6 +3,7 @@
 //! CONTRACTS.md sections 4 and 11 are the contract of this crate, with
 //! CONTRACTS-7.md sections 2 to 4 for the versions, the keys and pairing.
 
+pub mod azure_speech;
 pub mod carrier;
 pub mod client;
 pub mod conn;
@@ -20,4 +21,5 @@ pub mod pair_answer;
 pub mod pair_wire;
 pub mod pairing;
 pub mod version;
+pub mod voice_tools;
 pub mod ws;
