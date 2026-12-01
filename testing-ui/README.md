@@ -65,6 +65,18 @@ node --experimental-strip-types app/grok/map.check.mts
 - `grok-mcp.mjs`: the same, as an MCP server for any agent (`grok_bots`, `grok_read`, `grok_send`, `grok_controls`, `grok_act`). It calls the bridge, so `npm run grok` must run. Add it with `claude mcp add grok-bot -- node <this folder>/grok-mcp.mjs`. What an agent sends starts with "@Marc's agent", and it cannot click Log out, Install, Delete or the window's Close.
 - Grok Bot must be open, on the current desktop, with the screen unlocked: the Mac gives no accessibility tree for a window on another desktop or behind the lock screen.
 
+## Jarvis (/jarvis)
+
+docs/TODO.md 107: talk, and the window shows it. Hold right ⌥ or click the mic, or type. A decision model of OpenRouter (Jev 1.14 by default) walks the map of the app in steps (107.6.1) or in one call, Haiku 5.5 takes over under the bar of confidence and says the short answer with Azure Speech. Views of every list (table, board, list, calendar, timeline, gallery, chart, dashboard) are JSON drawn by `app/jarvis/views.tsx`; "make me a page…" is a dashboard that Haiku picks from the same parts. The panel on the right shows every step, and "Run the test of 107.11" compares steps and one call on 16 sentences.
+
+```
+PORT=4377 npm run dev      # then http://localhost:4377/jarvis
+```
+
+- The shell needs `OPENROUTER_API_KEY` (decisions and Haiku) and `az login` or `AZURE_SPEECH_KEY` (ears and voice). Without Azure, Chrome's own speech and voice take over.
+- `app/jarvis/model.ts`: the lists, the layouts, a screen, and the options of each step. `app/api/jarvis/`: `decide` (the steps, one call, Haiku), `say` (the spoken line), `token` (Azure).
+- Settings and saved views stay in this browser (`jarvis.prefs`, `jarvis.saved`); the made-up data is dated from today.
+
 ## Notion (v12)
 
 `/preview/v12`: Bastion drawn as Notion draws a workspace. A chat is a page (big title, properties, toggles, a callout for the approval), the branch opens in a side peek, the window has Notion's desktop tabs, and Home shows every workspace as a database, on a board or in a table. `app/variants/v12-notion.tsx`.
