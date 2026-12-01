@@ -558,7 +558,13 @@ public final class ChatController {
         let kept = keptNotices(of: shown.chatID)
         if list.keptNotices != kept { list.keptNotices = kept }
         let nested = nestedRuns(of: shown, state: state)
-        if slot.rowsAreStale || nested != slot.nested {
+        // While its history replays (or before its first reset) the list
+        // keeps what it shows: no row one by one, and no words of an empty
+        // chat for a chat that is not empty.
+        let replaying = replays(slot)
+        let loading = slot.model != nil && (replaying || state.chat.chatID.isEmpty)
+        if list.isCatchingUp != loading { list.isCatchingUp = loading }
+        if !replaying, slot.rowsAreStale || nested != slot.nested {
             slot.rowsAreStale = false
             slot.nested = nested
             list.setRows(
@@ -852,6 +858,22 @@ public final class ChatController {
             return paneChanged(slot, from: before)
         }
         if dotChanged { changed() }
+    }
+
+    /// The history of a chat with a pane still replays: its stream is
+    /// behind, and the events have not reached the number of its reset.
+    /// Its rows are not made until then (`renderPane`): the history lands
+    /// in one draw, not event by event.
+    func replays(_ slot: ChatPaneSlot) -> Bool {
+        guard let state = slot.model?.state else { return false }
+        return follows.behind.contains(ChatKey(hostID: slot.chat.hostID, chatID: slot.chat.chatID)) && state.lastSeq < state.chat.lastSeq
+    }
+
+    /// The stream of a chat with a pane is current again: all of it, in one draw.
+    func caughtUp(_ key: ChatKey) {
+        guard let slot = slots[key.chatID], slot.chat.hostID == key.hostID, slot.model != nil else { return }
+        if windowIsKey() { markSeen(slot.chat) }
+        changed()
     }
 
     /// CONTRACTS-6.md 3.5: the files and the diff are read again at the

@@ -568,6 +568,9 @@ private struct ChatList: View {
                         .padding(.horizontal, PhoneTheme.Metric.side)
                         .padding(.top, K.listTop)
                         .padding(.bottom, K.listBottom)
+                        // The history of a chat that opens lands whole, at
+                        // the end of its replay: it fades in, in place.
+                        .animation(.easeOut(duration: K.landFade)) { $0.opacity(blocks.isEmpty ? 0 : 1) }
                 } else {
                     VStack(alignment: .leading, spacing: 0) { rows }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -590,6 +593,11 @@ private struct ChatList: View {
             }
             // Another chat opens at its newest (`ChatScroll.chatChanged`).
             .onChange(of: live?.values.chatID) { _, _ in scroll.chatChanged(ownerScrollIsSeen: ChatScroll.ownerScrollIsSeen) }
+            // So does the history that lands after the replay: its rows
+            // settle at the newest, with no step.
+            .onChange(of: blocks.isEmpty) { wasEmpty, isEmpty in
+                if live != nil, wasEmpty, !isEmpty { scroll.chatChanged(ownerScrollIsSeen: ChatScroll.ownerScrollIsSeen) }
+            }
             // While the new chat settles (its rows get their real heights, a
             // bar comes and goes), it stays at its newest until the owner
             // touches the list.

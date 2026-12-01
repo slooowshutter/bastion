@@ -303,7 +303,12 @@ extension ChatController {
     func noteCatchingUp(_ chatID: String, _ behind: Bool, from hostID: String) {
         let key = ChatKey(hostID: hostID, chatID: chatID)
         let changedNow = behind ? follows.behind.insert(key).inserted : follows.behind.remove(key) != nil
-        if changedNow, follows.chats[key] != nil { changed() }
+        guard changedNow else { return }
+        if follows.chats[key] != nil {
+            changed()
+        } else if !behind {
+            caughtUp(key)
+        }
     }
 
     /// An event of the stream of a chat with no pane: one followed takes it.
