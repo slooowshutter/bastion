@@ -736,6 +736,10 @@ public final class AppModel {
             }
         }
         var record = try await engine.start(record: record)
+        // Card A2502 (CONTRACTS-25.md 6.3): the engine of before came back.
+        if await engine.failedBuild != nil {
+            notice("The engine of this update did not start on This Mac. The engine of before runs.")
+        }
         // The socket is where this app starts the engine, whatever the file says.
         record.endpoint = .local(socketPath: LocalEngineConfig(enginePath: config.enginePath, toolPath: config.toolPath, root: config.localRoot).socketPath)
         return record

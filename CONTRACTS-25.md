@@ -182,7 +182,7 @@ The web's status bar item `update` (`testing-ui/app/variants/statusbar/items.tsx
 3. **Restart when idle** calls the block once the machine with `isLocal` in the status state has `working` 0, or at once if it has 0 already. The row then shows as chosen. Chats on other machines do not count: they run there, and a restart of the app does not stop them.
 4. **A newer update replaces the one that is ready**, with its version and its block. After the restart the item is gone: it lives in memory only.
 5. **`looksByItself(bundleVersion:)`** is false for `"0"` and for an empty text, and true otherwise. **`versionLine(bundleVersion:engineBuild:)`** gives the line of 4.4.
-6. **The fixture's bar** (`DockFixture`, `statusBarItems`) gets the item with the web's sample version, `0.5.1`.
+6. **The fixture's sample** is `Fixture.statusBarUpdate` (`DockFixture`), with the web's sample version, `0.5.1`. The fixture's bar (`statusBarItems`) stays without it, because the `a932_` tests hold that bar as it is (found by A2501).
 
 ## 6. The Local engine of an update (A2502)
 

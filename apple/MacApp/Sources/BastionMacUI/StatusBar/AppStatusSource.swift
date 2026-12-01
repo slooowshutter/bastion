@@ -9,6 +9,7 @@ import BastionKit
 // test can give it by hand; the app's is read at each render of the app and
 // at each move of the editor's cursor, and the bar changes only when it does.
 // Part 22, card A2203: each item's detail, for the looks with room for it.
+// Part 25, card A2501: "Restart to update", from the app's `AppUpdates`.
 
 /// What the bar reads of the app at one moment.
 struct AppStatusState: Equatable {
@@ -91,6 +92,14 @@ struct AppStatusState: Equatable {
         var resetsAtMs: UInt64 = 0
     }
 
+    /// Card A2501. The update of the app that waits for a restart.
+    struct Update: Equatable {
+        /// "13".
+        var version: String
+        /// The owner chose "Restart when idle".
+        var whenIdle = false
+    }
+
     var machines: [Machine] = []
     /// The machine of the selected workspace, else of the work the window shows.
     var hostID: String?
@@ -115,6 +124,11 @@ struct AppStatusState: Equatable {
     var model: Model?
     var usage: Usage?
     var unread = 0
+    var update: Update?
+
+    /// Card A2501. The workspaces at work on this Mac: "Restart when idle"
+    /// waits for them only, the chats of other machines run there.
+    var localWorking: Int { machines.first { $0.isLocal }?.working ?? 0 }
 }
 
 /// What the clicks of the items do in the app.
@@ -133,6 +147,9 @@ struct AppStatusActions {
     var openMachines: (@MainActor () -> Void)?
     /// Card A3101. "Connect again" of a machine that is not connected.
     var connectAgain: (@MainActor (_ hostID: String) -> Void)?
+    /// Card A2501. The rows of "Restart to update".
+    var restartNow: @MainActor () -> Void = {}
+    var restartWhenIdle: @MainActor () -> Void = {}
 
     /// Actions that do nothing, for a bar that only shows.
     static let none = AppStatusActions(
@@ -146,7 +163,7 @@ enum AppStatusWords {
     static func items(_ state: AppStatusState, actions: AppStatusActions) -> [StatusBarItem] {
         [host(state, actions), branch(state, actions), changes(state, actions), checks(state, actions), servers(state, actions),
             terminals(state, actions), needsYou(state, actions), working(state, actions), cursor(state, actions), encoding(state),
-            language(state), model(state, actions), usage(state, actions), reset(state), notifications(state, actions)]
+            language(state), model(state, actions), usage(state, actions), reset(state), update(state, actions), notifications(state, actions)]
             .compactMap { $0 }
     }
 
@@ -378,6 +395,24 @@ enum AppStatusWords {
         return StatusBarItem(.usage, text: "\(share)%", detail: "5-hour window", tooltip: tooltip, tone: tone, click: { _ in actions.openUsage() })
     }
 
+    /// Card A2501. "Restart to update", with the web's words (`items.tsx`, `update`).
+    static func update(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
+        guard let update = state.update else { return nil }
+        // A restart of the app stops no chat: they run in the engines, also the Local one.
+        let others = state.machines.filter { !$0.isLocal }.map(\.name)
+        let goOn = others.isEmpty ? "Chats go on" : "Chats on \(list(others)) go on"
+        let menu = StatusBarMenu(
+            title: "Bastion \(update.version) is ready",
+            rows: [
+                StatusBarMenu.Row(id: "now", text: "Restart now", detail: goOn, run: actions.restartNow),
+                StatusBarMenu.Row(
+                    id: "idle", text: "Restart when idle", detail: "When no agent works on this Mac", selected: update.whenIdle, run: actions.restartWhenIdle),
+            ])
+        return StatusBarItem(
+            .update, text: "Restart to update", detail: update.version, tooltip: "Bastion \(update.version) is ready. Restart now, or when no agent works",
+            tone: .accent, menu: menu)
+    }
+
     static func notifications(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
         guard state.unread > 0 else { return nil }
         let tooltip = state.unread == 1 ? "1 chat to read. Click for it" : "\(state.unread) chats to read. Click for the next"
@@ -393,7 +428,9 @@ enum AppStatusWords {
 
 /// The source of the app's bar: the items of `AppStatusWords` for the state
 /// that `read` gives. `refresh` reads again, and tells the bar only when the
-/// state changed.
+/// state changed. Card A2501: with `updates`, the state holds its update,
+/// each change of the update reads again, and `updates` gets the work of
+/// this Mac after each read.
 @MainActor
 final class AppStatusSource: NSObject, StatusBarSource {
     private(set) var items: [StatusBarItem] = []
@@ -401,24 +438,39 @@ final class AppStatusSource: NSObject, StatusBarSource {
     let settings: StatusBarSettings
     private let read: @MainActor () -> AppStatusState
     private let actions: AppStatusActions
+    private let updates: AppUpdates?
     private(set) var state: AppStatusState
 
-    init(settings: StatusBarSettings, actions: AppStatusActions, read: @escaping @MainActor () -> AppStatusState) {
+    init(settings: StatusBarSettings, actions: AppStatusActions, updates: AppUpdates? = nil, read: @escaping @MainActor () -> AppStatusState) {
         self.settings = settings
         self.actions = actions
+        self.updates = updates
         self.read = read
-        state = read()
+        state = Self.reading(read, updates)
         super.init()
         items = AppStatusWords.items(state, actions: actions)
+        updates?.followChanges { [weak self] in self?.refresh() }
+        updates?.working = state.localWorking
     }
 
     /// Reads the state again; a new one gives new items.
     func refresh() {
-        let now = read()
-        guard now != state else { return }
-        state = now
-        items = AppStatusWords.items(now, actions: actions)
-        changed?()
+        let now = Self.reading(read, updates)
+        if now != state {
+            state = now
+            items = AppStatusWords.items(now, actions: actions)
+            changed?()
+        }
+        // Last: at idle the update's block may quit the app, after the bar took this state.
+        updates?.working = now.localWorking
+    }
+
+    private static func reading(_ read: @MainActor () -> AppStatusState, _ updates: AppUpdates?) -> AppStatusState {
+        var state = read()
+        if let updates, let version = updates.version {
+            state.update = AppStatusState.Update(version: version, whenIdle: updates.waitsForIdle)
+        }
+        return state
     }
 
     @objc private func selectionMoved(_ note: Notification) {
@@ -430,7 +482,7 @@ final class AppStatusSource: NSObject, StatusBarSource {
     /// cursor of a text in that window.
     static func make(app: AppModel, dock: DockAppHost, style: StyleModel, settings: StatusBarSettings = .shared) -> AppStatusSource {
         let reader = AppStatusReader(app: app, dock: dock)
-        let source = AppStatusSource(settings: settings, actions: reader.actions(style: style)) { reader.read() }
+        let source = AppStatusSource(settings: settings, actions: reader.actions(style: style), updates: app.updates) { reader.read() }
         app.followChanges { [weak source] in source?.refresh() }
         NotificationCenter.default.addObserver(source, selector: #selector(selectionMoved(_:)), name: NSTextView.didChangeSelectionNotification, object: nil)
         return source
@@ -648,7 +700,8 @@ final class AppStatusReader {
             showDrawer: showDrawer, openPort: openPort, showChat: showChat, showTerminal: showTerminal, openModelMenu: { [weak self] in self?.openModelMenu() },
             openUsage: openUsage, nextUnread: { [weak self] in self?.app?.showNextUnread() },
             goToLine: { [weak self] in self?.dock?.controller.openPalette(":") }, openMachines: openMachines,
-            connectAgain: { [weak self] in self?.app?.connectAgain($0) })
+            connectAgain: { [weak self] in self?.app?.connectAgain($0) }, restartNow: { [weak self] in self?.app?.updates.restartNow() },
+            restartWhenIdle: { [weak self] in self?.app?.updates.restartWhenIdle() })
     }
 
     /// The composer's model menu of the chat in front, as a click on its

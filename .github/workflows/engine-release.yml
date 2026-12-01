@@ -1,9 +1,18 @@
-# Part 24 (CONTRACTS-24.md section 1): each push to main that changes the
-# engine builds it on GitHub's Mac and publishes a numbered release (v1, v2,
-# ...). The server Mac takes it by itself: its engine runs `bastion update`
-# every 10 minutes and installs a newer release once no chat runs a turn.
-# No secret: the host signs the programs itself, as a deploy does.
-name: Engine release
+# The releases of Bastion (CONTRACTS-24.md section 1, CONTRACTS-25.md section 2).
+#   engine  Each push to main that changes the engine builds it on GitHub's
+#           Mac and publishes a numbered release (v1, v2, ...). The server Mac
+#           takes it by itself: its engine runs `bastion update` every 10
+#           minutes and installs a newer release once no chat runs a turn. No
+#           secret: the host signs the programs itself, as a deploy does.
+#   mac     Then the Mac app, with the engine of the last v<E> inside: signed
+#           with the owner's Developer ID, notarized by Apple, and published
+#           as the pre-release mac-<N> with its Sparkle feed. The app on the
+#           owner's Mac takes it by itself.
+# A run by hand on another branch skips `engine`, and `mac` builds, signs and
+# notarizes, but publishes nothing: the zip stays an artifact of the run.
+# The file keeps its name: a run by hand needs the workflow on the default
+# branch, and this file is there already.
+name: Release
 
 on:
   push:
@@ -13,17 +22,22 @@ on:
       - "proto/**"
       - "deploy/**"
       - "rust-toolchain.toml"
+      - "apple/MacApp/**"
+      - "apple/BastionKit/**"
+      - "!apple/*/Tests/**"
       - ".github/workflows/engine-release.yml"
+      - ".github/scripts/mac-release.py"
   workflow_dispatch:
 
-# One release at a time: the numbers must rise one by one.
+# One release at a time: the numbers must rise one by one. A third push
+# replaces the run that waits, so the newest commit wins.
 concurrency:
   group: engine-release
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build and release
+  engine:
+    name: Engine
     # Only main makes a release, also when the run is started by hand: the
     # host installs whatever is released.
     if: github.ref == 'refs/heads/main'
@@ -31,14 +45,33 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+    outputs:
+      # E: the release of this run, or the last one when the engine did not change.
+      version: ${{ steps.number.outputs.version || steps.changed.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           # Every tag, for the next number and the notes since the last one.
           fetch-depth: 0
 
+      # Part 25: a change to the app alone never restarts the 14's engine.
+      - name: Did the engine change
+        id: changed
+        run: |
+          set -euo pipefail
+          last=$(git tag --list 'v[0-9]*' | sed 's/^v//' | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
+          if [ -n "$last" ] && git diff --quiet "v$last" HEAD -- engine proto deploy rust-toolchain.toml; then
+            echo "Nothing under engine/, proto/, deploy/ or rust-toolchain.toml differs from v$last: no engine release, and E stays $last." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "version=$last" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Number and build
         id: number
+        if: steps.changed.outputs.release == 'true'
         run: |
           set -euo pipefail
           last=$(git tag --list 'v[0-9]*' | sed 's/^v//' | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
@@ -48,6 +81,7 @@ jobs:
           echo "build=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Tools
+        if: steps.changed.outputs.release == 'true'
         run: |
           set -euo pipefail
           # prost-build needs protoc.
@@ -56,6 +90,7 @@ jobs:
           rustup toolchain install "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
 
       - uses: actions/cache@v4
+        if: steps.changed.outputs.release == 'true'
         with:
           path: |
             ~/.cargo/registry
@@ -65,6 +100,7 @@ jobs:
           restore-keys: engine-release-
 
       - name: Build
+        if: steps.changed.outputs.release == 'true'
         working-directory: engine
         env:
           BASTION_BUILD: ${{ steps.number.outputs.build }}
@@ -73,6 +109,7 @@ jobs:
 
       - name: Check and pack
         id: pack
+        if: steps.changed.outputs.release == 'true'
         env:
           VERSION: ${{ steps.number.outputs.version }}
           BUILD: ${{ steps.number.outputs.build }}
@@ -87,6 +124,7 @@ jobs:
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Notes
+        if: steps.changed.outputs.release == 'true'
         env:
           LAST: ${{ steps.number.outputs.last }}
         run: |
@@ -98,6 +136,7 @@ jobs:
           [ -s notes.md ] || echo "- No change since the last release." > notes.md
 
       - name: Release
+        if: steps.changed.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.number.outputs.version }}
@@ -106,3 +145,261 @@ jobs:
           set -euo pipefail
           gh release create "v$VERSION" "$NAME" "$NAME.sha256" \
             --target "$GITHUB_SHA" --title "Bastion $VERSION" --notes-file notes.md
+
+  mac:
+    name: Mac app
+    needs: engine
+    # Also when `engine` was skipped (a run by hand on another branch), but
+    # never when it failed: then the 14 keeps its engine, and so does the app.
+    if: ${{ !cancelled() && (needs.engine.result == 'success' || needs.engine.result == 'skipped') }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    # Each secret is given only to the steps that use it, never to the job:
+    # brew runs third-party code and must not see one.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Every tag: the next N, the last v<E>, and the notes since mac-<N-1>.
+          fetch-depth: 0
+
+      - name: Selftest
+        run: python3 .github/scripts/mac-release.py selftest
+
+      - name: Require the secrets
+        env:
+          MAC_DEVELOPER_ID_P12: ${{ secrets.MAC_DEVELOPER_ID_P12 }}
+          MAC_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_P12_PASSWORD }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=0
+          for name in MAC_DEVELOPER_ID_P12 MAC_DEVELOPER_ID_P12_PASSWORD SPARKLE_ED_PRIVATE_KEY \
+              APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_API_KEY APP_STORE_CONNECT_ISSUER_ID APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing GitHub secret: $name. Add it under Settings → Secrets and variables → Actions (CONTRACTS-25.md 9.2)."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Number, engine and notes
+        id: number
+        env:
+          ENGINE: ${{ needs.engine.outputs.version }}
+        run: |
+          set -euo pipefail
+          n=$(git tag --list 'mac-*' | python3 .github/scripts/mac-release.py number)
+          # E: the engine of this run, or the last v<E> when `engine` was skipped.
+          e="$ENGINE"
+          [ -n "$e" ] || e=$(git tag --list 'v[0-9]*' | sed 's/^v//' | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
+          [ -n "$e" ] || { echo "::error::There is no engine release v<E> to put into the app."; exit 1; }
+          # The subject of each commit since mac-<N-1> (first parent), at most
+          # 16 KiB, cut at a line, as for the engine.
+          if git rev-parse -q --verify "refs/tags/mac-$((n - 1))" > /dev/null; then range="mac-$((n - 1))..HEAD"; else range="HEAD"; fi
+          git log --first-parent --format='- %s' "$range" | awk '{ n += length($0) + 1; if (n > 16384) exit; print }' > "$RUNNER_TEMP/notes.md"
+          [ -s "$RUNNER_TEMP/notes.md" ] || echo "- No change since the last release." > "$RUNNER_TEMP/notes.md"
+          build=$(git rev-parse --short=12 HEAD)
+          { echo "number=$n"; echo "engine=$e"; echo "build=$build"; } >> "$GITHUB_OUTPUT"
+          echo "Bastion for Mac $n, from $build, with the engine v$e." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The two programs of v<E>, as the 14 takes them (CONTRACTS-24.md 4.4).
+      # The post-build script of project.yml copies them into Contents/Helpers.
+      - name: Engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          E: ${{ steps.number.outputs.engine }}
+        run: |
+          set -euo pipefail
+          name="bastion-engine-$E-macos-arm64.tar.gz"
+          dir="$RUNNER_TEMP/engine"
+          mkdir -p "$dir/programs"
+          gh release download "v$E" -R "$GITHUB_REPOSITORY" -p "$name" -p "$name.sha256" -D "$dir"
+          (cd "$dir" && shasum -a 256 -c "$name.sha256")
+          [ "$(tar -tzf "$dir/$name" | sort | tr '\n' ' ')" = "bastion bastiond " ] \
+            || { echo "::error::$name does not hold exactly bastiond and bastion"; exit 1; }
+          tar -xzf "$dir/$name" -C "$dir/programs"
+          for program in bastiond bastion; do
+            if [ ! -f "$dir/programs/$program" ] || [ -L "$dir/programs/$program" ]; then
+              echo "::error::$program of $name is not a plain file"
+              exit 1
+            fi
+          done
+          mkdir -p engine/target/release
+          mv "$dir/programs/bastiond" "$dir/programs/bastion" engine/target/release/
+          [ "$(engine/target/release/bastiond --version)" = "$E" ] || { echo "::error::bastiond --version is not $E"; exit 1; }
+
+      - name: Build
+        working-directory: apple/MacApp
+        env:
+          N: ${{ steps.number.outputs.number }}
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project Bastion.xcodeproj -scheme Bastion -configuration Release -derivedDataPath "$RUNNER_TEMP/dd" \
+            -skipPackagePluginValidation -skipMacroValidation MARKETING_VERSION="$N" CURRENT_PROJECT_VERSION="$N" \
+            clean build > "$RUNNER_TEMP/build.log" 2>&1 \
+            || { tail -60 "$RUNNER_TEMP/build.log"; exit 1; }
+          echo "APP=$RUNNER_TEMP/dd/Build/Products/Release/Bastion.app" >> "$GITHUB_ENV"
+
+      # A keychain of this run, with a random password. It joins the search
+      # list for this run only, and is deleted at the end.
+      - name: Keychain
+        id: keychain
+        env:
+          MAC_DEVELOPER_ID_P12: ${{ secrets.MAC_DEVELOPER_ID_P12 }}
+          MAC_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$MAC_DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/devid.p12"
+          security import "$RUNNER_TEMP/devid.p12" -P "$MAC_DEVELOPER_ID_P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          rm -f "$RUNNER_TEMP/devid.p12"
+          # Apple's Developer ID G2 intermediate, so the chain is whole.
+          curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          # shellcheck disable=SC2046 # the runner's keychain paths hold no space
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / { print $2; exit }')"
+          [ -n "$identity" ] || { echo "::error::MAC_DEVELOPER_ID_P12 holds no valid Developer ID Application"; exit 1; }
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+
+      - name: Signature
+        env:
+          IDENTITY: ${{ steps.keychain.outputs.identity }}
+        run: apple/MacApp/sign-app.sh "$APP" "$IDENTITY"
+
+      - name: Checks before Apple
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          N: ${{ steps.number.outputs.number }}
+          E: ${{ steps.number.outputs.engine }}
+        run: |
+          set -euo pipefail
+          codesign --verify --deep --strict -vv "$APP"
+          # sign-app.sh failed already if a Mach-O of the bundle lacks the
+          # app's team or the runtime flag. That team must be ours.
+          team="$(codesign -dv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+          [ "$team" = "$APPLE_TEAM_ID" ] || { echo "::error::The app is signed by the team $team, not APPLE_TEAM_ID"; exit 1; }
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")" = "$N" ] \
+            || { echo "::error::CFBundleVersion is not $N"; exit 1; }
+          [ "$("$APP/Contents/Helpers/bastiond" --version)" = "$E" ] || { echo "::error::Contents/Helpers/bastiond --version is not $E"; exit 1; }
+          # The gate's check: the app of the bundle draws its window.
+          "$APP/Contents/MacOS/Bastion" --fixture --screenshot "$RUNNER_TEMP/window.png"
+          [ -s "$RUNNER_TEMP/window.png" ] || { echo "::error::The app drew no window"; exit 1; }
+
+      - name: Notarization
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/AuthKey_$APP_STORE_CONNECT_KEY_ID.p8"
+          echo "ASC_KEY_PATH=$key" >> "$GITHUB_ENV"
+          if printf '%s' "$APP_STORE_CONNECT_API_KEY" | grep -q 'BEGIN PRIVATE KEY'; then
+            printf '%s\n' "$APP_STORE_CONNECT_API_KEY" > "$key"
+          else
+            printf '%s' "$APP_STORE_CONNECT_API_KEY" | base64 --decode > "$key"
+          fi
+          auth=(--key "$key" --key-id "$APP_STORE_CONNECT_KEY_ID" --issuer "$APP_STORE_CONNECT_ISSUER_ID")
+          ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/notarize.zip"
+          # The status decides, not the exit code: Apple does not document
+          # the code for Invalid.
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" "${auth[@]}" --wait --timeout 30m --output-format json \
+            > "$RUNNER_TEMP/notary.json" || true
+          status="$(plutil -extract status raw -o - "$RUNNER_TEMP/notary.json" 2> /dev/null || true)"
+          id="$(plutil -extract id raw -o - "$RUNNER_TEMP/notary.json" 2> /dev/null || true)"
+          echo "Apple's answer: ${status:-none}, submission ${id:-none}"
+          if [ "$status" != "Accepted" ]; then
+            {
+              echo "### Notarization: ${status:-no answer}"
+              echo '```'
+              cat "$RUNNER_TEMP/notary.json"
+              if [ -n "$id" ]; then xcrun notarytool log "$id" "${auth[@]}" || true; fi
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      # A zip cannot carry a ticket: the stapled app is zipped again below.
+      - name: Ticket
+        run: |
+          set -euo pipefail
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+          spctl --assess --type execute -vv "$APP" 2>&1 | tee "$RUNNER_TEMP/spctl.txt"
+          grep -q 'source=Notarized Developer ID' "$RUNNER_TEMP/spctl.txt" \
+            || { echo "::error::spctl does not say Notarized Developer ID"; exit 1; }
+
+      - name: Archive
+        env:
+          N: ${{ steps.number.outputs.number }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          cd "$(dirname "$APP")"
+          ditto -c -k --sequesterRsrc --keepParent Bastion.app "$RUNNER_TEMP/out/Bastion-$N.zip"
+
+      # Sparkle's sign_update reads the EdDSA key from standard input.
+      - name: Feed
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          N: ${{ steps.number.outputs.number }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/out"
+          sign_update="$RUNNER_TEMP/dd/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update"
+          signed="$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$sign_update" --ed-key-file - "Bastion-$N.zip")"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/mac-release.py" appcast "$N" "$RUNNER_TEMP/notes.md" "$signed" > appcast.xml
+          cat appcast.xml
+
+      - name: Publish
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ steps.number.outputs.number }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/out"
+          # Pre-releases, never latest: the 14 reads /releases/latest and must
+          # never see a Mac release (CONTRACTS-25.md 1.2).
+          gh release create "mac-$N" "Bastion-$N.zip" appcast.xml -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Bastion for Mac $N" --notes-file "$RUNNER_TEMP/notes.md" --prerelease --latest=false
+          # The feed's release is made once. Its appcast.xml is replaced at each
+          # Mac release, so its URL never moves.
+          if ! gh release view mac-feed -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create mac-feed -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Bastion for Mac: the feed" \
+              --notes "Sparkle's feed of the Mac app: appcast.xml names the newest mac-<N>." --prerelease --latest=false
+          fi
+          gh release upload mac-feed appcast.xml -R "$GITHUB_REPOSITORY" --clobber
+          echo "Published mac-$N, and mac-feed now offers it." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # A run by hand on another branch: the zip, for a look before anything merges.
+      - name: Keep the zip
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bastion-${{ steps.number.outputs.number }}
+          path: ${{ runner.temp }}/out/Bastion-${{ steps.number.outputs.number }}.zip
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Remove the keychain and the keys
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN" || true; fi
+          rm -f "${ASC_KEY_PATH:-}" "$RUNNER_TEMP/devid.p12"

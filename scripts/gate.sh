@@ -152,6 +152,8 @@ swift_test() {
 # schema too. scripts/proto-compat.py needs protoc and nothing else.
 step "e710_selftest" python3 scripts/proto-compat.py selftest
 step "changed-scope selftest" python3 scripts/changed-scope.py selftest
+# Part 25: the number and the feed of a Mac release (CONTRACTS-25.md 11.1).
+step "mac-release selftest" python3 .github/scripts/mac-release.py selftest
 step "the schema only adds to protocol 1" python3 scripts/proto-compat.py breaking --old tests/fixtures/protocol/v1/bastion.proto --new proto/bastion/v1/bastion.proto
 step "the schema only adds to protocol 2" python3 scripts/proto-compat.py breaking --old tests/fixtures/protocol/v2/bastion.proto --new proto/bastion/v1/bastion.proto
 step "migrations selftest" python3 scripts/migrations-check.py selftest
