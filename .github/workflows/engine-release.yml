@@ -268,7 +268,11 @@ jobs:
           rm -f "$RUNNER_TEMP/devid.p12"
           # Apple's Developer ID G2 intermediate, so the chain is whole.
           curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
-          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain"
+          # The .p12 may carry it already: a second import fails with
+          # "already exists".
+          if ! security find-certificate -c "Developer ID Certification Authority" "$keychain" > /dev/null 2>&1; then
+            security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain"
+          fi
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
           # shellcheck disable=SC2046 # the runner's keychain paths hold no space
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
