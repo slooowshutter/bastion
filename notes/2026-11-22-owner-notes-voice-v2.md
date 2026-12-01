@@ -9,10 +9,10 @@ Word for word, as PLAN.md section 7 asks. Numbered vv-1, so that they do not col
 > ## Where we are (merged into `develop` in PR #93, 22 Nov)
 > - The voice agent works on my iPhone: I talk with music on and the phone locked, and it saves ideas. TestFlight build 202611221716.
 > - Today the **iPhone** opens the live connection to ElevenLabs. Charlot only holds the API key, hands the phone a one-time signed URL (`start_voice`), and stores the ideas.
-> - Read first: `CONTRACTS-10.md`, `docs/TODO.md` sections 59, 60 and 40.1, `deploy/voice-agent/agent.json` and `apply.sh`, `engine/work/src/voice.rs` and `ideas.rs`, and `apple/PhoneApp/Sources/PitwallPhoneUI/Voice/` and `Ideas/`.
-> - charlot = my 14-inch MacBook Pro, the home Mac. Its host engine is `/opt/pitwall`, port 7433, reached with `ssh charlot`. My phone is paired to it.
+> - Read first: `CONTRACTS-10.md`, `docs/TODO.md` sections 59, 60 and 40.1, `deploy/voice-agent/agent.json` and `apply.sh`, `engine/work/src/voice.rs` and `ideas.rs`, and `apple/PhoneApp/Sources/BastionPhoneUI/Voice/` and `Ideas/`.
+> - charlot = my 14-inch MacBook Pro, the home Mac. Its host engine is `/opt/bastion`, port 7433, reached with `ssh charlot`. My phone is paired to it.
 >   - ElevenLabs agent `agent_7801m81m459qf3zs9tgme6a0jx8k`, voice Emma, LLM Claude Sonnet 5.5.
->   - The key is in `~/.elevenlabs-key` on this MacBook and in `/opt/pitwall/state/voice.json` on charlot.
+>   - The key is in `~/.elevenlabs-key` on this MacBook and in `/opt/bastion/state/voice.json` on charlot.
 >
 > ## What I want (my decisions)
 > 1. **Charlot makes the request to ElevenLabs, not the phone.** The phone is only mic + speaker + screen. It streams my voice to charlot over its existing connection to the engine. Charlot opens the ElevenLabs Agents WebSocket and relays the audio both ways. The engine already has `tokio-tungstenite`.
@@ -27,7 +27,7 @@ Word for word, as PLAN.md section 7 asks. Numbered vv-1, so that they do not col
 > - Write the design as a contract update (CONTRACTS-10 or a new CONTRACTS-11) and a short plan, then show me before building.
 >
 > ## Not in scope
-> Chief, PRs by voice, and `/opt` vs `~/.pitwall` (still undecided).
+> Chief, PRs by voice, and `/opt` vs `~/.bastion` (still undecided).
 >
 > ## How I work
 > - Branch from `develop`; PRs go to `develop`.

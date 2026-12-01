@@ -1,32 +1,32 @@
-//! Card E11 (lead). What the commands of the tool `pitwall` share: the root,
+//! Card E11 (lead). What the commands of the tool `bastion` share: the root,
 //! the connection as the device `cli`, and the terminal commands.
 //! CONTRACTS.md section 9.3.
 
 use std::path::PathBuf;
 
-use pitwall_core::{BUILD, Paths};
-use pitwall_net::carrier::CarrierError;
-use pitwall_net::client::{Client, ClientError, Credentials, Incoming};
-use pitwall_net::devices::CLI_DEVICE_ID;
-use pitwall_protocol::frame::FLAG_SNAPSHOT;
-use pitwall_protocol::ids::StreamName;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_term::screen::Screen;
+use bastion_core::{BUILD, Paths};
+use bastion_net::carrier::CarrierError;
+use bastion_net::client::{Client, ClientError, Credentials, Incoming};
+use bastion_net::devices::CLI_DEVICE_ID;
+use bastion_protocol::frame::FLAG_SNAPSHOT;
+use bastion_protocol::ids::StreamName;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_term::screen::Screen;
 
 /// The handle of the one subscription that a command of the tool makes.
 const HANDLE: u16 = 1;
 
-/// The root when `--root` is not given: `/opt/pitwall` when that folder
-/// exists, else `~/.pitwall`.
+/// The root when `--root` is not given: `/opt/bastion` when that folder
+/// exists, else `~/.bastion`.
 pub fn default_root() -> PathBuf {
-    let stable = PathBuf::from("/opt/pitwall");
+    let stable = PathBuf::from("/opt/bastion");
     if stable.is_dir() {
         return stable;
     }
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".pitwall")
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".bastion")
 }
 
 // ponytail: 3 seconds, fixed. An engine writes its token within
@@ -397,7 +397,7 @@ fn steps_text(start: &pb::StartSteps) -> String {
 /// The step ids of a start, in the order of the columns of `chat timings`.
 const STEP_IDS: [&str; 6] = ["prepare", "spawn", "hooks", "checkpoint", "mcp", "first_reply"];
 
-/// `pitwall chat timings` (CONTRACTS-12.md section 6): a head line, then one
+/// `bastion chat timings` (CONTRACTS-12.md section 6): a head line, then one
 /// row per start, oldest first: the start time (`time` gives it), each
 /// step's seconds with one decimal (empty when it has none), the total, the
 /// MCP counts and the outcome.
@@ -434,7 +434,7 @@ pub fn timings_lines(starts: &[pb::ChatStart], time: impl Fn(u64) -> String) -> 
     lines
 }
 
-/// `pitwall starts` (CONTRACTS-12.md section 6): a head line, then one row
+/// `bastion starts` (CONTRACTS-12.md section 6): a head line, then one row
 /// per start, the slowest first: the chat, the start time, the total, the
 /// slowest step with its seconds, and the MCP counts.
 pub fn starts_lines(starts: &[pb::ChatStart], time: impl Fn(u64) -> String) -> Vec<String> {
@@ -607,7 +607,7 @@ pub async fn chat_read(client: &mut Client, chat_id: &str, follow: bool, mut pri
     while reset.is_none() || seq < last || (follow && waits && !ended) {
         // The engine closes a client that sends nothing for `PING_TIMEOUT`:
         // while a turn is silent, the tool pings each `PING_INTERVAL`.
-        let next = match tokio::time::timeout(pitwall_core::limits::PING_INTERVAL, client.next()).await {
+        let next = match tokio::time::timeout(bastion_core::limits::PING_INTERVAL, client.next()).await {
             Ok(next) => next,
             Err(_) => {
                 client.ping().await.map_err(text_of)?;
@@ -686,7 +686,7 @@ pub fn pick<'a, T>(items: &'a [T], id_of: impl Fn(&T) -> &str, start: &str, what
 /// Sends one file to `.context/attachments/` of a workspace, in parts
 /// (CONTRACTS-3.md 15.1), and gives the attachment block for a prompt.
 pub async fn upload(client: &mut Client, workspace_id: &str, file: &std::path::Path) -> Result<pb::Attachment, String> {
-    use pitwall_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES};
+    use bastion_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES};
     // The size first: a huge file, a device or a pipe is never read whole.
     let meta = tokio::fs::metadata(file)
         .await
@@ -711,7 +711,7 @@ pub async fn upload(client: &mut Client, workspace_id: &str, file: &std::path::P
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
     };
-    let upload_id = pitwall_protocol::ids::new_id();
+    let upload_id = bastion_protocol::ids::new_id();
     let (mut offset, mut stuck) = (0usize, 0);
     loop {
         let end = (offset + UPLOAD_CHUNK_MAX_BYTES).min(data.len());

@@ -6,7 +6,7 @@ Word for word, as PLAN.md section 7 asks. In a file of its own, because four wor
 
 > This workspace builds: PART 5
 >
-> You are the lead for one part of the Pitwall build, in your own workspace.
+> You are the lead for one part of the Bastion build, in your own workspace.
 > Other workspaces build other parts at the same time.
 >
 > Read first: IMPLEMENTATION.md (all of it; sections 15 and 16 say how to start),
@@ -29,10 +29,10 @@ Word for word, as PLAN.md section 7 asks. In a file of its own, because four wor
 > - A report of any agent is a claim. You verify it by running.
 >
 > Numbers for each part, so that workspaces never collide:
->   part 5: folder ~/pitwall-build/p5, migration 0004, test ports from 46000
->   part 4: folder ~/pitwall-build/p4, migration 0005, test ports from 47000
->   part 8: folder ~/pitwall-build/p8, migration 0006, test ports from 48000
->   part 7: folder ~/pitwall-build/p7, migration 0007, test ports from 49000
+>   part 5: folder ~/bastion-build/p5, migration 0004, test ports from 46000
+>   part 4: folder ~/bastion-build/p4, migration 0005, test ports from 47000
+>   part 8: folder ~/bastion-build/p8, migration 0006, test ports from 48000
+>   part 7: folder ~/bastion-build/p7, migration 0007, test ports from 49000
 >
 > Rules for working beside the other workspaces:
 > - Keep everything of this part in your folder. Stop only your own processes, by PID.
@@ -57,7 +57,7 @@ Word for word, as PLAN.md section 7 asks. In a file of its own, because four wor
 > Stop when the part meets its "done when" apart from what needs my hands.
 > Then tell me what you ran, the results, what did not run, and what you need from me.
 
-Answer: the shared change went to main alone first (PR #2: Opus and Sonnet on `:nitro` in `opencode.json`, `--model` for `start-card.sh`, `PITWALL_BUILD` for the card scripts). The lead of this chat runs on Claude Opus 5.5 in Claude Code (the model it reports), not Fable 5.2.
+Answer: the shared change went to main alone first (PR #2: Opus and Sonnet on `:nitro` in `opencode.json`, `--model` for `start-card.sh`, `BASTION_BUILD` for the card scripts). The lead of this chat runs on Claude Opus 5.5 in Claude Code (the model it reports), not Fable 5.2.
 
 ## Note p5-2: the OpenRouter limit (after the lead's report that the key reached $250)
 

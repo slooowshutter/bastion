@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import PitwallKit
+import BastionKit
 import Security
 import XCTest
 
@@ -9,7 +9,7 @@ import XCTest
 /// only here: the app hosts the test, and its ad hoc signature gives it a
 /// Keychain. The steps are those that the checker of A702 listed.
 final class DeviceKeysSimTests: XCTestCase {
-    private let service = "dev.pitwall.phone.simtests"
+    private let service = "com.marclamy.bastion.simtests"
 
     private func item(_ account: String) -> [String: Any]? {
         var out: CFTypeRef?
@@ -35,7 +35,7 @@ final class DeviceKeysSimTests: XCTestCase {
     func testTheRealKeychainFollowsTheRulesOfDeviceKeys() throws {
         let keys = KeychainDeviceKeys(service: service)
         let account = "chk", new = "chk.new"
-        let message = Data("pitwall".utf8)
+        let message = Data("bastion".utf8)
         try keys.removeKey(account: account)
         try keys.removeKey(account: new)
         XCTAssertNil(try keys.publicKey(account: account))
@@ -49,7 +49,7 @@ final class DeviceKeysSimTests: XCTestCase {
         XCTAssertEqual(stored[kSecAttrAccessible as String] as? String, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
         XCTAssertEqual(stored[kSecAttrSynchronizable as String] as? Bool ?? false, false)
         let kind = (stored[kSecValueData as String] as? Data)?.first
-        print("PITWALL-SIM stored kind byte: \(kind.map(String.init) ?? "none"); Secure Enclave says available: \(SecureEnclave.isAvailable)")
+        print("BASTION-SIM stored kind byte: \(kind.map(String.init) ?? "none"); Secure Enclave says available: \(SecureEnclave.isAvailable)")
         XCTAssertEqual(try keys.publicKey(account: account), first)
 
         // A signature is 64 bytes over SHA-256 of the message, and the public key verifies it.

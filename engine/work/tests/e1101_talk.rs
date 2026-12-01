@@ -15,21 +15,21 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use pitwall_core::limits::{TALK_AUDIO_QUEUE, VOICE_DEFAULT_ID, VOICE_DEFAULT_NAME, VOICE_NAME_MAX_BYTES};
-use pitwall_net::carrier::{CarrierRx, CarrierTx};
-use pitwall_net::conn::{self, Host, Via};
-use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
-use pitwall_net::local::{LocalListener, LocalRx, LocalTx};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::talk_event::Event as TalkEvent;
-use pitwall_protocol::pb::{ErrorCode, TalkEndReason};
-use pitwall_work::talk::TalkSetup;
+use bastion_core::limits::{TALK_AUDIO_QUEUE, VOICE_DEFAULT_ID, VOICE_DEFAULT_NAME, VOICE_NAME_MAX_BYTES};
+use bastion_net::carrier::{CarrierRx, CarrierTx};
+use bastion_net::conn::{self, Host, Via};
+use bastion_net::devices::{CLI_DEVICE_ID, DeviceStore};
+use bastion_net::local::{LocalListener, LocalRx, LocalTx};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+use bastion_protocol::pb;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::talk_event::Event as TalkEvent;
+use bastion_protocol::pb::{ErrorCode, TalkEndReason};
+use bastion_work::talk::TalkSetup;
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, app, cli, local_app};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -341,7 +341,7 @@ struct Phone {
 
 impl Phone {
     async fn connect(socket: &Path, device_id: &str, token: &str, protocol: u32) -> Phone {
-        let (rx, tx) = pitwall_net::local::connect(socket).await.expect("connect");
+        let (rx, tx) = bastion_net::local::connect(socket).await.expect("connect");
         let mut phone = Phone {
             rx,
             tx,
@@ -493,7 +493,7 @@ impl World {
         let (stopping, stopped) = watch::channel(false);
         let host = Host {
             name: "Test Host".into(),
-            build: pitwall_core::BUILD.into(),
+            build: bastion_core::BUILD.into(),
             devices: devices.clone(),
             registry: w.registry.clone(),
             stopping: stopped,
@@ -1033,7 +1033,7 @@ async fn e1101_a_part_that_cannot_start_fails() {
     phone.subscribe(4, &off).await;
     assert_eq!(
         phone.error().await,
-        (ErrorCode::NotFound, "Voice is off on this host. Run: pitwall voice key".to_string())
+        (ErrorCode::NotFound, "Voice is off on this host. Run: bastion voice key".to_string())
     );
     assert_eq!(reason(&t.talk(&off).parts[0]), TalkEndReason::Failed);
 
@@ -1246,7 +1246,7 @@ async fn e1101_voice_settings_and_voices() {
     let off = t.w.refused(&app(), Body::ListVoices(pb::ListVoices {})).await;
     assert_eq!(
         (off.code, off.message.as_str()),
-        (ErrorCode::NotFound as i32, "Voice is off on this host. Run: pitwall voice key")
+        (ErrorCode::NotFound as i32, "Voice is off on this host. Run: bastion voice key")
     );
 }
 
@@ -1453,7 +1453,7 @@ async fn ev2_a_to_do_change_through_the_wire_needs_the_owners_fresh_yes() {
     git_in(&work, &["push", "-q", "origin", "develop"]);
     git_in(&top, &["clone", "-q", origin_text, main.to_str().expect("path")]);
     let project_id = new_id();
-    let row = pitwall_store::ProjectRow {
+    let row = bastion_store::ProjectRow {
         project_id: project_id.clone(),
         name: "Todo".into(),
         organization_id: t.w.organization(),
@@ -1533,7 +1533,7 @@ async fn ev2_a_to_do_change_through_the_wire_needs_the_owners_fresh_yes() {
 
 /// The chat of the workspace that `answer` names, once it has its first
 /// message.
-async fn started(t: &World, project_id: &str, answer: &str, is_error: bool) -> pitwall_store::ChatRow {
+async fn started(t: &World, project_id: &str, answer: &str, is_error: bool) -> bastion_store::ChatRow {
     let name = answer
         .strip_prefix("Started: ")
         .and_then(|rest| rest.strip_suffix(" is writing it. The PR will show on your Mac."))

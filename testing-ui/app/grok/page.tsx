@@ -1,6 +1,6 @@
 "use client";
 
-// Grok Bot, mirrored in Pitwall's Graphite look (TODO 29). Everything on this page is read from Grok Bot's
+// Grok Bot, mirrored in Bastion's Graphite look (TODO 29). Everything on this page is read from Grok Bot's
 // accessibility tree about once a second, and every click here is a click in Grok Bot, through `agent-desktop`.
 // Nothing is kept here: an open panel, a switch or a menu is open or on because it is in Grok Bot.
 

@@ -12,10 +12,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pitwall_core::Paths;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState};
-use pitwall_store::{CheckpointRow, ProjectRow};
+use bastion_core::Paths;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState};
+use bastion_store::{CheckpointRow, ProjectRow};
 
 use crate::common::engine_world::{EngineWorld, PATIENCE};
 use crate::common::move_world::{self, PERSONAL, Two, begin, carry, head_of, host_id, in_finish, ok, out_finish, prepare, preview};
@@ -27,7 +27,7 @@ pub const E809B_NOT_BUILT: &str = "not built yet: card E809b";
 /// A project `alpha` on `w` (a bare origin beside it on the disk: on the
 /// target the origin is a path of the host, so the manifest has no origin
 /// and the target makes the project from the bundle, 7.7) with
-/// `project_file` as its `pitwall.json`, and one workspace with work in it:
+/// `project_file` as its `bastion.json`, and one workspace with work in it:
 /// a changed tracked file, a new untracked file, an ignored file
 /// (`top.log`, a lost entry of the kind `IGNORED`: it stays in the old
 /// copy) and a note in `.context/`.
@@ -128,7 +128,7 @@ pub fn checkpoints(w: &EngineWorld, workspace_id: &str) -> Vec<CheckpointRow> {
 }
 
 /// The row of a move on `w`.
-pub fn move_row(w: &EngineWorld, move_id: &str) -> pitwall_store::MoveRow {
+pub fn move_row(w: &EngineWorld, move_id: &str) -> bastion_store::MoveRow {
     move_world::move_rows(w)
         .into_iter()
         .find(|row| row.move_id == move_id)

@@ -14,15 +14,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use pitwall_agent::claude::debug_log::{self, DebugLine, Part};
-use pitwall_agent::{Source, notes};
-use pitwall_core::limits::{
+use bastion_agent::claude::debug_log::{self, DebugLine, Part};
+use bastion_agent::{Source, notes};
+use bastion_core::limits::{
     DEBUG_FILE_POLL, DEBUG_FILE_READ_MAX_BYTES, DEBUG_FILES_KEPT, START_CHILDREN_MAX, START_SLOW_WARN, START_STEPS_EVERY,
 };
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_store::ChatStartRow;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_store::ChatStartRow;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
@@ -776,7 +776,7 @@ fn send_steps(chat: &Chat, start: &mut Start, now: Instant) {
         body: Some(EventBody::StartSteps(start.to_pb())),
         ..Default::default()
     };
-    pitwall_agent::notes_events::bound(&mut event);
+    bastion_agent::notes_events::bound(&mut event);
     // No subscriber is no error.
     let _ = chat.events.send(event);
 }
@@ -943,7 +943,7 @@ mod tests {
     /// debug file gives it cut, `system/init` whole.
     #[test]
     fn e1201_a_long_server_name_is_one_child_from_both_sources() {
-        let long = "s".repeat(pitwall_core::limits::START_CHILD_TEXT_MAX_BYTES + 50);
+        let long = "s".repeat(bastion_core::limits::START_CHILD_TEXT_MAX_BYTES + 50);
         let mut start = Start::begin("c", "w", "a", "h", 0, Instant::now());
         let line = format!("t [DEBUG] MCP server \"{long}\": Successfully connected (transport: stdio) in 9ms");
         start.add_line(debug_log::parse_line(&line).expect("a child"));

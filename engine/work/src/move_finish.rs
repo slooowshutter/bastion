@@ -21,12 +21,12 @@ use std::fs::{DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{CLONE_TIMEOUT, TOOL_TIMEOUT};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, MoveLackKind, WorkspaceState, WorkspaceStep};
-use pitwall_store::{ChatRow, IntentRow, MoveRow, MoveRowState, MoveSide, ProjectRow};
+use bastion_core::EngineError;
+use bastion_core::limits::{CLONE_TIMEOUT, TOOL_TIMEOUT};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, MoveLackKind, WorkspaceState, WorkspaceStep};
+use bastion_store::{ChatRow, IntentRow, MoveRow, MoveRowState, MoveSide, ProjectRow};
 
 // The tests of this file encode manifests through `super::*`.
 #[cfg(test)]
@@ -113,7 +113,7 @@ pub(crate) struct Finishing {
     /// The workspace was here as `MOVED` before step 5: step 6 keeps its old
     /// copy (7.11, card E809c).
     pub old_copy: bool,
-    /// The commit of `refs/pitwall/move/<move_id>/head` (step 4).
+    /// The commit of `refs/bastion/move/<move_id>/head` (step 4).
     pub head: String,
 }
 
@@ -414,11 +414,11 @@ impl Engine {
     ///    project row as `open_project` makes it;
     /// 4. `git bundle verify` (a missing prerequisite after one `git fetch
     ///    origin`: `FAILED_PRECONDITION` `ORIGIN_LACKS`); `git fetch <bundle>
-    ///    +refs/pitwall/cp/<id>/*:refs/pitwall/cp/<id>/*`, with
-    ///    `+refs/heads/<branch>:refs/pitwall/move/<move_id>/head` only when
+    ///    +refs/bastion/cp/<id>/*:refs/bastion/cp/<id>/*`, with
+    ///    `+refs/heads/<branch>:refs/bastion/move/<move_id>/head` only when
     ///    `git bundle list-heads` names `refs/heads/<branch>` (a branch with
     ///    no commit of its own drops out of a thin bundle); else
-    ///    `refs/pitwall/move/<move_id>/head` is set to
+    ///    `refs/bastion/move/<move_id>/head` is set to
     ///    `manifest.head_commit` once `git cat-file -e
     ///    <head_commit>^{commit}` passes (after `git fetch origin`; else
     ///    `ORIGIN_LACKS`). Either way that head must equal
@@ -776,7 +776,7 @@ impl Engine {
             }
         }
         let branch = format!("refs/heads/{}", manifest.branch);
-        let head_ref = format!("refs/pitwall/move/{}/head", manifest.move_id);
+        let head_ref = format!("refs/bastion/move/{}/head", manifest.move_id);
         let heads = repo
             .must(&["bundle", "list-heads", bundle, &branch], "git bundle list-heads", TOOL_TIMEOUT)
             .await?;
@@ -785,7 +785,7 @@ impl Engine {
         // (the checkpoint of an old copy that "Remove the half-made copy"
         // left, whose number a later move meets) is kept under another name
         // before the fetch writes over it (7.11 c).
-        let prefix = format!("refs/pitwall/cp/{}/", manifest.workspace_id);
+        let prefix = format!("refs/bastion/cp/{}/", manifest.workspace_id);
         let here = repo
             .must(
                 &["for-each-ref", "--format=%(objectname) %(refname)", &prefix],
@@ -802,7 +802,7 @@ impl Engine {
                 continue;
             };
             if old != object {
-                let kept = format!("refs/pitwall/kept/{}/{n}-{}", manifest.workspace_id, manifest.move_id);
+                let kept = format!("refs/bastion/kept/{}/{n}-{}", manifest.workspace_id, manifest.move_id);
                 repo.must(&["update-ref", "--no-deref", &kept, old], "git update-ref", TOOL_TIMEOUT)
                     .await?;
                 tracing::warn!(%name, %kept, "a checkpoint ref here names another commit than the package's: it is kept");
@@ -1086,7 +1086,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::common::engine_world::EngineWorld;
     use super::common::move_world::{
@@ -1545,7 +1545,7 @@ mod tests {
         through_step_5(&two.target, &manifest.move_id).await;
         assert_eq!(projects_at(&two.target, &main), made, "the same project, not a second one");
         assert_row_of_step_5(&two.target, &id, &manifest.move_id, &made[0].project_id);
-        let checkpoints = git(&main, &["for-each-ref", "--format=%(refname)", &format!("refs/pitwall/cp/{id}/")]);
+        let checkpoints = git(&main, &["for-each-ref", "--format=%(refname)", &format!("refs/bastion/cp/{id}/")]);
         assert!(!checkpoints.trim().is_empty(), "the checkpoint refs of step 4");
     }
 

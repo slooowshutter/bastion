@@ -12,12 +12,12 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pitwall_core::{EngineError, limits};
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self, ErrorCode, LinkPath};
-use pitwall_term::registry::Caller;
+use bastion_core::{EngineError, limits};
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self, ErrorCode, LinkPath};
+use bastion_term::registry::Caller;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::conn;

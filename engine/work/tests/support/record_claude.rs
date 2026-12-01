@@ -10,12 +10,12 @@
 /// the request and the messages are fixed.
 pub const RECORD_CLAUDE: &str = r#"#!/usr/bin/env python3
 import json, sys
-TOOL_ID = "toolu_pitwall_v1"
-REQUEST_ID = "req-pitwall-v1"
+TOOL_ID = "toolu_bastion_v1"
+REQUEST_ID = "req-bastion-v1"
 SESSION_ID = "5c7e2f0a-1111-4222-8333-444455556666"
-INPUT = {"file_path": "pitwall-v1.txt", "content": "pitwall-v1"}
+INPUT = {"file_path": "bastion-v1.txt", "content": "bastion-v1"}
 INTRO = ["I write ", "the file."]
-TEXT = ["Done: ", "pitwall-v1.txt holds pitwall-v1."]
+TEXT = ["Done: ", "bastion-v1.txt holds bastion-v1."]
 USAGE = {"input_tokens": 1, "output_tokens": 1}
 def emit(frame):
     sys.stdout.write(json.dumps(frame) + "\n")
@@ -45,10 +45,10 @@ for line in sys.stdin:
         emit({"type": "assistant", "uuid": "a-tool", "message": {"id": "msg_tool", "model": "script", "content": [{"type": "tool_use", "id": TOOL_ID, "name": "Write", "input": INPUT}], "usage": USAGE}})
         stream({"type": "content_block_stop", "index": 1})
         stream({"type": "message_stop"})
-        emit({"type": "control_request", "request_id": REQUEST_ID, "request": {"subtype": "can_use_tool", "tool_name": "Write", "display_name": "Write", "input": INPUT, "description": "pitwall-v1.txt", "tool_use_id": TOOL_ID}})
+        emit({"type": "control_request", "request_id": REQUEST_ID, "request": {"subtype": "can_use_tool", "tool_name": "Write", "display_name": "Write", "input": INPUT, "description": "bastion-v1.txt", "tool_use_id": TOOL_ID}})
     elif kind == "control_response" and got.get("response", {}).get("request_id") == REQUEST_ID:
         allowed = got["response"].get("response", {}).get("behavior") == "allow"
-        result = "File created successfully at: pitwall-v1.txt" if allowed else "The user denied this tool use."
+        result = "File created successfully at: bastion-v1.txt" if allowed else "The user denied this tool use."
         emit({"type": "user", "uuid": "u-result", "message": {"role": "user", "content": [{"tool_use_id": TOOL_ID, "type": "tool_result", "content": result, "is_error": not allowed}]}})
         stream({"type": "message_start", "message": {"id": "msg_text"}})
         stream({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})

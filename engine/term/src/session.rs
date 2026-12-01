@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pitwall_core::{EngineError, limits};
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::{EngineError, limits};
+use bastion_protocol::pb::ErrorCode;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::bytelog::{ByteLog, LogError, LogLimits, LogReader};

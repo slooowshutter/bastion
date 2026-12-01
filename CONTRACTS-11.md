@@ -1,6 +1,6 @@
-# Pitwall: contract of part 11, the voice agent version 2: the host does everything
+# Bastion: contract of part 11, the voice agent version 2: the host does everything
 
-Date: 22 Nov 2026, first version, by the lead of part 11. Not built yet: the owner reads it first. The owner's ask is in `notes/2026-11-22-owner-notes-voice-v2.md`. This file and `proto/pitwall/v1/pitwall.proto` (the block "part 11") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-10.md` do, and every rule of those files still holds, except where a section below says that it replaces one. Only the lead changes this file.
+Date: 22 Nov 2026, first version, by the lead of part 11. Not built yet: the owner reads it first. The owner's ask is in `notes/2026-11-22-owner-notes-voice-v2.md`. This file and `proto/bastion/v1/bastion.proto` (the block "part 11") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-10.md` do, and every rule of those files still holds, except where a section below says that it replaces one. Only the lead changes this file.
 
 **What it builds.** In version 1 (CONTRACTS-10.md) the phone opened the socket to ElevenLabs, answered the agent's tools and kept the transcript; the host only gave a signed address. In version 2 the host does all of it. The phone is a mic, a speaker and a screen: it streams the owner's voice to the host on the connection it already has, and plays what comes back. The host opens the ElevenLabs Agents WebSocket, relays the audio both ways, runs `save_idea`, `find_ideas` and `workspaces_status` in its own database, stores every line of every talk as it is said, and keeps the voice settings (the music step and the agent's voice). The owner sees every past talk on the phone and the Mac, and resumes any of them from the phone. The API key and the signed address never leave the host.
 
@@ -20,13 +20,13 @@ Date: 22 Nov 2026, first version, by the lead of part 11. Not built yet: the own
 
 **What it replaces in CONTRACTS-10.md.** 5.3 (the phone's socket) and 5.6 (the client tools on the phone) are replaced by sections 3, 4 and 7 here. `start_voice` (section 4 there) stays, unchanged, for phones that run a build of version 1; nothing of version 2 calls it. The rule of 5.2 (a typed idea is kept on the phone until the host has it) stays.
 
-**Cards.** E1101 (engine: sections 1 to 6), A1101 (iPhone and `PitwallKit`: section 7), A1102 (Mac: section 8). The lead writes the proto block, the generated Swift (`pitwall.pb.swift`), the two limit files and `deploy/voice-agent/agent.json` (section 6) in the commit of this contract. No two cards change the same file.
+**Cards.** E1101 (engine: sections 1 to 6), A1101 (iPhone and `BastionKit`: section 7), A1102 (Mac: section 8). The lead writes the proto block, the generated Swift (`bastion.pb.swift`), the two limit files and `deploy/voice-agent/agent.json` (section 6) in the commit of this contract. No two cards change the same file.
 
 **Protocol rules** (as part 10): the arms `ClientMessage` 13, `HostMessage` 23, `ResumeReset.state` 9, `Command` 106 to 110 and `CommandResult` 71 to 74, at the end of their `oneof`, protocol 2 only (CONTRACTS-7.md 6.5), with their row in the version table (`engine/net/src/version.rs`). On a connection of version 1 a host answers `INVALID_ARGUMENT` "This command needs protocol 2."; a `talk:` subscribe there ends with the same error. As every command of part 10, none of part 11 is open to the device `cli` (CONTRACTS-10.md 2.2): `FAILED_PRECONDITION` "Use the app.", and a `talk:` subscribe from `cli` ends with that error.
 
 ## 1. Limits
 
-Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Sources/PitwallKit/Limits.swift`.
+Written once in `engine/core/src/limits.rs` and once in `apple/BastionKit/Sources/BastionKit/Limits.swift`.
 
 | Name | Value | For |
 |---|---|---|
@@ -183,12 +183,12 @@ On a `talk:` subscribe, in this order:
 1. The checks: an app device, protocol 2, a `talk_id` that is a UUID in lower case.
 2. **One talk at a time on the host.** A part that runs (from any device, also of this talk) ends with `REPLACED`. One talk billed at a time, and a phone that lost its connection cannot leave a talk running.
 3. A new `talk_id`: the row `talk` and its part 1. A known one: its next part (3.7). Each with `started_ms` now and the caller's `device_id`.
-4. The signed address, as `start_voice` gets it (CONTRACTS-10.md section 4; ElevenLabs documents only this way in for a private agent), then the socket, with `tokio-tungstenite` over the TLS of `pitwall_net::mcp_http` (rustls and the roots of the system). No new dependency.
+4. The signed address, as `start_voice` gets it (CONTRACTS-10.md section 4; ElevenLabs documents only this way in for a private agent), then the socket, with `tokio-tungstenite` over the TLS of `bastion_net::mcp_http` (rustls and the roots of the system). No new dependency.
 5. The first message: `{"type":"conversation_initiation_client_data","conversation_config_override":{"tts":{"voice_id":<voice_id>}}}` with the stored voice (section 5).
 6. ElevenLabs answers `conversation_initiation_metadata`. Both audio formats must be `pcm_16000`, else the talk ends `FAILED` "The voice agent must use pcm_16000. Run deploy/voice-agent/apply.sh.". Its `conversation_id` is stored.
 7. The host sends `resume_reset` with `TalkReset`. From then on the part runs.
 
-Steps 4 to 6 fit in `VOICE_START_TIMEOUT`. A failure before step 7 ends the stream with `stream_error` (`ended` true): `NOT_FOUND` "Voice is off on this host. Run: pitwall voice key", or `TOOL_FAILED` "ElevenLabs could not be reached." or "ElevenLabs refused the voice key (HTTP <status>).", and the part gets `failed`.
+Steps 4 to 6 fit in `VOICE_START_TIMEOUT`. A failure before step 7 ends the stream with `stream_error` (`ended` true): `NOT_FOUND` "Voice is off on this host. Run: bastion voice key", or `TOOL_FAILED` "ElevenLabs could not be reached." or "ElevenLabs refused the voice key (HTTP <status>).", and the part gets `failed`.
 
 **A talk that ElevenLabs refuses says why** (the owner, 23 Nov: "The AI agent you are trying to reach is not available" told him nothing; on 22 Nov it was the credits that ran out). When ElevenLabs closes the socket with a code other than 1000 before step 7, the `TOOL_FAILED` text is:
 
@@ -357,4 +357,4 @@ Prefix `e1101_`. ElevenLabs is a WebSocket server of the test on the loopback (t
 
 ## 10. Not in part 11
 
-Chief, orders and PRs by voice (TODO 70.3); the choice between `/opt/pitwall` and `~/.pitwall`; a part that goes on after the phone's connection ends (it ends at once, and Resume continues the talk; Tailscale keeps the connection through a change from Wi-Fi to 4G, so this is rare); talks on the Mac's own mic; live updates of the lists between devices; deleting a talk; a search of talks by voice ("what did I say on Monday?" reads ideas only, as version 1).
+Chief, orders and PRs by voice (TODO 70.3); the choice between `/opt/bastion` and `~/.bastion`; a part that goes on after the phone's connection ends (it ends at once, and Resume continues the talk; Tailscale keeps the connection through a change from Wi-Fi to 4G, so this is rare); talks on the Mac's own mic; live updates of the lists between devices; deleting a talk; a search of talks by voice ("what did I say on Monday?" reads ideas only, as version 1).

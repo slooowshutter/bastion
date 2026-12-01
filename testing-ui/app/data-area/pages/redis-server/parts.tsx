@@ -161,7 +161,7 @@ export function serverWords(facts: ServerFacts): string {
 export function ReadOnlyMark({ facts }: { facts: ServerFacts }) {
     if (!facts.readOnly) return null;
     return (
-        <span title={`Pitwall uses ${facts.readOnlyBy ?? "a read-only key"} until you turn edits on for this connection. Commands that write are refused.`} className="inline-flex items-center gap-1 text-[12px]" style={{ color: g.mute }}>
+        <span title={`Bastion uses ${facts.readOnlyBy ?? "a read-only key"} until you turn edits on for this connection. Commands that write are refused.`} className="inline-flex items-center gap-1 text-[12px]" style={{ color: g.mute }}>
             <Lock size={12} strokeWidth={stroke} aria-hidden />
             Read only
         </span>
@@ -702,7 +702,7 @@ export function PubSubView({ model, dense = false }: { model: Model; dense?: boo
                 ) : (
                     <span className="flex-1">
                         Not listening. Messages show as they arrive, from the moment you listen.
-                        {facts.connection.product === "Upstash" ? " Pitwall listens over the rediss:// address of Upstash, since its REST address cannot." : ""}
+                        {facts.connection.product === "Upstash" ? " Bastion listens over the rediss:// address of Upstash, since its REST address cannot." : ""}
                     </span>
                 )}
             </div>
@@ -777,7 +777,7 @@ export function MonitorRefused({ model }: { model: Model }) {
                     MONITOR runs on Local only
                 </h3>
                 <p className="mt-1.5 text-[13px] leading-[1.6]" style={{ color: g.soft }}>
-                    It sends every command of every client to this screen, and slows the server a lot. {connectionOf(model.conn).name} is {connectionOf(model.conn).tag === "production" ? "Production" : "Remote"}, and serves the app, so Pitwall does not send it.
+                    It sends every command of every client to this screen, and slows the server a lot. {connectionOf(model.conn).name} is {connectionOf(model.conn).tag === "production" ? "Production" : "Remote"}, and serves the app, so Bastion does not send it.
                 </p>
                 <p className="mt-2 text-[13px] leading-[1.6]" style={{ color: g.mute }}>
                     To see the app&apos;s commands live, run it against the Local {local.name} from <span className={mono}>{local.source.file}</span>.
@@ -920,7 +920,7 @@ export function CommandHelp({ doc, at, readOnly, className = "" }: { doc: Comman
                 </p>
             ) : doc.asks ? (
                 <p className="mt-1 text-[12px]" style={{ color: g.apricot }}>
-                    Pitwall asks before it sends this one
+                    Bastion asks before it sends this one
                 </p>
             ) : null}
         </div>

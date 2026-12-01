@@ -69,7 +69,7 @@ export const workspaces: Workspace[] = [
     {
         id: "ide-rebuild",
         title: "Conductor IDE rebuild",
-        repo: "pitwall",
+        repo: "bastion",
         branch: "bern/conductor-ide-rebuild",
         status: "in-progress",
         agent: "working",
@@ -213,8 +213,8 @@ export const workspaces: Workspace[] = [
     {
         id: "part-4-build",
         title: "Part 4 skeleton",
-        repo: "pitwall",
-        branch: "roseau/part-4-pitwall-build",
+        repo: "bastion",
+        branch: "roseau/part-4-bastion-build",
         status: "in-review",
         agent: "unread",
         added: 32938,
@@ -228,8 +228,8 @@ export const workspaces: Workspace[] = [
     {
         id: "part-5-cards",
         title: "Part 5 cards A37 to E64",
-        repo: "pitwall",
-        branch: "athens-v1/part-5-pitwall-build",
+        repo: "bastion",
+        branch: "athens-v1/part-5-bastion-build",
         status: "in-progress",
         agent: "working",
         added: 8268,
@@ -242,7 +242,7 @@ export const workspaces: Workspace[] = [
     {
         id: "proto-compat",
         title: "Schema check against a frozen schema",
-        repo: "pitwall",
+        repo: "bastion",
         branch: "card/E710",
         status: "in-progress",
         agent: "error",
@@ -277,6 +277,8 @@ export type ChatMessage = {
     time: string;
     blocks: ChatBlock[];
     seconds?: number;
+    /** Pages the agent made in this message (app/shared/artifacts.tsx), shown as cards under its words. */
+    artifacts?: string[];
 };
 
 export type Chat = {
@@ -337,6 +339,7 @@ export const chats: Chat[] = [
                         calls: [{ kind: "bash", command: "npm test -- lib/scoring", result: "14 passed", ok: true, seconds: 3.1 }],
                     },
                 ],
+                artifacts: ["tie-break"],
             },
             {
                 id: "m3",

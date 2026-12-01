@@ -1,6 +1,6 @@
 //! Card E37. What the engine does for each chat at its start
 //! (CONTRACTS-3.md section 6.5), and the read-only look at a journal for
-//! `pitwall doctor`. Card E413: what the tools put on the command line of
+//! `bastion doctor`. Card E413: what the tools put on the command line of
 //! a Claude process, and its stop when that changes (CONTRACTS-4.md 10.6);
 //! card E417: the same for Codex and OpenCode, and the family of a chat
 //! from the entry of its agent.
@@ -8,17 +8,17 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use pitwall_agent::decode::{AnyDecoder, capability, decoder_version};
-use pitwall_agent::hub::MCP_TOOL_PREFIX;
-use pitwall_agent::journal::{self, Journal};
-use pitwall_agent::tools::Family;
-use pitwall_agent::{RecordRef, Source, notes};
-use pitwall_core::limits::JOURNAL_RECORD_HEAD;
-use pitwall_core::limits::SUBAGENTS_ARG_MAX_BYTES;
-use pitwall_core::{EngineError, Paths};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, SharedStore, Store, SubAgentRow};
+use bastion_agent::decode::{AnyDecoder, capability, decoder_version};
+use bastion_agent::hub::MCP_TOOL_PREFIX;
+use bastion_agent::journal::{self, Journal};
+use bastion_agent::tools::Family;
+use bastion_agent::{RecordRef, Source, notes};
+use bastion_core::limits::JOURNAL_RECORD_HEAD;
+use bastion_core::limits::SUBAGENTS_ARG_MAX_BYTES;
+use bastion_core::{EngineError, Paths};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_store::{ChatPromptRow, ChatRow, ChatTurnRow, SharedStore, Store, SubAgentRow};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
@@ -31,7 +31,7 @@ use crate::tool_memory::ChatFacts;
 pub(super) const TOOLS_CHANGED: &str = "The tools changed. They count from the next prompt.";
 
 /// The name of the hub entry of a chat's agent (CONTRACTS-3.md 16.3).
-pub(super) const HUB: &str = "pitwall";
+pub(super) const HUB: &str = "bastion";
 
 /// The notice of 12.3.
 pub(super) const AGENTS_TOO_LARGE: &str = "The sub-agents are too large for one command line. They are off in this chat.";
@@ -78,7 +78,7 @@ impl ToolStart {
     /// The names of `configured` (the owner's servers that the agent's own
     /// config has now) that a Codex or OpenCode start turns off
     /// (CONTRACTS-12.md 9.6): in `AUTO` those turned off in Bastion (9.4)
-    /// and the one named `pitwall`, beside the hub entry; else every one
+    /// and the one named `bastion`, beside the hub entry; else every one
     /// (CONTRACTS-5.md 5.8 and 7.1). A Codex start refuses that name
     /// before (5.8 rule 2).
     pub(super) fn servers_off(&self, configured: &[String]) -> Vec<String> {
@@ -217,7 +217,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
         };
         let prompt_id = note["prompt_id"].as_str().unwrap_or_default();
         let state_of = |prompt_id: &str| Ok::<_, EngineError>(store.chat_prompt(chat_id, prompt_id)?.map(|prompt| prompt.state));
-        match note["pitwall"].as_str() {
+        match bastion_agent::notes::kind(&note) {
             // A `turn` note that has no row gets its row now.
             Some("turn") => {
                 if known != Some(record.at) {
@@ -402,7 +402,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
 /// Reads a journal to its end and changes nothing. The answer: how many
 /// records it holds, and how many bytes follow the last whole record of
 /// the newest segment (a torn end, which the next start of the engine
-/// cuts). For `pitwall doctor`, beside an engine that runs.
+/// cuts). For `bastion doctor`, beside an engine that runs.
 pub fn check_journal(dir: &Path) -> Result<(u64, u64), EngineError> {
     check_journal_with(dir, || ())
 }
@@ -714,7 +714,7 @@ impl Engine {
         let swept = tokio::task::spawn_blocking(move || {
             let now = std::time::SystemTime::now();
             for folder in folders {
-                match crate::attachments::sweep_parts(&folder, now, pitwall_core::limits::UPLOAD_PART_MAX_AGE) {
+                match crate::attachments::sweep_parts(&folder, now, bastion_core::limits::UPLOAD_PART_MAX_AGE) {
                     Ok(0) => {}
                     Ok(count) => tracing::info!(count, "old uploads that did not end were removed"),
                     Err(error) => tracing::warn!(%error, "old uploads of a workspace could not be removed"),
@@ -749,11 +749,11 @@ mod tests {
 
     /// Code check 2, finding 15: a `builtin:claude:` key with the name of a
     /// tool of the hub never reaches `--disallowedTools`. The old code gave
-    /// `mcp__pitwall__workspace_info`, a locked tool.
+    /// `mcp__bastion__workspace_info`, a locked tool.
     #[test]
     fn e413_a_hub_name_is_never_disallowed() {
         let organization = HashMap::from([
-            ("builtin:claude:mcp__pitwall__workspace_info".to_string(), pb::ToolState::Off),
+            ("builtin:claude:mcp__bastion__workspace_info".to_string(), pb::ToolState::Off),
             ("builtin:claude:Bash".to_string(), pb::ToolState::Off),
         ]);
         assert_eq!(disallowed(&organization, &HashMap::new()), ["Bash"]);
@@ -775,7 +775,7 @@ mod tests {
             start(&["workspace_info"]).digest(),
             start(&["run_agent", "workspace_info"]).digest()
         );
-        assert_eq!(builtins_of(&["Bash".to_string(), "mcp__pitwall__run_agent".to_string()]), ["Bash"]);
+        assert_eq!(builtins_of(&["Bash".to_string(), "mcp__bastion__run_agent".to_string()]), ["Bash"]);
     }
 
     /// Check of E417, finding 2: the same hub names with another read-only

@@ -1,12 +1,12 @@
 //! Part 11, the lead: one talk against a real host engine and the real
 //! ElevenLabs, over the tailnet as the phone does it, run by hand
-//! (`cargo test -p pitwall-work --test e1101_live_host -- --ignored
+//! (`cargo test -p bastion-work --test e1101_live_host -- --ignored
 //! --nocapture`). It runs only when all are set, and passes at once else:
 //!
-//! - `PITWALL_LIVE_HOST_URL`: `ws://<host>:<port>/v1/socket`;
-//! - `PITWALL_LIVE_DEVICE`, `PITWALL_LIVE_TOKEN`: a device of that host
+//! - `BASTION_LIVE_HOST_URL`: `ws://<host>:<port>/v1/socket`;
+//! - `BASTION_LIVE_DEVICE`, `BASTION_LIVE_TOKEN`: a device of that host
 //!   (`deploy/deploy-host.sh --token <name> <host>`);
-//! - `PITWALL_LIVE_SPEECH`, `PITWALL_LIVE_SPEECH_RESUME`: speech as raw PCM,
+//! - `BASTION_LIVE_SPEECH`, `BASTION_LIVE_SPEECH_RESUME`: speech as raw PCM,
 //!   16 kHz, 16 bit little endian, mono.
 //!
 //! A talk with the first speech, Stop, then a resume with the second, and
@@ -14,15 +14,15 @@
 
 use std::time::Duration;
 
-use pitwall_net::client::{Client, Credentials, Incoming};
-use pitwall_protocol::ids::{StreamName, new_id};
-use pitwall_protocol::message::encode_client;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::talk_event::Event as TalkEvent;
+use bastion_net::client::{Client, Credentials, Incoming};
+use bastion_protocol::ids::{StreamName, new_id};
+use bastion_protocol::message::encode_client;
+use bastion_protocol::pb;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::talk_event::Event as TalkEvent;
 use tokio::time::Instant;
 
 /// 100 ms of 16 kHz 16 bit mono, as the phone sends it.
@@ -33,13 +33,13 @@ const PIECE: usize = 3_200;
 async fn e1101_live_host_talk() {
     let var = |name: &str| std::env::var(name).ok();
     let (Some(url), Some(device_id), Some(token), Some(first), Some(second)) = (
-        var("PITWALL_LIVE_HOST_URL"),
-        var("PITWALL_LIVE_DEVICE"),
-        var("PITWALL_LIVE_TOKEN"),
-        var("PITWALL_LIVE_SPEECH"),
-        var("PITWALL_LIVE_SPEECH_RESUME"),
+        var("BASTION_LIVE_HOST_URL"),
+        var("BASTION_LIVE_DEVICE"),
+        var("BASTION_LIVE_TOKEN"),
+        var("BASTION_LIVE_SPEECH"),
+        var("BASTION_LIVE_SPEECH_RESUME"),
     ) else {
-        println!("the PITWALL_LIVE_ variables are not all set: nothing to do");
+        println!("the BASTION_LIVE_ variables are not all set: nothing to do");
         return;
     };
     let credentials = Credentials {

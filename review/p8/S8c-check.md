@@ -10,13 +10,13 @@ Read-only check. No build, no test run.
 - `add_clone::part_ok` equals the removed `github_name` closure: 1 to 100 characters, not `.`/`..`, not starting with `-`, `[A-Za-z0-9._-]`.
 - `host_name` of move_chats_in.rs was the body of `move_in::host_name` word for word.
 - `check_name` error text renders the same ("1 to 64 characters").
-- Visibility: `pub(crate)` for `check_name`, `part_ok`, `host_name`, `GB`, `NOT_CHECKED` is the smallest. `agent_id_ok` and `provider_ok` are called from the crate `pitwall_work` and live in `pitwall_store` (`pub mod agents`), so `pub` is the smallest that compiles; the `pub(crate)` of the card cannot work across crates.
+- Visibility: `pub(crate)` for `check_name`, `part_ok`, `host_name`, `GB`, `NOT_CHECKED` is the smallest. `agent_id_ok` and `provider_ok` are called from the crate `bastion_work` and live in `bastion_store` (`pub mod agents`), so `pub` is the smallest that compiles; the `pub(crate)` of the card cannot work across crates.
 - Tests: only `e808a_origin_at_its_limit` changed, by the name of the constant; its `assert_eq!(.., 2_048)` stays a literal. The test module now imports `AGENT_ID_MAX` itself, since the module no longer does. `NAME_MAX_CHARS` is still used outside tests (`folder_name_ok`, move_in.rs:291), so no unused import.
 - New `limits.rs` names and docs match the rows of CONTRACTS-8.md 12 (lines 736 to 738); the tests named there exist (`move_in.rs:1051`, `move_in.rs:1144`).
 
 ## Findings
 
-1. **minor**: `Limits.labelSuffixMax` was added with no user and is outside the card and the contract. `apple/PitwallKit/Sources/PitwallKit/Limits.swift:265-267`.
+1. **minor**: `Limits.labelSuffixMax` was added with no user and is outside the card and the contract. `apple/BastionKit/Sources/BastionKit/Limits.swift:265-267`.
    - Evidence: no Swift file reads it. The card asks only for `limits.rs` for the label suffix. CONTRACTS-8.md:738 does not mark `LABEL_SUFFIX_MAX` "client too".
    - Smallest fix: delete the three lines.
 
@@ -30,8 +30,8 @@ Read-only check. No build, no test run.
 
 4. **minor**: other copies of the name limit 64 remain, now next to a named limit. They are outside the list of the card, so this is a follow-up, not a defect of S8c.
    - Evidence:
-     - `apple/MacApp/Sources/PitwallMacUI/Work/OrganizationSettingsSheet.swift:53` (`name.count > 64`) is the `check_name` rule on the client, the very use that "client too" of row 737 is for.
-     - `engine/work/src/add_create.rs:107` and `apple/MacApp/Sources/PitwallMacUI/Work/AddProjectSheet.swift:102` hold the folder-name rule, the same 64 that `move_in::folder_name_ok` now reads from `NAME_MAX_CHARS`.
+     - `apple/MacApp/Sources/BastionMacUI/Work/OrganizationSettingsSheet.swift:53` (`name.count > 64`) is the `check_name` rule on the client, the very use that "client too" of row 737 is for.
+     - `engine/work/src/add_create.rs:107` and `apple/MacApp/Sources/BastionMacUI/Work/AddProjectSheet.swift:102` hold the folder-name rule, the same 64 that `move_in::folder_name_ok` now reads from `NAME_MAX_CHARS`.
      - `Limits.nameMaxChars` and `Limits.moveOriginMaxBytes` have no user yet.
    - Smallest fix: a follow-up that reads `limits::NAME_MAX_CHARS` and `Limits.nameMaxChars` at those three places.
 

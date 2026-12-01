@@ -11,15 +11,15 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::agent_inventory_action::Action;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_term::registry::Upper;
-use pitwall_work::engine::Engine;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::agent_inventory_action::Action;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_term::registry::Upper;
+use bastion_work::engine::Engine;
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, app, cli, log_capture, log_text};
 

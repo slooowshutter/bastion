@@ -1,14 +1,14 @@
-//! Acceptance tests of card E12: `pitwall frames --json` and the first
-//! checks of `pitwall doctor`. CONTRACTS.md sections 2.4 and 9.2.
+//! Acceptance tests of card E12: `bastion frames --json` and the first
+//! checks of `bastion doctor`. CONTRACTS.md sections 2.4 and 9.2.
 //! `term attach` needs a running engine: the lead tests it with card E11.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
-use pitwall_cli::doctor::run_checks;
-use pitwall_cli::frames::{Direction, frame_to_json};
-use pitwall_core::Paths;
+use bastion_cli::doctor::run_checks;
+use bastion_cli::frames::{Direction, frame_to_json};
+use bastion_core::Paths;
 
 fn frames_dir() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/frames")
@@ -98,7 +98,7 @@ fn e12_a_bad_frame_is_an_error_with_its_cause() {
 
 #[test]
 fn e12_the_tool_prints_frames_as_json() {
-    let tool = env!("CARGO_BIN_EXE_pitwall");
+    let tool = env!("CARGO_BIN_EXE_bastion");
     let dir = frames_dir();
     let output = Command::new(tool)
         .args(["frames", "--json", "--from", "host"])
@@ -169,7 +169,7 @@ async fn e12_doctor_runs_the_four_first_checks_in_order() {
 #[test]
 fn e12_the_tool_doctor_fails_when_a_check_fails() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let output = Command::new(env!("CARGO_BIN_EXE_pitwall"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bastion"))
         .arg("--root")
         .arg(dir.path())
         .arg("doctor")

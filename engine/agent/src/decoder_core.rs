@@ -8,8 +8,8 @@
 //! stored state (fix wave of 25 Nov 2026): each decoder keeps its own state
 //! and calls these on it.
 
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

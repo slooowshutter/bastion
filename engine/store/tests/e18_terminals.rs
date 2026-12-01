@@ -1,8 +1,8 @@
 //! Acceptance tests of card E18: terminals, stored command results and the
 //! move from the state file. CONTRACTS-2.md section 2, CONTRACTS.md 8.1.
 
-use pitwall_protocol::ids::new_id;
-use pitwall_store::{Store, TerminalRow};
+use bastion_protocol::ids::new_id;
+use bastion_store::{Store, TerminalRow};
 
 const DAY_MS: u64 = 86_400_000;
 const TTL_MS: u64 = 7 * DAY_MS;
@@ -85,7 +85,7 @@ fn e18_a_stored_result_is_kept_for_its_time_and_never_replaced() {
 #[test]
 fn e18_the_state_of_part_1_moves_in_one_time() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     let store = Store::open(&path, 1_000).expect("open");
     let terminals = [terminal(2_000), terminal(3_000)];
     let results = [(new_id(), 4_000u64, vec![7u8, 8]), (new_id(), 5_000, vec![])];

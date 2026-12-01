@@ -1,5 +1,5 @@
 //! Acceptance tests of card E802: `deploy/machine.sh`, the script of
-//! `pitwall machine` (CONTRACTS-8.md 4.3), run as a child process.
+//! `bastion machine` (CONTRACTS-8.md 4.3), run as a child process.
 //!
 //! Each test runs the script with `/bin/sh -s`, and again with `/bin/dash -s`
 //! when this Mac has it. Its standard input is the 15 `PW_` lines of 4.2,
@@ -51,14 +51,14 @@ const NAMES: [&str; 15] = [
 /// The build string of the tool (`PW_BUILD`).
 const BUILD: &str = "e802-build";
 /// The build of the programs that an older install left in `<root>/bin/`
-/// (the fake `pitwalld` prints it when no other build is given).
+/// (the fake `bastiond` prints it when no other build is given).
 const OLD_BUILD: &str = "e802-old";
 
 /// The labels and units of a test install with the suffix `e802` (5.3).
-const ENGINE: &str = "dev.pitwall.engine.e802";
-const KEEPER: &str = "dev.pitwall.keeper.e802";
-const UNIT_ENGINE: &str = "pitwall-engine-e802.service";
-const UNIT_KEEPER: &str = "pitwall-keeper-e802.service";
+const ENGINE: &str = "com.marclamy.bastion.engine.e802";
+const KEEPER: &str = "com.marclamy.bastion.keeper.e802";
+const UNIT_ENGINE: &str = "bastion-engine-e802.service";
+const UNIT_KEEPER: &str = "bastion-keeper-e802.service";
 
 /// The service files that the copy of step 3 puts beside the programs.
 const ENGINE_PLIST: &str = "<plist>the engine</plist>\n";
@@ -66,7 +66,7 @@ const KEEPER_PLIST: &str = "<plist>the Keeper</plist>\n";
 const ENGINE_UNIT: &str = "[Service]\nExecStart=the engine\n";
 const KEEPER_UNIT: &str = "[Service]\nExecStart=the Keeper\n";
 
-/// What `pitwall doctor` prints when the new engine runs with its Keeper.
+/// What `bastion doctor` prints when the new engine runs with its Keeper.
 const DOCTOR_OK: &str = "ok   engine          the engine answers a ping; build e802-build
 ok   keeper          the Keeper holds 0 descriptors
 FAIL free-disk       9 bytes free on /tmp (10 needed)
@@ -83,12 +83,12 @@ const INSTALLED: [&str; 7] = [
     "end ok",
 ];
 
-/// `pitwall chat list` with no turn running.
+/// `bastion chat list` with no turn running.
 const IDLE_CHATS: &str = "c1  idle              0 wait   0 to approve  ws  a chat
 c2  exited            0 wait   0 to approve  ws  another
 ";
 
-/// `pitwall chat list` with three turns running or starting.
+/// `bastion chat list` with three turns running or starting.
 const BUSY_CHATS: &str = "c1  running           0 wait   0 to approve  ws  a chat
 c2  starting          0 wait   0 to approve  ws  another
 c3  idle              0 wait   0 to approve  ws  a third
@@ -107,9 +107,9 @@ const RUN_LIMIT: Duration = Duration::from_secs(60);
 /// answers from the folder `$E802_CONTROL`, and never runs a real program.
 /// One file for the whole test run: macOS scans each new program once, in
 /// one queue, about 0.1 s each, and a set of fakes for each world made
-/// this test take 100 s. `<root>/bin/pitwall` and `pitwalld` record as
+/// this test take 100 s. `<root>/bin/bastion` and `bastiond` record as
 /// `old-…` (an older install), a program under `$HOME` as `home-…`, and
-/// `E802_AS=new-<name>` makes a staged program record as that (`new-pitwalld
+/// `E802_AS=new-<name>` makes a staged program record as that (`new-bastiond
 /// --build` prints `control/new-build`).
 const FAKE: &str = r#"#!/bin/sh
 control=$E802_CONTROL
@@ -120,7 +120,7 @@ else
     name=${0##*/}
     case $0 in
     "$HOME"/*) record=home-$name ;;
-    */bin/pitwall | */bin/pitwalld) record=old-$name ;;
+    */bin/bastion | */bin/bastiond) record=old-$name ;;
     *) record=$name ;;
     esac
 fi
@@ -197,13 +197,13 @@ git | gh | claude | codex | opencode | curl)
     echo "$record version 9.9"
     echo 'a second line' ;;
 sleep) ;;
-pitwalld)
+bastiond)
     [ "$1" = --build ] || exit 64
     case $record in
     new-*) /bin/cat "$control/new-build" ;;
     *) echo e802-old ;;
     esac ;;
-pitwall)
+bastion)
     # chat list and doctor print <what>-<n> at their n-th call, else <what>.
     [ "$1" = --root ] && [ "$2" = "$E802_ROOT" ] || exit 64
     look() {
@@ -256,7 +256,7 @@ const REAL: [&str; 13] = [
 ];
 
 /// The folder of the shared programs, in the temp folder of cargo: the fake
-/// `e802-fake`, and `e802-new-pitwalld` and `e802-new-pitwall`, the
+/// `e802-fake`, and `e802-new-bastiond` and `e802-new-bastion`, the
 /// programs that a copy stages (they run the fake as `new-<name>`). Each is
 /// written again only when its text changed, so macOS scans it once.
 fn shared() -> &'static Path {
@@ -268,8 +268,8 @@ fn shared() -> &'static Path {
         let staged = |name: &str| format!("#!/bin/sh\nE802_AS=new-{name} exec /bin/sh '{}' \"$@\"\n", World::text(&fake));
         for (name, text) in [
             ("e802-fake", FAKE.to_string()),
-            ("e802-new-pitwalld", staged("pitwalld")),
-            ("e802-new-pitwall", staged("pitwall")),
+            ("e802-new-bastiond", staged("bastiond")),
+            ("e802-new-bastion", staged("bastion")),
         ] {
             let path = folder.join(name);
             if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) || mode_of(&path) != 0o755 {
@@ -470,17 +470,17 @@ impl World {
     /// An install that is there already: its programs in `<root>/bin/`.
     fn old_install(&self) {
         fs::create_dir_all(self.bin()).expect("the folder bin");
-        self.link(&self.bin().join("pitwalld"));
-        self.link(&self.bin().join("pitwall"));
+        self.link(&self.bin().join("bastiond"));
+        self.link(&self.bin().join("bastion"));
     }
 
     /// What the copy of step 3 puts into `<root>/state/tmp/install/`: the
-    /// new programs, whose `pitwalld --build` prints `build`, and the
+    /// new programs, whose `bastiond --build` prints `build`, and the
     /// service files of `os`.
     fn stage(&self, os: Os, build: &str) {
         let staged = self.staged();
-        self.stage_program("pitwalld");
-        self.stage_program("pitwall");
+        self.stage_program("bastiond");
+        self.stage_program("bastion");
         self.set("new-build", &format!("{build}\n"));
         let files = match os {
             Os::Mac => [("engine.plist", ENGINE_PLIST), ("keeper.plist", KEEPER_PLIST)],
@@ -807,7 +807,7 @@ fn e802_probe_changes_nothing() {
                 }
             }
             expected.extend([format!("engine {OLD_BUILD}"), "end ok".to_string()]);
-            calls.push("old-pitwalld --build".to_string());
+            calls.push("old-bastiond --build".to_string());
             assert_eq!(with_disk_as_n(&run), expected, "the words of probe, in their order: {}", run.show());
             assert_eq!(world.calls(), calls, "the probe only looks: {}", run.show());
         }
@@ -854,7 +854,7 @@ fn e802_probe_root_other() {
 }
 
 /// A root under `/tmp` can hold a program of another user. The probe runs
-/// `bin/pitwalld --build` only when that program belongs to this user:
+/// `bin/bastiond --build` only when that program belongs to this user:
 /// here it resolves to a program of the system, which must not run.
 #[test]
 fn e802_probe_runs_no_program_of_another_user() {
@@ -864,7 +864,7 @@ fn e802_probe_runs_no_program_of_another_user() {
         let owner = fs::metadata(other).expect("/usr/bin/true is there").uid();
         assert_ne!(owner, world.uid, "this test needs a program of another user");
         fs::create_dir_all(world.bin()).expect("the folder bin");
-        std::os::unix::fs::symlink(other, world.bin().join("pitwalld")).expect("a link");
+        std::os::unix::fs::symlink(other, world.bin().join("bastiond")).expect("a link");
         let run = world.run(shell, "probe", &[]);
         assert!(run.ok() && run.last() == "end ok", "{}", run.show());
         assert_eq!(run.value("root"), Some("mine"), "{}", run.show());
@@ -1046,7 +1046,7 @@ fn e802_test_root_settings() {
         let own = "{\"projects_folder\": \"/elsewhere\"}\n";
         fs::write(&settings, own).expect("settings of the owner");
         fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).expect("mode 0755");
-        fs::write(world.staged().join("pitwalld"), "an old copy").expect("a staged file");
+        fs::write(world.staged().join("bastiond"), "an old copy").expect("a staged file");
         let run = world.run(shell, "root", &[]);
         assert_eq!(run.lines, ["step root", "end ok"], "{}", run.show());
         assert_eq!(read(&settings), own, "settings.json was written over: {}", run.show());
@@ -1068,27 +1068,27 @@ fn e802_install_macos_test_root() {
     for shell in shells() {
         for keeper_runs in [false, true] {
             let world = ready(Os::Mac, shell, &[]);
-            world.stage_own_program("pitwalld");
-            world.stage_own_program("pitwall");
+            world.stage_own_program("bastiond");
+            world.stage_own_program("bastion");
             world.job(ENGINE);
             if keeper_runs {
                 world.job(KEEPER);
             }
             let staged = world.staged();
-            let inode = fs::metadata(staged.join("pitwalld")).expect("staged pitwalld").ino();
-            let new_pitwall = read(&staged.join("pitwall"));
+            let inode = fs::metadata(staged.join("bastiond")).expect("staged bastiond").ino();
+            let new_bastion = read(&staged.join("bastion"));
 
             let run = world.run(shell, "install", &[]);
 
             assert_eq!(run.lines, INSTALLED, "{}", run.show());
             assert!(run.ok(), "{}", run.show());
-            for name in ["pitwalld", "pitwall"] {
+            for name in ["bastiond", "bastion"] {
                 assert_eq!(mode_of(&world.bin().join(name)), 0o755, "{name}: {}", run.show());
                 assert!(!staged.join(name).exists(), "{name} stayed in the staging folder: {}", run.show());
             }
-            let renamed = fs::metadata(world.bin().join("pitwalld")).expect("bin/pitwalld").ino();
-            assert_eq!(renamed, inode, "pitwalld was not renamed into bin/: {}", run.show());
-            assert_eq!(read(&world.bin().join("pitwall")), new_pitwall, "{}", run.show());
+            let renamed = fs::metadata(world.bin().join("bastiond")).expect("bin/bastiond").ino();
+            assert_eq!(renamed, inode, "bastiond was not renamed into bin/: {}", run.show());
+            assert_eq!(read(&world.bin().join("bastion")), new_bastion, "{}", run.show());
 
             let services = world.root.join("state/services");
             assert_eq!(read(&services.join(format!("{ENGINE}.plist"))), ENGINE_PLIST, "{}", run.show());
@@ -1099,8 +1099,8 @@ fn e802_install_macos_test_root() {
             assert_eq!(
                 world.calls_of(&["codesign"]),
                 [
-                    format!("codesign --force --sign - {staged_text}/pitwalld"),
-                    format!("codesign --force --sign - {staged_text}/pitwall"),
+                    format!("codesign --force --sign - {staged_text}/bastiond"),
+                    format!("codesign --force --sign - {staged_text}/bastion"),
                 ],
                 "{}",
                 run.show()
@@ -1124,10 +1124,10 @@ fn e802_install_macos_test_root() {
             let root = world.root_text();
             let order = [
                 position(&calls, "codesign "),
-                position(&calls, "new-pitwalld --build"),
-                position(&calls, &format!("old-pitwall --root {root} chat list")),
+                position(&calls, "new-bastiond --build"),
+                position(&calls, &format!("old-bastion --root {root} chat list")),
                 position(&calls, "launchctl bootout"),
-                position(&calls, &format!("new-pitwall --root {root} doctor")),
+                position(&calls, &format!("new-bastion --root {root} doctor")),
             ];
             assert!(
                 order.windows(2).all(|pair| pair[0] < pair[1]),
@@ -1205,27 +1205,27 @@ fn e802_install_linux_units() {
             run.show()
         );
         assert_eq!(world.units(), [UNIT_ENGINE, UNIT_KEEPER], "{}", run.show());
-        assert_eq!(mode_of(&world.bin().join("pitwalld")), 0o755, "{}", run.show());
+        assert_eq!(mode_of(&world.bin().join("bastiond")), 0o755, "{}", run.show());
         assert!(!world.root.join("state/services").exists(), "{}", run.show());
 
         // A stable install: linger on, the Keeper active.
         let stable = [("PW_SUFFIX", ""), ("PW_TEST", "0"), ("PW_IN_ROOT", "0")];
         let world = ready(Os::Linux, shell, &stable);
         world.set("linger", "yes\n");
-        world.unit("pitwall-keeper.service");
+        world.unit("bastion-keeper.service");
         let run = world.run(shell, "install", &stable);
         assert_eq!(run.lines, INSTALLED, "{}", run.show());
         let units = world.home.join(".config/systemd/user");
-        assert_eq!(read(&units.join("pitwall-engine.service")), ENGINE_UNIT, "{}", run.show());
-        assert_eq!(read(&units.join("pitwall-keeper.service")), KEEPER_UNIT, "{}", run.show());
+        assert_eq!(read(&units.join("bastion-engine.service")), ENGINE_UNIT, "{}", run.show());
+        assert_eq!(read(&units.join("bastion-keeper.service")), KEEPER_UNIT, "{}", run.show());
         assert_eq!(
             world.calls_of(&["sudo", "loginctl", "systemctl", "launchctl", "codesign"]),
             [
                 format!("loginctl show-user {user} -p Linger --value", user = world.user),
                 "systemctl --user daemon-reload".to_string(),
-                "systemctl --user is-active --quiet pitwall-keeper.service".to_string(),
-                "systemctl --user restart pitwall-engine.service".to_string(),
-                "systemctl --user enable pitwall-keeper.service pitwall-engine.service".to_string(),
+                "systemctl --user is-active --quiet bastion-keeper.service".to_string(),
+                "systemctl --user restart bastion-engine.service".to_string(),
+                "systemctl --user enable bastion-keeper.service bastion-engine.service".to_string(),
             ],
             "{}",
             run.show()
@@ -1282,8 +1282,8 @@ fn e802_build_mismatch_fails() {
             assert_eq!(run.lines, ["fail build"], "{what}: {}", run.show());
             assert_eq!(run.status, Some(1), "{what}: {}", run.show());
             assert_eq!(listing(&world.bin(), true), bin, "{what}: bin/ changed: {}", run.show());
-            assert!(world.staged().join("pitwall").exists(), "{what}: {}", run.show());
-            assert!(world.calls_of(&["launchctl", "old-pitwall"]).is_empty(), "{what}: {}", run.show());
+            assert!(world.staged().join("bastion").exists(), "{what}: {}", run.show());
+            assert!(world.calls_of(&["launchctl", "old-bastion"]).is_empty(), "{what}: {}", run.show());
             assert!(!world.root.join("state/service.json").exists(), "{what}: {}", run.show());
         }
     }
@@ -1302,7 +1302,7 @@ fn e802_codesign_and_program_words() {
 
         // Nothing staged: the copy did not happen.
         let world = ready(Os::Mac, shell, &[]);
-        fs::remove_file(world.staged().join("pitwall")).expect("remove a staged program");
+        fs::remove_file(world.staged().join("bastion")).expect("remove a staged program");
         let run = world.run(shell, "install", &[]);
         assert_eq!(run.lines, ["fail program"], "{}", run.show());
         assert_eq!(run.status, Some(1), "{}", run.show());
@@ -1316,7 +1316,7 @@ fn e802_turn_wait() {
         let world = ready(Os::Mac, shell, &[]);
         world.set("chats", BUSY_CHATS);
         let bin = listing(&world.bin(), true);
-        let chat_list = format!("old-pitwall --root {} chat list", world.root_text());
+        let chat_list = format!("old-bastion --root {} chat list", world.root_text());
         let run = world.run(shell, "install", &[("PW_TURN_TRIES", "2"), ("PW_TURN_STEP", "5")]);
         assert_eq!(run.lines, ["wait 3", "wait 3", "fail turns"], "{}", run.show());
         assert_eq!(run.status, Some(1), "{}", run.show());
@@ -1338,12 +1338,12 @@ fn e802_turn_wait() {
         world.set("chats", BUSY_CHATS);
         let run = world.run(shell, "install", &[("PW_NOW", "1")]);
         assert_eq!(run.lines, INSTALLED, "{}", run.show());
-        assert!(world.calls_of(&["old-pitwall", "sleep"]).is_empty(), "{}", run.show());
+        assert!(world.calls_of(&["old-bastion", "sleep"]).is_empty(), "{}", run.show());
 
         // A first install: no tool to ask.
         let world = ready(Os::Mac, shell, &[]);
         world.set("chats", BUSY_CHATS);
-        fs::remove_file(world.bin().join("pitwall")).expect("no old pitwall");
+        fs::remove_file(world.bin().join("bastion")).expect("no old bastion");
         let run = world.run(shell, "install", &[]);
         assert_eq!(run.lines, INSTALLED, "{}", run.show());
     }
@@ -1379,7 +1379,7 @@ fn e802_engine_wait() {
         // An engine that never answers.
         let world = ready(Os::Mac, shell, &[]);
         world.set("doctor", "FAIL engine          the engine did not answer\n");
-        let doctor = format!("new-pitwall --root {} doctor", world.root_text());
+        let doctor = format!("new-bastion --root {} doctor", world.root_text());
         let run = world.run(shell, "install", &[("PW_ENGINE_TRIES", "3")]);
         assert_eq!(run.lines, ["step programs", "step services", "fail engine"], "{}", run.show());
         assert_eq!(run.status, Some(1), "{}", run.show());
@@ -1484,7 +1484,7 @@ fn e802_remove_keeps_root() {
         fs::create_dir_all(world.root.join("state")).expect("a root");
         let agents = world.home.join("Library/LaunchAgents");
         fs::create_dir_all(&agents).expect("~/Library/LaunchAgents");
-        for label in ["dev.pitwall.engine", "dev.pitwall.keeper", ENGINE, KEEPER] {
+        for label in ["com.marclamy.bastion.engine", "com.marclamy.bastion.keeper", ENGINE, KEEPER] {
             fs::write(agents.join(format!("{label}.plist")), label).expect("a plist");
             world.job(label);
         }
@@ -1492,11 +1492,16 @@ fn e802_remove_keeps_root() {
         assert_eq!(run.lines, ["step removed", "end ok"], "{}", run.show());
         assert_eq!(
             names_in(&agents),
-            ["dev.pitwall.engine.plist", "dev.pitwall.keeper.plist"],
+            ["com.marclamy.bastion.engine.plist", "com.marclamy.bastion.keeper.plist"],
             "{}",
             run.show()
         );
-        assert_eq!(world.jobs(), ["dev.pitwall.engine", "dev.pitwall.keeper"], "{}", run.show());
+        assert_eq!(
+            world.jobs(),
+            ["com.marclamy.bastion.engine", "com.marclamy.bastion.keeper"],
+            "{}",
+            run.show()
+        );
     }
 }
 
@@ -1526,7 +1531,7 @@ fn e802_token_name_is_one_argument() {
         world.old_install();
         let pwned = World::text(&world.top.join("pwned"));
         let quoted = format!("Marc's \"Mac\" $(touch {pwned}) `touch {pwned}` ; * \\ $HOME");
-        // A name that starts with `-` comes after `--`: never an option of pitwall.
+        // A name that starts with `-` comes after `--`: never an option of bastion.
         for name in [quoted.as_str(), "--help", "-x", "--"] {
             let run = world.run(shell, "token", &[("PW_NAME", name)]);
             assert_eq!(

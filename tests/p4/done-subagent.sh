@@ -15,7 +15,7 @@ name="quick"
 preflight
 
 step 1 "The sub-agent quick on haiku, in the editor"
-hands "In Pitwall: Settings, Sub-agents (the editor). New sub-agent:" \
+hands "In Bastion: Settings, Sub-agents (the editor). New sub-agent:" \
       "  Name: $name   Agent: Claude   Model: haiku" \
       "  Description: Lists the files of the workspace quickly." \
       "  Prompt: List the files of the current folder with the Glob or Bash tool, and give the list." \

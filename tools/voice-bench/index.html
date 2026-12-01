@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bastion · Voice bench</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="mark"></span>Bastion <span class="dim">Voice bench</span></div>
+    <div class="live">
+      <span id="pill" class="pill">Idle</span>
+      <div class="meter" title="Microphone level"><div id="meter"></div></div>
+    </div>
+  </header>
+
+  <main>
+    <section class="card setup">
+      <div class="chain">
+        <label class="stage">
+          <span class="stage-head"><b>1</b> Ears <i>speech to text</i></span>
+          <select id="stt"></select>
+          <small id="stt-note"></small>
+        </label>
+        <div class="link"></div>
+        <label class="stage">
+          <span class="stage-head"><b>2</b> Brain <i>the answer</i></span>
+          <select id="brain"></select>
+          <small><span id="brain-note"></span> · <a href="#prompt" id="edit-prompt">Edit the system prompt</a></small>
+        </label>
+        <div class="link"></div>
+        <label class="stage">
+          <span class="stage-head"><b>3</b> Voice <i>text to speech</i></span>
+          <select id="voice"></select>
+          <small id="voice-note"></small>
+        </label>
+      </div>
+
+      <div class="options">
+        <div class="option">
+          <span class="option-name">When to answer</span>
+          <div class="seg" id="mode">
+            <button type="button" data-value="smart">When I'm done</button>
+            <button type="button" data-value="plain">At every pause</button>
+          </div>
+        </div>
+        <label class="option">
+          <span class="option-name">Pause that counts <output id="pause-out"></output></span>
+          <input type="range" id="pause" min="300" max="2000" step="100">
+        </label>
+        <label class="option">
+          <span class="option-name">Ask again after <output id="reask-out"></output></span>
+          <input type="range" id="reask" min="2" max="10" step="1">
+        </label>
+        <label class="option">
+          <span class="option-name">Language</span>
+          <select id="lang">
+            <option value="en-US">English</option>
+            <option value="fr-FR">Français</option>
+          </select>
+        </label>
+        <div class="option">
+          <span class="option-name">Input</span>
+          <div class="seg" id="source">
+            <button type="button" data-value="mic">Microphone</button>
+            <button type="button" data-value="clip">Test clip</button>
+          </div>
+        </div>
+        <div class="option">
+          <span class="option-name">Sound out of</span>
+          <div class="seg" id="output">
+            <button type="button" data-value="speakers" title="The microphone hears the agent: talking does not cut it, the space bar does">Speakers</button>
+            <button type="button" data-value="headphones" title="Talk over the agent to cut it off">Headphones</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="clip-row" class="clip-row" hidden>
+        <button type="button" id="record" class="ghost"><span class="dot"></span><span>Record a clip</span></button>
+        <label class="ghost button">Load a file<input type="file" id="clip-file" accept="audio/*" hidden></label>
+        <span id="clip-name" class="dim">No clip yet. The same clip, played into each setup, makes a fair comparison.</span>
+        <a id="clip-save" class="dim" hidden download="voice-bench-clip.webm">Save the clip</a>
+      </div>
+
+      <div class="actions">
+        <button type="button" id="start" class="primary">Start talking</button>
+        <button type="button" id="new" class="ghost">New talk</button>
+        <span class="hint">Press Start, allow the microphone, and talk. Pause to think: it answers when you are done. To cut it off: talk over it with headphones, or press the space bar.</span>
+      </div>
+    </section>
+
+    <div class="grid">
+      <section class="card talk">
+        <div class="card-head"><h2>Talk</h2><span id="talk-config" class="dim"></span></div>
+        <div id="log" class="log"><p class="empty">Press Start and talk, or type below.</p></div>
+        <form id="typed" class="typed">
+          <input id="typed-text" autocomplete="off" placeholder="Or type here and press Enter">
+        </form>
+      </section>
+
+      <section class="card results">
+        <div class="card-head">
+          <h2>Compare</h2>
+          <div class="head-actions">
+            <button type="button" id="export" class="ghost small">Export JSON</button>
+            <button type="button" id="clear" class="ghost small">Clear</button>
+          </div>
+        </div>
+        <p class="legend"><b>First sound</b> runs from the end of your words to the first sound of the answer. It is what you feel. The other columns split it: <b>Ears</b> until the text is final, <b>Brain</b> until its first sentence, <b>Voice</b> until that sentence sounds. Medians.</p>
+        <div class="table-wrap"><table id="summary"></table></div>
+        <h3>Every turn</h3>
+        <div class="table-wrap turns-wrap"><table id="turns"></table></div>
+      </section>
+    </div>
+
+    <details class="card prompt" id="prompt">
+      <summary>System prompt <span class="dim">the agent's prompt from deploy/voice-agent/agent.json, and the rules added here</span></summary>
+      <label>Agent prompt<textarea id="prompt-base" rows="10" spellcheck="false"></textarea></label>
+      <label>Turn-taking rule <span class="dim">(only in "When I'm done")</span><textarea id="prompt-turn" rows="8" spellcheck="false"></textarea></label>
+      <label>Voice rule<textarea id="prompt-voice" rows="3" spellcheck="false"></textarea></label>
+      <div class="actions"><button type="button" id="prompt-reset" class="ghost small">Back to the defaults</button><span class="dim">A change starts a new talk.</span></div>
+    </details>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

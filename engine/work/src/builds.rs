@@ -1,6 +1,6 @@
 //! Card E1802. Build it and Asks (CONTRACTS-18.md section 5): a post or an
 //! idea becomes a workspace, its `.context/` files, an agent and its first
-//! message; every such ask is listed. The table is `pitwall_store::asks`.
+//! message; every such ask is listed. The table is `bastion_store::asks`.
 //!
 //! `start_build` checks the command, stores the ask `starting` and answers.
 //! The rest runs in a task of the engine, so it goes on when the device goes
@@ -32,18 +32,20 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{BUILD_NOTE_MAX_BYTES, BUILD_READY_WAIT, CHAT_TITLE_MAX};
-use pitwall_net::devices::DeviceStore;
-use pitwall_protocol::ids::{is_lower_uuid, new_id};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_protocol::pb::start_build::Source as Asked;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState};
-use pitwall_store::SharedStore;
-use pitwall_store::asks::{BuildMedium, BuildPost};
-use pitwall_term::registry::Caller;
+use bastion_core::EngineError;
+#[cfg(test)]
+use bastion_core::limits::CHAT_TITLE_MAX;
+use bastion_core::limits::{BUILD_NOTE_MAX_BYTES, BUILD_READY_WAIT};
+use bastion_net::devices::DeviceStore;
+use bastion_protocol::ids::{is_lower_uuid, new_id};
+use bastion_protocol::pb;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::prompt_block::Block;
+use bastion_protocol::pb::start_build::Source as Asked;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState};
+use bastion_store::SharedStore;
+use bastion_store::asks::{BuildMedium, BuildPost};
+use bastion_term::registry::Caller;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use serde_json::Value;
@@ -925,16 +927,10 @@ fn post_title(username: &str, text: &str) -> String {
     }
 }
 
-/// The title of the chat: the ask's title as a chat takes one, at most
-/// `CHAT_TITLE_MAX` characters and no control character.
+/// The title of the chat: the ask's title as a chat takes one
+/// (`chats::title_line`).
 fn chat_title(title: &str) -> String {
-    title
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(CHAT_TITLE_MAX)
-        .collect::<String>()
-        .trim()
-        .to_string()
+    crate::chats::title_line(title)
 }
 
 /// `text` on one line: each run of white space, line ends included, is one
@@ -948,9 +944,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Instant;
 
-    use pitwall_core::Paths;
-    use pitwall_store::{ProjectRow, Store};
-    use pitwall_term::registry::{Registry, RegistryOptions};
+    use bastion_core::Paths;
+    use bastion_store::{ProjectRow, Store};
+    use bastion_term::registry::{Registry, RegistryOptions};
     use serde_json::json;
 
     use super::*;

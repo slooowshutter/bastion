@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import Pitwall from "./v01-pitwall";
+import Bastion from "./v01-bastion";
 import SplitCenter from "./v02-split-center";
 import CodeFirst from "./v03-code-first";
 import ArcTabs from "./v04-arc-tabs";
@@ -16,14 +16,14 @@ import UnifiedTree from "./v14-unified-tree";
 import FocusPeek from "./v15-focus-peek";
 import Timeline from "./v16-timeline";
 import ReviewDesk from "./v17-review-desk";
-import PitWall from "./v18-pit-wall";
+import Bastion from "./v18-pit-wall";
 import DensePro from "./v19-dense-pro";
 import Canvas from "./v20-canvas";
 
 export type VariantEntry = { id: string; name: string; pitch: string; when: string; Component: ComponentType };
 
 export const variants: VariantEntry[] = [
-    { id: "v01", name: "Pitwall", pitch: "Conductor's three columns. Code opens as a tab next to the chats.", when: "Right when you want Conductor as it is, plus a real editor.", Component: Pitwall },
+    { id: "v01", name: "Bastion", pitch: "Conductor's three columns. Code opens as a tab next to the chats.", when: "Right when you want Conductor as it is, plus a real editor.", Component: Bastion },
     { id: "v02", name: "Split Center", pitch: "Chat and code side by side in the middle. Terminal under both.", when: "Right when you read the code while the agent works.", Component: SplitCenter },
     { id: "v03", name: "Code First", pitch: "Cursor layout: big editor, agent chat on the right, workspaces in the activity bar.", when: "Right when you write code more than you chat.", Component: CodeFirst },
     { id: "v04", name: "Arc Sidebar", pitch: "Arc-style sidebar: organizations as spaces, workspaces as tabs, chats nested under them.", when: "Right when you jump between many workspaces.", Component: ArcTabs },
@@ -40,7 +40,7 @@ export const variants: VariantEntry[] = [
     { id: "v15", name: "Focus", pitch: "Only the chat. Panels slide in from the edges. Code opens as a peek window.", when: "Right when the conversation is all you want to see.", Component: FocusPeek },
     { id: "v16", name: "Timeline", pitch: "Every agent action on a timeline. Pick a step to see the file at that step.", when: "Right when you check what the agent did, step by step.", Component: Timeline },
     { id: "v17", name: "Review Desk", pitch: "The diff is in the middle with chat comments inline, like a PR review.", when: "Right when the workspace is in review.", Component: ReviewDesk },
-    { id: "v18", name: "Pit Wall", pitch: "F1 timing tower for workspaces, telemetry panels, dense data.", when: "Right when the name Pitwall should mean something.", Component: PitWall },
+    { id: "v18", name: "Pit Wall", pitch: "F1 timing tower for workspaces, telemetry panels, dense data.", when: "Right when the name Bastion should mean something.", Component: Bastion },
     { id: "v19", name: "Dense Pro", pitch: "JetBrains density: tool windows on every edge, everything visible at once.", when: "Right on a big screen for long sessions.", Component: DensePro },
     { id: "v20", name: "Canvas", pitch: "A spatial board: chats, files and terminals are cards with links between them.", when: "Right when you think visually.", Component: Canvas },
 ];

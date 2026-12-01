@@ -4,7 +4,7 @@
 //! manager (`chats.rs`) calls each function below at the same moment as
 //! its Codex twin, for a chat whose agent entry has the kind `ACP`; round 2
 //! of E60 filled the bodies with the ACP conversation of
-//! `pitwall_agent::acp::process` (round 1), with no change to `chats.rs` or
+//! `bastion_agent::acp::process` (round 1), with no change to `chats.rs` or
 //! `start.rs`. The fix round of 16 Nov added two calls in `chats.rs`:
 //! `acp_answer_check` before the note of an answer, and
 //! `acp_before_prompt` before the head of the queue is given.
@@ -49,16 +49,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pitwall_agent::acp::process::{self, Configured, Conversation, Setup, Step, Waits};
-use pitwall_agent::acp::wire::{self, Block, OpencodeConfig};
-use pitwall_agent::claude::driver::AgentProcess;
-use pitwall_agent::tools::Family;
-use pitwall_agent::{Source, rpc};
-use pitwall_core::EngineError;
-use pitwall_core::limits::APPROVAL_CHOICES_MAX;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::prompt_block::Block as PromptBlock;
-use pitwall_store::ProjectRow;
+use bastion_agent::acp::process::{self, Configured, Conversation, Setup, Step, Waits};
+use bastion_agent::acp::wire::{self, Block, OpencodeConfig};
+use bastion_agent::claude::driver::AgentProcess;
+use bastion_agent::tools::Family;
+use bastion_agent::{Source, rpc};
+use bastion_core::EngineError;
+use bastion_core::limits::APPROVAL_CHOICES_MAX;
+use bastion_protocol::pb;
+use bastion_protocol::pb::prompt_block::Block as PromptBlock;
+use bastion_store::ProjectRow;
 use serde_json::Value;
 
 use super::start::{AGENTS_TOO_LARGE, ToolStart};
@@ -467,7 +467,7 @@ impl Engine {
         let waits = self.agent_waits();
         let setup = Setup {
             name: agent.name.clone(),
-            version: pitwall_core::BUILD.to_string(),
+            version: bastion_core::BUILD.to_string(),
             cwd: program.cwd.to_string_lossy().into_owned(),
             mcp_servers: vec![wire::hub_server(
                 &hub_tool().to_string_lossy(),

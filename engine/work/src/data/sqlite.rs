@@ -27,14 +27,14 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     DATA_CELL_FULL_MAX_BYTES, DATA_CELL_MAX_BYTES, DATA_IDLE_CLOSE, DATA_PAGE_ROWS, DATA_QUERY_ROWS_MAX, DATA_QUERY_TIMEOUT,
     DATA_RESULT_BYTES, DATA_SCHEMA_OBJECTS_MAX, DATA_SQLITE_BUSY_TIMEOUT,
 };
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::ProjectRow;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::ProjectRow;
 use prost::Message;
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::types::{Value, ValueRef};
@@ -1028,7 +1028,7 @@ fn elapsed(started: Instant) -> u32 {
 mod tests {
     use std::path::PathBuf;
 
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::super::Runs;
     use super::*;

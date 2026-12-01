@@ -40,7 +40,7 @@ const c = {
     mute: vs.descriptionForeground,
     faint: vs["editorLineNumber.foreground"],
     selected: vs["list.inactiveSelectionBackground"],
-    attention: vs["pitwall.attention"],
+    attention: vs["bastion.attention"],
     error: vs.errorForeground,
     add: vs["editorGutter.addedBackground"],
     del: vs["editorGutter.deletedBackground"],
@@ -52,10 +52,10 @@ const cssVars = {
     "--toolbar-hover": vs["toolbar.hoverBackground"],
     "--text": vs.foreground,
     "--bright": vs["tab.activeForeground"],
-    "--primary-hover": vs["pitwall.primaryHoverBackground"],
+    "--primary-hover": vs["bastion.primaryHoverBackground"],
     "--secondary-hover": vs["button.secondaryHoverBackground"],
     "--status-hover": vs["statusBarItem.hoverBackground"],
-    "--focus": vs["pitwall.focusBorder"],
+    "--focus": vs["bastion.focusBorder"],
     "--placeholder": vs["input.placeholderForeground"],
     "--code-bg": vs["textCodeBlock.background"],
     "--match": vs["toolbar.hoverBackground"],
@@ -124,7 +124,7 @@ function Sash({ axis, value, set, min, max, invert = false, className }: { axis:
         >
             <div
                 className={`absolute opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-hover:delay-300 group-active:opacity-100 ${vertical ? "inset-y-0 left-[3px] w-[2px] -translate-x-1/2" : "inset-x-0 top-[3px] h-[2px] -translate-y-1/2"}`}
-                style={{ background: vs["pitwall.focusBorder"] }}
+                style={{ background: vs["bastion.focusBorder"] }}
             />
         </div>
     );
@@ -169,7 +169,7 @@ function Action({ label, icon, onClick }: { label: string; icon: string; onClick
 
 function Button({ children, onClick, kind = "secondary" }: { children: React.ReactNode; onClick?: () => void; kind?: "primary" | "secondary" | "ghost" }) {
     const look = {
-        primary: { className: "hover:bg-[var(--primary-hover)]", background: vs["pitwall.primaryBackground"], color: vs["pitwall.primaryForeground"] },
+        primary: { className: "hover:bg-[var(--primary-hover)]", background: vs["bastion.primaryBackground"], color: vs["bastion.primaryForeground"] },
         secondary: { className: "hover:bg-[var(--secondary-hover)]", background: vs["button.secondaryBackground"], color: vs["button.secondaryForeground"] },
         ghost: { className: "hover:bg-[var(--toolbar-hover)] hover:text-[var(--text)]", background: "transparent", color: c.mute },
     }[kind];
@@ -493,7 +493,7 @@ function Composer() {
                         onClick={send}
                         disabled={!ready}
                         className="ml-1 flex size-[26px] items-center justify-center rounded-full"
-                        style={{ background: ready ? vs["pitwall.primaryBackground"] : vs["button.secondaryBackground"], color: ready ? vs["pitwall.primaryForeground"] : c.faint }}
+                        style={{ background: ready ? vs["bastion.primaryBackground"] : vs["button.secondaryBackground"], color: ready ? vs["bastion.primaryForeground"] : c.faint }}
                         aria-label="Send"
                         title="Send (Enter)"
                     >
@@ -762,7 +762,7 @@ function ChangesBody({ syntax }: { syntax: Syntax }) {
                                 onClick={() => line.newLine && openFile(change.path, line.newLine)}
                                 title={line.newLine ? `Open at line ${line.newLine}` : undefined}
                                 className="flex w-full whitespace-pre text-left hover:brightness-125"
-                                style={{ background: line.kind === "add" ? vs["pitwall.diffInserted"] : line.kind === "del" ? vs["pitwall.diffRemoved"] : undefined }}
+                                style={{ background: line.kind === "add" ? vs["bastion.diffInserted"] : line.kind === "del" ? vs["bastion.diffRemoved"] : undefined }}
                             >
                                 <span className="w-9 shrink-0 select-none pr-2 text-right tabular-nums" style={{ color: c.faint }}>
                                     {line.oldLine ?? ""}

@@ -3,7 +3,7 @@
 //! "Volatile" of 6.3).
 //!
 //! The recorder runs the real engine on a loopback listener and drives it
-//! with `pitwall_net::client::Client`. The client gets a carrier that writes
+//! with `bastion_net::client::Client`. The client gets a carrier that writes
 //! each frame to the session: a client frame when it is written, a host
 //! frame when it is read. The other three tests read only the frozen files.
 
@@ -22,24 +22,24 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use pitwall_core::{BUILD, limits};
-use pitwall_net::carrier::{CarrierError, CarrierRx, CarrierTx};
-use pitwall_net::client::{Client, Credentials, Incoming, WsClientRx, WsClientTx, dial_ws};
-use pitwall_net::conn::Host;
-use pitwall_net::devices::DeviceStore;
-use pitwall_net::ws::{self, PeerIdentity};
-use pitwall_protocol::PROTOCOL_VERSION;
-use pitwall_protocol::frame::{FLAG_SNAPSHOT, KIND_MESSAGE, TerminalHeader};
-use pitwall_protocol::ids::{StreamName, is_valid_id, new_id};
-use pitwall_protocol::message::{ClientFrame, HostFrame, decode_client, decode_host, encode_client};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event as HostChange;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::resume_reset::State as ResetState;
+use bastion_core::{BUILD, limits};
+use bastion_net::carrier::{CarrierError, CarrierRx, CarrierTx};
+use bastion_net::client::{Client, Credentials, Incoming, WsClientRx, WsClientTx, dial_ws};
+use bastion_net::conn::Host;
+use bastion_net::devices::DeviceStore;
+use bastion_net::ws::{self, PeerIdentity};
+use bastion_protocol::PROTOCOL_VERSION;
+use bastion_protocol::frame::{FLAG_SNAPSHOT, KIND_MESSAGE, TerminalHeader};
+use bastion_protocol::ids::{StreamName, is_valid_id, new_id};
+use bastion_protocol::message::{ClientFrame, HostFrame, decode_client, decode_host, encode_client};
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event as HostChange;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::resume_reset::State as ResetState;
 use prost::bytes::Bytes;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -50,7 +50,7 @@ use tokio::sync::watch;
 const FROZEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/protocol/v1");
 
 /// The schema of this commit, copied byte for byte into the frozen folder.
-const PROTO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../proto/pitwall/v1/pitwall.proto");
+const PROTO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../proto/bastion/v1/bastion.proto");
 
 /// The folder of the repository, for `git rev-parse HEAD`.
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -60,10 +60,10 @@ const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const RECORD_CLAUDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/record_claude.rs");
 
 /// The SHA-256 of the three frozen files. They never change again.
-const PROTO_SHA256: &str = "0d6b1c4e505a5c3a5c015e7e92c45f150c09717f856b430c9883e8034552f1f2";
-const SESSION_SHA256: &str = "f1238a5608718f5c35893c0289c167001c7617de93d038c6c64f6e09800a2f36";
-const EXPECTED_SHA256: &str = "721e506addf2fee0f5fb34f2af18e45377f87c2ae0fb7a99860ecba325040e01";
-const RECORD_CLAUDE_SHA256: &str = "ac4531efb2664ca81f588c17034b5f27418c8379788b6c4ef188a0897ea09a5f";
+const PROTO_SHA256: &str = "1ac4d92d9d53254c45bc3235fe7381c4c9a7387a49a24641d2be0a1906050156";
+const SESSION_SHA256: &str = "7a83cc3a4df85b87b49ff3e04718d661120d83d2f451329c50805d57aa70fa2b";
+const EXPECTED_SHA256: &str = "1d0717fee8c785bdeba860ac8af90d7f9e1394361c29eb5c06a96411bd8c8629";
+const RECORD_CLAUDE_SHA256: &str = "bf895557b3a9a35b8501da612e0e1e27f02dfd2edf6e7d21d7b1f10407b342ad";
 
 /// How much earlier than a limit of the host a wait of the recorder ends,
 /// so that its panic names what did not come.
@@ -80,7 +80,7 @@ const WAIT: Duration = limits::PING_TIMEOUT.saturating_sub(MARGIN);
 /// before that, so no ping reaches the recording.
 const COMMAND_WAIT: Duration = limits::PING_INTERVAL.saturating_sub(MARGIN);
 
-/// The handles of the three streams. PitwallKit takes them in this order on
+/// The handles of the three streams. BastionKit takes them in this order on
 /// each connection: `host` first, then the terminal, then the chat.
 const HOST: u16 = 1;
 const TERM: u16 = 2;
@@ -88,8 +88,8 @@ const SESSION: u16 = 3;
 
 /// What the shell prints for the input of each connection. The input echo
 /// holds the same text after `echo `, so a match starts at a line end.
-const FIRST_OUTPUT: &str = "\npitwall-v1";
-const SECOND_OUTPUT: &str = "\npitwall-v1-again";
+const FIRST_OUTPUT: &str = "\nbastion-v1";
+const SECOND_OUTPUT: &str = "\nbastion-v1-again";
 
 /// The end of the prompt of `/bin/sh`. The first input waits for it: input
 /// that comes while the shell starts can be lost, and then no output comes.
@@ -613,8 +613,8 @@ async fn record() -> Recording {
         String::from_utf8_lossy(&screen).contains(PROMPT).then_some(())
     })
     .await;
-    c.input(epoch, b"echo pitwall-v1\r").await;
-    c.wait("the output with pitwall-v1", |got| holds(got, TERM, FIRST_OUTPUT)).await;
+    c.input(epoch, b"echo bastion-v1\r").await;
+    c.wait("the output with bastion-v1", |got| holds(got, TERM, FIRST_OUTPUT)).await;
     let resize = Body::ResizeTerminal(pb::ResizeTerminal {
         terminal_id: terminal_id.clone(),
         cols: 100,
@@ -641,7 +641,7 @@ async fn record() -> Recording {
         chat_id: chat_id.clone(),
         prompt_id: new_id(),
         blocks: vec![pb::PromptBlock {
-            block: Some(pb::prompt_block::Block::Text("Write pitwall-v1 into pitwall-v1.txt.".into())),
+            block: Some(pb::prompt_block::Block::Text("Write bastion-v1 into bastion-v1.txt.".into())),
         }],
     });
     match c.command("send_prompt", send).await {
@@ -687,7 +687,7 @@ async fn record() -> Recording {
     c.close().await;
     let (terminal_at, session_at) = positions_after(&recorder.lines(), 1);
 
-    // 5. Connection 2, as PitwallKit makes it.
+    // 5. Connection 2, as BastionKit makes it.
     let mut c = Conn::open(address, &credentials, &recorder, 2).await;
     c.subscribe(HOST, StreamName::Host, None).await;
     c.subscribe(TERM, StreamName::Terminal(terminal_id.clone()), Some(terminal_at))
@@ -701,8 +701,8 @@ async fn record() -> Recording {
         .await;
     c.wait("the resume answer of the chat", |got| resume_answer(got, SESSION, session_at.epoch))
         .await;
-    c.input(epoch, b"echo pitwall-v1-again\r").await;
-    c.wait("the output with pitwall-v1-again", |got| holds(got, TERM, SECOND_OUTPUT))
+    c.input(epoch, b"echo bastion-v1-again\r").await;
+    c.wait("the output with bastion-v1-again", |got| holds(got, TERM, SECOND_OUTPUT))
         .await;
     let close = Body::CloseTerminal(pb::CloseTerminal {
         terminal_id: terminal_id.clone(),
@@ -1106,7 +1106,7 @@ async fn write_files(folder: &Path, recording: &Recording) {
         record_claude: &record_claude,
     };
     let manifest = manifest_text(PROTOCOL_VERSION, &head_commit().await, &hashes, recording.lines.len());
-    write_file(&folder.join("pitwall.proto"), &proto).await;
+    write_file(&folder.join("bastion.proto"), &proto).await;
     write_file(&folder.join("session.jsonl"), session.as_bytes()).await;
     write_file(&folder.join("expected-client.json"), expected.as_bytes()).await;
     write_file(&manifest_path, manifest.as_bytes()).await;
@@ -1420,7 +1420,7 @@ fn check_complete(lines: Vec<Line>) -> Vec<(&'static str, Vec<u64>)> {
         })
     });
     let snapshot_end = walk.output(1, reset_at, term_handle as u16, true, |bytes| bytes.len() as u64 >= snapshot_bytes);
-    let (input, handle) = walk.client(1, "the input echo pitwall-v1", |frame| input_holding(frame, "echo pitwall-v1"));
+    let (input, handle) = walk.client(1, "the input echo bastion-v1", |frame| input_holding(frame, "echo bastion-v1"));
     assert_eq!(u32::from(handle), term_handle, "the input goes to the terminal stream");
     walk.before(snapshot_end, input, "the snapshot frames");
     let output = walk.output(1, input, term_handle as u16, false, |bytes| contains(bytes, FIRST_OUTPUT));
@@ -1428,7 +1428,7 @@ fn check_complete(lines: Vec<Line>) -> Vec<(&'static str, Vec<u64>)> {
         Some((id, Body::ResizeTerminal(r))) if (r.cols, r.rows) == (100, 30) && r.terminal_id == terminal_id => Some(id.to_string()),
         _ => None,
     });
-    walk.before(output, resize, "the output with pitwall-v1");
+    walk.before(output, resize, "the output with bastion-v1");
     let (resized, outcome) = walk.host(1, resize, "the result of resize_terminal", |frame| {
         result_of(frame, &resize_id).cloned()
     });
@@ -1601,8 +1601,8 @@ fn check_complete(lines: Vec<Line>) -> Vec<(&'static str, Vec<u64>)> {
     let host_answer = walk.host(2, sub_host, "the reset of host", answer_on(host2)).0;
     let term_answer = walk.host(2, sub_term, "the resume answer of the terminal", answer_on(term2)).0;
     let chat_answer = walk.host(2, sub_chat, "the resume answer of the chat", answer_on(chat2)).0;
-    let (input, handle) = walk.client(2, "the input echo pitwall-v1-again", |frame| {
-        input_holding(frame, "echo pitwall-v1-again")
+    let (input, handle) = walk.client(2, "the input echo bastion-v1-again", |frame| {
+        input_holding(frame, "echo bastion-v1-again")
     });
     assert_eq!(u32::from(handle), term2, "the input goes to the terminal stream");
     walk.before(host_answer, input, "the reset of host");
@@ -1613,7 +1613,7 @@ fn check_complete(lines: Vec<Line>) -> Vec<(&'static str, Vec<u64>)> {
         Some((id, Body::CloseTerminal(c))) if c.terminal_id == terminal_id => Some(id.to_string()),
         _ => None,
     });
-    walk.before(output, close, "the output with pitwall-v1-again");
+    walk.before(output, close, "the output with bastion-v1-again");
     walk.host(2, close, "done of close_terminal", |frame| match result_of(frame, &close_id) {
         Some(Outcome::Done(_)) => Some(()),
         _ => None,
@@ -1711,7 +1711,7 @@ fn contiguous(walk: &Walk, handles: &[(u32, u32)]) {
 #[tokio::test(flavor = "multi_thread")]
 async fn e701_record() {
     let recording = record().await;
-    let (folder, _temp) = match std::env::var_os("PITWALL_RECORD") {
+    let (folder, _temp) = match std::env::var_os("BASTION_RECORD") {
         Some(folder) => (PathBuf::from(folder), None),
         None => {
             let temp = tempfile::Builder::new().prefix("pw-e701-").tempdir().expect("a temp folder");
@@ -1733,11 +1733,11 @@ async fn e701_record() {
 
 #[test]
 fn e701_frozen() {
-    let proto = read(&frozen("pitwall.proto"));
+    let proto = read(&frozen("bastion.proto"));
     let session = read(&frozen("session.jsonl"));
     let expected = read(&frozen("expected-client.json"));
     let record_claude = read(Path::new(RECORD_CLAUDE));
-    assert_eq!(sha256(&proto), PROTO_SHA256, "pitwall.proto changed");
+    assert_eq!(sha256(&proto), PROTO_SHA256, "bastion.proto changed");
     assert_eq!(sha256(&session), SESSION_SHA256, "session.jsonl changed");
     assert_eq!(sha256(&expected), EXPECTED_SHA256, "expected-client.json changed");
     assert_eq!(sha256(&record_claude), RECORD_CLAUDE_SHA256, "support/record_claude.rs changed");
@@ -1892,7 +1892,7 @@ mod tests {
                 conn: 1,
                 dir: Dir::Host,
                 at_ms: 0,
-                frame: pitwall_protocol::message::encode_host(&goodbye).expect("a frame"),
+                frame: bastion_protocol::message::encode_host(&goodbye).expect("a frame"),
             },
         );
         check_complete(lines);

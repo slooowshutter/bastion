@@ -1,8 +1,8 @@
-# Brief: 20 IDE designs (Pitwall)
+# Brief: 20 IDE designs (Bastion)
 
 ## What this is
 
-Marc is building his own IDE, working name **Pitwall**, because Conductor (an app that runs many AI coding agents in parallel) shuts down after Meta bought it. He wants a mix of:
+Marc is building his own IDE, working name **Bastion**, because Conductor (an app that runs many AI coding agents in parallel) shuts down after Meta bought it. He wants a mix of:
 
 - **Conductor:** workspaces listed on the left, grouped by status (In progress, In review, Done) with +/- line counts. Each workspace is one git branch and has **several chat tabs** (agent conversations). A GUI chat in the middle (never a terminal UI for agents: he hates TUIs), with a model picker and effort picker under the text box. Files, changes (diff), checks, and **terminals on the right**.
 - **VS Code / Cursor:** a real code editor. **Cmd-click a name or an import path to open its definition.** **Cmd-shift-F searches every file.** Tabs of open files, breadcrumbs, go back.
@@ -19,7 +19,7 @@ We show him 20 designs on one page with a floating picker. All 20 use the **same
   - `app/test/ide/shared/ide-state.tsx`: `useIde()`, the shared state and actions. Use it for everything interactive.
   - `app/test/ide/shared/parts.tsx`: `CodeView` (themable editor body with cmd-click and hover card), `RichText` (chat text with `code`, **bold**, bullets, and file links that open the editor), `MatchText` (search hit), `useSearchInputFocus` (focus the search box on cmd-shift-F), `useChatScroll` (stick to newest message), `useDismiss` (close popovers), `baseName`, `dirName`, `compact`.
   - `app/test/ide/shared/code.ts`: `languageOf`, `definitionOf`.
-  - `app/test/ide/variants/v01-pitwall.tsx`: **the reference design, at the quality bar.** Read it to see how every feature is wired. Do not copy its look.
+  - `app/test/ide/variants/v01-bastion.tsx`: **the reference design, at the quality bar.** Read it to see how every feature is wired. Do not copy its look.
 - Fonts available as Tailwind classes: `font-inter`, `font-geist`, `font-geist-mono`, `font-jetbrains`, `font-plex-sans`, `font-plex-mono`, `font-plex-condensed`, `font-space-grotesk`, `font-instrument-serif`, `font-fira-code`, `font-manrope`, `font-dm-sans`, `font-newsreader`, `font-titillium`, `font-system` (SF Pro on a Mac), `font-sf-mono`.
 - Global CSS classes: `ide-pulse` (blinking status dot), `ide-caret` (terminal cursor), `ide-flash` (used by CodeView).
 

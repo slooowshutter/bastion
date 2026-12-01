@@ -38,12 +38,12 @@
 //! `Command` with no body answers `INVALID_ARGUMENT` in the registry. So no
 //! code of this file keeps or reads them.
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::{self, CheckpointKind, RejectCode, WorkspaceState, WorkspaceStep};
-use pitwall_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
+use bastion_core::EngineError;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::{self, CheckpointKind, RejectCode, WorkspaceState, WorkspaceStep};
+use bastion_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
 
 /// What the host does with the version range of a `hello` or a
 /// `pair_request` (CONTRACTS-7.md 2.2).
@@ -191,10 +191,13 @@ fn old_pull_request(pull_request: &mut pb::PullRequest) {
 }
 
 /// A `git:` state as a connection of `version` gets it: protocol 1 has no
-/// `uncommitted` and no `conflicts` (CONTRACTS-6.md 5.6 rule 4).
+/// `uncommitted` and no `conflicts` (CONTRACTS-6.md 5.6 rule 4), and no
+/// lines (CONTRACTS-22.md 3.1).
 pub fn rewrite_git_state(version: u32, state: &mut pb::GitState) {
     if version < 2 {
         state.uncommitted = 0;
+        state.lines_added = None;
+        state.lines_removed = None;
         if let Some(pull_request) = &mut state.pull_request {
             old_pull_request(pull_request);
         }
@@ -385,6 +388,26 @@ mod tests {
         ));
     }
 
+    /// CONTRACTS-22.md 3.1: protocol 1 gets no lines, set or not;
+    /// protocol 2 gets them as they are, 0 included.
+    #[test]
+    fn e2201_protocol_1_gets_no_lines() {
+        for lines in [Some(0), Some(26)] {
+            let state = pb::GitState {
+                ahead: 1,
+                lines_added: lines,
+                lines_removed: lines.map(|lines| lines / 2),
+                ..Default::default()
+            };
+            let mut old = state.clone();
+            rewrite_git_state(1, &mut old);
+            assert_eq!((old.lines_added, old.lines_removed, old.ahead), (None, None, 1));
+            let mut new = state.clone();
+            rewrite_git_state(2, &mut new);
+            assert_eq!(new, state);
+        }
+    }
+
     /// `ring` is a dependency for the cards of part 7; this proves it builds.
     #[test]
     fn e702_unit_ring_builds() {
@@ -503,6 +526,19 @@ mod tests {
             );
             assert!(check_command(2, &command).is_ok());
         }
+    }
+
+    #[test]
+    fn e2101_read_access_needs_protocol_2() {
+        let command = pb::Command {
+            command_id: String::new(),
+            body: Some(Body::ReadAccess(pb::ReadAccess {})),
+        };
+        assert_eq!(
+            check_command(1, &command).expect_err("version 1").code,
+            pb::ErrorCode::InvalidArgument
+        );
+        assert!(check_command(2, &command).is_ok());
     }
 
     #[test]

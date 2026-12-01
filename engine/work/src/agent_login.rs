@@ -14,9 +14,9 @@
 
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb;
-use pitwall_term::registry::OpenSpec;
+use bastion_core::EngineError;
+use bastion_protocol::pb;
+use bastion_term::registry::OpenSpec;
 
 use crate::agent_check::{agent_env, engine_env, is_found};
 use crate::engine::Engine;
@@ -34,12 +34,15 @@ use crate::engine::Engine;
 ///      `agent_check::find_program` gives, 3.4), written as a shell word.
 ///      Never a bare name that the shell would look up in its own `PATH`.
 ///   3. For the kind `CODEX`: `login`. For the kind `ACP` with the flavor
-///      `opencode` (with or without a model provider): `auth login`.
+///      `opencode` (with or without a model provider): `auth login`. With
+///      the flavor `antigravity`: `acp --login` (Google's login that works
+///      in a terminal, with a code to paste).
 /// - The names that are unset: the variables of the engine that a chat of
 ///   that kind drops (3.5). Each name of `engine_env` (the variables of the
 ///   engine, `agent_check::engine_env`) that:
 ///   - for the kind `CODEX`: starts with `CODEX_` (5.1);
-///   - for the flavor `opencode`: starts with `OPENCODE_` and is not
+///   - for the flavors `opencode` and `antigravity` (7.1 drops them for
+///     every ACP chat): starts with `OPENCODE_` and is not
 ///     `OPENCODE_CONFIG` or `OPENCODE_CONFIG_DIR` (7.1: those two name the
 ///     owner's own config and stay). A `CODEX_` name stays here, and an
 ///     `OPENCODE_` name stays for the kind `CODEX`;
@@ -57,9 +60,10 @@ use crate::engine::Engine;
 ///
 /// Pure: no I/O.
 pub fn login_line(agent: &pb::Agent, program: &Path, engine_env: &[(String, String)], terminal_env: &[(String, String)]) -> Option<String> {
-    let codex = match agent.kind() {
-        pb::AgentKind::Codex if agent.model_provider.is_none() => true,
-        pb::AgentKind::Acp if agent.flavor == "opencode" => false,
+    let (codex, login) = match agent.kind() {
+        pb::AgentKind::Codex if agent.model_provider.is_none() => (true, "login"),
+        pb::AgentKind::Acp if agent.flavor == "opencode" => (false, "auth login"),
+        pb::AgentKind::Acp if agent.flavor == "antigravity" => (false, "acp --login"),
         _ => return None,
     };
     let dropped = |name: &str| {
@@ -94,7 +98,7 @@ pub fn login_line(agent: &pb::Agent, program: &Path, engine_env: &[(String, Stri
         }
     }
     words.push(shell_word(program));
-    words.push(if codex { "login" } else { "auth login" }.to_string());
+    words.push(login.to_string());
     Some(words.join(" "))
 }
 
@@ -193,9 +197,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use pitwall_core::Paths;
-    use pitwall_store::{SharedStore, Store};
-    use pitwall_term::registry::{Registry, RegistryOptions};
+    use bastion_core::Paths;
+    use bastion_store::{SharedStore, Store};
+    use bastion_term::registry::{Registry, RegistryOptions};
 
     use super::*;
     use crate::engine::EngineOptions;
@@ -226,6 +230,23 @@ mod tests {
             login_line(&opencode, Path::new("/o/opencode"), &[], &[]).as_deref(),
             Some("/o/opencode auth login"),
             "17.3: the engine types it, as for every OpenCode entry"
+        );
+    }
+
+    #[test]
+    fn e58_login_line_of_antigravity_is_acp_login() {
+        let antigravity = entry("antigravity", pb::AgentKind::Acp, "antigravity", "Antigravity");
+        let engine = pairs(&[("OPENCODE_CONFIG_CONTENT", "{}"), ("CODEX_HOME", "/elsewhere")]);
+        assert_eq!(
+            login_line(&antigravity, Path::new("/u/.local/bin/agy"), &engine, &[]).as_deref(),
+            Some("env -u OPENCODE_CONFIG_CONTENT /u/.local/bin/agy acp --login"),
+            "the terminal login of `agy`, with the variables of an ACP chat"
+        );
+        let plain = entry("gemini", pb::AgentKind::Acp, "", "Gemini");
+        assert_eq!(
+            login_line(&plain, Path::new("/g"), &engine, &[]),
+            None,
+            "a plain ACP agent: nothing typed"
         );
     }
 
@@ -332,7 +353,7 @@ mod tests {
             let store = store.lock().expect("the store");
             let mut organization = store.first_organization().expect("an organization");
             organization.accounts.push(pb::AgentAccount {
-                account_id: pitwall_protocol::ids::new_id(),
+                account_id: bastion_protocol::ids::new_id(),
                 agent: "codex".into(),
                 name: "b".into(),
             });
@@ -366,6 +387,6 @@ mod tests {
         };
         // The folder of `b`, and the terminal's own `TERM_PROGRAM`, not one
         // of the engine.
-        assert_eq!(line, format!("{} [Pitwall]", home.join(".codex-b").display()));
+        assert_eq!(line, format!("{} [Bastion]", home.join(".codex-b").display()));
     }
 }

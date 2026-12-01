@@ -9,15 +9,15 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::{DEVICE_NAME_MAX, DEVICES_MAX};
-use pitwall_net::devices::DeviceStore;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event as HostEvent;
-use pitwall_term::registry::{Caller, DeviceSubscription, HostSubscription, Upper};
+use bastion_core::limits::{DEVICE_NAME_MAX, DEVICES_MAX};
+use bastion_net::devices::DeviceStore;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event as HostEvent;
+use bastion_term::registry::{Caller, DeviceSubscription, HostSubscription, Upper};
 use support::{P4World, PATIENCE, cli, device, local_app};
 
 fn register_body(name: &str) -> Body {
@@ -80,7 +80,7 @@ fn upserted(device_id: &str) -> impl Fn(HostEvent) -> Option<pb::DeviceTool> + '
     }
 }
 
-fn rows(w: &P4World) -> Vec<pitwall_store::DeviceToolRow> {
+fn rows(w: &P4World) -> Vec<bastion_store::DeviceToolRow> {
     w.stored(|s| s.device_tools())
 }
 

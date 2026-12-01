@@ -16,10 +16,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Weak;
 use std::time::Instant;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{PORT_BLOCK, PORT_COMMAND_MAX_CHARS, PORT_FIRST, PORT_SCAN_INTERVAL, PORTS_MAX};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::host_event::Event;
+use bastion_core::EngineError;
+use bastion_core::limits::{PORT_BLOCK, PORT_COMMAND_MAX_CHARS, PORT_FIRST, PORT_SCAN_INTERVAL, PORTS_MAX};
+use bastion_protocol::pb;
+use bastion_protocol::pb::host_event::Event;
 
 use crate::engine::{Engine, Inner};
 
@@ -315,8 +315,8 @@ pub fn targets_of(scan: &Scan, roots: &HashSet<u32>, port_base: u32, port: u16) 
 /// The scan of this system, now.
 #[cfg(target_os = "macos")]
 pub async fn scan() -> Result<Scan, EngineError> {
-    use pitwall_core::limits::PORT_SCAN_TIMEOUT;
-    use pitwall_protocol::pb::ErrorCode;
+    use bastion_core::limits::PORT_SCAN_TIMEOUT;
+    use bastion_protocol::pb::ErrorCode;
     use std::path::Path;
 
     use crate::tools;
@@ -360,7 +360,7 @@ pub async fn scan() -> Result<Scan, EngineError> {
 #[cfg(not(target_os = "macos"))]
 pub async fn scan() -> Result<Scan, EngineError> {
     let read = tokio::task::spawn_blocking(|| scan_proc(std::path::Path::new("/proc")));
-    tokio::time::timeout(pitwall_core::limits::PORT_SCAN_TIMEOUT, read)
+    tokio::time::timeout(bastion_core::limits::PORT_SCAN_TIMEOUT, read)
         .await
         .map_err(|_| EngineError::internal("the scan of the ports", "reading /proc took too long"))?
         .map_err(|error| EngineError::internal("the scan of the ports", error))?
@@ -373,7 +373,7 @@ pub async fn scan() -> Result<Scan, EngineError> {
 /// workspaces never have the same port numbers. A value that is no port
 /// number is an error, and no block is given: a start that was meant and
 /// misspelled must not fall back to the blocks of the other engine.
-pub fn port_block_start(paths: &pitwall_core::Paths) -> Result<u32, EngineError> {
+pub fn port_block_start(paths: &bastion_core::Paths) -> Result<u32, EngineError> {
     let raw = match std::fs::read(paths.settings_file()) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(PORT_FIRST),

@@ -2,7 +2,7 @@
 Status: merged (into the lead branch, 17 Nov 2026)
 Part: 8   Writer: Opus (lead step)   Needs: S8a
 
-Done: the skeleton files of every card with `not_built` bodies; the eight arms and the start dispatch of `engine.rs` wired to them; `deploy/machine.sh` (4.3); the clap entries of `pitwall machine`; 28 cards in `tasks/` (E801a to E810, A801 to A808, I801, I802); their failing acceptance tests; `tasks/xfail.txt`.
+Done: the skeleton files of every card with `not_built` bodies; the eight arms and the start dispatch of `engine.rs` wired to them; `deploy/machine.sh` (4.3); the clap entries of `bastion machine`; 28 cards in `tasks/` (E801a to E810, A801 to A808, I801, I802); their failing acceptance tests; `tasks/xfail.txt`.
 
 Gate: every step passed with the 25 new cards left out (1,281 s), but "migration files only add", which needs a `main` branch the clone lacked; run by the lead against main (`19f36171`): exit 0.
 

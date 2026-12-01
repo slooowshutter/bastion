@@ -1,6 +1,6 @@
-# Pitwall: contract of Search (the v11 port)
+# Bastion: contract of Search (the v11 port)
 
-Date: 18 Nov 2026, first version, by the lead of the v11 port (PR #64). Search is the panel `search` of the web's dock (`testing-ui/app/variants/v11-graphite-dock.tsx`, `SearchPanel`; `testing-ui/app/shared/code.ts`, `searchProject`; picture `testing-ui/shots/v11-search.png`): one field, every line of the workspace that holds the text, grouped by file, a click opens the line. This file and `proto/pitwall/v1/pitwall.proto` are its contracts. They rank as `CONTRACTS.md` to `CONTRACTS-8.md` do, and every rule of those files still holds. Only the lead changes this file.
+Date: 18 Nov 2026, first version, by the lead of the v11 port (PR #64). Search is the panel `search` of the web's dock (`testing-ui/app/variants/v11-graphite-dock.tsx`, `SearchPanel`; `testing-ui/app/shared/code.ts`, `searchProject`; picture `testing-ui/shots/v11-search.png`): one field, every line of the workspace that holds the text, grouped by file, a click opens the line. This file and `proto/bastion/v1/bastion.proto` are its contracts. They rank as `CONTRACTS.md` to `CONTRACTS-8.md` do, and every rule of those files still holds. Only the lead changes this file.
 
 The protocol rules come from part 8's lead (18 Nov): take the next free arms (`Command` 98, `CommandResult` 65), add them at the end of their `oneof`, add only to protocol 2 (CONTRACTS-7.md 6.5), give the version table its row (CONTRACTS-7.md 2.4, `engine/net/src/version.rs`), and pull main right before the PR.
 
@@ -64,7 +64,7 @@ The Mac app on a host of version 1: the Search tab shows "Update Bastion on <hos
 
 ## 5. Numbers
 
-The lead writes each in `engine/core/src/limits.rs` and `apple/PitwallKit/Sources/PitwallKit/Limits.swift` (AGENTS.md rule 8), through card E901.
+The lead writes each in `engine/core/src/limits.rs` and `apple/BastionKit/Sources/BastionKit/Limits.swift` (AGENTS.md rule 8), through card E901.
 
 | Name | Value | What |
 |---|---|---|
@@ -82,8 +82,8 @@ The lead writes each in `engine/core/src/limits.rs` and `apple/PitwallKit/Source
 
 | Card | What | Writer |
 |---|---|---|
-| E901 | The schema (arms 98 and 65 and their messages), the numbers of section 5 in both files, the row of section 3 in `version.rs`, `is_stored` (no) and `beside` (yes), the command in the engine by section 2, `pitwall.pb.swift` made again, and the tests `e901_` | Opus |
-| A923 | `Connection.searchFiles` in PitwallKit, the Search tab by section 4, ⇧⌘F, the command of the bar, the tests `a923_` | Opus |
+| E901 | The schema (arms 98 and 65 and their messages), the numbers of section 5 in both files, the row of section 3 in `version.rs`, `is_stored` (no) and `beside` (yes), the command in the engine by section 2, `bastion.pb.swift` made again, and the tests `e901_` | Opus |
+| A923 | `Connection.searchFiles` in BastionKit, the Search tab by section 4, ⇧⌘F, the command of the bar, the tests `a923_` | Opus |
 
 ## 7. Decisions of the lead
 

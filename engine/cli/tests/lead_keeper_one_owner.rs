@@ -7,11 +7,11 @@
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use pitwall_core::Paths;
-use pitwall_core::limits::ENGINE_LOG_BYTES;
-use pitwall_term::keeper::KeeperClient;
+use bastion_core::Paths;
+use bastion_core::limits::ENGINE_LOG_BYTES;
+use bastion_term::keeper::KeeperClient;
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_pitwalld");
+const ENGINE: &str = env!("CARGO_BIN_EXE_bastiond");
 
 fn start(root: &std::path::Path) -> Child {
     Command::new(ENGINE)
@@ -21,7 +21,7 @@ fn start(root: &std::path::Path) -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("pitwalld starts")
+        .expect("bastiond starts")
 }
 
 /// A new connection to the socket of the root, and its answer to `list`.
@@ -85,7 +85,7 @@ async fn lead_keepers_that_start_at_once_leave_one_owner_and_its_socket() {
             let lost = keeper.wait_with_output().expect("the output of a Keeper that lost");
             let said = String::from_utf8_lossy(&lost.stderr);
             assert_eq!(lost.status.code(), Some(1), "round {round}: {said}");
-            assert!(said.starts_with("pitwalld: another Keeper runs on "), "round {round}: {said}");
+            assert!(said.starts_with("bastiond: another Keeper runs on "), "round {round}: {said}");
         }
 
         // Every loser has ended, and the socket still takes new connections:

@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
-use pitwall_agent::claude::inventory::{Answer, control_request, control_response};
-use pitwall_core::limits::INVENTORY_SESSIONS_MAX;
+use bastion_agent::claude::driver::{AgentProcess, Output, Spec};
+use bastion_agent::claude::inventory::{Answer, control_request, control_response};
+use bastion_core::limits::INVENTORY_SESSIONS_MAX;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 

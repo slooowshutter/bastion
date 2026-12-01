@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb;
+use bastion_core::EngineError;
+use bastion_protocol::pb;
 
 /// The error of a state that does not allow the work (the code of section 6.1).
 fn precondition(message: impl Into<String>) -> EngineError {

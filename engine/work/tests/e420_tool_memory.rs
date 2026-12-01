@@ -4,10 +4,10 @@
 
 use std::collections::HashMap;
 
-use pitwall_agent::tools::{ChatToolsInput, Family, ServerFacts, offered_hub_tools};
-use pitwall_protocol::pb;
-use pitwall_store::{DeviceToolRow, McpServerRow, McpToolRow, Store, ToolStateRow};
-use pitwall_work::tool_memory::{ChatFacts, ToolMemory};
+use bastion_agent::tools::{ChatToolsInput, Family, ServerFacts, offered_hub_tools};
+use bastion_protocol::pb;
+use bastion_store::{DeviceToolRow, McpServerRow, McpToolRow, Store, ToolStateRow};
+use bastion_work::tool_memory::{ChatFacts, ToolMemory};
 
 const NOW: u64 = 1_700_000_000_000;
 

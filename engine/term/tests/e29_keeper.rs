@@ -7,8 +7,8 @@ use std::os::unix::net::UnixStream as StdStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pitwall_core::limits::{KEEPER_ID_MAX, KEEPER_MAX, KEEPER_WAIT};
-use pitwall_term::keeper::{KeeperClient, KeeperError, Status, serve};
+use bastion_core::limits::{KEEPER_ID_MAX, KEEPER_MAX, KEEPER_WAIT};
+use bastion_term::keeper::{KeeperClient, KeeperError, Status, serve};
 
 struct Fixture {
     _dir: tempfile::TempDir,

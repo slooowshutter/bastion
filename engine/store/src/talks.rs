@@ -7,9 +7,9 @@
 //! that runs has `ended_ms` 0 and `end_reason` ''; `end_reason` holds the
 //! names of 2.1 (`stopped`, `agent`, …), a `TalkPart` the enum.
 
-use pitwall_core::limits::{TALK_FIRST_LINE_MAX_BYTES, TALK_LINES_MAX, TALK_LIST_BYTES, TALK_LIST_MAX};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::TalkEndReason;
+use bastion_core::limits::{TALK_FIRST_LINE_MAX_BYTES, TALK_LINES_MAX, TALK_LIST_BYTES, TALK_LIST_MAX};
+use bastion_protocol::pb;
+use bastion_protocol::pb::TalkEndReason;
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Result, Store, StoreError};

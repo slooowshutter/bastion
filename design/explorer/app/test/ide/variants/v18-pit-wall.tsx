@@ -149,7 +149,7 @@ function TopStrip() {
             <span className="flex items-center gap-2">
                 <span className="h-4 w-[5px] -skew-x-12" style={{ background: c.red }} />
                 <span className="font-titillium text-[15px] font-black uppercase italic leading-none tracking-[0.04em]" style={{ color: c.white }}>
-                    Pitwall
+                    Bastion
                 </span>
             </span>
             <button type="button" className="flex h-7 items-center gap-2.5 rounded-[3px] border px-2 hover:bg-white/[0.05]" style={{ borderColor: c.line }}>
@@ -1056,7 +1056,7 @@ function Telemetry() {
     );
 }
 
-export default function PitWall() {
+export default function Bastion() {
     return (
         <div className="flex h-[100dvh] min-w-[1280px] flex-col overflow-hidden font-titillium antialiased" style={{ background: c.bg, color: c.text, ["--sb-thumb" as string]: "rgba(255,255,255,0.18)" }}>
             <TopStrip />

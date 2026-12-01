@@ -7,15 +7,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pitwall_core::Paths;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_store::{SharedStore, Store};
-use pitwall_term::keeper::{KeeperClient, serve};
-use pitwall_term::procinfo;
-use pitwall_term::registry::{OpenSpec, Registry, RegistryOptions};
+use bastion_core::Paths;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_store::{SharedStore, Store};
+use bastion_term::keeper::{KeeperClient, serve};
+use bastion_term::procinfo;
+use bastion_term::registry::{OpenSpec, Registry, RegistryOptions};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 

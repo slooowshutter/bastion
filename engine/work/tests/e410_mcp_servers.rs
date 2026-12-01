@@ -11,25 +11,25 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     AGENT_STDERR_LINE_MAX, MCP_COMMAND_ARG_MAX_BYTES, MCP_COMMAND_ARGS_MAX, MCP_ENV_MAX, MCP_ENV_NAME_MAX, MCP_HEADER_NAME_MAX,
     MCP_SERVER_NAME_MAX, MCP_SERVERS_MAX, MCP_STDERR_LOG_BYTES, MCP_URL_MAX_BYTES, SECRET_MAX_BYTES,
 };
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event as HostEvent;
-use pitwall_protocol::pb::{ErrorCode, McpAuth, McpServerState as State, McpTransport, ToolState};
-use pitwall_term::registry::HostSubscription;
-use pitwall_work::engine::Waits;
-use pitwall_work::mcp_servers::Retry;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event as HostEvent;
+use bastion_protocol::pb::{ErrorCode, McpAuth, McpServerState as State, McpTransport, ToolState};
+use bastion_term::registry::HostSubscription;
+use bastion_work::engine::Waits;
+use bastion_work::mcp_servers::Retry;
 use serde_json::{Value, json};
 use support::http::{HttpServer, Reply, Request, mcp_handler};
 use support::{MCP_ECHO, P4World, PATIENCE, mcp, result_text, short_waits, tools_call};
 
 /// The fixed text of 7.3.
-const CORRUPT: &str = "The secrets file of the engine does not parse. Run `pitwall doctor` on the host.";
+const CORRUPT: &str = "The secrets file of the engine does not parse. Run `bastion doctor` on the host.";
 
 async fn upsert(w: &P4World, server: &pb::McpServer) -> Result<pb::McpServer, pb::Error> {
     let body = Body::UpsertMcpServer(pb::UpsertMcpServer {
@@ -241,7 +241,7 @@ async fn e410_http_server_ready_and_listed() {
     assert_eq!(posts[0].rpc_method().as_deref(), Some("initialize"));
     assert_eq!(posts[0].header("mcp-protocol-version"), None, "not on initialize itself");
     assert_eq!(posts[0].json()["params"]["protocolVersion"], "2025-06-18");
-    assert_eq!(posts[0].json()["params"]["clientInfo"]["name"], "pitwall");
+    assert_eq!(posts[0].json()["params"]["clientInfo"]["name"], "bastion");
     for request in &posts {
         assert_eq!(request.path(), "/mcp");
         assert_eq!(request.header("content-type"), Some("application/json"));
@@ -281,7 +281,7 @@ async fn e410_upsert_checks() {
     // The name and the ID.
     bad.push(("empty name", stdio("")));
     bad.push(("long name", stdio(&"a".repeat(MCP_SERVER_NAME_MAX + 1))));
-    for name in ["Echo", "1echo", "-echo", "e_cho", "e cho", "pitwall"] {
+    for name in ["Echo", "1echo", "-echo", "e_cho", "e cho", "bastion"] {
         bad.push(("name", stdio(name)));
     }
     bad.push((
@@ -1040,7 +1040,7 @@ async fn e410_needs_login_then_finish() {
     assert_eq!(error.code, ErrorCode::FailedPrecondition as i32);
     // The flow.
     let login = begin(&w, &made.server_id, 4567).await.expect("a login");
-    assert!(pitwall_protocol::ids::is_valid_id(&login.flow_id));
+    assert!(bastion_protocol::ids::is_valid_id(&login.flow_id));
     assert!(login.authorize_url.starts_with(&site.url("/authorize?")), "{}", login.authorize_url);
     let members = query(&login.authorize_url);
     assert_eq!(member(&members, "response_type"), "code");
@@ -1326,7 +1326,7 @@ async fn e410_path_of_the_login_shell() {
     // The login shell reads the profile of the engine's home (a temp folder
     // here, never the one of the owner of this Mac), and that profile
     // prints a greeting before the `PATH` (6.2 rule 8: the marker).
-    let path = format!("/pitwall-e410/bin:{}", std::env::var("PATH").unwrap_or_default());
+    let path = format!("/bastion-e410/bin:{}", std::env::var("PATH").unwrap_or_default());
     let profile = format!("echo 'hello from the profile'\nPATH='{path}'\nexport PATH\n");
     for name in [".zprofile", ".bash_profile", ".profile"] {
         std::fs::write(w.top.join("home").join(name), &profile).expect("a profile");
@@ -1484,7 +1484,7 @@ async fn e410_login_error_logs_no_url() {
     w.wait_server(&made.server_id, State::NeedsLogin).await;
     let error = begin(&w, &made.server_id, 4567).await.expect_err("no login data");
     assert_eq!(error.code, ErrorCode::ToolFailed as i32);
-    // `pitwall_net::oauth::discover` logs its own line; the line of the engine is checked.
+    // `bastion_net::oauth::discover` logs its own line; the line of the engine is checked.
     let log = support::log_text();
     let lines: Vec<&str> = log
         .lines()

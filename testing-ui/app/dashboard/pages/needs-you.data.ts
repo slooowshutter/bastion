@@ -58,7 +58,7 @@ export type Do = Base & {
 };
 export type Item = Decide | Test | Do;
 
-export const projectOf: Record<string, string> = { fitfight: "FitFight", pitwall: "Pitwall", "voice-agent": "Voice agent", pitlane: "Pitlane", blend: "Blend" };
+export const projectOf: Record<string, string> = { fitfight: "FitFight", bastion: "Bastion", "voice-agent": "Voice agent", pitlane: "Pitlane", blend: "Blend" };
 
 // The agents that are stopped ---------------------------------------------------------------------------------------
 
@@ -168,7 +168,7 @@ export const riviera: Test = {
     id: "test-riviera",
     kind: "test",
     workspace: "ide-rebuild",
-    project: "Pitwall",
+    project: "Bastion",
     title: "Look at Riviera, the ninth design",
     waited: 96,
     cost: "The agent goes on with the next designs",
@@ -199,12 +199,12 @@ export const tasks: Do[] = [
         id: "do-record",
         kind: "do",
         workspace: null,
-        project: "Pitwall",
+        project: "Bastion",
         title: "Let the engine record the screen of Home Mac",
         waited: 190,
         cost: "No agent can film its proof on Home Mac until then",
         why: "An agent films 15 seconds of each page it changed, so you know what to expect before you open it. macOS asks you once.",
-        steps: [{ text: "On Home Mac, open System Settings, then Privacy and Security, then Screen Recording" }, { text: "Turn on Pitwall Engine" }],
+        steps: [{ text: "On Home Mac, open System Settings, then Privacy and Security, then Screen Recording" }, { text: "Turn on Bastion Engine" }],
         check: { doing: "Asking macOS if the engine may record", ok: "The engine may record the screen of Home Mac" },
     },
 ];
@@ -231,7 +231,7 @@ export const defaults: Decide[] = [
         id: "decide-design",
         kind: "decide",
         workspace: "ide-rebuild",
-        project: "Pitwall",
+        project: "Bastion",
         title: "Which design do the next ones start from?",
         waited: 34,
         cost: "With no answer it writes all 20 first",
@@ -252,12 +252,12 @@ export const defaults: Decide[] = [
         id: "decide-merge",
         kind: "decide",
         workspace: null,
-        project: "Pitwall",
+        project: "Bastion",
         title: "Does Works on a test also merge?",
         waited: 2 * 24 * 60,
         cost: "Silence means the default stands",
         from: "A decision list in docs/TODO.md",
-        question: "When you say Works on a test, does Pitwall also merge its pull request, where the ship level allows it?",
+        question: "When you say Works on a test, does Bastion also merge its pull request, where the ship level allows it?",
         options: [
             { id: "no", title: "No, it only marks the card", summary: "Merging stays with the ship level", proposed: true },
             { id: "yes", title: "Yes, it merges too", summary: "One click less for each pull request" },
@@ -267,7 +267,7 @@ export const defaults: Decide[] = [
         id: "decide-again",
         kind: "decide",
         workspace: null,
-        project: "Pitwall",
+        project: "Bastion",
         title: "After Does not work, does the agent start again at once?",
         waited: 2 * 24 * 60,
         cost: "Silence means the default stands",

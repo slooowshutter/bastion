@@ -1,39 +1,68 @@
 # XcodeGen file of the Mac app (ARCHITECTURE.md section 3). The code is in
 # the Swift package beside it. This file only wraps the program in an app
 # bundle and puts the two engine programs inside.
-#   xcodegen generate && xcodebuild -scheme Pitwall build
-name: Pitwall
+#   xcodegen generate && xcodebuild -scheme Bastion build
+# Part 25 (CONTRACTS-25.md section 4.1): Sparkle is pinned here and nowhere
+# else. Package.swift stays without it, so `swift build` and `swift test` need
+# no download, and only Sources/BastionApp/Updater.swift names it.
+name: Bastion
 options:
-  bundleIdPrefix: dev.pitwall
+  bundleIdPrefix: com.marclamy.bastion
   deploymentTarget:
     macOS: "14.0"
   createIntermediateGroups: true
 packages:
   MacApp:
     path: .
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    # A hand build is version 0 (CONTRACTS-25.md 1.4): it never updates by
+    # itself. Only the release workflow passes the number N of `mac-<N>`.
+    MARKETING_VERSION: "0"
+    CURRENT_PROJECT_VERSION: "0"
     CODE_SIGN_IDENTITY: "-"
     CODE_SIGN_STYLE: Manual
+    # The hardened runtime comes from sign-app.sh (CONTRACTS-25.md 3.1), which
+    # signs every item again with `--options runtime`. Xcode's ad-hoc
+    # signature stays without it: with it, library validation refuses every
+    # library of the bundle (Sparkle.framework, the Debug build's
+    # Bastion.debug.dylib) to a program that has no team ("different Team
+    # IDs", tried on 1 Dec 2026), and the gate's run of the bundle would crash.
     ENABLE_HARDENED_RUNTIME: NO
 targets:
-  Pitwall:
+  Bastion:
     type: application
     platform: macOS
     sources:
-      - path: Sources/PitwallApp
+      - path: Sources/BastionApp
     dependencies:
       - package: MacApp
-        product: PitwallMacUI
+        product: BastionMacUI
+      # Xcode embeds Sparkle.framework in Contents/Frameworks.
+      - package: Sparkle
+        product: Sparkle
     info:
       path: Info.plist
       properties:
         CFBundleName: Bastion
         CFBundleDisplayName: Bastion
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: "14.0"
+        # Sparkle (CONTRACTS-25.md 4.2). The feed's URL never moves (1.1).
+        SUFeedURL: https://github.com/slooowshutter/bastion/releases/download/mac-feed/appcast.xml
+        # The public EdDSA key: card I2501 puts it here (9.1 step 3). Until
+        # then Updater.swift logs that Sparkle did not start.
+        SUPublicEDKey: "oF7/8vpK42sgl4IpCIVRND37YyViNvgSabaxfXN7GFw="
+        # No question at the second start; downloads in the background and
+        # installs at quit; one look an hour, Sparkle's minimum.
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: true
+        SUScheduledCheckInterval: 3600
         NSHighResolutionCapable: true
         NSPrincipalClass: NSApplication
         # A host is reached by ws:// on the tailnet (100.64.0.0/10): Tailscale
@@ -49,9 +78,9 @@ targets:
           NSAllowsArbitraryLoads: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.mac
-        PRODUCT_NAME: Pitwall
-        # Sources/PitwallApp/AppIcon.icon (Icon Composer): the Bastion mark of
+        PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion.mac
+        PRODUCT_NAME: Bastion
+        # Sources/BastionApp/AppIcon.icon (Icon Composer): the Bastion mark of
         # design/brand on its dark tile, as the iPhone icon. actool also makes
         # the flat icon for macOS 14 and 15.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -62,19 +91,19 @@ targets:
           set -e
           bin="${SRCROOT}/../../engine/target/release"
           # Not in MacOS: on a disk that does not tell upper case from lower
-          # case, the tool `pitwall` would replace the program `Pitwall`.
+          # case, the tool `bastion` would replace the program `Bastion`.
           dest="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
           mkdir -p "$dest"
           # The certificate of deploy/signing-keychain.sh, when this Mac has
           # it, keeps macOS's privacy grants of the local engine from one
           # build to the next. Else (CI) ad-hoc.
-          keychain="$HOME/Library/Keychains/pitwall-signing.keychain-db"
-          for program in pitwalld pitwall; do
+          keychain="$HOME/Library/Keychains/bastion-signing.keychain-db"
+          for program in bastiond bastion; do
             if [ -x "$bin/$program" ]; then
               cp -f "$bin/$program" "$dest/$program"
               if [ -f "$keychain" ]; then
                 security unlock-keychain -p "" "$keychain"
-                codesign --force --sign "Pitwall Engine Signing" --identifier "dev.pitwall.$program" --timestamp=none "$dest/$program"
+                codesign --force --sign "Bastion Engine Signing" --identifier "com.marclamy.bastion.$program" --timestamp=none "$dest/$program"
               else
                 codesign --force --sign - "$dest/$program"
               fi
@@ -83,7 +112,7 @@ targets:
             fi
           done
 schemes:
-  Pitwall:
+  Bastion:
     build:
       targets:
-        Pitwall: all
+        Bastion: all

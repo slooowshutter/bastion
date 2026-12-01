@@ -1,11 +1,11 @@
 {
  "name": "hub-resume",
- "asked": "with `instructions` (one file outside the workspace) beside `permission` in OPENCODE_CONFIG_CONTENT, and the hub entry `pitwall` (a stand-in server) in `mcpServers` of `session/new`: process 1, a prompt that calls the tool `workspace_info` and says the code word of the instruction file; a `session/request_permission` is answered with `once`. Process 2: `session/resume` with the same `mcpServers`, then a prompt that asks for what the first answered. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "asked": "with `instructions` (one file outside the workspace) beside `permission` in OPENCODE_CONFIG_CONTENT, and the hub entry `bastion` (a stand-in server) in `mcpServers` of `session/new`: process 1, a prompt that calls the tool `workspace_info` and says the code word of the instruction file; a `session/request_permission` is answered with `once`. Process 2: `session/resume` with the same `mcpServers`, then a prompt that asks for what the first answered. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
  "argv": [
   "opencode",
   "acp"
  ],
- "work": "/Users/owner/pitwall-build/p5-turns/acp-hub-resume",
+ "work": "/Users/owner/bastion-build/p5-turns/acp-hub-resume",
  "ok": true,
  "failed_step": null,
  "error": null,

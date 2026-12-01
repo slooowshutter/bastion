@@ -840,7 +840,7 @@ export function TourProvider({ chapters, children }: { chapters: Chapter[]; chil
             <div ref={layer} aria-hidden={!free} className="pointer-events-none fixed inset-0 z-20 overflow-clip transition-opacity duration-700" style={{ opacity: ready ? 1 : 0 }}>
                 <div ref={plate} className="absolute left-0 top-0" style={{ background: "var(--theme-window, #161615)", boxShadow: [layoutNow?.edge, layoutNow?.shadow ?? "0 40px 120px -30px rgba(0,0,0,0.75)"].filter(Boolean).join(", ") }} data-tour-plate />
                 <div ref={world} className="absolute left-0 top-0 origin-top-left" style={{ width: APP.w, height: APP.h }}>
-                    <iframe ref={frame} src="/landing/app" title="Pitwall, live" width={APP.w} height={APP.h} className="pointer-events-auto block border-0" style={{ width: APP.w, height: APP.h, background: "var(--theme-window, #161615)" }} tabIndex={free ? 0 : -1} />
+                    <iframe ref={frame} src="/landing/app" title="Bastion, live" width={APP.w} height={APP.h} className="pointer-events-auto block border-0" style={{ width: APP.w, height: APP.h, background: "var(--theme-window, #161615)" }} tabIndex={free ? 0 : -1} />
                 </div>
                 <div ref={dim} className="absolute left-0 top-0 overflow-hidden opacity-0">
                     <div ref={hole} className="absolute left-0 top-0" style={{ boxShadow: "0 0 0 6000px var(--theme-window, #161615)" }} />

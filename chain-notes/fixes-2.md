@@ -10,7 +10,7 @@
      1. Check that the question is still pending, and take the waiter.
      2. Write "Always", if that was the answer.
      3. Record the note and hand the answer over.
-   - **10:** if the answer was taken but could not be handed over (`None`), the agent gets the reply "Pitwall could not ask the owner. The tool did not run.", and the question is closed if it is still pending. `Ended` now means only a real end of the call.
+   - **10:** if the answer was taken but could not be handed over (`None`), the agent gets the reply "Bastion could not ask the owner. The tool did not run.", and the question is closed if it is still pending. `Ended` now means only a real end of the call.
    - **11:** the `select!` in `ask` is `biased`, and `guard.ended()` comes first. After `Asked::Run`, `hub_call_steps` checks the new `CallGuard::is_ended()`; if the call ended, the tool does not run.
    - **2:** `ask` already waited for the answer when the timer lost the waiter. That is kept.
 2. **Placement**
@@ -53,7 +53,7 @@ Each of these fails on the old code; I checked by putting the old code back:
 ok    cargo fmt                            1s
 ok    cargo clippy                         0s
 ok    cargo test                         624s
-ok    conformance on pitwalld             50s
+ok    conformance on bastiond             50s
 skip  rust licenses: cargo-deny is a tool of the lead
 --- gate: 676s, left out: E417 E418 E419
 GATE PASSED

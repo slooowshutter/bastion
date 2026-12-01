@@ -2,10 +2,10 @@
 
 Checked: commit 4b226828 (the builder), against `tasks/E809a.md`, `CONTRACTS-8.md` 7.7 to 7.11, 8.5 and 11 of the folder, and `AGENTS.md`. The later commits (2f1a4b7f, d2e0cd63) are the lead's.
 
-Commands, in `/Users/marclamy/pitwall-build/p8/E809a/engine`:
+Commands, in `/Users/marclamy/bastion-build/p8/E809a/engine`:
 
-- `cargo test -p pitwall-work --test e809a_move_finish`: `test result: ok. 13 passed; 0 failed` (the 12 of the card and `e809a_opencode_session_id_cleared`).
-- `cargo test -p pitwall-work e809a_`: the 15 unit tests of `move_finish::tests` pass (`ok. 15 passed`), and the 13 above. I ran this one twice by mistake: the second run was only to count the results, with the same build.
+- `cargo test -p bastion-work --test e809a_move_finish`: `test result: ok. 13 passed; 0 failed` (the 12 of the card and `e809a_opencode_session_id_cleared`).
+- `cargo test -p bastion-work e809a_`: the 15 unit tests of `move_finish::tests` pass (`ok. 15 passed`), and the 13 above. I ran this one twice by mistake: the second run was only to count the results, with the same build.
 - One git experiment, in a folder under `/tmp` that my command made and then removed (finding 3).
 
 Counts: 0 blockers, 2 majors, 6 minors.
@@ -40,7 +40,7 @@ Smallest fix, here (about 3 lines plus one unit test): refuse as `DAMAGED` unles
 
 `engine/work/src/move_finish.rs:790`.
 
-Evidence: the organization's gitconfig includes `~/.config/git/config` and `~/.gitconfig` (`logins.rs:31-35`), and the repository's own `.git/config` applies as well. I tested this in a temp repo. `git -c fetch.prune=true fetch --no-tags <bundle> '+refs/pitwall/cp/X/*:refs/pitwall/cp/X/*'` printed `- [deleted] (none) -> refs/pitwall/cp/X/old` and `-> refs/pitwall/cp/X/1-index`: every ref of the workspace's checkpoint namespace that the package lacks is deleted. On a move back to a host that holds the workspace as `MOVED` (D7), those are the old copy's refs, and they go before step 6 takes its checkpoint. With `--no-prune` the refs stayed (tested). `fetch.pruneTags` did not reach tags for a bundle path (tested).
+Evidence: the organization's gitconfig includes `~/.config/git/config` and `~/.gitconfig` (`logins.rs:31-35`), and the repository's own `.git/config` applies as well. I tested this in a temp repo. `git -c fetch.prune=true fetch --no-tags <bundle> '+refs/bastion/cp/X/*:refs/bastion/cp/X/*'` printed `- [deleted] (none) -> refs/bastion/cp/X/old` and `-> refs/bastion/cp/X/1-index`: every ref of the workspace's checkpoint namespace that the package lacks is deleted. On a move back to a host that holds the workspace as `MOVED` (D7), those are the old copy's refs, and they go before step 6 takes its checkpoint. With `--no-prune` the refs stayed (tested). `fetch.pruneTags` did not reach tags for a bundle path (tested).
 
 Smallest fix: add `--no-prune` to the `fetch` vector.
 
@@ -61,7 +61,7 @@ Smallest fix: in step 4, refuse with the `BRANCH` base-branch text of 7.7 when `
 
 `engine/work/src/move_finish.rs:602-629` (`made_before`).
 
-Evidence: the card says "Store the project ID in the `move` row the moment step 3 makes the project". `pitwall_store::moves` has no call for it (only `insert_move`, `set_move_manifest` and `end_move`), and the store is not under "You may change". So the builder finds the project again by what step 3 makes: a project of kind `GIT` in the folder of the clone or the bundle, made after the move opened, with no origin in the bundle case. The resend works (`e809a_resend_after_step_4`). The side effect: a project that something else made in that folder after the move opened is taken silently, without the lack `PROJECT` and the picker. That could be another open move of a project with the same name and no origin, or the owner. Nothing is lost: the branch check of step 4 still holds.
+Evidence: the card says "Store the project ID in the `move` row the moment step 3 makes the project". `bastion_store::moves` has no call for it (only `insert_move`, `set_move_manifest` and `end_move`), and the store is not under "You may change". So the builder finds the project again by what step 3 makes: a project of kind `GIT` in the folder of the clone or the bundle, made after the move opened, with no origin in the bundle case. The resend works (`e809a_resend_after_step_4`). The side effect: a project that something else made in that folder after the move opened is taken silently, without the lack `PROJECT` and the picker. That could be another open move of a project with the same name and no origin, or the owner. Nothing is lost: the branch check of step 4 still holds.
 
 Smallest fix: accept it as is. Or a shared change adds `set_move_project(move_id, project_id)`, step 3 calls it, and `made_before` goes. AGENTS rule 2 asked the builder to stop here; the report says what it did instead.
 
@@ -111,7 +111,7 @@ Smallest fix: the lead accepts the addition, or moves the test into `move_finish
   - a session ID of another workspace, ignoring case.
 
   Each check has its own unit test, and that test fails without its check.
-- Git commands take only checked values: branches through `check-ref-format`, IDs, hex commits, `--branch=<base>`, and `--` before the clone paths. Fetch destinations are only `refs/pitwall/cp/<id>/*` and `refs/pitwall/move/<move_id>/head`, and git drops destination names that are not valid refs. No fetch writes `refs/heads/`. The branch check lists all of `refs/heads/`, compares names without case, and gives full ref names to `merge-base --is-ancestor`.
+- Git commands take only checked values: branches through `check-ref-format`, IDs, hex commits, `--branch=<base>`, and `--` before the clone paths. Fetch destinations are only `refs/bastion/cp/<id>/*` and `refs/bastion/move/<move_id>/head`, and git drops destination names that are not valid refs. No fetch writes `refs/heads/`. The branch check lists all of `refs/heads/`, compares names without case, and gives full ref names to `merge-base --is-ancestor`.
 - The head is taken from the bundle only when `list-heads` names the branch. Otherwise it is `update-ref` to `head_commit` after `cat-file -e`, with at most one `git fetch origin`. Either way a head that is not `head_commit` is `DAMAGED`.
 - The order holds:
   - the intent step is written before each step;

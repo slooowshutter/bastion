@@ -10,22 +10,23 @@
 //! No value of `env` is ever written to a log or to the text of an error:
 //! an error names the variable, never its value.
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     AGENT_ARG_MAX_BYTES, AGENT_ARGS_MAX, AGENT_ENTRY_MAX_BYTES, AGENT_ENV_MAX, AGENT_ENV_NAME_MAX, AGENT_ENV_VALUE_MAX_BYTES, AGENT_ID_MAX,
     AGENT_MODELS_MAX, AGENT_NAME_MAX, AGENTS_MAX, EVENT_NAME_MAX_BYTES,
 };
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use prost::Message;
 use rusqlite::OptionalExtension;
 
 use crate::{Result, Store, StoreError};
 
-/// The three entries of 3.2, in this order: (`agent_id`, kind, flavor,
+/// The four entries of 3.2, in this order: (`agent_id`, kind, flavor,
 /// `command`, name). Each host has them, and none can be removed.
-pub const BUILT_IN: [(&str, pb::AgentKind, &str, &[&str], &str); 3] = [
+pub const BUILT_IN: [(&str, pb::AgentKind, &str, &[&str], &str); 4] = [
     ("claude", pb::AgentKind::Claude, "", &["claude"], "Claude Code"),
     ("codex", pb::AgentKind::Codex, "", &["codex"], "Codex"),
     ("opencode", pb::AgentKind::Acp, "opencode", &["opencode", "acp"], "OpenCode"),
+    ("antigravity", pb::AgentKind::Acp, "antigravity", &["agy", "acp"], "Antigravity"),
 ];
 
 /// The starts of the names of variables that the engine sets itself or
@@ -35,13 +36,13 @@ pub const BUILT_IN: [(&str, pb::AgentKind, &str, &[&str], &str); 3] = [
 /// and `OPENCODE_CONFIG` itself (which would load a workspace file that
 /// 5.10 never checks), `XDG_` holds `XDG_CONFIG_HOME` and `XDG_DATA_HOME`
 /// (the config and the data folders of OpenCode).
-pub const ENGINE_VARIABLE_PREFIXES: [&str; 5] = ["CODEX_", "CLAUDE_CONFIG", "OPENCODE_CONFIG", "PITWALL_", "XDG_"];
+pub const ENGINE_VARIABLE_PREFIXES: [&str; 5] = ["CODEX_", "CLAUDE_CONFIG", "OPENCODE_CONFIG", "BASTION_", "XDG_"];
 
 /// The whole names of variables that are refused for the same reason
 /// (3.1): `HOME` moves every config folder of an agent.
 pub const ENGINE_VARIABLE_NAMES: [&str; 1] = ["HOME"];
 
-/// The three built-in entries of `BUILT_IN` as `Agent` messages, in their
+/// The built-in entries of `BUILT_IN` as `Agent` messages, in their
 /// order: no `env`, no model provider, `built_in` true.
 pub fn built_in_agents() -> Vec<pb::Agent> {
     BUILT_IN
@@ -199,15 +200,15 @@ pub fn provider_ok(provider: &str) -> bool {
 ///    `PASSWORD`, compared with no case (`API_KEY`, `github_token`,
 ///    `MyPassword`), is refused. A name that starts with one of
 ///    `ENGINE_VARIABLE_PREFIXES` (`CODEX_`, `CLAUDE_CONFIG`,
-///    `OPENCODE_CONFIG`, `PITWALL_`, `XDG_`; so `OPENCODE_CONFIG` itself,
-///    `XDG_DATA_HOME` and `PITWALL_` alone too), or that is one of
+///    `OPENCODE_CONFIG`, `BASTION_`, `XDG_`; so `OPENCODE_CONFIG` itself,
+///    `XDG_DATA_HOME` and `BASTION_` alone too), or that is one of
 ///    `ENGINE_VARIABLE_NAMES` (`HOME`), is refused (3.1, the names that the
 ///    engine sets itself or that move an agent's config). These are
 ///    compared with their case as written here: `codex_home` and
 ///    `xdg_data_home` are names that no program reads, and are allowed. A value has at most
 ///    `AGENT_ENV_VALUE_MAX_BYTES` bytes and does not start with `/` or
 ///    `~`. Two variables with the same name are refused (3.1).
-/// 6. `flavor`: empty, or `opencode` with the kind `ACP`.
+/// 6. `flavor`: empty, or `opencode` or `antigravity` with the kind `ACP`.
 /// 7. `model_provider`, when it is set: only for the kind `CODEX`, or the
 ///    kind `ACP` with the flavor `opencode`. `provider` is 1 to
 ///    `AGENT_ID_MAX` characters, each an ASCII letter, an ASCII digit, `_`,
@@ -306,8 +307,10 @@ pub fn check_entry(agent: &pb::Agent) -> Result<()> {
     }
 
     // 6. flavor
-    if !agent.flavor.is_empty() && !(agent.flavor == "opencode" && kind == pb::AgentKind::Acp) {
-        return Err(StoreError::Invalid("the flavor is empty, or opencode for the kind ACP".into()));
+    if !agent.flavor.is_empty() && !(matches!(agent.flavor.as_str(), "opencode" | "antigravity") && kind == pb::AgentKind::Acp) {
+        return Err(StoreError::Invalid(
+            "the flavor is empty, or opencode or antigravity for the kind ACP".into(),
+        ));
     }
 
     // 7. model_provider
@@ -654,7 +657,7 @@ mod tests {
         store.remove_agent("gemini").expect("remove the middle");
         store.upsert_agent(&entry("last"), 4).expect("a new entry");
         let ids: Vec<String> = store.agents().expect("read").into_iter().map(|agent| agent.agent_id).collect();
-        assert_eq!(ids, ["claude", "codex", "opencode", "other", "last"]);
+        assert_eq!(ids, ["claude", "codex", "opencode", "antigravity", "other", "last"]);
     }
 
     #[test]

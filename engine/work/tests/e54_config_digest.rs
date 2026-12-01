@@ -1,8 +1,8 @@
 //! Acceptance tests of card E54: the digest of the project's own config of
 //! an agent (CONTRACTS-5.md 5.10 rule 6), at its limits.
 
-use pitwall_core::limits::{PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_TOTAL_MAX_BYTES};
-use pitwall_work::config_digest::{ConfigEntry, EntryKind, project_config_digest};
+use bastion_core::limits::{PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_TOTAL_MAX_BYTES};
+use bastion_work::config_digest::{ConfigEntry, EntryKind, project_config_digest};
 use sha2::{Digest, Sha256};
 
 fn hex(bytes: &[u8]) -> String {

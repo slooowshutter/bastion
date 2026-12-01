@@ -8,10 +8,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::{LostChoice, WorkspaceState};
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::{LostChoice, WorkspaceState};
 
 use super::engine_world::{EngineWorld, PATIENCE};
 use super::{git, write};
@@ -51,7 +51,7 @@ pub async fn project(w: &EngineWorld) -> pb::Project {
     std::fs::set_permissions(main.join("run.sh"), std::fs::Permissions::from_mode(0o755)).expect("mode");
     write(&main.join(".gitignore"), ".env*\n*.log\nbuild/\ncache/\nnode_modules/\n");
     write(&main.join(".env"), "SECRET=1\n");
-    write(&main.join("pitwall.json"), PROJECT_FILE);
+    write(&main.join("bastion.json"), PROJECT_FILE);
     git(&main, &["add", "."]);
     git(&main, &["commit", "-q", "-m", "settings"]);
     // Not in git: the shared folder is the owner's own.
@@ -313,7 +313,7 @@ pub fn kept(w: &EngineWorld, workspace_id: &str) -> PathBuf {
 
 /// The checkpoint refs of a workspace in the repository of the project.
 pub fn checkpoint_refs(main: &Path, workspace_id: &str) -> Vec<String> {
-    let prefix = format!("refs/pitwall/cp/{workspace_id}/");
+    let prefix = format!("refs/bastion/cp/{workspace_id}/");
     git(main, &["for-each-ref", "--format=%(refname)", &prefix])
         .lines()
         .map(str::to_string)

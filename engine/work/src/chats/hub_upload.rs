@@ -5,13 +5,13 @@
 
 use std::sync::Arc;
 
-use pitwall_agent::hub::{self, CallOutcome, HubContext, HubStep};
-use pitwall_agent::tools::{self, HubToolKind};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{HUB_MESSAGE_MAX_BYTES, PORT_BLOCK};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_term::registry::Caller;
+use bastion_agent::hub::{self, CallOutcome, HubContext, HubStep};
+use bastion_agent::tools::{self, HubToolKind};
+use bastion_core::EngineError;
+use bastion_core::limits::{HUB_MESSAGE_MAX_BYTES, PORT_BLOCK};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_term::registry::Caller;
 
 use crate::attachments;
 use crate::chats::Chat;
@@ -111,7 +111,7 @@ impl Engine {
         })
     }
 
-    /// The `pitwall mcp` connection of `caller` ended (5.3, rule 4 of the
+    /// The `bastion mcp` connection of `caller` ended (5.3, rule 4 of the
     /// end): every call of it ends.
     pub(crate) fn hub_connection_closed(&self, caller: &Caller) {
         self.inner.hub_calls.end_connection(caller.connection);
@@ -128,7 +128,7 @@ impl Engine {
         let workspace = self.workspace(&chat.workspace_id)?;
         let project = self.project(&workspace.project_id)?;
         let context = HubContext {
-            engine_build: pitwall_core::BUILD.to_string(),
+            engine_build: bastion_core::BUILD.to_string(),
             project: project.name.clone(),
             host: rustix::system::uname().nodename().to_string_lossy().into_owned(),
             folder: workspace_folder(self.paths(), &project, &workspace).to_string_lossy().into_owned(),

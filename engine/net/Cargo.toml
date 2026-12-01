@@ -1,5 +1,5 @@
 [package]
-name = "pitwall-net"
+name = "bastion-net"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,10 +11,10 @@ workspace = true
 
 [dependencies]
 # E407 implements `McpTransport` of the agent crate (CONTRACTS-4.md 21.2).
-pitwall-agent.workspace = true
-pitwall-core.workspace = true
-pitwall-protocol.workspace = true
-pitwall-term.workspace = true
+bastion-agent.workspace = true
+bastion-core.workspace = true
+bastion-protocol.workspace = true
+bastion-term.workspace = true
 axum.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -42,5 +42,5 @@ tokio-tungstenite.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-pitwall-store.workspace = true
+bastion-store.workspace = true
 tempfile.workspace = true

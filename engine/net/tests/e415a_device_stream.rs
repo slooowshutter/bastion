@@ -8,15 +8,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pitwall_core::{EngineError, Paths};
-use pitwall_net::client::{Client, Credentials, Incoming};
-use pitwall_net::conn::{self, Host, Via};
-use pitwall_net::devices::DeviceStore;
-use pitwall_net::local::LocalListener;
-use pitwall_protocol::ids::{StreamName, new_id};
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self, ErrorCode};
-use pitwall_term::registry::{Caller, DeviceSubscription, Registry, RegistryOptions, Upper};
+use bastion_core::{EngineError, Paths};
+use bastion_net::client::{Client, Credentials, Incoming};
+use bastion_net::conn::{self, Host, Via};
+use bastion_net::devices::DeviceStore;
+use bastion_net::local::LocalListener;
+use bastion_protocol::ids::{StreamName, new_id};
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self, ErrorCode};
+use bastion_term::registry::{Caller, DeviceSubscription, Registry, RegistryOptions, Upper};
 use tokio::sync::{mpsc, watch};
 
 const PATIENCE: Duration = Duration::from_secs(40);
@@ -122,7 +122,7 @@ impl TestHost {
         let (stopping, stopped) = watch::channel(false);
         let host = Host {
             name: "Test Host".into(),
-            build: pitwall_core::BUILD.into(),
+            build: bastion_core::BUILD.into(),
             devices,
             registry,
             stopping: stopped,
@@ -137,7 +137,7 @@ impl TestHost {
         let credentials = Credentials {
             device_id,
             token,
-            build: pitwall_core::BUILD.into(),
+            build: bastion_core::BUILD.into(),
         };
         let client = Client::connect_local(&paths.socket(), &credentials).await.expect("connect");
         TestHost { _dir: dir, device, client }

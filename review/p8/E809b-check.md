@@ -2,10 +2,10 @@
 
 Checked: commit 3ef69c9c (the builder; only `engine/work/src/move_build.rs`, +1055 −7), against `tasks/E809b.md` and its Traps, `CONTRACTS-8.md` 7.8 steps 6 to 14, 7.10, 7.11, 8.1 to 8.5 and 11 of the folder, and `AGENTS.md`.
 
-Commands, in `/Users/marclamy/pitwall-build/p8/E809b/engine`, each once, in the foreground:
+Commands, in `/Users/marclamy/bastion-build/p8/E809b/engine`, each once, in the foreground:
 
-- `cargo test -p pitwall-work --test e809b_move_build`: `test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.51s`
-- `cargo test -p pitwall-work e809b_`: the lib unit tests `ok. 11 passed; 0 failed; ... 488 filtered out`, then the 9 above `ok. 9 passed; 0 failed`.
+- `cargo test -p bastion-work --test e809b_move_build`: `test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.51s`
+- `cargo test -p bastion-work e809b_`: the lib unit tests `ok. 11 passed; 0 failed; ... 488 filtered out`, then the 9 above `ok. 9 passed; 0 failed`.
 
 No gate, no ssh, nothing edited. The E809a tests were not run (not in my allowance).
 
@@ -53,7 +53,7 @@ Smallest fix: in `killed_after`, give the workspace one `claude` chat with a jou
 
 `engine/work/src/move_build.rs:470-479` (`write_checkpoint`).
 
-Evidence: a row here with the same number and other content is kept, with only a `warn`. Step 4 fetched `+refs/pitwall/cp/<id>/*:refs/pitwall/cp/<id>/*` with force, so the ref of that number now holds the package's commit, and the row names a commit that no ref holds (`git gc` may drop it). Only a broken package can cause this: checkpoint rows are never deleted (the only `DELETE FROM checkpoint`-like path is the whole workspace), a `MOVED` old copy makes none, and 7.11 step 2 puts step 6's number above `checkpoint_max`.
+Evidence: a row here with the same number and other content is kept, with only a `warn`. Step 4 fetched `+refs/bastion/cp/<id>/*:refs/bastion/cp/<id>/*` with force, so the ref of that number now holds the package's commit, and the row names a commit that no ref holds (`git gc` may drop it). Only a broken package can cause this: checkpoint rows are never deleted (the only `DELETE FROM checkpoint`-like path is the whole workspace), a `MOVED` old copy makes none, and 7.11 step 2 puts step 6's number above `checkpoint_max`.
 
 Smallest fix: keep the row when it is the `BEFORE_MOVE_IN` of step 6. Refuse any other differing row with `damaged(...)`. The unit test `e809b_step_8_replaces_chat_rows_and_drops_turns` still passes, because its row 3 here is `BEFORE_MOVE_IN`.
 

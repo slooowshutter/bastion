@@ -13,13 +13,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
-use pitwall_agent::Source;
-use pitwall_agent::notes;
-use pitwall_core::EngineError;
-use pitwall_core::limits::TOOL_TIMEOUT;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_agent::Source;
+use bastion_agent::notes;
+use bastion_core::EngineError;
+use bastion_core::limits::TOOL_TIMEOUT;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 
 use super::{Chat, State};
 use crate::engine::{Engine, failed, now_ms, workspace_folder};

@@ -14,12 +14,12 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{MOVE_PACKAGE_MAX_BYTES, MOVE_ROWS_MAX_BYTES, REBUILD_FOLDERS};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, LostWhy};
-use pitwall_store::{ChatRow, MoveRow, ProjectRow};
+use bastion_core::EngineError;
+use bastion_core::limits::{MOVE_PACKAGE_MAX_BYTES, MOVE_ROWS_MAX_BYTES, REBUILD_FOLDERS};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, LostWhy};
+use bastion_store::{ChatRow, MoveRow, ProjectRow};
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -191,7 +191,7 @@ pub async fn make_package(engine: &Engine, request: &PackageRequest) -> Result<p
 /// - `repo.bundle`: `git bundle create <file> --stdin` in the main folder,
 ///   with the environment of the project, fed revisions only:
 ///   `refs/heads/<branch>`; every ref that `git for-each-ref
-///   --format=%(refname) refs/pitwall/cp/<workspace_id>/` lists; with no
+///   --format=%(refname) refs/bastion/cp/<workspace_id>/` lists; with no
 ///   origin or with `full_bundle`, `refs/heads/<base branch>` when it
 ///   exists; else one line `^<object>` for each object name of `git
 ///   for-each-ref --format=%(objectname) refs/remotes/origin/`. When git
@@ -439,7 +439,7 @@ async fn bundle(
     let mut revisions = vec![format!("refs/heads/{}", workspace.branch)];
     // Every list goes through a pipe: a long one would pass the output
     // limit of `run`.
-    let checkpoints = format!("refs/pitwall/cp/{}/", workspace.workspace_id);
+    let checkpoints = format!("refs/bastion/cp/{}/", workspace.workspace_id);
     let listed = git_fed(tools, main, env, &["for-each-ref", "--format=%(refname)", &checkpoints], b"").await?;
     revisions.extend(String::from_utf8_lossy(&listed).lines().map(str::to_string));
     let mut not = BTreeSet::new();
@@ -775,9 +775,9 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use pitwall_protocol::ids::new_id;
-    use pitwall_protocol::pb::CheckpointKind;
-    use pitwall_store::CheckpointRow;
+    use bastion_protocol::ids::new_id;
+    use bastion_protocol::pb::CheckpointKind;
+    use bastion_store::CheckpointRow;
 
     use super::world::archive_world::{self, Work};
     use super::world::engine_world::EngineWorld;

@@ -3,7 +3,7 @@
 //!
 //! The program of the agent (`agent_paths.codex` of `state/settings.json`)
 //! is a small wrapper in the temp root. It writes each start into
-//! `starts.jsonl` (its arguments, its folder, its `CODEX_` and `PITWALL_`
+//! `starts.jsonl` (its arguments, its folder, its `CODEX_` and `BASTION_`
 //! variables, and its process ID), counts the starts of the chat processes and gives
 //! `--process <n>` to the replay agent, so the start after a restart of the
 //! engine plays process 2. A side process (5.9) plays `config-read-two`,
@@ -13,13 +13,13 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pitwall_agent::{RecordRef, Source, journal};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_term::registry::Upper;
+use bastion_agent::{RecordRef, Source, journal};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_term::registry::Upper;
 use serde_json::{Value, json};
 
 use super::engine_world::{EngineWorld, PATIENCE};
@@ -43,7 +43,7 @@ if args[:1] == ["--version"]:
 if args[:2] == ["login", "status"]:
     sys.exit(1 if os.path.exists(os.path.join(here, "logged-out")) else 0)
 chat = "features.multi_agent=false" in args
-env = {k: v for k, v in os.environ.items() if k.startswith(("CODEX_", "PITWALL_"))}
+env = {k: v for k, v in os.environ.items() if k.startswith(("CODEX_", "BASTION_"))}
 with open(os.path.join(here, "starts.jsonl"), "a") as f:
     f.write(json.dumps({"chat": chat, "argv": args, "cwd": os.getcwd(), "env": env, "pid": os.getpid()}) + "\n")
 python = sys.executable
@@ -75,7 +75,7 @@ def emit(frame):
     sys.stdout.write(json.dumps(frame) + "\n")
     sys.stdout.flush()
 def hub(status="ready"):
-    emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "pitwall", "status": status}})
+    emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "bastion", "status": status}})
 def git(*args, cwd="."):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", *args], cwd=cwd, check=True, capture_output=True)
 def released(name="release"):
@@ -193,7 +193,7 @@ for line in sys.stdin:
         if mode == "writes-hooks":
             with open(os.path.join(read("workspace-path"), ".codex", "hooks.json"), "w") as f:
                 f.write("{}\n")
-        servers = {"pitwall": {}} if mode == "pitwall-server" else {}
+        servers = {"bastion": {}} if mode == "bastion-server" else {}
         emit({"id": id_, "result": {"config": {"mcp_servers": servers}}})
     elif method == "model/list":
         with open(os.path.join(here, "sides.jsonl"), "a") as f:
@@ -512,7 +512,7 @@ impl CodexWorld {
     pub fn notes(&self, chat_id: &str, kind: &str) -> Vec<Value> {
         self.journal(chat_id)
             .into_iter()
-            .filter(|(source, note)| *source == Source::Engine && note["pitwall"] == kind)
+            .filter(|(source, note)| *source == Source::Engine && note["bastion"] == kind)
             .map(|(_, note)| note)
             .collect()
     }

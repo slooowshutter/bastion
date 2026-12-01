@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{AGENT_KILL_WAIT, AGENT_STDERR_LINE_MAX, AGENT_STOP_WAIT, JOURNAL_RECORD_MAX_BYTES, TOOL_DRAIN};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::{AGENT_KILL_WAIT, AGENT_STDERR_LINE_MAX, AGENT_STOP_WAIT, JOURNAL_RECORD_MAX_BYTES, TOOL_DRAIN};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{mpsc, watch};
@@ -531,11 +531,11 @@ mod tests {
         );
         // The hub (third version of the contract, 16.3): after the start instruction.
         spec.mcp_config = "{}".to_string();
-        spec.allowed_tools = "mcp__pitwall__workspace_info".to_string();
+        spec.allowed_tools = "mcp__bastion__workspace_info".to_string();
         assert_eq!(
             arguments(&spec)[10..].join(" "),
             "--model sonnet --effort high --append-system-prompt start --mcp-config {} \
-             --allowedTools mcp__pitwall__workspace_info --resume abc"
+             --allowedTools mcp__bastion__workspace_info --resume abc"
         );
         assert!(!args.contains(&"-p".to_string()) && !args.contains(&"--replay-user-messages".to_string()));
     }
@@ -544,13 +544,13 @@ mod tests {
     fn e413_tools_off_and_subagents_come_before_resume() {
         let mut spec = spec("");
         spec.mcp_config = "{}".to_string();
-        spec.allowed_tools = "mcp__pitwall".to_string();
+        spec.allowed_tools = "mcp__bastion".to_string();
         spec.resume = "abc".to_string();
         spec.disallowed_tools = vec!["Bash".to_string(), "WebSearch".to_string()];
         spec.agents_json = r#"{"a":{"description":"d","prompt":"p"}}"#.to_string();
         assert_eq!(
             arguments(&spec)[10..].join(" "),
-            "--append-system-prompt start --mcp-config {} --allowedTools mcp__pitwall \
+            "--append-system-prompt start --mcp-config {} --allowedTools mcp__bastion \
              --disallowedTools Bash,WebSearch --agents {\"a\":{\"description\":\"d\",\"prompt\":\"p\"}} --resume abc"
         );
         // None of them: no flag.
@@ -717,7 +717,7 @@ mod tests {
                 signal: None
             })
         );
-        assert!(started.elapsed() < pitwall_core::limits::TOOL_DRAIN + Duration::from_secs(3));
+        assert!(started.elapsed() < bastion_core::limits::TOOL_DRAIN + Duration::from_secs(3));
         // A stop after the end returns at once.
         tokio::time::timeout(Duration::from_secs(1), process.stop()).await.expect("stop");
     }

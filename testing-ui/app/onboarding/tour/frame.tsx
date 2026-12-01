@@ -241,7 +241,7 @@ export function CaptionCard({ state, at, visible, onSkip, onNext, onStart, onAga
                     <AnimatePresence mode="wait" initial={false}>
                         <motion.div key={step.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: reduce ? 0 : 0.14 }} className={end ? "px-5 pb-[18px] pt-4" : "px-[18px] pb-4 pt-[15px]"}>
                             <div className="flex items-center gap-2 text-[12.5px]" style={{ color: o.soft }}>
-                                <AgentMark seed="pitwall" size={14} tile={false} />
+                                <AgentMark seed="bastion" size={14} tile={false} />
                                 <span>{chapterName(step)}</span>
                                 <span className="ml-auto">
                                     <Progress index={index} count={count} />
@@ -435,7 +435,7 @@ function HandOffLayer({ ground, closing, joined, travel, fade }: { ground: Groun
                 <div className="absolute flex items-stretch" style={{ left: tab.x - group.x, top: tab.y - group.y, height: tab.h }}>
                     <motion.div className="flex overflow-hidden" initial={false} animate={{ width: closing ? 0 : "auto", opacity: closing ? 0 : 1, marginRight: closing ? 0 : 2 }} transition={travel}>
                         <span className="flex items-center gap-2 whitespace-nowrap pl-2.5 pr-1 text-[13px]" style={tabFace(!closing)}>
-                            <AgentMark seed="pitwall" size={15} tile={false} />
+                            <AgentMark seed="bastion" size={15} tile={false} />
                             {copy.getStarted}
                             <span className="flex size-5 items-center justify-center rounded-md" style={{ color: o.mute }}>
                                 <X size={13} strokeWidth={1.6} />

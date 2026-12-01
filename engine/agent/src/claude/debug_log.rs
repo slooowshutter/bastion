@@ -8,8 +8,8 @@
 //! a path or the free text of an error: a hook is named by its plugin or by
 //! the file name of its script, a failed server has only its error code.
 
-use pitwall_core::limits::START_CHILD_TEXT_MAX_BYTES;
-use pitwall_protocol::pb;
+use bastion_core::limits::START_CHILD_TEXT_MAX_BYTES;
+use bastion_protocol::pb;
 
 /// The step that a line of the debug file adds a child to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,7 +166,7 @@ fn child(part: Part, name: &str, status: &str, duration_ms: Option<u64>, detail:
 
 /// At most `START_CHILD_TEXT_MAX_BYTES`, cut at a character border.
 pub fn cut(text: &str) -> String {
-    pitwall_core::text::head(text, START_CHILD_TEXT_MAX_BYTES).to_string()
+    bastion_core::text::head(text, START_CHILD_TEXT_MAX_BYTES).to_string()
 }
 
 /// The whole lines of a file that grows, from the bytes read so far: a line

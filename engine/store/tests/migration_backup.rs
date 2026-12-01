@@ -3,7 +3,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use pitwall_store::{Store, StoreError};
+use bastion_store::{Store, StoreError};
 use rusqlite::Connection;
 
 const FILES: [&str; 4] = [
@@ -48,14 +48,14 @@ fn baks(dir: &Path) -> Vec<String> {
 #[test]
 fn an_old_database_leaves_a_backup_of_its_old_version() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     old_database(&path, 2);
 
     let store = Store::open(&path, 9_000).expect("open");
-    assert_eq!(store.version().expect("version"), pitwall_store::SCHEMA_VERSION);
+    assert_eq!(store.version().expect("version"), bastion_store::SCHEMA_VERSION);
     drop(store);
 
-    let backup = dir.path().join("pitwall.db.v2.bak");
+    let backup = dir.path().join("bastion.db.v2.bak");
     assert_eq!(std::fs::metadata(&backup).expect("backup").permissions().mode() & 0o777, 0o600);
     assert_eq!(version_of(&backup), 2);
     let conn = Connection::open(&backup).expect("raw");
@@ -88,7 +88,7 @@ fn the_backup_has_rows_that_only_the_wal_file_held() {
 #[test]
 fn a_new_database_and_an_up_to_date_one_leave_no_backup() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     drop(Store::open(&path, 1).expect("new"));
     assert!(baks(dir.path()).is_empty());
     drop(Store::open(&path, 2).expect("up to date"));
@@ -98,7 +98,7 @@ fn a_new_database_and_an_up_to_date_one_leave_no_backup() {
 #[test]
 fn read_only_and_in_memory_opens_make_no_backup() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     old_database(&path, 2);
     drop(Store::open_read_only(&path).expect("read only"));
     drop(Store::open_in_memory(1).expect("memory"));
@@ -109,11 +109,11 @@ fn read_only_and_in_memory_opens_make_no_backup() {
 #[test]
 fn only_the_three_backups_of_highest_version_stay() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     for version in 1..=4 {
-        std::fs::write(dir.path().join(format!("pitwall.db.v{version}.bak")), b"old").expect("by hand");
+        std::fs::write(dir.path().join(format!("bastion.db.v{version}.bak")), b"old").expect("by hand");
     }
-    std::fs::write(dir.path().join("pitwall.db.v9.bak.keep"), b"keep").expect("by hand");
+    std::fs::write(dir.path().join("bastion.db.v9.bak.keep"), b"keep").expect("by hand");
     std::fs::write(dir.path().join("other.db.v1.bak"), b"other").expect("by hand");
     old_database(&path, 4);
 
@@ -122,24 +122,24 @@ fn only_the_three_backups_of_highest_version_stay() {
     assert_eq!(
         names(dir.path()),
         [
+            "bastion.db",
+            "bastion.db.v2.bak",
+            "bastion.db.v3.bak",
+            "bastion.db.v4.bak",
+            "bastion.db.v9.bak.keep",
             "other.db.v1.bak",
-            "pitwall.db",
-            "pitwall.db.v2.bak",
-            "pitwall.db.v3.bak",
-            "pitwall.db.v4.bak",
-            "pitwall.db.v9.bak.keep",
         ]
         .map(String::from)
     );
     // The v4 file of the hand was replaced by a real backup.
-    assert_eq!(version_of(&dir.path().join("pitwall.db.v4.bak")), 4);
+    assert_eq!(version_of(&dir.path().join("bastion.db.v4.bak")), 4);
     assert_eq!(std::fs::read(dir.path().join("other.db.v1.bak")).expect("read"), b"other");
 }
 
 #[test]
 fn a_backup_that_cannot_be_written_stops_the_open_and_keeps_the_version() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("pitwall.db");
+    let path = dir.path().join("bastion.db");
     old_database(&path, 2);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).expect("read only folder");
 
@@ -147,7 +147,7 @@ fn a_backup_that_cannot_be_written_stops_the_open_and_keeps_the_version() {
 
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("restore");
     match result {
-        Err(StoreError::Backup(text)) => assert!(text.ends_with("pitwall.db.v2.bak"), "{text}"),
+        Err(StoreError::Backup(text)) => assert!(text.ends_with("bastion.db.v2.bak"), "{text}"),
         Err(other) => panic!("another error: {other}"),
         Ok(_) => panic!("the open must fail"),
     }

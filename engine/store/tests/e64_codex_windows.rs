@@ -2,9 +2,9 @@
 //! (CONTRACTS-5.md 12.2, the two rows that part 5 adds to the table of
 //! CONTRACTS-6.md 10.2), alone and in `limit_history`.
 
-use pitwall_protocol::pb;
-use pitwall_store::usage_query::{codex_standard_window, standard_window};
-use pitwall_store::{LimitSampleRow, Store, UsageRows};
+use bastion_protocol::pb;
+use bastion_store::usage_query::{codex_standard_window, standard_window};
+use bastion_store::{LimitSampleRow, Store, UsageRows};
 
 #[test]
 fn e64_the_two_codex_rows() {

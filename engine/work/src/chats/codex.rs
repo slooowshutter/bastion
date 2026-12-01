@@ -37,14 +37,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_agent::codex::process::{Side, SideError, approval_kind};
-use pitwall_agent::codex::side::{self as codex_side, CodexModel};
-use pitwall_agent::codex::wire::{self, ArgsError, ChatArgs, Input};
-use pitwall_agent::rpc::{self, Shape};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{ATTACHMENT_IMAGE_MAX_BYTES, MODEL_LIST_FRESH, MODEL_LIST_MAX};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::prompt_block::Block;
+use bastion_agent::codex::process::{Side, SideError, approval_kind};
+use bastion_agent::codex::side::{self as codex_side, CodexModel};
+use bastion_agent::codex::wire::{self, ArgsError, ChatArgs, Input};
+use bastion_agent::rpc::{self, Shape};
+use bastion_core::EngineError;
+use bastion_core::limits::{ATTACHMENT_IMAGE_MAX_BYTES, MODEL_LIST_FRESH, MODEL_LIST_MAX};
+use bastion_protocol::pb;
+use bastion_protocol::pb::prompt_block::Block;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
@@ -62,7 +62,7 @@ const SERVERS_UNREAD: &str = "Bastion could not read the MCP servers of Codex.";
 
 /// 5.8 rule 2.
 const HUB_NAME_TAKEN: &str =
-    "An MCP server of your Codex config is named pitwall. Bastion needs that name. Rename it in the config of Codex.";
+    "An MCP server of your Codex config is named bastion. Bastion needs that name. Rename it in the config of Codex.";
 
 /// 5.2 step 4 and 6.2: the hub did not get ready in time.
 const HUB_NOT_READY: &str = "The tools of Bastion did not start in this chat.";
@@ -199,7 +199,7 @@ pub(crate) struct Sides {
 /// A settings file that cannot be read, or that is no JSON, counts as none
 /// (`engine_settings`). Blocking: an async caller runs it in
 /// `spawn_blocking` (`Engine::agent_program`).
-pub(crate) fn program_of(paths: &pitwall_core::Paths, agent: &pb::Agent) -> Option<PathBuf> {
+pub(crate) fn program_of(paths: &bastion_core::Paths, agent: &pb::Agent) -> Option<PathBuf> {
     let command0 = agent.command.first().map_or("", String::as_str);
     find_program(
         &agent.agent_id,
@@ -220,7 +220,7 @@ fn provider_of(agent: &pb::Agent) -> &str {
 /// every flag, the profile is the one that card E62 built and checked.
 /// `None` when the three flags are not where `chat_args` puts them.
 fn with_profile(mut args: Vec<String>, profile: &[String; 3]) -> Option<Vec<String>> {
-    let at = args.iter().position(|arg| arg.starts_with("permissions.pitwall.filesystem="))?;
+    let at = args.iter().position(|arg| arg.starts_with("permissions.bastion.filesystem="))?;
     let flag = |index: usize| args.get(index).map(String::as_str);
     let shape = [flag(at.checked_sub(1)?), flag(at + 1), flag(at + 2), flag(at + 3), flag(at + 4)];
     if shape
@@ -348,7 +348,7 @@ impl Engine {
         // CONTRACTS-12.md 9.6: every server of the owner is off in `ASK`; in
         // `AUTO` only those turned off in Bastion (9.4), in the same form,
         // so a name that a flag cannot hold refuses the start in both. In
-        // `AUTO` a server of his named `pitwall` would still merge with the
+        // `AUTO` a server of his named `bastion` would still merge with the
         // hub entry, so that name refuses it too. The mode is the one of the
         // digest.
         let mode = tools.mode;
@@ -443,7 +443,7 @@ impl Engine {
         });
         tokio::spawn(self.clone().codex_init_timer(chat.clone(), generation));
         if let Err(error) = self
-            .codex_send(chat, st, "initialize", |id| wire::initialize(id, pitwall_core::BUILD))
+            .codex_send(chat, st, "initialize", |id| wire::initialize(id, bastion_core::BUILD))
             .await
         {
             self.begin_stop(chat, st, "stopped");
@@ -1093,7 +1093,7 @@ impl Engine {
         argv.extend(wire::side_args(&rest, provider_of(agent)));
         // The environment of 5.1 for the account, with no workspace (5.9).
         let env = chat_env(&engine_env(), agent, &self.inner.options.home, account, &[], &[]);
-        let mut side = Side::start_command(&argv, &folder, &env, pitwall_core::BUILD, self.agent_waits().probe)
+        let mut side = Side::start_command(&argv, &folder, &env, bastion_core::BUILD, self.agent_waits().probe)
             .await
             .map_err(|error| error.to_string())?;
         let answer = match ask {
@@ -1147,7 +1147,7 @@ mod tests {
         let args = wire::chat_args(&ChatArgs {
             rest: &[],
             owner_servers: &["alpha".to_string()],
-            tool: "/t/pitwall",
+            tool: "/t/bastion",
             root: "/r",
             chat_id: "c",
             profile: &[],
@@ -1156,9 +1156,9 @@ mod tests {
         .expect("args");
         let table = r#"{":minimal" = "read", "/g" = "write"}"#;
         let profile = [
-            format!("permissions.pitwall.filesystem={table}"),
-            "permissions.pitwall.network.enabled=false".to_string(),
-            "default_permissions=\"pitwall\"".to_string(),
+            format!("permissions.bastion.filesystem={table}"),
+            "permissions.bastion.network.enabled=false".to_string(),
+            "default_permissions=\"bastion\"".to_string(),
         ];
         let joined = with_profile(args.clone(), &profile).expect("the three flags");
         assert_eq!(joined.len(), args.len());
@@ -1166,14 +1166,14 @@ mod tests {
         assert_eq!(
             joined
                 .iter()
-                .filter(|arg| arg.starts_with("permissions.pitwall.filesystem="))
+                .filter(|arg| arg.starts_with("permissions.bastion.filesystem="))
                 .count(),
             1
         );
         // Flags in another shape: no command line rather than a wrong one.
         let other = [
             profile[0].clone(),
-            "permissions.pitwall.network.enabled=true".to_string(),
+            "permissions.bastion.network.enabled=true".to_string(),
             profile[2].clone(),
         ];
         assert!(with_profile(args, &other).is_none());
@@ -1239,11 +1239,11 @@ mod tests {
     #[test]
     fn e59_the_program_of_an_agent() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let paths = pitwall_core::Paths::new(dir.path());
+        let paths = bastion_core::Paths::new(dir.path());
         std::fs::create_dir_all(paths.state()).expect("state");
         let agent = pb::Agent {
             agent_id: "codex-local".to_string(),
-            command: vec!["no-such-program-of-pitwall".to_string()],
+            command: vec!["no-such-program-of-bastion".to_string()],
             ..Default::default()
         };
         assert_eq!(program_of(&paths, &agent), None);

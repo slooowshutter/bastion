@@ -1,7 +1,7 @@
 //! Card E1204. The level of the engine's log, changed while the engine runs
-//! (CONTRACTS-12.md 10.2). `pitwalld` installs the setter once, with the
+//! (CONTRACTS-12.md 10.2). `bastiond` installs the setter once, with the
 //! reload handle of its log filter; the engine calls `set`. A process with
-//! no setter (a test, the tool `pitwall`) changes nothing.
+//! no setter (a test, the tool `bastion`) changes nothing.
 
 use std::sync::OnceLock;
 

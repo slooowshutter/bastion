@@ -7,7 +7,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use pitwall_protocol::pb::McpServerState as State;
+use bastion_protocol::pb::McpServerState as State;
 use support::{P4World, PATIENCE};
 
 #[tokio::test(flavor = "multi_thread")]

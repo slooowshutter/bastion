@@ -2,7 +2,7 @@
 //! connection, whatever the carrier. CONTRACTS.md sections 4, 6.2 and 11.
 //! Each case runs two times: on the local socket and on the WebSocket.
 //!
-//! With `PITWALL_ENGINE=<path of pitwalld>` the cases run against that binary
+//! With `BASTION_ENGINE=<path of bastiond>` the cases run against that binary
 //! (card E11), which the test starts with the role `local`. Only the cases
 //! of the local socket can run then: `cargo test ... local_socket::`.
 
@@ -10,29 +10,29 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bastion_core::{Paths, limits};
+use bastion_net::carrier::{CarrierError, CarrierRx, CarrierTx};
+use bastion_net::client::{self, Client, ClientError, Credentials, Incoming, WsClientRx, WsClientTx};
+use bastion_net::conn::{self, Host, Via};
+use bastion_net::devices::{CLI_DEVICE_ID, DeviceStore};
+use bastion_net::local::{self, LocalListener, LocalRx, LocalTx};
+use bastion_net::ws::{self, PeerIdentity};
+use bastion_protocol::frame::{FLAG_SNAPSHOT, MAX_MESSAGE_FRAME};
+use bastion_protocol::ids::{StreamName, is_valid_id, new_id};
+use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body as Command;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{self, ErrorCode, RejectCode, ResetReason};
+use bastion_term::registry::{Registry, RegistryOptions};
 use bytes::Bytes;
-use pitwall_core::{Paths, limits};
-use pitwall_net::carrier::{CarrierError, CarrierRx, CarrierTx};
-use pitwall_net::client::{self, Client, ClientError, Credentials, Incoming, WsClientRx, WsClientTx};
-use pitwall_net::conn::{self, Host, Via};
-use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
-use pitwall_net::local::{self, LocalListener, LocalRx, LocalTx};
-use pitwall_net::ws::{self, PeerIdentity};
-use pitwall_protocol::frame::{FLAG_SNAPSHOT, MAX_MESSAGE_FRAME};
-use pitwall_protocol::ids::{StreamName, is_valid_id, new_id};
-use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body as Command;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{self, ErrorCode, RejectCode, ResetReason};
-use pitwall_term::registry::{Registry, RegistryOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 
 const PATIENCE: Duration = Duration::from_secs(40);
-const BUILD: &str = pitwall_core::BUILD;
+const BUILD: &str = bastion_core::BUILD;
 
 /// The carrier of a case.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,7 +67,7 @@ enum Engine {
         registry: Registry,
         stopping: watch::Sender<bool>,
     },
-    /// The binary `pitwalld`, as a child process.
+    /// The binary `bastiond`, as a child process.
     Binary(std::process::Child),
 }
 
@@ -88,7 +88,7 @@ impl TestHost {
     async fn start_with_owner(owner: bool) -> TestHost {
         let dir = tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir in /tmp");
         let paths = Paths::new(dir.path());
-        if let Some(binary) = std::env::var_os("PITWALL_ENGINE") {
+        if let Some(binary) = std::env::var_os("BASTION_ENGINE") {
             return TestHost::start_binary(dir, paths, binary).await;
         }
         let mut options = RegistryOptions::new(paths.clone());
@@ -133,7 +133,7 @@ impl TestHost {
         }
     }
 
-    /// Starts the binary `pitwalld` on a new root and waits for its socket.
+    /// Starts the binary `bastiond` on a new root and waits for its socket.
     async fn start_binary(dir: tempfile::TempDir, paths: Paths, binary: std::ffi::OsString) -> TestHost {
         let mut child = std::process::Command::new(&binary)
             .args(["--role", "local", "--name", "Test Host", "--root"])
@@ -151,7 +151,7 @@ impl TestHost {
         // From part 2 the host ID is in the store (CONTRACTS-2.md section
         // 2). An engine that answers on its socket has written it.
         let host_id = || {
-            pitwall_store::Store::open_read_only(&paths.store())
+            bastion_store::Store::open_read_only(&paths.store())
                 .ok()
                 .and_then(|store| store.engine_value("host_id").ok().flatten())
         };
@@ -1178,7 +1178,7 @@ async fn e08_a_text_message_closes_the_connection() {
 /// the test lets it go, and then publishes one project.
 struct SlowRefresh(std::sync::Arc<tokio::sync::Notify>, Registry);
 
-impl pitwall_term::registry::Upper for SlowRefresh {
+impl bastion_term::registry::Upper for SlowRefresh {
     fn takes(&self, _command: &pb::Command, _local: bool) -> bool {
         false
     }
@@ -1214,8 +1214,8 @@ impl pitwall_term::registry::Upper for SlowRefresh {
     fn watch_git(
         &self,
         _workspace_id: String,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Result<watch::Receiver<pb::GitState>, pitwall_core::EngineError>> + Send>> {
-        Box::pin(async { Err(pitwall_core::EngineError::not_found("no git here")) })
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<watch::Receiver<pb::GitState>, bastion_core::EngineError>> + Send>> {
+        Box::pin(async { Err(bastion_core::EngineError::not_found("no git here")) })
     }
 }
 

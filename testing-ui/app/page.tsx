@@ -51,7 +51,7 @@ function SchemePicker() {
 
 function CodeColorPicker() {
     const [syntax, setSyntax] = useCodeColors();
-    return <VariantSwitcher feature="pitwall-ui" items={schemes} activeId={syntax} onSelect={setSyntax} />;
+    return <VariantSwitcher feature="bastion-ui" items={schemes} activeId={syntax} onSelect={setSyntax} />;
 }
 
 /** How pages are built: Classic or Notion. The same choice as Settings, Appearance, Layout. */

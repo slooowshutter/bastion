@@ -39,7 +39,7 @@ const tints = [100, 72, 50, 34, 22, 14];
 /** "Friday 9:00 AM" */
 const dayClock = (time: number) => `${new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Paris", weekday: "long" }).format(time)} ${fmt.clock(time)}`;
 
-/** What Pitwall writes in a chat when its limit has reset. After more than a day it says how long the chat waited. */
+/** What Bastion writes in a chat when its limit has reset. After more than a day it says how long the chat waited. */
 function continueLine(wait: Waiting): string {
     const days = Math.round((wait.resetsAt - wait.stoppedAt) / 86_400_000);
     return `The usage limit reset at ${fmt.clock(wait.resetsAt)}. Continue the task from where you stopped.${days >= 1 ? ` You waited ${count(days, "day")}. Other work may have changed the main branch. Check before you go on.` : ""}`;
@@ -261,7 +261,7 @@ export function Page() {
                                 </ul>
                                 {armed.length ? (
                                     <p className="usage-line">
-                                        <span>At the reset, Pitwall writes in {armed.length === 1 ? "the chat" : "each chat"}</span>
+                                        <span>At the reset, Bastion writes in {armed.length === 1 ? "the chat" : "each chat"}</span>
                                         {continueLine(armed[0])}
                                     </p>
                                 ) : null}

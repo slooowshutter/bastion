@@ -6,9 +6,9 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use bastion_protocol::pb::{ErrorCode, GitLoginState};
+use bastion_work::logins::{check, gitconfig_text, login_env, make_login_folder, write_gitconfig};
 use common::tools;
-use pitwall_protocol::pb::{ErrorCode, GitLoginState};
-use pitwall_work::logins::{check, gitconfig_text, login_env, make_login_folder, write_gitconfig};
 
 const INCLUDES: &str = "[include]\n    path = /Users/someone/.config/git/config\n[include]\n    path = /Users/someone/.gitconfig\n";
 

@@ -8,7 +8,7 @@
 //! **Secrets.** The password is a `Secret`, whose `Debug` prints its length
 //! only. An `AddressError` names what is wrong, never a part of the value.
 
-use pitwall_core::Secret;
+use bastion_core::Secret;
 use sha2::{Digest, Sha256};
 
 /// The port of an address that names none (3.4).

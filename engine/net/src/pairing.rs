@@ -49,12 +49,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{DEVICE_NAME_MAX, PAIR_ADDRESSES_MAX, PAIR_OFFER_TTL, PAIR_TRIES_MAX, PAIR_TRIES_PER_PEER_MAX};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_term::registry::Registry;
+use bastion_core::EngineError;
+use bastion_core::limits::{DEVICE_NAME_MAX, PAIR_ADDRESSES_MAX, PAIR_OFFER_TTL, PAIR_TRIES_MAX, PAIR_TRIES_PER_PEER_MAX};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::host_event::Event;
+use bastion_term::registry::Registry;
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, oneshot};
 
@@ -229,7 +229,7 @@ fn not_found() -> EngineError {
 }
 
 /// A scalar that the name rule forbids (CONTRACTS-7.md section 1, "Name
-/// rule"). U+200C and U+200D are allowed. Public for `pitwall machine`,
+/// rule"). U+200C and U+200D are allowed. Public for `bastion machine`,
 /// which cleans what a machine prints with it (CONTRACTS-8.md 4.1 rule 5).
 pub fn forbidden(c: char) -> bool {
     matches!(
@@ -266,7 +266,7 @@ pub fn clean_host_name(name: &str) -> String {
 /// first forbidden scalar ("The name can't hold U+XXXX.", 4 to 6 upper-case
 /// hex digits), then longer than `DEVICE_NAME_MAX` characters ("The name is
 /// longer than <DEVICE_NAME_MAX> characters."). `Ok` when the name passes.
-/// Public for `pitwall machine install --device-name` (CONTRACTS-8.md 4.2,
+/// Public for `bastion machine install --device-name` (CONTRACTS-8.md 4.2,
 /// `PW_NAME`).
 pub fn check_device_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
@@ -822,7 +822,7 @@ impl PairBook {
             host_time_ms: now,
             expires_ms: offer.expires_ms,
             proof,
-            protocol: pitwall_protocol::PROTOCOL_VERSION,
+            protocol: bastion_protocol::PROTOCOL_VERSION,
         };
         let (sender, wait) = oneshot::channel();
         offer.asker = Some(Live {
@@ -976,8 +976,8 @@ fn system_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitwall_core::Paths;
-    use pitwall_term::registry::RegistryOptions;
+    use bastion_core::Paths;
+    use bastion_term::registry::RegistryOptions;
     use tokio::sync::broadcast;
 
     const T0: u64 = 1_794_400_000_000;

@@ -19,9 +19,9 @@
 
 use std::path::PathBuf;
 
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
 use serde_json::{Value, json};
 
 use super::codex_world::{CodexWorld, notices, turn_completed};

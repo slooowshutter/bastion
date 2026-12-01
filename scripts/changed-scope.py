@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 
-SWIFT_ALL = ["PitwallKit", "MacApp", "PhoneApp"]
+SWIFT_ALL = ["BastionKit", "MacApp", "PhoneApp"]
 # Paths that cannot change what Rust or Swift builds.
 NEUTRAL = ("docs/", "tasks/", "notes/", "review/", "research/", "design/", "conversation/")
 
@@ -94,7 +94,7 @@ def swift_scope(root):
             continue
         parts = f.split("/")
         pkg = parts[1] if parts[0] == "apple" and len(parts) > 2 else None
-        if pkg == "PitwallKit":
+        if pkg == "BastionKit":
             return " ".join(SWIFT_ALL)  # MacApp and PhoneApp depend on it
         if pkg not in ("MacApp", "PhoneApp"):
             return " ".join(SWIFT_ALL)
@@ -121,11 +121,11 @@ def selftest():
         sh(root, "git", "config", "user.email", "t@t")
         sh(root, "git", "config", "user.name", "t")
         put(root, "engine/Cargo.toml", '[workspace]\nmembers = ["base", "mid", "leaf"]\nresolver = "2"\n')
-        crates = {"base": "", "mid": 'pitwall-base = { path = "../base" }\n', "leaf": 'pitwall-mid = { path = "../mid" }\n'}
+        crates = {"base": "", "mid": 'bastion-base = { path = "../base" }\n', "leaf": 'bastion-mid = { path = "../mid" }\n'}
         for name, dep in crates.items():
-            put(root, f"engine/{name}/Cargo.toml", f'[package]\nname = "pitwall-{name}"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\n{dep}')
+            put(root, f"engine/{name}/Cargo.toml", f'[package]\nname = "bastion-{name}"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\n{dep}')
             put(root, f"engine/{name}/src/lib.rs", "")
-        for f in ("proto/a.proto", "tests/t.py", "docs/a.md", "README.md", "apple/PitwallKit/Sources/a.swift", "apple/MacApp/Sources/a.swift", "apple/PhoneApp/Sources/a.swift"):
+        for f in ("proto/a.proto", "tests/t.py", "docs/a.md", "README.md", "apple/BastionKit/Sources/a.swift", "apple/MacApp/Sources/a.swift", "apple/PhoneApp/Sources/a.swift"):
             put(root, f)
         sh(root, "git", "add", "-A")
         sh(root, "git", "commit", "-qm", "base")
@@ -143,18 +143,18 @@ def selftest():
         check("unchanged", rust_scope(r), "--workspace")
         put(r, "docs/a.md", "y\n")
         check("docs only", rust_scope(r), "--workspace")
-        check("docs only swift", swift_scope(r), "PitwallKit MacApp PhoneApp")
+        check("docs only swift", swift_scope(r), "BastionKit MacApp PhoneApp")
         put(r, "engine/leaf/src/lib.rs", "// y\n")
-        check("leaf", rust_scope(r), "-p pitwall-leaf")
+        check("leaf", rust_scope(r), "-p bastion-leaf")
         put(r, "engine/base/src/new.rs", "")  # untracked
-        check("untracked base", rust_scope(r), "-p pitwall-base -p pitwall-leaf -p pitwall-mid")
+        check("untracked base", rust_scope(r), "-p bastion-base -p bastion-leaf -p bastion-mid")
         sh(r, "git", "checkout", "-q", "--", "engine")
         os.remove(os.path.join(r, "engine/base/src/new.rs"))
         put(r, "engine/mid/src/lib.rs", "// y\n")
         sh(r, "git", "commit", "-qam", "mid")  # committed since the base counts
-        check("mid committed", rust_scope(r), "-p pitwall-leaf -p pitwall-mid")
+        check("mid committed", rust_scope(r), "-p bastion-leaf -p bastion-mid")
         put(r, "apple/MacApp/Sources/a.swift", "y\n")
-        check("rust ignores apple", rust_scope(r), "-p pitwall-leaf -p pitwall-mid")
+        check("rust ignores apple", rust_scope(r), "-p bastion-leaf -p bastion-mid")
         for path in ("engine/Cargo.toml", "proto/a.proto", "tests/t.py"):
             put(r, path, "y\n")
             check(path, rust_scope(r), "--workspace")
@@ -166,16 +166,16 @@ def selftest():
         check("macapp", swift_scope(r), "MacApp")
         put(r, "engine/leaf/src/lib.rs", "// z\n")
         check("swift ignores engine", swift_scope(r), "MacApp")
-        put(r, "apple/PitwallKit/Sources/a.swift", "y\n")
-        check("pitwallkit", swift_scope(r), "PitwallKit MacApp PhoneApp")
+        put(r, "apple/BastionKit/Sources/a.swift", "y\n")
+        check("bastionkit", swift_scope(r), "BastionKit MacApp PhoneApp")
         sh(r, "git", "checkout", "-q", "--", "apple")
         put(r, "tests/t.py", "y\n")
-        check("swift tests/", swift_scope(r), "PitwallKit MacApp PhoneApp")
+        check("swift tests/", swift_scope(r), "BastionKit MacApp PhoneApp")
         # No base branch: full scope.
         n = repo(tmp, "other")
         put(n, "engine/leaf/src/lib.rs", "// y\n")
         check("no base rust", rust_scope(n), "--workspace")
-        check("no base swift", swift_scope(n), "PitwallKit MacApp PhoneApp")
+        check("no base swift", swift_scope(n), "BastionKit MacApp PhoneApp")
     for line in bad:
         print("FAIL", line)
     if bad:

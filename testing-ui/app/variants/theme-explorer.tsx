@@ -85,7 +85,7 @@ const shapes: Record<Shape, { label: string; note: string; panel: number; tab: s
 
 export const tabStyles = (Object.keys(shapes) as Shape[]).map((id) => ({ id, label: shapes[id].label, note: shapes[id].note }));
 
-export const STORAGE_KEY = "pitwall-themes.variant";
+export const STORAGE_KEY = "bastion-themes.variant";
 
 // The theme in front, and what the owner changed of each theme, live outside React, so the picker, Settings,
 // the landing page's swatches and another window can all set them.
@@ -124,7 +124,7 @@ export type Custom = { split?: Split; gap?: number; radius?: number; shape?: Sha
 /** Changes of each theme by id, and the colors of code, which go with every theme. */
 type Customs = { themes: Record<string, Custom>; code: TokenColors };
 
-const CUSTOM_KEY = "pitwall-themes.custom";
+const CUSTOM_KEY = "bastion-themes.custom";
 const noCustoms: Customs = { themes: {}, code: {} };
 let customs: Customs | null = null;
 
@@ -342,17 +342,17 @@ export function ThemeExplorer({ hidden = false }: { hidden?: boolean }) {
             "--theme-font-body": faces[theme.ui ?? "system"],
         };
         if (theme.ui) variables["--theme-font-ui"] = faces[theme.ui];
-        root.dataset.pitwallTheme = theme.id;
-        root.dataset.pitwallSplit = look.split;
-        root.dataset.pitwallShape = look.shape;
-        if (shape.active === "surface") root.dataset.pitwallTabFill = "surface";
-        else delete root.dataset.pitwallTabFill;
+        root.dataset.bastionTheme = theme.id;
+        root.dataset.bastionSplit = look.split;
+        root.dataset.bastionShape = look.shape;
+        if (shape.active === "surface") root.dataset.bastionTabFill = "surface";
+        else delete root.dataset.bastionTabFill;
         Object.entries(variables).forEach(([key, value]) => root.style.setProperty(key, value));
         return () => {
-            delete root.dataset.pitwallTheme;
-            delete root.dataset.pitwallSplit;
-            delete root.dataset.pitwallShape;
-            delete root.dataset.pitwallTabFill;
+            delete root.dataset.bastionTheme;
+            delete root.dataset.bastionSplit;
+            delete root.dataset.bastionShape;
+            delete root.dataset.bastionTabFill;
             Object.keys(variables).forEach((key) => root.style.removeProperty(key));
         };
     }, [look, theme]);
@@ -371,5 +371,5 @@ export function ThemeExplorer({ hidden = false }: { hidden?: boolean }) {
     }, []);
 
     const select = (id: string) => setTheme(id);
-    return hidden ? null : <VariantSwitcher feature="pitwall-themes" items={themes.map((item) => ({ ...item, swatches: [item.colors[1], item.colors[2], item.colors[5]] }))} activeId={theme.id} onSelect={select} placement="beside" label="Theme" />;
+    return hidden ? null : <VariantSwitcher feature="bastion-themes" items={themes.map((item) => ({ ...item, swatches: [item.colors[1], item.colors[2], item.colors[5]] }))} activeId={theme.id} onSelect={select} placement="beside" label="Theme" />;
 }

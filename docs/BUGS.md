@@ -30,9 +30,9 @@ State: **fixed** on 25 Nov (card A1702, CONTRACTS-17.md 2.4). The row says "Need
 
 The owner: "doesnt really ask anything".
 
-What was checked: the 14's projects live under `~/Documents/Code`, and its screen was unlocked. The engine at `/opt/pitwall/bin/pitwalld` is signed ad hoc, so each deploy gives it a new identity and the earlier Documents grant no longer covers it. macOS then refuses without asking.
+What was checked: the 14's projects live under `~/Documents/Code`, and its screen was unlocked. The engine at `/opt/bastion/bin/bastiond` is signed ad hoc, so each deploy gives it a new identity and the earlier Documents grant no longer covers it. macOS then refuses without asking.
 
-Fix by hand on the 14: System Settings > Privacy & Security > Files and Folders (or Full Disk Access): allow `pitwalld`.
+Fix by hand on the 14: System Settings > Privacy & Security > Files and Folders (or Full Disk Access): allow `bastiond`.
 
 State: **fixed**. The engine is signed with one certificate since 23 Nov (`deploy/signing-keychain.sh`), so a Full Disk Access grant stays across deploys; and since 25 Nov (card E1701) a folder that macOS holds back fails in 5 s with what to allow, before any git call (CONTRACTS-17.md 2.2).
 

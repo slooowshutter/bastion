@@ -8,12 +8,12 @@ mod common;
 
 use std::os::unix::fs::PermissionsExt;
 
+use bastion_core::limits::CLAUDE_MAX_RETRIES;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
 use common::claude_world::ClaudeWorld;
 use common::codex_world::{items, turn_completed};
 use common::write;
-use pitwall_core::limits::CLAUDE_MAX_RETRIES;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
 use serde_json::Value;
 
 /// A `claude` that writes its `CLAUDE_CODE_MAX_RETRIES` to
@@ -46,7 +46,7 @@ for line in sys.stdin:
     elif got.get("type") == "user":
         turns += 1
         emit({"type": "system", "subtype": "init", "session_id": "5c7e2f0a-1111-4222-8333-444455556666", "claude_code_version": "2.1.399",
-              "model": "script", "mcp_servers": [{"name": "pitwall", "status": "connected"}]})
+              "model": "script", "mcp_servers": [{"name": "bastion", "status": "connected"}]})
         for attempt, delay in [(1, 509), (2, 8000)]:
             emit({"type": "system", "subtype": "api_retry", "attempt": attempt, "max_retries": 15, "retry_delay_ms": delay,
                   "error_status": 529, "error": "overloaded", "session_id": "s", "uuid": "r-%d-%d" % (turns, attempt)})

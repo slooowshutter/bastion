@@ -9,6 +9,7 @@
 //   /?show=data:postgres                         a page of the Data tab
 //   /?show=project:environment                   a tab inside the Settings tab of the dock (the project's settings)
 //   /?show=project:project.check                 the Settings tab of the dock, that setting's row lit up
+//   /?show=chat:chat-artifact                    the chat in front, its block with that data-demo lit up
 // &layout=notion or &layout=classic first picks how the pages are built.
 
 import { useEffect } from "react";
@@ -87,10 +88,17 @@ async function show(link: string) {
         window.setTimeout(() => lightUp(target, Boolean(setting)), 350);
         return;
     }
+    if (place === "chat") {
+        const target = await until(() => document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(rest || "chat-artifact")}"]`));
+        if (!target) throw new Error(`no block "${rest}" in the chat in front`);
+        target.scrollIntoView({ block: "center", behavior: "smooth" });
+        window.setTimeout(() => lightUp(target, true), 500);
+        return;
+    }
     const [page, block] = rest.split("/");
     if (place === "dashboard") dock.openDashboard((page || undefined) as DashboardPageId | undefined);
     else if (place === "data") dock.openData(page);
-    else throw new Error(`no place is called "${place}": use settings, project, dashboard or data`);
+    else throw new Error(`no place is called "${place}": use settings, project, chat, dashboard or data`);
     if (!block) return;
     const target = await until(() => document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(block)}"]`));
     if (!target) throw new Error(`no block "${block}" on ${place} ${page}`);

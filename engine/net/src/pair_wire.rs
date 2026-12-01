@@ -5,15 +5,15 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{AUTH_NONCE_BYTES, PAIR_PROOF_BYTES, PING_TIMEOUT};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::message::{ClientFrame, decode_client};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::host_message::Body as FromHost;
-use pitwall_protocol::pb::{ErrorCode, RejectCode};
-use pitwall_term::registry::Registry;
+use bastion_core::EngineError;
+use bastion_core::limits::{AUTH_NONCE_BYTES, PAIR_PROOF_BYTES, PING_TIMEOUT};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::message::{ClientFrame, decode_client};
+use bastion_protocol::pb;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::host_message::Body as FromHost;
+use bastion_protocol::pb::{ErrorCode, RejectCode};
+use bastion_term::registry::Registry;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::time::Instant;
 
@@ -452,12 +452,12 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
+    use bastion_core::Paths;
+    use bastion_core::limits::DEVICE_NAME_MAX;
+    use bastion_protocol::ids::new_id;
+    use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+    use bastion_term::registry::RegistryOptions;
     use bytes::Bytes;
-    use pitwall_core::Paths;
-    use pitwall_core::limits::DEVICE_NAME_MAX;
-    use pitwall_protocol::ids::new_id;
-    use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-    use pitwall_term::registry::RegistryOptions;
     use ring::rand::SystemRandom;
     use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
     use tokio::sync::{mpsc, watch};

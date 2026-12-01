@@ -92,14 +92,21 @@ pub mod tools;
 // Part 18, card E1803 (CONTRACTS-18.md section 2): the Vault.
 mod vault;
 pub mod voice;
+mod voice_chat;
+#[cfg(test)]
+mod voice_live_test;
+mod voice_local;
+mod voice_out;
+mod voice_providers;
+mod voice_stack;
 // Part 18, card E1801 (CONTRACTS-18.md sections 3 and 4): X.
 mod x;
 
-pub use pitwall_store::SharedStore;
+pub use bastion_store::SharedStore;
 
 // The crash tests of card E45 use the helpers of the acceptance tests,
 // which name this crate as a test from outside does.
 #[cfg(test)]
-extern crate self as pitwall_work;
+extern crate self as bastion_work;
 #[cfg(test)]
 mod archive_crash_tests;

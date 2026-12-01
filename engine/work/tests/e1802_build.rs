@@ -14,16 +14,16 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use bastion_core::limits::BUILD_NOTE_MAX_BYTES;
+use bastion_net::devices::DeviceStore;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::start_build::Source;
+use bastion_term::registry::Caller;
 use common::{git, repo, with_origin, write};
-use pitwall_core::limits::BUILD_NOTE_MAX_BYTES;
-use pitwall_net::devices::DeviceStore;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::start_build::Source;
-use pitwall_term::registry::Caller;
 use rusqlite::params;
 use serde_json::Value;
 use support::{HOLD_AGENT, P4World, PATIENCE, app, cli, stdin_log};
@@ -98,12 +98,12 @@ fn store_post(w: &P4World) -> BTreeSet<(String, Vec<u8>)> {
 }
 
 /// A git project `home/Code/<name>` with a bare origin beside it, opened
-/// as the app opens it. `project_file`: its `pitwall.json` (empty: none).
+/// as the app opens it. `project_file`: its `bastion.json` (empty: none).
 async fn git_project(w: &P4World, name: &str, project_file: &str) -> pb::Project {
     let main = w.top.join("home/Code").join(name);
     repo(&main);
     if !project_file.is_empty() {
-        write(&main.join("pitwall.json"), project_file);
+        write(&main.join("bastion.json"), project_file);
         git(&main, &["add", "."]);
         git(&main, &["commit", "-q", "-m", "settings"]);
     }
@@ -797,11 +797,11 @@ fn e1802_the_two_arms_need_protocol_2() {
             command_id: new_id(),
             body: Some(body),
         };
-        let error = pitwall_net::version::check_command(1, &command).expect_err("version 1");
+        let error = bastion_net::version::check_command(1, &command).expect_err("version 1");
         assert_eq!(
             (error.code, error.message.as_str()),
             (ErrorCode::InvalidArgument, "This command needs protocol 2.")
         );
-        assert!(pitwall_net::version::check_command(2, &command).is_ok());
+        assert!(bastion_net::version::check_command(2, &command).is_ok());
     }
 }

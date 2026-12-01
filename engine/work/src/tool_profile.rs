@@ -11,17 +11,17 @@
 //! `self.tools_changed(organization_id, workspace_id)` (CONTRACTS-4.md 4.2
 //! rule 8, 10.6 rule 2).
 
-use pitwall_agent::hub::MCP_TOOL_PREFIX;
-use pitwall_agent::tools::{self, Family, is_model_name, parse_key};
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_agent::hub::MCP_TOOL_PREFIX;
+use bastion_agent::tools::{self, Family, is_model_name, parse_key};
+use bastion_core::EngineError;
+use bastion_core::limits::{
     SUBAGENT_DESCRIPTION_MAX_BYTES, SUBAGENT_MODEL_MAX_BYTES, SUBAGENT_NAME_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENT_TOOLS_MAX,
     SUBAGENTS_MAX, TOOL_KEY_MAX_BYTES,
 };
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_store::{SubAgentRow, ToolStateRow};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::host_event::Event;
+use bastion_store::{SubAgentRow, ToolStateRow};
 
 use crate::engine::{Engine, now_ms};
 
@@ -212,9 +212,9 @@ impl Engine {
 /// The checks of `upsert_subagent` against the store (12.1): the
 /// organization, the name in the organization and the family,
 /// `SUBAGENTS_MAX`, and no change of organization or family.
-fn check_subagent_rows(s: &pitwall_store::Store, row: &SubAgentRow) -> Result<(), EngineError> {
+fn check_subagent_rows(s: &bastion_store::Store, row: &SubAgentRow) -> Result<(), EngineError> {
     let refused = |code, text: String| Err(EngineError::new(code, text));
-    let read = |error: pitwall_store::StoreError| EngineError::from(error);
+    let read = |error: bastion_store::StoreError| EngineError::from(error);
     if s.organization(&row.organization_id).map_err(read)?.is_none() {
         return Err(EngineError::not_found(format!("no organization {}", row.organization_id)));
     }
@@ -390,7 +390,7 @@ pub fn check_subagent(subagent: &pb::SubAgent) -> Result<(), EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     fn base(family: &str) -> pb::SubAgent {
         pb::SubAgent {

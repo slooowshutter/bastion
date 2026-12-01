@@ -1,18 +1,15 @@
 # Archives the iPhone app (Bastion) and uploads it to TestFlight, on GitHub's
 # Macs, as FitFight's pipeline does (owner, 22 Nov 2026).
 #   develop: where the work merges. No build.
-#   staging: each push that touches apple/ uploads a build.
-#   main:    the same, once staging is promoted.
-# The engine is not deployed here: GitHub's Macs cannot reach the home Mac.
+#   staging: each push uploads a build.
+#   main:    each push uploads a build (owner, 29 Nov 2026), whatever it
+#            changes, so the phone always matches the engine of main.
+# The engine is released by engine-release.yml; the home Mac takes it itself.
 name: TestFlight
 
 on:
   push:
     branches: [staging, main]
-    paths:
-      - "apple/**"
-      - ".github/workflows/ios-testflight.yml"
-      - ".github/scripts/revoke-stale-certificates.py"
   workflow_dispatch:
 
 # One upload at a time: build numbers must rise, and two runs would mint two
@@ -90,8 +87,8 @@ jobs:
           build="$(date -u +%Y%m%d%H%M)"
           echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
           xcodegen generate --quiet
-          xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone -configuration Release \
-            -destination "generic/platform=iOS" -archivePath "$RUNNER_TEMP/Pitwall.xcarchive" \
+          xcodebuild -project BastionPhone.xcodeproj -scheme BastionPhone -configuration Release \
+            -destination "generic/platform=iOS" -archivePath "$RUNNER_TEMP/Bastion.xcarchive" \
             -derivedDataPath "$RUNNER_TEMP/dd" \
             -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
             -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" \
@@ -119,7 +116,7 @@ jobs:
             <key>manageAppVersionAndBuildNumber</key><false/>
           </dict></plist>
           PLIST
-          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Pitwall.xcarchive" \
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Bastion.xcarchive" \
             -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" \

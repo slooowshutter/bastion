@@ -10,7 +10,7 @@ public enum Harness {
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.title = "Pitwall chat list test \(type(of: candidate).name)"
+        window.title = "Bastion chat list test \(type(of: candidate).name)"
         let view = candidate.view
         view.frame = NSRect(origin: .zero, size: size)
         view.autoresizingMask = [.width, .height]

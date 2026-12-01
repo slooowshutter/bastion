@@ -1,23 +1,25 @@
 #!/bin/bash
-# Builds the release bundle of the Mac app with the engine programs of the
-# last deploy inside, so that the app and that host are the same build.
+# Builds the release bundle of the Mac app by hand, with the engine of this
+# commit inside (CONTRACTS-25.md 3.6). It is version 0: it never updates by
+# itself, and Bastion → Check for Updates… installs the newest release (1.4).
 #
-#   deploy/deploy-host.sh <ssh host>     first: it builds the engine of this commit
-#   deploy/build-app.sh                  then: the app, with those programs
+#   cd engine && BASTION_BUILD=$(git rev-parse --short=12 HEAD) cargo build --release -p bastion-cli
+#   deploy/build-app.sh
 #
-# A host takes a client of another build (CONTRACTS-7.md 2.1), but an older
-# host lacks the newest commands: deploy the host first. The bundle is
-# apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app.
+# The bundle is apple/MacApp/.build/xcode/Build/Products/Release/Bastion.app.
+# It is signed by apple/MacApp/sign-app.sh, as a release is, which asks Apple
+# for a secure timestamp: signing needs the network.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 want="$(git -C "$repo" rev-parse --short=12 HEAD)"
-engine="$repo/engine/target/release/pitwalld"
-[ -x "$engine" ] || { echo "build-app.sh: no engine at $engine. Run deploy/deploy-host.sh first" >&2; exit 1; }
+engine="$repo/engine/target/release/bastiond"
+build_it="cd engine && BASTION_BUILD=$want cargo build --release -p bastion-cli"
+[ -x "$engine" ] || { echo "build-app.sh: no engine at $engine. Build it: $build_it" >&2; exit 1; }
 have="$("$engine" --build)"
 if [ "$have" != "$want" ]; then
-    echo "build-app.sh: the engine in engine/target/release is build $have, and this commit is $want. Run deploy/deploy-host.sh first" >&2
+    echo "build-app.sh: the engine in engine/target/release is build $have, and this commit is $want. Build it: $build_it" >&2
     exit 1
 fi
 cd "$repo/apple/MacApp"
@@ -25,25 +27,22 @@ cd "$repo/apple/MacApp"
 mkdir -p .build
 xcodegen generate --quiet
 # `clean build`: on 12 Nov an old object file of the app outlived a change
-# of a type of PitwallKit, and the tests crashed. A release is built whole.
-xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Release -derivedDataPath .build/xcode \
+# of a type of BastionKit, and the tests crashed. A release is built whole.
+xcodebuild -project Bastion.xcodeproj -scheme Bastion -configuration Release -derivedDataPath .build/xcode \
     -skipPackagePluginValidation -skipMacroValidation clean build > "$repo/apple/MacApp/.build/xcode-release.log" 2>&1 \
     || { tail -20 "$repo/apple/MacApp/.build/xcode-release.log" >&2; exit 1; }
-app="$repo/apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app"
+app="$repo/apple/MacApp/.build/xcode/Build/Products/Release/Bastion.app"
 # The Keychain knows an app with no team by its exact build (partition
 # cdhash:), so each update asked again for the host tokens. A Developer ID
-# of the team makes every build the same app to it (teamid:). Without one,
-# the certificate of deploy/signing-keychain.sh still keeps privacy grants.
-# Its helpers are signed already.
+# of the team makes every build the same app to it (teamid:).
 devid="$(security find-identity -v -p codesigning | awk '/"Developer ID Application: / { print $2; exit }')"
-keychain="$HOME/Library/Keychains/pitwall-signing.keychain-db"
 if [ -n "$devid" ]; then
-    codesign --force --sign "$devid" --identifier dev.pitwall.mac --timestamp=none "$app"
-elif [ -f "$keychain" ]; then
-    security unlock-keychain -p "" "$keychain"
-    codesign --force --sign "Pitwall Engine Signing" --identifier dev.pitwall.mac --timestamp=none "$app"
+    "$repo/apple/MacApp/sign-app.sh" "$app" "$devid"
+else
+    echo "build-app.sh: this Mac has no Developer ID Application, so the app is signed ad hoc, with no hardened runtime: a build for this Mac alone" >&2
+    "$repo/apple/MacApp/sign-app.sh" "$app" -
 fi
-inside="$("$app/Contents/Helpers/pitwalld" --build)"
+inside="$("$app/Contents/Helpers/bastiond" --build)"
 [ "$inside" = "$want" ] || { echo "build-app.sh: the engine inside the bundle is build $inside, not $want" >&2; exit 1; }
 echo "$app"
 echo "build $inside"

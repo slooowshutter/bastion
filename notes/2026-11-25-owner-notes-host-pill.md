@@ -19,7 +19,7 @@ Answer:
    - Mac: after a few seconds, a notice "<name> does not answer. Check that Tailscale is connected on both Macs." The Machine item of the status bar (bottom left) turns red, and its terminal tabs say "offline".
 2. **The pill top right of the iPhone ("● 14-inch") does nothing on a tap.** Its dot is the color of the machine, not its state: green does not mean "connected".
 3. **The Mac has a list already:** a click on the Machine item of the status bar lists every Mac with its state, and "Open Machines settings" opens the Machines page.
-4. **The list of every device (phones too, and who is connected now) is `docs/TODO.md` section 3.1, not started.** The engine has no command that lists its devices to an app: only `pitwall token list` on the host.
+4. **The list of every device (phones too, and who is connected now) is `docs/TODO.md` section 3.1, not started.** The engine has no command that lists its devices to an app: only `bastion token list` on the host.
 
 ## hp-2, 25 Nov
 

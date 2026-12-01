@@ -4,7 +4,7 @@ import XCTest
 /// phone opens the chat, sends "hello", the stand-in asks for a `Bash`
 /// approval, the workspace shows "Needs you", "Allow once" answers it; then
 /// a second prompt is stopped with the stop button. The script reads the
-/// host's side with `pitwall chat read`.
+/// host's side with `bastion chat read`.
 extension A718SimTests {
     func test_a718_simChat() {
         let workspace = Sim.required("WORKSPACE_ID")

@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use pitwall_core::limits;
+use bastion_core::limits;
 
 /// Private modes that `restore` does not write: `vt100` keeps them itself,
 /// 2026 holds only while a program draws, and 6 (the origin mode) changes
@@ -115,7 +115,7 @@ impl ModeTracker {
             joined.extend_from_slice(part);
         }
         let mut text = String::from_utf8_lossy(&joined).into_owned();
-        pitwall_core::text::shorten(&mut text, limits::TITLE_MAX_BYTES);
+        bastion_core::text::shorten(&mut text, limits::TITLE_MAX_BYTES);
         self.title = text;
     }
 

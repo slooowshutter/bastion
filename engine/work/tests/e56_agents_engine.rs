@@ -4,12 +4,12 @@
 
 mod common;
 
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
 use common::engine_world::EngineWorld;
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
 use tokio::sync::broadcast::Receiver;
 
 /// The next event of the registry of agents, skipping the others.
@@ -54,12 +54,12 @@ async fn e56_the_snapshot_of_a_start_has_the_three_built_in_entries() {
     let mut w = EngineWorld::new("exit 1").await;
     w.run(upsert(gemini())).await.expect("upsert");
     let snapshot = w.registry.subscribe_host().snapshot;
-    assert_eq!(ids(&snapshot.agents), ["claude", "codex", "opencode", "gemini"]);
+    assert_eq!(ids(&snapshot.agents), ["claude", "codex", "opencode", "antigravity", "gemini"]);
     assert!(snapshot.agents[..3].iter().all(|agent| agent.built_in));
     // After a restart: the same three, once each, and the added entry stays.
     w.restart(true).await;
     let snapshot = w.registry.subscribe_host().snapshot;
-    assert_eq!(ids(&snapshot.agents), ["claude", "codex", "opencode", "gemini"]);
+    assert_eq!(ids(&snapshot.agents), ["claude", "codex", "opencode", "antigravity", "gemini"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -73,14 +73,14 @@ async fn e56_upsert_agent_answers_the_entry_and_publishes_it() {
     assert_eq!(stored, gemini());
     assert_eq!(agent_event(&mut events).await, Event::AgentUpserted(gemini()));
     let snapshot = w.registry.subscribe_host().snapshot;
-    assert_eq!(ids(&snapshot.agents), ["claude", "codex", "opencode", "gemini"]);
+    assert_eq!(ids(&snapshot.agents), ["claude", "codex", "opencode", "antigravity", "gemini"]);
     // A rename replaces the entry in the snapshot.
     let mut renamed = gemini();
     renamed.name = "Gemini CLI".into();
     w.run(upsert(renamed.clone())).await.expect("rename");
     let snapshot = w.registry.subscribe_host().snapshot;
-    assert_eq!(snapshot.agents.len(), 4);
-    assert_eq!(snapshot.agents[3], renamed);
+    assert_eq!(snapshot.agents.len(), 5);
+    assert_eq!(snapshot.agents[4], renamed);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -104,7 +104,7 @@ async fn e56_the_errors_of_upsert_agent() {
     let mut codex = snapshot.agents[1].clone();
     codex.command = vec!["codex-beta".into()];
     assert_eq!(code(w.run(upsert(codex)).await), pb::ErrorCode::FailedPrecondition);
-    for n in 0..29 {
+    for n in 0..28 {
         let mut agent = gemini();
         agent.agent_id = format!("a{n}");
         w.run(upsert(agent)).await.expect("under AGENTS_MAX");
@@ -123,7 +123,10 @@ async fn e56_remove_agent() {
         agent_event(&mut events).await,
         Event::AgentRemoved(pb::Removed { id: "gemini".into() })
     );
-    assert_eq!(ids(&w.registry.subscribe_host().snapshot.agents), ["claude", "codex", "opencode"]);
+    assert_eq!(
+        ids(&w.registry.subscribe_host().snapshot.agents),
+        ["claude", "codex", "opencode", "antigravity"]
+    );
     let code = |result: Result<Outcome, pb::Error>| result.expect_err("an error").code();
     assert_eq!(code(w.run(remove("gemini")).await), pb::ErrorCode::NotFound);
     assert_eq!(code(w.run(remove("codex")).await), pb::ErrorCode::FailedPrecondition);

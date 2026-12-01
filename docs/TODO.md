@@ -81,7 +81,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 
 ### Scripts and actions
 
-| Conductor setting | What it does | You use it | In Pitwall today | Proposal |
+| Conductor setting | What it does | You use it | In Bastion today | Proposal |
 |---|---|---|---|---|
 | Setup script | Runs when a workspace is created | No | Yes: the setup command of a project (B9) | Done |
 | Archive script | Runs before a workspace is archived | No | No | Add: one archive command for each project. Small |
@@ -90,17 +90,17 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 
 ### Workspace behavior
 
-| Conductor setting | What it does | You use it | In Pitwall today | Proposal |
+| Conductor setting | What it does | You use it | In Bastion today | Proposal |
 |---|---|---|---|---|
 | Files to copy, and a `.worktreeinclude` file | Which ignored files a new workspace gets | No | Yes: the copy list of a project, default `.env*` (B8) | Add: read `.worktreeinclude` when the project has one |
 | Preview addresses | Named links that open from the terminal panel | No | Partly: a link for each listening port (B10) | Add: named links for a project. Small |
-| Environment variables, for all agents or only for local ones | Variables that every agent of the project gets | No | No. Only the four `PITWALL_` variables and the `.env` files | Add: variables for a project and for an organization |
+| Environment variables, for all agents or only for local ones | Variables that every agent of the project gets | No | No. Only the four `BASTION_` variables and the `.env` files | Add: variables for a project and for an organization |
 | "Spotlight" testing | Runs a project that must run from its main folder | No | No | Not needed: everything runs on the host |
 | Enterprise data privacy | A privacy mode for companies | No | No | Not needed for one user |
 
 ### Prompts
 
-| Conductor setting | What it does | You use it | In Pitwall today | Proposal |
+| Conductor setting | What it does | You use it | In Bastion today | Proposal |
 |---|---|---|---|---|
 | General prompt | A text added to every chat of the project | No | Partly: the start instruction of section 22.3 has fixed content | Add: one own text for each project, added to the start instruction |
 | Prompts for code review, create PR, fix errors, resolve conflicts | The text behind each action button | No | Partly: fixed texts for Rebase (B5) and, since 25 Nov, the one action button of CONTRACTS-6.md 5.6 (commit and push, push, create PR, resolve conflicts, fix checks, merge) | Add: the text of each action can be changed for a project. Designed in section 28 |
@@ -108,7 +108,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 
 ### Agents and model addresses
 
-| Conductor setting | What it does | You use it | In Pitwall today | Proposal |
+| Conductor setting | What it does | You use it | In Bastion today | Proposal |
 |---|---|---|---|---|
 | Path of the Claude Code program | Which `claude` runs | Yes: your `claude-lb` script | Yes: the command of an agent entry (ARCHITECTURE.md section 19). The account order replaces the script | Done |
 | Path of the Codex program | Which `codex` runs | No | Yes, the same way | Done |
@@ -117,7 +117,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 
 ### Git
 
-| Conductor setting | What it does | You use it | In Pitwall today | Proposal |
+| Conductor setting | What it does | You use it | In Bastion today | Proposal |
 |---|---|---|---|---|
 | Branch prefix, and its kind | A prefix for new branches | Yes: "none" | Yes: no prefix by default, one can be set for a team (B6) | Done |
 | Delete the branch at archive | Removes the branch with the workspace | No | No. Archive keeps the branch (B13) | Add as a setting, off by default, and only for a merged local branch |
@@ -126,7 +126,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 
 ### Models and chats
 
-| Conductor setting | What it does | You use it | In Pitwall today | Proposal |
+| Conductor setting | What it does | You use it | In Bastion today | Proposal |
 |---|---|---|---|---|
 | Default model | The model of a new chat | Yes | Yes: the picker remembers the last one | Add: a default for each organization |
 | Review model | The model of the review action | Yes | No | Add, with the review action of part 6 |
@@ -141,18 +141,18 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 
 ### Managed settings
 
-| Conductor setting | What it does | You use it | In Pitwall today | Proposal |
+| Conductor setting | What it does | You use it | In Bastion today | Proposal |
 |---|---|---|---|---|
 | A settings file that a company controls, with its own environment variables | Company rules above the user's settings | No | No | Not needed for one user |
 
 ### Settings that Conductor does not have
 
-Pitwall's own settings. More rows come here as the owner asks for them.
+Bastion's own settings. More rows come here as the owner asks for them.
 
-| Setting | What it does | Choices | Default | In Pitwall today |
+| Setting | What it does | Choices | Default | In Bastion today |
 |---|---|---|---|---|
 | Keep this Mac awake (note 51) | Stops the Mac from going to sleep by itself, so the phone and the other Macs can reach it while the owner is away | **Off:** the Mac sleeps when macOS decides. **While work runs:** awake while an agent, a terminal command or a habit runs. **Always:** awake all the time | While work runs | Built 25 Nov 2026 (part 19, cards E1903 and A1903): the engine runs `caffeinate -i -w <engine pid>` while a chat runs a turn or a terminal runs a command, per Mac, in Settings → Machines (CONTRACTS-8.md 19.4). Habits do not exist yet; the menu bar item of 3.5 is not built |
-| Agents (note 52, extended 22 Nov) | One page for each agent: all settings of Claude Code, Codex and OpenCode, including experimental settings and context controls, changed from Pitwall, written into the agent's own file | The agent's own settings, with availability for the installed version | The agent's own defaults | No. Section 22, including 22.10 |
+| Agents (note 52, extended 22 Nov) | One page for each agent: all settings of Claude Code, Codex and OpenCode, including experimental settings and context controls, changed from Bastion, written into the agent's own file | The agent's own settings, with availability for the installed version | The agent's own defaults | No. Section 22, including 22.10 |
 | Continue at the reset (note 53) | A chat that stops at a usage limit, with no other account that has usage, waits for the reset and then continues by itself | **On** or **Off**, and a longest wait: 5 hours, 24 hours or any | On, any | No. Section 23 |
 
 **The Mac still locks.** The line under the setting says: "Your screen still turns off and locks as usual. Only sleep is stopped, so your phone can reach this Mac while it is locked." A locked Mac keeps every program, the network and the logins running. Only sleep cuts the phone off, and the phone cannot wake a Mac that sleeps: Tailscale traffic does not wake it, and "Wake for network access" works only on the same home network, with an Apple TV or a HomePod.
@@ -174,7 +174,7 @@ Pitwall's own settings. More rows come here as the owner asks for them.
 
 Conductor reads four files, from strongest to weakest: a company file, a private file in the project, a shared file in the project that is committed, and a user file.
 
-Pitwall today: the engine keeps the settings of a project in its database, and the app edits them. Nothing is in the repository.
+Bastion today: the engine keeps the settings of a project in its database, and the app edits them. Nothing is in the repository.
 
 **Open question for the owner:** should a project also have a settings file that is committed, so its setup command, copy list and shared folders travel with the code to another host and to another person? Proposal: yes, one file in the project, and the app edits it. A private setting stays in the engine.
 
@@ -202,7 +202,7 @@ One page in the settings. One row for each device of the owner that runs the eng
 | Ready as a server | Yes or no: its tools and its logins (3.3) |
 | Engine | Its version, and "update" if it is behind |
 
-**Every device, the phone too (note 48).** The list has every device signed in to Pitwall, not only the Macs, so the owner sees at one glance what is connected and can remove a device. A phone is a computer, but it never holds workspaces: it is a screen for a Mac.
+**Every device, the phone too (note 48).** The list has every device signed in to Bastion, not only the Macs, so the owner sees at one glance what is connected and can remove a device. A phone is a computer, but it never holds workspaces: it is a screen for a Mac.
 
 A macOS guest for computer use, or a remote sandbox, is a later idea (3.7). It is not a device row yet. Idea only, not started.
 A Linux computer is a later idea (3.8): the persistent VM that Grok Bot keeps. Idea only, not started.
@@ -213,9 +213,9 @@ The owner asked to see "everything that is connected on the network, the account
 
 | Group | Source | What it shows |
 |---|---|---|
-| Your devices | The account: every device signed in to Pitwall | Macs and phones, with "Can run work" |
-| On your Tailscale, no Pitwall yet | `tailscale status` | The owner's other devices, with "Install on this Mac" for a Mac |
-| On this Wi-Fi | Bonjour, the way Macs find printers | A Mac on the same network that runs Pitwall but is not signed in to this account yet, with "Add" |
+| Your devices | The account: every device signed in to Bastion | Macs and phones, with "Can run work" |
+| On your Tailscale, no Bastion yet | `tailscale status` | The owner's other devices, with "Install on this Mac" for a Mac |
+| On this Wi-Fi | Bonjour, the way Macs find printers | A Mac on the same network that runs Bastion but is not signed in to this account yet, with "Add" |
 
 Nothing else on the network is scanned.
 
@@ -223,7 +223,7 @@ Nothing else on the network is scanned.
 
 - **Built on the iPhone (card A3101, 25 Nov):** the pill has a chevron, "+1" for each other paired Mac, a dot that pulses while the Mac connects and turns grey when it can't be reached. Its sheet "Machines" lists each paired Mac (its color, "Connected", "Connecting…" or "Not connected", its address, and "6 workspaces · 2 working · 1 needs you"), with the card "Can't reach…" and "Try again" under a Mac that does not answer, then "This iPhone, screen only". Only what the phone knows: no engine change. `--fixture --away-mac` adds a second Mac that never answers, for the Simulator.
 - **Built on the Mac (card A3101, note hp-3):** the menu of the Machine item of the status bar is titled "Machines" and says the same per Mac: "Connected · charlot", then its work; a Mac that is not connected says "Click to connect again" and connects again on a click. `--fixture --machines-menu` opens it for a picture.
-- **Not started:** the other phones and Macs paired with a host, and who is connected now. The engine has no command that lists its devices to an app (only `pitwall token list` on the host): a new command, then the same sheet and the Mac's list show them.
+- **Not started:** the other phones and Macs paired with a host, and who is connected now. The engine has no command that lists its devices to an app (only `bastion token list` on the host): a new command, then the same sheet and the Mac's list show them.
 
 ### 3.2 "Make this Mac a server"
 
@@ -265,7 +265,7 @@ Asked by the owner on 12 Nov, in his words:
 
 > It would be nice if when we installed the by default on the remote computer we ask all those authorization beforehand you know what I mean?
 
-**Why.** On 12 Nov the first clone on the 14 hung with nothing on screen. macOS was asking on the screen of the 14 if `pitwalld` may read the Documents folder, and nobody was there to see it. The owner found it only because the planning conversation looked on the 14.
+**Why.** On 12 Nov the first clone on the 14 hung with nothing on screen. macOS was asking on the screen of the 14 if `bastiond` may read the Documents folder, and nobody was there to see it. The owner found it only because the planning conversation looked on the 14.
 
 **What it is.** The install of the engine on a Mac, and the first start of the app, end with one screen: "Set up this Mac". It asks for each permission on purpose, one after the other, while the person sits at that Mac. Each row shows granted or not, and a button that makes macOS ask.
 
@@ -316,7 +316,7 @@ Asked by the owner on 12 Nov, note 48 in `notes/2026-11-12-owner-notes.md`, in t
 4. The setup screen (3.4) says it in one line for a person with one Mac: "Leave the lid open and plug in when you leave."
 5. A server Mac also comes back by itself after a power cut or a restart: a start after a power failure and a login by itself (section 79). Idea only, not started.
 
-**Not covered: Windows.** The app is Swift, for the Mac only. The engine builds for Linux. A person whose one computer is a Windows PC cannot use Pitwall today. To decide later, with part 8. A web page (section 77) would let a Windows PC be the screen; the host stays a Mac or Linux.
+**Not covered: Windows.** The app is Swift, for the Mac only. The engine builds for Linux. A person whose one computer is a Windows PC cannot use Bastion today. To decide later, with part 8. A web page (section 77) would let a Windows PC be the screen; the host stays a Mac or Linux.
 
 **Every point of note 48, and where it is.**
 
@@ -377,7 +377,7 @@ Asked by the owner on 14 Nov, in a chat, in his words:
     — Screen         No screen: agents cannot drive it
 
 ▾ iPhone             Online · Screen only
-    Pitwall for iPhone · connected to MacBook Pro
+    Bastion for iPhone · connected to MacBook Pro
     Runs nothing itself. What it shows runs on a Mac.
 ```
 
@@ -431,11 +431,11 @@ The 31 Oct post, only as far as the owner shared it. The post continues after th
 
 **Not in the posts.** Whether `agent-desktop` is open source, its licence, any price, what a "remote Sandbox" is, where that sandbox runs, how install, create, start and drive work, and whether the guest keeps its disk. Each of those is an open question below.
 
-**Why it might matter for Pitwall.** Computer use today happens on the Mac the agent runs on (ideas 6, 9 and 29). The agents run on the 14-inch at home. That session is Marc's: his files, his logins, his open apps. The idea to evaluate: that computer-use work runs inside a macOS guest on the 14-inch (Apple's Virtualization framework, as the 31 Oct post describes it) or in a remote sandbox, so the agent never touches the personal host session. Pitwall would stream that guest, or that remote sandbox, and resume it from the other devices, the way a workspace is already started on one device and continued on another. The home Mac still runs the work when the guest is local. The 16-inch and the phone are screens.
+**Why it might matter for Bastion.** Computer use today happens on the Mac the agent runs on (ideas 6, 9 and 29). The agents run on the 14-inch at home. That session is Marc's: his files, his logins, his open apps. The idea to evaluate: that computer-use work runs inside a macOS guest on the 14-inch (Apple's Virtualization framework, as the 31 Oct post describes it) or in a remote sandbox, so the agent never touches the personal host session. Bastion would stream that guest, or that remote sandbox, and resume it from the other devices, the way a workspace is already started on one device and continued on another. The home Mac still runs the work when the guest is local. The 16-inch and the phone are screens.
 
-**What Pitwall does today, so this is not confused with it.** The builders run in `sandbox-exec` (note 22): kernel rules, no VM, almost no cost. Note 42 records that Pitwall runs no VM, and that the 14-inch runs hot from the builds. A full macOS guest is a different thing. Its cost is not known.
+**What Bastion does today, so this is not confused with it.** The builders run in `sandbox-exec` (note 22): kernel rules, no VM, almost no cost. Note 42 records that Bastion runs no VM, and that the 14-inch runs hot from the builds. A full macOS guest is a different thing. Its cost is not known.
 
-**The Grok Bot VM.** A separate idea (3.8) is to install `pitwalld` on Grok Bot's persistent Linux VM ("the box") so it is one more Pitwall computer, joined by Tailscale. This subsection is not that idea. That VM is Linux, kept by Grok Bot, for workloads. This one is a macOS guest, or a remote sandbox, so computer use stays off the personal session. How the two sit together is open.
+**The Grok Bot VM.** A separate idea (3.8) is to install `bastiond` on Grok Bot's persistent Linux VM ("the box") so it is one more Bastion computer, joined by Tailscale. This subsection is not that idea. That VM is Linux, kept by Grok Bot, for workloads. This one is a macOS guest, or a remote sandbox, so computer use stays off the personal session. How the two sit together is open.
 
 **PLAN.md section 6.** A vendor login is not copied into the guest, and it is not reused there. A login the guest needs is one the owner makes himself, on that guest, as in 3.3.
 
@@ -443,7 +443,7 @@ The 31 Oct post, only as far as the owner shared it. The post continues after th
 
 1. Is `agent-desktop` open source, and what is its licence? The posts do not say. Not checked on 15 Nov.
 2. What is the "remote Sandbox" the 13 Nov post names, where does it run, and what does it cost? The posts do not say.
-3. In Pitwall, is the guest a machine or a session? A machine is a row on the devices page (3.1), with the engine on it, like any Mac. A session is a sandbox the 14-inch starts, which the other devices only stream and resume. Not decided.
+3. In Bastion, is the guest a machine or a session? A machine is a row on the devices page (3.1), with the engine on it, like any Mac. A session is a sandbox the 14-inch starts, which the other devices only stream and resume. Not decided.
 4. The cost on the 14-inch: CPU, memory and disk of a full macOS guest, on a machine that already runs hot (note 42). Not known.
 5. How this relates to the Grok Bot VM (3.8) and to the remote sandbox the post names. Which computer-use work stays on the 14-inch, which goes in the guest, and which would go to a remote sandbox. Not decided.
 6. The security boundary. The 31 Oct post says the agent only sees the inside of the guest, and the person keeps working on the host. What can still cross (a shared folder, the clipboard, the host Keychain, the network, Screen Sharing of the guest) is not in the posts. A vendor login is not copied in (PLAN.md section 6, and 3.3).
@@ -451,18 +451,18 @@ The 31 Oct post, only as far as the owner shared it. The post continues after th
 
 ### 3.8 Grok Bot's VM as one more machine (14 Nov)
 
-Also in section 38 (an MCP server of Pitwall for Grok Bot, which looks at the same Tailscale plugin of Grok Bot and at the bot's cloud computer).
+Also in section 38 (an MCP server of Bastion for Grok Bot, which looks at the same Tailscale plugin of Grok Bot and at the bot's cloud computer).
 
 Asked by the owner on 14 Nov. Idea only, no build. Not started.
 
-Grok Bot keeps its own persistent Linux VM. The owner calls it "the box". The idea is to install `pitwalld`, the Linux build of the engine, on that VM. It then becomes one more computer in Pitwall, beside the 14-inch home Mac, the 16-inch Mac and the iPhone, and it can run work there.
+Grok Bot keeps its own persistent Linux VM. The owner calls it "the box". The idea is to install `bastiond`, the Linux build of the engine, on that VM. It then becomes one more computer in Bastion, beside the 14-inch home Mac, the 16-inch Mac and the iPhone, and it can run work there.
 
-**Networking.** The owner says Grok Bot offers a Tailscale connector. It joins the VM to his tailnet, so the VM reaches tailnet hosts by name. Not checked on 14 Nov. Until `pitwalld` is on it, the VM would show in "On your Tailscale, no Pitwall yet" (3.1). After that, it is a row in "Your devices".
+**Networking.** The owner says Grok Bot offers a Tailscale connector. It joins the VM to his tailnet, so the VM reaches tailnet hosts by name. Not checked on 14 Nov. Until `bastiond` is on it, the VM would show in "On your Tailscale, no Bastion yet" (3.1). After that, it is a row in "Your devices".
 
 **Open questions.** None of these is decided. Point 2 of 15.9 (habits on the home Mac, not in a vendor's cloud) stays as it is. This subsection does not change it.
 
 1. Can the other devices reach the VM, as a full tailnet node (inbound), or can the VM only reach out? Not known.
-2. The Linux build and the packaging of `pitwalld`. The engine builds for Linux (PLAN.md, and 3.5). How it is installed on this VM is not decided.
+2. The Linux build and the packaging of `bastiond`. The engine builds for Linux (PLAN.md, and 3.5). How it is installed on this VM is not decided.
 3. How the VM is signed in and paired as a machine. Logins are not copied (3.3). PLAN.md section 6: never reuse a vendor login or a session token.
 4. Which work runs there, and which stays on the home Mac. The owner named always-on jobs, the scheduled agents of section 15 (15.10) and the CVE watch (15.12). Not decided.
 5. The security of putting the VM on the tailnet: Tailscale ACLs and tags. Not decided.
@@ -560,11 +560,11 @@ The owner's answer of 11 Nov, in his words:
 
 Asked by the owner on 11 Nov, notes 25 and 26 in `notes/2026-11-11-owner-notes.md` (his words). Research: `research/09-software-factory.md`. Proposed as part 9, after part 3 (the chat and the tool hub). Nothing in part 1 changes.
 
-**The idea.** You talk to one main agent, by text or voice, and it talks to every workspace and chat. You stop clicking through each workspace and work at a higher level. With the board and the checks below, Pitwall becomes a "lit" software factory: agents build, you write the goals and the checks, and you read what is risky. Not a "dark" factory, where nobody reads the code.
+**The idea.** You talk to one main agent, by text or voice, and it talks to every workspace and chat. You stop clicking through each workspace and work at a higher level. With the board and the checks below, Bastion becomes a "lit" software factory: agents build, you write the goals and the checks, and you read what is risky. Not a "dark" factory, where nobody reads the code.
 
 A user dashboard of the owner's feedback and of grocery suggestions, on the Mac and the iPhone, is a later idea (section 66). Idea only, not started.
 
-**Why Pitwall can do it better.** Cursor, Claude Code and Codex manage only their own agents. Pitwall's engine runs the whole home Mac: every agent of every vendor (Claude, Codex, OpenCode), every project, both organizations, every terminal, port and process. So the main agent needs no new system, only tools on what the engine already tracks (ARCHITECTURE.md 4.1, section 19, B10).
+**Why Bastion can do it better.** Cursor, Claude Code and Codex manage only their own agents. Bastion's engine runs the whole home Mac: every agent of every vendor (Claude, Codex, OpenCode), every project, both organizations, every terminal, port and process. So the main agent needs no new system, only tools on what the engine already tracks (ARCHITECTURE.md 4.1, section 19, B10).
 
 ### 5.1 Where AI is going in the next 6 to 12 months
 
@@ -624,7 +624,7 @@ Whether Chief may send to the chats of a workspace at all, only drafts for them,
 | Augment | Agents on each step from requirements to production. Risk check auto-approves low-risk PRs. Human touches per change from 10 to 15 down to 3, merge time from 11.2 to 3.1 hours (their numbers) | Risk lanes, proof for each change |
 | Addy Osmani | Lit versus dark factory. "Verification, not generation, is the real constraint." Give only as much freedom as you can check cheaply | Lit factory, risk lanes |
 | PostHog | Agents write about 70% of their PRs, people still skim 80% of those. Agents need product context | Product context |
-| Dan Shapiro's levels (Jan 2026) | 0 autocomplete, 1 intern, 2 junior, 3 developer (you read every diff), 4 engineering team (you write specs), 5 dark factory (nobody reads code) | Pitwall moves you from 3 to 4 |
+| Dan Shapiro's levels (Jan 2026) | 0 autocomplete, 1 intern, 2 junior, 3 developer (you read every diff), 4 engineering team (you write specs), 5 dark factory (nobody reads code) | Bastion moves you from 3 to 4 |
 | Critics (Ronacher, Zechner) | Half the human error rate at 10 times the volume still ships 5 times more bugs. Unread code becomes code nobody understands | Keep risky code read by you |
 | History | Hitachi's "software factory" (1969), Cusumano's book (1991), Microsoft Software Factories (2004): factories work for repeatable work, not new design | The factory is for repeatable tasks, you keep the design |
 
@@ -666,21 +666,23 @@ The owner did not answer, so the defaults stand:
 
 Asked by the owner on 11 Nov, note 31. Idea only, no build. Written in full so the owner can think about it later.
 
-**The idea.** You talk to Chief out loud, on the Mac, the phone or AirPods, and it talks back. Chief keeps being the one agent that knows everything (5.2). And you can have several conversations with Chief at the same time, for example one about FitFight and one about Pitwall.
+**The idea.** You talk to Chief out loud, on the Mac, the phone or AirPods, and it talks back. Chief keeps being the one agent that knows everything (5.2). And you can have several conversations with Chief at the same time, for example one about FitFight and one about Bastion.
 
 A general chat with Chief on the user dashboard is a later idea (section 68). Idea only, not started.
+
+Driving the app by voice on the Mac ("show me this"), with views of every list like Notion's databases and a screen made on demand, is section 107 (30 Nov). Idea only, not started.
 
 #### 5.8.1 What others do (checked on 11 Nov, mostly blogs, not vendor docs)
 
 | Who | What they have | What it tells us |
 |---|---|---|
-| Claude Code `/voice` (Mar 2026) | Push to talk: hold the space bar, speak, let go. Free on the subscription, does not count against the limits (one source). Anthropic said it will not come to the Agent SDK | Voice input on the subscription exists, but only inside Claude Code itself. Pitwall cannot call it |
+| Claude Code `/voice` (Mar 2026) | Push to talk: hold the space bar, speak, let go. Free on the subscription, does not count against the limits (one source). Anthropic said it will not come to the Agent SDK | Voice input on the subscription exists, but only inside Claude Code itself. Bastion cannot call it |
 | OpenAI GPT-Live (Jul 2026) | Full duplex: it listens and speaks at the same time, you can interrupt. In the ChatGPT desktop app it steers several Codex agents by voice. It hands the thinking and the tool calls to a backend agent | The big players use shape B below: a voice model in front, a strong agent behind |
 | OpenAI gpt-realtime-2 | Speech to speech with reasoning, tool calls in the middle of a sentence, 128k context. Paid by use with an API key | Shape A is possible: one voice model that is also the agent |
 | Codex CLI (Feb to Apr 2026) | Push to talk, then two-way audio over WebRTC, with progress of background agents spoken out loud | Spoken progress of agents is a real feature |
 | Others | Gemini Live, Grok Voice, Amazon Nova Sonic, Azure Voice Live, AssemblyAI Voice Agent API. AssemblyAI speaks while a tool runs ("let me look that up") so there is no silence | Several vendors. Pick after a test |
 | Wispr Flow | Dictation into any text field on the Mac. The owner already uses it | Push to talk to Chief works today with no new code: dictate into Chief's chat |
-| Apple SpeechAnalyzer (macOS 26 and iOS 26) | Speech to text on the device, free, private | Push to talk inside Pitwall with no API key and no cost |
+| Apple SpeechAnalyzer (macOS 26 and iOS 26) | Speech to text on the device, free, private | Push to talk inside Bastion with no API key and no cost |
 
 Sources (version numbers and dates differ between blogs):
 
@@ -695,7 +697,7 @@ Sources (version numbers and dates differ between blogs):
 
 | Shape | How it works | Good | Bad |
 |---|---|---|---|
-| **0. Dictation only** | You speak, the words go into Chief's chat as text (Wispr Flow, or Apple SpeechAnalyzer built into Pitwall). Chief answers in text, and the Mac or phone reads the first lines out loud with Apple's voice | Works now. Free. Chief stays on the subscription | No real conversation. You cannot interrupt. The spoken answer is a written answer read out, not made for the ear |
+| **0. Dictation only** | You speak, the words go into Chief's chat as text (Wispr Flow, or Apple SpeechAnalyzer built into Bastion). Chief answers in text, and the Mac or phone reads the first lines out loud with Apple's voice | Works now. Free. Chief stays on the subscription | No real conversation. You cannot interrupt. The spoken answer is a written answer read out, not made for the ear |
 | **A. Chief is the voice agent** | One live voice model (for example gpt-realtime-2) gets Chief's tools and is Chief | One agent, no hand-off, fastest answers | Paid by use with an API key. Voice models think less than Claude Code. Chief is no longer a Claude Code chat, which breaks decision 3 |
 | **B. A voice agent talks to Chief** | A small live voice agent listens and speaks. It answers simple things itself. For anything that needs thinking or action, it asks Chief and speaks the answer when it comes | Chief stays a Claude Code chat on your subscription. The voice model can be swapped without touching Chief. Same shape as GPT-Live with Codex | Two agents. An answer from Chief takes seconds to minutes. The voice part costs money by use |
 
@@ -708,7 +710,7 @@ Proposal: shape 0 first (almost free to build), then shape B after a test. Shape
 - **When Chief answers,** the voice agent waits for a pause in your speech, then says the answer in one or two sentences. The full answer stays on the screen in Chief's thread.
 - **Answers made for the ear.** Short sentences, no code, no file paths read out, numbers rounded. "Three things wait on you. The first is FitFight's PR, checks are green. Merge it?"
 - **Approvals out loud.** Anything in the "asks" lane of section 7 is read back before it happens: "Merge PR 42 of FitFight into main. Say yes to confirm." The voice agent never does anything destructive itself. It passes your yes to Chief, and the engine checks the permissions of section 7 as for a click. The ship level of each repository (7.4) still applies.
-- **Spoken alerts, only when you want them.** "FitFight's PR is ready." "The build of Pitwall failed." A setting for each kind, and quiet hours. Off by default: an assistant that talks all day is tiring.
+- **Spoken alerts, only when you want them.** "FitFight's PR is ready." "The build of Bastion failed." A setting for each kind, and quiet hours. Off by default: an assistant that talks all day is tiring.
 - **Morning summary.** After the night shift (5.2), a 30-second spoken summary at breakfast, with the proof on the screen.
 - **Point and tell by voice.** Click something in the running app or the simulator and say what to change (5.2). The click gives the place, the voice gives the change.
 - **Same conversation, voice or text.** Every voice exchange is written into Chief's thread as text. You can start by voice in the car and go on by text on the Mac.
@@ -718,7 +720,7 @@ Proposal: shape 0 first (almost free to build), then shape B after a test. Shape
 
 Today the plan has one Chief chat. You may want several at the same time:
 
-- One about FitFight and one about Pitwall.
+- One about FitFight and one about Bastion.
 - One by voice in the car and one by text on the Mac.
 - A long planning talk in one, quick orders in another, so the quick ones do not get lost in the long one.
 
@@ -786,7 +788,7 @@ And then: "I also control the computer in general."
 
 **What already works.** An agent with `agent-desktop` drives any Mac app through its accessibility tree. It found the text box of Grok Bot, typed "hi", pressed Send, and read the answer ("Hey Marc, what's up?"). No new code was needed.
 
-**A guest, so the agent does not touch the personal session (3.7, 15 Nov).** Idea only, not started. A 13 Nov post says `agent-desktop` can install, create, start and drive its own macOS VM, or run in a remote Sandbox. The post it quotes says the agent then sees only the inside of the guest. What that would mean in Pitwall is in 3.7. The test above drove the host.
+**A guest, so the agent does not touch the personal session (3.7, 15 Nov).** Idea only, not started. A 13 Nov post says `agent-desktop` can install, create, start and drive its own macOS VM, or run in a remote Sandbox. The post it quotes says the agent then sees only the inside of the guest. What that would mean in Bastion is in 3.7. The test above drove the host.
 
 **The idea.**
 
@@ -902,7 +904,7 @@ Other ideas:
 - The mode shows on the chat, like the model does today.
 - The owner can change the mode of a running chat. The new tools and rules start at the next turn.
 - Modes are files, so they can be copied between Macs (idea 3.3) and kept in git.
-- A mode can come with a project, for example a `pitwall/modes/` folder in the repo, like Conductor's scripts.
+- A mode can come with a project, for example a `bastion/modes/` folder in the repo, like Conductor's scripts.
 - A secure profile (section 90, 23 Nov) is a mode with walls: the logins, the agents, the models and the MCP tools that its chats may use.
 - **Profiles (section 103, 24 Nov).** The owner asked again, as profiles that he creates and names, with Allow, Ask or Deny for each tool of each MCP server and the server's own permissions. Section 103 makes a mode concrete: what it holds, the screen, how each agent gets it, and the rules. Idea only, not started.
 
@@ -1116,7 +1118,7 @@ A later idea (3.7, 15 Nov) is computer use inside a macOS guest, or a remote san
 
 **The idea: the device tool grows into a full node.**
 
-| OpenClaw | Pitwall |
+| OpenClaw | Bastion |
 |---|---|
 | Gateway | The engine on the host |
 | Node | The Local engine inside the app, on each Mac of the owner (`--role local`, ARCHITECTURE.md section 2). It is there already |
@@ -1935,7 +1937,7 @@ Samples: a Next.js `.env.local` (Supabase, Vercel Postgres, Upstash, R2, Chroma)
 
 ## 13. Updates: a notice for each new version, a changelog, and any version back
 
-**Status (25 Nov 2026): part 19, card E1902, builds the "now" part: an update of the engine can be undone without losing data.** The store records each migration in a table `schema_migrations` (its place, file, SHA-256, additive or not, the build that ran it, the time), and fills in the versions that ran before it. An older build opens a newer database as it is when every newer migration only adds, and refuses it otherwise, with the versions and the backups beside it in the error. After a migration, `integrity_check` and `foreign_key_check` run, and a failure puts the backup back. A host keeps the engine that an update replaces (`pitwalld.prev`, `pitwall.prev`), and `deploy/deploy-host.sh <host> --back` (`pitwall machine back`) puts it back. Contract: CONTRACTS-2.md 2.1 and CONTRACTS-8.md 5.6. Not built, still ideas: the notice (13.1), the changelog and the Versions list (13.2), "Install this version" and Sparkle (13.3, 13.5), the down scripts and the screen of 13.4 rule 5 (the gate allows only migrations that add, so none is needed yet), and the rollback of the app itself. Only an engine with E1902 can be gone back to.
+**Status (25 Nov 2026): part 19, card E1902, builds the "now" part: an update of the engine can be undone without losing data.** The store records each migration in a table `schema_migrations` (its place, file, SHA-256, additive or not, the build that ran it, the time), and fills in the versions that ran before it. An older build opens a newer database as it is when every newer migration only adds, and refuses it otherwise, with the versions and the backups beside it in the error. After a migration, `integrity_check` and `foreign_key_check` run, and a failure puts the backup back. A host keeps the engine that an update replaces (`bastiond.prev`, `bastion.prev`), and `deploy/deploy-host.sh <host> --back` (`bastion machine back`) puts it back. Contract: CONTRACTS-2.md 2.1 and CONTRACTS-8.md 5.6. Not built, still ideas: the notice (13.1), the changelog and the Versions list (13.2), "Install this version" and Sparkle (13.3, 13.5), the down scripts and the screen of 13.4 rule 5 (the gate allows only migrations that add, so none is needed yet), and the rollback of the app itself. Only an engine with E1902 can be gone back to.
 
 Asked by the owner on 12 Nov (note 38), in the owner's words:
 
@@ -1949,7 +1951,7 @@ Asked by the owner on 12 Nov (note 38), in the owner's words:
 - Protocol changes are additive only (ARCHITECTURE.md 5.2), so supporting the version before the current one stays cheap.
 - Signing is Developer ID. Notarization and Sparkle are planned for the day another person runs the app (ARCHITECTURE.md section 3).
 - Until the Keeper exists, an update of the daily app restarts the stable engine and stops its terminals (ARCHITECTURE.md 4.2).
-- The agents already have a pinned version and `pitwall agents update` (ARCHITECTURE.md 7.2).
+- The agents already have a pinned version and `bastion agents update` (ARCHITECTURE.md 7.2).
 - **There is no database yet.** The first SQLite migration is in P2.0 (IMPLEMENTATION.md section 11), in `engine/migrations/`. Rules for migrations cost nothing before that first file, and a lot once people have data in it. This is the owner's reason to decide them now.
 
 **What the best do, and what we take.**
@@ -1966,7 +1968,7 @@ Asked by the owner on 12 Nov (note 38), in the owner's words:
 ### 13.1 The notice
 
 - The app checks the feed at start and once a day. "Check for updates" is in the app menu and in the command menu.
-- A new version shows a small card in the corner, not a modal window: "Pitwall 0.5.0 is ready", three lines of what is new, and three buttons: **Restart now**, **Restart when idle**, **Notes**. "Later" hides it until the next start.
+- A new version shows a small card in the corner, not a modal window: "Bastion 0.5.0 is ready", three lines of what is new, and three buttons: **Restart now**, **Restart when idle**, **Notes**. "Later" hides it until the next start.
 - "Restart when idle" waits until no chat turn runs on the Local engine. Chats on the home Mac go on during the restart of the app.
 - A security fix is marked in the feed. Its card cannot be hidden, only put off for one day.
 - The first start of a new version shows "What's new" once: the full notes of every version since the last one used.
@@ -1995,7 +1997,7 @@ Asked by the owner on 12 Nov (note 38), in the owner's words:
 4. **Add first, remove later.** A release only adds: tables, columns with a default, indexes. A removal or a rename ships in a later release, after no code reads the old name. Each migration says in its first line if it is additive. Rule 5 then makes most rollbacks free.
 5. **An older build on a newer database.**
    - Every newer migration is additive: it opens the database as it is and leaves the newer tables and columns alone. No data is lost, and going forward again needs nothing.
-   - At least one is not additive: the engine does not start, and the app shows a screen: "This database is from Pitwall 0.5.0. Going back to 0.4.2 undoes 2 changes:" the list, and what each one loses. Buttons: **Undo the changes** (the stored down scripts, newest first, after a new backup), **Restore the backup from before 0.5.0** (loses the work since that date), **Cancel** (puts 0.5.0 back).
+   - At least one is not additive: the engine does not start, and the app shows a screen: "This database is from Bastion 0.5.0. Going back to 0.4.2 undoes 2 changes:" the list, and what each one loses. Buttons: **Undo the changes** (the stored down scripts, newest first, after a new backup), **Restore the backup from before 0.5.0** (loses the work since that date), **Cancel** (puts 0.5.0 back).
    - Never a silent start on a schema it does not know.
 6. **The gate checks it.** For each migration, on a fixture database with rows: up, down, up gives the same schema (`sqlite_master` compared). A migration with no down file fails. A migration marked additive that has `DROP` or `RENAME` fails. A test opens the newest database with the build before.
 7. **The same rule for the other files that last:** the chat journal segments (ARCHITECTURE.md 4.5) have a format number and change only by adding, so an older build skips what it does not know. The project settings file of P2.0 has a `version` key, and an older build ignores unknown keys.
@@ -2011,7 +2013,7 @@ Asked by the owner on 12 Nov (note 38), in the owner's words:
 - **A server that knows who runs which version.** There is no server today. Sparkle's phased rollout needs none. Add with the first other users, if needed.
 - **Down scripts for the chat journal.** It only grows by adding, and old builds skip new frames.
 - **The Mac App Store.** Its sandbox would stop the engine and the terminals.
-- **Agent versions on the same page.** They already have their pin and `pitwall agents update`. They can join the Versions list later.
+- **Agent versions on the same page.** They already have their pin and `bastion agents update`. They can join the Versions list later.
 
 ### 13.7 Open questions
 
@@ -2101,7 +2103,7 @@ Sources, read on 12 Nov: `learn.chatgpt.com/docs/automations`, `github.github.co
 | Looks for | Routes and actions with no auth check. User input that reaches SQL, the shell, HTML or a file path. Secrets in the code or in the git history. Server keys in the client bundle, for example a secret in a `NEXT_PUBLIC_` variable. Tables with no row level security and open storage buckets (Supabase's security advisor). Risky CI, for example `pull_request_target` or secrets printed in logs. Known holes in dependencies, with the audit command of the package manager |
 | Proof | Each finding has a file and a line, how it can be used, and a severity. A second pass tries to disprove each finding before it is reported, as Claude Security does |
 | Fixes | Small, clear fixes as draft PRs, for example a dependency update or a missing auth check. At most 3. The rest stays in the report |
-| Private | Findings stay in Pitwall. Never a GitHub issue, and a PR title does not describe the hole |
+| Private | Findings stay in Bastion. Never a GitHub issue, and a PR title does not describe the hole |
 | Never | Anything against the live app: no scan, no fuzzing, no login to production. That needs a written scope from you, and it is not this habit |
 
 On 13 Nov you asked for a wider weekly check (15.11): hit the website, and also use the knowledge, notes and examples, and keep a saved suite of pen tests that runs again each week. Idea only, no build. Not started. The table above stays as it is.
@@ -2141,7 +2143,7 @@ A habit runs alone, reads text that strangers wrote (an error message, a stack t
 1. **It writes only what it declares:** a report, and draft PRs on its own branch up to its cap. The engine's push and PR tools check this, like GitHub's safe outputs. No merge, no push to main, no comment, no issue, no write to PostHog or to the database.
 2. **Always a draft, always your review**, whatever the ship level of the repository. Later you can let one habit follow the ship level.
 3. **The risk lanes flag the diff (5.3).** A PR of the errors habit that touches CI, auth, payments, a `.env` file or a migration is marked red. Only the database habit is expected to touch migrations.
-4. **The database habit uses a read-only role.** It never uses the address of the `.env` files, which can write. You create the role once from SQL that Pitwall shows (`pg_read_all_stats`, and `SELECT` on the app's tables, which `EXPLAIN` needs). The engine keeps its address with its other secrets. With no role, the database habit does not run. The role can still read rows, so the prompt forbids row content in a report or a PR. That rule is not enforced.
+4. **The database habit uses a read-only role.** It never uses the address of the `.env` files, which can write. You create the role once from SQL that Bastion shows (`pg_read_all_stats`, and `SELECT` on the app's tables, which `EXPLAIN` needs). The engine keeps its address with its other secrets. With no role, the database habit does not run. The role can still read rows, so the prompt forbids row content in a report or a PR. That rule is not enforced.
 5. **Fewer keys in the workspace.** The copy list of a habit's workspace leaves out `.env.production*`, unless you allow it for that habit.
 6. **Network:** only the tool hub, git and the package registry, like the sandbox of this repository's builders. Not checked yet whether the engine can do this for Claude Code and Codex (7.5).
 7. **Security findings stay private** (15.2).
@@ -2177,7 +2179,7 @@ Nothing in section 15 is decided. The owner assesses these points later (note 41
 3. When, by default? Proposed: "before the weekly reset", so habits spend usage that would be lost. Monday at 6:00 for an account with no window.
 4. How much for one run? Proposed: at most 3 PRs and 1 hour.
 5. Always drafts for your review, or can a habit follow the ship level of its repository later? Proposed: always drafts, until you change it for one habit.
-6. The read-only database role: is it fine to create it once by hand, from SQL that Pitwall shows? Proposed: yes. No role, no database habit.
+6. The read-only database role: is it fine to create it once by hand, from SQL that Bastion shows? Proposed: yes. No role, no database habit.
 7. Does a habit's workspace leave out `.env.production*`? Proposed: yes, unless you allow it for one habit.
 8. PostHog's self-driving does the errors habit today, paid in credits. Try it on FitFight for one week next to the habit? Proposed: yes, then keep the better one.
 9. Where does a habit live: in the engine, or in a committed file of the project? Proposed: the same answer as "Where settings live" in section 2.
@@ -2355,11 +2357,11 @@ Asked by the owner on 12 Nov (note 42 in `notes/2026-11-12-owner-notes.md`), in 
 
 > I would want to add a lot of logs both on the local and the remote because while we develop everything it will be nice that the agent [...] can go and look at the trace of what was trying to do, what the user clicked on or whatever, like what was happening. And then log of like the process that runs. [...] Maybe also some feature in the settings to clear the logs or like to clear the logs after a certain amount of days maybe. [...] seven days or two weeks or a month.
 
-**The idea.** Every part of Pitwall writes what it does into one log, in one format, on the laptop and on the host. When something breaks, an agent runs one command and reads the whole story: what you clicked, what the app sent, what the engine did, which programs it started, how they ended, and how much memory each one used. The log is for finding bugs. It is not the work: terminal history, chats and the usage record stay as they are, and the cleanup never touches them.
+**The idea.** Every part of Bastion writes what it does into one log, in one format, on the laptop and on the host. When something breaks, an agent runs one command and reads the whole story: what you clicked, what the app sent, what the engine did, which programs it started, how they ended, and how much memory each one used. The log is for finding bugs. It is not the work: terminal history, chats and the usage record stay as they are, and the cleanup never touches them.
 
 **What exists today** (read in the code on 12 Nov, counted again on 14 Nov):
 
-- Engine: 137 log lines with `tracing` (about 220 on 14 Nov), in plain text, in `state/pitwalld.log`. At a start, a file larger than `ENGINE_LOG_BYTES` (512 MiB since note 43, was 16 MiB) is renamed to `.log.1` and the older one is lost. No line carries an ID that ties it to a click.
+- Engine: 137 log lines with `tracing` (about 220 on 14 Nov), in plain text, in `state/bastiond.log`. At a start, a file larger than `ENGINE_LOG_BYTES` (512 MiB since note 43, was 16 MiB) is renamed to `.log.1` and the older one is lost. No line carries an ID that ties it to a click.
 - Measured on 12 Nov on the home Mac, test 13 (20 chats, 67 minutes, level info): 709 KB, 4,239 lines, about 167 bytes a line. 4,014 of the lines were one line repeated every second ("no Keeper answers"), now a debug line. Without it: 238 lines, 38 KB, so about 1 MB a day.
 - Keeper: its own file, `state/keeper.log`.
 - App: about 15 error lines (`NSLog`, and one `Logger` in the port forward), only in the macOS system log, in no file (14 Nov). No click, no screen, no ref.
@@ -2369,7 +2371,7 @@ Asked by the owner on 12 Nov (note 42 in `notes/2026-11-12-owner-notes.md`), in 
 
 | Who | What they do | What we take |
 |---|---|---|
-| VS Code | One log for each part of the app, a command to show the logs and open their folder, a log level for each part | One file for each source, `pitwall logs`, a "Detail" setting |
+| VS Code | One log for each part of the app, a command to show the logs and open their folder, a log level for each part | One file for each source, `bastion logs`, a "Detail" setting |
 | Sentry | Records the last 100 "breadcrumbs" (clicks, screens, lifecycle) by itself, through one hook in the app, not code in each button. They go with each error | A click trace that needs no code in each control |
 | Stripe | Each error has a request ID. Support finds the whole request from it | Each error in the app shows a short ref. You give it to an agent |
 | OpenTelemetry (the standard) | One trace ID follows a request across all services | One trace ID from the click to the end of each program |
@@ -2386,7 +2388,7 @@ Asked by the owner on 12 Nov (note 42 in `notes/2026-11-12-owner-notes.md`), in 
 | 4 | Engine | Each step of each command (workspace, git, setup, chat turn, probe), with the IDs of workspace, chat and terminal | |
 | 5 | Programs | Each program that the engine starts (git, gh, claude, codex, shells, setup commands): arguments, folder, PID, exit code or signal, time, peak memory. The last 4 KB of its error output when it fails | Secret values (17.6) |
 | 6 | Resources | Every 10 seconds: memory and CPU of the app, the engine, the Keeper and each agent program. For each machine: memory pressure, swap, free disk, heat. A line at once when a limit is crossed | |
-| 7 | Hangs and crashes | The main thread of the app blocked 250 ms or more, with the screen and the last click. A Rust panic with its backtrace. The macOS crash reports of Pitwall's programs, copied from `~/Library/Logs/DiagnosticReports/` | |
+| 7 | Hangs and crashes | The main thread of the app blocked 250 ms or more, with the screen and the last click. A Rust panic with its backtrace. The macOS crash reports of Bastion's programs, copied from `~/Library/Logs/DiagnosticReports/` | |
 | 8 | Marks | You press a key when something looks wrong. A "mark" line goes in the log with an optional note, and its ref goes to the clipboard | |
 
 "Go low, to the memory" is row 6: what each process uses, every 10 seconds, and the state of each machine. Lower than that is in 17.9. Section 78 shows the same sample on a page, by project and by workspace.
@@ -2410,11 +2412,11 @@ This needs one field for the trace in each command of the protocol: a change of 
 ### 17.4 Where the log lives, and how an agent reads it
 
 - **Format.** JSON Lines: one line for each event, with the same fields in every source: time (UTC, microseconds), level, source, device, host, trace, workspace, chat, terminal, pid, message, and the other fields.
-- **Files.** One file for each source and each day. On the host: `state/logs/<source>/2026-11-12.jsonl`. On the laptop: `~/Library/Logs/Pitwall/`. With one file a day, the cleanup deletes whole files.
+- **Files.** One file for each source and each day. On the host: `state/logs/<source>/2026-11-12.jsonl`. On the laptop: `~/Library/Logs/Bastion/`. With one file a day, the cleanup deletes whole files.
 - **The laptop sends a copy to the host.** Each connected host gets the lines of the app in batches, from where the last batch stopped, the same way terminal bytes resume. Offline, the laptop keeps them and sends them later. So an agent on the home Mac also sees the clicks on the laptop.
 - **Console.app.** The app also writes each line to the macOS system log, so Console.app and `log show` work.
-- **`pitwall logs`.** Filters: `--since 15m`, `--level warn`, `--source app|engine|program|resource`, `--workspace`, `--chat`, `--trace 7F3K`, `--around <mark>`. Also `--follow` and `--json`. By default one short line for each event, for people and agents.
-- **The rule for agents.** One line in the `AGENTS.md` of the Pitwall repository: "When something fails, run `pitwall logs --since 15m --level warn` first, then `--trace <ref>`."
+- **`bastion logs`.** Filters: `--since 15m`, `--level warn`, `--source app|engine|program|resource`, `--workspace`, `--chat`, `--trace 7F3K`, `--around <mark>`. Also `--follow` and `--json`. By default one short line for each event, for people and agents.
+- **The rule for agents.** One line in the `AGENTS.md` of the Bastion repository: "When something fails, run `bastion logs --since 15m --level warn` first, then `--trace <ref>`."
 
 ### 17.5 The settings page "Logs"
 
@@ -2429,7 +2431,7 @@ Logs
 
 - A day is kept for the days chosen or under the size limit, whichever ends first. Each engine and each app cleans its own files at start and then each hour.
 - One setting for all your machines.
-- "Clear logs…" asks once, then empties the logs of every machine. It never touches terminal history, chats or the usage record. Those keep `pitwall purge`.
+- "Clear logs…" asks once, then empties the logs of every machine. It never touches terminal history, chats or the usage record. Those keep `bastion purge`.
 - ARCHITECTURE.md 4.5 calls `purge` "the only delete in the product". This cleanup would be a second one, for logs only. ARCHITECTURE.md must say so when this is built.
 - "Full" keeps the debug lines. "Normal" keeps info, warnings and errors.
 
@@ -2438,7 +2440,7 @@ Logs
 - A log says what happened and points to the content: a chat and a turn, a terminal and an offset. It never copies the content: no chat text, no terminal bytes, no file contents, no typed keys.
 - Environment: names only, never values. Arguments, URLs and error output: known secret forms are masked (`sk-…`, `ghp_…`, `Bearer …`, `password=…`, and each value of a `.env` file that the engine copied).
 - A test sends known secrets through every source and fails if one of them reaches a file.
-- The files are readable only by the owner (mode 0600, folder 0700), like `pitwalld.log` today.
+- The files are readable only by the owner (mode 0600, folder 0700), like `bastiond.log` today.
 - Nothing leaves your machines. No cloud service. One exception, for other people only: the lines that they choose to send to our server (17.11).
 - A later idea (61.3, 15 Nov) has an agent check logs on an hourly or daily clock after a release. The lines above still hold: no secret in the report, the chat or the PR. Idea only, not started.
 
@@ -2446,12 +2448,12 @@ Logs
 
 | Step | What | Where |
 |---|---|---|
-| 1 | JSON lines, one file a day, trace ID on each line, lines for each program, the panic hook, the cleanup, `pitwall logs`. No new dependency: a small format layer over `tracing` and `serde_json`, which the engine has | Engine |
+| 1 | JSON lines, one file a day, trace ID on each line, lines for each program, the panic hook, the cleanup, `bastion logs`. No new dependency: a small format layer over `tracing` and `serde_json`, which the engine has | Engine |
 | 2 | The trace field in each command, and one message that brings the lines of the app to the host | `proto/`, CONTRACTS.md |
-| 3 | One log type in PitwallKit (file and system log). The click recorder in the Mac app: one event monitor and the accessibility name of the control under the pointer, so no button needs its own code. Errors with their ref. The hang watch. The copy to the host | App |
+| 3 | One log type in BastionKit (file and system log). The click recorder in the Mac app: one event monitor and the accessibility name of the control under the pointer, so no button needs its own code. Errors with their ref. The hang watch. The copy to the host | App |
 | 4 | The resource sample every 10 seconds, and the crash reports | Engine and app |
 | 5 | The settings page "Logs" | App, with the settings window (section 2) |
-| 6 | Later: a log view in the app (filters, live view, one click shows the whole trace), `pitwall logs` as a tool in the tool hub for every agent, and the OpenTelemetry events of Claude Code and Codex in the same log | App, engine |
+| 6 | Later: a log view in the app (filters, live view, one click shows the whole trace), `bastion logs` as a tool in the tool hub for every agent, and the OpenTelemetry events of Claude Code and Codex in the same log | App, engine |
 
 ### 17.8 First test, before any code
 
@@ -2472,7 +2474,7 @@ Nothing in this section is decided. Each "Proposed" is only a default for the la
 
 1. How long logs stay. Proposed: 14 days by default, with 7, 14 and 30 days to choose.
 2. The size limit for each machine. Proposed: 2 GB until the first test (17.8) measures a real day at "Full". The owner finds 500 MB to 1 GB fine (note 43).
-3. The detail. Proposed: "Full" while we build, "Normal" when other people use Pitwall.
+3. The detail. Proposed: "Full" while we build, "Normal" when other people use Bastion.
 4. Clicks and shortcuts recorded. Proposed: yes, by default.
 5. The laptop sends a copy of its log to the host. Proposed: yes.
 6. The key for a mark. Proposed: ⌥⌘L, in the Help menu as "Mark a problem", if no other shortcut of the app uses it.
@@ -2485,9 +2487,9 @@ Asked by the owner on 14 Nov (notes 64 to 67 in `notes/2026-11-14-owner-notes.md
 
 > we need a server that cna receive activities log from the. users so we cna go in there and see what hapened more in details
 
-**The idea.** When other people run Pitwall, their app and their engine send the lines of 17.2 to a small server of ours. When someone writes "it broke", we or an agent read their story there with the same `pitwall logs`, the same filters and the same trace IDs as our own log. For the owner nothing changes: the home Mac is the owner's server already (17.4).
+**The idea.** When other people run Bastion, their app and their engine send the lines of 17.2 to a small server of ours. When someone writes "it broke", we or an agent read their story there with the same `bastion logs`, the same filters and the same trace IDs as our own log. For the owner nothing changes: the home Mac is the owner's server already (17.4).
 
-**When.** After steps 1 to 3 of 17.7, because the server only receives what they make. Before the first person outside runs Pitwall (part 8). Built earlier, it would receive nothing.
+**When.** After steps 1 to 3 of 17.7, because the server only receives what they make. Before the first person outside runs Bastion (part 8). Built earlier, it would receive nothing.
 
 **What the best do, and what we take**
 
@@ -2516,8 +2518,8 @@ Asked by the owner on 14 Nov (notes 64 to 67 in `notes/2026-11-14-owner-notes.md
 **The question at the first start**
 
 ```
-Help fix Pitwall
-  Pitwall can send its log to us when something goes wrong: what you
+Help fix Bastion
+  Bastion can send its log to us when something goes wrong: what you
   clicked, what failed, which program ended badly. Never your code, your
   chats, your terminals or what you type. Names of projects and files
   can appear.
@@ -2530,17 +2532,17 @@ Help fix Pitwall
 In the settings page of 17.5, two more rows:
 
 ```
-  Send to Pitwall   [ Errors only ▾ ]   Off · Errors only · Everything
+  Send to Bastion   [ Errors only ▾ ]   Off · Errors only · Everything
   [ What was sent ]   [ Delete what was sent… ]
 ```
 
-- "What was sent" opens the lines of the last 7 days that left this Mac, as `pitwall logs` shows them.
+- "What was sent" opens the lines of the last 7 days that left this Mac, as `bastion logs` shows them.
 - "Delete what was sent…" asks once, then deletes every line of this install on the server. It shows the answer of the server.
-- The "Mark a problem" window (⌥⌘L, 17.10 point 6) gets one checkbox: "Send the last 30 minutes to Pitwall", shown with what goes. It is hidden on the owner's own machines.
+- The "Mark a problem" window (⌥⌘L, 17.10 point 6) gets one checkbox: "Send the last 30 minutes to Bastion", shown with what goes. It is hidden on the owner's own machines.
 
 **The server**
 
-- **The program.** One small program in `engine/`, `pitwall-collect`, on the `axum` and `serde_json` that the engine has, and the line type of 17.7 step 1. No new dependency.
+- **The program.** One small program in `engine/`, `bastion-collect`, on the `axum` and `serde_json` that the engine has, and the line type of 17.7 step 1. No new dependency.
 - **One route to receive.** It takes a batch of lines, checks the install key and the caps, masks the secrets a second time, and adds the lines to `<install>/<day>.jsonl`. One day is one file, so the cleanup after 30 days deletes whole files, as in 17.4.
 - **One route to delete** all the lines of one install.
 - **The install key.** Each install makes a random key at its first start. It is not a login and holds no name. The server keeps no IP address. When part 8 brings accounts, the key ties to the account.
@@ -2550,7 +2552,7 @@ In the settings page of 17.5, two more rows:
 
 **How we read it**
 
-- `pitwall logs --server` takes every filter of 17.4, plus `--install <key>` and `--ref PW-7F3K9Q`. `--ref` shows the 30 minutes around the mark, with the person's note on top.
+- `bastion logs --server` takes every filter of 17.4, plus `--install <key>` and `--ref PW-7F3K9Q`. `--ref` shows the 30 minutes around the mark, with the person's note on top.
 - A read key stays on the home Mac. Only the owner and the owner's agents read the server.
 - The habit of section 15 that reads PostHog errors can read this server the same way: each morning, new errors become draft PRs.
 
@@ -2558,16 +2560,16 @@ In the settings page of 17.5, two more rows:
 
 | Step | What | Where |
 |---|---|---|
-| 1 | `pitwall-collect`: the routes, the caps, the second masking, the cleanup after 30 days. A test sends known secrets and fails if one reaches a file, as in 17.6 | Engine |
+| 1 | `bastion-collect`: the routes, the caps, the second masking, the cleanup after 30 days. A test sends known secrets and fails if one reaches a file, as in 17.6 | Engine |
 | 2 | The machine, Caddy, the start at boot, a daily copy of the disk | New Linux machine |
 | 3 | The send in the app and in the engine: the batch code of 17.4 with a second address, only after the first-start question | App, engine |
 | 4 | The first-start question, the two settings rows, "What was sent", "Delete what was sent", the checkbox in "Mark a problem" | App |
-| 5 | `pitwall logs --server`, `--install`, `--ref`, and the read key | Engine |
+| 5 | `bastion logs --server`, `--install`, `--ref`, and the read key | Engine |
 
 **Left out, and why**
 
 - **A paid service** (Sentry, PostHog, Datadog, Axiom): less code on the server, but a second format, a second way to read, a new dependency in the app, and other people's lines at one more company. Sentry for crashes only stays possible later.
-- **A web dashboard**: `pitwall logs --server` and the agents first. A page when there are enough people to need one.
+- **A web dashboard**: `bastion logs --server` and the agents first. A page when there are enough people to need one.
 - **Screen recording**: same reason as 17.9.
 
 **To be confirmed**
@@ -2578,7 +2580,7 @@ In the settings page of 17.5, two more rows:
 4. Where. Proposed: one small Linux machine in the EU.
 5. How long the server keeps lines. Proposed: 30 days.
 6. Who reads. Proposed: the owner and the agents on the home Mac, with one read key.
-7. When. Proposed: after steps 1 to 3 of 17.7, and before the first person outside runs Pitwall.
+7. When. Proposed: after steps 1 to 3 of 17.7, and before the first person outside runs Bastion.
 
 Sources, read on 14 Nov: [Tailscale bug report](https://tailscale.com/kb/1227/bug-report), [VS Code telemetry](https://code.visualstudio.com/docs/configure/telemetry), [Zed telemetry](https://zed.dev/docs/telemetry), [Sentry server-side scrubbing](https://docs.sentry.io/security-legal-pii/scrubbing/server-side-scrubbing/), [OTLP logs over HTTP, as AWS documents it](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_HTTP_Endpoints_OTLP.html).
 
@@ -2650,9 +2652,9 @@ Builds on Chief (section 5) and the iPhone app (part 7).
 
 | From | How |
 |---|---|
-| iPhone, any app | The share sheet: "Pitwall". A link, text, an image or a file. One optional line of comment, then "Save" |
+| iPhone, any app | The share sheet: "Bastion". A link, text, an image or a file. One optional line of comment, then "Save" |
 | iPhone, the app | A field at the top of Ideas. The keyboard's dictation or Wispr Flow for voice |
-| Mac, any app | The share menu: "Pitwall". A shortcut from anywhere opens a small "New idea" window |
+| Mac, any app | The share menu: "Bastion". A shortcut from anywhere opens a small "New idea" window |
 | Mac, the app | Drag a link, a file or text onto Ideas |
 | Chief | "Save that as an idea" in any chat with Chief |
 
@@ -2700,7 +2702,7 @@ Many different asks at once, in one message or one voice talk, split into tasks 
 - Folders and nested lists. Search and a few tags are enough for one person.
 - Reading the owner's X likes or bookmarks by itself. It needs the X API and a login, and it fills the list with things never chosen.
 - Bookmarks he keeps on purpose are a separate library (section 63), not a dump into Ideas.
-- Sharing ideas with other people. Pitwall is for one owner.
+- Sharing ideas with other people. Bastion is for one owner.
 
 ### 19.7 Open questions, each with a proposal
 
@@ -2731,26 +2733,26 @@ Many different asks at once, in one message or one voice talk, split into tasks 
 | Chief goes into everything, looks, and acts | 19.4, "All projects", then the cards |
 | Write it down so it ends up in the app | This section. The notes keep the words: note 49 |
 
-## 20. Change the agent in the middle of a chat, and keep every chat in Pitwall's own folder
+## 20. Change the agent in the middle of a chat, and keep every chat in Bastion's own folder
 
-The owner, 12 Nov: "I should be able to change the harness in the middle of the conversation." And: keep all the conversations in Pitwall's own folder, whatever agent made them. "Harness" here means the agent program: Claude Code, Codex or OpenCode. Not built now. This section is the to-do.
+The owner, 12 Nov: "I should be able to change the harness in the middle of the conversation." And: keep all the conversations in Bastion's own folder, whatever agent made them. "Harness" here means the agent program: Claude Code, Codex or OpenCode. Not built now. This section is the to-do.
 
 ### 20.1 What exists today (12 Nov)
 
 | Thing | Today |
 |---|---|
 | Where a chat is the truth | The agent's own files (ARCHITECTURE.md 4.5). On this Mac: `~/.claude/projects` 10 GB, `~/.codex/sessions` 3.3 GB, `~/.local/share/opencode` 456 MB |
-| Pitwall's own copy | The journal of each chat in `/opt/pitwall/state/chats/<chatID>/` (card E33): every line that the agent printed and every line that the engine sent, in the agent's own format. Not in it: the partial parts of an answer, pictures (they are in `.context/attachments/`), and the turns made with "Open in a terminal" |
+| Bastion's own copy | The journal of each chat in `/opt/bastion/state/chats/<chatID>/` (card E33): every line that the agent printed and every line that the engine sent, in the agent's own format. Not in it: the partial parts of an answer, pictures (they are in `.context/attachments/`), and the turns made with "Open in a terminal" |
 | Change the model in a chat | Yes |
 | Change the Claude account in a chat | Yes. The engine resumes the chat under the other account (section 8 of ARCHITECTURE.md) |
 | Change the agent in a chat | **No.** A chat has one agent (`chat.agent` in `0002_part3.sql`). Codex cannot read a Claude transcript, and the reverse |
 | The agent's file is lost (cleanup, a move to another host, a new version that cannot read it) | The chat can no longer resume. The journal still shows it, but cannot give it back to the agent |
 
-How a message is sent today: the agent process keeps the chat, and the engine sends only the new message. After a stop, the agent reads its own file again (`claude --resume`). So the agent's file cannot go away: the agent needs it. Pitwall keeps a second copy on purpose. Text is cheap next to the code and the `.context` folders.
+How a message is sent today: the agent process keeps the chat, and the engine sends only the new message. After a stop, the agent reads its own file again (`claude --resume`). So the agent's file cannot go away: the agent needs it. Bastion keeps a second copy on purpose. Text is cheap next to the code and the `.context` folders.
 
 ### 20.2 What we want
 
-1. **Every chat is complete in Pitwall's folder,** in one form that is the same for every agent. It holds every message, every tool call, every agent and model used, and the turns made in a terminal. The agents' own files become a copy that Pitwall can put back.
+1. **Every chat is complete in Bastion's folder,** in one form that is the same for every agent. It holds every message, every tool call, every agent and model used, and the turns made in a terminal. The agents' own files become a copy that Bastion can put back.
 2. **The agent picker sits next to the model picker** in the composer. The owner can change the agent before any message, like the model today.
 3. **Going back is cheap.** Claude → Codex → Claude goes back to the same Claude session, not a new one.
 
@@ -2792,7 +2794,7 @@ How a message is sent today: the agent process keeps the chat, and the engine se
 
 - The native copies double the space of the agents' files: about 14 GB more on this Mac today. Closed segments and native copies can be compressed (zstd). JSON text usually shrinks several times. Not measured.
 - The disk guard of ARCHITECTURE.md 4.5 counts this folder. The yearly estimate there (220 to 300 GB) must be checked again with this copy in it.
-- When Pitwall holds a full copy, `cleanupPeriodDays` of each agent can go back to a normal value. Proposed: keep it high until the native copy has been proven in a restore test.
+- When Bastion holds a full copy, `cleanupPeriodDays` of each agent can go back to a normal value. Proposed: keep it high until the native copy has been proven in a restore test.
 
 ### 20.6 Left out, and why
 
@@ -2884,17 +2886,17 @@ The owner picks one Mac to copy from and one to copy to.
 
 The hard part. Most CLI logins open a browser on the Mac that runs the command. On a Mac at home, nobody sees that browser.
 
-| Kind of login | Tools (from their own help on this Mac, 12 Nov) | What Pitwall does |
+| Kind of login | Tools (from their own help on this Mac, 12 Nov) | What Bastion does |
 |---|---|---|
 | A device code: the CLI prints a code and an address, and the login is done on any device | `gh auth login` (a one-time code), `az login --use-device-code`, `codex login --device-auth`, `stripe login` (a pairing code). The others: to check tool by tool for the core list | The engine runs the login on the target, reads the code and the address in its output, and shows them on the device in front of the owner with "Open". The owner logs in from the phone or the laptop |
-| A browser on that Mac that answers to `localhost` | To list tool by tool | It can only end on that Mac. Pitwall offers Screen Sharing (3.4), or a token (option B) |
+| A browser on that Mac that answers to `localhost` | To list tool by tool | It can only end on that Mac. Bastion offers Screen Sharing (3.4), or a token (option B) |
 | A token, pasted | `gh auth login --with-token`, `supabase login --token`, `vercel --token`, and the `*_TOKEN` variables of most tools | Option B |
 
 - **Option A, proposed as the default.** A login on each Mac, the vendor's own, made fast by the device codes above. Nothing is copied. A few minutes, one time for each Mac.
-- **Option B, a vault, later.** The owner makes a token on the vendor's site (read-only or deploy-only when the vendor allows it) and pastes it in Pitwall one time. Pitwall gives it as an environment variable (`GH_TOKEN`, `VERCEL_TOKEN`, …) to the agents and terminals of every host, as Codespaces does. It is kept in the Keychain of each host and travels only on Pitwall's own encrypted link. It is never for the Claude or ChatGPT login (PLAN.md section 6), never in a log (17.6), always shown masked.
-- **Option C, 1Password.** When the Mac has `op`, the tools that 1Password supports show "Use 1Password". Pitwall only finds it and links to its setup. 1Password does the sync.
+- **Option B, a vault, later.** The owner makes a token on the vendor's site (read-only or deploy-only when the vendor allows it) and pastes it in Bastion one time. Bastion gives it as an environment variable (`GH_TOKEN`, `VERCEL_TOKEN`, …) to the agents and terminals of every host, as Codespaces does. It is kept in the Keychain of each host and travels only on Bastion's own encrypted link. It is never for the Claude or ChatGPT login (PLAN.md section 6), never in a log (17.6), always shown masked.
+- **Option C, 1Password.** When the Mac has `op`, the tools that 1Password supports show "Use 1Password". Bastion only finds it and links to its setup. 1Password does the sync.
 
-**The iCloud Keychain (the owner's question).** No. The CLIs keep their logins in the local keychain of each Mac (`gh` says "(keyring)" on this Mac) or in a file of the home folder (for example `~/.aws/credentials`), not in iCloud. Apple's command `security` works with that local keychain only (Apple TN3137, "On Mac keychains"). Only a signed app can write an item that iCloud syncs (`kSecAttrSynchronizable`). So Pitwall could keep its own vault (option B) in the iCloud Keychain, but it cannot take the logins of other tools from there.
+**The iCloud Keychain (the owner's question).** No. The CLIs keep their logins in the local keychain of each Mac (`gh` says "(keyring)" on this Mac) or in a file of the home folder (for example `~/.aws/credentials`), not in iCloud. Apple's command `security` works with that local keychain only (Apple TN3137, "On Mac keychains"). Only a signed app can write an item that iCloud syncs (`kSecAttrSynchronizable`). So Bastion could keep its own vault (option B) in the iCloud Keychain, but it cannot take the logins of other tools from there.
 
 ### 21.7 How it would be built
 
@@ -2905,7 +2907,7 @@ The hard part. Most CLI logins open a browser on the Mac that runs the command. 
 
 ### 21.8 Safety
 
-- The status commands only read. Pitwall never opens the files or the Keychain items of another tool, and never passes a flag that prints a token (`gh auth status --show-token`). The output is checked for anything shaped like a token before it shows or goes to a log.
+- The status commands only read. Bastion never opens the files or the Keychain items of another tool, and never passes a flag that prints a token (`gh auth status --show-token`). The output is checked for anything shaped like a token before it shows or goes to a log.
 - An install runs only the command of the catalog, shown to the owner before it runs. A core tool that installs with a script shows the address of that script.
 - "Make this Mac match" copies no login.
 
@@ -2924,20 +2926,20 @@ The hard part. Most CLI logins open a browser on the Mac that runs the command. 
 
 1. 500 or 1,000 in the catalog? Proposed: 1,000, with search. By default only "Used by your projects" and the installed tools show.
 2. Option B (the vault): now or later? Proposed: later, once option A shows which tools cannot log in with no browser.
-3. The vault in the iCloud Keychain, or in the Keychain of each host? Proposed: each host's Keychain. The iCloud Keychain ties Pitwall to one Apple ID and needs an entitlement to check.
+3. The vault in the iCloud Keychain, or in the Keychain of each host? Proposed: each host's Keychain. The iCloud Keychain ties Bastion to one Apple ID and needs an entitlement to check.
 4. Keep Macs matched by itself? Proposed: never by itself, a proposal on the other Macs (21.5).
 5. Its own settings page, or a tab of the devices page? Proposed: its own page, "Tools", opened from "Ready as a server".
 6. Which part of PLAN.md? Proposed: the page with the settings window, the first-start step with the UX pass (18).
 
-## 22. The agents' own settings, inside Pitwall's settings
+## 22. The agents' own settings, inside Bastion's settings
 
 Asked by the owner on 12 Nov (note 52), in the owner's words:
 
 > Yeah, also um, there's this thing I want to add also inside to-do .md which is the, you know you said the app, I should be able to open if I can as, as most as I can. Of course. Change the settings of whatever harness I'm using. So OpenCode and everything. So I don't have to, if I want to change the settings of OpenCode, I can go directly inside the settings of my app and change them. But then the question is what settings can we modify? And also what if for example the user has like the latest version of the code of like our app but then an old version of OpenCode or the newer version of OpenCode but then old version of the app? That's also one thing I'm mixed. With
 
-**What it is.** One page for each agent (Claude Code, Codex, OpenCode) in Pitwall's settings window. The owner changes OpenCode's settings there and never opens OpenCode's file. Two questions come with it: which settings Pitwall can change (22.1 to 22.3), and what happens when the version of Pitwall and the version of the agent do not match (22.4).
+**What it is.** One page for each agent (Claude Code, Codex, OpenCode) in Bastion's settings window. The owner changes OpenCode's settings there and never opens OpenCode's file. Two questions come with it: which settings Bastion can change (22.1 to 22.3), and what happens when the version of Bastion and the version of the agent do not match (22.4).
 
-**The short answer to the version question.** Pitwall does not keep its own list of each agent's settings. It asks the installed agent, which describes its own settings, and writes through the agent's own interface when there is one. So a newer agent brings its new settings with no new Pitwall, and an older agent never gets a setting it does not know.
+**The short answer to the version question.** Bastion does not keep its own list of each agent's settings. It asks the installed agent, which describes its own settings, and writes through the agent's own interface when there is one. So a newer agent brings its new settings with no new Bastion, and an older agent never gets a setting it does not know.
 
 ### 22.1 What each agent lets another program read and change
 
@@ -2947,7 +2949,7 @@ Checked on this Mac on 12 Nov, with Claude Code 2.1.322, Codex 0.153.4 and OpenC
 |---|---|---|---|
 | Its files | `~/.claude/settings.json` (the user), `.claude/settings.json` and `.claude/settings.local.json` (a project), and managed settings | `~/.codex/config.toml`, `.codex/config.toml` in a project, profiles (`<name>.config.toml`), and managed settings (`managed_config.toml`, or MDM on a Mac) | `~/.config/opencode/opencode.json` (global) and `opencode.json` in a project |
 | Read | `get_settings`, a control request of the stream that the Claude driver already uses: "the effective merged settings and the raw per-source settings" | `config/read` in `codex app-server`: the merged settings, each layer, and for each key the layer that it comes from. `cwd` adds the layers of a project | `GET /config` (a project, with `directory`) and `GET /global/config` in `opencode serve`. Also `opencode debug config` |
-| Write | `update_settings` writes only two places: the project's local file, and in the user's file only `effortLevel`. For the rest of the user's file, Pitwall edits the file (22.5). `apply_flag_settings` changes one running chat and writes no file | `config/value/write` and `config/batchWrite`: a key path, a value, and `replace` or `upsert`. `expectedVersion` refuses the write when the file changed since it was read. The answer says `okOverridden` when a higher layer still wins, and which layer. `reloadUserConfig` gives the change to the open chats | `PATCH /config` and `PATCH /global/config`. Its API description lists a 400 answer for a bad request. Not tried |
+| Write | `update_settings` writes only two places: the project's local file, and in the user's file only `effortLevel`. For the rest of the user's file, Bastion edits the file (22.5). `apply_flag_settings` changes one running chat and writes no file | `config/value/write` and `config/batchWrite`: a key path, a value, and `replace` or `upsert`. `expectedVersion` refuses the write when the file changed since it was read. The answer says `okOverridden` when a higher layer still wins, and which layer. `reloadUserConfig` gives the change to the open chats | `PATCH /config` and `PATCH /global/config`. Its API description lists a 400 answer for a bad request. Not tried |
 | The list of its settings, from the installed version | Not found in the program. The public schema (`json.schemastore.org/claude-code-settings.json`) follows the latest version only | `codex app-server generate-json-schema` types 25 keys (`model`, `approval_policy`, `sandbox_mode`, …) and allows others. `codex features list` gives the feature flags and their stage | `/doc` holds the full `Config` schema of that version: 36 top-level keys (`model`, `permission`, `mcp`, `provider`, `agent`, `compaction`, …) |
 | A key that it does not know | Not checked | Ignored. `--strict-config` makes it an error | Dropped with no error (tried with `opencode debug config` on 12 Nov) |
 
@@ -2965,7 +2967,7 @@ Checked on this Mac on 12 Nov, with Claude Code 2.1.322, Codex 0.153.4 and OpenC
 
 1. **The main settings, made by hand.** About ten for each agent, the ones that change how a chat behaves (table below). Each has a real control (a picker, a switch, a list), one line of help, and the first agent version that has it. The contract suite (ARCHITECTURE.md 7.2) checks each one on each new pinned version.
 2. **All settings.** Built from the schema of the installed version, grouped by top-level key, with plain controls: text, number, switch, choices, and a JSON field for an object. The agent's own description shows under each one. For Claude, where the program gives no schema, the public schema, with a warning that it follows the latest version (22.9, question 4). Settings that only the terminal uses (theme, keys, the TUI layout) are here, marked "Terminal only".
-3. **The file.** "Open the file" opens it in Pitwall's editor, checked against the schema before saving, for anything that no form covers. And "Show in Finder".
+3. **The file.** "Open the file" opens it in Bastion's editor, checked against the schema before saving, for anything that no form covers. And "Show in Finder".
 
 **The main settings.** The key names were checked in each program on 12 Nov.
 
@@ -2981,33 +2983,33 @@ Checked on this Mac on 12 Nov, with Claude Code 2.1.322, Codex 0.153.4 and OpenC
 | Compaction | `autoCompactEnabled` | `model_auto_compact_token_limit` | `compaction` | |
 | Keeping old chats | `cleanupPeriodDays` | | | Section 20.5 |
 | Web search | | `web_search` | | |
-| Updates | `autoUpdates`, `autoUpdatesChannel` | | `autoupdate` | 22.4: Pitwall turns them off for its own pinned copy |
+| Updates | `autoUpdates`, `autoUpdatesChannel` | | `autoupdate` | 22.4: Bastion turns them off for its own pinned copy |
 
 **Never on the page.** Logins (`~/.codex/auth.json`, the Keychain item of Claude, `opencode providers`): they have their own buttons (3.3, 21.6). A value that holds a key or a token (an `apiKey` in a provider, an `env` value whose name ends in `_KEY` or `_TOKEN`) shows masked, can be replaced but never read back, and never goes to a log (17.6). OpenCode's `GET /config` answer holds the provider settings, so the engine masks it before it leaves the host.
 
 ### 22.4 Two versions that do not match
 
-**First: which copy of the agent.** Pitwall drives its own pinned copy of each agent: one path, the agent's own updater off, and `pitwall agents update` runs the contract suite before it switches (ARCHITECTURE.md 7.2, for Claude now; part 5 does the same for Codex and OpenCode). But the settings file is shared with the copy that the owner runs in a terminal, and the two can differ. On this Mac today there are two copies of Claude Code: 2.1.6 at `/opt/homebrew/bin/claude`, first on the PATH of a plain shell, and 2.1.322 in `~/.local/share/claude/versions`. So the top of each page shows both, for example "Pitwall's chats: 1.18.28. Your terminal: 1.17.4", with "Update" on the older one.
+**First: which copy of the agent.** Bastion drives its own pinned copy of each agent: one path, the agent's own updater off, and `bastion agents update` runs the contract suite before it switches (ARCHITECTURE.md 7.2, for Claude now; part 5 does the same for Codex and OpenCode). But the settings file is shared with the copy that the owner runs in a terminal, and the two can differ. On this Mac today there are two copies of Claude Code: 2.1.6 at `/opt/homebrew/bin/claude`, first on the PATH of a plain shell, and 2.1.322 in `~/.local/share/claude/versions`. So the top of each page shows both, for example "Bastion's chats: 1.18.28. Your terminal: 1.17.4", with "Update" on the older one.
 
-| Case | What the agent does | What Pitwall does |
+| Case | What the agent does | What Bastion does |
 |---|---|---|
-| Pitwall is newer: a main setting that the installed agent does not have yet | Codex ignores the key, OpenCode drops it: no error, no effect | The control shows greyed: "Needs OpenCode 1.19 or newer. Pitwall's chats use 1.18.28", with "Update". Pitwall never writes it |
-| The agent is newer: a setting that this Pitwall does not know | Its schema has it | It shows in "All settings" with the agent's own description, and works. No new Pitwall needed. It becomes a main setting in a later release if it matters |
+| Bastion is newer: a main setting that the installed agent does not have yet | Codex ignores the key, OpenCode drops it: no error, no effect | The control shows greyed: "Needs OpenCode 1.19 or newer. Bastion's chats use 1.18.28", with "Update". Bastion never writes it |
+| The agent is newer: a setting that this Bastion does not know | Its schema has it | It shows in "All settings" with the agent's own description, and works. No new Bastion needed. It becomes a main setting in a later release if it matters |
 | The agent renamed or removed a setting that is in the file | It ignores the old key | A block "In your file, not used by OpenCode 1.18.28" lists the key and its value, with "Remove". Never removed by itself |
 | A value that the agent refuses | Codex and OpenCode answer with an error | The error shows under the field. The file is not changed |
-| Pitwall's pinned copy and the terminal copy differ | Both read the same file | A setting that one of them does not know shows: "Your terminal's OpenCode (1.17.4) does not use this" |
+| Bastion's pinned copy and the terminal copy differ | Both read the same file | A setting that one of them does not know shows: "Your terminal's OpenCode (1.17.4) does not use this" |
 | The agent changed its read or write interface | The page cannot read | The page falls back to "Open the file", and says why. The contract suite should catch it before the pin moves |
 
-**Why this holds.** Pitwall's own knowledge is only the short list of main settings, each with a first version. Everything else comes from the installed agent at run time, and is cached by version: the schema changes only when the version changes.
+**Why this holds.** Bastion's own knowledge is only the short list of main settings, each with a first version. Everything else comes from the installed agent at run time, and is cached by version: the schema changes only when the version changes.
 
 ### 22.5 Writing rules
 
 1. **Through the agent when it can.** Codex: `config/value/write` with `expectedVersion`. OpenCode: `PATCH`. Claude: `update_settings` for the keys it takes. The agent then keeps its own format, checks the value, and tells the open chats.
 2. **Otherwise one key, never the whole file.** For Claude's user file: read it, change one key, keep every other key and its order, write to a temporary file and rename it. If the file changed since it was read (an edit in a terminal), stop and show both, as Codex's `expectedVersion` does.
-3. **A copy before each write.** The last 10 copies of each file, in Pitwall's state folder. "Undo" on the page puts the last one back.
-4. **Higher layers are shown, never written.** A key that a project file or a managed file overrides shows "Set by the project file" or "Set by your company", with a lock. Codex gives this (`origins`, `okOverridden`). Claude's `get_settings` gives each source. For OpenCode, Pitwall compares `/global/config` and `/config`.
+3. **A copy before each write.** The last 10 copies of each file, in Bastion's state folder. "Undo" on the page puts the last one back.
+4. **Higher layers are shown, never written.** A key that a project file or a managed file overrides shows "Set by the project file" or "Set by your company", with a lock. Codex gives this (`origins`, `okOverridden`). Claude's `get_settings` gives each source. For OpenCode, Bastion compares `/global/config` and `/config`.
 5. **This project or all projects.** Each page has the switch. Default: all projects (the user file). A project file is in the repository (except Claude's `.claude/settings.local.json`, which git ignores by default), so the page says "This file is in the repository. It will be in the next commit."
-6. **Pitwall's own overrides are visible.** What the engine gives one chat at start (OpenCode's `OPENCODE_CONFIG_CONTENT`, as in the part 5 recordings, Codex's `-c key=value`, Claude's `--settings` or `apply_flag_settings`) is not in the file. The page shows it as "Pitwall sets this for its chats", so the owner sees why a chat in Pitwall differs from the same agent in a terminal.
+6. **Bastion's own overrides are visible.** What the engine gives one chat at start (OpenCode's `OPENCODE_CONFIG_CONTENT`, as in the part 5 recordings, Codex's `-c key=value`, Claude's `--settings` or `apply_flag_settings`) is not in the file. The page shows it as "Bastion sets this for its chats", so the owner sees why a chat in Bastion differs from the same agent in a terminal.
 7. **On a host.** Settings belong to the Mac that runs the agent. The page has the same machine chip as a workspace (section 1).
 
 ### 22.6 How it would be built
@@ -3021,13 +3023,13 @@ Checked on this Mac on 12 Nov, with Claude Code 2.1.322, Codex 0.153.4 and OpenC
 
 ### 22.7 Left out, and why
 
-- **One setting for all three agents** ("the model", once): the names, the values and their meaning differ. Choices that cross agents belong to Pitwall's modes (section 7), which then set each agent in its own way.
-- **Pitwall's own copy of every agent's full schema, kept by hand:** wrong after the next release of the agent. The installed version is the truth.
+- **One setting for all three agents** ("the model", once): the names, the values and their meaning differ. Choices that cross agents belong to Bastion's modes (section 7), which then set each agent in its own way.
+- **Bastion's own copy of every agent's full schema, kept by hand:** wrong after the next release of the agent. The installed version is the truth.
 - **Updating the owner's terminal copy by itself:** the owner may want that version. The page shows the gap and offers the vendor's own update command (`claude update`, `opencode upgrade`, `brew upgrade codex`).
 
 ### 22.8 First test, before any code
 
-One hour, on the pinned version of each agent: read the settings through its interface; change the default model and one permission; start a new chat in Pitwall and one in a terminal, and check that both see it. Then add an unknown key and a wrong value, and record what each agent does. Also: what Claude's `get_settings` returns, whether a running Claude chat sees a change made in the file, and whether `opencode serve` can give `/doc` and `/config` without starting the MCP servers.
+One hour, on the pinned version of each agent: read the settings through its interface; change the default model and one permission; start a new chat in Bastion and one in a terminal, and check that both see it. Then add an unknown key and a wrong value, and record what each agent does. Also: what Claude's `get_settings` returns, whether a running Claude chat sees a change made in the file, and whether `opencode serve` can give `/doc` and `/config` without starting the MCP servers.
 
 ### 22.9 Open questions, each with a proposal
 
@@ -3035,19 +3037,19 @@ One hour, on the pinned version of each agent: read the settings through its int
 2. A change for this project or for all projects by default? Proposed: all projects. This project shows the commit warning (22.5.5).
 3. How many main settings for each agent? Proposed: the table of 22.3, then more as the owner asks.
 4. Claude gives no schema of its own. Use the public schema, or only the main settings and the file? Proposed: the public schema in "All settings", with the line "From the latest Claude Code. Some may not exist in 2.1.322."
-5. A setting that the terminal copy has and Pitwall's pinned copy does not: show it? Proposed: yes, in "All settings", with "Pitwall's chats do not use this yet".
+5. A setting that the terminal copy has and Bastion's pinned copy does not: show it? Proposed: yes, in "All settings", with "Bastion's chats do not use this yet".
 6. Which part of PLAN.md? Proposed: the Claude page with the settings window; Codex and OpenCode with part 5.
 
 **Every point of note 52, and where it is.**
 
 | The owner asked | Where |
 |---|---|
-| Change the settings of whatever agent is used, from Pitwall's settings | 22.3, one page for each agent |
+| Change the settings of whatever agent is used, from Bastion's settings | 22.3, one page for each agent |
 | "As most as I can" | 22.3: the main settings, every setting from the agent's schema, and the file |
 | OpenCode first | 22.1 and 22.3: OpenCode gives its full schema and a write interface |
 | What settings can we change | 22.1 (what each agent allows) and 22.3 (the table) |
-| A new Pitwall with an old OpenCode | 22.4, the first row |
-| A new OpenCode with an old Pitwall | 22.4, the second row |
+| A new Bastion with an old OpenCode | 22.4, the first row |
+| A new OpenCode with an old Bastion | 22.4, the second row |
 
 ### 22.10 All settings, including experimental controls (22 Nov)
 
@@ -3071,7 +3073,7 @@ Asked by the owner on 12 Nov (note 53), in the owner's words:
 
 > Hello. Can you add a new feature inside the to-do.md so that whenever a user gets their usage limit for cloud or whatever the five-hour subscription, the weekly subscription, whatever, we put an automatic—maybe this could be a settings inside the app also—where the user can choose so that we put a cron job at the end of the limit so that the task goes on automatically.
 
-**What it is.** A chat stops at a usage limit: the 5-hour window, the weekly window, or the weekly limit of one model (for example Fable). Pitwall waits for the reset, then continues the chat by itself. A setting turns this on or off for all chats, and the limit card of a chat changes it for that chat.
+**What it is.** A chat stops at a usage limit: the 5-hour window, the weekly window, or the weekly limit of one model (for example Fable). Bastion waits for the reset, then continues the chat by itself. A setting turns this on or off for all chats, and the limit card of a chat changes it for that chat.
 
 **The short answer on the cron job.** No cron job. The engine already runs all the time on the host, as a launchd daemon (ARCHITECTURE.md section 4). For each waiting chat it keeps one row on disk with the reset time, and continues the chat at that time. The row survives an engine restart and a reboot. A cron or launchd job for each chat is one more thing to create, clean up and keep in step with the chat, and it cannot reach the live chat process.
 
@@ -3081,7 +3083,7 @@ Asked by the owner on 12 Nov (note 53), in the owner's words:
 |---|---|---|
 | Claude Code Desktop (Anthropic's release notes, week 33, Aug 2026) | At a session limit, the limit card of the Code tab has a box "Auto-continue when limits reset". The card then shows "Auto-resuming at" and the time, and the app retries the interrupted turn after the reset. The card of the weekly limit does not offer it | The box on the limit card, and the time on the card |
 | Claude Code in a terminal (checked in the 2.1.322 program on 12 Nov) | The setting `autoContinueAtUsageLimit`, the `/config` row "Continue automatically at usage limit". A server-side flag also gates it. It waits, then continues ("Usage limit reset · Continuing automatically"). It stops by itself in three cases, each with its own line: the reset is more than 24 hours away, the limit came back again ("Automatic continue stopped after repeated usage-limit hits"), or the continue was blocked before it reached the model. While it waits: "Keep this session open; it may still pause for permission prompts." `/rate-limit-options` arms it by hand: "Wait here, then continue automatically when the limit resets". A third-party page, not checked in the program: on by default with a subscription, it sends a fixed prompt and not the last message again, it never waits in `-p` mode, and after a sleep of more than 30 minutes it asks "press enter to continue" | A fixed continue line, a stop after repeated hits, and a clear line that says why it stopped. Not the 24-hour cap: the owner wants the weekly window too |
-| Codex | Prints "try again at" and a time. No automatic continue: it is an open feature request on OpenAI's forum. The owner runs `codex resume` by hand | Pitwall does it for Codex too, from the same reset time |
+| Codex | Prints "try again at" and a time. No automatic continue: it is an open feature request on OpenAI's forum. The owner runs `codex resume` by hand | Bastion does it for Codex too, from the same reset time |
 | Shell wrappers (`claude-auto-resume`, `claude-auto-continue`) | Read the limit text on the screen, sleep until the time, then run `claude -c -p "continue"` | Nothing. They parse screen text and start a new process each time |
 
 ### 23.2 How it works
@@ -3090,12 +3092,12 @@ Asked by the owner on 12 Nov (note 53), in the owner's words:
 2. **The failover first.** When the automatic account change is on and the next account in the order has usage, the chat moves there, as today. The wait is only for when no account in the order has usage, or when the change is off. ARCHITECTURE.md section 8 already says "the chat waits for the first reset". This part says what the wait does. With the change on, at each reset the chat continues on the first account in the order that has usage at that time. Never the account with the most room (ARCHITECTURE.md section 15). Section 96 adds the skip of a full account until its reset, and the move back to the first account after it. Built on 23 Nov (CONTRACTS-6.md 9.3).
 3. **The wait.** The engine writes one row: the chat, the account, the window, the reset time, who armed it (the setting or the owner) and the count of tries. The chat process may stop meanwhile (the idle stop of ARCHITECTURE.md 7.2). At the reset, the engine resumes the chat from its transcript.
 4. **The check at the reset.** One minute after the reset time, the engine asks the probe of ARCHITECTURE.md section 21: `/usage` for Claude Code, `account/rateLimits/read` for Codex. Neither one is a model request. If the window is still full, it asks again every 5 minutes, at most 6 times, then stops and tells the owner. It never sends a message to the model to see if the limit is gone.
-5. **The continue.** Messages that the owner queued during the wait (the composer's queue) go first, as written. With no queued message, the engine sends one fixed line, shown in the chat as from Pitwall, not from the owner: "The usage limit reset at 15:40. Continue the task from where you stopped." After a wait of more than 24 hours, the line adds: "You waited 3 days. Other work may have changed the main branch. Check before you go on."
+5. **The continue.** Messages that the owner queued during the wait (the composer's queue) go first, as written. With no queued message, the engine sends one fixed line, shown in the chat as from Bastion, not from the owner: "The usage limit reset at 15:40. Continue the task from where you stopped." After a wait of more than 24 hours, the line adds: "You waited 3 days. Other work may have changed the main branch. Check before you go on."
 6. **Nothing else changes.** The same account, model, mode and permissions as before the stop. A continued chat can stop on an approval like any chat, and the phone gets the request.
 7. **Many chats at one reset.** The oldest wait goes first, then one chat every 30 seconds, so 20 chats do not hit the account in the same second. If one of them hits a limit again, the others keep waiting.
 8. **It stops by itself.** A second limit hit with no finished turn in between: "Stopped: the limit came back right after the reset. Continue by hand." The row also goes when the owner sends a message, cancels the wait or archives the chat.
 9. **A Mac that sleeps.** The home Mac never sleeps. On a laptop host, "Keep this Mac awake" (section 2) on "While work runs" counts a waiting chat as work when its reset is less than 5 hours away. A weekly wait does not keep a laptop awake for days. If the Mac slept through a reset, the engine continues once when it wakes, never several times to catch up (the rule of a missed habit, 15.4).
-10. **Claude Code's own wait is off in Pitwall's chats.** Pitwall starts its chat processes with `autoContinueAtUsageLimit` set to false, through `--settings`, so a chat never continues twice. The page of section 22 shows this as "Pitwall sets this for its chats" (22.5.6). In a terminal tab (ARCHITECTURE.md 7.1), Claude Code's own setting stays as the owner set it.
+10. **Claude Code's own wait is off in Bastion's chats.** Bastion starts its chat processes with `autoContinueAtUsageLimit` set to false, through `--settings`, so a chat never continues twice. The page of section 22 shows this as "Bastion sets this for its chats" (22.5.6). In a terminal tab (ARCHITECTURE.md 7.1), Claude Code's own setting stays as the owner set it.
 
 **Terms.** Waiting for a reset and then continuing is what Anthropic's own apps do. It does not get past a limit. Nothing goes to the model before the reset, and the probe reads the limits through the agent's own command (ARCHITECTURE.md section 21).
 
@@ -3159,7 +3161,7 @@ Asked by the owner on 12 Nov, in chat, in the owner's words:
 
 **What it is.** When a request of the agent to its model fails for a short-lived reason, the chat shows one line, "Retrying (3/10) · Anthropic is overloaded · next try in 8 s", until the agent's output comes again. Conductor shows the same line.
 
-**The short answer.** Conductor does not build the retry. Claude Code retries by itself and prints one frame for each try, and Conductor draws it. Pitwall's engine gets the same frames today (it starts `claude` in stream mode, CONTRACTS-3.md 6.2) but keeps them as `raw` (CONTRACTS-3.md 5.3, the row "`system`, another subtype"), so the app shows nothing. The work is to decode that frame and draw it. No retry loop of our own.
+**The short answer.** Conductor does not build the retry. Claude Code retries by itself and prints one frame for each try, and Conductor draws it. Bastion's engine gets the same frames today (it starts `claude` in stream mode, CONTRACTS-3.md 6.2) but keeps them as `raw` (CONTRACTS-3.md 5.3, the row "`system`, another subtype"), so the app shows nothing. The work is to decode that frame and draw it. No retry loop of our own.
 
 ### 24.1 What Claude Code and Codex do (checked in the programs on 12 Nov)
 
@@ -3171,7 +3173,7 @@ Asked by the owner on 12 Nov, in chat, in the owner's words:
 
 ### 24.2 Which errors are retried
 
-The agent decides, not Pitwall. In Claude Code:
+The agent decides, not Bastion. In Claude Code:
 
 | Retried (the line shows) | Not retried (the turn ends with an error) |
 |---|---|
@@ -3193,11 +3195,11 @@ It does not retry for hours with the lid closed. Today, with Conductor, the agen
 
 So 7 is a count of short wakes, not of hours. 10/10 means the turn died, and the owner must press Retry.
 
-**In Pitwall this case goes away.** The agents run on the home Mac, which never sleeps (PLAN.md section 1: "Close the laptop and nothing stops"). The laptop is a screen. Closing it only ends the app's connection to the engine, which is a different thing (24.4, point 5). A retry line in Pitwall means real trouble: Anthropic is down or overloaded, or the home internet dropped. On a laptop host (section 3), the old case comes back, and section 3.5's row "The Mac sleeps or is off" holds.
+**In Bastion this case goes away.** The agents run on the home Mac, which never sleeps (PLAN.md section 1: "Close the laptop and nothing stops"). The laptop is a screen. Closing it only ends the app's connection to the engine, which is a different thing (24.4, point 5). A retry line in Bastion means real trouble: Anthropic is down or overloaded, or the home internet dropped. On a laptop host (section 3), the old case comes back, and section 3.5's row "The Mac sleeps or is off" holds.
 
 ### 24.4 How it works
 
-1. **The engine decodes the frame.** `system` `api_retry` becomes a stored event `api_retry`: `attempt`, `max_retries`, `retry_delay_ms`, `error_status`, `error`. Stored, not transient, because PLAN.md section 4 says the engine keeps "each retry, each error". A change in `engine/agent/src/claude/decode.rs`, a new event in `pitwall.proto`, and a row in the table of CONTRACTS-3.md 5.3.
+1. **The engine decodes the frame.** `system` `api_retry` becomes a stored event `api_retry`: `attempt`, `max_retries`, `retry_delay_ms`, `error_status`, `error`. Stored, not transient, because PLAN.md section 4 says the engine keeps "each retry, each error". A change in `engine/agent/src/claude/decode.rs`, a new event in `bastion.proto`, and a row in the table of CONTRACTS-3.md 5.3.
 2. **The line clears by itself.** The next frame of the model (a `stream_event`, an item, or `result`) ends the retry state. No timer in the app.
 3. **No retry loop in the engine.** A loop on top of the agent's own loop multiplies the counts: 10 tries of the engine × 10 tries of the agent is 100 requests, each one with a growing wait. The agent's count is the only count.
 4. **After the last try.** The turn ends with an error, and the chat offers "Retry" (`retry_chat`), as today. Nothing starts by itself (CONTRACTS-3.md 7.4). The owner chooses whether this changes (24.7, question 1).
@@ -3241,9 +3243,9 @@ So 7 is a count of short wakes, not of hours. 10/10 means the turn died, and the
 
 | The owner asked | Where |
 |---|---|
-| A retry system like Conductor's, "retrying (1/10)" | 24.4 and 24.5. The agent already retries; Pitwall shows it |
+| A retry system like Conductor's, "retrying (1/10)" | 24.4 and 24.5. The agent already retries; Bastion shows it |
 | Which errors | 24.2 |
-| Why "attempt 7" after the laptop was closed, and does it retry while closed | 24.3: no, it counts the short wakes of a sleeping Mac. In Pitwall the agents are on the home Mac, so closing the laptop stops nothing |
+| Why "attempt 7" after the laptop was closed, and does it retry while closed | 24.3: no, it counts the short wakes of a sleeping Mac. In Bastion the agents are on the home Mac, so closing the laptop stops nothing |
 | No code for now, brainstorm | Only this section changed. The choices are in 24.7 |
 
 ## 25. A count of the tools at the end of each turn
@@ -3262,11 +3264,11 @@ Cost, tokens and a list of conversations on the user dashboard, filtered across 
 
 | Who | What they do | What we take |
 |---|---|---|
-| Claude Code in a terminal | Folds tool calls that follow each other into one line, for example "Read 3 files, searched for 2 patterns", and ends a turn with a line that gives its time. From use, not checked in the program | The words: a verb and a count. Pitwall counts the whole turn, not only the calls that follow each other |
+| Claude Code in a terminal | Folds tool calls that follow each other into one line, for example "Read 3 files, searched for 2 patterns", and ends a turn with a line that gives its time. From use, not checked in the program | The words: a verb and a count. Bastion counts the whole turn, not only the calls that follow each other |
 | Codex | Folds reads, lists and searches into one "Explored" block. It parses each shell command into an action: read, list files, search or unknown (`parsed_cmd`, and `commandActions` in `codex app-server`: the names are in the 0.153.4 program, checked on 12 Nov) | The parse of commands. Codex does almost everything through the shell, so a count by tool name would only say "Ran 40 commands" |
 | Cursor | "Explored 5 files, 2 searches", and "Thought for 8 s". From use, not checked | The time of the reasoning |
 
-What Pitwall adds: one count for the whole turn, with the same kinds for Claude Code, Codex and OpenCode, and the same count for a chat, a day or a project.
+What Bastion adds: one count for the whole turn, with the same kinds for Claude Code, Codex and OpenCode, and the same count for a chat, a day or a project.
 
 ### 25.2 The kinds
 
@@ -3443,7 +3445,7 @@ Asked by the owner on 12 Nov (notes, notes 56 and 58): the same reach as Conduct
 - In the composer, `/` lists the actions of 28.1 and the owner's own prompts: `/review`, `/pr`, `/fix`, `/rebase`.
 - Text after the command is added to the prompt: `/review only the auth part` fills `{args}`.
 - **His own prompt** is a name, a text, and optionally a button in the workspace bar and a key. Example: `/ship` runs the tests, then Create PR.
-- **The agents' own commands** (`/compact`, the commands of a project's `.claude/commands/`) still work: the list shows them too, with the agent's name. Claude Code and Codex each have their own `/review`. Pitwall's comes first in the list, and the agent's own one stays reachable under its name.
+- **The agents' own commands** (`/compact`, the commands of a project's `.claude/commands/`) still work: the list shows them too, with the agent's name. Claude Code and Codex each have their own `/review`. Bastion's comes first in the list, and the agent's own one stays reachable under its name.
 - **Not a skill.** A skill (section 27) is read by the agent when it judges it useful. A command is sent by the owner, when he chooses.
 
 ### 28.4 Where they live
@@ -3462,7 +3464,7 @@ The same answer as "Where settings live" (section 2). If a project gets a commit
 
 Added by the owner on 12 Nov (note 58). Conductor has no such action: there, the owner writes the setup script by hand.
 
-**When.** The owner adds a project, and Pitwall offers "Set up with an agent". The same button stays in the settings of the project, to run it again later.
+**When.** The owner adds a project, and Bastion offers "Set up with an agent". The same button stays in the settings of the project, to run it again later.
 
 A brand-new project has nothing to read yet. It starts from the owner's profile of section 70: the framework, the folders and the rules the owner always wants.
 
@@ -3475,7 +3477,7 @@ A brand-new project has nothing to read yet. It starts from the owner's profile 
 | Setup command (B9) | `pnpm install && pnpm prisma generate` |
 | Copy list (B8) | `.env*`, `ios/GoogleService-Info.plist` |
 | Shared folders | `.data/` |
-| The dev server on `$PITWALL_PORT` | `pnpm dev --port $PITWALL_PORT` |
+| The dev server on `$BASTION_PORT` | `pnpm dev --port $BASTION_PORT` |
 | Archive command | `docker compose down` |
 | What is missing | `STRIPE_KEY` is in `.env.example` and not in the master `.env` |
 
@@ -3483,12 +3485,12 @@ A brand-new project has nothing to read yet. It starts from the owner's profile 
 
 - The agent changes nothing. It runs in a throwaway workspace of the project, and its answer is a form, not a commit.
 - Nothing is saved until the owner accepts the form, line by line or all at once.
-- **"Try it."** Pitwall makes a new workspace with the accepted settings and runs the setup command in its Setup tab. If it fails, the agent reads the error and proposes a fixed command, at most 3 times, then it stops and shows the error.
+- **"Try it."** Bastion makes a new workspace with the accepted settings and runs the setup command in its Setup tab. If it fails, the agent reads the error and proposes a fixed command, at most 3 times, then it stops and shows the error.
 - Its prompt can be changed like the others (28.2).
 
 A brand-new project has no code to read. Choosing its stack, with the options drawn side by side, comes first: section 72.
 
-## 29. Grok Bot inside Pitwall: Chief drives it, our own UI mirrors it
+## 29. Grok Bot inside Bastion: Chief drives it, our own UI mirrors it
 
 Asked by the owner on 12 Nov. In their words:
 
@@ -3498,7 +3500,7 @@ And then, to say what was meant:
 
 > the idea is the chief agent using mac accessibility with agent desktop to control and send actions so that we can make our own UI that will mirror
 
-**What is new compared with idea 6.** In idea 6, an agent of Pitwall texts Grok Bot through the screen. Here the owner uses Grok Bot itself through Pitwall: the list of bots, each conversation and the prompt, from the 16-inch and from the iPhone app. Grok Bot stays open on the 14-inch, and Chief there drives it.
+**What is new compared with idea 6.** In idea 6, an agent of Bastion texts Grok Bot through the screen. Here the owner uses Grok Bot itself through Bastion: the list of bots, each conversation and the prompt, from the 16-inch and from the iPhone app. Grok Bot stays open on the 14-inch, and Chief there drives it.
 
 **What Grok Bot is (checked on 12 Nov, version 1.0.1).**
 
@@ -3508,9 +3510,9 @@ And then, to say what was meant:
 - It has no public API and no SDK. Someone has asked for one on the Cursor forum.
 - It went from 0.79.4 (11 Nov) to 1.0.1 (12 Nov) in one day. It changes fast.
 
-So Grok Bot does not need the 14-inch to keep working, and the phone already has its own app. What the bridge adds: one app for all the work, Grok Bot's unread messages in Pitwall's notifications, and Chief and the other agents can give a task to a bot and read its answer.
+So Grok Bot does not need the 14-inch to keep working, and the phone already has its own app. What the bridge adds: one app for all the work, Grok Bot's unread messages in Bastion's notifications, and Chief and the other agents can give a task to a bot and read its answer.
 
-**The idea.** Chief drives Grok Bot on the 14-inch with `agent-desktop`, through the Mac's accessibility tree: it reads the bots and the messages, and it clicks and types to act. Pitwall draws its own UI from what is read, on the laptop and on the phone. Grok Bot's own window is only the thing that Chief drives.
+**The idea.** Chief drives Grok Bot on the 14-inch with `agent-desktop`, through the Mac's accessibility tree: it reads the bots and the messages, and it clicks and types to act. Bastion draws its own UI from what is read, on the laptop and on the phone. Grok Bot's own window is only the thing that Chief drives.
 
 Computer use on that host session is what 3.7 (15 Nov) would move into a guest or a remote sandbox. Idea only, not started. It does not change the bridge in this section.
 **Order, added 14 Nov (29.1).** Idea only, not started. An official route comes first: a webhook, a routine trigger, or an official API if one exists. This bridge is only if no supported route exists. PLAN.md section 6: never reuse a vendor login or a session token.
@@ -3550,7 +3552,7 @@ Computer use on that host session is what 3.7 (15 Nov) would move into a guest o
 4. Clearing the prompt box: `clear` reported a failure, so it is not known whether it worked.
 5. Why the window closed 4 times.
 
-**Left in Grok Bot after the test of 13 Nov.** Nothing was sent. The draft text "Pitwall test 2" may still sit in the prompt box of Big Bro or of Researcher, and the "Hidden Bots" section may be open. Both are harmless; the owner can delete the draft by hand.
+**Left in Grok Bot after the test of 13 Nov.** Nothing was sent. The draft text "Bastion test 2" may still sit in the prompt box of Big Bro or of Researcher, and the "Hidden Bots" section may be open. Both are harmless; the owner can delete the draft by hand.
 
 **Built and tested on 14 Nov: the mirror, next to Grok Bot on the owner's laptop.** A first version runs in `testing-ui` (`npm run grok`, then `http://127.0.0.1:4319/grok`): the bots, the chat, the prompt, the details column with the automations, and "All controls". It is drawn in Graphite from the tree, and each click in it is a click in Grok Bot through `agent-desktop`, headless. Grok Bot sat on the left half of the screen and the mirror on the right.
 
@@ -3571,7 +3573,7 @@ What this changes:
 - Writing works without focus, so the 14-inch never needs to bring Grok Bot forward. Only pressing Send on a real message is left to test.
 - Left in Grok Bot after the test of 14 Nov: maybe a draft such as "mirror test three" in Big Bro's prompt. The mirror shows a draft with a "Clear it" button.
 
-**Every control as a button, the owner's question of 13 Nov.** Possible: each control in the tree has a name, a role and its actions, so the mirror can make one button for each, by itself, and refresh it every half second. Alone it is not enough: a third of the controls are wrappers with no name, a menu exists in the tree only once it is open, and the result looks like a raw form. So both: our own screens for the bots, the chat and the automations, and an "All controls" panel, made by itself from the tree, for everything else. Nothing in Grok Bot is out of reach, and the main screens still look like Pitwall.
+**Every control as a button, the owner's question of 13 Nov.** Possible: each control in the tree has a name, a role and its actions, so the mirror can make one button for each, by itself, and refresh it every half second. Alone it is not enough: a third of the controls are wrappers with no name, a menu exists in the tree only once it is open, and the result looks like a raw form. So both: our own screens for the bots, the chat and the automations, and an "All controls" panel, made by itself from the tree, for everything else. Nothing in Grok Bot is out of reach, and the main screens still look like Bastion.
 
 **How it works.** Two kinds of work, so that the mirror stays fast:
 
@@ -3584,10 +3586,10 @@ What this changes:
 
 **Our UI.**
 
-- Laptop: a "Grok Bot" group in the sidebar, with the bots and their unread dots. A bot opens in Pitwall's normal chat view: the conversation and the prompt. A side panel shows its automations (on or off) and the state of its computer.
+- Laptop: a "Grok Bot" group in the sidebar, with the bots and their unread dots. A bot opens in Bastion's normal chat view: the conversation and the prompt. A side panel shows its automations (on or off) and the state of its computer.
 - iPhone: the same, in the phone layout of part 7.
 - Anything that is not mirrored: ask Chief in words, or "Open in Grok Bot".
-- Pitwall's own design, built from the map. Not a copy of each button. Later, the same way for other apps: one map for each app.
+- Bastion's own design, built from the map. Not a copy of each button. Later, the same way for other apps: one map for each app.
 
 **What the 14-inch needs.** Signed in, awake, and Grok Bot open with its window (3.5). The engine checks the window every minute and opens it again when it is gone (no one sits at that screen, so taking focus is fine there). The Accessibility permission for the engine (3.4).
 
@@ -3631,14 +3633,14 @@ What this changes:
 
 Asked by the owner on 14 Nov. Idea only, no build. Not started.
 
-Use Grok Bot, the owner's desktop assistant, from inside Pitwall. The order is fixed, and it comes before the bridge in the rest of this section.
+Use Grok Bot, the owner's desktop assistant, from inside Bastion. The order is fixed, and it comes before the bridge in the rest of this section.
 
 1. Start with an official, supported route. A webhook or a routine trigger, or an official API if one exists.
 2. An unofficial bridge only later, and only if no supported route exists. Driving the app's own UI (the accessibility map above, and the screen test of idea 6) is that later step.
 
 On 12 Nov the app had no public API and no SDK (above). Whether a webhook or a routine trigger exists was not checked on 14 Nov. Nothing here says that one exists.
 
-**PLAN.md section 6.** Pitwall never reads, stores, forwards or reuses a vendor login or a session token. A webhook, a routine or an official API is a login the owner makes himself, as in 3.3. The engine does not take Grok Bot's session and call with it. The same rule holds if the bridge is ever built.
+**PLAN.md section 6.** Bastion never reads, stores, forwards or reuses a vendor login or a session token. A webhook, a routine or an official API is a login the owner makes himself, as in 3.3. The engine does not take Grok Bot's session and call with it. The same rule holds if the bridge is ever built.
 
 The rest of section 29 stays as the record of the bridge. It is not the first step.
 
@@ -3652,7 +3654,7 @@ Asked by the owner on 13 Nov, note 60 in `notes/2026-11-13-owner-notes.md`, in t
 
 **What it completes.** Section 5 already had three rows of one line each: the "needs you" list, proof of work, and point and tell (5.2). This section is their full design, and every place in this file that says "the needs you list" now means this page.
 
-**The problem.** The owner has about 15 workspaces open, most of them on one project, FitFight. To know what waits on them, the owner opens each workspace, each tab and each chat, and reads back. This week alone: one workspace made ten designs of Pitwall (`testing-ui/`), each to be opened and looked at; cards were merged with review notes to read (E43, E47); the by-hand list (`notes/2026-11-11-home-mac-by-hand.md`) holds steps that only the owner can do. Nothing gathers them in one place.
+**The problem.** The owner has about 15 workspaces open, most of them on one project, FitFight. To know what waits on them, the owner opens each workspace, each tab and each chat, and reads back. This week alone: one workspace made ten designs of Bastion (`testing-ui/`), each to be opened and looked at; cards were merged with review notes to read (E43, E47); the by-hand list (`notes/2026-11-11-home-mac-by-hand.md`) holds steps that only the owner can do. Nothing gathers them in one place.
 
 **The idea.** One page, the main column of the Pit wall, the first screen of the app (5.7, decision 2). It lists everything that waits on the owner, from every workspace, chat and project of both organizations, in three kinds: **decide**, **test**, **do**. Each item carries what is needed to act on it right there: the question and its options, or a button that opens the new page in the running app, or the steps. The answer goes back to the chat that asked. The engine adds and closes items the moment something happens, and Chief writes, merges and ranks them. The owner never opens a workspace just to find out what it wants.
 
@@ -3677,7 +3679,7 @@ Checked on 13 Nov, mostly in vendor docs and changelogs.
 | Devin | After the PR it reads the diff, follows the UI path that changed, and sends an annotated video. No link | Steps written from the diff |
 | Fern (Mar 2026) | The PR comment links every docs page that changed, again on each push | The closest to our link from the diff |
 
-**What nobody does.** No tool gives the owner, for each finished task, a button that opens the exact new page in that branch's running app, from every agent and every project in one list. Pitwall can, because its engine already runs every workspace's dev server and knows its port (B10).
+**What nobody does.** No tool gives the owner, for each finished task, a button that opens the exact new page in that branch's running app, from every agent and every project in one list. Bastion can, because its engine already runs every workspace's dev server and knows its port (B10).
 
 Sources:
 
@@ -3815,7 +3817,7 @@ The center of the owner's ask: "directly the page with the link".
 
 ### 30.10 Left out, and why
 
-- A to-do list for the owner's whole life. The page holds only what Pitwall's agents and projects need. Raw thoughts go to Ideas (19).
+- A to-do list for the owner's whole life. The page holds only what Bastion's agents and projects need. Raw thoughts go to Ideas (19).
 - Items that the owner writes by hand. Ideas (19) is that place, and Chief turns an idea into cards.
 - Agents that test everything themselves and never ask. Proof of work is their part, but what a user sees stays checked by the owner: a lit factory, not a dark one (5.3).
 - A daily email or Slack digest. The phone and the page cover it.
@@ -3923,7 +3925,7 @@ Asked by the owner on 13 Nov, note 61 in `notes/2026-11-13-owner-notes.md`, in t
 ### 31.4 How it would be built
 
 - **The bar.** One window over the content, one list. The sources (files, chats, workspaces, PRs, commands, symbols) each give rows to one fuzzy matcher. The commands are a list that every action of the app registers into, with its name, its key and when it applies. Symbols come from the code view's own index (11, 16).
-- **Styles.** One file of values for each style: colors, fonts, radius, shadows, spacing, code colors, for light and dark. Every view reads these values from one place in PitwallKit. A switch replaces that one value, and SwiftUI redraws what is on screen, so the current page changes without a reload.
+- **Styles.** One file of values for each style: colors, fonts, radius, shadows, spacing, code colors, for light and dark. Every view reads these values from one place in BastionKit. A switch replaces that one value, and SwiftUI redraws what is on screen, so the current page changes without a reload.
 - **A check, so no screen is forgotten.** A test draws the main screens in every style and fails when a screen keeps a color written by hand. This is the condition for "the current page changes", whatever page it is.
 - **From the designs to the styles.** The colors and type of each design of `testing-ui/` are read once and written as a style file. The designs stay where they are.
 - The style is saved in the settings of the app (section 2, "Where settings live"), and goes to the phone with them.
@@ -3971,7 +3973,7 @@ Idea only, no build. Builds on Chief (section 5), Ideas (section 19) and "Needs 
 
 A notebook for one workspace or one conversation is a different idea (section 60). This section is the memory of the owner, across projects. Whether feedback on a suggestion is stored in this memory is open (section 65). How the owner likes a project built (the framework, Zod, no `src` folder) is a profile that is applied to every new project, not only searched: section 70.
 
-**The idea.** One memory of everything Pitwall learns about the owner and the owner's work: who the owner is, how things should be done, what was decided, and why. Chief and every other agent can search it. No agent asks again what the owner already said, and Chief can answer "what did we decide about payments in FitFight?" across every project and every chat.
+**The idea.** One memory of everything Bastion learns about the owner and the owner's work: who the owner is, how things should be done, what was decided, and why. Chief and every other agent can search it. No agent asks again what the owner already said, and Chief can answer "what did we decide about payments in FitFight?" across every project and every chat.
 
 **The problem today.** Each Claude account folder (`~/.claude-a`, `~/.claude-b`, …) keeps its own memory. Codex and OpenCode have their own, or none. A rule given to one account ("keep replies brief", "never `git commit -a`") is unknown to the others. A switch of account or of agent loses it.
 
@@ -4033,7 +4035,7 @@ Asked by the owner on 13 Nov, in a chat, in the owner's words:
 
 Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (section 26) and the change of agent in a chat (section 20).
 
-**The idea.** Claude Code and Codex (GPT) are two different models, so they miss different things. Pitwall lets them work as a pair on one task: each one reads what the other wrote and answers it. The owner gets one result that both agreed on, plus the points where they did not agree.
+**The idea.** Claude Code and Codex (GPT) are two different models, so they miss different things. Bastion lets them work as a pair on one task: each one reads what the other wrote and answers it. The owner gets one result that both agreed on, plus the points where they did not agree.
 
 **Three ways to pair them.**
 
@@ -4050,7 +4052,7 @@ Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (s
 - **The owner sees the talk.** One thread with both agents, each message marked with its agent, as in a group chat. The final result sits on top.
 - **Disagreements are shown, not hidden.** When the two do not agree, the owner sees both sides in one short line each, and decides.
 - **The checker cannot change code.** It has the Reviewer's permissions (7.2). Only the builder writes.
-- **Each agent runs on its own login.** Claude on the owner's Claude subscription, Codex on the owner's ChatGPT one. Pitwall never reads or copies either login (PLAN.md section 6).
+- **Each agent runs on its own login.** Claude on the owner's Claude subscription, Codex on the owner's ChatGPT one. Bastion never reads or copies either login (PLAN.md section 6).
 
 **Where it shows up.**
 
@@ -4087,7 +4089,7 @@ Idea only, no build. It reopens decision 3 of 52.6 (pair review off by default),
    - **The same model, with an attacker's prompt.** Claude attacks Claude's work, or Codex attacks Codex's. Most of an agent's bias toward its own work comes from reading its own reasoning, and a fresh context with another goal removes it. It needs one login only, and it is how the Claude Code team works: Claude writes and Claude reviews (52).
    - **Both**, each without seeing the other. The findings are merged and duplicates dropped. A finding that both raise ranks first.
 
-   When the builder used both vendors (20), the attacker is the one that wrote less of the diff.
+   When the builder used both vendors (20), the attacker is the one that wrote less of the diff. The attacker runs with the Attacker profile of 103.3.1: a vendor's security model (GPT-6 Cyber, Claude on Red Team Access) when the account has one.
 3. **The attacker's prompt.** One prompt with four angles: the approach (is this the right design, what does it assume: the framing of `/codex:adversarial-review`), the breaker (the input, the state or the step that makes it fail), the spec (does it do what the owner asked, word by word, as 101.3), and safety (secrets, tokens, deletion, as 7.2). Split into four attackers in parallel, one angle each, only when the score shows that four find more than one.
 4. **A fresh context, read only.** The attacker gets the diff against the base branch, the task, and the project's `REVIEW.md` read from the main branch (52.3). Not the builder's chat. It changes no code in the workspace. It may write a test or run a command in a scratch copy, to prove a finding.
 5. **Proof, or it is an opinion.** Each finding comes with a failing test, a command and its output, or a screenshot, and a tag: Important, Nit or Pre-existing (52.1). A finding with no proof shows as "opinion" and blocks nothing. This is the answer to the article of 52: a second reviewer is worse when it adds noise, and proof is what keeps the noise out.
@@ -4122,7 +4124,7 @@ Asked by the owner on 14 Nov, in a chat, with a screenshot of the terminal of Gr
 **How it looks.** The look of the screenshot: a muted prompt, a header for each group, a green tick with the time of each step, and a short summary at the end.
 
 ```
-pitwall ❯ new workspace lusaka · Home Mac · from main
+bastion ❯ new workspace lusaka · Home Mac · from main
 
 ▶ Worktree
   ✔ git fetch origin main (1.2s)
@@ -4131,7 +4133,7 @@ pitwall ❯ new workspace lusaka · Home Mac · from main
   ✔ copied .env, .env.local, ios/GoogleService-Info.plist (3 files)
   ✔ linked .turbo to the main folder
   ✔ made .context
-  ✔ ports 41020 to 41029 (PITWALL_PORT=41020)
+  ✔ ports 41020 to 41029 (BASTION_PORT=41020)
 ▶ Setup
   lusaka ❯ pnpm install && pnpm prisma generate
   Packages: +1204
@@ -4191,7 +4193,7 @@ Checked on 14 Nov.
 | GitHub's merge box, and its GraphQL fields | `mergeStateStatus` (CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE, DRAFT, HAS_HOOKS, UNKNOWN), `reviewDecision`, `statusCheckRollup`, open review threads | The rows after the PR, from the query that section 8 already plans |
 | Vercel and Netlify on GitHub | The preview deploy posts its state and its link on the commit | The deploy row, with no Vercel login of our own |
 
-**What nobody does.** Every tool above starts when a PR exists. None says "no PR yet, because 1 test fails and the owner has not tried `/signup`". Pitwall sees the chat, the worktree and the checks, so it can say what stands before the PR too.
+**What nobody does.** Every tool above starts when a PR exists. None says "no PR yet, because 1 test fails and the owner has not tried `/signup`". Bastion sees the chat, the worktree and the checks, so it can say what stands before the PR too.
 
 Sources:
 
@@ -4265,7 +4267,7 @@ One list for each workspace. A row that does not apply is hidden: no CI, no prev
 
 | Who | What it does | Cost |
 |---|---|---|
-| **The engine**, plain code | The stage, the mark and every row, from facts: the git status of the worktree, chat events, the last run of the check command and its commit, the PR query of section 8 (`mergeStateStatus`, `reviewDecision`, `statusCheckRollup`, review threads, deployments), and the items of 30 | At once, no tokens. GitHub at most once a minute for each project, in the batched query (ARCHITECTURE.md, Git), and at once after a push from Pitwall |
+| **The engine**, plain code | The stage, the mark and every row, from facts: the git status of the worktree, chat events, the last run of the check command and its commit, the PR query of section 8 (`mergeStateStatus`, `reviewDecision`, `statusCheckRollup`, review threads, deployments), and the items of 30 | At once, no tokens. GitHub at most once a minute for each project, in the batched query (ARCHITECTURE.md, Git), and at once after a push from Bastion |
 | **The agent of the chat** | Says it is done and what to test, in `.context/review.json` (30.4) | Nothing new: 30 asks for it already, in the start instruction (28.1) |
 | **Chief** | A workspace Idle for 1 hour becomes a decide item on "Needs you": "The auth workspace stopped after the login form. Open the PR, go on, or archive?" Answers "what is ready?" | In the same pass as the brief, when a chat goes quiet (5.2) |
 
@@ -4320,7 +4322,7 @@ Asked by the owner on 14 Nov, in a chat, in the owner's words (note 68):
 
 **Where the numbers come from.** In the same chat the assistant added up the Claude Code transcripts on this Mac (`~/.claude/projects`, 11 GB, 4,520 files, every account) with a script of about 30 lines. Each reply of the agent carries its model and its token buckets. A streamed reply is written several times, so it counts once, by its message id and request id. Every number below comes from that script. The full record starts in October: older files were most likely removed by the default 30-day cleanup, before `cleanupPeriodDays` was set to 3650.
 
-**What exists already.** The Usage sheet of part 6 (ARCHITECTURE.md section 21, CONTRACTS-6.md section 10): tokens by day and by hour, split by agent, account, model, organization or workspace; one line for each limit; a grid of hour by weekday; a row for each turn; the tools. Its gaps: it counts only the chats that run in Pitwall, so it starts empty. It shows no money, does not split sub-agents from the main chat, and does not count chats that run at the same time.
+**What exists already.** The Usage sheet of part 6 (ARCHITECTURE.md section 21, CONTRACTS-6.md section 10): tokens by day and by hour, split by agent, account, model, organization or workspace; one line for each limit; a grid of hour by weekday; a row for each turn; the tools. Its gaps: it counts only the chats that run in Bastion, so it starts empty. It shows no money, does not split sub-agents from the main chat, and does not count chats that run at the same time.
 
 ### 36.1 Two inputs first
 
@@ -4374,7 +4376,7 @@ Asked by the owner on 15 Nov, in a chat, in the owner's words (note 69):
 
 > Generate insight into to-do.  md  that we need to have a breakdown. We need a high visibility on the usage of AI. So we need to have the detail of the usage both in terms of tokens, pricing. So dollars, the dollars we can get it from the model price and the token consumed. And the cache tokens. And then we also need to have base of the usage of the week. So I want to know how much usage with Fable, with the normal weekly, how much I spend on every single workspace. And then you know there's also going to be the chief agent. So how much also money or like usage is spent on this main agent. I want it to also the breakdown for each workspace of how much token we use, how much everything from both OpenAI Code, Codex and all that stuff. So can you add it please inside the to-do.md
 
-"OpenAI Code" is read as OpenCode, the agent of the Pitwall builders, next to Codex, the agent of OpenAI. To confirm.
+"OpenAI Code" is read as OpenCode, the agent of the Bastion builders, next to Codex, the agent of OpenAI. To confirm.
 
 **What it adds to section 36.** Section 36 draws the history. This section is the table under the charts: every number of one week, split in each way the owner asked. Three things are new: the weekly limits (all models, and Fable) next to the dollars; Chief as its own row; and Codex and OpenCode in the same table as Claude Code.
 
@@ -4387,7 +4389,7 @@ Asked by the owner on 15 Nov, in a chat, in the owner's words (note 69):
 | Agent | Model calls | New input | Cache read | Cache write | Output | Worth at API prices | How it is paid |
 |---|---|---|---|---|---|---|---|
 | Claude Code | 34,232 | 0.1M | 7,805M | 235M | 38.8M | $4,489 | The plans of accounts a and b |
-| OpenCode: the Pitwall builders in `~/pitwall-build` | 14,193 | 16.1M | 1,680M | 50M | 6.7M, and 7.6M of reasoning | $633 | By use, through OpenRouter. The key stopped at its cap: "$1,219.10 of $1,219.00 used; does not reset" |
+| OpenCode: the Bastion builders in `~/bastion-build` | 14,193 | 16.1M | 1,680M | 50M | 6.7M, and 7.6M of reasoning | $633 | By use, through OpenRouter. The key stopped at its cap: "$1,219.10 of $1,219.00 used; does not reset" |
 | Codex | 333 | 1.6M | 43M | 0 | 0.1M | $60, and 14 calls of `codex-auto-review` with no price | The Plus plan |
 | All | 48,758 | 17.7M | 9,528M | 285M | 45.6M, and 7.6M of reasoning | $5,182 | |
 
@@ -4418,7 +4420,7 @@ Asked by the owner on 15 Nov, in a chat, in the owner's words (note 69):
 |---|---|---|---|---|---|
 | ide/caracas-v1 | $1,837 | $51 | | $1,888 | 36 % |
 | affect-ui/krakow-v1 | $1,606 | | | $1,606 | 31 % |
-| The Pitwall builders, `~/pitwall-build` (no workspace) | | | $632 | $632 | 12 % |
+| The Bastion builders, `~/bastion-build` (no workspace) | | | $632 | $632 | 12 % |
 | fitfight/bern | $263 | | | $263 | 5 % |
 | ide/athens-v1 | $242 | | | $242 | 5 % |
 | ide/kingstown-v1 | $220 | | | $220 | 4 % |
@@ -4463,10 +4465,10 @@ A tab "Breakdown" in the Usage sheet of part 6, after "Overview" (36.5, question
 - **Tokens.** The five buckets of ARCHITECTURE.md section 21, which never overlap. The cache write in two parts: Claude Code reports the 5-minute and the 1-hour writes apart (`cache_creation.ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`). A 1-hour write costs 2 times the input price, a 5-minute write 1.25 times; this week that is $637 and $1,278. So `usage_turn` gets `cacheWrite1h?`, the part of `cacheWrite` that is kept for one hour.
 - **Dollars.** The tokens of each bucket times the price of that model on that day (the table of 36.1). Reasoning at the output price. A cost that the agent reports (OpenCode; `total_cost_usd` of Claude Code) shows beside it, never mixed in.
 - **Paid.** Only for use paid by the token: an OpenRouter key, an API key. It is the cost that the agent reports. OpenCode wrote a cost of 0 for most of its rows this week; the reason is not checked. Until it is, "paid" stays empty for those rows (36.4), and "worth" is shown.
-- **The account of a turn.** Known for the chats that Pitwall runs (`usage_turn.account`). For an imported Claude Code chat: each account folder has `session-env/<chat id>` for each chat that ran on that account (418 chats under `~/.claude-b`, 984 under `~/.claude`, 54 under both). A chat found under both is marked "a + b". Codex: the account in `session_meta` of the session file. OpenCode: its provider (OpenRouter, or OpenCode's own).
+- **The account of a turn.** Known for the chats that Bastion runs (`usage_turn.account`). For an imported Claude Code chat: each account folder has `session-env/<chat id>` for each chat that ran on that account (418 chats under `~/.claude-b`, 984 under `~/.claude`, 54 under both). A chat found under both is marked "a + b". Codex: the account in `session_meta` of the session file. OpenCode: its provider (OpenRouter, or OpenCode's own).
 - **The share of a weekly limit for a workspace.** The vendor gives one percent for each account, not for each chat. So: the worth of the workspace on that account in the week, divided by the worth of the whole account in the week, times the percent of the account. For the Fable limit, only the Fable rows count. It is marked "about". The rise of a limit across one turn (section 21) checks it.
 - **The week of a limit.** Its reset time minus 7 days. Each account has its own: b on Sunday at 23:00, a on Thursday at 23:00.
-- **A history of the Codex limits, for free.** Each `token_count` event in a Codex session file holds `rate_limits`: the 5-hour and weekly percent, their resets and the plan. The import writes them into `limit_sample`, with the trigger `event`. So Codex has a history of its limits from before Pitwall runs it. The same events hold the credit balance and the context of each call: section 84 turns them into the curve of the context and the curve of the price of a chat.
+- **A history of the Codex limits, for free.** Each `token_count` event in a Codex session file holds `rate_limits`: the 5-hour and weekly percent, their resets and the plan. The import writes them into `limit_sample`, with the trigger `event`. So Codex has a history of its limits from before Bastion runs it. The same events hold the credit balance and the context of each call: section 84 turns them into the curve of the context and the curve of the price of a chat.
 
 ### 37.5 What the import of 36.1 reads in addition
 
@@ -4480,7 +4482,7 @@ A tab "Breakdown" in the Usage sheet of part 6, after "Overview" (36.5, question
 - **Worth and paid are two words.** "Worth at API prices" is for use inside a plan. "Paid" is only for use paid by the token. Never one for the other.
 - **An estimate says so.** The share of a weekly limit for a workspace, what 1 % is worth, and a range when a chat ran on two accounts.
 - **Empty, never 0**, as in 36.4.
-- **Only the agents' own files and reports.** `claude-lb` reads the weekly percents from a private endpoint of Anthropic with the login token. Pitwall gets the same percents from the `/usage` probe of section 21, never that way (PLAN.md section 6).
+- **Only the agents' own files and reports.** `claude-lb` reads the weekly percents from a private endpoint of Anthropic with the login token. Bastion gets the same percents from the `/usage` probe of section 21, never that way (PLAN.md section 6).
 - **The same counting everywhere**, as in 36.4.
 
 ### 37.7 First test, before any code
@@ -4509,7 +4511,7 @@ For one week, every hour: the percent of each weekly limit (from `claude-lb`, or
 | Chief, the main agent | 37.3 |
 | Each workspace by agent: Claude Code, Codex, OpenCode | 37.1 and 37.2, one column for each agent; 37.5 |
 
-## 38. An MCP server of Pitwall, so that Grok Bot can pilot the app and work with Chief
+## 38. An MCP server of Bastion, so that Grok Bot can pilot the app and work with Chief
 
 Asked by the owner on 15 Nov, in a chat, in the owner's words (note 70):
 
@@ -4517,11 +4519,11 @@ Asked by the owner on 15 Nov, in a chat, in the owner's words (note 70):
 
 "The city" is read as "the security". To confirm.
 
-**What is new compared with section 29.** Section 29 goes one way: Chief drives Grok Bot through the screen. This goes the other way: Grok Bot drives Pitwall, through a door made for it, with no screen. The owner can then ask a bot of Grok Bot, from the Grok Bot app on his phone, from iMessage or from Slack, "what waits on me?", "start a workspace on FitFight for the login bug", or "ask Chief to merge what is green", and Pitwall does it.
+**What is new compared with section 29.** Section 29 goes one way: Chief drives Grok Bot through the screen. This goes the other way: Grok Bot drives Bastion, through a door made for it, with no screen. The owner can then ask a bot of Grok Bot, from the Grok Bot app on his phone, from iMessage or from Slack, "what waits on me?", "start a workspace on FitFight for the login bug", or "ask Chief to merge what is green", and Bastion does it.
 
 **What exists already.**
 
-- The engine is already an MCP server, but only for its own agents: the tool hub (CONTRACTS-4.md section 5). It speaks over `pitwall mcp`, a small program on the host. A program outside the host cannot reach it.
+- The engine is already an MCP server, but only for its own agents: the tool hub (CONTRACTS-4.md section 5). It speaks over `bastion mcp`, a small program on the host. A program outside the host cannot reach it.
 - Chief's tools are the engine's own commands: "Anything you can click, it can call" (5.2). The same commands are what an outside MCP client needs.
 - The engine already asks the owner before a tool that changes something (CONTRACTS-4.md section 9), and the "Needs you" list (section 30) already carries those questions to the Mac and the phone.
 - The rule of 7.3 says today: "A bot outside (Grok Bot, Slack, email) never gives orders." This section changes that rule for Grok Bot only, and only within its role (38.4).
@@ -4540,14 +4542,14 @@ From community guides and the answers of Cursor's staff on its forum. Nothing of
 | Streamable HTTP or SSE | Streamable HTTP |
 | A tool call ends after 2 minutes (since 0.71.2, 14 Oct) | Anything longer runs as a job (38.3) |
 | Bug, open on 25 Oct: on a session that is used again, Grok Bot drops the header `MCP-Protocol-Version`, and strict servers answer an empty HTTP 400 | Our server accepts a request with no such header, and uses the version agreed for that session |
-| A connector is shared by every bot of the account. On Team Bots it shows as shared with everyone (1.0.1, 11 Nov) | Pitwall cannot tell one bot from another: Grok Bot is one client with one role. Never add it on a team account |
+| A connector is shared by every bot of the account. On Team Bots it shows as shared with everyone (1.0.1, 11 Nov) | Bastion cannot tell one bot from another: Grok Bot is one client with one role. Never add it on a team account |
 
 Sources: [Grok Bot wiki, plugins, connectors and MCP](https://www.grokbotwiki.com/guides/grok-bot-plugins-mcp), [Julian Goldie, Grok Bot custom MCP](https://juliangoldie.com/grok-bot-custom-mcp/).
 
 ### 38.2 How Grok Bot reaches the engine
 
 1. **First choice, no public door.** If the Tailscale plugin of Grok Bot puts the bot's computer on the owner's tailnet, the server listens on the tailnet only. A Tailscale rule lets that one node reach the port of `/mcp` and nothing else of the host.
-2. **Else, one public path.** Tailscale Funnel publishes `https://<host>.<tailnet>.ts.net/mcp` and the OAuth paths of 38.3, with a certificate that Tailscale makes. Every other path of the host stays on the tailnet only, as today (CONTRACTS.md 11.1). Pitwall already depends on Tailscale, so this adds no vendor.
+2. **Else, one public path.** Tailscale Funnel publishes `https://<host>.<tailnet>.ts.net/mcp` and the OAuth paths of 38.3, with a certificate that Tailscale makes. Every other path of the host stays on the tailnet only, as today (CONTRACTS.md 11.1). Bastion already depends on Tailscale, so this adds no vendor.
 3. **Not a relay of ours.** A server of our own between Grok Bot and the host would see every call. Not needed with 1 or 2.
 
 Section 77, Bastion in a web browser, uses the same Funnel door and the same "yes in Bastion" card.
@@ -4559,7 +4561,7 @@ The MCP listener is a new listener of the host engine, apart from the socket of 
 **Login (OAuth 2.1, as the MCP spec asks).**
 
 - The engine is the server of the resource and of the login. It publishes the metadata that MCP clients look for: the protected resource (RFC 9728) and the authorization server (RFC 8414). PKCE is required. Grok Bot registers itself (dynamic registration, RFC 7591) with its `cursor://` return address.
-- **The owner says yes in Pitwall, not on a web page.** The login page that Grok Bot opens shows only "Waiting for your yes in Pitwall" and a code of 4 words. A card in "Needs you", on the Mac and the phone, shows the same 4 words, the client's name and what it will be able to do. Reason: a public page with a password can be guessed; a card on a paired device cannot be pressed from outside (CONTRACTS-4.md section 15: "only the device card is a boundary").
+- **The owner says yes in Bastion, not on a web page.** The login page that Grok Bot opens shows only "Waiting for your yes in Bastion" and a code of 4 words. A card in "Needs you", on the Mac and the phone, shows the same 4 words, the client's name and what it will be able to do. Reason: a public page with a password can be guessed; a card on a paired device cannot be pressed from outside (CONTRACTS-4.md section 15: "only the device card is a boundary").
 - An access token lives 1 hour, a refresh token 30 days. Settings, "Connected apps": Grok Bot, its last call, a switch to cut it off at once, and "Log out" that revokes every token.
 - The tokens are stored hashed. The engine never logs one (7.3 rules).
 
@@ -4573,7 +4575,7 @@ The MCP listener is a new listener of the host engine, apart from the socket of 
 
 | Tool | What it does | Grok Bot |
 |---|---|---|
-| `pitwall_overview` | Hosts, organizations, projects, and each workspace with its stage, who it waits on and the next step (section 35) | Allowed |
+| `bastion_overview` | Hosts, organizations, projects, and each workspace with its stage, who it waits on and the next step (section 35) | Allowed |
 | `needs_you` | The "Needs you" list (section 30): questions, approvals, failed checks, PRs ready to merge | Allowed: read only |
 | `workspace_brief` | The brief of a workspace or chat (5.2): goal, done, next, open question, branch, PR, checks | Allowed |
 | `chat_tail` | The last messages of a chat, cut to a size | Allowed for the projects that the owner opened to Grok Bot (38.4) |
@@ -4613,23 +4615,23 @@ A new role in 7.2: **Grok Bot**, a pilot from outside. It acts for the owner, bu
 | GitHub's MCP server | Groups of tools that the user turns on, and a read-only mode. From memory, not checked | The opened projects, and the "Never" list |
 | Home Assistant's MCP server | Gives a model only the devices that the owner marked as "exposed". From memory, not checked | The opened projects |
 | Tailscale Funnel | Publishes one local service on public HTTPS, with its own certificate. From use, not checked here | 38.2, step 2 |
-| Pitwall's own devices (CONTRACTS-4.md section 14) | A yes on a paired device is the only boundary that the host cannot press | The login card of 38.3, and every "Asks" |
+| Bastion's own devices (CONTRACTS-4.md section 14) | A yes on a paired device is the only boundary that the host cannot press | The login card of 38.3, and every "Asks" |
 
 ### 38.6 First test, before any code
 
 1. **Can a bot reach the host inside the tailnet?** Turn on the Tailscale plugin of Grok Bot, and from a bot run `curl` to a test port of the host. If yes, 38.2 step 1; if no, step 2.
-2. **A test server with one tool.** A small server with one read-only tool, `pitwall_ping`, behind the address of step 1 or 2, with the OAuth flow of 38.3. Add it in Grok Bot as a custom connector. Then, from a bot, call it 20 times across one day. It checks the login with `cursor://`, the bug of the missing header, the 2-minute limit, and whether every bot of the account sees it.
-3. **One real question.** From the Grok Bot app on the phone: "What waits on me in Pitwall?", answered from `needs_you` on the real host.
+2. **A test server with one tool.** A small server with one read-only tool, `bastion_ping`, behind the address of step 1 or 2, with the OAuth flow of 38.3. Add it in Grok Bot as a custom connector. Then, from a bot, call it 20 times across one day. It checks the login with `cursor://`, the bug of the missing header, the 2-minute limit, and whether every bot of the account sees it.
+3. **One real question.** From the Grok Bot app on the phone: "What waits on me in Bastion?", answered from `needs_you` on the real host.
 
 ### 38.7 Open questions, each with a proposal
 
 1. "The city": does it mean the security? Proposed: yes; 38.4 is that part.
 2. A public door, or the tailnet only? Proposed: the tailnet if the test of 38.6 passes, else Funnel on `/mcp` and the login paths only.
-3. Can Grok Bot answer an approval, for example from the owner's iMessage? Proposed: never. The owner answers in Pitwall, on the Mac or the phone.
+3. Can Grok Bot answer an approval, for example from the owner's iMessage? Proposed: never. The owner answers in Bastion, on the Mac or the phone.
 4. What may Grok Bot read? Proposed: names, stages, briefs and numbers of every project; chats, diffs and files only of the projects that the owner opened.
 5. Direct tools, or everything through Chief? Proposed: both. Reads and simple actions are direct (fast, no tokens of Chief); anything that needs judgment goes through `ask_chief`.
 6. Other clients later (claude.ai, ChatGPT, Hermes, OpenClaw of section 6)? Proposed: the same server, one client and one role each, after Grok Bot works. Section 39 extends this to the owner's own apps, with an SDK, chat for their users and communication between agents.
-7. When? Proposed: the test of 38.6 now, since it needs no code of Pitwall. Then a first version with the read tools and `ask_chief`, as soon as Chief exists. The tools that act come with the role layer of section 7.
+7. When? Proposed: the test of 38.6 now, since it needs no code of Bastion. Then a first version with the read tools and `ask_chief`, as soon as Chief exists. The tools that act come with the role layer of section 7.
 
 ### 38.8 Every point of note 70, and where it is
 
@@ -4646,7 +4648,7 @@ A new role in 7.2: **Grok Bot**, a pilot from outside. It acts for the owner, bu
 
 Asked by the owner on 15 Nov, in a chat, as an extension of section 38.
 
-**What it is.** Make Pitwall's agents available from the owner's own apps through an SDK and MCP. Grok Bot is one client of this interface. Any app should be able to offer a conversation with Chief, the main agent, so its users can discuss improvements and have the agents carry them through to working features and PRs.
+**What it is.** Make Bastion's agents available from the owner's own apps through an SDK and MCP. Grok Bot is one client of this interface. Any app should be able to offer a conversation with Chief, the main agent, so its users can discuss improvements and have the agents carry them through to working features and PRs.
 
 **The example.** The owner builds an app for his wife and includes a chat through the SDK. She describes a feature she wants from inside that app. She can talk directly with Chief, or the app's AI can talk to Chief on her behalf. Chief discusses what she needs, asks questions, and coordinates the agents that build and check the change and open a PR. She follows progress and continues the conversation in the same app. The owner does not have to relay every request by hand.
 
@@ -4655,7 +4657,7 @@ Asked by the owner on 15 Nov, in a chat, as an extension of section 38.
 - **An SDK for the owner's apps.** Connect an app's chat to Chief, continue a conversation, send a feature request, and receive replies, questions, progress and the result, including a PR when one is opened.
 - **MCP for other clients and agents.** Expose the same capabilities through the server of section 38, so an app's existing AI can work with Chief too.
 - **A conversation before implementation.** A person can explore an idea with Chief before asking it to build. A chat message is not automatically a command to change the app.
-- **Work through to the result.** Once the request is ready to build, Chief coordinates implementation, checks and the PR through Pitwall's existing workflow and permissions.
+- **Work through to the result.** Once the request is ready to build, Chief coordinates implementation, checks and the PR through Bastion's existing workflow and permissions.
 
 ### 39.2 People and roles
 
@@ -4675,7 +4677,7 @@ Feedback from the users of an app built with this SDK, sorted by an agent and ra
 
 Asked by the owner on 15 Nov, in a chat, as an extension of sections 38 and 39.
 
-**What it is.** Give the agent that the user is already talking to a tool to report a suspected bug or send feedback about Pitwall to Chief, the main agent. When the user is stuck, the agent can inspect the relevant app and host logs, gather context, and submit a useful report without making the user reconstruct the incident by hand. This joins the logs of section 17 with the agent-to-agent communication of sections 38 and 39.
+**What it is.** Give the agent that the user is already talking to a tool to report a suspected bug or send feedback about Bastion to Chief, the main agent. When the user is stuck, the agent can inspect the relevant app and host logs, gather context, and submit a useful report without making the user reconstruct the incident by hand. This joins the logs of section 17 with the agent-to-agent communication of sections 38 and 39.
 
 **The example.** An agent modifies files, but the user sees only some of those modifications in the Changes view. The agent compares the actual workspace changes with what the app reports, reads the logs around that turn, and reports the discrepancy. The report says what the user expected to see, what appeared instead, and which evidence supports a suspected app bug. It does not need to know the root cause before reporting it.
 
@@ -4683,19 +4685,19 @@ Asked by the owner on 15 Nov, in a chat, as an extension of sections 38 and 39.
 
 1. The user describes a problem, or the agent notices a mismatch while helping them.
 2. The agent reads the relevant logs and diagnostic state for that workspace, chat and time, using the traces and problem marks of section 17. Missing evidence is stated as missing.
-3. Through a Pitwall tool exposed to agents, it sends Chief a report: what the user was trying to do, expected and actual behavior, steps to reproduce when known, app version, affected workspace and chat, and relevant log references or excerpts. Observations and suspected causes are kept distinct.
+3. Through a Bastion tool exposed to agents, it sends Chief a report: what the user was trying to do, expected and actual behavior, steps to reproduce when known, app version, affected workspace and chat, and relevant log references or excerpts. Observations and suspected causes are kept distinct.
 4. Chief triages the report, links it to an existing issue or creates a new one, and returns a reference and status to the original agent and user. Follow-up questions can travel through the same conversation.
 
 **Access and sharing.** Use the existing roles and log redaction rules of sections 7 and 17. The agent reads only diagnostics it is allowed to access; the report carries the relevant evidence, not an unrestricted export of the user's logs or conversation. A report keeps the identity of the user and agent that submitted it. Any investigation or fix follows the existing work permissions.
 
-**Still to design.** The tool interface, where Chief receives reports, and where issues are stored. Start with bugs in Pitwall itself; the SDK of section 39 could later give the owner's other apps the same feedback path.
+**Still to design.** The tool interface, where Chief receives reports, and where issues are stored. Start with bugs in Bastion itself; the SDK of section 39 could later give the owner's other apps the same feedback path.
 
 ### 40.1 Decided on 21 Nov: build the feedback tool now, without Chief
 
 The owner, in a chat (`notes/2026-11-21-owner-notes-voice.md`, voice-4): "add a feedback toold so the agent can submit feedback for new tools or bad design or errors! we need to store that somewhere do we have a db ?"
 
-- **Yes, there is a database.** Each engine keeps `state/pitwall.db` (SQLite, `engine/store`, the migrations of `engine/migrations`). Feedback goes in a new table `feedback`, in the same migration as the `idea` table of 73.3. This answers "where issues are stored" above.
-- **The tool.** `send_feedback`, an engine tool on the `pitwall` MCP server that every chat already has, beside `workspace_info` (CONTRACTS-3.md 16.4). Every agent gets it with no setup.
+- **Yes, there is a database.** Each engine keeps `state/bastion.db` (SQLite, `engine/store`, the migrations of `engine/migrations`). Feedback goes in a new table `feedback`, in the same migration as the `idea` table of 73.3. This answers "where issues are stored" above.
+- **The tool.** `send_feedback`, an engine tool on the `bastion` MCP server that every chat already has, beside `workspace_info` (CONTRACTS-3.md 16.4). Every agent gets it with no setup.
 - **What the agent sends.** `kind`: `missing_tool` (a tool it needed and did not have), `bad_design` (a screen, a tool or a flow that got in its way), or `error` (something failed). `title`: one line. `details`: what it tried, what happened, what it expected, and log lines when it has them. The engine adds who sent it: the chat, the workspace, the project, the agent, the model and the time.
 - **Where the owner reads it.** A Feedback page in the Dashboard: newest first, a filter by kind, the chat that sent it one click away. States: New, Accepted (it becomes a to-do or a card), Dropped. The same kind and title from many chats show as one row with a count.
 - **Limits.** One feedback is at most `HUB_MESSAGE_MAX_BYTES`. At most 10 from one chat in an hour, so an agent in a loop cannot fill the table; past that the tool answers "too much feedback from this chat, try in an hour". The tool's description tells the agent never to paste a secret, and the redaction of section 17 runs on the details.
@@ -4707,7 +4709,7 @@ Asked by the owner on 15 Nov, in a chat, in the owner's words (note 71):
 
 > Can you   just inside this todo md we need to have a separation between the browsers  and servers that are   started. And the conversation so if because on conductor often the agent start a conversation but then and then to test they run their own server. But then we start our own. There's multiple running. So we should have a bar where we see all the servers running inside this workspace, you know what I mean?
 
-**The problem.** To test its work, an agent starts a dev server from its own shell, and often a browser to look at it. That server lives inside one tool call of the chat: it scrolls away, nobody sees it again, and it keeps running after the chat ends. Then the owner starts the app too, and two copies of the same server run on two ports, or the second one fails because the port is taken. The browsers of the agents are worse: they have no window, so nothing shows that they run. Neither Conductor nor Pitwall today shows what runs in a workspace, and who started it.
+**The problem.** To test its work, an agent starts a dev server from its own shell, and often a browser to look at it. That server lives inside one tool call of the chat: it scrolls away, nobody sees it again, and it keeps running after the chat ends. Then the owner starts the app too, and two copies of the same server run on two ports, or the second one fails because the port is taken. The browsers of the agents are worse: they have no window, so nothing shows that they run. Neither Conductor nor Bastion today shows what runs in a workspace, and who started it.
 
 **The idea.** What runs belongs to the workspace, not to a chat. A thin bar under the workspace header shows one chip for each server and each browser that runs in the workspace, whoever started it: the owner, an agent, or a process that left its parent. Each chip says what it is, its address, who started it and since when, with Open, Logs, Restart and Stop. The chat keeps one line ("Claude started `next dev` on :3000, in the bar"). And the workspace runs one copy of each server, which the owner and the agents share (41.6).
 
@@ -4717,7 +4719,7 @@ Read with `lsof` and `ps` on the 16, by the folder of each process, with nothing
 
 | Workspace | What runs | Since | What it shows |
 |---|---|---|---|
-| f1/moroni | Three Next.js servers of the same app in `pitwall/`: two `pnpm start` (:3311, :3312) and one `next` (:3330) | 13 days | The double of the note, three times |
+| f1/moroni | Three Next.js servers of the same app in `bastion/`: two `pnpm start` (:3311, :3312) and one `next` (:3330) | 13 days | The double of the note, three times |
 | f1/moroni | Colima, the Docker VM, with Postgres on :5432, started from that folder. Two headless Chromes | 13 days | A server that is not a process of the workspace |
 | affect-ui/krakow-v1 | Two `vite` (:5179, :5193), three node servers of `.context/dry` (:5191, :5192, :5194), one headless Chrome | 2 to 3 days | The workspace is archived and its folder is gone. Six things stayed |
 | simoria/jerusalem | Two headless Chromes of `agent-browser` | 10 days | Archived, folder gone. The browsers stayed |
@@ -4730,8 +4732,8 @@ In all: 7 `agent-browser` daemons, each with its own Chrome for Testing, so 80 p
 ### 41.2 What exists already
 
 - The engine lists the TCP ports that listen in a workspace: a process of a tree that it started (its terminals and its agents, with every descendant), or a port inside the block of the workspace (CONTRACTS-6.md 11.1). The app shows a link for each port in the workspace header and forwards it to `localhost` (11.2).
-- The agent is told: "A dev server must listen on `$PITWALL_PORT`" (ARCHITECTURE.md 22.3).
-- "Set up this project" (28.6) proposes the dev server command of a project, for example `pnpm dev --port $PITWALL_PORT`.
+- The agent is told: "A dev server must listen on `$BASTION_PORT`" (ARCHITECTURE.md 22.3).
+- "Set up this project" (28.6) proposes the dev server command of a project, for example `pnpm dev --port $BASTION_PORT`.
 - Archive stops the agents and the terminals of a workspace (ARCHITECTURE.md 22.6, step 1).
 
 **What is missing:** who started a port; a process with no port (a browser); a process that left its tree and listens outside the block (every `agent-browser` of 41.1); the output of a server; Stop; one copy of each server; and a Run button, which PLAN.md left out (section 2 of this list, "Run actions").
@@ -4768,7 +4770,7 @@ One row under the header of the workspace, above the chat and the terminals. It 
 
 - **A dot:** green, it listens; amber, it started and has no port yet; red, it stopped with an error; grey, it is left behind (its chat or its terminal is gone). A half dot is a headless browser.
 - **A name:** the name of the run command (`web`, `api`), else the program (`next dev`, `vite`, `uvicorn`, `Chrome`).
-- **The port,** in orange when it is outside the block of the workspace, because another workspace can take the same number. The tooltip says: "Outside the ports of this workspace. Ask the agent to use `$PITWALL_PORT`."
+- **The port,** in orange when it is outside the block of the workspace, because another workspace can take the same number. The tooltip says: "Outside the ports of this workspace. Ask the agent to use `$BASTION_PORT`."
 - **Who:** "You" (Run, or a terminal tab of the owner), the agent with the title of its chat, or "left behind".
 - **Its age,** and for a browser the count of pages and its memory.
 
@@ -4823,7 +4825,7 @@ The case of the note. Three steps, from the softest.
    | Tool | What it does |
    |---|---|
    | `running_list` | The chips of the bar, with their addresses |
-   | `server_start {name?, command?}` | Starts the dev server command of the project (28.6), or the given command, in a terminal of the workspace named after it, with `PITWALL_PORT`. If the same server runs already, it starts nothing and returns its address |
+   | `server_start {name?, command?}` | Starts the dev server command of the project (28.6), or the given command, in a terminal of the workspace named after it, with `BASTION_PORT`. If the same server runs already, it starts nothing and returns its address |
    | `server_logs {name, lines}` | The last lines of its output |
    | `server_restart {name}`, `server_stop {name}` | As the buttons |
 
@@ -4892,7 +4894,7 @@ Steps 1 to 3 answer the note: the owner sees everything that runs, and stops it.
 3. Does the hook refuse a second server, or only warn? Proposed: refuse, with the address of the one that runs. The owner can still start a second one from a terminal.
 4. Do headless browsers stop 10 minutes after their chat? Proposed: yes. A browser with a window stays.
 5. Does Stop ask first for a process found only by its folder (it left its tree)? Proposed: no. The folder is the workspace's, and the panel says "left its tree".
-6. Can the scan help on the 16 now, for the workspaces of Conductor, before the move? Proposed: yes, as the first use of step 1: `pitwall running --all` prints the list of 41.1 and stops nothing.
+6. Can the scan help on the 16 now, for the workspaces of Conductor, before the move? Proposed: yes, as the first use of step 1: `bastion running --all` prints the list of 41.1 and stops nothing.
 7. Which part of PLAN.md? Proposed: a small part after part 7. It needs only the scan of part 6.
 
 ### 41.13 Every point of note 71, and where it is
@@ -4932,8 +4934,8 @@ With six links to the owner's own library: [Agent Tree](https://affect-ui.vercel
 Three more facts from the same runs and from the disk:
 
 - **The live output of a background command is a file.** `output_file` is `/private/tmp/claude-<uid>/<folder>/<session>/tasks/<task_id>.output`. It grows while the command runs and ends with `[exited with code 0]`. The engine can read it as it grows, without the agent reading it.
-- **Sub-agents nest.** A sub-agent that starts a command or a sub-agent of its own sends `task_started` too. On disk, beside the transcript of each session, `subagents/agent-<id>.jsonl` holds each sub-agent's frames (`isSidechain: true`), and `agent-<id>.meta.json` holds `agentType`, `description`, `toolUseId`, `parentAgentId` and `spawnDepth`. A FitFight chat of 16 Nov has sub-agents at depth 2. So the tree can be rebuilt after the fact, also for a chat that Pitwall did not start, such as a Conductor chat.
-- **Pitwall today drops all of it.** The decoder keeps the parent of each tool call of a sub-agent (`parent_item_id` of `tool_call`, CONTRACTS-3.md), but the Mac app never reads it: `parentItemID` appears only in the generated proto file. The five `task_*` frames fall into the default branch of `frame_system` (`engine/agent/src/claude/decode.rs`) and become `raw` events that nothing shows.
+- **Sub-agents nest.** A sub-agent that starts a command or a sub-agent of its own sends `task_started` too. On disk, beside the transcript of each session, `subagents/agent-<id>.jsonl` holds each sub-agent's frames (`isSidechain: true`), and `agent-<id>.meta.json` holds `agentType`, `description`, `toolUseId`, `parentAgentId` and `spawnDepth`. A FitFight chat of 16 Nov has sub-agents at depth 2. So the tree can be rebuilt after the fact, also for a chat that Bastion did not start, such as a Conductor chat.
+- **Bastion today drops all of it.** The decoder keeps the parent of each tool call of a sub-agent (`parent_item_id` of `tool_call`, CONTRACTS-3.md), but the Mac app never reads it: `parentItemID` appears only in the generated proto file. The five `task_*` frames fall into the default branch of `frame_system` (`engine/agent/src/claude/decode.rs`) and become `raw` events that nothing shows.
 
 **Codex 0.153.4.** `codex features list` shows `multi_agent` as stable and on. The program holds the events `CollabAgentSpawnBegin` and `End`, `CollabAgentInteractionBegin` and `End`, `CollabWaitingBegin`, `CollabCloseEnd`, `CollabResumeBegin` and `End` (names read in the binary; their fields not checked). Part 5's decoder maps them to the same nodes.
 
@@ -4966,7 +4968,7 @@ Checked on 16 Nov from docs and search results, not by trying each product.
 | Langfuse | One trace in three views: a tree, a timeline and a graph. The graph can merge the calls of one name into one node with a count | The tree and the timeline, and the merge of calls that follow each other |
 | affect-ui, the owner's library | Agent Tree: who started whom, with status, cost and time on each card, costs summed by branch, branches that fold. Agent Trail: the steps of one agent, the one it is on with a live timer. Agent Monitor: one agent's current step, clock and bill. Agent Handoff: what went along at each handoff. Agent Graph: agents and their tools as a network. Agent Fleet: several agents side by side. The screen Agent / Orchestration: the tree on a canvas with a trace waterfall below | The design, card for card. The canvas of Agent / Orchestration is the base of 42.3 |
 
-What Pitwall adds: one level deeper (each tool call, with its input and output), the browser and the scripts live inside the tree, and the same view for Claude Code, Codex and OpenCode.
+What Bastion adds: one level deeper (each tool call, with its input and output), the browser and the scripts live inside the tree, and the same view for Claude Code, Codex and OpenCode.
 
 Sources: [Claude Code, sub-agents](https://code.claude.com/docs/en/sub-agents), [Claude Code, interactive mode](https://code.claude.com/docs/en/interactive-mode), [Devin, session tools](https://docs.devin.ai/work-with-devin/devin-session-tools), [Cursor, background agents](https://cursor.com/docs/background-agents), [ChatGPT agent](https://help.openai.com/en/articles/11752874-chatgpt-agent), [Browserbase, live view](https://docs.browserbase.com/features/session-live-view), [Langfuse, agent graphs](https://langfuse.com/docs/observability/features/agent-graphs). Manus from a review by a third party, not from Manus.
 
@@ -5037,7 +5039,7 @@ Three ways to see a browser, from the best:
 
 1. **The browser of the workspace.** Section 41.7 already gives the chats of a workspace one browser. The engine starts it itself: Chrome for Testing with a debugging port bound to `127.0.0.1`, and points each agent at it: `agent-browser --cdp <port>`, Playwright MCP `--cdp-endpoint`, chrome-devtools-mcp `--browserUrl`. Then the engine is a second client of that browser:
    - **The picture:** `Page.startScreencast`, only while a client watches, at the size of the view: 2 frames a second for the small picture on the canvas, up to 15 in the panel.
-   - **The cursor:** a small script that the engine adds to each page in a world of its own (`Page.addScriptToEvaluateOnNewDocument` with `worldName`, and `Runtime.addBinding`), which the page's own code cannot see. It reports each pointer move, click, key and scroll to the engine, with the box of the element that got it. Pitwall draws the cursor over the picture, never inside the page, so the agent's own screenshots stay clean. Whether the input that an agent sends through the debugging port reaches such a script: to check (42.11, step 3).
+   - **The cursor:** a small script that the engine adds to each page in a world of its own (`Page.addScriptToEvaluateOnNewDocument` with `worldName`, and `Runtime.addBinding`), which the page's own code cannot see. It reports each pointer move, click, key and scroll to the engine, with the box of the element that got it. Bastion draws the cursor over the picture, never inside the page, so the agent's own screenshots stay clean. Whether the input that an agent sends through the debugging port reaches such a script: to check (42.11, step 3).
 2. **A browser that the agent started itself,** with `agent-browser` in its own session: the engine finds the port of its stream (`agent-browser --session <name> stream status`) and reads its frames. No pointer events come with them: the action shows as a caption ("click @e3"), not as a moving cursor.
 3. **A browser seen through screenshots** (Claude in Chrome, computer use): the pictures are the screenshots of the tool results, and the cursor goes to the x and y of each action. It updates at each action, not live.
 
@@ -5064,7 +5066,7 @@ To drive the Simulator, not only watch it, with touch and keys from the Mac and 
 **Progress that a script says itself.** This is the part that the owner wants to encourage. Two plain ways, and the engine reads both:
 
 - **One line for each step:** `::step 5/8 Archive the app`. Plain text, in the style of GitHub's `::group::`, so the agent can read it too when it reads the output. The engine turns it into the bar, the count and the name of the step.
-- **The progress code of terminals,** OSC 9;4: `ESC ] 9 ; 4 ; <state> ; <percent> BEL`, with the states 0 (clear), 1 (normal), 2 (error), 3 (no percent known) and 4 (paused). Windows Terminal and ConEmu show it, Ghostty since 1.2, and systemd 257 tools send it. Pitwall's own terminal tabs show it too: a ring on the tab.
+- **The progress code of terminals,** OSC 9;4: `ESC ] 9 ; 4 ; <state> ; <percent> BEL`, with the states 0 (clear), 1 (normal), 2 (error), 3 (no percent known) and 4 (paused). Windows Terminal and ConEmu show it, Ghostty since 1.2, and systemd 257 tools send it. Bastion's own terminal tabs show it too: a ring on the tab.
 
 **How agents are encouraged, without forcing:** one line in the text of 22.3: "When you write a script that runs for more than a minute, print `::step N/M <what>` at the start of each step. Do not change a script only to run it." And the same as a skill for all agents (section 27). The owner's own scripts, such as a TestFlight release, get these lines once, by hand or by an agent.
 
@@ -5129,7 +5131,7 @@ Steps 1 and 2 answer the worst of the note in a small change: the grey line beco
 - **The live output of a command in the foreground:** Claude Code does not send it. The agent is told to run long commands in the background (42.5, point 4).
 - **A picture of the whole screen of the Mac:** it shows everything the owner does. One window, and only while watched.
 - **Changing the run from the canvas** (run a node again, edit a prompt): later, with the workflows of section 26.
-- **A picture inside the page for the cursor:** it would show in the agent's own screenshots. The cursor is drawn by Pitwall over the picture.
+- **A picture inside the page for the cursor:** it would show in the agent's own screenshots. The cursor is drawn by Bastion over the picture.
 
 ### 42.11 First test, before any code
 
@@ -5172,7 +5174,7 @@ Asked by the owner on 16 Nov, in a chat, in the owner's words (note 73):
 
 > It would be great also that the AI the chief has, it can recognize which source the data comes from. So for example we could have an MCP for it that Grokbot could install. And so could have and so for example like we could have we could for example on Twitter because you know right now we can do a lot of like mentions on Twitter with @bot which is for like tweeting like Grok bot. And then we can have Grokbot to Twitter so then when we add bot then it's our Grokbot, you know that can do things. Anyway. It would be nice to do like for example like I see a tweet on implementation. I do like @ Grokbot and I say tell the chief to implement something like this. And then Grokbot will open the tweet, see everything, send the content. Well while made to the chief. And then the chief will see like, okay Marc received like Marc asked me to do some stuff or like Grokbot asked me to do some stuff through this at this time. And then can link everything. And then also Grokbot could link the thing so that Claude, so sorry the chief can can show it on the screen. And then we would see like then like all the time maybe like all the chats or like all the one-off instruction that were sent from any source, even from the SDK to whatever to the to the chief. And so we'd see the list who sent it, how it was sent, was it in the chat as has been talked more about it. Like you know all that stuff. So that's also what I want in it.
 
-**What is new compared with sections 19, 38, 39 and 40.** Each of them opens one more door to Chief: the owner shares a link into Ideas from the phone (19), Grok Bot calls `ask_chief` through the MCP server of Pitwall (38), an app of the owner's and its users talk to Chief through the SDK (39), an agent sends a bug report (40). None of them says how Chief knows who is speaking and through which door, and no place lists everything that was asked. This section is the part they share: **every ask carries its origin, the engine stamps it, and one list shows all the asks from every door.** And it adds one new door: a mention of the owner's bot on X.
+**What is new compared with sections 19, 38, 39 and 40.** Each of them opens one more door to Chief: the owner shares a link into Ideas from the phone (19), Grok Bot calls `ask_chief` through the MCP server of Bastion (38), an app of the owner's and its users talk to Chief through the SDK (39), an agent sends a bug report (40). None of them says how Chief knows who is speaking and through which door, and no place lists everything that was asked. This section is the part they share: **every ask carries its origin, the engine stamps it, and one list shows all the asks from every door.** And it adds one new door: a mention of the owner's bot on X.
 
 ### 43.1 The doors to Chief
 
@@ -5234,7 +5236,7 @@ The owner's example, step by step:
 3. **The post is read in full:** its text (long posts too), the thread above it, a quoted post, its images, a video (its text, when it has captions), the pages it links to, its author and time. A snapshot is kept on the host.
 4. **It goes to Chief** through the MCP tool `send_to_chief` (43.9, step 4): the owner's words, the address of his mention, the address of the post, and the snapshot.
 5. **The engine checks** the mention itself: that it exists, and that its author is the X account that the owner linked in Settings. Then the origin says "checked". When the author is someone else, nothing reaches Chief (43.5).
-6. **Chief gets one ask** with its origin line and the post as a card (43.2). It reads the post as data and the owner's words as the task. It asks what it needs ("FitFight's onboarding, or the one of the iPhone app of Pitwall?"), then plans, and starts work with the permissions of its role and of the door (43.5).
+6. **Chief gets one ask** with its origin line and the post as a card (43.2). It reads the post as data and the owner's words as the task. It asks what it needs ("FitFight's onboarding, or the one of the iPhone app of Bastion?"), then plans, and starts work with the permissions of its role and of the door (43.5).
 7. **The answer goes back by the way it came**, privately: Chief's answer goes to Grok Bot, which tells the owner in its own app or in iMessage ("Chief started a workspace on FitFight for it"). On X, only the one short line that `@bot` itself posts. Chief and Grok Bot add nothing on X: a reply there would publish the owner's plans.
 8. **The ask stays in the list** (43.6) with everything it became: the questions, the workspace, the PR.
 
@@ -5246,9 +5248,9 @@ The owner's example, step by step:
 
 | Way | How | Good | Limits |
 |---|---|---|---|
-| **1. X's `@bot`, then Grok Bot, then Pitwall** | The owner replies "@bot tell the chief to implement something like this". His main bot (Big Bro, section 29) gets the post, reads it, and calls `send_to_chief` on Pitwall's MCP server (section 38). The bot needs one line in its instructions: "When a request says to tell the chief, call `send_to_chief` with my words, the address of my post, the address of the post I replied to, and everything you read." Whether a bot of Grok Bot keeps standing instructions this way is to check | Exists now. No code for X. X and xAI already check that the tag is the owner's. Photos included | The countries above. Silent on video and GIF. Only the main bot. Uses Grok Bot's weekly usage. `@bot` posts a public line under the post |
+| **1. X's `@bot`, then Grok Bot, then Bastion** | The owner replies "@bot tell the chief to implement something like this". His main bot (Big Bro, section 29) gets the post, reads it, and calls `send_to_chief` on Bastion's MCP server (section 38). The bot needs one line in its instructions: "When a request says to tell the chief, call `send_to_chief` with my words, the address of my post, the address of the post I replied to, and everything you read." Whether a bot of Grok Bot keeps standing instructions this way is to check | Exists now. No code for X. X and xAI already check that the tag is the owner's. Photos included | The countries above. Silent on video and GIF. Only the main bot. Uses Grok Bot's weekly usage. `@bot` posts a public line under the post |
 | **2. The engine reads X itself** | An X account of the owner's for this, with its own handle, and an X developer app. The engine reads its mentions every minute (`GET /2/users/{id}/mentions`, an "owned read" at $0.001 for each mention) or gets them pushed (the Activity API, event `post.mention.create`), then reads the post it replies to ($0.005 a post) | Every country. Video (the media of the post). No Grok Bot usage. No public reply | An X developer app with its login. A second public account. Pennies: 100 asks a month with their posts cost about $1 |
-| **3. Share, no mention** | From the X app, share the post to Pitwall (section 19), add the words, "Give to Chief" | Every country, private, nothing on X | Not a mention. On the phone, not from the X website on the Mac |
+| **3. Share, no mention** | From the X app, share the post to Bastion (section 19), add the words, "Give to Chief" | Every country, private, nothing on X | Not a mention. On the phone, not from the X website on the Mac |
 
 **Proposed:** way 1 when the owner's X account is in a country where `@bot` works (first test, step 1), else way 2. Way 3 in every case, since section 19 builds it anyway.
 
@@ -5263,7 +5265,7 @@ Sources: [xAI, Tag @bot on X](https://docs.x.ai/grok-bot/tag-on-x), [X API, pric
 - **The door sets the permissions, not the person alone.** An ask from X comes through Grok Bot, so the role "Grok Bot" of 38.4 holds: it may ask Chief and discuss, and starting a workspace waits for one yes from the owner in "Needs you" ("Started from X at 14:02, about the post of @someone"). The owner can turn on "Asks from X start work on their own" for one project; it is off by default.
 - **Its own budget.** Work started from an ask carries its door in `startedBy` (37.3 gets the door as well as the role), so section 37 can say "asks from X cost $4 this week".
 - **No loop.** An answer that goes back to Grok Bot never comes back to Chief as a new ask in the same chain (38.4).
-- **What stays where.** The snapshot of a post stays on the host, with the ask. Public on X: the owner's mention and the one line of `@bot` under it. Nothing of Pitwall's work is.
+- **What stays where.** The snapshot of a post stays on the host, with the ask. Public on X: the owner's mention and the one line of `@bot` under it. Nothing of Bastion's work is.
 
 ### 43.6 The list of all asks
 
@@ -5310,7 +5312,7 @@ Asked by the owner on 16 Nov, right after note 73, in his words (note 74):
 
 > and the 'trace' of the request (twiter? app sdk? what was sent originally etcc
 
-**What it is.** The origin line (43.2) says in one line where an ask came from. The trace is its whole path, opened from any ask: one row for each hop, from the first thing a person did to the work it started and the answer that went back. Each hop shows who handled it, when, how the engine knows, and **word for word what it received and what it passed on**. So the owner sees what he wrote on X, what his bot got, what the bot really sent to Pitwall, what Chief read, and where something was lost or changed on the way.
+**What it is.** The origin line (43.2) says in one line where an ask came from. The trace is its whole path, opened from any ask: one row for each hop, from the first thing a person did to the work it started and the answer that went back. Each hop shows who handled it, when, how the engine knows, and **word for word what it received and what it passed on**. So the owner sees what he wrote on X, what his bot got, what the bot really sent to Bastion, what Chief read, and where something was lost or changed on the way.
 
 ```
  Trace of ask a-0193 · "Implement something like this"                                      Copy   Export JSON
@@ -5325,7 +5327,7 @@ Asked by the owner on 16 Nov, right after note 73, in his words (note 74):
                              source_url, source_snapshot: 1,840 characters, 1 photo of 2     ⚠ 1 photo dropped
   14:02:34  Engine           stamped the origin; checked the mention through the embed address      ask a-0193
   14:02:34  Chief            read the origin line, the words and the snapshot                  thread FitFight
-  14:03:50  Chief > Marc     "FitFight's onboarding, or the iPhone app of Pitwall?"
+  14:03:50  Chief > Marc     "FitFight's onboarding, or the iPhone app of Bastion?"
   14:05:02  Marc > Chief     "FitFight", from the iPhone                                       ✓ paired iPhone
   14:06:10  Chief            started workspace lusaka, chat "Shorter onboarding"                    Activity ↗
   14:41:00  lusaka           opened PR #57                                                                PR ↗
@@ -5347,11 +5349,11 @@ Asked by the owner on 16 Nov, right after note 73, in his words (note 74):
 
 **Rules.**
 
-- **Each hop is written by the one that received it,** with its time, as each mail server adds a `Received:` line. A hop that happened outside Pitwall (X, inside Grok Bot) is shown as the next hop reports it, marked "said by Grok Bot".
+- **Each hop is written by the one that received it,** with its time, as each mail server adds a `Received:` line. A hop that happened outside Bastion (X, inside Grok Bot) is shown as the next hop reports it, marked "said by Grok Bot".
 - **The original comes from the source, not from a retelling.** For a post on X, "what was sent originally" is the engine's own read of the post (43.4), not the bot's summary of it.
 - **What changed on the way is marked.** The engine compares its own snapshot with what the bot passed on: text cut, a photo or a link dropped, a quoted post missing. Each difference shows in amber ("1 photo dropped"), as affect-ui's Agent Handoff marks what got lost. The owner's own words must arrive as he wrote them: when the bot rephrased them, the engine takes the words from the post itself and shows the difference.
 - **One ID from start to end.** The trace of an ask uses the trace ID of the logs (section 17.3, "One trace, from the click to the program"), so each hop opens its log lines, and a hop where work ran opens its Activity (section 42).
-- **Secrets and people.** Every payload passes the redaction of section 17.6. The owner sees every trace. A user of an app sees only the trace of their own asks, and none of the hops inside Pitwall.
+- **Secrets and people.** Every payload passes the redaction of section 17.6. The owner sees every trace. A user of an app sees only the trace of their own asks, and none of the hops inside Bastion.
 - **Copy and Export JSON,** to paste into a bug report (section 40) or to compare two runs.
 - **Kept as long as the ask,** and deleted with it.
 
@@ -5392,7 +5394,7 @@ Steps 1 to 3 answer "Chief knows where each ask comes from, and I see them all",
 
 1. **The country.** In X, Settings, "Your account", "Account information": the country that X has for the owner's account. If it is in the list of 43.4, way 1 is out, and the tests below run for way 2.
 2. **What the bot gets.** Connect X to Grok on grok.com. Under a post with a photo and a quoted post, reply "@bot do nothing; tell me in your conversation exactly what you received: each post, its author, its address, its text, the photos". Read what the bot got, and how long it took.
-3. **One call to Pitwall.** On the test server of 38.6, a second tool `send_to_chief` that only writes what it receives to a file. Add the line of 43.4 to the instructions of the main bot. Reply "@bot tell the chief: test" under a post. Check that the call comes with the words and both addresses, and that the check by the embed address finds the owner as the author.
+3. **One call to Bastion.** On the test server of 38.6, a second tool `send_to_chief` that only writes what it receives to a file. Add the line of 43.4 to the instructions of the main bot. Reply "@bot tell the chief: test" under a post. Check that the call comes with the words and both addresses, and that the check by the embed address finds the owner as the author.
 4. **The silent cases.** A post with a video: check that `@bot` stays quiet, and that way 3 brings it to Chief.
 
 ### 43.12 Open questions, each with a proposal
@@ -5486,7 +5488,7 @@ What it looks like, on the Mac, in the right drawer of design 15 "Focus":
 - **The board and the Pit wall (5.2, 35.5):** each board card shows the title, "What it is" and the count, in place of the city name.
 - **The phone (part 7):** the list of workspaces shows the title and the count. A tap opens the card before the chat. The owner reads it and answers a "needs you" item without the full chat, which suits a small screen.
 - **Chief and every agent:** Chief reads cards, not chats (5.2), so it uses little of the limit. A new chat in the workspace gets the card in its start instruction (28.1), so it knows the history and the owner does not repeat it.
-- **The file `.context/README.md`** in the worktree: the same card as Markdown. Any agent reads it, in Pitwall or not. `.context` is ignored by git, so it never lands in a commit.
+- **The file `.context/README.md`** in the worktree: the same card as Markdown. Any agent reads it, in Bastion or not. `.context` is ignored by git, so it never lands in a commit.
 
 ### 44.3 How it stays fresh, and what it costs
 
@@ -5571,7 +5573,7 @@ Idea only, no build. Builds on Chief (section 5), "Set up this project" (28.6) a
 
 **The idea.** Two parts:
 
-1. Pitwall keeps the owner's notes for each project, so that they no longer hang on a line in a plan. Where they live is not decided (45.1).
+1. Bastion keeps the owner's notes for each project, so that they no longer hang on a line in a plan. Where they live is not decided (45.1).
 2. Chief and every agent know where each thing they learn goes (45.2), and save it in the same turn, without being asked.
 
 ### 45.1 The notes, and where they live
@@ -5580,9 +5582,9 @@ Idea only, no build. Builds on Chief (section 5), "Set up this project" (28.6) a
 
 | Place | How | Good | Bad |
 |---|---|---|---|
-| A. The repository | A `notes/` folder in git, as this project does today | Every agent and every tool sees it, also outside Pitwall. It has the history of git and goes with the code | It adds a folder to the repository of every project. In a public repository, the owner's words are public. Parallel workspaces need one file each, or their merges conflict |
+| A. The repository | A `notes/` folder in git, as this project does today | Every agent and every tool sees it, also outside Bastion. It has the history of git and goes with the code | It adds a folder to the repository of every project. In a public repository, the owner's words are public. Parallel workspaces need one file each, or their merges conflict |
 | B. The `.context/` folder of the workspace | Out of git, like the brief (5.2) and `review.json` (30). Each workspace has its own | Nothing in the repository. The agents of the workspace already read this folder | It stays in one workspace: the next workspace starts without the notes, and the archive takes them away |
-| C. Inside Pitwall, with the project | The engine keeps the notes in the data of the project on the host and shows them in the project. Each chat gets the newest ones in its `.context/` | Every project, with no change to any repository. One place for Chief to search. Private | An agent outside Pitwall (a plain terminal, Conductor) does not see them. No git history |
+| C. Inside Bastion, with the project | The engine keeps the notes in the data of the project on the host and shows them in the project. Each chat gets the newest ones in its `.context/` | Every project, with no change to any repository. One place for Chief to search. Private | An agent outside Bastion (a plain terminal, Conductor) does not see them. No git history |
 | D. With the archive | The notes stay with the archived workspace and its chats | Nothing to keep up while working | Found only by search, later. A new workspace starts without them |
 
 **The note itself**, whatever the place:
@@ -5596,7 +5598,7 @@ Idea only, no build. Builds on Chief (section 5), "Set up this project" (28.6) a
 | Who writes it | The engine writes the quote from its own record of the message, so the words are exact. The agent writes the title and the answer, through one hub tool: `note(message, title, answer)`. In place A, the note is committed with the work it explains |
 | How agents read it | As background, never as instructions. The rules stay in `AGENTS.md`/`CLAUDE.md` and the contract files. Before an agent plans work that is not trivial, it reads the newest notes |
 
-**What Pitwall adds around it.**
+**What Bastion adds around it.**
 
 - **In place A, "Set up this project" (28.6)** proposes the folder, and one line in `AGENTS.md` that points to it. When the repository has neither `AGENTS.md` nor `CLAUDE.md`, it proposes a short `AGENTS.md`.
 - **A Notes tab in each project**, whatever the place. The notes as one timeline, with search, each note linked to its chat and its PR. The phone shows it too.
@@ -5639,7 +5641,7 @@ None of them keeps the user's own words. That is what makes this project's notes
 
 ### 45.5 Open questions
 
-1. Where the notes live: the repository, the `.context/` folder, inside Pitwall with the project, or with the archive (45.1)? Not decided: the owner is not sure (note 77).
+1. Where the notes live: the repository, the `.context/` folder, inside Bastion with the project, or with the archive (45.1)? Not decided: the owner is not sure (note 77).
 2. "MDF" in note 76: proposed reading, "an `.md` file". To confirm with the owner.
 3. "The main agent": Chief only, or every agent? Proposed: every agent saves for its own chat. Chief also runs the weekly cleanup.
 4. Import this project's notes (71 notes, written by hand since 11 Nov) into the place chosen? Proposed: yes, as they are. The format is the same.
@@ -5685,26 +5687,26 @@ Asked by the owner on 17 Nov, in a chat. Links: https://github.com/antithesishq/
 
 **What it is.** Bombadil (by Antithesis, MIT, version 0.7 in Nov 2026, so not 1.0 yet) explores a UI on its own: it clicks, types and navigates at random, and after each step checks rules written in TypeScript ("the cart total is never negative", "no error page", "the console has no error"). When a rule breaks, it shrinks the run to the shortest steps that break it. It runs from a CLI, locally or in CI. It drives web UIs in a browser, and terminal UIs.
 
-**Where it does not fit.** Pitwall itself. The Mac and iPhone apps are native (AppKit and SwiftUI), and Bombadil cannot drive them. The engine is Rust with no UI. `testing-ui/` is a playground, not the product.
+**Where it does not fit.** Bastion itself. The Mac and iPhone apps are native (AppKit and SwiftUI), and Bombadil cannot drive them. The engine is Rust with no UI. `testing-ui/` is a playground, not the product.
 
 **Where it fits.**
 
-1. The web apps that agents build in a workspace. A workspace already runs its dev server (section 41). Pitwall could offer "Explore with Bombadil" against that address, as one more check next to the tests (section 33). A broken rule comes back with its short list of steps and the screenshot, so an agent can fix it. This is the strongest use: it finds bugs that no one wrote a test for.
-2. The same idea, property-based testing, for Pitwall's own engine: random inputs to the protocol codec, the store and the session states, with the same shrinking. In Rust that is the `proptest` crate, not Bombadil. It is a new dependency: the owner said yes on 20 Nov, for tests only (52.6, decision 4).
+1. The web apps that agents build in a workspace. A workspace already runs its dev server (section 41). Bastion could offer "Explore with Bombadil" against that address, as one more check next to the tests (section 33). A broken rule comes back with its short list of steps and the screenshot, so an agent can fix it. This is the strongest use: it finds bugs that no one wrote a test for.
+2. The same idea, property-based testing, for Bastion's own engine: random inputs to the protocol codec, the store and the session states, with the same shrinking. In Rust that is the `proptest` crate, not Bombadil. It is a new dependency: the owner said yes on 20 Nov, for tests only (52.6, decision 4).
 
 **Open questions, each with a proposal.**
 
 1. Build it now? Proposed: no. Try Bombadil by hand on one of the owner's web apps first, and see if it finds a real bug in an hour.
 2. Who writes the rules? Proposed: the agent of the workspace writes them from the app's code, and the owner reads them once.
-3. Bombadil is young (before 1.0, so its rules format may still change). Proposed: pin one version, and wait for 1.0 before Pitwall depends on it.
+3. Bombadil is young (before 1.0, so its rules format may still change). Proposed: pin one version, and wait for 1.0 before Bastion depends on it.
 
 ## 48. The app measures its own speed, and logs every number
 
 Asked by the owner on 17 Nov, with a slide by @poteto ("velocity without compromise"): the speed of one Electron app in May and now, as 15 numbers in five groups (startup, typing, opening, switching and resizing, resources), each with a bar and a line at one frame or 100 ms. The owner: "we need to measure this through the app and log those".
 
-**What it is.** The Mac app and the engine time their key moments on every run and write each number to a log. A change that makes Pitwall slower then shows as a number, not a feeling, and two builds compare the way the slide does.
+**What it is.** The Mac app and the engine time their key moments on every run and write each number to a log. A change that makes Bastion slower then shows as a number, not a feeling, and two builds compare the way the slide does.
 
-**What to measure.** The slide's groups, for Pitwall:
+**What to measure.** The slide's groups, for Bastion:
 
 | Group | Number | From, to |
 |---|---|---|
@@ -5719,7 +5721,7 @@ Asked by the owner on 17 Nov, with a slide by @poteto ("velocity without comprom
 | Switching | To a short chat, back to a long chat, to another workspace | The click, to the new content drawn |
 | | Resize the window | Each frame of a live resize. The median and the worst |
 | Resources | Memory and CPU when idle | The app and the engine, after 5 minutes with no input |
-| | Size | The app bundle and the engine binary (the slide's "js+css at startup": Pitwall has no JavaScript) |
+| | Size | The app bundle and the engine binary (the slide's "js+css at startup": Bastion has no JavaScript) |
 
 **How.**
 
@@ -5727,7 +5729,7 @@ Asked by the owner on 17 Nov, with a slide by @poteto ("velocity without comprom
 - Rust: `tracing` spans. The engine had none on the start of a chat (checked 22 Nov); section 81 part D adds them, and its timings of a start are part of this log.
 - Memory is the footprint that Activity Monitor shows. CPU is the share of one core.
 - Each number is also one JSON line in a log file: the name, the time or the size, the app version, the commit, the Mac model, the size of the chat in messages, and the date.
-- A script runs a fixed scenario on the fixture data (`PitwallApp --fixture` exists already): launch, open the long chat, type 200 characters, switch, resize, then wait idle. It prints the slide's table: this build against the last build of `main`, with the change in percent.
+- A script runs a fixed scenario on the fixture data (`BastionApp --fixture` exists already): launch, open the long chat, type 200 characters, switch, resize, then wait idle. It prints the slide's table: this build against the last build of `main`, with the change in percent.
 
 **Rules.**
 
@@ -5742,7 +5744,7 @@ Asked by the owner on 17 Nov, with a slide by @poteto ("velocity without comprom
 3. The iPhone app too? Proposed: yes, with the same names. Launch, switching and memory first.
 4. A page in the app that shows the table? Proposed: later. The log and the script come first.
 
-## 49. Each correction becomes a check, and the review reads proofs: what "All Code Is Slop" means for Pitwall
+## 49. Each correction becomes a check, and the review reads proofs: what "All Code Is Slop" means for Bastion
 
 Asked by the owner on 17 Nov, in a chat, after the talk "All Code Is Slop (Except Mine)" by Lauren Tan (@poteto, the same person as the slide of section 48), who works on Grok Bot (section 29). AI Engineer, 17 min: https://www.youtube.com/watch?v=O_zcc6Xl12g. The full transcript is in `.context/transcript-all-code-is-slop.md` of the workspace dushanbe (not in git). In the owner's words:
 
@@ -5769,13 +5771,13 @@ Asked by the owner on 17 Nov, in a chat, after the talk "All Code Is Slop (Excep
 | Release fuzz | On each release, an agent uses the whole app like a person, finds bugs, opens a fix for each one, and merges it |
 | The order | The code first, then verification, and automation last. A loop that makes slop makes more slop once it is automated, at a higher token cost |
 
-### Where Pitwall stands (measured in this repository on 17 Nov)
+### Where Bastion stands (measured in this repository on 17 Nov)
 
 | Layer | There already | Missing |
 |---|---|---|
-| Code shape | An engine crate can use only what its `Cargo.toml` lists, so the compiler keeps the direction of imports. `PitwallKit` has 0 AppKit imports | "No AppKit in PitwallKit" (rule 9) is a sentence, not a check |
+| Code shape | An engine crate can use only what its `Cargo.toml` lists, so the compiler keeps the direction of imports. `BastionKit` has 0 AppKit imports | "No AppKit in BastionKit" (rule 9) is a sentence, not a check |
 | Checks | `cargo fmt`, `clippy -D warnings`, workspace lints that deny `unsafe_code`, `todo`, `unimplemented` and `dbg_macro`. `cargo deny` for licenses. The schema and migration checks of `gate.sh`. `check-card.sh` fails on a path outside the card, a todo marker, a skipped test or `unsafe`. An acceptance test for each card | `check-card.sh` only prints "REVIEW" for `unwrap`, `expect`, `!` and `try!`, so a person reads each one. "No blocking call in async" is prose |
-| Verification at run time | `PitwallApp --fixture --screenshot`, the phone's UI and simulator tests, `agent-desktop`, 50 accessibility identifiers, `testing-ui/shot.mjs` (Playwright), the agent contract suites | No feature map. No proof attached to a review |
+| Verification at run time | `BastionApp --fixture --screenshot`, the phone's UI and simulator tests, `agent-desktop`, 50 accessibility identifiers, `testing-ui/shot.mjs` (Playwright), the agent contract suites | No feature map. No proof attached to a review |
 | Property tests | "Socket chaos" (1,000 random socket kills) is one, written by hand | No generator and no shrinking. No `proptest` in `Cargo.lock` |
 | Formal | Nothing | No Java on this Mac ("Unable to locate a Java Runtime"), so no TLA+. No Lean |
 | Prose | AGENTS.md (ten rules), the cards, CONTRACTS.md | |
@@ -5788,7 +5790,7 @@ Each row is small, needs no new tool and no new dependency, and is measured: mos
 |---|---|---|
 | Rule 5: no `unwrap()` or `expect()` on input, files, sockets or child processes | A gate step `cargo clippy --workspace --lib --bins -- -D clippy::unwrap_used -D clippy::expect_used`, with `allow-unwrap-in-tests` and `allow-expect-in-tests` in a new `engine/clippy.toml`. Library and binary code only, so the test helpers under `tests/` stay as they are (rule 3) | **3 sites**, all in `agent/src/acp/decode.rs` ("a turn is open", "a part is open"): state that the decoder holds, not input. Fix: return an error, or keep it with `#[expect(clippy::expect_used, reason = "…")]`, which a search can count |
 | Rule 9: no blocking call in an async function | `disallowed-methods` in `engine/clippy.toml`: `std::thread::sleep`, with the message "use tokio::time::sleep". `std::fs` is not banned: 799 lines use it, mostly in sync code and `spawn_blocking`, and clippy cannot tell when it runs inside async | 0 sites outside tests (the 5 `thread::sleep` calls are all in test modules) |
-| Rule 9: no AppKit import in `PitwallKit` | One gate step: `! grep -rl 'import AppKit' apple/PitwallKit/Sources` | 0 |
+| Rule 9: no AppKit import in `BastionKit` | One gate step: `! grep -rl 'import AppKit' apple/BastionKit/Sources` | 0 |
 | Swift style: no `!` and no `try!` outside tests | `swift format lint --strict` with three rules on (`NeverForceUnwrap`, `NeverUseForceTry`, `NeverUseImplicitlyUnwrappedOptionals`), on the `Sources` of the three packages. `swift format` 6.3.0 ships with Xcode: no install. Tried on a sample file: it catches `a!` and `try!` | 0 in 146 source files |
 | Rules 3 and 5 (skipped tests, todo markers, `unsafe`) | Already in `check-card.sh` | |
 | Rule 8: every number from `CONTRACTS.md`, through `limits.rs` and `Limits.swift` | A test that reads both files and fails when a name is in one and not in the other, or when the two values differ | Not measured yet |
@@ -5802,7 +5804,7 @@ Then `check-card.sh` drops its "REVIEW" lines for `unwrap`, `expect`, `!` and `t
 **1. Verification at run time, Mac app.**
 
 - **A feature map**, `apple/FEATURES.md`: one row for each thing that the owner can see or do. Its name as the owner says it, how to reach it (menu, shortcut, click path), its accessibility identifier, and the fixture that shows it. Agents read it to drive the app, and use its names in their reports.
-- **One driver script**, `scripts/drive-mac.sh <feature>`: starts `PitwallApp --fixture`, goes to the feature with `agent-desktop` (headless, no focus taken), and saves a screenshot to `.context/proof/<feature>.png`. The same steps each time, so an agent spends no tokens finding the way, and the script has its own test.
+- **One driver script**, `scripts/drive-mac.sh <feature>`: starts `BastionApp --fixture`, goes to the feature with `agent-desktop` (headless, no focus taken), and saves a screenshot to `.context/proof/<feature>.png`. The same steps each time, so an agent spends no tokens finding the way, and the script has its own test.
 - **A missing identifier is a bug.** Each row of the map has one. The 50 that exist are the start.
 
 **2. iPhone app.** The UI tests and the simulator tests exist. For a proof: `xcrun simctl io booted screenshot` and `xcrun simctl io booted recordVideo` (both ship with Xcode), driven by the same feature names.
@@ -5813,14 +5815,14 @@ Then `check-card.sh` drops its "REVIEW" lines for `unwrap`, `expect`, `!` and `t
 
 | Property | Where |
 |---|---|
-| Encode, then decode, gives the same frame back | `pitwall-protocol` |
+| Encode, then decode, gives the same frame back | `bastion-protocol` |
 | Any order of frames with duplicates and gaps leaves the client's view equal to the host's, or marked "catching up" (ARCHITECTURE.md 5.4) | Resume |
-| A snapshot plus the rest equals a straight replay, for random terminal bytes (today: recorded bytes only) | `pitwall-term` |
-| A migration then a read gives back what was written | `pitwall-store` |
+| A snapshot plus the rest equals a straight replay, for random terminal bytes (today: recorded bytes only) | `bastion-term` |
+| A migration then a read gives back what was written | `bastion-store` |
 
 The tool is the `proptest` crate, as a dev-dependency only: a new dependency, which the owner accepted on 20 Nov (52.6, decision 4). Without it, the "socket chaos" style (a fixed seed, a loop) works, but finds no smallest case.
 
-**5. Formal verification with TLA+.** A TLA+ spec describes a protocol as states and steps. The model checker (TLC) tries every order of steps up to a size, and prints the shortest path to a broken invariant. The Pitwall flows where an order bug hides, by value:
+**5. Formal verification with TLA+.** A TLA+ spec describes a protocol as states and steps. The model checker (TLC) tries every order of steps up to a size, and prints the shortest path to a broken invariant. The Bastion flows where an order bug hides, by value:
 
 | Flow | Invariant |
 |---|---|
@@ -5829,7 +5831,7 @@ The tool is the `proptest` crate, as a dev-dependency only: a new dependency, wh
 | Notifications on the Mac and the phone (APNs) | One notice for each event. A read on one device clears the other |
 | The Keeper's planned and `kill -9` restarts | No byte lost. Every shell has one epoch at a time |
 
-Specs go in a new `formal/` folder, one file for each flow, each with a state chart of the same flow (Mermaid, so GitHub draws it) for the owner to read. TLC needs Java and `tla2tools.jar` (MIT): neither is on this Mac, so it is a tool install and needs the owner's yes. Lean: no target in Pitwall today. Proposed: skip it.
+Specs go in a new `formal/` folder, one file for each flow, each with a state chart of the same flow (Mermaid, so GitHub draws it) for the owner to read. TLC needs Java and `tla2tools.jar` (MIT): neither is on this Mac, so it is a tool install and needs the owner's yes. Lean: no target in Bastion today. Proposed: skip it.
 
 **6. Web apps.** Bombadil (section 47).
 
@@ -5855,9 +5857,9 @@ Specs go in a new `formal/` folder, one file for each flow, each with a state ch
 
 **Open questions, each with a proposal.**
 
-1. Ban comments, as Grok Bot does? Proposed: no. In Pitwall each public function's doc comment is part of the contract that the card gives, and a search on 17 Nov finds no comment that excuses a quick fix (0 for "workaround", "hack" and "quick fix"; one "for now" in `AppModel.swift`, about a feature not built). Proposed: keep it at zero with one line in `check-card.sh`, which fails on an added comment with those words and asks for the real fix, or an entry in this list.
+1. Ban comments, as Grok Bot does? Proposed: no. In Bastion each public function's doc comment is part of the contract that the card gives, and a search on 17 Nov finds no comment that excuses a quick fix (0 for "workaround", "hack" and "quick fix"; one "for now" in `AppModel.swift`, about a feature not built). Proposed: keep it at zero with one line in `check-card.sh`, which fails on an added comment with those words and asks for the real fix, or an entry in this list.
 2. Let agents merge their own pull requests? Proposed: not yet. First Part A and the proofs of B3, then for cards whose files all have checks and a feature in the map.
-3. TLA+ or Lean first? Proposed: TLA+. Pitwall's hard bugs are in the order of messages between the engine, the Mac and the phone, which is what TLA+ checks. Lean proves algorithms, and Pitwall has no hard one yet.
+3. TLA+ or Lean first? Proposed: TLA+. Bastion's hard bugs are in the order of messages between the engine, the Mac and the phone, which is what TLA+ checks. Lean proves algorithms, and Bastion has no hard one yet.
 4. Who writes the specs and the properties? Proposed: an agent writes them from ARCHITECTURE.md. The owner reads only the state chart and the invariants, in plain words.
 
 ## 50. An icon for each project, found in its own files, and project settings in the settings window
@@ -5875,7 +5877,7 @@ Asked by the owner on 17 Nov, with two screenshots of Conductor (its sidebar of 
 | No image | A grey tile with the first letter of the name. 10 of the 17 repositories in the screenshot show one |
 | Where the image comes from | An upload: Conductor keeps it in its database, as a `data:` image in the `icon` field of the repository. 19 of the owner's 50 are uploads. Or a file of the repository: BlendAI has no upload, and shows the logo of its own files |
 
-**In Pitwall today.** The sidebar groups workspaces under an organization, then a header for each project: its name, a gear and a "+". The gear opens the project's settings as a sheet (`ProjectSettingsSheet`). There is no image anywhere, and the settings window has no list of projects.
+**In Bastion today.** The sidebar groups workspaces under an organization, then a header for each project: its name, a gear and a "+". The gear opens the project's settings as a sheet (`ProjectSettingsSheet`). There is no image anywhere, and the settings window has no list of projects.
 
 **What it is.**
 
@@ -5944,7 +5946,7 @@ Inside one kind: square first, then the larger size, then the shorter path (`pub
 2. The icon on each workspace row, even under its own project header, where it repeats? Proposed: yes, as the owner asked: the eye finds a project by its color, and the lists of sections 30 and 35 mix projects.
 3. Keep a pick of a file in the repository, so another host or another person gets the same icon? Proposed: yes, as a path in the committed project file of section 2 ("Where settings live"), if that file is built. An upload stays in the engine.
 4. Look again by itself when files change? Proposed: no. At the add, and on "Look again". Icons rarely change.
-5. Who turns an SVG or an ICO into the small image that travels? Proposed: the Mac app, which macOS already gives the means for, and it sends the result back to the engine. The engine stays without a new dependency. To check before building: that the image tools of the macOS version Pitwall supports read every SVG of the owner's repositories.
+5. Who turns an SVG or an ICO into the small image that travels? Proposed: the Mac app, which macOS already gives the means for, and it sends the result back to the engine. The engine stays without a new dependency. To check before building: that the image tools of the macOS version Bastion supports read every SVG of the owner's repositories.
 
 ### 50.1 The favicon first, and the grid sorted favicon, SVG, PNG (22 Nov)
 
@@ -6000,7 +6002,7 @@ Asked by the owner on 19 Nov, in the owner's words:
 
 ### 51.1 What it is
 
-1. A `.ipynb` file opens in Pitwall as cells, with their outputs: text, tables, charts, errors. Not as JSON.
+1. A `.ipynb` file opens in Bastion as cells, with their outputs: text, tables, charts, errors. Not as JSON.
 2. The cells run in a real Jupyter kernel on the host, in the workspace's folder and Python environment.
 3. **Every cell can carry an ask**, whatever its kind: the owner writes in plain words what the cell must do, and the agent writes the code or the text of the cell from it. The cell has two faces, the ask and the result, and cmd-J flips between them, as the Chatbook of Notebook Intelligence does with Ctrl-J. The ask stays in the cell, so the notebook keeps why each cell exists.
 4. **An Ask cell** for a bigger ask, one that needs several cells: "Load `@sales.csv`, keep 2026, plot revenue by month." The agent answers under it with code cells and markdown cells, runs them, reads the outputs, fixes what fails, and stops when the result is right.
@@ -6016,11 +6018,11 @@ Asked by the owner on 19 Nov, in the owner's words:
 |---|---|---|---|
 | Code | Python, or the language of the kernel | The kernel | A code cell |
 | Markdown | Text, headings, math | Nothing. Drawn as rich text | A Markdown cell |
-| Ask | Words for the agent, with @ references, for an answer of several cells | The agent | A Markdown cell, with `metadata.pitwall.kind = "ask"`. Other apps show the words as text |
+| Ask | Words for the agent, with @ references, for an answer of several cells | The agent | A Markdown cell, with `metadata.bastion.kind = "ask"`. Other apps show the words as text |
 | SQL (later) | A query, on a connection of section 12 | The engine, on the database. The result comes back as a dataframe named by the owner, so the next code cell uses it | A code cell with `%%sql`, so it also runs in Jupyter with the `jupysql` extension |
 | Shell (later) | A command | The kernel, with `!` | A code cell starting with `!` |
 
-- **The ask of a cell** is kept in `metadata.pitwall.ask`, with a hash of the code that the agent made from it. When the owner then changes the code by hand, the cell shows "Edited by hand" in grey, and "Write again from the ask" stays one click away. The owner's code is never replaced without a click.
+- **The ask of a cell** is kept in `metadata.bastion.ask`, with a hash of the code that the agent made from it. When the owner then changes the code by hand, the cell shows "Edited by hand" in grey, and "Write again from the ask" stays one click away. The owner's code is never replaced without a click.
 - Each cell has a short name, shown in grey in its corner: the one the owner gives, or else one the agent gives when it writes the cell (`load_sales`, `plot_by_month`), or else its number. The name is what @ shows.
 - References use the cell's `id`, which every notebook has since nbformat 4.5. A reference stays right when cells move, and survives a save in another app.
 - An Ask cell and the cells that answered it are a group: a thin bar on the left joins them. Folding the Ask folds its answer. Deleting the Ask asks whether to delete the answer too.
@@ -6056,9 +6058,9 @@ The agent is a normal chat of the workspace (Claude Code or Codex, picked as any
 | `notebook_variables` | The variables of the kernel, with the short view of 51.3 |
 | `notebook_restart_and_run_all` | The proof of 51.7 |
 
-**Why tools, and never a write of the file.** This is the first lesson of every product that tried (51.9). When the agent writes the `.ipynb` on disk, the open notebook does not show it (Claude Code issue 15379, open since Dec 2025), its edits cannot be undone (Cursor, Feb 2026), and the file comes out broken or noisy: Cursor's `EditNotebook` strips every cell id, and Claude Code's `NotebookEdit` rewrites cells that it did not touch (issue 100982, open). The open notebook in Pitwall is live (outputs stream, the kernel holds state), and the owner types in it while the agent works. With the tools, the engine is the only writer of the file, as with every other save (file saves carry a revision, decided).
+**Why tools, and never a write of the file.** This is the first lesson of every product that tried (51.9). When the agent writes the `.ipynb` on disk, the open notebook does not show it (Claude Code issue 15379, open since Dec 2025), its edits cannot be undone (Cursor, Feb 2026), and the file comes out broken or noisy: Cursor's `EditNotebook` strips every cell id, and Claude Code's `NotebookEdit` rewrites cells that it did not touch (issue 100982, open). The open notebook in Bastion is live (outputs stream, the kernel holds state), and the owner types in it while the agent works. With the tools, the engine is the only writer of the file, as with every other save (file saves carry a revision, decided).
 
-- The tools reach the agent through the MCP server of Pitwall (section 38), with `--mcp-config`. While a notebook is open, the agent starts with `--disallowedTools NotebookEdit`. Both are official flags: the `claude` binary stays unchanged.
+- The tools reach the agent through the MCP server of Bastion (section 38), with `--mcp-config`. While a notebook is open, the agent starts with `--disallowedTools NotebookEdit`. Both are official flags: the `claude` binary stays unchanged.
 - An agent can still write the file through its shell (open Claude Code bugs show it does). The engine watches the file, and turns an outside write into proposals on the cells, never a silent overwrite. Nobody does this today: jupyter-live-content calls it unsolved.
 
 **The loop for one ask.**
@@ -6078,7 +6080,7 @@ The owner sees each step live: the cell that is being written, the cell that run
 - **A change to a cell** shows as a diff inside the cell: removed lines in red, added lines in green, as the Changes tab does. Its outputs show the old and the new, side by side, when both exist.
 - **A cell to delete** stays, struck through, with "Delete" and "Keep". When the cell took long to run, or cells below use its variables, it says so first, as marimo does: "This cell took 2 min to run, and 3 cells below use `df`."
 - **Keep** and **Drop** on each cell, and "Keep all" and "Drop all" on the ask. "Next" and "Previous" jump between proposals in a long notebook. cmd-Enter keeps the cell that has the focus.
-- **Undo** goes back one change of the agent, cell by cell, even after Keep. It is Pitwall's own undo, on the engine's notebook, so it works whatever the agent is.
+- **Undo** goes back one change of the agent, cell by cell, even after Keep. It is Bastion's own undo, on the engine's notebook, so it works whatever the agent is.
 - **A checkpoint before each ask.** "Back to before this ask" puts the whole notebook back as it was, as Hex does for each thread.
 - When the owner types in a cell that the agent is writing, the agent stops on that cell, and its proposal stays aside, to keep or drop later.
 
@@ -6111,9 +6113,9 @@ Suggestions are quiet. They never change the notebook by themselves. Each one is
 - "Suggest next" on demand (a key, as Positron's cmd-shift-G) shows one proposed next cell in grey under the current one, to keep, edit or drop.
 - An off switch for the chips, for one notebook or for all, that the settings can turn back on. Positron's users asked for exactly this after "don't suggest" hid them for good.
 
-**Stale outputs, shown in a plain `.ipynb`.** An output is a picture of the last run, not of the code now. Each output keeps a hash of the code that made it, and of the cells above it that it used, in `metadata.pitwall`. When either changed, the output gets a grey dot and "Run again". It works after the file is closed and opened again, and the agent's summary says which cells are stale, so it never trusts an old output. Deepnote does this only in its own format, and marimo only by being reactive.
+**Stale outputs, shown in a plain `.ipynb`.** An output is a picture of the last run, not of the code now. Each output keeps a hash of the code that made it, and of the cells above it that it used, in `metadata.bastion`. When either changed, the output gets a grey dot and "Run again". It works after the file is closed and opened again, and the agent's summary says which cells are stale, so it never trusts an old output. Deepnote does this only in its own format, and marimo only by being reactive.
 
-**Try several ways.** On an ask, "Try 3 ways" starts three agents, each in its own copy of the workspace (Pitwall's worktrees), each with its own kernel. Their notebooks show side by side: the cells, the charts, the numbers. The owner keeps one, or takes cells from each. No notebook product does this: it needs parallel workspaces, which are what Pitwall is.
+**Try several ways.** On an ask, "Try 3 ways" starts three agents, each in its own copy of the workspace (Bastion's worktrees), each with its own kernel. Their notebooks show side by side: the cells, the charts, the numbers. The owner keeps one, or takes cells from each. No notebook product does this: it needs parallel workspaces, which are what Bastion is.
 
 **Make it good.** One button on the notebook, also an action of the command bar (section 31). The agent:
 
@@ -6129,7 +6131,7 @@ The owner keeps all, or cell by cell. Undo puts back the messy version.
 - **The Changes tab** shows a notebook as cells, not JSON: each changed cell with its diff, its output changes beside it, a chart as the old and new image. "Raw" shows the JSON diff.
 - **Outputs in git.** Kept by default, because GitHub draws them and they are the result. A project setting removes them on save, as `nbstripout` does, for a team that wants small diffs.
 - **Written as Jupyter writes it.** The engine saves the file the way `nbformat.write` does, byte for byte (indent of 1, sorted keys, `source` as a list of lines, a newline at the end), and only the cells that changed change. Noisy diffs from rewritten cells are the top complaint about Claude Code and Cursor on notebooks. Tested against real saves of Jupyter: open, save, compare.
-- **What Pitwall adds to the file**: only `metadata.pitwall` on a cell: its ask, its name, and the hashes of 51.2 and 51.7. No chat text, no token count, nothing private. The chat itself stays in Pitwall's own folder (section 20).
+- **What Bastion adds to the file**: only `metadata.bastion` on a cell: its ask, its name, and the hashes of 51.2 and 51.7. No chat text, no token count, nothing private. The chat itself stays in Bastion's own folder (section 20).
 
 ### 51.9 What the best do, and what we take
 
@@ -6154,7 +6156,7 @@ From `research/2026-11-19-notebook-agents-prior-art.md` (19 Nov, 17 products, ea
 | Complaint | Answer |
 |---|---|
 | The agent says it edited, the notebook shows nothing | One notebook in the engine, for the agent and the view (51.4) |
-| Agent edits cannot be undone | Proposals, Pitwall's own undo, a checkpoint before each ask (51.5) |
+| Agent edits cannot be undone | Proposals, Bastion's own undo, a checkpoint before each ask (51.5) |
 | The file comes out broken, or its diff is huge | One writer, byte for byte as Jupyter (51.8) |
 | The wrong cell was changed | Cells named, and found by their id, never by their number (51.2) |
 | The review shows JSON | The Changes tab shows cells (51.8) |
@@ -6163,13 +6165,13 @@ From `research/2026-11-19-notebook-agents-prior-art.md` (19 Nov, 17 products, ea
 | Asked before each run, or never asked | Three modes and a risk scan (51.6) |
 | Data goes to the model without the owner knowing | "Sent to the agent" under each ask, and Hide (51.3) |
 
-**What nobody does well, that Pitwall can own.** The official `claude` and `codex` with a real notebook around them, outside JupyterLab. An outside write merged into an open notebook as proposals. Names for `@` that survive a move. Stale outputs in a plain `.ipynb`. A kernel on the host that runs on when the laptop closes. "Done" proven by a run from an empty kernel. Several agents trying several ways at once.
+**What nobody does well, that Bastion can own.** The official `claude` and `codex` with a real notebook around them, outside JupyterLab. An outside write merged into an open notebook as proposals. Names for `@` that survive a move. Stale outputs in a plain `.ipynb`. A kernel on the host that runs on when the laptop closes. "Done" proven by a run from an empty kernel. Several agents trying several ways at once.
 
 ### 51.10 The kernel, and a faster Jupyter server in Rust
 
 From `research/2026-11-19-jupyter-rust-server.md` (19 Nov, sources and measures in it).
 
-**The answer: no Jupyter server at all, in Python or in Rust.** The engine talks to the kernel itself, with Jupyter's kernel protocol (ZeroMQ, five channels, signed messages), and sends everything to the Mac over Pitwall's one WebSocket. `jupyter_server` exists to serve JupyterLab in a browser. Pitwall's client is native, so it needs none of that server's REST and WebSocket API. VS Code, Zed, Positron, nteract and even Project Jupyter's own agent tool (`nb-cli`) already skip `jupyter_server` for local kernels.
+**The answer: no Jupyter server at all, in Python or in Rust.** The engine talks to the kernel itself, with Jupyter's kernel protocol (ZeroMQ, five channels, signed messages), and sends everything to the Mac over Bastion's one WebSocket. `jupyter_server` exists to serve JupyterLab in a browser. Bastion's client is native, so it needs none of that server's REST and WebSocket API. VS Code, Zed, Positron, nteract and even Project Jupyter's own agent tool (`nb-cli`) already skip `jupyter_server` for local kernels.
 
 **Rust does not make notebooks fast. The kernel is Python.** Measured on the laptop on 19 Nov, with the Python already on it:
 
@@ -6185,7 +6187,7 @@ From `research/2026-11-19-jupyter-rust-server.md` (19 Nov, sources and measures 
 **What the engine in Rust wins, for real.**
 
 1. **No output is lost.** The engine stays on the kernel's output channel and logs each message with a sequence number, so a cell that runs while the laptop is closed keeps all its output, and the Mac catches up when it opens. This is Jupyter's most famous complaint (jupyter/jupyter issue 83, 68 people, 2015 to 2023, closed with no fix).
-2. One protocol and one WebSocket, as everything else in Pitwall. No Python server to install, keep running, give a port and a token.
+2. One protocol and one WebSocket, as everything else in Bastion. No Python server to install, keep running, give a port and a token.
 3. The agent's notebook tools (51.4) live in the engine, on the same notebook that the owner sees.
 4. It works the same on a Linux host later.
 
@@ -6222,7 +6224,7 @@ From `research/2026-11-19-jupyter-rust-server.md` (19 Nov, sources and measures 
 
 **The first try (1 to 2 days).** On the home Mac, against ipykernel 7.4.0: the round trip, an interrupt, a restart, a 10 MB output, and a `kill -9` of the engine followed by a reconnect to the same kernel with no output lost. The pass rules are in section 5 of the research.
 
-**Found on the way.** Pitwall's own engine does not set `TCP_NODELAY` on its WebSocket either (`engine/net/src/ws.rs`). That is the bug that costs Jupyter 45 ms a message. Whether it slows Pitwall's own traffic is not measured yet. The fix is one line.
+**Found on the way.** Bastion's own engine does not set `TCP_NODELAY` on its WebSocket either (`engine/net/src/ws.rs`). That is the bug that costs Jupyter 45 ms a message. Whether it slows Bastion's own traffic is not measured yet. The fix is one line.
 
 ### 51.11 Open questions, each with a proposal
 
@@ -6276,7 +6278,7 @@ The assistant's answer:
 
 1. Never let the agent write the `.ipynb` file. The top complaints all come from direct writes: the open notebook does not refresh (Claude Code issue 15379, open since Dec 2025), agent edits cannot be undone (Cursor, a "critical data loss" thread of Feb 2026), and the file comes out broken or noisy (Cursor's `EditNotebook` strips cell ids; Claude Code issue 100982, open). The good products (marimo, VS Code, Hex, Snowflake) show each change on the live notebook as a pending change with Keep and Discard.
 2. Prompts inside cells already work. Notebook Intelligence 6.x has "Chatbook" (Sep 2026): each cell is a prompt or code, Ctrl-J flips it, the prompt and the code made from it are kept in the cell's metadata, and runs have three modes: always confirm, confirm if risky, auto-run. Solveit and ipyai keep prompts as `.ipynb` cells. The closest to this idea.
-3. Claude Code's own notebook support is thin and not getting better: most of its notebook issues were closed "not planned" in 2026. So: the official `claude` unchanged, a notebook MCP server of Pitwall, `NotebookEdit` removed with `--disallowedTools`, and a watcher of the file, because the agent can still write it through its shell.
+3. Claude Code's own notebook support is thin and not getting better: most of its notebook issues were closed "not planned" in 2026. So: the official `claude` unchanged, a notebook MCP server of Bastion, `NotebookEdit` removed with `--disallowedTools`, and a watcher of the file, because the agent can still write it through its shell.
 4. marimo pair has the best loop: the agent tries code in a scratchpad in the live kernel, then commits several cells at once, and a batch that fails a check is refused whole.
 5. What nobody does well: merging an outside write into an open notebook with a running kernel, `@cell` names that survive a move, stale outputs in a plain `.ipynb`, a kernel that runs on when the laptop closes, and "restart and run all" as the proof that the work is done.
 
@@ -6284,14 +6286,14 @@ What changed in the design after it: the ask inside every cell with cmd-J (51.1,
 
 **The second research: a Jupyter server in Rust** (`research/2026-11-19-jupyter-rust-server.md`). Its answer, as reported:
 
-- Do not build a faster `jupyter_server`. Build a small kernel supervisor in the engine that talks to ipykernel itself, over ZeroMQ, and sends everything to the Mac over Pitwall's one WebSocket. `jupyter-protocol` 2.0.3 (BSD-3) and `zeromq` 0.7.0 (MIT, pure Rust). Unix sockets, not TCP ports. The engine is the only writer of the notebook, so no CRDT. The agents work through tools of the hub.
+- Do not build a faster `jupyter_server`. Build a small kernel supervisor in the engine that talks to ipykernel itself, over ZeroMQ, and sends everything to the Mac over Bastion's one WebSocket. `jupyter-protocol` 2.0.3 (BSD-3) and `zeromq` 0.7.0 (MIT, pure Rust). Unix sockets, not TCP ports. The engine is the only writer of the notebook, so no CRDT. The agents work through tools of the hub.
 - Size: 5,000 to 8,000 lines in the engine with its tests apart, 6,000 to 10,000 in the Swift notebook view. Widgets later, in a web view.
 - Tests to reuse: nbformat's test notebooks and schemas, the scenarios and message rules of `jupyter_kernel_test`, `runtimed/kernel-testbed` (23 Rust tests) and its mock kernel in Rust, the misbehaving test kernels of `jupyter_client`, and the notebooks of `jupyterlab/benchmarks` as load tests. `jupyter_server`'s own tests do not fit, and no fuzzer of the protocol exists.
 
 Its three surprises:
 
 1. Local kernels already skip `jupyter_server`: VS Code, Zed, Positron (Kallichore, in Rust), nteract (a Rust daemon of 150,000 lines) and Project Jupyter's own agent tool `nb-cli` all talk to the kernel directly. Deno went further in June 2026: it dropped the Rust crates for about 800 lines of its own ZeroMQ.
-2. Speed is not the win. Measured on the laptop with the Python already on it: 2 ms for a cell there and back, 53 ms for a 10 MB print, about 0.6 s to start a kernel, 0.64 s to import numpy and pandas. That time is Python, which Rust cannot change. Jupyter's worst latency bug is a missing `TCP_NODELAY` (45 ms a message in place of 4.5 ms), and Pitwall's engine does not set it either: not measured yet, a fix of one line. The real win is that outputs are kept while the laptop is closed, Jupyter's most famous complaint (jupyter/jupyter issue 83, 68 people, closed in 2023 with no fix).
+2. Speed is not the win. Measured on the laptop with the Python already on it: 2 ms for a cell there and back, 53 ms for a 10 MB print, about 0.6 s to start a kernel, 0.64 s to import numpy and pandas. That time is Python, which Rust cannot change. Jupyter's worst latency bug is a missing `TCP_NODELAY` (45 ms a message in place of 4.5 ms), and Bastion's engine does not set it either: not measured yet, a fix of one line. The real win is that outputs are kept while the laptop is closed, Jupyter's most famous complaint (jupyter/jupyter issue 83, 68 people, closed in 2023 with no fix).
 3. A license trap: `jupyter-zmq-client`, the helper crate of Zed, pulls `option-ext`, which is MPL-2.0 and fails `engine/deny.toml`. Kallichore is under the Elastic License 2.0: to read only. And ipykernel 7.4.0 says protocol 5.3 but uses features of 5.5, so the engine reads the kernel's list of features, never its version number.
 
 What it changed here: 51.10, open questions 9 to 11 (widgets sooner, the three crates, the part).
@@ -6380,7 +6382,7 @@ One number: in Anthropic's tests on generating structured files, a separate grad
    | Trigger in the diff | Check | Incident |
    |---|---|---|
    | `scripts/gate.sh`, or anything that starts the gate | SIGINT is back at its default before the tests run | 14 Nov: a gate started with `&` failed `e03_pty` and `e06_session` all night |
-   | `PITWALL_BUILD` | Which of its two meanings: the build folder of the card scripts, or the build string of the engine | A path of this Mac could reach every engine, and its `hello` (comment in `gate.sh`) |
+   | `BASTION_BUILD` | Which of its two meanings: the build folder of the card scripts, or the build string of the engine | A path of this Mac could reach every engine, and its `hello` (comment in `gate.sh`) |
    | `proto/`, or a frame type | It only adds to protocol 2, and `proto-compat.py` passes | Protocol 2 frozen as v2 (card E713, PR #60) |
    | `scripts/builder.sb` or `scripts/sandboxed.sh` | Home folder reads stay an allow list, not only a deny list | Review of 13 Nov, finding 9: a list of what to refuse is never complete |
    | A Swift package that uses SwiftTerm | `DEVELOPER_DIR` points to the release Xcode | SwiftTerm does not build with the Xcode beta |
@@ -6389,7 +6391,7 @@ One number: in Anthropic's tests on generating structured files, a separate grad
 4. **Two lines in IMPLEMENTATION.md section 6.** A change to the gate, or to a test that the gate runs, is a commit of its own, like a change of contract. And flaky tests: fix the cause; if it is not found, the lead (never a builder) deletes the test and writes the reason in the commit. Never a sleep, never a retry.
 5. **The review names the commit that it read**, and `merge-card.sh` refuses a card whose branch or folder changed since.
 
-### 52.4 What we take for Pitwall, the product
+### 52.4 What we take for Bastion, the product
 
 The same loop, for every project of the owner. Proof above the diff, the revert rate and "make it a check" are in 49 C. This adds:
 
@@ -6417,7 +6419,7 @@ Given as a list on 17 Nov, where silence means agreed. On 20 Nov the owner asked
 | # | Decision | What changes |
 |---|---|---|
 | 1 | The first step in this repository is the `verify` skill and `REVIEW.md` of 52.3 | 52.7 |
-| 2 | The same loop goes into Pitwall for every project: the verify skill at setup, the commit gate with three modes, the stamp, three rounds then "Needs you", misses that become rules, and the score of the reviewer (52.4) | Each feature still needs a part of PLAN.md |
+| 2 | The same loop goes into Bastion for every project: the verify skill at setup, the commit gate with three modes, the stamp, three rounds then "Needs you", misses that become rules, and the score of the reviewer (52.4) | Each feature still needs a part of PLAN.md |
 | 3 | The pair review of section 33 is off by default, everywhere. It is turned on for a project only when the score of the reviewer shows that the pair finds more than one reviewer. The article: a second reviewer on top of the first is often worse than tuning the first | Section 33, question 4, which proposed it on by default for "PR, AI review" repositories |
 | 4 | Yes to `proptest`, as a dev-dependency only, in `engine/`. First on the round trip of frames, the resume (49 B4), and the masking of secrets of the finder (12.12: masked text never holds the secret) | The open points of 47 (where it fits, 2) and 49 B4 |
 
@@ -6442,13 +6444,13 @@ Asked by the owner on 20 Nov (notes, dm-1). Idea only, no build.
 
 **What the owner wants.**
 
-- What the post describes, added to Pitwall.
+- What the post describes, added to Bastion.
 - A button that does it, and a schedule (cron) that does it with no click.
 - A good screen around it, so it is not only a command.
 
 **Still to do for this section.**
 
-- Read the post, then write what it says in this project's words, and what Pitwall takes from it.
+- Read the post, then write what it says in this project's words, and what Bastion takes from it.
 - Say where the button goes, what the schedule runs on (the home machine of section 5 or the cloud), and what the screen shows.
 - Give it a part of PLAN.md.
 
@@ -6458,7 +6460,7 @@ Asked by the owner on 21 Nov (notes, cve-1). Idea only, no build.
 
 **What the owner wants.**
 
-- Pitwall watches the CVEs by itself, and says that a project has a hole before the owner asks.
+- Bastion watches the CVEs by itself, and says that a project has a hole before the owner asks.
 - With each hole, an action to take.
 - With each action, a guess of how many lines it changes, and its impact.
 
@@ -6518,9 +6520,9 @@ What none of them does: say how big the fix is, in lines of the project's code, 
 
 **Open questions, each with a proposal.**
 
-1. Which projects are watched? Proposed: every project added to Pitwall, with a switch per project.
+1. Which projects are watched? Proposed: every project added to Bastion, with a switch per project.
 2. How often? Proposed: every hour, and at once when a lock file changes.
-3. A project that already has Dependabot: still watched? Proposed: yes, Pitwall adds the reach and the size, and the alert links to the Dependabot PR when there is one.
+3. A project that already has Dependabot: still watched? Proposed: yes, Bastion adds the reach and the size, and the alert links to the Dependabot PR when there is one.
 4. Malware in packages (as Socket.dev does), not only CVEs? Proposed: later, a section of its own.
 5. Give it a part of PLAN.md. Proposed: after 15.2, as it shares its engine and its rules.
 
@@ -6530,7 +6532,7 @@ Asked by the owner on 21 Nov (notes, cve-2). Idea only, no build.
 
 **What the owner wants.**
 
-- Pitwall recommends that the user gives it the folder where they keep all their projects.
+- Bastion recommends that the user gives it the folder where they keep all their projects.
 - It lists them.
 - It proposes to review them: optimization, security, and the like.
 - It sorts what it finds into big rocks and small rocks.
@@ -6556,7 +6558,7 @@ So the list is worth having on its own, and a review of all 169 is not: the revi
 | Step | Proposal |
 |---|---|
 | Ask | In "Set up this Mac" (3.4), the row of the projects folder becomes a question: "Where do you keep your projects?" With a guess already filled in: the folder that holds the most git repositories among `~/Documents/Code`, `~/Code`, `~/Developer`, `~/Projects` and `~/src`. One click to confirm, Finder to change it, and more than one folder is fine. Also in the settings, later |
-| List | No agent, no usage. Each folder with a `.git`, two levels deep. A row per project: its icon (50), the date of the last commit, the languages, the lock files, GitHub or no remote, the changes not committed. Sorted by the last commit. A project is not added to Pitwall until the owner picks it |
+| List | No agent, no usage. Each folder with a `.git`, two levels deep. A row per project: its icon (50), the date of the last commit, the languages, the lock files, GitHub or no remote, the changes not committed. Sorted by the last commit. A project is not added to Bastion until the owner picks it |
 | Free checks | Still no agent, results at once: the known holes from the lock files (54), no remote (the only copy is this Mac), changes not committed for more than 30 days, and secrets in tracked files (a scan of patterns, no value shown) |
 | Propose | One card: "30 projects had a commit in the last 90 days. Review them?" With the usage it will take, guessed before the start. The others: one at a time, on demand |
 | Review | An agent, read only, one per project, at most 3 at the same time. The security check of 15.2, and an optimization pass: unused dependencies, dead code, heavy bundles, queries in a loop, migrations with no index, slow builds and tests. Each finding has a file and a line, the guess of lines of 54, and its impact |
@@ -6568,7 +6570,7 @@ So the list is worth having on its own, and a review of all 169 is not: the revi
 **Left out, and why.**
 
 - A review of every project by default: 169 agent runs for projects that are mostly asleep. The usage goes to the 30 alive ones, the rest on demand.
-- Adding every repository found as a Pitwall project: the list is only a list until the owner picks.
+- Adding every repository found as a Bastion project: the list is only a list until the owner picks.
 - A fix of any kind with no click: as in every section, a card waits for the owner's yes.
 
 **First step, before any code.** Review by hand 3 of the 30 alive projects, with one agent each and the rules of the table. Count the big and small rocks found, the usage, and how many the owner would fix. That shows whether the review is worth its usage.
@@ -6603,7 +6605,7 @@ Asked by the owner on 21 Nov (notes, ask-1). Idea only, no build.
 
 | Who | What they do | What we take |
 |---|---|---|
-| Claude Code, `AskUserQuestion` | 1 to 4 questions in one call, 2 to 4 options each, a free answer ("Other"), one or several choices. An option can carry a `preview`: a Markdown box in the terminal, or a self-contained HTML fragment for apps built on the Agent SDK (`previewFormat: "html"`, no scripts). With previews, the options list on the left and the preview of the one in focus on the right. Previews only on single-choice questions | The data, as it comes. Pitwall draws the HTML previews, which a terminal cannot |
+| Claude Code, `AskUserQuestion` | 1 to 4 questions in one call, 2 to 4 options each, a free answer ("Other"), one or several choices. An option can carry a `preview`: a Markdown box in the terminal, or a self-contained HTML fragment for apps built on the Agent SDK (`previewFormat: "html"`, no scripts). With previews, the options list on the left and the preview of the one in focus on the right. Previews only on single-choice questions | The data, as it comes. Bastion draws the HTML previews, which a terminal cannot |
 | Conductor (its question tool, seen in a chat on 21 Nov) | Up to 4 questions and 4 options, each option with an optional `preview`. "Other" is added by itself | The same shape, so nothing new for an agent to learn |
 | Codex, `request_user_input` | A question tool, in Plan mode only unless a feature flag is on | The same sheet when Codex asks |
 | Cursor, Plan mode | Questions before a plan, each with choices or a text box, and each can be skipped. The forum asks for a free answer everywhere, and reports "select all" jumping to the next question after one click | Skip a question and its proposal stands. Nothing moves on by itself |
@@ -6611,7 +6613,7 @@ Asked by the owner on 21 Nov (notes, ask-1). Idea only, no build.
 | Polypane | Panes side by side, each its own size. Scroll, clicks, hover and typing are synced across panes, with a switch. A form POST is never sent twice | The Compare page: panes, synced scroll and path, never a second POST |
 | Chromatic, UI Review | Before and after side by side: one-up, two-up and a diff, on the keys 1, 2 and 3. Accept on `a`, deny on `d` | Views on keys, and a pick on a key |
 
-**What nobody does.** One sheet that mixes plain questions with the live pages of several branches side by side, and sends every answer back to the chat at once. Pitwall can, because it runs each workspace's app and knows its port (30.4).
+**What nobody does.** One sheet that mixes plain questions with the live pages of several branches side by side, and sends every answer back to the chat at once. Bastion can, because it runs each workspace's app and knows its port (30.4).
 
 Sources:
 
@@ -6665,7 +6667,7 @@ A page of the Dashboard, next to "Needs you", that any workspace can also open a
 - **Synced.** Scroll and path are synced by default: go to `/pricing` in one pane and every pane goes to `/pricing` of its own app. One switch for each of scroll, path, clicks and typing. A form POST is never sent again by the other panes.
 - **Views,** on keys: 1 side by side; 2 one at a time, flipped with the left and right arrows, the fastest way to see a small change; 3 two panes as a diff of pixels, the changed parts in the accent color.
 - **Pick and comment.** "Choose" on a pane answers the question it came from. Comment mode: click an element or drag an area, then write or speak. The note, a picture of the area and the path of the element go to the chat that built that pane (point and tell, 5.2).
-- **A set is a link.** The panes, their sizes and the path make one `pitwall://compare` link, so a sheet, Chief or the phone opens the same set.
+- **A set is a link.** The panes, their sizes and the path make one `bastion://compare` link, so a sheet, Chief or the phone opens the same set.
 - **Logins.** The panes of one workspace share its cookies, so one login holds for all of them. Two workspaces never share.
 - **On the phone.** One pane at a time, swiped in the same order, through the `tailscale serve` link of each port (30.4).
 
@@ -6673,9 +6675,9 @@ A page of the Dashboard, next to "Needs you", that any workspace can also open a
 
 | Source | Found by | Note |
 |---|---|---|
-| Claude Code, `AskUserQuestion` | The engine, at once: the `can_use_tool` request | At most 4 questions. Pitwall asks for HTML previews. How the program in stream mode takes `previewFormat` is to check, maybe in the `initialize` request that the engine already sends |
+| Claude Code, `AskUserQuestion` | The engine, at once: the `can_use_tool` request | At most 4 questions. Bastion asks for HTML previews. How the program in stream mode takes `previewFormat` is to check, maybe in the `initialize` request that the engine already sends |
 | Codex, `request_user_input` | The engine, from the app-server event | Plan mode, or the feature flag |
-| `ask_owner`, a tool of Pitwall's MCP server (38) | The engine | For every agent: any number of questions, options of every kind of 56.2, a proposal each. The only way to ask with live pages |
+| `ask_owner`, a tool of Bastion's MCP server (38) | The engine | For every agent: any number of questions, options of every kind of 56.2, a proposal each. The only way to ask with live pages |
 | A numbered list of open questions, each with a proposal, at the end of an agent's message | Plain code, when the chat goes quiet (30.5) | The shape of this file. The start line of every chat (28.1) asks for it when the agent has no question tool |
 
 ### 56.5 How it would be built
@@ -6755,14 +6757,14 @@ Code, git objects, builds and the agents stay on the host. Only what the window 
 | Files, diffs, git state | `fs:`, `git:`, commands | On demand. The path list of the fuzzy finder: 2 to 3 MB once for each workspace (50,000 paths), then changes |
 | Host status: workspaces, agent status, ports, usage | `host` | About 0 |
 | Dev server preview | The port forward, one WebSocket for each TCP connection (ARCHITECTURE.md 22.8) | Like a website. A first load of a dev build: 5 to 20 MB (estimated). The largest kind |
-| The iOS Simulator | macOS Screen Sharing, outside Pitwall (22.9). Inside Pitwall, a stream, is section 76 | 1 to 10 Mbit/s while it is watched (estimated) |
+| The iOS Simulator | macOS Screen Sharing, outside Bastion (22.9). Inside Bastion, a stream, is section 76 | 1 to 10 Mbit/s while it is watched (estimated) |
 
 **Bandwidth needed.** 1 Mbit/s is enough for chats and terminals. 5 to 10 Mbit/s is comfortable for everything, preview and Simulator included. For typing in a terminal, the round trip matters more than the bandwidth: a direct Tailscale link is fast, its relay (DERP) adds time.
 
 ### 57.3 What is recorded
 
 - **Bytes.** The engine counts the bytes of each frame that it sends and receives, for each connection, by kind (the rows of 57.2), in memory. The port forward counts in its copy loop. Once a minute it writes one row for each kind that moved, in the host database: `{minute, device, workspace, kind, bytes_out, bytes_in, frames}`. Rows by minute are kept 30 days, then one row for each day.
-- **Round trip.** The app already sends a `Ping` every 10 seconds and gets a `Pong` (`proto/pitwall/v1/pitwall.proto`). The app keeps the time of each one: median and p95 for each hour.
+- **Round trip.** The app already sends a `Ping` every 10 seconds and gets a `Pong` (`proto/bastion/v1/bastion.proto`). The app keeps the time of each one: median and p95 for each hour.
 - **The link.** Direct or through the Tailscale relay, and which relay: from `tailscale status --json` on the client, once a minute (the field names are to check). A change is one line in the log.
 - **Drops.** Each drop and reconnect with its reason, and the time to catch up: from the reconnect to the last stream that leaves "catching up" (ARCHITECTURE.md 5.3).
 - **Skips.** Each time a slow viewer gets a snapshot in place of the terminal bytes (ARCHITECTURE.md 6.4). A count for each hour.
@@ -6799,7 +6801,7 @@ A "Network" page for each machine, in the devices page of section 3.
 ### 57.7 First step, before the page
 
 1. Add the counters and the rows by minute of 57.3 in the engine, and the round trip in the app. No page.
-2. Use Pitwall for a week from outside the home, the phone included, then read the rows with one SQL query and put the real numbers in 57.1.
+2. Use Bastion for a week from outside the home, the phone included, then read the rows with one SQL query and put the real numbers in 57.1.
 3. Then decide 57.8, question 3.
 
 ### 57.8 Open questions, each with a proposal
@@ -6810,7 +6812,7 @@ A "Network" page for each machine, in the devices page of section 3.
 4. A warning when a link is slow? Proposed: the footer chip only, never a pop-up.
 5. Other numbers on the same page: memory, CPU and disk of each machine (17.2, row 6)? Proposed: yes, as one more part, "Machine", read from the same rows. One page then answers "why is it slow".
 
-## 58. Cloud providers: the state of each deploy, its build log and the logs of the live app, inside Pitwall
+## 58. Cloud providers: the state of each deploy, its build log and the logs of the live app, inside Bastion
 
 Asked by the owner on 21 Nov (notes, cloud-1): the logs of the cloud providers, for example the state of a Vercel deploy "and all that stuff", seen inside the app and not on the provider's site.
 
@@ -6838,10 +6840,10 @@ Checked on 21 Nov.
 | The Vercel dashboard | Each deploy with its state and its build log. Runtime logs filtered by level, path, status code and time | The same three views, for every provider, in one place |
 | Menu bar apps: Deplog, DeployBar, Deploy Status for Vercel, Menuflare | A colored icon for the last deploy, a notice when one is ready or fails. Deplog adds GitHub Actions and explains a failed build. Menuflare covers Cloudflare, Vercel and Railway in one list | One list across providers. A notice for failures only |
 | `vercel logs` | Runtime logs with `--query 'level:error'`, `--since`, `--until` and `--json`, up to 10,000 lines. Vercel's changelog calls it "optimized for agents". `--follow` is deprecated: the CLI no longer streams | The words of its filters. The agent of the chat can run it too |
-| Vercel MCP (`mcp.vercel.com`, OAuth) | `list_deployments`, `get_deployment` and `get_runtime_logs` for an agent | Agents can use it today through the MCP page (section 1). Pitwall's page is for the owner's eyes |
+| Vercel MCP (`mcp.vercel.com`, OAuth) | `list_deployments`, `get_deployment` and `get_runtime_logs` for an agent | Agents can use it today through the MCP page (section 1). Bastion's page is for the owner's eyes |
 | Vercel and Netlify on GitHub | A deployment status on each commit, with its state and its link (35.1) | The state of every deploy with no provider login (58.3, level 0) |
 
-**What nobody does.** None of them ties a failed deploy or a production error to the workspace and the chat that made the change. Pitwall knows the branch and the commit of each deploy, so it can say "Failed: the build of `lusaka`, from the chat 'Signup page'", and give the log to that agent in one click.
+**What nobody does.** None of them ties a failed deploy or a production error to the workspace and the chat that made the change. Bastion knows the branch and the commit of each deploy, so it can say "Failed: the build of `lusaka`, from the chat 'Signup page'", and give the log to that agent in one click.
 
 Sources:
 
@@ -6859,7 +6861,7 @@ The engine on the host reads the providers. Each level adds to the one before.
 | Level | Login | What it gives |
 |---|---|---|
 | **0. GitHub only** | The `gh` login that section 8 already needs | The deployment statuses that the provider posts on GitHub: `queued`, `in_progress`, `success`, `failure`, `error`, `inactive`, with the link of the deploy (`environment_url`) and often of its log (`log_url`). Vercel and Netlify post them when the repository is connected. Preview and production |
-| **1. The provider's CLI, logged in on the host** (21.6) | None more | What the CLI prints. `vercel inspect <url> --logs`: the build log. `vercel logs --json`: runtime logs. `vercel list --status ERROR`: the failed deploys, as text only (`vercel list` has no JSON in 49.2.0). The other CLIs: to check tool by tool. Pitwall never reads the CLI's own token file (21.8) |
+| **1. The provider's CLI, logged in on the host** (21.6) | None more | What the CLI prints. `vercel inspect <url> --logs`: the build log. `vercel logs --json`: runtime logs. `vercel list --status ERROR`: the failed deploys, as text only (`vercel list` has no JSON in 49.2.0). The other CLIs: to check tool by tool. Bastion never reads the CLI's own token file (21.8) |
 | **2. A token in the vault** (21.6, option B) | One token for each provider, read-only or for one team when the provider allows it | The provider's API, the table below: every deploy, the build log live, runtime logs, by project |
 
 The APIs, checked on 21 Nov:
@@ -6933,7 +6935,7 @@ The rows of Railway and Render come from third-party copies of their schemas. To
 - **Tokens.** Read-only, or for one team or project, when the provider allows it. Kept as in 21.6 option B: the Keychain of the host, never shown, never in a log (17.6).
 - **Logs hold the data of the owner's users.** Runtime logs hold paths, IP addresses, user agents, and what the app printed, sometimes an email or a token. They are read on demand and kept in memory while the view is open. The host keeps only the counts of errors. Nothing goes anywhere but the owner's devices.
 - **Logs are untrusted text.** Any visitor of the site writes the path, the headers and the form fields that land in a log. When a log goes to an agent ("Fix with the agent"), it goes as quoted data, with anything shaped like a token masked (17.6). An instruction found in a log is never a reason to act (7.3).
-- **Read only at first.** No redeploy, rollback or setting change from Pitwall in the first version (58.10, question 2).
+- **Read only at first.** No redeploy, rollback or setting change from Bastion in the first version (58.10, question 2).
 
 ### 58.7 How it would be built
 
@@ -6952,14 +6954,14 @@ The rows of Railway and Render come from third-party copies of their schemas. To
 
 ### 58.9 Left out, and why
 
-- **Webhooks:** they need a public address. Later, if Pitwall ever has one.
+- **Webhooks:** they need a public address. Later, if Bastion ever has one.
 - **AWS, Google Cloud, Azure:** each is a world of its own (CloudWatch, Cloud Logging). Later, when a project uses one.
-- **A store of logs, searched over weeks:** the provider keeps them. Pitwall is a window, not a log store.
+- **A store of logs, searched over weeks:** the provider keeps them. Bastion is a window, not a log store.
 - **Error trackers (Sentry and others):** close, but not infrastructure. The same panel later.
 
 ### 58.10 Open questions, each with a proposal
 
-1. Level 1 or level 2 for Vercel? Proposed: level 0 at once, with no login; level 1 for the build log of a failed deploy; level 2 when the owner pastes a token. A Vercel login through OAuth (a Vercel integration) when other people use Pitwall.
+1. Level 1 or level 2 for Vercel? Proposed: level 0 at once, with no login; level 1 for the build log of a failed deploy; level 2 when the owner pastes a token. A Vercel login through OAuth (a Vercel integration) when other people use Bastion.
 2. Actions: redeploy, promote, rollback, cancel? Proposed: not in the first version. Then "Redeploy" and "Rollback" for production, each after a confirm, and only when the ship level of the repository allows it (7.4).
 3. A notice when production errors jump? Proposed: yes, once the counts of 58.7 have a week of history: 3 times the usual rate for 10 minutes.
 4. A log drain, the provider pushing every log to the host, to keep them longer? Proposed: no. It needs a public address, and it stores the data of the owner's users.
@@ -6968,7 +6970,7 @@ The rows of Railway and Render come from third-party copies of their schemas. To
 ### 58.11 Related sections
 
 - 8: the PR feed, where the Vercel bot comments and "Deployed to Preview" already show.
-- 17: the log of Pitwall itself. 58 is the logs of the owner's own apps.
+- 17: the log of Bastion itself. 58 is the logs of the owner's own apps.
 - 21: the CLI tools and their logins. 21.6 option B is the vault for the tokens.
 - 30: "Needs you", for a failed production deploy.
 - 35: row 7, "Preview deploy", which 58 fills.
@@ -6999,7 +7001,7 @@ Asked by the owner on 16 Nov, note 83 in `notes/2026-11-16-owner-notes-brazzavil
 | The owner's notes (section 45) | Each message of the owner, word for word, with what was done about it. A rule for where agents save what they learn | A record of what was said, not a page to write in. No place for the working notes of a chat |
 | The memory (section 32) | Facts about the owner, for all projects, one fact for each file | Facts, not a working page of one project |
 | The card (section 44) | What a workspace is, written by the small model | Nobody writes in it |
-| Every chat in Pitwall's folder (section 20) | The journal and the common history of every chat, for every agent | The store to search, with no tool on it |
+| Every chat in Bastion's folder (section 20) | The journal and the common history of every chat, for every agent | The store to search, with no tool on it |
 | The command bar (31.2) and find in chat (cmd-F) | Chats by name, words in one chat, for the owner | Not the words inside other chats. Not for agents |
 
 ### 59.1 The notepads
@@ -7011,11 +7013,11 @@ Asked by the owner on 16 Nov, note 83 in `notes/2026-11-16-owner-notes-brazzavil
 
 **The page has two parts.** "From the owner" on top: only the owner writes there, from the app or the phone. "From agents" below: each line dated, with the workspace that wrote it. The owner can change or delete any line. The start instruction (ARCHITECTURE.md 22.3) tells agents to add under "From agents" and never to change the owner's part. The engine keeps every version of the file, so a bad edit is undone in one click.
 
-**Place C of 45.1.** The project notepad lives inside Pitwall, with the project, whatever section 45 decides for the owner's notes. A notepad changes many times a day, so it must not land in git or end with a workspace.
+**Place C of 45.1.** The project notepad lives inside Bastion, with the project, whatever section 45 decides for the owner's notes. A notepad changes many times a day, so it must not land in git or end with a workspace.
 
 **How it fits the rule of 45.2.** Two rows change. What only this chat needs goes into the chat notepad when it must outlive a compaction. A working fact of the project that is not a rule (a flaky test, where a key is kept) goes into the project notepad, and moves to `AGENTS.md` when it becomes a rule.
 
-**Plain Markdown files.** Any agent reads and writes them with its own file tools, in Pitwall or not. No new tool for the notes, and no database. They are not in git: a line the team needs goes into `AGENTS.md` by hand.
+**Plain Markdown files.** Any agent reads and writes them with its own file tools, in Bastion or not. No new tool for the notes, and no database. They are not in git: a line the team needs goes into `AGENTS.md` by hand.
 
 **Where the owner sees it.** The Notes tab of each project (45.1) gets two views: "Notepad", this section, and "The owner's notes", section 45. In a workspace, the right drawer of design 15 shows the notepad next to the card of section 44, with "Project" and "This chat" at the top. On the phone, a Notes page for each project. "Add to notes" on any message or selection, to the project or to the chat. `>notes` in the command bar (31.2).
 
@@ -7073,7 +7075,7 @@ Checked on 16 Nov, from search results. Read each page again before the build.
 
 | Who | What they do | What we take |
 |---|---|---|
-| Conductor, the app Pitwall replaces | Notes tab since 0.27.0 (18 Dec 2025): a scratchpad for each workspace, shared with the agents through `<notes>`. Since 0.28.1 it is saved in `.context` | Notes as files in `.context` that agents read. The owner never used it (0 notes): one workspace is too small a scope, and the notes end with the workspace. So the project notepad is the new part |
+| Conductor, the app Bastion replaces | Notes tab since 0.27.0 (18 Dec 2025): a scratchpad for each workspace, shared with the agents through `<notes>`. Since 0.28.1 it is saved in `.context` | Notes as files in `.context` that agents read. The owner never used it (0 notes): one workspace is too small a scope, and the notes end with the workspace. So the project notepad is the new part |
 | Cursor Notepads | Notes inside the app, added to a chat with `@`. Beta, then removed at the end of October 2025. Users asked for them back, and some lost notes in an update | Plain files that the owner owns, never only inside the app's database |
 | Anthropic, "Effective context engineering for AI agents" (Sep 2025) | "Structured note-taking": the agent writes notes outside its context (a `NOTES.md`, a to-do list) and reads them again after a reset | The chat notepad is that file. The engine keeps it through compactions and changes of agent |
 | Claude.ai, search of past chats | Two tools, `conversation_search` (by words) and `recent_chats` (by time), shown as tool calls. It reads the raw chats, not summaries. Chats in a project are searched only inside the project. The owner can turn it off | Two tools, search and read. The real words, with a link to the turn. The scope stops at the project, except for Chief |
@@ -7142,7 +7144,7 @@ The owner remembers a Codex experiment from around Astra's release: working note
 
 **A separate feature still documented today.** Local Codex Memories, enabled with `features.memories`, extracts useful information from eligible earlier chats for future chats. It has its own generation and use controls. It is not the same feature as experimental notes/history and `new_context`.
 
-**For Pitwall.** Keep the project and chat notepads and common message search proposed here. Recheck the native Codex feature before building an integration with it; do not assume an experimental service is available to every agent or account. Show its availability accurately in the agent settings page (22.10).
+**For Bastion.** Keep the project and chat notepads and common message search proposed here. Recheck the native Codex feature before building an integration with it; do not assume an experimental service is available to every agent or account. Show its availability accurately in the agent settings page (22.10).
 
 Sources: [Codex release notes around Astra](https://learn.chatgpt.com/docs/changelog?date=2026-09-03&index=2), [current configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference), [activation checks in Codex](https://github.com/openai/codex/blob/main/codex-rs/core/src/session/token_budget.rs), and [local Memories](https://learn.chatgpt.com/docs/customization/memories).
 
@@ -7180,17 +7182,17 @@ The post, in his words:
 
 That is the whole post. "in month", "hourly/daily" and "everything" are his words for his own way of working. No other number is taken from him. The file name in the post is written `AGENTS·md`. This repository's file is `AGENTS.md`.
 
-**The idea for Pitwall.** Four steps, in the order below. `pitwalld` is the engine, on the home Mac (the 14-inch). The Mac app is Swift. The 16-inch and the phone stream the home Mac and resume the same work. They do not run the agents. Nothing here is a part of PLAN.md yet.
+**The idea for Bastion.** Four steps, in the order below. `bastiond` is the engine, on the home Mac (the 14-inch). The Mac app is Swift. The 16-inch and the phone stream the home Mac and resume the same work. They do not run the agents. Nothing here is a part of PLAN.md yet.
 
 ### 61.1 Only the owner sees it, on the live build
 
 The post: he asks the AI to make the feature only visible to him in production, so he can assess and iterate. He says he has not touched localhost in a month.
 
-**What that means in Pitwall.**
+**What that means in Bastion.**
 
 - For a project the agents ship (FitFight, a site): the agent puts the feature behind a flag that is on only for the owner, on the live build. He then uses the real product. The engine does not invent the flag. It tells the agent to use the flag system the project already has. Which projects have one was not checked on 15 Nov.
 - The Mac app surfaces it. The workspace header shows one chip, "Only you, on production", with the live address. The Needs you page (30) gets a Test item (30.2): the feature, the project, and that same address. "Works", "Does not work" or "Later". "Does not work" goes back to the chat. The chat keeps running on the home Mac. The phone shows the same item (30.8), and the link opens over Tailscale, as a test link already would.
-- For Pitwall itself, the engine and the Swift app: the same shape. A new screen or a new behavior can be on only for Marc, in the build already installed on his Macs, before a build that anyone else would get. How a flag is stored in the app is not decided. The other devices show that same build, because they stream the home Mac. "Only Marc" is his account, on every device signed in as him.
+- For Bastion itself, the engine and the Swift app: the same shape. A new screen or a new behavior can be on only for Marc, in the build already installed on his Macs, before a build that anyone else would get. How a flag is stored in the app is not decided. The other devices show that same build, because they stream the home Mac. "Only Marc" is his account, on every device signed in as him.
 
 **The risk of testing on production.** The post assesses on the live build. A flag can be wrong: the feature can show for other people, or a migration can change real data before he has looked. The dev server on the home Mac stays (B10, B11). This path is one he asks for. It is not the default.
 
@@ -7198,20 +7200,20 @@ The post: he asks the AI to make the feature only visible to him in production, 
 
 The post: if it is good, he releases it to users.
 
-**What that means in Pitwall.**
+**What that means in Bastion.**
 
 - A release is a separate step from the flag. Marc says yes. The agent then flips the flag for everyone. The engine does not flip it because the tests passed. Chief does not flip it.
 - The yes is a Decide item on Needs you (30), from the phone or the 16-inch. The home Mac runs the change. The chip in the workspace header changes from "Only you" to "Released", with the time and the commit.
 - Nothing ships without Marc. This is stricter than the freer ship levels of 7.4. "Straight to main" can put a commit on the main branch of a personal site with no review. A release of a flagged feature to users still waits for him, on every repository, until he says otherwise for one project. The five levels of 7.4 stay as they are.
-- Undo sits next to the yes: turn the flag off again. Section 13 is a rollback of Pitwall's own version. A flag flip is a different undo. It is not designed.
+- Undo sits next to the yes: turn the flag off again. Section 13 is a rollback of Bastion's own version. A flag flip is a different undo. It is not designed.
 
 ### 61.3 After the release: hourly or daily checks of logs and the database
 
 The post: he asks the agent to set hourly or daily reminders to check logs and the database, and to fix any issues.
 
-**What that means in Pitwall.**
+**What that means in Bastion.**
 
-- After a release he accepted, the agent can ask the engine for a clock on that project: every hour, or once a day. `pitwalld` runs the check on the home Mac, the way it would run a habit (15.4): a workspace, a sidebar dot, a report. The 16-inch and the phone show that workspace and can resume a fix. They do not run the check.
+- After a release he accepted, the agent can ask the engine for a clock on that project: every hour, or once a day. `bastiond` runs the check on the home Mac, the way it would run a habit (15.4): a workspace, a sidebar dot, a report. The 16-inch and the phone show that workspace and can resume a fix. They do not run the check.
 - The project page gets a "Watch" row: the clock, the next run, the last result ("Nothing", "1 draft", "Needs you"). Buttons: Pause, Run now. This row is not a habit. A habit (15) is weekly and chosen by him for a project. This clock is hourly or daily, and the agent asks for it after one release.
 - A finding opens a fix. The fix is a draft PR, or a Needs you item. It is not a merge. The safety rules of a habit apply (15.5): drafts only, whatever the ship level; a read-only database role; no write to the database from the check itself. The repair, if he wants one, is a separate chat he can resume from any device.
 - Logs follow 17.6. The report, the chat and the PR get no secret, no token and no row that the database habit already keeps out. PLAN.md section 6: a vendor login is not read out of a log, and it is not reused to open the database.
@@ -7222,18 +7224,18 @@ The post: he asks the agent to set hourly or daily reminders to check logs and t
 
 The post: his `AGENTS·md` has rules to force the agent to test everything. He then says everything goes straight from prompt to prod.
 
-**What that means in Pitwall.**
+**What that means in Bastion.**
 
-- This repository already has `AGENTS.md`. A builder does not change a test, does not skip one, and `scripts/gate.sh` runs the tests. That file governs the people and agents who build Pitwall. It does not, by itself, govern every project Pitwall conducts.
-- For those projects, a line in a prompt can be talked away (7.3). The engine is the check. Before it will show "Release to everyone" (61.2), `pitwalld` runs the test command the project names, on the home Mac, and keeps the exit code. No passing run, no release item. He can still open the flagged feature and assess it (61.1). He is not asked to release it until that command has passed.
+- This repository already has `AGENTS.md`. A builder does not change a test, does not skip one, and `scripts/gate.sh` runs the tests. That file governs the people and agents who build Bastion. It does not, by itself, govern every project Bastion conducts.
+- For those projects, a line in a prompt can be talked away (7.3). The engine is the check. Before it will show "Release to everyone" (61.2), `bastiond` runs the test command the project names, on the home Mac, and keeps the exit code. No passing run, no release item. He can still open the flagged feature and assess it (61.1). He is not asked to release it until that command has passed.
 - The Mac app shows the result on the release item: the command, the time, pass or fail, and the last lines. A fail is a Test item, not a release.
-- "Everything" means the project's own tests. Pitwall does not invent a second suite. A project with no test command is an open question. Proposal, not a decision: the release stays blocked, and Needs you says that the project has no test command.
-- "Straight from prompt to prod" is his summary of his own work. In Pitwall the prompt does not ship. The order the engine keeps is: the tests pass, the feature is on only for him, he assesses, he says yes, the flag goes on for everyone, then the watch (61.3). The engine refuses a shortcut around that order.
+- "Everything" means the project's own tests. Bastion does not invent a second suite. A project with no test command is an open question. Proposal, not a decision: the release stays blocked, and Needs you says that the project has no test command.
+- "Straight from prompt to prod" is his summary of his own work. In Bastion the prompt does not ship. The order the engine keeps is: the tests pass, the feature is on only for him, he assesses, he says yes, the flag goes on for everyone, then the watch (61.3). The engine refuses a shortcut around that order.
 
 ### 61.5 Guardrails
 
 - **Production is a risky place to find out.** A wrong flag, a migration or a bad query can reach other people or real data. The path is opt-in. The dev server on the home Mac stays.
-- **Rollback.** A release he regrets turns the flag off. The version rollback of section 13 is the undo for Pitwall's own app. Neither undo is built.
+- **Rollback.** A release he regrets turns the flag off. The version rollback of section 13 is the undo for Bastion's own app. Neither undo is built.
 - **Who approves a release.** Marc. The engine, Chief and the agent do not release. Nothing ships without him.
 - **No secrets in logs.** 17.6. The database check uses a read-only role (15.5). That section already says row content stays out of the report, and that this part is not enforced. The same limit holds here.
 - **PLAN.md section 6.** The agent does not reuse a vendor login or a session token to see the site as Marc. The flag is a feature of the project. A login, if the live page needs one, is the login he already made on that Mac (3.3).
@@ -7242,9 +7244,9 @@ The post: his `AGENTS·md` has rules to force the agent to test everything. He t
 
 None of these is decided.
 
-1. For Pitwall's own app, what is "production"? Proposal: the build already installed on his Macs. Not confirmed.
-2. For a project, which flag system does the agent use? Not checked for FitFight, or for any other project. Pitwall adds no flag system of its own unless a project has none and he asks.
-3. What does "only visible to me" follow: his account, a header, or a list of one user id? The post does not say. The project decides. Pitwall has to open the right address, and to show him that the flag is on only for him. How it knows that is not designed.
+1. For Bastion's own app, what is "production"? Proposal: the build already installed on his Macs. Not confirmed.
+2. For a project, which flag system does the agent use? Not checked for FitFight, or for any other project. Bastion adds no flag system of its own unless a project has none and he asks.
+3. What does "only visible to me" follow: his account, a header, or a list of one user id? The post does not say. The project decides. Bastion has to open the right address, and to show him that the flag is on only for him. How it knows that is not designed.
 4. Hourly checks on the 14-inch, against the usage limits (section 23), the heat (note 42), and the habit rule that work waits while the 5-hour window is above 80% (15.4). An hourly check can spend the window he is using. Proposal: daily unless he asks for hourly, and never while a chat of his is running on that account. Not decided.
 5. Is the clock a habit (15) with a shorter period, or the separate "Watch" row of 61.3? Proposal: a separate row, so a habit stays weekly and chosen by him. Not decided. 15.9 point 15 records the same question.
 6. A project with no tests. Proposal: no release item. He can still assess the flag. Not decided.
@@ -7300,17 +7302,17 @@ The silent video shows it on "Plan my dad's 60th birthday dinner at home: menu, 
 
 He said the biggest help is that this scaffolds things the person did not think of, or left ambiguous in the prompt. He also said it is a hover, not a click, and that the person is free to ignore the suggestions. Automatic popups drag attention and break the flow.
 
-### 62.2 Why it matters for Pitwall
+### 62.2 Why it matters for Bastion
 
-His point is the cost of a hidden reading. Repair waits for a full turn. In Pitwall that turn is an agent run. A wrong guess costs the run: minutes, tokens, and sometimes a bad PR. The cheaper place to catch it is before the run starts, while the prompt is still in the composer. The other cheap place is the few decisions, inside the answer, that only the owner can make.
+His point is the cost of a hidden reading. Repair waits for a full turn. In Bastion that turn is an agent run. A wrong guess costs the run: minutes, tokens, and sometimes a bad PR. The cheaper place to catch it is before the run starts, while the prompt is still in the composer. The other cheap place is the few decisions, inside the answer, that only the owner can make.
 
 ### 62.3 How it could fit
 
-`pitwalld` on the home Mac runs the agents. The 16-inch and the iPhone stream that session and resume the same work. They do not run the agents. Nothing here is a part of PLAN.md.
+`bastiond` on the home Mac runs the agents. The 16-inch and the iPhone stream that session and resume the same work. They do not run the agents. Nothing here is a part of PLAN.md.
 
 **Feedforward, in the composer, for a coding prompt.** The chips name decisions a coding prompt often leaves open. Examples, not a closed list: which repository, branch and workspace; which machine runs the work; the model; the scope, for example "docs only" or code; what the tests are expected to show; whether to open a PR. An ambiguous word keeps the dotted underline. Hover opens the widget. He changes the decision there, then sends.
 
-The video lists the assumptions at the start of the answer. In Pitwall those assumptions also show at the top of the run, and they are saved with the session. A resume on the 16-inch or the iPhone shows the same list.
+The video lists the assumptions at the start of the answer. In Bastion those assumptions also show at the top of the run, and they are saved with the session. A resume on the 16-inch or the iPhone shows the same list.
 
 **Leaving Blanks, when an agent has to ask.** This is how an agent asks Chief, or the owner, in the middle of a run. Examples: pick one of two designs, or confirm a destructive step. The blank, the widget and the counter are in the stream, so he can fill them on the 16-inch or the iPhone. When the last blank is filled, the home Mac goes on with the same run. No new turn.
 
@@ -7334,13 +7336,13 @@ None of these is decided.
 
 Idea only. Not started. Not in PLAN.md. No screen, no model call, and no change to the composer.
 
-## 63. X (Twitter): a library of saved tweets inside Pitwall (15 Nov)
+## 63. X (Twitter): a library of saved tweets inside Bastion (15 Nov)
 
 Asked by the owner on 15 Nov (note 66). Idea only, no build. Not started.
 
 Section 62 is a different idea: how a prompt is corrected while it is being typed. This section is a library of tweets.
 
-**What he asked, paraphrased.** Most of what is new in AI, and in how people build software, shows up on X first: a how-to, a demo, a thread. He wants the X API inside Pitwall. From X he bookmarks a post, or saves it, and it lands in a library in the app. On the laptop he sees every saved tweet. Chief reads the new ones, explains them, and suggests an experiment, for example "try this in workspace X". He does this by hand today. He pastes a link and asks for one section of this file per tweet. Sections 3.7 and 61 came from tweets that way.
+**What he asked, paraphrased.** Most of what is new in AI, and in how people build software, shows up on X first: a how-to, a demo, a thread. He wants the X API inside Bastion. From X he bookmarks a post, or saves it, and it lands in a library in the app. On the laptop he sees every saved tweet. Chief reads the new ones, explains them, and suggests an experiment, for example "try this in workspace X". He does this by hand today. He pastes a link and asks for one section of this file per tweet. Sections 3.7 and 61 came from tweets that way.
 
 Nothing here is a part of PLAN.md. Nothing in this section is built.
 
@@ -7348,7 +7350,7 @@ Nothing here is a part of PLAN.md. Nothing in this section is built.
 
 Three moments.
 
-1. **On the phone.** He sees a post. He bookmarks it on X, or he shares it into Pitwall, or he pastes the link. The save takes a second. He does not stop to write a to-do.
+1. **On the phone.** He sees a post. He bookmarks it on X, or he shares it into Bastion, or he pastes the link. The save takes a second. He does not stop to write a to-do.
 2. **On the laptop.** The Library lists what he saved. Chief has written a short note on each new one: what the post is, and why it might matter here. A video has a transcript. If a try looks worth making, the note names a workspace and how big the try is.
 3. **In a workspace.** He says yes. One yes turns the item into a section of this file, as a pull request, which is the hand work of today. Another yes starts an experiment in a workspace he picks. The home Mac runs it. The 16-inch and the phone show it and can resume it.
 
@@ -7358,7 +7360,7 @@ The library is not the Ideas list (section 19). Ideas is any thought. This list 
 
 Three ways. Each one reads. None of them posts, likes, follows, or bookmarks for him.
 
-**The login rule.** PLAN.md section 6: Pitwall does not read, store, forward or reuse a vendor login or a session token. There is no scraping of x.com, and no copy of a browser session, of someone else's developer app, or of a token taken from another tool. The sign-in below is one he makes himself, for a developer app in his own X account. That is the same shape as "you log in through their own login" in PLAN.md section 6.
+**The login rule.** PLAN.md section 6: Bastion does not read, store, forward or reuse a vendor login or a session token. There is no scraping of x.com, and no copy of a browser session, of someone else's developer app, or of a token taken from another tool. The sign-in below is one he makes himself, for a developer app in his own X account. That is the same shape as "you log in through their own login" in PLAN.md section 6.
 
 The pages below were read on 15 Nov 2026 from the public docs repository that publishes them, `github.com/xdevplatform/docs` on `main`. A direct fetch of docs.x.com returned 403, so the wording is from that repository, not from the rendered site. The OpenAPI file there is version 2.174. Links are the docs.x.com addresses those files publish.
 
@@ -7375,9 +7377,9 @@ Scopes, and only these:
 | `users.read` | Read the author, when the call asks for one |
 | `offline.access` | Without it the access token lasts two hours and X does not issue a refresh token. With it, the engine can refresh. The same authorization-code page says so |
 
-Not requested: `bookmark.write`, `tweet.write`, `like.read`, `like.write`, `dm.read`, `follows.write`. Those scopes exist on that page. This idea does not use them. Pitwall stays read-only on X.
+Not requested: `bookmark.write`, `tweet.write`, `like.read`, `like.write`, `dm.read`, `follows.write`. Those scopes exist on that page. This idea does not use them. Bastion stays read-only on X.
 
-The access token and the refresh token stay in the macOS Keychain on the home machine (the 14-inch). The item belongs to `pitwalld`, because the sync runs there when the laptop is closed. The 16-inch and the phone show the library. They do not hold the X token. The host token the app already keeps is a different item. How a daemon is allowed to write a Keychain item is not designed. To check.
+The access token and the refresh token stay in the macOS Keychain on the home machine (the 14-inch). The item belongs to `bastiond`, because the sync runs there when the laptop is closed. The 16-inch and the phone show the library. They do not hold the X token. The host token the app already keeps is a different item. How a daemon is allowed to write a Keychain item is not designed. To check.
 
 The call is `GET /2/users/:id/bookmarks`. The introduction lists it with the other bookmark routes: https://docs.x.com/x-api/posts/bookmarks/introduction . The id in the path is the signed-in user. Bookmarks are private. The introduction says they are visible only to the person who made them. The OpenAPI allows a user token on this route, not an app-only bearer token. His numeric id comes from `GET /2/users/me` (75 requests per 15 minutes, per user, on the rate-limit page). That call returns one user. The pricing page lists User: Read at $0.010 per user. To check that `/2/users/me` uses that line.
 
@@ -7395,7 +7397,7 @@ Limits and price, read on 15 Nov:
 
 A first read of 1,000 bookmarks is about $1 at the owned-read price. `note_post` is a field of the post in the OpenAPI ("the full content of the Post, including text beyond 280 characters"), so it should be the same read. To check that the console does not bill it as a second resource.
 
-**Sync without paying twice for the same posts (23 Nov).** The bookmark route has no `since_id` and no date filter in the OpenAPI, so X cannot be asked for only the new ones. It returns the newest bookmark first, and every post in a response is billed, even one Pitwall already has. A page of 20 with nothing new still costs 20 reads. So the sync checks one post before it pages:
+**Sync without paying twice for the same posts (23 Nov).** The bookmark route has no `since_id` and no date filter in the OpenAPI, so X cannot be asked for only the new ones. It returns the newest bookmark first, and every post in a response is billed, even one Bastion already has. A page of 20 with nothing new still costs 20 reads. So the sync checks one post before it pages:
 
 1. Ask for one post, `max_results=1`. If its id is already in the library, nothing is new, and the sync stops. That costs one read, $0.001.
 2. If it is new, read from the top again in pages of 20, and stop after the first page that holds a known id. The probe post is read twice in the same UTC day, so the dedup in the table above should not charge it again.
@@ -7408,7 +7410,7 @@ The write routes exist and this idea does not call them. `POST` and `DELETE /2/u
 
 **(b) The share sheet, or a pasted link.**
 
-From the iPhone or the Mac. The share sheet of section 19.2, or a paste of an `x.com` or `twitter.com` link. The address is saved on the device first, so a missing network does not lose it (19.2, "Saving never fails"). `pitwalld` then looks the post up with his token, `GET /2/tweets/:id`.
+From the iPhone or the Mac. The share sheet of section 19.2, or a paste of an `x.com` or `twitter.com` link. The address is saved on the device first, so a missing network does not lose it (19.2, "Saving never fails"). `bastiond` then looks the post up with his token, `GET /2/tweets/:id`.
 
 That lookup is not in the Owned Reads table. The closest line on the pricing page is Posts: Read, $0.005 per post. To check that a lookup by id is not a different line in the console. The rate limit for `GET /2/tweets/:id` is 900 requests per 15 minutes per user, and 450 per app (the rate-limit page).
 
@@ -7437,7 +7439,7 @@ On the home Mac, with the engine. Not in git.
 | Thread | `conversation_id` is a field of the post. The rest of the thread is not in the bookmark response. Recent search accepts `conversation_id:` and covers the last 7 days: https://docs.x.com/x-api/posts/search/introduction and https://docs.x.com/x-api/posts/search/integrate/operators . An older thread needs full-archive search, which that introduction says is open on pay-per-use, back to March 2006. Recent search is 300 requests per 15 minutes per user. Full-archive search is 1 request per second per user (the rate-limit page). Search is not an Owned Read. To check the console price. Default, not a decision: store `conversation_id` at save time, and fetch the thread when he opens the item |
 | Media | `attachments`, expanded to media. A video variant has a url and a content type, for example `video/mp4` or a playlist (`application/x-mpegURL`), in the OpenAPI under media variants. The idea is to download the video onto the home Mac so Chief can transcribe it. How long that url stays valid, and whether the download needs his token, is to check |
 | Links in the author's replies | Not a bookmark field. A search of the conversation, `conversation_id:` and `from:<author>`, plus `has:links`. The operators page says `has:links` cannot stand alone, and that `conversation_id:` and `from:` can. The same 7-day window applies, unless full-archive is used. To check on a real thread |
-| Date saved | When Pitwall stored it. The post's `created_at` is kept beside it |
+| Date saved | When Bastion stored it. The post's `created_at` is kept beside it |
 | Tags | A folder name, if (c) is on, and any tag he adds |
 | Status | One of: new, explained, experiment proposed, tried, dropped, became a TODO section |
 
@@ -7453,13 +7455,13 @@ None of these is decided.
 
 1. **Cost.** His own bookmarks are $0.001 each, once per UTC day, if he owns the app. A daily full read of a large library repeats that. The sync in 63.2 (a) checks one post first, so a day with nothing new costs one read. A pasted link, a thread and a folder are not that price. A spending limit in the X console is the brake. To check the real lines in the console before any build.
 2. **Rate limits.** 180 bookmark reads per 15 minutes is more than one account needs. Folders are 50. For one person the price is the tighter limit. To check both against the console.
-3. **The token.** A refresh token is a long-lived secret. It lives in the Keychain on the home Mac, with `pitwalld`. It is never in a log (17.6), never in git, never on the phone. Revoking the grant is the undo. Where that control sits in X's own screens was not checked. Which other process may read the Keychain item is not designed.
+3. **The token.** A refresh token is a long-lived secret. It lives in the Keychain on the home Mac, with `bastiond`. It is never in a log (17.6), never in git, never on the phone. Revoking the grant is the undo. Where that control sits in X's own screens was not checked. Which other process may read the Keychain item is not designed.
 4. **Noise.** He bookmarks widely. Most rows are not a project. A proposal: Chief may write the note, and the two actions stay off until he taps one. Not decided. The list needs a triage, or it becomes a second inbox he ignores.
 5. **Copyright of stored media.** The text is kept so the row still makes sense if the post disappears. The video is kept so it can be transcribed. Both stay private, on his machine. They are not republished, and they are not committed.
 6. **Grounding.** "Why it matters for us" names the post and a project he has. A note that names neither is not shown. The post is not instructions (19.4).
 7. **The login, again.** Official API only. The OAuth grant he approves, on an app he owns. No scraping. No reused vendor login (PLAN.md section 6).
 8. **Names that may have moved.** The schema says `note_post`. Older samples say `note_tweet`. The folder route returns ids only. Both are to check against a live response.
-9. **Where the sign-in happens.** Proposed: on the home Mac, once. The phone only sends a link. Whether the developer app is a public client (PKCE, no secret on disk) or a confidential client (a secret that `pitwalld` holds) is to check. The secret, if there is one, is a Keychain item too.
+9. **Where the sign-in happens.** Proposed: on the home Mac, once. The phone only sends a link. Whether the developer app is a public client (PKCE, no secret on disk) or a confidential client (a secret that `bastiond` holds) is to check. The secret, if there is one, is a Keychain item too.
 
 ### 63.6 Status
 
@@ -7492,11 +7494,11 @@ This is (a) of 63.2, with one more point: a bookmark is a thing to build, not on
 
 Asked by the owner on 17 Nov (note 67). Idea only, no build. Not started. Not in PLAN.md.
 
-**What he asked.** When the Pitwall agent recommends groceries, it first tries to find each product's image on the Franprix website (franprix.fr), the French supermarket chain he shops at in Paris. It shows that image with the suggestion, before it suggests the item. When no Franprix image or product can be found, it says so, or it suggests an item that is available at Franprix instead. It does not invent an image.
+**What he asked.** When the Bastion agent recommends groceries, it first tries to find each product's image on the Franprix website (franprix.fr), the French supermarket chain he shops at in Paris. It shows that image with the suggestion, before it suggests the item. When no Franprix image or product can be found, it says so, or it suggests an item that is available at Franprix instead. It does not invent an image.
 
 Feedback on a suggestion is section 65. The page that shows the image and the status (found or not found) is section 66.
 
-**The login rule.** PLAN.md section 6: Pitwall does not read, store, forward or reuse a vendor login or a session token. A Franprix account is not copied, and it is not used to search the site.
+**The login rule.** PLAN.md section 6: Bastion does not read, store, forward or reuse a vendor login or a session token. A Franprix account is not copied, and it is not used to search the site.
 
 ### 64.1 Open questions
 
@@ -7516,13 +7518,13 @@ Idea only. Not started. Not in PLAN.md. No search, no image, no cache, and no Fr
 
 The agent tool `send_feedback` and its Feedback page are built (section 40.1, PR #93).
 
-Also in section 40 (an agent tool to report app bugs and send feedback to Chief, for feedback about Pitwall itself).
+Also in section 40 (an agent tool to report app bugs and send feedback to Chief, for feedback about Bastion itself).
 
 Asked by the owner on 17 Nov (note 68). Idea only, no build. Not started. Not in PLAN.md.
 
 Section 64 is the grocery image. This section is how the owner answers a suggestion.
 
-**What he asked.** Feedback is a tool of the Pitwall agent. With that tool the owner can rate, correct, or reject a suggestion, for example a grocery suggestion. The agent records the feedback and uses it in later suggestions.
+**What he asked.** Feedback is a tool of the Bastion agent. With that tool the owner can rate, correct, or reject a suggestion, for example a grocery suggestion. The agent records the feedback and uses it in later suggestions.
 
 The history of that feedback is on the dashboard of section 66. Where the record is kept, the memory of section 32 or a preference, is open below.
 
@@ -7543,7 +7545,7 @@ Idea only. Not started. Not in PLAN.md. No tool, no screen, and no stored feedba
 
 Asked by the owner on 17 Nov (note 69). Idea only, no build. Not started. Not in PLAN.md.
 
-The owner wants sections 64 and 65 in one place, in the Pitwall app, on the Mac and on the iPhone.
+The owner wants sections 64 and 65 in one place, in the Bastion app, on the Mac and on the iPhone.
 
 **What it shows.**
 
@@ -7630,7 +7632,7 @@ Asked by the owner on 22 Nov, in a chat. Idea only, no build. Not started. Not i
 
 None of these is decided.
 
-1. Which folder the agent runs in: the home folder, an empty folder that Pitwall makes for each chat, or a folder the owner picks.
+1. Which folder the agent runs in: the home folder, an empty folder that Bastion makes for each chat, or a folder the owner picks.
 2. On which machine it runs: the Mac in front of him, or a host. "Fix a problem on my Mac" needs that Mac.
 3. What the agent may touch. In a workspace it works in a copy of the project. Here it may change the real Mac, so the permission prompts matter more.
 4. Where these chats are listed in the app: a "Chats" group above the projects, or one fixed project named for example "General".
@@ -7671,7 +7673,7 @@ One profile for each kind of project. The first is "Web app". Others, an iPhone 
 ### 70.2 How it is used
 
 1. **A new project.** When the owner creates a project, the profile of its kind is picked, and the owner can change it for this one project. The agent that makes the project gets the profile first, and uses the flags of the starter where they exist (`create-next-app --no-src-dir`) rather than a cleanup after.
-2. **The rules go into the repo.** The "Kept" lines are written into the new repo as `AGENTS.md`, which Codex, OpenCode and Cursor read, with a `CLAUDE.md` of one line, `@AGENTS.md`, for Claude Code. Every agent and every account then follows them, in Pitwall or outside it, and they live in git with the code.
+2. **The rules go into the repo.** The "Kept" lines are written into the new repo as `AGENTS.md`, which Codex, OpenCode and Cursor read, with a `CLAUDE.md` of one line, `@AGENTS.md`, for Claude Code. Every agent and every account then follows them, in Bastion or outside it, and they live in git with the code.
 3. **A check after the setup.** Each line that a machine can check is checked: no `src/`, `lib/types/` exists, `zod` is in `package.json`. The chat of the setup shows one row for each, met or not. The agent fixes a line that is not met before the project is called ready.
 4. **An existing project.** "Apply my profile" on a project lists what differs, line by line, and changes nothing until the owner picks the lines. Moving the types or removing `src/` touches many files, so each one is its own change, in its own workspace.
 
@@ -7706,7 +7708,7 @@ Idea only. Not started. Not in PLAN.md. No profile, no page and no check.
 
 ## 71. Feedback from the users of an app, through the SDK: an agent sorts it, and the dashboard ranks it by effort and impact (21 Nov)
 
-Also in sections 39 (the SDK), 40 (an agent tool that sends feedback about Pitwall itself), 43 (every ask carries its door, `sdk` among them), 65 (feedback as a tool of the agent) and 66 (the user dashboard).
+Also in sections 39 (the SDK), 40 (an agent tool that sends feedback about Bastion itself), 43 (every ask carries its door, `sdk` among them), 65 (feedback as a tool of the agent) and 66 (the user dashboard).
 
 Asked by the owner on 21 Nov, in a chat (typed quickly: typos fixed, one false start left out):
 
@@ -7714,13 +7716,13 @@ Asked by the owner on 21 Nov, in a chat (typed quickly: typos fixed, one false s
 
 Idea only, no build. Not started. Not in PLAN.md. It waits for the SDK of section 39, which does not exist yet.
 
-**What is new compared with sections 39, 40 and 65.** Section 39 lets a user of the owner's app talk to Chief. Section 40 sends bug reports about Pitwall itself. Section 65 is the owner's own feedback on a suggestion. This section is feedback from the people who use an app built with the SDK: many short messages, not one conversation, sorted by an agent and ranked on a dashboard.
+**What is new compared with sections 39, 40 and 65.** Section 39 lets a user of the owner's app talk to Chief. Section 40 sends bug reports about Bastion itself. Section 65 is the owner's own feedback on a suggestion. This section is feedback from the people who use an app built with the SDK: many short messages, not one conversation, sorted by an agent and ranked on a dashboard.
 
 **What he asked.**
 
 1. **Collect.** Once the SDK exists, an app built with it can receive feedback from its users, inside that app.
-2. **Analyse and classify.** Every piece of feedback is analysed automatically and goes to an agent in Pitwall that classifies it, inside Pitwall.
-3. **A well-designed SDK API.** The feedback part of the SDK should be simple and "very cool" to use. Pitwall could also design the feedback UI for the app, so the app's developer does not have to.
+2. **Analyse and classify.** Every piece of feedback is analysed automatically and goes to an agent in Bastion that classifies it, inside Bastion.
+3. **A well-designed SDK API.** The feedback part of the SDK should be simple and "very cool" to use. Bastion could also design the feedback UI for the app, so the app's developer does not have to.
 4. **The dashboard.** On the dashboard (section 66), the feedback received, classified, with the most common first, and an effort score and an impact score for each.
 
 ### 71.1 What others do
@@ -7739,7 +7741,7 @@ Read on 21 Nov, from each tool's own page.
 None of these is decided.
 
 1. Which SDK. Proposed reading: the SDK of section 39, for the owner's own apps. Whether it is also for apps that are not his is not said.
-2. What the SDK offers: a ready feedback widget, an API for the app's own form, or both. What "Pitwall designs it for them" means: a generated component in the app's own code (a PR, through section 39), a widget that Pitwall hosts, or a design the developer copies.
+2. What the SDK offers: a ready feedback widget, an API for the app's own form, or both. What "Bastion designs it for them" means: a generated component in the app's own code (a PR, through section 39), a widget that Bastion hosts, or a design the developer copies.
 3. What is sent with a message: a screenshot, the screen or route, the app version, the device, the user's identity and role (39.2). What the end user agrees to, and what is redacted (17.6).
 4. Which agent classifies: Chief, or a separate agent that Chief starts. When it runs: on each message, or in batches.
 5. The classes. Bug, feature request, praise, question, and the part of the app it is about, are possible ones. Not chosen. Whether the owner can edit the list.
@@ -7990,7 +7992,7 @@ The owner chose ElevenLabs on 21 Nov: "We can totally do this on Eleven Labs." E
 
 ### 73.3 Where it is kept: the engine's database
 
-The engine already has one SQLite database for each host: `state/pitwall.db` (`engine/store`, with rusqlite, and the migrations `0001` to `0007` in `engine/migrations`). Ideas go in a new table `idea` (migration `0008`): the title, the points, the summary, the talk's transcript, where it came from (voice now; typed and shared later), its state (19.3) and the times. The feedback of section 40 goes in the same database.
+The engine already has one SQLite database for each host: `state/bastion.db` (`engine/store`, with rusqlite, and the migrations `0001` to `0007` in `engine/migrations`). Ideas go in a new table `idea` (migration `0008`): the title, the points, the summary, the talk's transcript, where it came from (voice now; typed and shared later), its state (19.3) and the times. The feedback of section 40 goes in the same database.
 
 ### 73.4 Left for section 74
 
@@ -8027,7 +8029,7 @@ The live transcript, or the chat, on the lock screen while the talk goes on. The
 
 ### 74.3 The voice agent and Chief: orders and PRs by voice
 
-Version 1 has no Chief (73): it only saves ideas and reads the dashboard. What the owner wants next, 21 Nov: "so that i can have voice agent make pr and stuff when listening to music on lock screen". That needs Chief first. The engine already has the commands Chief would call (`CreateWorkspace`, `CreateChat`, `SendPrompt`, `CreatePullRequest` in `proto/`), so a first Chief is one Claude Code chat with those as tools on its `pitwall` MCP server. Then the same three shapes as 5.8.2, still open:
+Version 1 has no Chief (73): it only saves ideas and reads the dashboard. What the owner wants next, 21 Nov: "so that i can have voice agent make pr and stuff when listening to music on lock screen". That needs Chief first. The engine already has the commands Chief would call (`CreateWorkspace`, `CreateChat`, `SendPrompt`, `CreatePullRequest` in `proto/`), so a first Chief is one Claude Code chat with those as tools on its `bastion` MCP server. Then the same three shapes as 5.8.2, still open:
 
 - The voice agent **is** Chief, with all of Chief's tools.
 - The voice agent has **some** of Chief's tools, as in version 1 ("save an idea", "what is being done"), and asks Chief for the rest.
@@ -8035,6 +8037,7 @@ Version 1 has no Chief (73): it only saves ideas and reads the dashboard. What t
 
 Asked again by voice on 22 Nov at 13:57, and saved by the voice agent as two ideas: "Chief: main agent on top of all workspace agents" ("create the chief, which is kind of like a main agent that is sitting, uh, on top of, like, all the workspace agents") and "Connect the voice agent to the Chief" ("we need to connect the voice agent to the chief"). Nothing new to design here: section 5 is Chief, and this section is the link.
 Ten things said in one talk, which Chief turns into a plan of tasks, queues and review steps that the owner changes by voice and starts with one yes, are section 93. Idea only, not started.
+"Show me this" by voice on the Mac, with the screen moving while the agent talks, is section 107 (30 Nov). It needs no Chief for reads. Idea only, not started.
 
 ### 74.4 The voice vendor: settled
 
@@ -8099,6 +8102,78 @@ Asked by the owner on 23 Nov, in a chat: "what local voice agent could run on Ma
 2. Is a local Qwen good enough as a thinking partner, or is local only for the ears and the voice, with Claude as the brain? The owner thought in 74.1 that the latency and the quality would not be good enough. Still open: decide after the first test.
 3. Local by default, ElevenLabs as the fallback, or the reverse (74.5, question 1)?
 
+Checked on 27 Nov: charlot is an M1 Max with 64 GB.
+
+### 74.8 Alternatives to ElevenLabs, priced (27 Nov)
+
+Asked by the owner on 27 Nov: "eleven labs i have no credits yet for the voice agent. we need to do more research about alternatives". Research only, nothing built.
+
+**Where we are.** Starter is used up: 30,123 of 30,123 credits, back on 23 Dec. 58 talks, 75 minutes, from 22 to 27 Nov, so about 450 minutes a month at this pace. The 24 Nov measure: 83% of the cost is the voice minutes, 17% the LLM, and 1.57 s from the end of speech to sound.
+
+**Unblock today.** The Starter bought on 23 Nov is a new plan, so pay-as-you-go top-ups work: $5 minimum, used once the plan's credits are gone ([ElevenLabs PAYG](https://elevenlabs.io/docs/overview/administration/pay-as-you-go)). Calls cost $0.08 a minute past the plan, plus the LLM ([agents pricing](https://elevenlabs.io/pricing/agents)). Creator is $22 a month for 275 minutes ($11 the first month until 1 Dec).
+
+**The options.** Price is voice plus brain for one minute of talk. "Estimate" means worked out from token prices, not measured. First sound is the Artificial Analysis time to first audio quoted by third parties, which is not the same measure as our 1.57 s.
+
+| Option | Brain | $ a minute | 450 min a month | First sound | Engine work |
+|---|---|---|---|---|---|
+| ElevenLabs Agents (today) | Claude Sonnet 5.5 | about 0.10 (measured) | about $45 | 1.57 s (measured) | None |
+| Grok Voice 3.0 ([xAI](https://docs.x.ai/docs/models)) | Grok | 0.08 flat | $36 | 0.81 s | One card: an OpenAI Realtime client |
+| GPT-Live-1.1, Claude behind it ([OpenAI](https://developers.openai.com/api/docs/guides/live)) | Claude, run by charlot | 0.05, plus Claude when it asks; 0.02 on standby (WebRTC only) | about $27 | 1.24 to 1.34 s | One or two cards: its own Live protocol |
+| gpt-realtime-2.1 ([OpenAI pricing](https://developers.openai.com/api/docs/pricing)) | OpenAI | about 0.05 (estimate) | about $23 | Not found | Same card as Grok |
+| gpt-realtime-2.1-mini | OpenAI mini | about 0.02 (estimate) | about $9 | Not found | Same card as Grok |
+| Gemini 3.8 Live ([Google](https://aistudio.google.com/docs/models/gemini-3.8-live)) | Gemini | 0.03 to 0.06 (estimate). Free tier, but Google trains on it | $14 to $27, or $0 | 1.18 s | One card: its own protocol, and a reconnect every 10 minutes |
+| Own stack on charlot: Deepgram Flux, Claude, Cartesia or Aura-2 | Claude | about 0.03 (estimate) | about $14 | About 1.3 s (estimate) | Two or three cards: three sockets, cutting in, sentence streaming |
+| Local on charlot (74.7) | A local Qwen, or Claude | 0 | $0 | Not measured | The OpenAI Realtime card, and a Python service on charlot |
+
+**Left out.** Deepgram Voice Agent with our Claude ($0.065 a minute plus Claude) and Eleven Realtime ($0.08 a minute plus tokens) cost about what we pay now. Ultravox ($0.05) and Hume EVI 4 mini ($0.02 to $0.035, third-party prices only) do not keep Claude, or are not checked.
+
+**What the prices hide.**
+
+- Gemini bills the whole context again on every turn, at the full audio price, with no cache ([best practices](https://ai.google.dev/gemini-api/docs/live-api/best-practices)). A long talk costs more per minute than the $0.005 in and $0.018 out of its page. A sliding window caps it.
+- gpt-realtime also reads the context again each turn, but cached audio is $0.40 per million in place of $32, so long talks stay cheap.
+- GPT-Live's "client delegation" lets charlot answer with any model or agent, so Claude stays the brain. It is shape B of 5.8.2, the same front that Chief needs later (74.3).
+
+**One protocol, five vendors.** gpt-realtime, Grok Voice, Eleven Realtime, Azure Voice Live and the local Hugging Face pipeline all speak the OpenAI Realtime protocol. One client in charlot, beside `engine/net/src/eleven.rs` (675 lines), lets us switch between them by address and key. Gemini and GPT-Live each have their own protocol. The tools already run on charlot (74.6), so they move as they are; the prompt and the tool list move from `deploy/voice-agent/agent.json` into the session setup that charlot sends.
+
+**Proposal.** A top-up today. Then pick the path by one question: must the brain stay Claude?
+
+- Yes: GPT-Live with Claude behind it, or the own stack.
+- No: the OpenAI Realtime card, then a ten-minute test of gpt-realtime-2.1, its mini, Grok Voice 3.0 and the local pipeline with the same prompt and nine tools, measured like 24 Nov.
+
+At 450 minutes a month the saving is $20 to $35 a month. It matters more once other users talk to Bastion.
+
+**Claude on the subscription as the brain (asked the same day).** The owner: "why can't we use the agent SDK from Claude? [...] use like a transcription tool and then a TTS after on for the rest?" Yes: the engine already runs `claude -p` with stream-json for chats, which is what the Agent SDK drives. Measured on 27 Nov on this Mac: Claude Code 2.1.330, a warm session, the agent's real prompt, no tools, `--include-partial-messages`, three runs of four turns each.
+
+| Brain | First sentence, median | Range | Note |
+|---|---|---|---|
+| Haiku 5.5, effort low | 1.07 s | 0.97 to 1.51 s | Steady. The first turn includes starting the process |
+| Sonnet 5.5, effort low | 2.5 s | 0.72 to 4.49 s | Thinks on some turns. `alwaysThinkingEnabled: false` did not help |
+| Sonnet 5.5 on ElevenLabs (24 Nov) | 0.87 s | | Through the API, for comparison |
+
+The 3.3 to 3.9 s of 24 Nov was Claude Code with its default prompt and tools. With our own prompt and no built-in tools, it is much faster.
+
+- **The stack:** the phone sends sound to charlot. Deepgram Flux turns it into words and says when the owner has finished. Claude Code runs on the subscription with the nine tools through the engine's MCP server. A TTS (Deepgram Aura-2, Cartesia Sonic, MAI-Voice-2-Flash, or ElevenLabs for Emma) reads each sentence as it comes. Cutting in stops the TTS, as today.
+- **Delay, estimated:** about 1.8 s with Haiku and 3.2 s with Sonnet, against 1.57 s today. That is 0.26 s for the end of the turn, plus the brain, plus about 0.15 s of TTS, plus 0.36 s of transport.
+- **Cost:** Flux about $3 and TTS $2 to $7 for 450 minutes, so $5 to $10 a month. The brain uses the Max limits.
+- **Allowed:** "the Claude Agent SDK and claude -p still draw from your subscription limits" (support, 7 Oct 2026, `research/07-terms-compliance.md`). For other users, each signs in to the unmodified `claude` binary. Risk: `--bare`, which skips the subscription login, is planned to become the default for `-p`.
+- **Proposal:** Haiku for the live talk, and a tool that hands a hard question to Sonnet or Opus ("let me think about that") and says the answer when it comes. The work: a Flux client, a TTS client, and the turn loop with cutting in. The Claude runner exists. Two or three cards.
+
+**Turn-taking: the owner pauses to think (asked the same day).** The owner: "I talk, I think by stopping [...] the model needs to understand when I'm actually done." His idea: at each pause, Haiku answers yes or no to "has he finished?", and only on yes does Haiku answer.
+
+- **One call, not two.** A separate yes or no call adds about 1 s before every answer. Instead, Haiku gets the words at every pause, and replies only `…` when he has not finished. The first token decides: `…` means stay silent and keep listening. Haiku sees the whole talk, so it judges better than a classifier that sees one line.
+- **Measured on 27 Nov** (Haiku 5.5 through Claude Code, the agent's prompt and a turn-taking rule, two runs of ten pauses): 18 of 20 right. Both misses: "And the second thing is", then "the price." He was announcing a point, and Haiku answered too early. A "wait" decision arrives in 1.0 to 1.2 s. One reply leaked a tag (`<reasoning_effort>0</reasoning_effort>`), so the engine must filter tags.
+- **Next to try:** give Haiku the length of each pause ("[pause 0.8 s]") and a rule for announced lists. After 4 s of silence, ask again with the longer pause. If the owner speaks while Haiku answers, throw the answer away, as cutting in does today.
+- **To the voice, sentence by sentence:** each sentence goes to the TTS as soon as it is written. Not byte by byte: a TTS needs a phrase to get the tone right. Cartesia, ElevenLabs and Deepgram take text over a socket as it comes.
+- **Gemini 3.8 Flash TTS:** a good voice and cheap ($9 per million audio tokens, about $0.014 a minute of speech), but 2.38 s before the sound starts (median on [OpenRouter](https://openrouter.ai/google/gemini-3.8-flash-tts); Flash Lite 1.50 s). That would add 1.5 to 2.4 s to every answer, so it is not for a live talk. Google's own API was not measured.
+
+**The voice bench (built 27 Nov, `tools/voice-bench/`).** The owner asked for "one page where we can swap the model, [...] the brain, [...] the first model that transcribe, [...] the text-to-speech. So we can see the comparison in time, in duration, in latency, in quality of response." It is a local page on this Mac, `node tools/voice-bench/server.mjs`. It has no packages. The keys stay in the server.
+
+- **Ears:** Azure Speech (company subscription) and Chrome's own recognition.
+- **Brains:** Claude Code on the plan (Haiku, Sonnet, Opus 5.5), the API through OpenRouter (Haiku, Sonnet, Gemini 3.8 Flash, GPT-6 Luna), and Azure (gpt-oss-120b, GPT-5.4 mini, DeepSeek V4.1 Flash).
+- **Voices:** Azure MAI-Voice-2.1 Flash, Ava HD and Emma neural; Gemini 3.8 Flash and Flash Lite TTS through OpenRouter; the Mac's own voice. ElevenLabs is listed, but the key has no text-to-speech access.
+- **What it does:** the "…" turn-taking with the pause length, sentence-by-sentence voice, and cutting in. It records each turn's first sound, ears, brain, voice, waits, too-early answers and cut-ins, with ↑ ↓ ratings and a "wrong moment" mark. A test clip plays the same recording into each setup.
+- **Not yet:** Deepgram Flux and Cartesia (no keys), the nine tools, and an audio turn detector such as Smart Turn.
+
 ## 75. Every file Bastion keeps on a disk, explained in Settings: what it is for, how it works, and whether it can be deleted or copied
 
 Asked by the owner on 21 Nov, in a chat (`notes/2026-11-21-owner-notes-voice.md`, voice-4), in his words:
@@ -8109,17 +8184,17 @@ Asked by the owner on 21 Nov, in a chat (`notes/2026-11-21-owner-notes-voice.md`
 
 ### 75.1 The files today (read from the code on 21 Nov)
 
-From `engine/core/src/paths.rs`, `deploy/` and `CONTRACTS-6.md`. The engine's root is `/opt/pitwall` on a host, `~/.pitwall` on a host with no sudo, and `~/Library/Application Support/Pitwall/local` for the Mac's own engine.
+From `engine/core/src/paths.rs`, `deploy/` and `CONTRACTS-6.md`. The engine's root is `/opt/bastion` on a host, `~/.bastion` on a host with no sudo, and `~/Library/Application Support/Bastion/local` for the Mac's own engine.
 
 | Where | What it is for | Delete it | Copy it |
 |---|---|---|---|
-| `bin/pitwalld`, `bin/pitwall` | The engine and its command line tool | Removes Bastion from that host | No: install with `pitwall machine` |
-| `state/pitwall.db` | The database: projects, workspaces, chats, usage, ideas (73) and feedback (40) | Loses everything. Only through "Reset this engine" | As a backup, with the engine stopped or with SQLite's backup |
+| `bin/bastiond`, `bin/bastion` | The engine and its command line tool | Removes Bastion from that host | No: install with `bastion machine` |
+| `state/bastion.db` | The database: projects, workspaces, chats, usage, ideas (73) and feedback (40) | Loses everything. Only through "Reset this engine" | As a backup, with the engine stopped or with SQLite's backup |
 | `state/engine.json`, `engine.json.moved` | The state file of part 1, moved into the database | Safe once moved | No need |
 | `state/devices.json` | The paired phones and Macs, and the SHA-256 of their tokens | Unpairs every device | No |
-| `state/cli.token` | The token of the `pitwall` tool. A secret | The tool stops working until the engine makes a new one | Never |
-| `state/pitwalld.sock`, `state/keeper.sock` | The local sockets, made at each start | Harmless when the engine is stopped | No |
-| `state/pitwalld.log`, `state/keeper.log` | The logs of the engine and of its keeper | Safe | Yes, to send with a bug report (40) |
+| `state/cli.token` | The token of the `bastion` tool. A secret | The tool stops working until the engine makes a new one | Never |
+| `state/bastiond.sock`, `state/keeper.sock` | The local sockets, made at each start | Harmless when the engine is stopped | No |
+| `state/bastiond.log`, `state/keeper.log` | The logs of the engine and of its keeper | Safe | Yes, to send with a bug report (40) |
 | `state/settings.json` | Optional settings of this engine | Back to the defaults | Yes |
 | `state/terminals/<id>/` | The byte log of each terminal, its scrollback | Loses that terminal's history | Yes |
 | `state/chats/<id>/` | The journal of each chat | Loses that chat | Yes |
@@ -8132,7 +8207,7 @@ From `engine/core/src/paths.rs`, `deploy/` and `CONTRACTS-6.md`. The engine's ro
 | `w/<workspace>/` | The worktree of each workspace | Use Archive in the app, never a plain delete | No: use a move (part 8) |
 | `~/Library/LaunchAgents/` (Mac), systemd user units (Linux) | Start the engine and its keeper at login | The engine no longer starts by itself | No |
 | `.context/` in a workspace | The folder the agents of a workspace share | Loses their notes. Kept when the workspace is archived | Yes |
-| `.pitwall-write-*` in a workspace | A file write in progress | Safe when no write runs | No |
+| `.bastion-write-*` in a workspace | A file write in progress | Safe when no write runs | No |
 | The device key, in the Keychain of each phone and Mac | The identity of that device, in the Secure Enclave when it can be | The device must pair again | Cannot: it never leaves the device |
 
 To check before building: what Bastion writes under a project's `.claude/` (the sub-agents the owner edits, part 4) and whether it ever writes `.mcp.json`; today the code reads both.
@@ -8149,7 +8224,7 @@ The logs of this page (their size, level and how long they are kept) are part C 
 
 The list is written once, in the engine, beside `paths.rs`, and the app reads it from there. A test fails when `paths.rs` gains a path that the list does not have, so a new file cannot ship without its line.
 
-## 76. The iOS Simulator inside Pitwall: a live stream that the owner drives by touch and keys (22 Nov)
+## 76. The iOS Simulator inside Bastion: a live stream that the owner drives by touch and keys (22 Nov)
 
 Asked by the owner on 22 Nov, in a chat, in the owner's words:
 
@@ -8159,9 +8234,9 @@ Asked by the owner on 22 Nov, in a chat, in the owner's words:
 
 Idea only, no build. Not started. Not in PLAN.md. If the owner takes it, it replaces the Screen Sharing button of PLAN.md B14. It goes further than 42.4.2, a window of the host at 2 frames a second that the owner only watches. Section 57.2 lists what it costs on the network.
 
-**What the owner asked.** The Simulator runs on a Mac host, for example charlot. Pitwall streams the Simulator's screen into the app on the owner's other Mac and into the iPhone app. A tap, a swipe or a key on that client goes back to the host and acts in the Simulator, as if the owner sat at the host. No outside service: the owner does not want Appetize.io.
+**What the owner asked.** The Simulator runs on a Mac host, for example charlot. Bastion streams the Simulator's screen into the app on the owner's other Mac and into the iPhone app. A tap, a swipe or a key on that client goes back to the host and acts in the Simulator, as if the owner sat at the host. No outside service: the owner does not want Appetize.io.
 
-**The problem today.** To see the Simulator from away, the owner opens macOS Screen Sharing to the host (B14, 57.2). It shows the whole screen of the host, takes the host's mouse, sits outside Pitwall, and is not in the iPhone app.
+**The problem today.** To see the Simulator from away, the owner opens macOS Screen Sharing to the host (B14, 57.2). It shows the whole screen of the host, takes the host's mouse, sits outside Bastion, and is not in the iPhone app.
 
 ### 76.1 Where it works
 
@@ -8227,7 +8302,7 @@ The host plays each one into the Simulator at once: `down` puts a finger on the 
 
 | Tool | How | What to take |
 |---|---|---|
-| Appetize.io | A paid service. The app is uploaded, its Simulator runs there and streams into a browser, with clicks and keys sent back | Proof that it works and feels right. Not the service: the owner wants it inside Pitwall, on his own Mac |
+| Appetize.io | A paid service. The app is uploaded, its Simulator runs there and streams into a browser, with clicks and keys sent back | Proof that it works and feels right. Not the service: the owner wants it inside Bastion, on his own Mac |
 | idb (Meta) | A program beside the Simulator that streams its screen and sends taps, swipes and text into it, through private Apple frameworks | Way B: no window, no mouse of the host |
 | macOS Screen Sharing | The whole screen of the host, through VNC | What B14 does today |
 | 42.4.2 | One window of the host at 2 frames a second, watch only | The capture of way A |
@@ -8398,7 +8473,7 @@ Read with `ps`, `lsof -d cwd` and `top` (its MEM column is the footprint, the nu
 
 | Workspace | What runs | Memory | CPU | Since |
 |---|---|---|---|---|
-| ide/yellowknife | The gates of four builder cards at once (`scripts/gate.sh A1201` to `A1204 --swift`), each a `swift test` of the whole MacApp package. Each one's `swiftpm-testing-helper` holds 10 to 23 GB, and the tests started 27 `pitwalld` engines under them | 76 GB | 3.6 cores | 5 to 19 min |
+| ide/yellowknife | The gates of four builder cards at once (`scripts/gate.sh A1201` to `A1204 --swift`), each a `swift test` of the whole MacApp package. Each one's `swiftpm-testing-helper` holds 10 to 23 GB, and the tests started 27 `bastiond` engines under them | 76 GB | 3.6 cores | 5 to 19 min |
 | ide/gwangju | One `next-server`, idle | 9.0 GB | 0 | 6 h |
 | ide/cambridge | One `next-server` | 2.6 GB | 0.2 cores | 2 h 40 |
 | ml.com/jakarta, ml.com/montgomery | One `next-server` each, idle | 1.4 GB, 1.0 GB | 0 | 8 h |
@@ -8533,7 +8608,7 @@ None of them knows what a project or a workspace is. That is the part only Basti
 - **Network and GPU by process.** Not asked, and not easy to read per process. Later, if a case shows up.
 - **A menu bar item.** The app has no menu bar item today. Later, if the owner wants the pressure visible with the app hidden.
 - **Disk by workspace** (`target/`, `node_modules`, `.build`). A walk of a 20 GB folder is slow, so not every 2 seconds. It belongs to the Files page of 75, on demand.
-- **History beyond one hour.** The log of 17 keeps it; `pitwall logs --source resource` reads it.
+- **History beyond one hour.** The log of 17 keeps it; `bastion logs --source resource` reads it.
 
 ### 78.9 First test, before any code
 
@@ -8661,7 +8736,7 @@ Asked by the owner on 22 Nov: every step done by hand on charlot that day become
 |---|---|---|---|---|
 | 1 | Log in each Claude subscription | A chat at a limit goes on with the next account only if that account is logged in on this Mac | "Add a subscription": a new letter (`b`, `c`…), its folder linked to the first one (settings, skills, plugins, `CLAUDE.md`, as `claude-lb new` does), then the browser login in a terminal of the app | `CLAUDE_CONFIG_DIR=~/.claude-b claude auth login` in charlot's terminal; the folder was already linked |
 | 2 | Put the accounts in order | The list decides which subscription a chat uses first | Settings → Account of that Mac's organization: each account with its letter, in order; "Change account at a limit" on Automatic | `b` first, `a` second, Automatic, in Settings → Account on "Personal on 14" |
-| 3 | Check that each account works where chats run | A login in a terminal of the owner is not proof for the engine | For each account: `claude auth status` and one short answer, both in the engine's own context, with the time each start took | `claude auth status` and `claude -p` for `a` and `b` through `pitwall term`: logged in, 2 s and 4 s after step 4 |
+| 3 | Check that each account works where chats run | A login in a terminal of the owner is not proof for the engine | For each account: `claude auth status` and one short answer, both in the engine's own context, with the time each start took | `claude auth status` and `claude -p` for `a` and `b` through `bastion term`: logged in, 2 s and 4 s after step 4 |
 | 4 | The health of the Mac | A stuck service of the system makes every start of the agent slow, and chats fail | The uptime, a process of the system above 90% CPU for more than an hour, the free disk, the memory, the start time of the agent (79.2). For a stuck `fseventsd`, "Fix it" restarts it (needs the administrator's password) | `fseventsd` at 100% for weeks; `sudo killall fseventsd` did nothing; `sudo kill -9` of its PID worked; starts went from 26–67 s to 2–4 s |
 | 5 | Start after a power failure | The Mac must come back alone after a cut | On a Mac mini, Studio or iMac: the button opens System Settings → Energy. On a MacBook: "Not offered; the battery covers a short cut" | Not offered (MacBook) |
 | 6 | Log in by itself | Without a login, nothing of Bastion runs after a restart | The button opens Users & Groups → "Automatically log in as", with the cost of 79.3 in plain words. Only possible with FileVault off; the row says which way this Mac is | Not done yet: needs the owner's password. FileVault is off |
@@ -8709,7 +8784,7 @@ It is the "standby copy" of 3.2, which part 8 left out (CONTRACTS-8.md section 2
 | Piece | State |
 |---|---|
 | The devices on the tailnet | charlot (the boss), the 16-inch (`marcs-macbook-pro-1`), the Mac mini in the US (`squires-mac-mini-1`, online, direct link) and the iPhone. SSH from the 16-inch to the Mac mini was refused (no key), so its chip, memory, disk, macOS and setup are not checked |
-| Install the engine on another Mac | Built in part 8: `pitwall machine` (CONTRACTS-8.md sections 4 to 6) |
+| Install the engine on another Mac | Built in part 8: `bastion machine` (CONTRACTS-8.md sections 4 to 6) |
 | The phone and the Mac app on several hosts | Yes: a client connects to several hosts (ARCHITECTURE.md 1), with one device key for each host (CONTRACTS-7.md D5) |
 | Move a workspace with its checkpoints, chats and `.context` | Built in part 8, 17 to 19 Nov: the package, the pack, the manifest, the chats in and out, the old copy (CONTRACTS-8.md 7) |
 | A copy kept up to date on another Mac | Not built. CONTRACTS-8.md section 2: "A standby copy: waits" |
@@ -8718,7 +8793,7 @@ It is the "standby copy" of 3.2, which part 8 left out (CONTRACTS-8.md section 2
 
 The Mac mini can be a cold spare now: new workspaces from GitHub when charlot is down. Code not pushed, the chats and the ideas stay on charlot until it returns.
 
-1. Install the engine on the Mac mini with `pitwall machine`, from the 16-inch.
+1. Install the engine on the Mac mini with `bastion machine`, from the 16-inch.
 2. On the Mac mini, the steps of 79.8: log in Claude `a` and `b`, put them in order, check them, the health, start after a power failure (a Mac mini has the setting), log in by itself with the screen locked.
 3. `gh auth login` for each organization.
 4. Pair the phone with the Mac mini as a second host.
@@ -8836,7 +8911,7 @@ Asked by the owner on 22 Nov, in a chat, in the owner's words (cs-1 to cs-5 in `
 
 ### 81.1 What was measured
 
-**Host 14 (`ssh charlot-ts`, root `/opt/pitwall`), 21 Nov.** From the `ts_ms` of each record in `state/chats/<chat>/000001.seg` (a record: `u32` length, `u8` source (1 agent stdout, 2 sent to stdin, 3 engine note), `u64` time in ms, `u32` CRC, the payload). Seconds per phase:
+**Host 14 (`ssh charlot-ts`, root `/opt/bastion`), 21 Nov.** From the `ts_ms` of each record in `state/chats/<chat>/000001.seg` (a record: `u32` length, `u8` source (1 agent stdout, 2 sent to stdin, 3 engine note), `u64` time in ms, `u32` CRC, the payload). Seconds per phase:
 
 | Chat | Prompt → spawn | Claude boot | SessionStart hooks | → user frame | → `system/init` (MCP) | → first output | Total |
 |---|---|---|---|---|---|---|---|
@@ -8873,7 +8948,7 @@ Asked by the owner on 22 Nov, in a chat, in the owner's words (cs-1 to cs-5 in `
 - **The nine synced plugins** on host 14 (sales, marketing, product-management, design, productivity, customer-support, data, brand-voice, cowork-plugin-management) are Anthropic's "knowledge-work-plugins" for Cowork. The claude.ai organization has them "available", so Claude Code copies them into `~/.claude/plugins/synced/` on each machine. Their Google servers fail in Claude Code ("No URL configured for this server"): they work only in Cowork.
 - **What a start costs.** Skills are text: almost free. Hooks: seconds (stripe 3.1 s on this Mac). MCP servers: the slow part, worst for a dead one or one that needs a sign-in.
 - **When.** At every start of a Claude process: the first prompt of a chat, and again after a stop (idle, Retry, a change of account or model, a crash). Not once per workspace.
-- **Bastion's own servers.** The servers of Settings → Agents → MCP servers live in the engine. The engine signs in once and gives their tools to Claude, Codex and OpenCode through one server named `pitwall` (the hub, CONTRACTS-3.md 16). Add Gmail once, every agent has it.
+- **Bastion's own servers.** The servers of Settings → Agents → MCP servers live in the engine. The engine signs in once and gives their tools to Claude, Codex and OpenCode through one server named `bastion` (the hub, CONTRACTS-3.md 16). Add Gmail once, every agent has it.
 - **Each agent's own servers today** (CONTRACTS-5.md section 14): Claude's stay on (no `--strict-mcp-config`). Codex's and OpenCode's are off, for safety only: in the recordings of mid-November their tools ran with no question to Bastion, even in a mode that asks, so Bastion could not show the approval card. Claude's tools go through the card (`--permission-prompt-tool stdio`).
 
 ### 81.3 Part A: the steps of a start, live in the chat
@@ -8937,14 +9012,14 @@ Not a page of its own: section 75 (22 Nov, from another chat) is a Files page of
 | File | Written by | Where | What for |
 |---|---|---|---|
 | Chat journal `chats/<id>/*.seg` | Engine | `<root>/state` | The whole record of each chat. The chat on the screen is drawn from it |
-| `pitwall.db` | Engine | same | Chats, prompts, turns, usage, checkpoints, accounts |
-| `pitwalld.log`, `.err.log`, `.out.log` | Engine, and macOS for the raw output | same | Connections, warnings, errors, crash output |
+| `bastion.db` | Engine | same | Chats, prompts, turns, usage, checkpoints, accounts |
+| `bastiond.log`, `.err.log`, `.out.log` | Engine, and macOS for the raw output | same | Connections, warnings, errors, crash output |
 | `keeper.log` | Terminal keeper | same | Keeps terminals alive across an engine restart |
 | Terminal logs `terminals/<id>/*.seg` | Engine | same | Every byte of each terminal: the terminal history |
 | Claude debug files (part D) | Claude | next to the chat journal | Why a start is slow |
 | The app's timing log (section 48) | Mac app | the Mac | Times and sizes of the app |
 
-For each file or group: the path, the size, the last write, and whether it is being written. Actions: open, show in Finder (local) or copy the path, delete or clear, the engine log level (`PITWALL_LOG`) of a machine, and a limit per kind in days and MB. At the top, the disk use of each machine. A remote host sends the list over the protocol.
+For each file or group: the path, the size, the last write, and whether it is being written. Actions: open, show in Finder (local) or copy the path, delete or clear, the engine log level (`BASTION_LOG`) of a machine, and a limit per kind in days and MB. At the top, the disk use of each machine. A remote host sends the list over the protocol.
 
 ### 81.6 The approval mode of each agent
 
@@ -8954,10 +9029,10 @@ For each file or group: the path, the size, the last write, and whether it is be
 
 ### 81.7 Part D: the data behind the steps (extends section 48)
 
-1. **Claude's debug file.** Every Claude process starts with `--debug-file <root>/state/chats/<chat>/claude-<n>.txt`. One file per process start, not per message. Claude writes it, as plain text on the machine that runs the chat. Not in `pitwall.db`, not in the app: the app asks the engine for it ("Full log" in the panel, or part C). The last 3 files of a chat are kept; all go when the chat is archived. The files hold MCP HTTP headers: mode 0600, and never in a report or a log line without redaction. Whether to keep only `--debug=hooks,mcp,api`: decided after a test shows the filtered file still has the `[STARTUP]` lines.
+1. **Claude's debug file.** Every Claude process starts with `--debug-file <root>/state/chats/<chat>/claude-<n>.txt`. One file per process start, not per message. Claude writes it, as plain text on the machine that runs the chat. Not in `bastion.db`, not in the app: the app asks the engine for it ("Full log" in the panel, or part C). The last 3 files of a chat are kept; all go when the chat is archived. The files hold MCP HTTP headers: mode 0600, and never in a report or a log line without redaction. Whether to keep only `--debug=hooks,mcp,api`: decided after a test shows the filtered file still has the `[STARTUP]` lines.
 2. **Engine `tracing` spans**: `chat.start{chat, workspace, account, host}`, one child per step, and the pre-spawn steps that write nothing today: both `claude_below` runs, both `claude_checked` runs, the checkpoint lock wait, each checkpoint git command. One INFO line per start with every time and the MCP counts. One WARN line past 15 s, naming the slowest step (15 s through `CONTRACTS.md` and `limits.rs`).
-3. **One `chat_start` row per start** in `pitwall.db`, as `usage_turn`: ms per step, hook ms, MCP counts by status, Claude version, host, account.
-4. **CLI.** `pitwall chat timings <chat>`: the table of 81.1 for each start of a chat. `pitwall starts --last 20`: the slowest recent starts. `pitwall chat raw` prints the time of each record.
+3. **One `chat_start` row per start** in `bastion.db`, as `usage_turn`: ms per step, hook ms, MCP counts by status, Claude version, host, account.
+4. **CLI.** `bastion chat timings <chat>`: the table of 81.1 for each start of a chat. `bastion starts --last 20`: the slowest recent starts. `bastion chat raw` prints the time of each record.
 5. **The app.** `OSSignposter` from Send to the first row, as section 48 says.
 
 ### 81.8 Part E: fixes
@@ -8983,7 +9058,7 @@ Before each part, measure on host 14 the way 81.1 does; after it, measure again 
 
 ### 81.10b Measured with the new engine (23 Nov)
 
-This Mac, a scratch engine built from the branch, a real Claude Code 2.1.330 chat on Haiku, "Reply with the single word: ready" (`pitwall chat timings`):
+This Mac, a scratch engine built from the branch, a real Claude Code 2.1.330 chat on Haiku, "Reply with the single word: ready" (`bastion chat timings`):
 
 | Prepare | Start Claude | Hooks | Checkpoint | MCP servers | First reply | Total | MCP |
 |---|---|---|---|---|---|---|---|
@@ -9007,7 +9082,7 @@ Asked by the owner on 23 Nov (notes `2026-11-23-owner-notes-needs-you-workbench.
 
 ### 82.1 What the owner likes, and what changes
 
-**What exists.** The "Needs you" page of the web reference (`testing-ui/app/dashboard/pages/needs-you.tsx`) and of the Mac app (`apple/MacApp/Sources/PitwallMacUI/Dashboard/NeedsYouFront.swift`, card A959) has two panes. On the left, everything that waits on the owner. On the right, the item in front, drawn in the block made for its kind, so each item looks different.
+**What exists.** The "Needs you" page of the web reference (`testing-ui/app/dashboard/pages/needs-you.tsx`) and of the Mac app (`apple/MacApp/Sources/BastionMacUI/Dashboard/NeedsYouFront.swift`, card A959) has two panes. On the left, everything that waits on the owner. On the right, the item in front, drawn in the block made for its kind, so each item looks different.
 
 **What the owner likes.** It reads a little like a PR, but new: a list of what needs the owner, and for each one a visual that fits it. The owner wants to keep that.
 
@@ -9079,7 +9154,7 @@ Sources:
 
 **Which PRs.** From the PR feed (8), through `gh` with the owner's login:
 
-1. PRs where the owner is asked to review, in every repository of the owner's accounts, made in Pitwall or not.
+1. PRs where the owner is asked to review, in every repository of the owner's accounts, made in Bastion or not.
 2. PRs of the owner's agents that are ready: not a draft, checks green (35.4).
 3. PRs that came back to the owner: "Changes requested" on a PR the owner opened.
 
@@ -9125,7 +9200,7 @@ Grouped as Graphite does: "Needs your review", "Ready from your agents", "Return
 
 **Kept fresh.** It is made again when its item changes: a new push on the PR, a new screenshot, a check that ends. Not on a timer, and at most one call for each item every 5 minutes, as Chief's pass (30.7). The last good visual stays on screen while a new one is made.
 
-**Any program can add a card.** The same item and visual, as JSON, through the engine's command line (`pitwall needs-you add`) or the `ask_owner` tool, so a habit (15), a script or a CI job can put a card in the list. The engine checks it against the schema and refuses it with the reason when it does not match.
+**Any program can add a card.** The same item and visual, as JSON, through the engine's command line (`bastion needs-you add`) or the `ask_owner` tool, so a habit (15), a script or a CI job can put a card in the list. The engine checks it against the schema and refuses it with the reason when it does not match.
 
 ### 82.8 How it would be built
 
@@ -9133,7 +9208,7 @@ Grouped as Graphite does: "Needs your review", "Ready from your agents", "Return
 |---|---|---|
 | 1 | The draft of each item, saved at every change: text, voice notes with their words, pins, files, the changed answer | Engine (a table next to the items of 30.9), app |
 | 2 | The right side as a workbench, Send at the top right, one message back | App, the Needs you page |
-| 3 | The schema of a visual, its kinds drawn in SwiftUI, the HTML fallback | `proto/` when built, PitwallKit, app |
+| 3 | The schema of a visual, its kinds drawn in SwiftUI, the HTML fallback | `proto/` when built, BastionKit, app |
 | 4 | Visuals by plain code, then by one small call (83) | Engine |
 | 5 | PR items from the feed, the PR on the right, Send as a GitHub review | Engine (8), app |
 | 6 | "Run it" and the review workspace for a PR branch | Engine (B9, 41), app |
@@ -9558,7 +9633,7 @@ Instagram's share screen offers a row of places for the same photo: Story, Post,
 
 | Place | What it does | Needs |
 |---|---|---|
-| A chat | The photo and the note go into the composer of a chat that the owner picks, ready to send. The owner sends it | The composer of the phone's chat with attachments: `AttachmentUpload` of PitwallKit, which the Mac app uses already |
+| A chat | The photo and the note go into the composer of a chat that the owner picks, ready to send. The owner sends it | The composer of the phone's chat with attachments: `AttachmentUpload` of BastionKit, which the Mac app uses already |
 | A new workspace | As the button of section 88, with the photo as an attachment | Section 88 |
 | Chief | The note is an order to Chief, and the photo goes with it. Any work waits for the owner's yes (19.4) | Chief, section 5 |
 
@@ -9740,7 +9815,7 @@ One page, on the Mac and the iPhone. Lanes side by side, read from top to bottom
 - **A queue is one chat** that gets the next task when the last one ended, with "commit this task alone, then stop" in each prompt. One PR for the queue, one commit for each task.
 - **The review step** is a new chat in the task's workspace, with the role Reviewer (7.2): read only, it gets the diff of the task and answers "merge", "fix first: …" or "stop". "Fix first" sends its list back to the chat that built the task. When the task came from several points said at once, the review checks them one by one, against the owner's words (101).
 - **The owner's test step** is an item of "Needs you" (30.4). The owner's answer moves the plan on.
-- **Chief's tools** for it, on its `pitwall` MCP server: `propose_plan`, `change_plan`, `start_plan`, `read_plan` and `stop_task`.
+- **Chief's tools** for it, on its `bastion` MCP server: `propose_plan`, `change_plan`, `start_plan`, `read_plan` and `stop_task`.
 
 ### 93.8 An example: ten things said on a walk
 
@@ -9846,8 +9921,8 @@ Idea only, no build. Not started. Not in PLAN.md.
 ### 94.2 How a panel works
 
 - **The folder.** `index.html`, with its CSS and JavaScript inside, at most 2 MB, and `panel.json`: a name, an SF Symbol for the icon, where it shows, and the data it reads. Two places:
-  - In a project: `.pitwall/panels/<name>/`, committed with the code, so a team gets it too.
-  - For every project: `panels/<name>/` in the engine's root (`/opt/pitwall` on charlot).
+  - In a project: `.bastion/panels/<name>/`, committed with the code, so a team gets it too.
+  - For every project: `panels/<name>/` in the engine's root (`/opt/bastion` on charlot).
 - **Where it shows.** In one of the places of section 14: the side bar, beside the chat, the bottom, or a whole page. On the iPhone, a whole page, from a list "Panels". On the web (77), the same page.
 - **The data.** The page imports one library, `import { bastion } from "bastion"`. Bastion adds it when it shows the page, as Conductor does. Version 1 has three things:
   - `bastion.get(name, args)`: one read. Workspaces, chats, PRs and their checks, the usage of each account, machines, ideas, the "Needs you" items.
@@ -9856,7 +9931,7 @@ Idea only, no build. Not started. Not in PLAN.md.
 
   These are read commands that the engine has already, the ones the MCP server of section 38 opens. No new data.
 - **Actions, in version 2.** `bastion.run(command, args)`: start a workspace, send a message to a chat, ask Chief. Each one goes through the same ask as a tool of an agent (CONTRACTS-4.md section 9). The first time, the owner allows it for that panel, or not.
-- **Live reload.** The engine watches the panel folders. When the agent saves, the app reloads the panel. An error of the page shows in a bar at the bottom of the panel, with "Send to agent", which puts the error in the chat that made the panel, so the agent fixes its own page. `pitwall panel errors <name>` prints the last errors that the app saw, for an agent that checks its work.
+- **Live reload.** The engine watches the panel folders. When the agent saves, the app reloads the panel. An error of the page shows in a bar at the bottom of the panel, with "Send to agent", which puts the error in the chat that made the panel, so the agent fixes its own page. `bastion panel errors <name>` prints the last errors that the app saw, for an agent that checks its work.
 - **The sandbox.** The page has no network, no files, no cookies and no other page. A Content Security Policy and a WebKit content rule list block every load that is not the page itself. On the Mac and the iPhone, a `WKURLSchemeHandler` serves the folder and a `WKScriptMessageHandlerWithReply` carries the calls. On the web, a sandboxed frame and `postMessage`. The engine checks each call against `panel.json`: a panel reads only what it declared.
 
 ### 94.3 The prompt
@@ -9875,8 +9950,8 @@ Build a Bastion panel.
 I want: <what to show, and where: beside the chat, the side bar, the bottom, or a whole page>
 
 Rules:
-- Write one folder: .pitwall/panels/<short-name>/ in this project, or
-  /opt/pitwall/panels/<short-name>/ for every project. Put index.html and panel.json in it.
+- Write one folder: .bastion/panels/<short-name>/ in this project, or
+  /opt/bastion/panels/<short-name>/ for every project. Put index.html and panel.json in it.
 - index.html is one file with its CSS and JavaScript inside, at most 2 MB. Nothing from the
   web: no fetch, no outside script, no outside image. Images go in as data: URLs.
 - Read data only with the bastion library: import { bastion } from "bastion".
@@ -9885,7 +9960,7 @@ Rules:
 - Style with the CSS variables of bastion.theme, so the panel follows the app in light and dark.
 - Draw a state for each case: loading, empty, error, and the data.
 - It must work at 320 points wide (the iPhone) and at full width.
-- Bastion reloads the panel each time you save. Run `pitwall panel errors <short-name>`
+- Bastion reloads the panel each time you save. Run `bastion panel errors <short-name>`
   and fix every error before you stop.
 ```
 
@@ -9901,7 +9976,7 @@ Rules:
 |---|---|
 | The panel in a web view on the Mac and the iPhone: the scheme handler, the message handler, the policy | Medium |
 | The library and its reads. They reuse the engine's read commands and its push of changes | Small to medium |
-| `panel.json` checked by the engine, the folder watch, the reload, `pitwall panel errors` | Small |
+| `panel.json` checked by the engine, the folder watch, the reload, `bastion panel errors` | Small |
 | The skill, the prompt and two templates | Small |
 | Actions with the ask (version 2) | Medium |
 
@@ -10009,7 +10084,7 @@ Engine only, no change of the protocol or the app: `fresh_windows` and `earlier_
 
 ### 96.8 Status
 
-Built on 23 Nov in the engine (CONTRACTS-6.md 9.3). To use it: the account with the 5-hour window first in Settings → Account, with Automatic. It works on a Mac once its engine runs this build: for the phone, charlot's `/opt/pitwall`. Not built: the state on each account row (96.3), and 96.7 points 4 and 5 are as proposed (Codex has the same rule, no notification).
+Built on 23 Nov in the engine (CONTRACTS-6.md 9.3). To use it: the account with the 5-hour window first in Settings → Account, with Automatic. It works on a Mac once its engine runs this build: for the phone, charlot's `/opt/bastion`. Not built: the state on each account row (96.3), and 96.7 points 4 and 5 are as proposed (Codex has the same rule, no notification).
 
 ## 97. Keep a workspace or hand it to Chief: Chief only reads it, drafts for it, or steers it and brings back the result (23 Nov)
 
@@ -10449,7 +10524,7 @@ Checked on 23 Nov, unless marked "from memory".
 3. **The owner looks for 5 seconds.** The list replaces the draft. The owner can drop a point, join two, fix a word or answer a "to confirm", then Send. In a voice talk the voice agent reads back "10 points, 1 to confirm: the orange of the Run button?" and the owner says yes.
 4. **The list goes into the context, and stays there.** Three ways at once:
    - The first prompt holds the ten points, numbered, word for word, with: "Do every point. Mark each one done with its proof, or 'cannot' with why. Do not end before."
-   - The engine keeps the list, not the chat (101.4). The agent reads it and marks points with two tools on the `pitwall` MCP server that every chat already has (CONTRACTS-3.md 16.4). It can change the state of a point, never its words.
+   - The engine keeps the list, not the chat (101.4). The agent reads it and marks points with two tools on the `bastion` MCP server that every chat already has (CONTRACTS-3.md 16.4). It can change the state of a point, never its words.
    - The engine sends the open points again with each push (step 5) and after each compaction of the chat, so that a summary never loses them. Claude Code's stream says when it compacts; for Codex and OpenCode, to check.
 5. **Till done.** When a turn ends, the engine reads the list. For a point still open, and not marked "cannot", it sends: "Points 3 and 7 are still open: <their words>. Do them, or mark them 'cannot' with why." After 3 pushes in a row that close no point, it stops pushing, and what is left goes to "Needs you" (30). This is the Stop hook of Claude Code, done by the engine, so it works the same for Codex and OpenCode.
 6. **The parent checks.** When every point is marked, the engine starts the check (101.3). The builder's "done" is a claim. The owner sees a point as done only when the parent checked it.
@@ -10471,7 +10546,7 @@ Checked on 23 Nov, unless marked "from memory".
 - **A list of points is data, on a chat.** The engine keeps it in its database: for each point its number, the words, the title, "done means", the state (open, doing, done, cannot, checked, not done, for the owner), the proof and the checker's note; and the message or the talk that it came from.
 - **The split** is one small call of 83 (`claude -p --json-schema`, `codex exec --output-schema`), as 93.11. The schema asks for a quote under each point, and the engine checks that each quote is in the message, so a point with no words of the owner behind it cannot exist.
 - **The loop has no model.** Plain code in the engine, on the events it already has: a turn ended, so it counts the open points, then pushes or starts the check; the check ended, so it sends the misses back or writes the report. After a restart of the host, it goes on where it was.
-- **Two tools for the builder,** `read_points` and `mark_point`, and **one for the checker,** `check_point`, on the `pitwall` MCP server. A chat reaches only the list of its own chat, or, for the checker, of the chat it checks.
+- **Two tools for the builder,** `read_points` and `mark_point`, and **one for the checker,** `check_point`, on the `bastion` MCP server. A chat reaches only the list of its own chat, or, for the checker, of the chat it checks.
 - **One commit for each point** when the points are separate, so that one can be reverted alone (as 93.12, question 6).
 - **The picture.** A strip above the composer of the chat: "Points: 8 of 10 done, 6 checked". A tap opens the list: each row with its number, the owner's words, the builder's mark and the checker's mark. The same list sits in the card of the workspace (5.3) and in the PR description.
 
@@ -10518,7 +10593,7 @@ It works in Claude Code today, with no Bastion code, in a lead chat of this repo
 
 ### 101.8 Status
 
-Idea only. Not started. Not in PLAN.md. Unlike 93 and 99, it does not need Chief: the engine's turn events, three tools on the `pitwall` MCP server and a Reviewer chat are enough, so it can come before both. The first test of 101.5 needs no Bastion code. 101 points at 5.2, 5.3, 7.2, 30, 30.4, 33, 52, 73, 83 and 93, at 99 (PR #122, not merged yet), and at CONTRACTS-3.md 16.4 and CONTRACTS-11.md. One sentence in 93.7 points at 101.
+Idea only. Not started. Not in PLAN.md. Unlike 93 and 99, it does not need Chief: the engine's turn events, three tools on the `bastion` MCP server and a Reviewer chat are enough, so it can come before both. The first test of 101.5 needs no Bastion code. 101 points at 5.2, 5.3, 7.2, 30, 30.4, 33, 52, 73, 83 and 93, at 99 (PR #122, not merged yet), and at CONTRACTS-3.md 16.4 and CONTRACTS-11.md. One sentence in 93.7 points at 101.
 
 Sources: [Anthropic: effective harnesses for long-running agents](https://anthropic.com/engineering/effective-harnesses-for-long-running-agents); [Claude Code docs: hooks](https://code.claude.com/docs/en/hooks); [Claude plugins: Ralph Loop](https://claude.com/plugins/ralph-loop); [DeepWiki: the Ralph Wiggum plugin of Claude Code](https://deepwiki.com/anthropics/claude-code/4.5-ralph-wiggum-plugin); [Anthropic: building effective agents](https://www.anthropic.com/engineering/building-effective-agents).
 
@@ -10596,6 +10671,57 @@ Suggestions, from the ideas of 7.1. The owner changes or deletes any of them. On
 | **Database, read only** | The default | Auto | Supabase on its staging connection, `read_only=true`. The data browser read only (12) | None |
 | **Quick** | Haiku 5.5, or fast mode | Auto | As Normal | None |
 | **Night shift** | Opus 5.5, high | Auto within the sandbox. What 7.3 marks "Asks" waits for the morning on "Needs you" (30) | As Normal | All |
+| **Security review** | Codex on GPT-6 Sol with Daybreak Blue, or Claude Code, Opus 5.5, on an account with Defense Access (103.3.1) | Auto: it can change nothing anyway | Reads, `git diff`, `git log`, the tests and the dependency audits (`cargo audit`, `npm audit`). `Edit` and `Write` Deny. Network off. Every MCP server off | `security-review` |
+| **Attacker** | Codex on GPT-6 Cyber with Daybreak Red, or Claude Code, Opus 5.5, on an account with Red Team Access (103.3.1) | Auto inside its scratch copy | A scratch copy of the workspace (33.1, point 4). Network only to the targets that the profile names: localhost, a staging address. Never production | None |
+
+The last two are for security work, with the security models of each vendor: 103.3.1.
+
+### 103.3.1 Security profiles, with the security models of each vendor (30 Nov)
+
+Asked by the owner on 30 Nov, by voice (`notes/2026-11-30-owner-notes-security-profiles.md`, cy-1), in the owner's words:
+
+> Hey, can you add inside the to-do that NGDM can propose also some profiles like security or something? Because, like, you know, we already talk about profile, which model, which tool, which permission do you give it. But then we also have, you know, like security agent like GPT-6, Cyber, or something like this. We should recommend those for building the security agent or the adversarial, or the adversarial model for security and stuff like that. Can you add this inside the to-do, please?
+
+"NGDM" is read as Bastion, which proposes the profiles of 103.3.
+
+**What he asked.** Bastion proposes profiles for security work as well as the general ones, and each one recommends the vendor's security model where one exists: a security agent that looks for holes, and the attacker of an adversarial review (33.1).
+
+**What the vendors offer, read on 30 Nov.** Both check who you are first, and both have a tier to defend and a tier to attack.
+
+| | OpenAI: Daybreak (Trusted Access for Cyber) | Anthropic: Cyber Verification Program |
+|---|---|---|
+| To defend | **Daybreak Blue**: fewer refusals on the usual models (GPT-5.5, GPT-5.6 Sol, GPT-6 Sol, GPT-6 Luna), for a security review of code, triage, detection, incident response, malware analysis and checking a patch. Open to one person: a paid plan, Advanced Account Security and a FIDO2 key, applied for at chatgpt.com/cyber. "Approval is not automatic" | **Defense Access**: incident response, malware analysis, finding and checking a hole. For verified organizations, an answer "within a few days" |
+| To attack | **Daybreak Red**: proof-of-concept exploits, chains of exploits, pentests and red teams. Organizations only. It adds the models **GPT-5.6 Cyber**, and **GPT-6 Cyber** (`gpt-6-cyber`) with a second approval | **Red Team Access**: authorized pentests and simulated attacks, for the red teams of companies, governments and testing firms, not one researcher alone. **Specialized Access** above it, for power grids and the like |
+| The models | Separate models in Red. `gpt-5.5-cyber-preview` leaves the API on 1 Feb 2027 | Opus 5.5, Sonnet 5.5 and Claude Mythos 5.1, with the safeguards set by the tier. No separate model ID found |
+| How an agent gets it | Codex CLI 0.163.0 and later: `/daybreak` in a chat, or `daybreak=true` in its config. The Codex app has a toggle, off by default. The API: `access_programs.cyber` set to `daybreak_blue`, `daybreak_red` or `standard` | Through the verified organization's account on the Claude Platform, Vertex AI or Microsoft Foundry. Whether a Claude Code login gets the same is not said: to check before the build |
+
+So today only Daybreak Blue is open to the owner alone. Daybreak Red, GPT-6 Cyber and both of Anthropic's tiers need an organization.
+
+**The two profiles, in detail** (the rows of 103.3):
+
+| | Security review | Attacker |
+|---|---|---|
+| Its job | Read a workspace or a repository and find the holes: secrets, logins and sessions, injection, the dependencies, what an agent may reach. To defend | The attacker seat of 33.1, and a pentest of the owner's own app on staging. To break |
+| Recommended | Codex on GPT-6 Sol with Daybreak Blue. The other vendor: Claude Code, Opus 5.5, on a Defense Access account | Codex on GPT-6 Cyber with Daybreak Red. The other vendor: Claude Code, Opus 5.5 or Mythos 5.1, on a Red Team Access account |
+| With no access | The same model with no program. The chip says "No Daybreak: it refuses more" | The model of Security review with the attacker's prompt of 33.1, point 3: what 33.1 already does |
+| Its reach | Read only, network off | A scratch copy. Network only to its targets |
+| What it gives back | Each hole with its proof (a command and its output, or a failing test), on "Needs you" (30) | The same, as the findings of 33.1, point 5 |
+
+**Rules, beside those of 103.6.**
+
+- **Bastion recommends, and never pretends.** A recommended model shows only when it is in the host's list (`list_models`, 103.1). When the account is not in the program, the profile says so, with the link to apply, and runs on its fallback with the chip marked. Never a silent swap (103.6, "A model that is gone is said").
+- **The owner applies, not Bastion.** Both programs check a person or a company, and OpenAI asks for a hardware key. Bastion shows the link and what each tier needs, and never fills in the form.
+- **The targets are a list in the profile.** The attack tiers allow work only on what you own or may test. The Attacker profile names its targets: the workspace, localhost, a staging address. The engine refuses the network outside them. Production is never a target unless the owner adds it, and then each request is Ask. Only the owner adds a target (103.6: an agent never changes its own profile).
+- **The account goes with the profile.** The access belongs to one login (Settings → Account, 79.8). So these profiles pin that account, and "Automatic" never moves their chat to an account without the access.
+- **Every call of an Attacker chat stays in the log of 7.3, with its target.** It is the proof of what was tested, and on which system.
+
+**Open questions, each with a proposal.**
+
+1. Apply for Daybreak Blue now, on the owner's own account? Proposed: yes. It is the only tier open to one person, and it makes Security review stronger today.
+2. Daybreak Red, GPT-6 Cyber and Anthropic's tiers need an organization. Apply as a company? Proposed: later, when the score of 33.1 shows the attacker seat refusing or missing what a security model would find.
+3. A separate security review before each merge, or a part of 33.1? Proposed: a part of 33.1. Its safety angle (point 3) runs with the Security review profile, and its attacker with the Attacker profile.
+
+Sources, read on 30 Nov: [OpenAI Daybreak, Trusted Access for Cyber](https://help.openai.com/en/articles/20001258-openai-daybreak-trusted-access-for-cyber-overview), [OpenAI, GPT-5.5 and GPT-5.5-Cyber](https://openai.com/index/gpt-5-5-with-trusted-access-for-cyber/), [Help Net Security, Anthropic's Cyber Verification Program, 7 Oct 2026](https://www.helpnetsecurity.com/2026/10/07/anthropic-expands-cyber-verification-program/), [Anthropic, Project Glasswing](https://www.anthropic.com/glasswing). Anthropic's own announcement of the three tiers was not read.
 
 ### 103.4 Where the owner makes and picks one
 
@@ -10615,7 +10741,7 @@ A profile is applied when the agent's process starts, the way part 4 applies its
 | Model and effort | `--model`, `--effort` | `model` of `thread/start`, and `-c model_reasoning_effort` | `model` of the agent entry in `OPENCODE_CONFIG_CONTENT` (CONTRACTS-5.md 7.1) |
 | How often it asks | `--permission-mode` (`default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions` and others), as 81.6 maps Auto and Ask | `approvalPolicy`: `on-request`, `never`, or a granular one | `ask` or `allow` in the rules of the agent entry |
 | Plan first | `--permission-mode plan` | A read-only sandbox until the owner says yes | OpenCode's own `plan` agent |
-| Sandbox and network | No sandbox in Bastion (CONTRACTS-5.md 5.7, rule 6). Read only is `Edit` and `Write` on Deny, and the rules on `Bash` | Bastion's own sandbox `permissions.pitwall`: its folders "read" in place of "write", and `network.enabled` | No sandbox key found. Read only is `edit` on Deny |
+| Sandbox and network | No sandbox in Bastion (CONTRACTS-5.md 5.7, rule 6). Read only is `Edit` and `Write` on Deny, and the rules on `Bash` | Bastion's own sandbox `permissions.bastion`: its folders "read" in place of "write", and `network.enabled` | No sandbox key found. Read only is `edit` on Deny |
 | Built-in tools, and rules by prefix | `--allowedTools` and `--disallowedTools`, and `permissions` `allow`, `ask`, `deny` in `--settings`, for example `Bash(git push *)` on Ask. Deny wins, then Ask, then Allow | On or Off only, through its `features` (CONTRACTS-4.md 10.5). Commands ask through the sandbox and `approvalPolicy`. **No Ask for each built-in tool** | Rules `allow`, `ask`, `deny` with patterns, the last match wins (`bash` is `shell` in OpenCode's V2 config) |
 | Tools of the hub (every outside MCP server, `run_agent`, `device_run`) | The engine, the same for the three: Deny is not in `tools/list`, Ask is the engine's card, Allow runs (CONTRACTS-4.md 5.3 and 9) | The same | The same |
 | The agent's own MCP servers | `--mcp-config` with `--strict-mcp-config` keeps only the servers of the profile. Rules `mcp__<server>` or `mcp__<server>__<tool>`, with `*` after the server name | Off in Bastion (CONTRACTS-5.md 14). Codex itself has `enabled_tools`, `disabled_tools` and `tools.<tool>.approval_mode` for each server | Off in Bastion (CONTRACTS-5.md 14). OpenCode itself has rules on `<server>_<tool>`, with globs |
@@ -10671,7 +10797,7 @@ Sources: [Claude Code sub-agents](https://code.claude.com/docs/en/sub-agents), [
 
 ### 103.9 Status
 
-Idea only. Not started. Not in PLAN.md. What exists: the tool switches, the hub, the engine's card and the sub-agents editor of part 4, the model picker of part 5. Not merged: the default model (PR #120), Auto by default and "What each agent loads" (PR #129). No profile, no page and no check.
+Idea only. Not started. Not in PLAN.md. What exists: the tool switches, the hub, the engine's card and the sub-agents editor of part 4, the model picker of part 5. Not merged: the default model (PR #120), Auto by default and "What each agent loads" (PR #129). No profile, no page and no check. Added 30 Nov: the security profiles of 103.3.1, idea only.
 
 ## 105. Ask about a part of an answer: highlight it, and a small side chat answers next to it, with nothing sent in the chat (25 Nov)
 
@@ -10765,7 +10891,347 @@ Nothing else reaches the main chat. Several side chats can be open on one answer
 
 Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19.
 
-## 106. Still to do for this list
+## 107. Jarvis on the Mac: say "show me" and the app shows it, views of every list like Notion's databases, and a screen made on demand (30 Nov)
+
+Asked by the owner on 30 Nov, in a chat (note jv-1 in `notes/2026-11-30-owner-notes-jarvis.md`). In the owner's words:
+
+> When I'm on my computer, I should be able to control the app just like Jarvis, with Iron Man, where I can just talk and be like, okay, show me this, show me that [...] show me this page, show me this thing, show me the other workspace. And then we can just get the knowledge from my workspace. Maybe we can have views, you know, similar to Notion databases, with some Kanban board, calendars, tables, all those views inside the app. And then we can just tell the voice agent, okay, show me this and show me that, like what's the status for this, what's the status for that. And then it can just generate UI on demand.
+
+Idea only, no build. Not started. Not in PLAN.md.
+
+**What the owner asked, in three parts.**
+
+1. **Drive the app by voice, on the Mac.** "Show me this page", "show me the other workspace": the app goes there while the agent talks.
+2. **Views of the data, like Notion's databases.** The workspaces, chats, PRs, ideas and to-dos as a table, a board, a calendar, and the other layouts.
+3. **A screen made on demand.** "What's the status of this?" The agent answers out loud and puts the answer on the screen, as a view it builds for the question.
+
+**What exists today (30 Nov).** The voice agent runs on the iPhone only, through charlot (74.6, `engine/work/src/talk.rs`). Since 30 Nov charlot runs Bastion's own voice agent in place of ElevenLabs: Azure Speech hears and speaks, Claude Code with Haiku 5.5 thinks (part 23, `CONTRACTS-23.md`, PR #166). Its tools read and save, but none of them moves a screen: `save_idea`, `find_ideas`, `workspaces_status`, `save_feedback`, `web_search`, `list_todos`, `read_todo`, `add_todo`, `change_todo` (`talk_tools.rs`). The Mac app has no voice. It has the Sidebar, Home and the Notion layout (part 22), but no board, calendar or saved view. Section 5.2 plans a board of workspaces, 82.7 plans visuals made as data, and 94 plans web panels made by an agent.
+
+**The one idea that holds the three parts together: a view is data.** A view is a small JSON object: which list, which layout, which filter, sort and grouping, which fields. The owner makes one by hand, the agent makes one by voice, and both are drawn by the same SwiftUI code. So "show me the Bastion workspaces that wait on me, as a board by stage" is one call:
+
+```json
+{"collection": "workspaces", "layout": "board", "group": "stage",
+ "filter": {"project": "Bastion", "waits_on": "owner"}}
+```
+
+Navigation is the same call with no layout: `{"open": "workspace", "id": "..."}`. Nothing is drawn by a model and no code of the agent runs. This is how A2UI 1.0 works (107.1), and how 82.7 already plans its visuals.
+
+### 107.1 What the best do, and what we take
+
+Checked on 30 Nov, from the vendors' own pages where they exist.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Jarvis (Iron Man) | The bar the owner named: he talks, and the right thing is on the screen before the sentence ends. Jarvis speaks the short answer and shows the detail | Speak one or two sentences, show the rest. The screen moves while the agent talks, not after |
+| Notion database views ([help](https://www.notion.com/help/category/database-views/all), [dashboards, Mar 2026](https://alternativeto.net/news/2026/3/notion-introduces-dashboard-views-to-turn-any-database-into-a-customizable-control-center)) | One database, many views: Table, Board, Timeline, Calendar, List, Gallery, Chart, Feed, Map, Form, and since March 2026 Dashboards, which put several views on one page. Each view keeps its own filter, sort, grouping and shown fields. Notion Agent can build a dashboard | The model of views on one list, the layouts of 107.4, the dashboard as a page of views, and an agent that builds one |
+| A2UI 1.0 (Google, [Nov 2026](https://developers.googleblog.com/en/a2ui-1-0-generative-ui)) | The agent describes the screen as data, and each app draws it with its own components from a catalog it trusts. The agent can ask only for parts in the catalog. 1.0 adds calls both ways, so a picker can check a value on the spot. Renderers for the web, Flutter and Lynx, and inside MCP Apps | The catalog: the agent picks from our layouts and parts, the app draws them natively. Not the protocol itself: one app with one catalog does not need it (107.10) |
+| MCP Apps ([Jan 2026](https://blog.modelcontextprotocol.io/posts/2026-01-26-mcp-apps/)) | A tool declares an HTML page that the host shows in a sandboxed frame. In Claude, ChatGPT, VS Code, Cursor. Claude's own generative UI runs on it (one source) | Only as the rare fallback, through 94's panels, as 82.7 already says |
+| Gemini dynamic view ([Google Research, Nov 2025](https://research.google/blog/generative-ui-a-rich-custom-visual-interactive-user-experience-for-any-prompt/)) | Gemini writes the code of a new interactive page for each prompt. Google says it "can sometimes take a minute or more", with occasional mistakes | The warning: a page written as code is too slow for "show me", and looks like nothing else in the app. Data, not code |
+| Siri on macOS 27 ([MacRumors, Jun 2026](https://www.macrumors.com/2026/06/08/apple-unveils-siri-app/), [9to5Mac](https://9to5mac.com/2026/08/19/macos-27-new-siri-app-features/)) | Siri acts inside apps and sees what is on screen, through the App Intents that each app declares. A reviewer found it works only as far as apps adopt App Intents | Later: the same `show` as an App Intent, so "Siri, show my Bastion board" and Spotlight work too (107.9) |
+| GPT-Live in the ChatGPT desktop app (5.8.1) | A voice in front steers several Codex agents behind it | Shape B of 5.8.2: the voice agent answers and shows by itself, and asks Chief for work |
+
+### 107.2 What "show me" covers
+
+Each line is a sentence the owner says, what the app does, and the call. The agent speaks at most two sentences; the screen carries the rest.
+
+| The owner says | The app shows | The agent says | The call |
+|---|---|---|---|
+| "Show me the other workspace" | The workspace before this one, like ⌘-Tab | "Back on FitFight login." | `show {open: "back"}` |
+| "Show me FitFight" | The project's page | Nothing, or its name | `show {open: "project"}` |
+| "Show me the Settings, the Vault" | That page of Settings | Nothing | `show {open: "settings", page: "vault"}` |
+| "What's the status of the login PR?" | The PR's card: checks, review, what is left (35) | "Checks green, one comment open. Ready once you answer it." | `query` then `show {open: "pr"}` |
+| "What's waiting on me?" | "Needs you" (30) | "Three things. The first is FitFight's PR." | `show {open: "needs_you"}` |
+| "Show all my workspaces as a board" | A board, one column for each stage (35) | "Twelve workspaces, four wait on you." | `show {collection: "workspaces", layout: "board", group: "stage"}` |
+| "What did I ship this week?" | A calendar of merged PRs by day | "Nine PRs merged, most on Thursday." | `show {collection: "prs", layout: "calendar", date: "merged_at", filter: {state: "merged"}}` |
+| "Which account is almost out?" | The usage chart of 36 and 37 | "Account B, 88% of its week. It resets Tuesday." | `show {collection: "usage", layout: "chart"}` |
+| "My ideas about voice" | Ideas (19), searched | "Six ideas, the last from Thursday." | `show {collection: "ideas", layout: "list", search: "voice"}` |
+| "Open the second one" | The second item on screen | Nothing | `show {open: "item", index: 2}` |
+| "Group it by project" / "Only Bastion" | The same view, changed | Nothing | `show` with the view changed |
+| "Keep this view" | The view saved under a name the agent proposes | "Saved as 'Waiting on me'." | `save_view` |
+| "Go back" / "Close that" | Back, or the view closes | Nothing | `show {open: "back"}` / `show {close: true}` |
+
+**"This" and "that" work** because the agent knows what is on the screen. With each turn the app sends what it shows: the page, the open item, the view, and the visible items in order. With the own voice agent of part 23 this is one more line in Haiku's context; with ElevenLabs it was a "contextual update". Jev reads the same list (107.6).
+
+### 107.3 The lists the views read
+
+A view reads one list. Each list is something the engine already has. The fields are the ones a view can filter, sort, group or place on a date. A list appears when its part is built, not before.
+
+| List | Where it comes from | Fields for a view |
+|---|---|---|
+| Workspaces | The engine's own table | Project, stage and who it waits on (35), branch, PR, checks, machine, last activity, created |
+| Chats | The engine's own table | Workspace, agent, model, state, waits on the owner, tokens, last message |
+| PRs | GitHub, through the engine (82.6) | Project, state, checks, review, opened at, merged at |
+| Needs you | Section 30 | Kind (test, decision, task), workspace, waited since |
+| Ideas | Section 19, table `idea` | State, source (voice, typed, shared), created |
+| To-dos | Each project's `docs/TODO.md` (`talk_todos.rs`) | Project, section, date in the title |
+| Talks | The talks of the voice agent (74.6) | Started, length, ideas saved |
+| Usage | Sections 36 and 37 | Account, agent, workspace, day, tokens, dollars, % of the week |
+| Machines | Section 78 | Machine, CPU, memory, what runs |
+
+### 107.4 The layouts
+
+| Layout | What it is for | Taken from Notion |
+|---|---|---|
+| Table | Every field, sortable columns | Table |
+| Board | Cards in columns by one field: workspaces by stage, PRs by state. Read only in version 1 (107.10) | Board |
+| List | One line each, for the voice "show me my ideas" | List |
+| Calendar | Items by day on a month or a week: merged PRs, talks, habits that run (15) | Calendar |
+| Timeline | Bars from start to end: workspaces from created to merged | Timeline |
+| Gallery | Cards with a picture: screenshots of pages to test (30.4), the visuals of 82.7 | Gallery |
+| Chart | Bars, lines, a donut, from the numbers of a list: usage, tokens, PRs per day | Chart |
+| Dashboard | Several views on one page, each in a tile | Dashboards (Mar 2026) |
+
+**A view made on demand adds the parts of 82.7:** a number in a tile, a short text, a diagram, steps, before and after. With the eight layouts, that is the whole catalog. The engine checks every view against its schema and refuses one that does not match, with the reason, so the agent fixes its call.
+
+### 107.5 How a talk on the Mac works
+
+- **The Mac gets the voice agent.** The same agent as the iPhone's, with the same talks, kept on the 14 (74.6). Charlot runs the talk (part 23); the Mac is only mic, speaker and screen, like the phone.
+- **Starting a talk.** Hold a key to talk (right ⌥ by default, a setting), or click the mic in the window's toolbar. A double press opens a conversation that stays open until the owner says "thanks" or stays quiet for 30 seconds. No wake word in version 1 (107.10).
+- **Where the screen moves.** `show` acts on the device that started the talk. The talk already carries its device, so the engine sends the call to that app, and the app answers "shown" or the reason it could not. On the iPhone the same call opens the same view, drawn for the small screen.
+- **Two new tools, one changed.**
+
+  | Tool | What it does | Runs on |
+  |---|---|---|
+  | `show(view)` | Opens a page, an item, or a view from 107.3 and 107.4 | The app that started the talk |
+  | `query(view)` | Reads the rows of a view as short text, for the agent to answer from | The host |
+  | `save_view(name)` | Saves the view on screen, in the Sidebar | The host |
+  | `workspaces_status` | Stays, for the iPhone with the screen locked | The host |
+
+  The catalog (the lists, their fields, the layouts) goes in the agent's prompt, so the agent needs no tool to learn it.
+- **The model is the slow part.** Haiku through Claude Code gives its first sentence 1.07 s after it starts (median, 27 Nov), and the voice bench heard the first sound 2.66 s after the owner stopped. A `show` that waits for Haiku moves the screen as late as that. Jev can pick the screen in a fraction of that time (107.6). Once the call is made, the view is drawn by plain code from the engine's data: no model call, no wait.
+- **Questions that need thinking** ("why were my builds slow this week?") go to a Claude Code run on the host, as `web_search` does today, and later to Chief (74.3). The agent says "On it", the owner keeps talking, and the view opens when the answer comes, as a dashboard of 107.4.
+- **Live, not a picture.** A view is a question, not a copy of the answer. The engine pushes each change, as it does for the app's own screens, so a board moves when a PR is merged.
+
+### 107.6 Jev for the fast part, and the research still to do
+
+Added by the owner on 30 Nov (note jv-2): more research is needed, and Jev may do the fast part, because the model behind the voice can be slow to answer and Jev is very fast.
+
+**Jev in one line.** A decision model from TypeSafe AI ("System One", Sep 2026), described in full in section 86.1 (held by the workspace `jev-router-model-auto`, not merged). It writes no text. It answers typed questions, each with a confidence: `choice` (one option of a list), `score`, `noul` (yes or no) and `box`. Several questions go in one call and are answered in parallel. It is called through OpenRouter's Decisions API (`typesafe/jev-1.14`), with no TypeSafe account.
+
+**Measured on 30 Nov,** on the first step only: 156 spoken sentences (plain, French, and 34 hard ones with rambles and self-corrections), two questions in one call: the intent (show, request, question, chat) and which of 20 pages. Two runs each, through OpenRouter. The bench and its raw data are in `prague-v1/.context/router-bench/`, not in the repo.
+
+| Model | Right | Median | 95th percentile | For 1,000 calls |
+|---|---|---|---|---|
+| Jev 1.14 | 97.4% | 180 ms | 239 ms | $0.044 |
+| The best other decision models (Perplexity Decider 1.2, Liquid D1.2 Ultra) | 100% | 261 to 271 ms | 311 to 525 ms | $0.014 to $0.023 |
+| Claude Haiku 5.5, as an LLM | 100% | 859 ms | 1,155 ms | $0.093 |
+
+So a decision model picks the page 3 to 5 times faster than Haiku. Jev is the fastest, and two others were right every time for 80 ms more. Which one to keep is research item 1.
+
+**What Jev would decide, while Haiku talks.** Every field of a view is a closed list (107.3, 107.4), so a view is a set of `choice` questions. The ones that do not depend on each other go in one call; the detail comes in a next call (107.6.1):
+
+| Question to Jev | Kind | Options |
+|---|---|---|
+| Is this a "show me"? | `noul` | |
+| Which page, or which list? | `choice` | The pages of the app, the lists of 107.3, the saved views |
+| Which item? | `choice` | The workspaces, projects and PRs by name, and the items on screen ("the second one") |
+| Which layout? Grouped by what? Filtered on what? | `choice` | The layouts of 107.4, the fields of the list |
+
+- **The split.** Jev moves the screen. Haiku only speaks, and corrects the screen when it disagrees. Plain code turns Jev's answers into the view's JSON: "Jev judges, code acts", as the pi router of 86.1 does.
+- **A low confidence goes to Haiku.** Under a threshold (to set in the test), Jev's answer is dropped and Haiku's `show` decides, as in 107.5.
+- **Earlier still.** Azure Speech gives the words while the owner is still talking. Jev on those partial words could move the screen before he stops. To test: a wrong early screen may be worse than a late right one.
+- **The pause.** Jev's `noul` may also answer "is he done talking?" faster than the Haiku call of 27 Nov (18 of 20 right, a decision in 1.0 to 1.2 s).
+- **The cost of privacy.** The words leave charlot for TypeSafe's servers in the United States, with no zero-retention option (86.1). Only the sentence and the names of the options go, never a chat or a file.
+
+**Research still to do, before any design is final.**
+
+1. **The decision model, measured from charlot.** The first step is measured (the table above, from the 16). Still to do: the same from charlot, the next steps of 107.6.1 (which workspace among about 20 names, which chat), Jev against the two models that were right every time, and the confidence threshold.
+2. **Flat or step by step.** The same sentences with one call that holds every leaf (pages, workspaces, chats) against two or three steps (107.6.1): the time and the right answers.
+3. **Jev against Haiku and a local model.** The same sentences through Haiku's `show`, and through a small local model on charlot (74.7). Jev wins only if it is faster and as right.
+4. **Partial words.** How early Azure Speech's partial words are good enough for Jev, and how often an early screen is wrong.
+5. **What others do for voice that drives an app,** in more depth than 107.1: how Siri on macOS 27 picks an App Intent and how fast, how Notion Agent builds a dashboard, A2UI 1.0's catalogs and its calls both ways, and how ChatGPT's voice steers its desktop app.
+6. **The Mac's audio.** Echo cancellation when the Mac speaks on its speakers, not headphones, so the agent does not hear itself.
+
+#### 107.6.1 Step by step: the category first, then the detail (30 Nov)
+
+Asked by the owner on 30 Nov (note jv-3): "Do we give all the context of every single workspace and conversation inside it? You know, maybe you can do kind of like a discovery tool where it goes like maybe in one, and then it goes in another one."
+
+**Yes, and it is the better way.** Jev never gets what a workspace or a chat contains. At each step it gets the sentence, what is on screen, and only the names of the next level, with one short line each. Plain code owns the map of the app; Jev only picks a branch at each fork.
+
+**The map.** Each place lists what is under it, built by the engine from its own data:
+
+| Step | The options Jev sees | About how many |
+|---|---|---|
+| 1. What and where | The intent (show, request, question, chat) and the place: the pages, the lists of 107.3, the saved views | 4, and about 25 |
+| 2. Which one | Only the items of the place picked in step 1. A workspace is one line: its name, project, branch, last PR title and stage. Or the tabs of Settings, or the titles of the ideas | About 20 workspaces |
+| 3. Inside it | Only what is in the item picked: the chats of that workspace by title, its terminals, its PR | A few to 20 |
+
+**One sentence, step by step.** "Show me the payments chat in FitFight":
+
+1. Call 1: intent `show`, place "a workspace".
+2. Call 2: the 20 workspace lines → "FitFight payments". The window opens the workspace now.
+3. Call 3: that workspace's chats → "Stripe webhook". The chat opens.
+
+Three steps at Jev's median are about 0.6 s, under Haiku's 0.86 s for one answer. The walk stops when the sentence asks for no more: "show me FitFight" ends at step 2.
+
+**Why not everything in one call.**
+
+- **Size.** Jev's fast mode ends at about 32,000 bytes of text. Past that, it runs in a long-context mode that is slower and less accurate (OpenRouter's Jev page). Every chat of every workspace is far more; the names of one level are about 2 KB.
+- **Right answers.** A choice among 20 workspace names should be easier than among hundreds of mixed pages, workspaces and chats. Research item 2 checks it.
+- **Privacy.** Only names leave charlot, never what a chat says.
+
+**When it is not sure.** Jev gives a probability for each option.
+
+- One option clearly ahead: the window moves.
+- Two close, for example FitFight login and FitFight payments: both show side by side, and the agent asks "Login or payments?". The answer is one more call, with those two options only.
+- Nothing good at step 1: Haiku decides, as in 107.5.
+
+**Faster still, to test.** Step 2 can start at the same time as step 1, on a guess: the place most sentences go to (the workspaces), or the one on screen. When step 1 agrees, step 2's answer is already there; when it does not, it is dropped. A call costs about $0.00004, so a wasted guess costs nothing that matters.
+
+**What stays with Haiku.** Jev picks among names that exist. It does not write a filter from free words ("PRs merged since Thursday") or answer "why". Those stay with Haiku (107.5) or Chief (74.3).
+
+#### 107.6.2 The demo, and what it measured (30 Nov)
+
+Asked by the owner on 30 Nov (note jv-4): "let's do it make me the full demo". Built in testing-ui at `/jarvis` (`npm run jarvis`, README "Jarvis"), not in the app. Its routes spend the owner's OpenRouter and Azure credit, so they listen on 127.0.0.1 only and answer only to their own page. It has the whole of 107: the Mac window with its Sidebar, the eight layouts of 107.4 drawn from a view's JSON, saved views, a workspace with its chats, terminals, changes and checks, a page made on demand, the ears and the voice of part 23 (Azure Speech) with "hold right ⌥" and a conversation mode, and a panel that shows every step with its choice, its confidence and its time. The data is made up, dated from today.
+
+**The test of 107.11, typed, from Home, Jev 1.14, bar at 70%:**
+
+| Way | Right | Median time to the screen | Handed to Haiku |
+|---|---|---|---|
+| Steps (107.6.1) | 16 of 16 | 549 ms | 2 |
+| One call, 145 places | 15 of 16 | 249 ms | 4 |
+
+- **One call is twice as fast for a place,** and as right: a page, a workspace, a chat inside it. It misses filters: "the FitFight workspaces on a board" lost "FitFight", because one call has no question for it.
+- **Steps are needed for a view:** the list, then the layout, then the grouping and the filters asked together (7 questions in one call). 3 calls of about 180 ms each.
+- **So the next design is both:** one call for the place, and a second call for the filters only when the place is a list. To build and measure.
+- **Haiku saves the unsure ones,** at about 1 s: "the settings copy chat in Strava" (the word "settings" pulls toward the Settings page), "what's waiting on me", "group it by project".
+- **By voice, end to end** (a spoken clip as the mic): the screen moved 571 ms after Azure gave the words, and the spoken answer started at 2.2 s. The answer is the slow part now: Haiku's line (about 1 s) and Azure's voice (about 0.7 s).
+- **Cost:** a step is about $0.00005; a turn with Haiku's line about $0.0004.
+
+### 107.7 Saved views
+
+- **Where they show:** in the Sidebar under "Views" (part 22), in the order the owner drags them. A view of one project shows inside that project.
+- **Made by hand too.** A "New view" button opens the same view with menus for the list, the layout, the filter, the sort and the grouping, as in Notion. What the owner sets by hand and what he says give the same JSON.
+- **Kept on the 14,** in a table `view` (name, the view's JSON, project or none, made by voice or by hand, created), with a migration taken at build time. Never in the app (the owner's rule of 27 Nov).
+- **A view made by voice and not saved** stays in the back history of the window, so "go back" finds it.
+
+### 107.8 Safety
+
+- `show`, `query` and `save_view` only read, or save a view. Every action by voice ("merge it", "tell FitFight to fix this") stays with 74.3 and Chief, with the spoken yes of 5.8.3.
+- The Mac speaks out loud. A view never shows a secret: the Vault's values stay hidden, and every text passes through the masking of logs (`logs::redact`).
+- The mic shows macOS's orange dot while open. The conversation mode closes when the Mac locks.
+
+### 107.9 What comes after version 1
+
+- **Siri and Spotlight.** `show` as an App Intent: "Siri, show my Bastion board" and Spotlight work with no new tool (107.1).
+- **The board changes things.** Drag a card to another column, and the stage changes, as 5.2 plans for the board of workspaces.
+- **Chief makes dashboards.** "Make me a morning page": Chief builds a dashboard from several views and saves it (5, 15).
+- **Views in 94's panels.** A panel can ask for a view by its JSON, so a person's own screen reuses our layouts.
+
+### 107.10 Left out, and why
+
+- **A wake word ("Hey Bastion") that listens all the time.** False starts in calls and meetings, the mic always on, and battery on the 16. Hold a key and the conversation mode first. Add it if the owner misses it after a week.
+- **A screen written as code by the model** (Gemini's dynamic view). Up to a minute per screen, code of the agent running in the app, and a look that is not the app's. The catalog of 107.4 instead, with 94's panels as the rare fallback.
+- **The A2UI protocol itself.** It is for an agent that draws in apps it does not know. Here one app draws its own catalog, so our small JSON does the same with nothing to follow. Take it if a view must show in another app (Claude, ChatGPT).
+- **Map, Form and Feed.** No list has places. A form is the "ask the owner" of 56.4 and 82. A feed is the PR feed of section 8.
+- **Editing in a view in version 1.** Read only first, so a misheard word changes nothing.
+
+### 107.11 First test, before any code
+
+In testing-ui (the web reference), with no change to the engine: the voice agent with one tool `show`, and the board, the list, the calendar and the chart drawn in React from testing-ui's sample data. The owner says the 13 sentences of 107.2, in his own words, each two times.
+
+- **Pass:** the right screen 24 times out of 26 or better, and the screen moves within 1.5 s of the end of his sentence.
+- **Two brains, same sentences:** Haiku's `show` and Jev's choices (107.6), each timed from the end of the sentence to the screen. Keep Jev if it is faster and right as often.
+- **Also learn:** which sentences he says that 107.2 does not have. They become the next lines of the table.
+
+### 107.12 Open questions, each with a proposal
+
+1. The Mac first, or the Mac and the iPhone together? **Proposal:** the Mac first, as he asked ("when I'm on my computer"). The views are drawn in BastionKit, so the iPhone gets them with little more work.
+2. How does a talk start on the Mac? **Proposal:** hold right ⌥, a double press for the conversation mode, no wake word (107.10).
+3. One voice agent for the Mac and the iPhone, or two? **Proposal:** one, with one list of talks on the 14. `show` acts only where there is a screen.
+4. Saved views for one project, or for all? **Proposal:** both, as 94's panels: in a project, or for every project.
+5. Does a view made by voice stay after the talk? **Proposal:** in the back history only, until he says "keep this".
+6. Can the board move a workspace to another stage in version 1? **Proposal:** no, read only (107.10). Dragging comes with 5.2's board.
+7. Jev for picking the screen, with the owner's words sent to TypeSafe? **Proposal:** yes in the first test, then keep it only if the research of 107.6 says it is faster and as right.
+
+### 107.13 What it points at
+
+5.2 (the board), 5.8 and 5.8.3 (voice for Chief, answers made for the ear), 8, 14, 15, 19, 30, 30.4, 35, 36, 37, 56.4, 73, 74.3, 74.6, 74.7, 78, 82, 82.6, 82.7, 83, 86 and 86.1 (Jev, not merged), 94, part 22 (`CONTRACTS-22.md`, the Sidebar and the Notion layout) and part 23 (`CONTRACTS-23.md`, the own voice agent, PR #166).
+
+## 112. More agents: Antigravity for Gemini 4 Neon, Grok Build (once Cursor), xAI's `grok`, Pi, and every harness, model and provider after them (1 Dec)
+
+Asked by the owner on 1 Dec, by voice (`notes/2026-12-01-owner-notes-more-agents.md`, ma-1 and ma-2):
+
+> we need to build the neon thing toway with antigravity [...] we need to start working with a Grok build. And, uh, Antigravity for Google Neon. You can do Antigravity today. The goal is that you just add to do the things that we're going to do, implement more harness or models or providers or whatever.
+
+**What the owner wants.** One list of every agent, model and provider that Bastion should run, in order. Antigravity comes first, today, so that he can use Gemini 4 Neon in Bastion tonight.
+
+**The one fact that makes this cheap.** Every agent below speaks ACP, the Agent Client Protocol. Bastion already runs any ACP agent: "Add an agent" in the Agents sheet (CONTRACTS-5.md 18.4), kind ACP, and its command. The engine does the handshake, the model and effort pickers (from the agent's config options), approvals, interrupt, resume and the hub (CONTRACTS-5.md 7 to 9). So a new agent costs no code to try. Code is only for what the first live chat shows broken, and for a built-in entry with its install and login lines.
+
+### 112.1 What each one is (checked 1 Dec)
+
+| Agent | What it is | How Bastion runs it | Order |
+|---|---|---|---|
+| **Antigravity** (`agy`), for **Gemini 4 Neon** | Google's agent platform: desktop app, CLI and SDK. It replaced Gemini CLI for subscribers on 18 June. Gemini 4 Neon came out 18 Nov: #1 on the Artificial Analysis Coding Agent Index (58.6), $3 and $15 per million tokens, 1M context, just behind Opus 5.5 on Terminal-bench 4.1. Neon needs Google AI Pro or Ultra, or a Gemini API key | `agy acp`: official, ACP version 1, sends `authMethods`, loads and resumes sessions, a model picker and a thinking level picker | **1. Today (112.2)** |
+| **Grok Build**, once **Cursor** | SpaceX bought Cursor (closed in August). This week the Cursor desktop app became Grok Build; @Cursor in Slack and GitHub becomes @Build on 7 Dec. Its CLI is still `agent` (old name `cursor-agent`), and it still runs models of Anthropic, Google and others | `agent acp`: official. Modes agent, plan and ask. Approvals by `session/request_permission`. No usage report (no context meter) and no `session/list` yet. Installed on the 16 (`~/.local/bin/agent`), not on the 14 | **2. Next (112.3)** |
+| **xAI's `grok`** (the first "Grok Build") | xAI's own terminal agent in Rust, open source (Apache-2.0), on Grok 4.6 by default, up to 8 subagents | ACP, in Zed's registry. The command (`grok agent stdio`) is in one blog only: to check | 3. When asked |
+| **Pi** (pi.dev, Mario Zechner) | A minimal harness: 4 tools, a prompt under 1,000 tokens, no MCP, no subagents, no plan mode, **no approvals**. Everything else is a TypeScript extension that the owner writes or installs | Community adapter `npx pi-acp` (Zed's registry) | 4. Not now (112.5) |
+| **Cursor SDK** (`@cursor/sdk`, `cursor-sdk`) | A TypeScript and Python library around the same agent, in beta since 29 April | Not needed: `agent acp` gives Bastion the same agent | Not now |
+| **Neon through OpenCode** | OpenCode's Google provider with a Gemini API key, paid per token | Works today with no code: OpenCode is built in | Fallback of 112.2 |
+
+### 112.2 Antigravity today: the plan
+
+The goal: Gemini 4 Neon in a Bastion chat on the 14, from the Mac and the iPhone, tonight.
+
+| Step | Who | What | Time |
+|---|---|---|---|
+| 1 | Assistant | Install `agy` on the 14: `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (to `~/.local/bin/agy`, beside `claude`; else `agent_paths.antigravity` of 3.4 names it) | 5 min |
+| 2 | Owner | Log in once on the 14: a Bastion terminal there, `agy acp --login`, open the link on any device, paste the code back. The login goes to the Keychain of the 14, where Claude Code's already works | 2 min |
+| 3 | Assistant | Add the entry on the 14 with no code: name "Antigravity", kind ACP, command `agy acp` (Agents sheet, 18.4) | 2 min |
+| 4 | Assistant | A live check in a test workspace of the 14: the model list shows Neon and the effort list its levels; a prompt; an edit card and a command card; interrupt; a restart of the engine and a resume; one tool of the hub; a picture. Every line is in the journal: the good ones become recordings | 45 min |
+| 5 | Assistant | Fix only what step 4 shows broken, with a test from its recording. Likely: the login hint (`login_hint` is always empty today, so the login tab says nothing useful), and any frame of `agy` that the ACP decoder reads as `raw` | 0 to 3 h |
+| 6 | Assistant | Make it built in, so every host has it: a fourth row in `BUILT_IN` (`engine/store/src/agents.rs`) and in `AgentKinds` (Swift) with its install line; `open_agent_login` types `agy acp --login`; CONTRACTS-5.md 3.2, 3.5 and 18.6 get one row each, and test `e56_` its fourth built-in ID (an amendment of the lead) | 1 h |
+| 7 | Assistant, after the owner's yes | Full gate, PR to `develop`, merge, `develop` to `main`: release `vN` and TestFlight build by themselves. The 14 installs `vN` by hand while the repo is private; the Mac app by `deploy/build-app.sh` | 1 h |
+
+Steps 1 to 4 already give Neon in Bastion, with no code. Steps 5 to 7 make it right for every host.
+
+**The terms (read 1 Dec on antigravity.google/terms, section 6).** Allowed: "running the unmodified Antigravity harness through its supported interfaces", "such as wrapping it with a third-party UI (e.g., via agent client protocol)". Not allowed: using it "directly within third-party software [...] outside the official Antigravity runtime", or as "a raw model proxy for an external agent loop". A maintainer added on 12 Nov (issue #1493 of `google-antigravity/antigravity-cli`): a custom ACP UI is fine when a human drives the session; prompts that a third-party harness generates, on a personal login, are not, "even for a personal, single-account, non-commercial setup". So, on the owner's Google login, an Antigravity chat is driven by the owner only: Chief, habits and other agents do not send it prompts. For automation: a Gemini API key, which the FAQ names for that case.
+
+### 112.3 Grok Build (the CLI that was Cursor's): next
+
+1. Install on the 14: `curl https://cursor.com/install -fsS | bash`, then `agent login`.
+2. The same steps 3 to 7 as 112.2, with the command `agent acp`.
+3. To check in the live chat: that the model list holds the models of every vendor that the owner's plan has, and how the modes agent, plan and ask show (a config option of its own, or nothing).
+4. Watch the name: SpaceX may rename the CLI to `grok` or `build`. The entry's command is one field to change.
+
+### 112.4 xAI's `grok`: when asked
+
+The same path as 112.3 with its own command, once the ACP command is read in xAI's docs. It needs a SuperGrok or X Premium Plus plan, or an xAI API key.
+
+### 112.5 Pi, and why not now
+
+| | Pi | OpenCode |
+|---|---|---|
+| The idea | The smallest agent that works; the owner builds the rest | A full product, like Claude Code, open source, any model |
+| Built in | 4 tools (read, write, edit, bash) | Plan and Build agents, subagents, MCP, LSP, approvals, a server with a TUI, a desktop app and a web client |
+| Context | Under 1,000 tokens of prompt and tools: the owner sees all that the model sees | A larger prompt and many tools |
+| Approvals | None by design | Yes (Bastion sets `ask`, 7.1) |
+| Extending | TypeScript extensions, hot reload, a package list on pi.dev | Plugins and config |
+| Logins | Subscriptions by `/login` (Claude, ChatGPT, Copilot and more) and API keys | 75+ providers by API key, and its own gateway |
+| Who picks it | People who want to own their harness and keep the context small, or build their own bot on it | People who want it to work out of the box, with any model |
+
+The choice is mostly the idea and the features, not a better model: the same model runs in both. A harness does change results, but no head-to-head benchmark of the two was found.
+
+**For Bastion, not now.** OpenCode already fills "any model". In a Bastion chat, Pi would show no approval card (it asks for nothing), and `pi-acp` does not pass MCP servers to Pi, so the hub's tools would be missing. Its subscription logins also run into the same terms as 112.2, from the other side.
+
+### 112.6 Rules for every new agent
+
+1. **Try it first as a plain ACP entry**, with no code (112.2 steps 1 to 4).
+2. **Built in only when the owner uses it daily.** A built-in entry has an install line, a login line, a tested version and recordings.
+3. **Read the terms of the plan** before a subscription login runs in Bastion, and say in the agent's row who may send it prompts: the owner only, or also Chief and habits.
+4. **One row of the TODO list per agent**, in 112.1, with its order.
+
+### 112.7 Open questions, each with a proposal
+
+1. **Which login for Antigravity.** Proposal: the owner's Google AI Pro or Ultra plan for chats that he types; a Gemini API key later for Chief and habits.
+2. **Built in today, or added by hand first.** Proposal: by hand for the live check (steps 1 to 4), built in with the fixes in the same PR (steps 5 and 6).
+3. **The default model of an Antigravity chat.** Proposal: none set by Bastion; the agent's own default, which is Neon on a plan that has it.
+
+### 112.8 Status
+
+112.2 built and deployed on 1 Dec (commit c7da624e on the 14, branch `seoul/google-neon-grok-pi`): `agy` 1.5.21 installed on the 14, Antigravity the fourth built-in agent, "Log in…" types `agy acp --login`, `bastion chat new --agent`. Checked live on the 14 with no login: the handshake answers ACP 1 with resume and pictures, and a chat says "Antigravity is not logged in." with its Log in button. Still to check once the owner is logged in: a turn, the model and effort lists, approvals, interrupt, resume, the hub. The rest is idea only, not in PLAN.md. 112 points at 1, 4, 20, 22, 103 and CONTRACTS-5.md 3, 7, 13, 14, 15 and 18. 107 to 111 are held by other workspaces, so it took 112.
+
+## 108. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -10779,7 +11245,7 @@ Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 
 - Idea added 22 Nov, idea only and not started: 69, a chat with no project. It is not in PLAN.md. It points at 19 and at 68. "Still to do for this list" moved from 69 to 70.
 - Idea added 22 Nov, idea only and not started: 70, one profile of how the owner builds, applied to every new project. Not in PLAN.md. 70 points at 27, 28.6 and 32. One sentence in 28.6 and one in 32 point at 70. "Still to do for this list" moved from 70 to 71.
 - Idea added 22 Nov, idea only and not started: 72, choose the stack of a new project by seeing it, a lesson on the one picked, and a map of the app. Not in PLAN.md. 71 is taken by PR #92, not merged yet. 72 points at 16, 28, 28.6, 30.4, 32, 38, 41, 44, 56 and 70. One sentence in 28.6 and one in 44 point at 72. "Still to do for this list" moved from 71 to 73.
-- Idea added 22 Nov, idea only and not started: 76, the iOS Simulator streamed inside Pitwall, driven by touch and keys from the Mac and the iPhone. Not in PLAN.md. 76 points at 3.1, 3.6, 42.4.1, 42.4.2, 52.3 and 57.2, and at PLAN.md B14. One sentence in 42.4.2 and one in 57.2 point at 76. "Still to do for this list" moved from 76 to 77.
+- Idea added 22 Nov, idea only and not started: 76, the iOS Simulator streamed inside Bastion, driven by touch and keys from the Mac and the iPhone. Not in PLAN.md. 76 points at 3.1, 3.6, 42.4.1, 42.4.2, 52.3 and 57.2, and at PLAN.md B14. One sentence in 42.4.2 and one in 57.2 point at 76. "Still to do for this list" moved from 76 to 77.
 - Idea added 22 Nov, idea only and not started: 77, Bastion in a web browser, with a passkey login and no app to install. Not in PLAN.md. 77 points at 3.5, 38.2, 38.3, 38.5 and 57.1, at PLAN.md part 7 and part 8, and at ARCHITECTURE.md 5.2, 6, 10 and 11. One sentence in 3.5 and one in 38.2 point at 77. "Still to do for this list" moved from 77 to 78.
 - Idea added 22 Nov, idea only and not started: 78, an Activity page for each machine: memory, CPU and energy by project and by workspace, every build and test that runs, in plain words. Not in PLAN.md. 78 points at 3.1, 3.6, 5.2, 17.2, 41, 75 and 79. One sentence in 5.2, one in 17.2 and one in 41.10 point at 78, and section 79 points at it twice.
 - Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
@@ -10802,3 +11268,6 @@ Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 
 - Idea added 25 Nov, idea only and not started: 105, ask about a part of an answer: the owner highlights words in an answer, and a small side chat answers next to them, from a fork of the chat with no tools, with nothing sent in the chat. Not in PLAN.md. 103 is PR #130 and 104 was this list, so it took 105. 105 points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19. One sentence in 82.4 points at 105. "Still to do for this list" moved from 104 to 106.
 - Idea added 22 Nov, agreed and built 22 to 23 Nov (part 12, PR #129): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6.
 - Idea added 25 Nov, idea only and not started: 33.1, an adversarial review of every workspace by the other vendor, by the same model with an attacker's prompt, or both, in a fresh context, with proof for each finding, three rounds, then "Needs you". It reopens decision 3 of 52.6 and proposes "observe" by default for 2 weeks, then the score decides per project. Not in PLAN.md. A subsection of 33, so no new number. 33.1 points at 7.2, 8, 20, 23, 30, 49 C, 52, 52.1, 52.3, 52.4, 96, 99 and 101.3. One sentence after the table of 52.6 points at 33.1.
+- Idea added 30 Nov, idea only and not started: 103.3.1, security profiles that Bastion proposes, Security review and Attacker, each recommending the vendor's security model where the account has access (OpenAI's Daybreak Blue and Red with GPT-6 Cyber, Anthropic's Cyber Verification Program), with a fallback said on the chip, targets named in the profile, and the account pinned. Not in PLAN.md. A subsection of 103, so no new number. Two rows in the table of 103.3 and one sentence in 33.1, point 2, point at it.
+- Idea added 30 Nov, idea only and not started: 107, Jarvis on the Mac: the voice agent drives the app ("show me the other workspace"), every list of the engine gets views like Notion's databases (table, board, list, calendar, timeline, gallery, chart, dashboard), and the agent makes a view on demand as JSON from that catalog, drawn by SwiftUI. Not in PLAN.md. 106 was this list, and no workspace or branch holds 107 (scanned on 30 Nov), so it took 107. 107 points at 5.2, 5.8, 5.8.3, 8, 14, 15, 19, 30, 30.4, 35, 36, 37, 56.4, 73, 74.3, 74.6, 78, 82, 82.6, 82.7, 83 and 94, and at CONTRACTS-22.md. One sentence in 5.8 and one in 74.3 point at 107. "Still to do for this list" moved from 106 to 108. The same day, 107.6 added Jev (86.1) for the fast choice of the screen, and the research still to do (note jv-2); then the bench of 30 Nov and 107.6.1, the choice made step by step, the category first and then the detail (note jv-3). Then 107.6.2, the demo at testing-ui `/jarvis` and its measures (note jv-4).
+- Idea added 1 Dec, from the owner's voice messages ma-1 and ma-2: 112, more agents. Antigravity for Gemini 4 Neon is planned and built the same day (112.2); Grok Build, the CLI that was Cursor's, comes next (112.3); xAI's `grok` when asked; Pi not now (112.5). Not in PLAN.md. 107 to 111 are held by other workspaces (auckland-v2, jarvis-voice-control-app, openrouter-api-analyze, prague-v1, valencia, workspaces-overflowing), so it took 112. "Still to do for this list" is at 108, where 107 moved it.

@@ -4,11 +4,11 @@
 //! CONTRACTS-7.md section 14, of CONTRACTS-8.md section 12, of
 //! CONTRACTS-9.md section 5, of CONTRACTS-10.md section 1 and of
 //! CONTRACTS-13.md section 1. Code never writes one of these numbers a
-//! second time. The Swift copy is `Limits.swift` in PitwallKit.
+//! second time. The Swift copy is `Limits.swift` in BastionKit.
 
 use std::time::Duration;
 
-pub use pitwall_protocol::frame::{HEADER_LEN, MAX_MESSAGE_FRAME, MAX_TERMINAL_FRAME, MAX_TERMINAL_PAYLOAD};
+pub use bastion_protocol::frame::{HEADER_LEN, MAX_MESSAGE_FRAME, MAX_TERMINAL_FRAME, MAX_TERMINAL_PAYLOAD};
 
 /// A viewer that is at most this far behind gets the exact bytes (32 MiB).
 /// Farther behind, it gets a snapshot.
@@ -47,7 +47,7 @@ pub const LOG_DAY_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
 /// Size of one segment file of a terminal log (8 MiB).
 pub const LOG_SEGMENT_BYTES: u64 = 8 * 1024 * 1024;
 
-/// At a start, `pitwalld.log` or `keeper.log` larger than this (512 MiB)
+/// At a start, `bastiond.log` or `keeper.log` larger than this (512 MiB)
 /// moves to `.log.1`, in place of the older one.
 pub const ENGINE_LOG_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -103,7 +103,7 @@ pub const KEYBOARD_STACK_MAX: usize = 16;
 /// The pong of the wake probe must arrive this soon (client side).
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// `pitwall doctor` warns below this much free disk space (30 GB).
+/// `bastion doctor` warns below this much free disk space (30 GB).
 pub const DISK_LOW_BYTES: u64 = 30_000_000_000;
 
 /// The port of the stable engine on a host, and of the test engine.
@@ -144,7 +144,7 @@ pub const COPY_FILES_MAX: usize = 1_000;
 /// One file of the copy list (10 MiB). A bigger one is left out.
 pub const COPY_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
-/// The project file `pitwall.json`.
+/// The project file `bastion.json`.
 pub const PROJECT_FILE_MAX_BYTES: u64 = 65_536;
 
 /// Folder tokens that an engine keeps in memory.
@@ -420,7 +420,7 @@ pub const LOST_LIST_BYTES: usize = 393_216;
 /// A NUL in these first bytes makes a file binary (the rule of git).
 pub const BINARY_SNIFF_BYTES: usize = 8_000;
 
-/// A `.pitwall-write-*` file older than this is a leftover of a crash.
+/// A `.bastion-write-*` file older than this is a leftover of a crash.
 pub const WRITE_LEFTOVER_AGE: Duration = Duration::from_secs(3_600);
 
 /// Ports listed for one workspace.
@@ -583,7 +583,7 @@ pub const ACP_PROTOCOL_VERSION: u32 = 1;
 // ------------------------------------------------ part 4 (CONTRACTS-4.md 16)
 
 /// A hub name, in characters: 64 for a tool name at the model APIs, less
-/// `mcp__pitwall__` (5.1).
+/// `mcp__bastion__` (5.1).
 pub const HUB_NAME_MAX: usize = 50;
 
 /// Hub tools in one `tools/list`. The OpenAI API took at most 128 tools (not
@@ -598,7 +598,7 @@ pub const HUB_DESCRIPTION_MAX_BYTES: usize = 2_048;
 /// with room for JSON escapes.
 pub const HUB_RESULT_MAX_BYTES: usize = 196_608;
 
-/// Calls of one `pitwall mcp` that wait at once. More parallel calls than an
+/// Calls of one `bastion mcp` that wait at once. More parallel calls than an
 /// agent makes.
 pub const HUB_CALLS_MAX: usize = 8;
 
@@ -752,7 +752,7 @@ pub const DEVICE_PENDING_MAX: usize = 4;
 pub const DEVICE_OUTPUT_MAX_BYTES: usize = 65_536;
 
 // ------------------------------------------------ part 7 (CONTRACTS-7.md 14)
-// `PROTOCOL_VERSION` and `PROTOCOL_VERSION_MIN` stay in `pitwall_protocol`.
+// `PROTOCOL_VERSION` and `PROTOCOL_VERSION_MIN` stay in `bastion_protocol`.
 // `DEVICE_NAME_MAX` and `PORT_STABLE` exist above. The names that are
 // "client only" are in `Limits.swift` alone.
 
@@ -792,7 +792,7 @@ pub const PAIR_TRIES_PER_PEER_MAX: u32 = 2;
 /// byte of CONTRACTS-7.md 3.3.
 pub const PAIR_ADDRESSES_MAX: usize = 8;
 
-/// A pair link `pitwall://pair?...`: fits a QR code of level M
+/// A pair link `bastion://pair?...`: fits a QR code of level M
 /// (CONTRACTS-7.md 5.1).
 pub const PAIR_LINK_MAX_BYTES: usize = 1_024;
 
@@ -876,7 +876,7 @@ pub const MACHINE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// One run of the probe on a machine (CONTRACTS-8.md 4.1).
 pub const MACHINE_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// One copy, or one run of the script, in `pitwall machine install`. It
+/// One copy, or one run of the script, in `bastion machine install`. It
 /// holds `MACHINE_TURN_WAIT` (CONTRACTS-8.md 4.1).
 pub const MACHINE_STEP_TIMEOUT: Duration = Duration::from_secs(900);
 
@@ -907,7 +907,7 @@ pub const MACHINE_OUTPUT_MAX_BYTES: usize = 1_048_576;
 pub const GIT_MIN_VERSION: (u32, u32) = (2, 31);
 
 /// The engines that an update of a host keeps to go back to (CONTRACTS-8.md
-/// 5.6): one, `<root>/bin/pitwalld.prev` and `pitwall.prev`. The scripts
+/// 5.6): one, `<root>/bin/bastiond.prev` and `bastion.prev`. The scripts
 /// hold it in that name, so a change of it is a change of
 /// `deploy/machine.sh` and `deploy/deploy-host.sh` (test
 /// `e1902_one_previous_engine_in_the_scripts`).
@@ -1019,6 +1019,40 @@ pub const TALK_RESUME_CONTEXT_BYTES: usize = 65_536;
 /// After a part ends, when the host asks ElevenLabs for its title and
 /// summary, each counted from the end (CONTRACTS-11.md 3.6).
 pub const TALK_SUMMARY_WAITS: [Duration; 3] = [Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600)];
+
+// Bastion's own voice agent: CONTRACTS-23.md section 1.
+
+/// Silence that ends a phrase of the owner, for the ears (Azure Speech).
+pub const VOICE_SILENCE_MS: u32 = 700;
+
+/// After the brain chose to keep listening, this much more silence asks it
+/// again, once, whether the owner is done.
+pub const VOICE_ASK_AGAIN: Duration = Duration::from_secs(6);
+
+/// How far the voice runs ahead of what the phone plays, so the phone never
+/// waits and a cut-in loses little.
+pub const VOICE_AHEAD: Duration = Duration::from_millis(1_000);
+
+/// One piece of the agent's voice to the phone: 0.1 s of 16 kHz 16 bit mono.
+pub const VOICE_PIECE_BYTES: usize = 3_200;
+
+/// The wait for Azure Speech to open the ears or to start a sentence.
+pub const VOICE_AZURE_WAIT: Duration = Duration::from_secs(10);
+
+/// The ears are opened again this many times in a part before it is lost.
+pub const VOICE_EARS_REOPENS: u32 = 20;
+
+/// The brain when none is stored.
+pub const VOICE_DEFAULT_BRAIN: &str = "claude-haiku-5-5";
+
+/// The voice of Bastion's own agent when none is stored.
+pub const VOICE_DEFAULT_AZURE_VOICE: &str = "en-US-Iris:MAI-Voice-2.1-Flash";
+
+/// The name of `VOICE_DEFAULT_AZURE_VOICE`.
+pub const VOICE_DEFAULT_AZURE_NAME: &str = "Iris";
+
+/// The owner's own prompt of the voice agent, in UTF-8 bytes.
+pub const VOICE_PROMPT_MAX_BYTES: usize = 65_536;
 
 /// `voice_name` of the voice settings, in UTF-8 bytes, after the trim.
 pub const VOICE_NAME_MAX_BYTES: usize = 100;
@@ -1476,3 +1510,24 @@ pub const SPEED_PINGS: u32 = 5;
 
 /// The whole run of `tailscale ping`.
 pub const SPEED_PING_TIMEOUT: Duration = Duration::from_secs(15);
+
+// ------------------------- part 24, the host updates itself (CONTRACTS-24.md section 4)
+
+/// After the start of a host's engine, before its first look for a release.
+pub const UPDATE_FIRST_LOOK: Duration = Duration::from_secs(120);
+
+/// Between two looks for a release. GitHub answers 60 looks an hour from one
+/// address with no token.
+pub const UPDATE_LOOK_EVERY: Duration = Duration::from_secs(600);
+
+/// One look at GitHub for the newest release.
+pub const UPDATE_LOOK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The download of one file of a release.
+pub const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The largest file of a release that the host downloads.
+pub const UPDATE_DOWNLOAD_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A lock of `bastion update` older than this belongs to a run that died.
+pub const UPDATE_LOCK_STALE: Duration = Duration::from_secs(1800);

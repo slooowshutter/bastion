@@ -76,12 +76,12 @@ say "row 9: $start_size kept after the gestures; $fit_size after Fit, the phone'
 # screen with "Allow" (the input holds `command` and `description`, which
 # gives both buttons by the rule of 7.6 as the lead set it in round two).
 before="$(resolved allow_once)"
-p7_ui_start a718_simLocalApprovalNotification WORKSPACE_ID="$P7_WORKSPACE_ID" NOTIFY_BODY="Bash: echo pitwall-p7" NOTIFY_ACTION=Allow
+p7_ui_start a718_simLocalApprovalNotification WORKSPACE_ID="$P7_WORKSPACE_ID" NOTIFY_BODY="Bash: echo bastion-p7" NOTIFY_ACTION=Allow
 p7_wait_mark answered 180
 answered() { [ "$(resolved allow_once)" -gt "$before" ]; }
 p7_until 30 "chat read shows no new approval_resolved allow_once by user after the notification" answered
 p7_ui_wait
-say "row 12: the notification Bash: echo pitwall-p7, Allow, approval_resolved allow_once by user"
+say "row 12: the notification Bash: echo bastion-p7, Allow, approval_resolved allow_once by user"
 
 # Row 11: the background past PHONE_BACKGROUND_KEEP (the host logs the
 # close), a change on the host meanwhile, and back: "Catching up…", then

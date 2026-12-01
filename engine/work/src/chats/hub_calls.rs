@@ -7,14 +7,14 @@
 //! `notifications/cancelled` of the agent for its key (`cancel`), the end of
 //! the turn of the chat or `interrupt_chat` or a stop of its process
 //! (`end_chat`, called from `chats.rs` by card E411), the end of the
-//! `pitwall mcp` connection (`end_connection`). A cancel for a key that no
+//! `bastion mcp` connection (`end_connection`). A cancel for a key that no
 //! call holds yet is kept (the last `HUB_CALLS_MAX` keys of each
 //! connection): such a call does not run.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use pitwall_core::limits::HUB_CALLS_MAX;
+use bastion_core::limits::HUB_CALLS_MAX;
 use serde_json::Value;
 use tokio::sync::watch;
 

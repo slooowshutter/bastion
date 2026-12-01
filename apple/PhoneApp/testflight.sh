@@ -25,8 +25,8 @@ if [ -n "${ASC_KEY_PATH:-}" ]; then
 fi
 xcodegen generate --quiet
 echo "::step 1/2 Archive build $build"
-xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone -configuration Release \
-    -destination "generic/platform=iOS" -archivePath "$out/Pitwall.xcarchive" \
+xcodebuild -project BastionPhone.xcodeproj -scheme BastionPhone -configuration Release \
+    -destination "generic/platform=iOS" -archivePath "$out/Bastion.xcarchive" \
     -derivedDataPath "$out/dd" -allowProvisioningUpdates ${auth[@]+"${auth[@]}"} \
     -skipPackagePluginValidation -skipMacroValidation \
     CURRENT_PROJECT_VERSION="$build" archive > "$out/archive.log" 2>&1 \
@@ -45,7 +45,7 @@ cat > "$out/export.plist" <<PLIST
 </dict></plist>
 PLIST
 echo "::step 2/2 Upload build $build"
-xcodebuild -exportArchive -archivePath "$out/Pitwall.xcarchive" -exportOptionsPlist "$out/export.plist" \
+xcodebuild -exportArchive -archivePath "$out/Bastion.xcarchive" -exportOptionsPlist "$out/export.plist" \
     -exportPath "$out/export" -allowProvisioningUpdates ${auth[@]+"${auth[@]}"} > "$out/upload.log" 2>&1 \
     || { tail -30 "$out/upload.log" >&2; exit 1; }
 echo "Uploaded build $build. It shows in TestFlight when Apple has processed it."

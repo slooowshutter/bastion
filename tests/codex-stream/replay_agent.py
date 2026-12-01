@@ -26,13 +26,13 @@ the default is 1. `--die-after N` exits with status 3 after N printed frames
 (a crash). `--deaf` ignores the end of stdin and SIGTERM (a process that must
 be killed). `--hub-ready` is for a host that waits for the hub entry before its
 first turn (CONTRACTS-5.md 5.2 step 4): when the recording holds no start
-notification `ready` of the MCP server `pitwall` before its first `turn/start`,
+notification `ready` of the MCP server `bastion` before its first `turn/start`,
 the player prints one right after the answer to `thread/start` or
 `thread/resume`. It is the one frame that is not of the recording. `--only-hub` drops
-the start notifications of every MCP server other than `pitwall` (the older
+the start notifications of every MCP server other than `bastion` (the older
 recordings hold those of the owner's servers, which a host that turns them
 off must never see: CONTRACTS-5.md 5.8 rule 5). Other flags are accepted and
-ignored. When PITWALL_FAKE_ARGV names
+ignored. When BASTION_FAKE_ARGV names
 a file, the arguments and the folder are written there as JSON, one line for
 each start.
 """
@@ -84,18 +84,18 @@ def only_hub(events):
     """The events without the start notifications of other MCP servers (--only-hub)."""
     return [(what, body) for what, body in events
             if not (what == "frame" and body.get("method") == "mcpServer/startupStatus/updated"
-                    and body.get("params", {}).get("name") != "pitwall")]
+                    and body.get("params", {}).get("name") != "bastion")]
 
 
 def with_hub_ready(events):
-    """The events, with a `ready` of the server `pitwall` after the thread
+    """The events, with a `ready` of the server `bastion` after the thread
     answer when none comes before the first turn (--hub-ready)."""
     threads, out, done = set(), [], False
     for what, body in events:
         if what == "sent" and body.get("method") == "turn/start":
             done = True
         if (what == "frame" and not done and body.get("method") == "mcpServer/startupStatus/updated"
-                and body.get("params", {}).get("name") == "pitwall" and body["params"].get("status") == "ready"):
+                and body.get("params", {}).get("name") == "bastion" and body["params"].get("status") == "ready"):
             return events
         if what == "sent" and body.get("method") in ("thread/start", "thread/resume"):
             threads.add(json.dumps(body.get("id")))
@@ -104,7 +104,7 @@ def with_hub_ready(events):
         if what == "frame" and kind(body) == "response" and json.dumps(body.get("id")) in threads and "result" in body:
             threads.discard(json.dumps(body.get("id")))
             out.append(("frame", {"method": "mcpServer/startupStatus/updated",
-                                  "params": {"threadId": body["result"].get("thread", {}).get("id"), "name": "pitwall",
+                                  "params": {"threadId": body["result"].get("thread", {}).get("id"), "name": "bastion",
                                              "status": "ready", "error": None, "failureReason": None}}))
     return out
 
@@ -234,7 +234,7 @@ def main(fixtures=FIXTURES, loop_method=LOOP_METHOD):
             i += 1
     if fixture is None:
         sys.exit("replay_agent.py: --fixture is needed")
-    record = os.environ.get("PITWALL_FAKE_ARGV")
+    record = os.environ.get("BASTION_FAKE_ARGV")
     if record:
         with open(record, "a", encoding="utf-8") as f:
             f.write(json.dumps({"argv": rest, "cwd": os.getcwd()}) + "\n")

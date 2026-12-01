@@ -11,17 +11,17 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
+use bastion_core::limits::{CHAT_STARTS_LIST_MAX, START_STEPS_EVERY};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_store::ChatStartRow;
+use bastion_term::registry::Upper;
 use common::claude_world::ClaudeWorld;
 use common::codex_world::{notices, turn_completed};
 use common::write;
-use pitwall_core::limits::{CHAT_STARTS_LIST_MAX, START_STEPS_EVERY};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_store::ChatStartRow;
-use pitwall_term::registry::Upper;
 
 const AUTH_EXPIRED: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -95,7 +95,7 @@ for line in sys.stdin:
         wait(0.5)
         emit({"type": "system", "subtype": "init", "session_id": "5c7e2f0a-1111-4222-8333-444455556666", "claude_code_version": "2.1.399", "model": "script",
               "mcp_servers": [{"name": "notion", "status": "connected"}, {"name": "pencil", "status": "failed"}, {"name": "gmail", "status": "needs-auth"},
-                              {"name": "pitwall", "status": "connected"}, {"name": "slow", "status": "pending"}]})
+                              {"name": "bastion", "status": "connected"}, {"name": "slow", "status": "pending"}]})
         emit({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "retry_delay_ms": 5, "error_status": 529, "error": "overloaded_error"})
         wait(0.4)
         message = "msg_%d_%d" % (os.getpid(), turns)
@@ -140,7 +140,7 @@ impl World {
                 .expect("the organization")
         };
         organization.accounts.push(pb::AgentAccount {
-            account_id: pitwall_protocol::ids::new_id(),
+            account_id: bastion_protocol::ids::new_id(),
             agent: "claude".to_string(),
             name: name.to_string(),
         });
@@ -324,8 +324,8 @@ async fn e1201_a_start_has_its_six_steps_live_and_stored_right_before_the_first_
             ("pencil", "failed", Some(53), "ENOENT"),
             ("gmail", "needs_auth", None, ""),
             ("slow", "pending", None, ""),
+            ("bastion", "connected", None, ""),
             ("notion", "connected", Some(118), ""),
-            ("pitwall", "connected", None, ""),
         ]
     );
     assert_eq!((end.mcp_connected, end.mcp_needs_auth, end.mcp_failed, end.mcp_other), (2, 1, 1, 1));

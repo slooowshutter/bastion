@@ -6,7 +6,7 @@
 //! The rows of a workspace stay while it is archived and go when its row
 //! goes (`remove_answers_of_gone_workspaces`).
 
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 use rusqlite::params;
 
 use crate::{Result, Store, StoreError};

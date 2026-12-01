@@ -11,7 +11,7 @@
   "-c",
   "features.plugins=false"
  ],
- "work": "/Users/owner/pitwall-build/p5-v3/config-read",
+ "work": "/Users/owner/bastion-build/p5-v3/config-read",
  "ok": true,
  "failed_step": null,
  "error": null,

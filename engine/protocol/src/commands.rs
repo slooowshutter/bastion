@@ -1,6 +1,6 @@
 //! The rules of every command, in one table: one row for each arm of
-//! `Command.body`. The connection (`pitwall-net`) and the engine
-//! (`pitwall-work`) read their rules here (`Body::rule`), so a new arm is classified in
+//! `Command.body`. The connection (`bastion-net`) and the engine
+//! (`bastion-work`) read their rules here (`Body::rule`), so a new arm is classified in
 //! one place, and does not build until it has its row.
 
 use crate::pb::command::Body;
@@ -45,7 +45,7 @@ pub struct CommandRule {
 }
 
 /// A row of an arm that is new in protocol 2: not in the frozen schema of
-/// version 1 (`tests/fixtures/protocol/v1/pitwall.proto`). A test of this
+/// version 1 (`tests/fixtures/protocol/v1/bastion.proto`). A test of this
 /// file checks each row against that schema.
 const fn v2(name: &'static str) -> CommandRule {
     CommandRule {
@@ -171,7 +171,7 @@ impl Body {
             Body::RemoveNestedRepo(_) => v1("remove_nested_repo").beside(),
             Body::ReadProjectConfig(_) => v1("read_project_config").beside(),
             // Part 4 (CONTRACTS-4.md section 2, "Only the app changes the
-            // tools"): `pitwall chat allow` speaks as `cli`, and an agent on
+            // tools"): `bastion chat allow` speaks as `cli`, and an agent on
             // the host can run it. A login asks a server, a device command
             // runs.
             Body::UpsertMcpServer(_) => v1("upsert_mcp_server").app_only(),
@@ -230,6 +230,14 @@ impl Body {
             Body::ReadVoiceSettings(_) => v2("read_voice_settings").app_only(),
             Body::SetVoiceSettings(_) => v2("set_voice_settings").app_only(),
             Body::ListVoices(_) => v2("list_voices").beside().app_only(),
+            // Part 23 (CONTRACTS-23.md 1.1): by the same rule.
+            Body::ReadVoiceAgent(_) => v2("read_voice_agent").beside().app_only(),
+            Body::SetVoiceAgent(_) => v2("set_voice_agent").app_only(),
+            Body::ListVoiceProviders(_) => v2("list_voice_providers").beside().app_only(),
+            // A key of a provider is a key of the Vault: from an approver.
+            Body::SetVoiceProvider(_) => v2("set_voice_provider").beside().approver(),
+            Body::RemoveVoiceProvider(_) => v2("remove_voice_provider").approver(),
+            Body::PreviewVoice(_) => v2("preview_voice").beside().app_only(),
             // Part 13 (CONTRACTS-13.md 3.1): an agent has the project's files,
             // and the owner's databases are not its tool (rule 1). A walk of the
             // workspace, a session that opens, a statement of up to
@@ -291,6 +299,11 @@ impl Body {
             // `cli`: a test sends up to hundreds of MB to a phone.
             Body::ReadTailnet(_) => v2("read_tailnet").by(Connection).beside(),
             Body::TestLink(_) => v2("test_link").by(Connection).beside().app_only(),
+            // Part 21 (CONTRACTS-8.md 21.1): `plutil`, `launchctl` and two
+            // reads of TCC.db, each up to `MACHINE_READ_TIMEOUT`. The list is
+            // the owner's: it names his folders and what macOS lets the
+            // engine do.
+            Body::ReadAccess(_) => v2("read_access").beside().app_only(),
         }
     }
 }
@@ -338,9 +351,9 @@ mod tests {
     /// (CONTRACTS-7.md 2.4): a new arm never reaches a client of version 1.
     #[test]
     fn fix_net_every_arm_has_its_row() {
-        let arms = command_arms("../../proto/pitwall/v1/pitwall.proto");
+        let arms = command_arms("../../proto/bastion/v1/bastion.proto");
         assert!(arms.len() > 100, "only {} arms read from the schema", arms.len());
-        let old: HashSet<String> = command_arms("../../tests/fixtures/protocol/v1/pitwall.proto")
+        let old: HashSet<String> = command_arms("../../tests/fixtures/protocol/v1/bastion.proto")
             .into_iter()
             .map(|(name, _)| name)
             .collect();
@@ -357,7 +370,7 @@ mod tests {
     /// CONTRACTS.md section 8.1.
     #[test]
     fn fix_agents_engine_the_registry_stores_open_and_close_only() {
-        let stored: Vec<&str> = command_arms("../../proto/pitwall/v1/pitwall.proto")
+        let stored: Vec<&str> = command_arms("../../proto/bastion/v1/bastion.proto")
             .iter()
             .map(|(_, number)| body_of(*number).rule())
             .filter(|row| row.registry_stored)

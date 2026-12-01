@@ -5,7 +5,7 @@
 
 import { useSyncExternalStore } from "react";
 
-export type DashboardPageId = "overview" | "needs-you" | "agents" | "machines" | "security" | "tools" | "habits" | "usage" | "memory" | "bookmarks";
+export type DashboardPageId = "overview" | "needs-you" | "agents" | "machines" | "security" | "tools" | "habits" | "usage" | "memory" | "bookmarks" | "artifacts";
 
 export const dashboardPages: { id: DashboardPageId; title: string }[] = [
     { id: "overview", title: "Overview" },
@@ -18,6 +18,7 @@ export const dashboardPages: { id: DashboardPageId; title: string }[] = [
     { id: "usage", title: "Usage" },
     { id: "memory", title: "Memory" },
     { id: "bookmarks", title: "Bookmarks" },
+    { id: "artifacts", title: "Artifacts" },
 ];
 
 // The page in front, outside React so the dock, the palette and the landing page's tour can all set it.

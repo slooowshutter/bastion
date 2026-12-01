@@ -7,15 +7,15 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::{APNS_PAYLOAD_MAX_BYTES, NOTIFY_MIN_GAP, PUSH_BODY_MAX, PUSH_TITLE_MAX, PUSH_TOKEN_MAX_CHARS, PUSH_TOPIC_MAX};
-use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore, PairedDevice};
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::{PushTargetRow, SharedStore, Store, StoreError};
-use pitwall_term::registry::Caller;
-use pitwall_work::push::{Notification, NotifyKind};
-use pitwall_work::push_rows::{
+use bastion_core::limits::{APNS_PAYLOAD_MAX_BYTES, NOTIFY_MIN_GAP, PUSH_BODY_MAX, PUSH_TITLE_MAX, PUSH_TOKEN_MAX_CHARS, PUSH_TOPIC_MAX};
+use bastion_net::devices::{CLI_DEVICE_ID, DeviceStore, PairedDevice};
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::{PushTargetRow, SharedStore, Store, StoreError};
+use bastion_term::registry::Caller;
+use bastion_work::push::{Notification, NotifyKind};
+use bastion_work::push_rows::{
     NOT_A_PHONE, Push, PushAnswer, PushError, PushSender, PushState, connection_closed, deliver, forget_push_of_revoked, payload,
     register_push, remove_push, set_presence,
 };
@@ -175,7 +175,7 @@ fn sorted(mut ids: Vec<String>) -> Vec<String> {
     ids
 }
 
-fn assert_error(result: Result<(), pitwall_core::EngineError>, code: ErrorCode, what: &str) -> String {
+fn assert_error(result: Result<(), bastion_core::EngineError>, code: ErrorCode, what: &str) -> String {
     match result {
         Err(error) => {
             assert_eq!(error.code, code, "{what}: {}", error.message);
@@ -341,7 +341,7 @@ fn e707b_register_checks_fields() {
     let message = assert_error(outside, ErrorCode::InvalidArgument, "environment 7");
     assert!(message.contains("environment"), "the text names the field: {message}");
     let topic_long = "a".repeat(PUSH_TOPIC_MAX + 1);
-    for bad in ["", topic_long.as_str(), "dev pitwall", "dev_pitwall", "dev/pitwall", "d\u{e9}v"] {
+    for bad in ["", topic_long.as_str(), "dev bastion", "dev_bastion", "dev/bastion", "d\u{e9}v"] {
         let message = assert_error(try_register("ab", Production, bad), ErrorCode::InvalidArgument, bad);
         assert!(message.contains("topic"), "the text names the field: {message}");
         assert!(bad.len() < 4 || !message.contains(bad), "the value is not in the text: {message}");
@@ -643,7 +643,7 @@ async fn e707b_revoked_rows_removed() {
             })
             .expect("a row from before");
     }
-    // A phone made a token device again (`pitwall token new --device`).
+    // A phone made a token device again (`bastion token new --device`).
     let again = world.registered(&token(5));
     world.devices.issue(&again, "now a token").expect("a token device");
     assert_eq!(world.rows().len(), 6);

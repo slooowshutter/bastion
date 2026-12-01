@@ -12,7 +12,7 @@
 
 use std::num::NonZeroU16;
 
-use pitwall_core::limits::{SEQUENCE_HOLD_BYTES, SNAPSHOT_HEAD_BYTES, SNAPSHOT_LINES};
+use bastion_core::limits::{SEQUENCE_HOLD_BYTES, SNAPSHOT_HEAD_BYTES, SNAPSHOT_LINES};
 use vt100::capture::{BasicFormattedCaptureRange, BasicFormattedCaptureState};
 
 use crate::modes::ModeTracker;
@@ -595,7 +595,7 @@ impl Screen {
             (b"", 'c') if alone && first == 0 => "\x1b[?62;22c".to_string(),
             (b">", 'c') if alone && first == 0 => "\x1b[>1;10;0c".to_string(),
             (b"=", 'c') if alone && first == 0 => String::new(),
-            (b">", 'q') if alone && first == 0 => "\x1bP>|Pitwall\x1b\\".to_string(),
+            (b">", 'q') if alone && first == 0 => "\x1bP>|Bastion\x1b\\".to_string(),
             (b"?$", 'p') if alone => {
                 let value = match (KNOWN_MODES.contains(&first), self.tracker.private_mode(first)) {
                     (false, _) => 0,
@@ -789,7 +789,7 @@ impl Screen {
     }
 
     /// The visible screen as plain text: one line for each row, with no
-    /// colors and no empty lines at the end. For `pitwall term read`.
+    /// colors and no empty lines at the end. For `bastion term read`.
     pub fn text(&self) -> String {
         let text = self.parser.screen().contents();
         format!("{}\n", text.trim_end_matches('\n'))

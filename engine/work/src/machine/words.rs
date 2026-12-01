@@ -3,11 +3,11 @@
 //! back with why and what it costs, and why a restart is refused. Plain
 //! short sentences: the app shows them as they come.
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     AGENT_INIT_WAIT, DISK_LOW_BYTES, HOT_IN_DAYS_FROM, HOT_IN_HOURS_FROM, HOT_IN_WEEKS_FROM, HOT_PROCESS_CPU_PERCENT, HOT_PROCESS_FOR,
     MACHINE_DISK_MIN_BYTES, START_NEAR_LIMIT,
 };
-use pitwall_protocol::pb;
+use bastion_protocol::pb;
 
 use super::read::{AutoLogin, FileVault, Hot, Power};
 

@@ -1,7 +1,7 @@
 //! Acceptance tests of card E711: the loopback host of the Simulator, with
 //! its stand-in `claude` (CONTRACTS-7.md 16.1). The example `p7_host` runs as
-//! a process; the `pitwall` tool and a device built by hand from the builders
-//! of `pitwall_net::keys` speak to it. The keys are those of the vectors.
+//! a process; the `bastion` tool and a device built by hand from the builders
+//! of `bastion_net::keys` speak to it. The keys are those of the vectors.
 //!
 //! The tests build the example themselves (`cargo build` once for the test
 //! binary), take a port that the system picks (`--port 0`) and pass
@@ -16,21 +16,21 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
 use std::sync::Once;
 use std::time::{Duration, Instant};
 
-use pitwall_core::BUILD;
-use pitwall_net::carrier::{CarrierRx, CarrierTx};
-use pitwall_net::client::{Client, Credentials, Incoming, WsClientRx, WsClientTx, dial_ws};
-use pitwall_net::devices::CLI_DEVICE_ID;
-use pitwall_net::keys::{self, HostKey, PendingFields};
-use pitwall_protocol::ids::{StreamName, new_id};
-use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::client_message::Body as FromClient;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::host_message::Body as FromHost;
+use bastion_core::BUILD;
+use bastion_net::carrier::{CarrierRx, CarrierTx};
+use bastion_net::client::{Client, Credentials, Incoming, WsClientRx, WsClientTx, dial_ws};
+use bastion_net::devices::CLI_DEVICE_ID;
+use bastion_net::keys::{self, HostKey, PendingFields};
+use bastion_protocol::ids::{StreamName, new_id};
+use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+use bastion_protocol::pb;
+use bastion_protocol::pb::client_message::Body as FromClient;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::host_message::Body as FromHost;
 use prost::bytes::Bytes;
 use serde_json::Value;
 
-const TOOL: &str = env!("CARGO_BIN_EXE_pitwall");
+const TOOL: &str = env!("CARGO_BIN_EXE_bastion");
 
 /// The first line of the standard output of the example (16.1).
 const WARNING: &str = "for tests: anyone on this Mac can pair";
@@ -40,14 +40,14 @@ const WARNING: &str = "for tests: anyone on this Mac can pair";
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Builds the example `p7_host` once for the whole test binary, so
-/// `cargo test -p pitwall-cli e711_` alone is enough. The output is shown when
+/// `cargo test -p bastion-cli e711_` alone is enough. The output is shown when
 /// the build fails.
 fn build_example() {
     static BUILD: Once = Once::new();
     BUILD.call_once(|| {
         let cargo = option_env!("CARGO").unwrap_or("cargo");
         let output = Command::new(cargo)
-            .args(["build", "-p", "pitwall-cli", "--example", "p7_host"])
+            .args(["build", "-p", "bastion-cli", "--example", "p7_host"])
             .output()
             .expect("cargo runs");
         assert!(
@@ -59,7 +59,7 @@ fn build_example() {
     });
 }
 
-/// The example `p7_host`, built beside the `pitwall` binary.
+/// The example `p7_host`, built beside the `bastion` binary.
 fn example_bin() -> PathBuf {
     build_example();
     let bin = PathBuf::from(TOOL);
@@ -183,7 +183,7 @@ impl Example {
     }
 
     fn socket(&self) -> PathBuf {
-        self.root.join("state/pitwalld.sock")
+        self.root.join("state/bastiond.sock")
     }
 
     fn pid(&self) -> u32 {
@@ -239,7 +239,7 @@ impl Drop for Example {
     }
 }
 
-/// One run of the `pitwall` tool against the root of an example. It has a
+/// One run of the `bastion` tool against the root of an example. It has a
 /// time limit, so a stuck tool fails the test instead of hanging it.
 fn tool(root: &Path, args: &[&str]) -> Output {
     let mut child = Command::new(TOOL)
@@ -256,7 +256,7 @@ fn tool(root: &Path, args: &[&str]) -> Output {
         match child.try_wait().expect("try_wait") {
             Some(_) => return child.wait_with_output().expect("the output"),
             None => {
-                assert!(started.elapsed() < PATIENCE, "pitwall {args:?} did not end");
+                assert!(started.elapsed() < PATIENCE, "bastion {args:?} did not end");
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
@@ -267,7 +267,7 @@ fn tool_ok(root: &Path, args: &[&str]) -> String {
     let output = tool(root, args);
     assert!(
         output.status.success(),
-        "pitwall {args:?}: {}",
+        "bastion {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).expect("utf-8")
@@ -454,7 +454,7 @@ fn parse_code(out: &str) -> String {
 /// `pair_pending`, whose `host_key` is the key to pin.
 async fn pair_and_allow(host: &Example, phone: &Phone) -> pb::PairPending {
     let new = tool_ok(&host.root, &["pair", "new"]);
-    assert!(new.contains("pitwall://"), "pair new gives a link: {new}");
+    assert!(new.contains("bastion://"), "pair new gives a link: {new}");
     let code = parse_code(&new);
     let mut wire = Wire::connect(host.port).await;
     wire.send(FromClient::PairRequest(phone.request(&code))).await;
@@ -513,7 +513,7 @@ async fn keyed_connect(host: &Example, phone: &Phone, pending: &pb::PairPending)
     assert_eq!(welcome.host_id, pending.host_id, "the welcome host ID is the pinned one");
 }
 
-/// The fingerprint that `pitwall doctor` gives for the host key of `root`.
+/// The fingerprint that `bastion doctor` gives for the host key of `root`.
 fn doctor_fingerprint(root: &Path) -> String {
     let output = tool(root, &["doctor"]);
     let text = String::from_utf8_lossy(&output.stdout);
@@ -588,7 +588,7 @@ async fn wait_approval(client: &mut Client, handle: u16) -> String {
                 Some(pb::agent_event::Body::ApprovalRequested(requested)) => {
                     assert_eq!(requested.tool_name, "Bash");
                     assert!(
-                        requested.input_json.contains("echo pitwall-p7"),
+                        requested.input_json.contains("echo bastion-p7"),
                         "the command of the approval: {}",
                         requested.input_json
                     );
@@ -647,7 +647,7 @@ async fn wait_turn_completed(client: &mut Client, handle: u16) {
 /// `pair list`, `pair allow`, the signed `ALLOWED`, a keyed `welcome` with
 /// protocol 2, and the device as a keyed phone. The host key of the proven
 /// `pair_pending` is pinned: it signs `pair_result` and the challenge, and its
-/// fingerprint is the one of `pitwall doctor`.
+/// fingerprint is the one of `bastion doctor`.
 #[tokio::test(flavor = "multi_thread")]
 async fn e711_loopback_host_pairs() {
     let dir = tempfile::Builder::new().prefix("pw711-").tempdir_in("/tmp").expect("temp dir");
@@ -661,7 +661,7 @@ async fn e711_loopback_host_pairs() {
     assert_eq!(
         doctor,
         keys::fingerprint(&pending.host_key),
-        "the fingerprint of `pitwall doctor` is the pinned key's"
+        "the fingerprint of `bastion doctor` is the pinned key's"
     );
     keyed_connect(&host, &phone, &pending).await;
 
@@ -755,7 +755,7 @@ async fn e711_the_host_key_stays_across_a_restart() {
     keyed_connect(&host, &phone, &first).await;
 }
 
-/// 16.1 and `pitwalld`: a second `p7_host` on a live root stops with a clear
+/// 16.1 and `bastiond`: a second `p7_host` on a live root stops with a clear
 /// text and changes nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn e711_second_host_on_a_live_root_stops() {

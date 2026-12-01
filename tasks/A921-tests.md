@@ -2,7 +2,7 @@
 
 Card A921 keeps one set of values, the web's: `Theme.style` is never nil (`Theme.defaultStyle`, the first theme of `Themes.all`, until the dock sets its own), the tables fold (`ChatLook` into `Theme.Chat`, `Theme.Code.Web` into `Theme.Code`, `Theme.Review.Web` into `Theme.Review`; `Theme.List` keeps its name and loses its flag), and every view keeps only its web look. `ShellModel` loses `rail`, `railButtonLabel`, `subtitleSymbol` and `drawerMeta` (nothing drew them since A920). The three alphas take the web's (inline code 7, a link's line 25, the focus ring 16) and the terminal's room the web's (sides 20, rows 20).
 
-Each test function of `apple/MacApp/Tests/PitwallMacUITests/` that changed is listed here, one line each:
+Each test function of `apple/MacApp/Tests/BastionMacUITests/` that changed is listed here, one line each:
 
 - **C** changed: it asserted a design-15 value, the rule "no style gives design 15", or a field that went; it now asserts the web's value or the same behavior another way. Assertions that only pinned a design-15 view are named "retired" on its line.
 - **R** retired: it proved only the rule "no style gives design 15" or only a view of design 15 that went. Deleted.

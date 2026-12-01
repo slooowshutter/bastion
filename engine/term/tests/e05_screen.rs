@@ -1,7 +1,7 @@
 //! Tests of card E5 (lead): the screen model. CONTRACTS.md sections 7.4 to 7.6.
 
-use pitwall_core::limits::SEQUENCE_HOLD_BYTES;
-use pitwall_term::screen::Screen;
+use bastion_core::limits::SEQUENCE_HOLD_BYTES;
+use bastion_term::screen::Screen;
 
 fn recording(name: &str) -> (Vec<u8>, u16, u16) {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/recordings");
@@ -140,8 +140,8 @@ fn e05_every_query_of_the_contract_is_blanked_and_answered() {
     check(b"", b"\x1b[>c", b"\x1b[>1;10;0c");
     check(b"", b"\x1b[>0c", b"\x1b[>1;10;0c");
     check(b"", b"\x1b[=c", b"");
-    check(b"", b"\x1b[>q", b"\x1bP>|Pitwall\x1b\\");
-    check(b"", b"\x1b[>0q", b"\x1bP>|Pitwall\x1b\\");
+    check(b"", b"\x1b[>q", b"\x1bP>|Bastion\x1b\\");
+    check(b"", b"\x1b[>0q", b"\x1bP>|Bastion\x1b\\");
     check(b"", b"\x1b[?2026$p", b"\x1b[?2026;2$y");
     check(b"\x1b[?2026h", b"\x1b[?2026$p", b"\x1b[?2026;1$y");
     check(b"", b"\x1b[?25$p", b"\x1b[?25;1$y");
@@ -414,7 +414,7 @@ fn e05_the_cursor_report_at_the_right_margin_is_the_last_column() {
 
 #[test]
 fn e05_a_snapshot_inside_a_very_long_string_is_never_far_behind() {
-    use pitwall_core::limits::SNAPSHOT_HEAD_BYTES;
+    use bastion_core::limits::SNAPSHOT_HEAD_BYTES;
     // A string that a program opened and filled with megabytes: an inline
     // picture, or a fault. A snapshot must not send the viewer back to its
     // start, which can be older than the resume window.
@@ -442,9 +442,9 @@ fn e05_a_snapshot_inside_a_very_long_string_is_never_far_behind() {
 }
 
 /// How many random outputs each of the two tests below reads. More with
-/// `PITWALL_FUZZ=50000 cargo test -p pitwall-term --test e05_screen`.
+/// `BASTION_FUZZ=50000 cargo test -p bastion-term --test e05_screen`.
 fn rounds() -> u64 {
-    std::env::var("PITWALL_FUZZ").ok().and_then(|n| n.parse().ok()).unwrap_or(1500)
+    std::env::var("BASTION_FUZZ").ok().and_then(|n| n.parse().ok()).unwrap_or(1500)
 }
 
 /// A small random number source with a fixed start, so a failure can be run again.
@@ -639,12 +639,12 @@ fn e05_switching_between_the_screens_many_times_is_cheap() {
 /// needs into `tests/fixtures/snapshots/`: for each recording its whole log,
 /// and snapshots at six cut points, each with the offset where a viewer goes
 /// on in the log. It fails when the files are not what the code makes now:
-/// run it with `PITWALL_WRITE_FIXTURES=1` to write them again, and run the
+/// run it with `BASTION_WRITE_FIXTURES=1` to write them again, and run the
 /// tests of the app after that.
 #[test]
 fn e05_the_snapshot_fixtures_for_the_app_are_current() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/snapshots");
-    let write = std::env::var_os("PITWALL_WRITE_FIXTURES").is_some();
+    let write = std::env::var_os("BASTION_WRITE_FIXTURES").is_some();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut manifest = Vec::new();
     for name in RECORDINGS {
@@ -679,7 +679,7 @@ fn e05_the_snapshot_fixtures_for_the_app_are_current() {
             let on_disk = std::fs::read(&path).unwrap_or_default();
             assert!(
                 on_disk == bytes,
-                "{name} in tests/fixtures/snapshots is not what the screen model makes now. Run this test with PITWALL_WRITE_FIXTURES=1, then the tests of the app"
+                "{name} in tests/fixtures/snapshots is not what the screen model makes now. Run this test with BASTION_WRITE_FIXTURES=1, then the tests of the app"
             );
         }
     }

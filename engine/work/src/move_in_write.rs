@@ -16,12 +16,12 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{MOVE_CHUNK_BYTES, TOOL_TIMEOUT};
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::{IntentRow, MoveRow, MoveRowState, MoveSide};
+use bastion_core::EngineError;
+use bastion_core::limits::{MOVE_CHUNK_BYTES, TOOL_TIMEOUT};
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::{IntentRow, MoveRow, MoveRowState, MoveSide};
 
 // The tests of this file encode manifests through `super::*`.
 #[cfg(test)]
@@ -223,7 +223,7 @@ impl Engine {
 
     /// `move_cancel` of a move whose row here is of the side `in` (7.9).
     /// Open and `move_in_finish` not at step 5: `state/moves/<move_id>/` and
-    /// `refs/pitwall/move/<move_id>/head` (in the main folder of the project,
+    /// `refs/bastion/move/<move_id>/head` (in the main folder of the project,
     /// when one is known) removed, the row `cancelled`, an intent `move_in`
     /// of the move closed; a project made in step 3 and the checkpoint refs
     /// of step 4 stay. From step 5 on: `FAILED_PRECONDITION` `PAST_CANCEL`.
@@ -294,7 +294,7 @@ impl Engine {
         })
     }
 
-    /// Removes `refs/pitwall/move/<move_id>/head` (7.8 step 4) in each git
+    /// Removes `refs/bastion/move/<move_id>/head` (7.8 step 4) in each git
     /// project here that step 3 can have taken (7.7): the project of the
     /// workspace row here, the chosen one, one with the same normalized
     /// origin; with no origin, one with no origin (made from the bundle). A
@@ -338,7 +338,7 @@ impl Engine {
                 return Ok(());
             }
         };
-        let name = format!("refs/pitwall/move/{}/head", row.move_id);
+        let name = format!("refs/bastion/move/{}/head", row.move_id);
         for project in &projects {
             let removed = match self.project_env(project) {
                 Ok(env) => run(
@@ -369,7 +369,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::common::engine_world::EngineWorld;
     use super::common::move_world::{PERSONAL, assert_error, begin, cancel, move_folder, ok, refused, write};
@@ -708,7 +708,7 @@ mod tests {
         w.registry.shutdown().await;
     }
 
-    /// 7.9: a stray `refs/pitwall/move/<move_id>/head` in the project of the
+    /// 7.9: a stray `refs/bastion/move/<move_id>/head` in the project of the
     /// move (here the chosen one) goes with a cancel; the checkpoint refs of
     /// step 4 and the project stay.
     #[tokio::test(flavor = "multi_thread")]
@@ -718,14 +718,14 @@ mod tests {
         let m = manifest(&[("repo.bundle", 6)]);
         open(&w, &m, &project.project_id).await;
         let main = w.main("gamma");
-        let head = format!("refs/pitwall/move/{}/head", m.move_id);
-        let checkpoint = format!("refs/pitwall/cp/{}/1", m.workspace_id);
+        let head = format!("refs/bastion/move/{}/head", m.move_id);
+        let checkpoint = format!("refs/bastion/cp/{}/1", m.workspace_id);
         super::common::git(&main, &["update-ref", &head, "HEAD"]);
         super::common::git(&main, &["update-ref", &checkpoint, "HEAD"]);
 
         ok("move_cancel", cancel(&w, &m.move_id).await);
 
-        let refs = super::common::git(&main, &["for-each-ref", "--format=%(refname)", "refs/pitwall/"]);
+        let refs = super::common::git(&main, &["for-each-ref", "--format=%(refname)", "refs/bastion/"]);
         assert_eq!(refs.lines().collect::<Vec<_>>(), vec![checkpoint.as_str()]);
         assert_eq!(stored_row(&w, &m.move_id).state, MoveRowState::Cancelled);
         assert!(w.store.lock().expect("lock").project(&project.project_id).expect("read").is_some());

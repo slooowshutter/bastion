@@ -12,12 +12,12 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::MOVE_CHUNK_BYTES;
-use pitwall_protocol::ids::is_valid_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
-use pitwall_store::{IntentRow, MoveRow, MoveRowState, MoveSide};
+use bastion_core::EngineError;
+use bastion_core::limits::MOVE_CHUNK_BYTES;
+use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
+use bastion_store::{IntentRow, MoveRow, MoveRowState, MoveSide};
 
 // The tests of this file encode manifests through `super::*`.
 #[cfg(test)]
@@ -321,7 +321,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use pitwall_protocol::ids::new_id;
+    use bastion_protocol::ids::new_id;
 
     use super::common::archive_world::work;
     use super::common::engine_world::EngineWorld;

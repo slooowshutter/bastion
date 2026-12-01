@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use pitwall_protocol::pb;
-use pitwall_store::{ChatRow, DeviceToolRow, ProjectRow, Store, StoreError, SubAgentRow};
+use bastion_protocol::pb;
+use bastion_store::{ChatRow, DeviceToolRow, ProjectRow, Store, StoreError, SubAgentRow};
 
 /// An organization whose ID sorts after the ID of the first organization.
 const WORK: &str = "11111111-0000-4000-8000-000000000011";

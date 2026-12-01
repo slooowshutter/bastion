@@ -5,11 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::{
+use bastion_core::limits::{
     DEVICE_COMMAND_MAX_BYTES, DEVICE_CWD_MAX_BYTES, DEVICE_OUTPUT_MAX_BYTES, DEVICE_RUN_MAX_TIMEOUT, STOP_STEP_WAIT, TOOL_DRAIN,
 };
-use pitwall_protocol::pb;
-use pitwall_work::device_run::run;
+use bastion_protocol::pb;
+use bastion_work::device_run::run;
 
 /// No run of this file may take longer than this, even when it is built wrongly.
 const RUN_WAIT: Duration = Duration::from_secs(30);
@@ -108,12 +108,12 @@ async fn e416_runs_in_the_login_shell() {
     // The login shell reads the profile of `home` (never the one of the
     // owner of this Mac): `HOME` is `home` (14.5 rule 5). A profile that
     // prints something comes before the marker.
-    let profile = "echo 'hello from the profile'\nPITWALL_E416_PROFILE=read\nexport PITWALL_E416_PROFILE\n";
+    let profile = "echo 'hello from the profile'\nBASTION_E416_PROFILE=read\nexport BASTION_E416_PROFILE\n";
     for name in [".zprofile", ".bash_profile", ".profile"] {
         std::fs::write(home.join(name), profile).expect("a profile");
     }
     let request = command(
-        &format!("echo {BEGIN}; echo \"$0\"; echo \"$TERM\"; echo \"$HOME\"; echo \"$PITWALL_E416_PROFILE\""),
+        &format!("echo {BEGIN}; echo \"$0\"; echo \"$TERM\"; echo \"$HOME\"; echo \"$BASTION_E416_PROFILE\""),
         "",
         10,
     );

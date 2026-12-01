@@ -1,0 +1,1285 @@
+import Observation
+import BastionKit
+import SwiftUI
+import os
+
+// Card A1713 (CONTRACTS-17.md 11.2). The tab "Needs you": what waits on the
+// owner on every paired Mac, in the groups and the order of the web
+// reference (`testing-ui/app/dashboard/pages/needs-you.tsx`) and of the Mac
+// (card A1712):
+//
+// 1. "Stops an agent": each chat whose agent waits on the owner (an approval,
+//    a question, a usage limit), the longest wait first. A tap opens the chat.
+// 2. "To test": each OPEN item that an agent wrote in `.context/review.json`
+//    (CONTRACTS-17.md 7.4). A tap opens its link in Safari, over the Mac's
+//    tailnet address; "Works", "Does not work" with a note, and "Later"
+//    answer it (`answer_test_item`).
+// 3. "To do": each workspace whose setup failed. A tap opens the workspace.
+//
+// The red count of the tab is group 1 alone: the items that stop an agent
+// (`docs/TODO.md` 30.7 and 30.12, question 5).
+
+private typealias C = PhoneTheme.Color
+private typealias W = PhoneTheme.Workspaces
+private typealias N = PhoneTheme.NeedsYou
+
+/// The log of the tab. Never a note, a link or the text of a chat.
+private let needsYouLog = Logger(subsystem: "com.marclamy.bastion", category: "needs-you")
+
+extension PhoneTheme {
+    /// The tab "Needs you" (card A1713).
+    enum NeedsYou {
+        static let headIcon: CGFloat = 16
+        // A test item: a card of its own.
+        static let cardGap: CGFloat = 10
+        static let cardVertical: CGFloat = 14
+        static let metaSize: CGFloat = 12.5
+        static let laterHeight: CGFloat = 28
+        static let laterSide: CGFloat = 10
+        static let laterSize: CGFloat = 12.5
+        static let laterIcon: CGFloat = 11
+        static let laterGap: CGFloat = 5
+        static let titleTop: CGFloat = 6
+        static let titleSize: CGFloat = 16.5
+        static let titleLine: CGFloat = 22
+        static let linkTop: CGFloat = 12
+        static let linkInside: CGFloat = 12
+        static let linkRadius: CGFloat = 10
+        static let linkIcon: CGFloat = 15
+        static let linkIconWidth: CGFloat = 20
+        static let linkGap: CGFloat = 10
+        static let linkSize: CGFloat = 13.5
+        static let placeSize: CGFloat = 12
+        static let placeTop: CGFloat = 2
+        static let linkArrow: CGFloat = 12
+        static let stepsTop: CGFloat = 14
+        static let stepGap: CGFloat = 8
+        static let stepNumberWidth: CGFloat = 20
+        static let stepNumberSize: CGFloat = 12.5
+        static let stepSize: CGFloat = 14.5
+        static let stepLine: CGFloat = 20
+        static let labelTop: CGFloat = 14
+        static let labelSize: CGFloat = 12.5
+        static let labelGap: CGFloat = 4
+        static let buttonsTop: CGFloat = 16
+        static let buttonHeight: CGFloat = 44
+        static let buttonSize: CGFloat = 15
+        static let buttonSide: CGFloat = 12
+        static let buttonGap: CGFloat = 8
+        /// A label that does not fit its half shrinks this far before it is cut.
+        static let buttonMinScale: CGFloat = 0.8
+        static let failureTop: CGFloat = 10
+        static let failureSize: CGFloat = 13
+        // A row that stops an agent: the chat under the line.
+        static let chatSize: CGFloat = 12.5
+        // Nothing waits.
+        static let emptyTop: CGFloat = 20
+        static let emptyTitleSize: CGFloat = 17
+        static let emptyTextTop: CGFloat = 6
+        static let emptyStepsTop: CGFloat = 24
+        static let emptyGap: CGFloat = 18
+        static let emptyBox: CGFloat = 36
+        static let emptyRadius: CGFloat = 10
+        static let emptyIcon: CGFloat = 16
+        static let emptyIconGap: CGFloat = 14
+        static let emptySize: CGFloat = 14.5
+        static let emptyLine: CGFloat = 20
+        // The note of "Does not work".
+        static let noteRadius: CGFloat = 20
+        static let noteHeadTop: CGFloat = 12
+        static let noteHeadHeight: CGFloat = 56
+        static let noteTitleSize: CGFloat = 18
+        static let noteCancelSize: CGFloat = 16
+        static let noteSendHeight: CGFloat = 34
+        static let noteSendSide: CGFloat = 16
+        static let noteSendSize: CGFloat = 15
+        static let noteAskSize: CGFloat = 14.5
+        static let noteAskLine: CGFloat = 20
+        static let noteFieldTop: CGFloat = 12
+        static let noteFieldInside: CGFloat = 14
+        static let noteFieldRadius: CGFloat = 14
+        static let noteFieldSize: CGFloat = 16
+        static let noteFieldLine: CGFloat = 22
+        static let noteFieldMinLines = 4
+        static let noteFieldMaxLines = 10
+        static let noteHintTop: CGFloat = 10
+        static let noteHintSize: CGFloat = 13
+        static let noteHintLine: CGFloat = 18
+    }
+}
+
+// MARK: Values
+
+/// A chat whose agent waits on the owner.
+struct NeedsYouAsk: Identifiable, Equatable, Sendable {
+    var recordID: String
+    var workspaceID: String
+    var chatID: String
+    var workspace: String
+    /// The title of the chat; empty when it is the name of the workspace.
+    var chat: String
+    /// "Approve or deny: Bash", "2 approvals wait", "Waits for your answer",
+    /// or "Waits for a usage limit to reset".
+    var line: String
+    /// How long it has waited: "now", "12m", "2h".
+    var age: String
+    var machine: PhoneMachine
+
+    var id: String { recordID + "/" + chatID }
+}
+
+/// Where the link of a test item goes on the phone.
+enum NeedsYouLink: Equatable, Sendable {
+    /// The item has no link.
+    case none
+    /// Opens in Safari. `path` is what it shows first, `place` the site:
+    /// "localhost:3000 on Home Mac" for an address of the Mac itself, which
+    /// opens on the Mac's tailnet address.
+    case web(URL, path: String, place: String)
+    /// A path on the workspace's dev server ("/signup"). The phone does not
+    /// keep the ports of a workspace (CONTRACTS-6.md 11.1), so it cannot
+    /// open it: the item says to open it on the Mac.
+    case devServer(String)
+
+    /// The names of the Mac itself in an address that an agent wrote.
+    static let loopback: Set<String> = ["localhost", "127.0.0.1", "::1", "0.0.0.0"]
+
+    /// The link of `url` (CONTRACTS-17.md 7.4.2: a full http(s) address, or
+    /// a path that starts with "/"), for a workspace of the Mac `record`.
+    static func of(_ url: String, record: HostRecord, machine: String) -> NeedsYouLink {
+        if url.hasPrefix("/") { return .devServer(url) }
+        guard
+            var parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+            let site = parts.host?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")), !site.isEmpty
+        else { return .none }
+        var place = parts.port.map { "\(site):\($0)" } ?? site
+        if loopback.contains(site.lowercased()) {
+            // The dev server runs on the Mac: over Tailscale, the Mac's own address.
+            guard case .webSocket(let endpoint) = record.endpoint, let mac = endpoint.host(percentEncoded: false), !mac.isEmpty else {
+                return .none
+            }
+            let bare = mac.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            parts.percentEncodedHost = bare.contains(":") ? "[\(bare)]" : bare
+            place += " on \(machine)"
+        }
+        guard let opened = parts.url else { return .none }
+        var path = parts.path.isEmpty ? "/" : parts.path
+        if let query = parts.query, !query.isEmpty { path += "?" + query }
+        return .web(opened, path: path, place: place)
+    }
+}
+
+/// An OPEN test item of a workspace.
+struct NeedsYouTest: Identifiable, Equatable, Sendable {
+    var recordID: String
+    var workspaceID: String
+    var itemID: String
+    var title: String
+    var workspace: String
+    var project: String
+    var link: NeedsYouLink
+    var steps: [String]
+    var expect: String
+    var machine: PhoneMachine
+    /// `updated_ms` of the progress that holds the item.
+    var progressMs: UInt64
+    /// The answer on its way to the Mac, or nil.
+    var sending: BNTestAnswer?
+    /// Why the last answer was not taken, or nil.
+    var failure: String?
+
+    var id: String { recordID + "/" + workspaceID + "/" + itemID }
+    var key: NeedsYouAnswerKey { NeedsYouAnswerKey(recordID: recordID, workspaceID: workspaceID, itemID: itemID) }
+}
+
+/// A workspace whose setup failed.
+struct NeedsYouSetup: Identifiable, Equatable, Sendable {
+    var recordID: String
+    var workspaceID: String
+    var workspace: String
+    var project: String
+    /// The step and the host's message: "Starting setup: pnpm install exited with code 1".
+    var cause: String
+    var age: String
+    var machine: PhoneMachine
+
+    var id: String { recordID + "/" + workspaceID }
+}
+
+/// What the tab shows.
+struct NeedsYouValues: Equatable, Sendable {
+    /// The machine of the pill, as on the other tabs.
+    var host: PhoneMachine
+    var hostMuted = false
+    /// A Mac is not connected, or catches up: the lists are the last known.
+    var stale = false
+    /// The items come from more than one Mac: each names its Mac.
+    var manyMachines = false
+    var asks: [NeedsYouAsk] = []
+    var tests: [NeedsYouTest] = []
+    var setups: [NeedsYouSetup] = []
+
+    /// The red count of the tab: the items that stop an agent.
+    var count: Int { asks.count }
+    var isEmpty: Bool { asks.isEmpty && tests.isEmpty && setups.isEmpty }
+
+    /// The line under the title: "1 agent is stopped on you · 3 more things can wait".
+    var summary: String { summaryParts.rest.isEmpty ? summaryParts.stopped : summaryParts.stopped + " · " + summaryParts.rest }
+
+    /// The two parts of `summary`: the agents stopped, and what can wait.
+    var summaryParts: (stopped: String, rest: String) {
+        if isEmpty { return ("Nothing waits on you", "") }
+        let rest = tests.count + setups.count
+        let stopped =
+            asks.isEmpty ? "No agent is stopped on you" : asks.count == 1 ? "1 agent is stopped on you" : "\(asks.count) agents are stopped on you"
+        guard rest > 0 else { return (stopped, "") }
+        let more = asks.isEmpty ? "" : " more"
+        return (stopped, rest == 1 ? "1\(more) thing can wait" : "\(rest)\(more) things can wait")
+    }
+
+    static let notUpToDate = "Not up to date"
+
+    /// The tab of `hosts`, with the answers sent from this phone. A
+    /// workspace that the list does not show (archived, restoring) has no
+    /// item; one that moves has no chat that asks (the move stopped them).
+    @MainActor
+    static func of(hosts: [PhoneHost], facts: [String: PhoneChatFacts], answers: NeedsYouAnswerState, now: Date) -> NeedsYouValues {
+        let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
+        func age(since ms: UInt64) -> String { PhoneFormat.age(seconds: Int((nowMs > ms ? nowMs - ms : 0) / 1000)) }
+        var asks: [(since: UInt64, ask: NeedsYouAsk)] = []
+        var tests: [(created: UInt64, place: Int, test: NeedsYouTest)] = []
+        var setups: [(created: UInt64, setup: NeedsYouSetup)] = []
+        for host in hosts {
+            let machine = PhoneRoot.machine(of: host.record)
+            let projects = Dictionary(host.work.projects.map { ($0.projectID, $0.name) }, uniquingKeysWith: { first, _ in first })
+            for space in host.work.workspaces where PhoneRoot.isListed(space) {
+                let name = space.name.isEmpty ? "New workspace" : space.name
+                let project = projects[space.projectID] ?? ""
+                if WorkspaceList.status(space.state) == .failed {
+                    let step = WorkspaceList.stepText(space.step)
+                    let cause = space.error.message.isEmpty ? step : step + ": " + space.error.message
+                    setups.append(
+                        (space.createdMs, NeedsYouSetup(
+                            recordID: host.id, workspaceID: space.workspaceID, workspace: name, project: project, cause: cause,
+                            age: age(since: space.createdMs), machine: machine)))
+                }
+                if PhoneMoveRows.detail(of: space.state) == nil {
+                    for chat in host.work.chats(ofWorkspace: space.workspaceID) where stopsAnAgent(chat) {
+                        let ask = NeedsYouAsk(
+                            recordID: host.id, workspaceID: space.workspaceID, chatID: chat.chatID, workspace: name,
+                            chat: chat.title == name ? "" : chat.title, line: line(of: chat, tool: facts[chat.chatID]?.approvalTool ?? ""),
+                            age: age(since: chat.activeMs), machine: machine)
+                        asks.append((chat.activeMs, ask))
+                    }
+                }
+                guard let progress = host.work.progress[space.workspaceID] else { continue }
+                for (place, item) in progress.tests.enumerated() where isOpen(item) {
+                    let key = NeedsYouAnswerKey(recordID: host.id, workspaceID: space.workspaceID, itemID: item.id)
+                    if answers.hides(key, progressMs: progress.updatedMs) { continue }
+                    let test = NeedsYouTest(
+                        recordID: host.id, workspaceID: space.workspaceID, itemID: item.id, title: item.title, workspace: name, project: project,
+                        link: NeedsYouLink.of(item.url, record: host.record, machine: machine.name), steps: item.steps.filter { !$0.isEmpty },
+                        expect: item.expect, machine: machine, progressMs: progress.updatedMs, sending: answers.sending[key],
+                        failure: answers.failed[key])
+                    tests.append((space.createdMs, place, test))
+                }
+            }
+        }
+        asks.sort { ($0.since, $0.ask.id) < ($1.since, $1.ask.id) }
+        tests.sort { ($0.created, $0.test.recordID, $0.test.workspaceID, $0.place) < ($1.created, $1.test.recordID, $1.test.workspaceID, $1.place) }
+        setups.sort { ($0.created, $0.setup.id) < ($1.created, $1.setup.id) }
+        let first = hosts.first
+        let machines = Set(asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID))
+        return NeedsYouValues(
+            host: first.map { PhoneRoot.machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: C.mute),
+            hostMuted: first?.row != nil, stale: hosts.contains { $0.row != nil || $0.catchingUp }, manyMachines: machines.count > 1,
+            asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup))
+    }
+
+    /// The agent of `chat` waits on the owner: the "needs you" of its dot
+    /// (`AgentDot`), so the tab and the dot of the list always agree.
+    static func stopsAnAgent(_ chat: BNChat) -> Bool {
+        chat.pendingApprovals > 0 || chat.state == .requiresAction || chat.state == .limitWait
+    }
+
+    /// What the agent of `chat` waits for. `tool` is the tool of the
+    /// approval that waits, known for a chat that the phone watched.
+    static func line(of chat: BNChat, tool: String) -> String {
+        if chat.pendingApprovals > 0 {
+            if !tool.isEmpty { return "Approve or deny: \(tool)" }
+            return chat.pendingApprovals == 1 ? "1 approval waits" : "\(chat.pendingApprovals) approvals wait"
+        }
+        if chat.state == .limitWait { return "Waits for a usage limit to reset" }
+        return "Waits for your answer"
+    }
+
+    /// OPEN, or no answer at all (an engine that left the field out).
+    static func isOpen(_ item: BNTestItem) -> Bool {
+        item.answer == .open || item.answer == .unspecified
+    }
+}
+
+// MARK: Answers
+
+/// One test item of one Mac.
+struct NeedsYouAnswerKey: Hashable, Sendable {
+    var recordID: String
+    var workspaceID: String
+    var itemID: String
+}
+
+/// The answers sent from this phone, kept for this run only.
+struct NeedsYouAnswerState: Equatable, Sendable {
+    /// On their way: the item shows "Sending…" and takes no other answer.
+    var sending: [NeedsYouAnswerKey: BNTestAnswer] = [:]
+    /// Not taken: the item says why, and takes an answer again.
+    var failed: [NeedsYouAnswerKey: String] = [:]
+    /// Taken (`done`): `updated_ms` of the item's progress when it was
+    /// sent. The engine publishes the item's new answer at most
+    /// `PROGRESS_EVERY` later; until a newer progress comes, the item stays
+    /// hidden, so that it never comes back for a moment.
+    var answered: [NeedsYouAnswerKey: UInt64] = [:]
+
+    func hides(_ key: NeedsYouAnswerKey, progressMs: UInt64) -> Bool {
+        answered[key].map { progressMs <= $0 } ?? false
+    }
+}
+
+/// Sends the answers of the test items (`answer_test_item`, CONTRACTS-17.md
+/// 7.4.4) on the connection of their Mac, one at a time for each item.
+@MainActor
+@Observable
+final class NeedsYouAnswers {
+    private(set) var state = NeedsYouAnswerState()
+
+    /// What the item says when the answer did not reach its Mac.
+    static func notSent(_ machine: String) -> String { "Your answer did not reach \(machine). Try again." }
+
+    /// `answer` for `test`, with `note` for "Does not work". A second answer
+    /// while one is on its way does nothing. The answer waits for the
+    /// connection when the Mac is not connected now.
+    func send(_ answer: BNTestAnswer, note: String, for test: NeedsYouTest, model: PhoneModel) {
+        let key = test.key
+        guard state.sending[key] == nil else { return }
+        guard let connection = model.connection(ofRecord: test.recordID) else {
+            needsYouLog.error("answer_test_item not sent: no connection to its Mac")
+            state.failed[key] = Self.notSent(test.machine.name)
+            return
+        }
+        state.sending[key] = answer
+        state.failed[key] = nil
+        var command = BNAnswerTestItem()
+        command.workspaceID = test.workspaceID
+        command.itemID = test.itemID
+        command.answer = answer
+        if answer == .doesNotWork { command.note = note }
+        let progressMs = test.progressMs
+        let machine = test.machine.name
+        Task {
+            var failure: String?
+            do {
+                let result = try await connection.run(.answerTestItem(command))
+                switch result.result {
+                case .done?: break
+                case .error(let error)?:
+                    needsYouLog.error("answer_test_item refused: \(error.message, privacy: .public)")
+                    failure = error.message.isEmpty ? Self.notSent(machine) : "Not taken: \(error.message)"
+                default:
+                    needsYouLog.error("answer_test_item: the host answered with a result of another kind")
+                    failure = Self.notSent(machine)
+                }
+            } catch {
+                needsYouLog.error("answer_test_item failed: \(String(describing: error), privacy: .public)")
+                failure = Self.notSent(machine)
+            }
+            self.state.sending[key] = nil
+            if let failure {
+                self.state.failed[key] = failure
+            } else {
+                self.state.answered[key] = progressMs
+            }
+        }
+    }
+}
+
+/// What the tab does.
+struct NeedsYouActions: Sendable {
+    var openChat: @MainActor @Sendable (NeedsYouAsk) -> Void
+    var openSetup: @MainActor @Sendable (NeedsYouSetup) -> Void
+    /// The answer, and the note of "Does not work".
+    var answer: @MainActor @Sendable (NeedsYouTest, BNTestAnswer, String) -> Void
+
+    static let none = NeedsYouActions(openChat: { _ in }, openSetup: { _ in }, answer: { _, _, _ in })
+}
+
+// MARK: The screen
+
+struct NeedsYouScreen: View {
+    var values: NeedsYouValues
+    var actions = NeedsYouActions.none
+
+    @State private var moved = false
+    /// The item whose note is being written.
+    @State private var noting: NeedsYouTest?
+
+    private static let space = "needs-you.list"
+
+    var body: some View {
+        VStack(spacing: 0) {
+            NeedsYouHead(values: values)
+                .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if values.isEmpty { NothingWaits() }
+                    groups
+                }
+                .animation(.snappy, value: values.tests.map(\.id))
+                .animation(.snappy, value: values.asks.map(\.id))
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: ListOffsetKey.self, value: proxy.frame(in: .named(Self.space)).minY)
+                    }
+                )
+            }
+            .contentMargins(.bottom, W.listBottom, for: .scrollContent)
+            .coordinateSpace(name: Self.space)
+            .onPreferenceChange(ListOffsetKey.self) { moved = $0 < -PhoneTheme.Metric.moved }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(C.bg.ignoresSafeArea())
+        .sheet(item: $noting) { test in
+            NeedsYouNoteSheet(test: test) { note in actions.answer(test, .doesNotWork, note) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("screen.needsYou")
+    }
+
+    @ViewBuilder private var groups: some View {
+        let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty]
+        if heads[0] {
+            WorkspaceGroupHead(title: "Stops an agent", count: values.asks.count, first: true)
+            ForEach(Array(values.asks.enumerated()), id: \.element.id) { place, ask in
+                Button { actions.openChat(ask) } label: { NeedsYouAskRow(ask: ask, manyMachines: values.manyMachines) }
+                    .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap))
+                    .accessibilityLabel(NeedsYouAskRow.spoken(ask, manyMachines: values.manyMachines))
+                    .accessibilityHint("Opens the chat")
+                    .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
+            }
+        }
+        if heads[1] {
+            WorkspaceGroupHead(title: "To test", count: values.tests.count, first: !heads[0])
+            VStack(spacing: N.cardGap) {
+                ForEach(values.tests) { test in
+                    TestCard(test: test, manyMachines: values.manyMachines, answer: { actions.answer(test, $0, "") }, note: { noting = test })
+                        .transition(.opacity.combined(with: .move(edge: .leading)))
+                }
+            }
+        }
+        if heads[2] {
+            WorkspaceGroupHead(title: "To do", count: values.setups.count, first: !heads[0] && !heads[1])
+            ForEach(Array(values.setups.enumerated()), id: \.element.id) { place, setup in
+                Button { actions.openSetup(setup) } label: { SetupRow(setup: setup, manyMachines: values.manyMachines) }
+                    .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == values.setups.count - 1, inset: W.rowDot + W.rowDotGap))
+                    .accessibilityLabel(SetupRow.spoken(setup))
+                    .accessibilityHint("Opens the workspace")
+                    .accessibilityIdentifier("needsYou.setup.\(setup.recordID).\(setup.workspaceID)")
+            }
+        }
+    }
+}
+
+// MARK: Head
+
+private struct NeedsYouHead: View {
+    var values: NeedsYouValues
+
+    @Environment(\.dynamicTypeSize) private var setting
+
+    var body: some View {
+        let factor = PhoneTheme.factor(setting)
+        HStack(spacing: 0) {
+            RoundedRectangle(cornerRadius: W.orgRadius * factor, style: .continuous)
+                .fill(C.accent)
+                .frame(width: W.orgSquare * factor, height: W.orgSquare * factor)
+                .overlay {
+                    Image(systemName: "hand.raised.fill")
+                        .phoneFont(N.headIcon, .semibold)
+                        .foregroundStyle(C.bg)
+                }
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Needs you")
+                    .phoneFont(W.orgNameSize, .semibold)
+                    .foregroundStyle(C.text)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                summary
+                    .phoneFont(W.orgMetaSize)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(values.stale ? values.summary + " · " + NeedsYouValues.notUpToDate : values.summary)
+                    .accessibilityIdentifier("needsYou.summary")
+            }
+            .padding(.leading, W.orgGap)
+            Spacer(minLength: W.orgGap)
+            HostPill(machine: values.host, muted: values.hostMuted)
+        }
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .frame(minHeight: W.headHeight)
+    }
+
+    /// The agents stopped in orange while there are some, what can wait in
+    /// the muted text, and "Not up to date" in amber while a Mac is away: on
+    /// one line when it fits, else broken at the dot, never inside a part.
+    private var summary: some View {
+        let (stopped, rest) = parts
+        let dot = Text(" · ").foregroundColor(C.faint)
+        return ViewThatFits(in: .horizontal) {
+            (rest.map { stopped + dot + $0 } ?? stopped)
+                .lineLimit(1)
+                .fixedSize()
+            VStack(alignment: .leading, spacing: 0) {
+                stopped.fixedSize(horizontal: false, vertical: true)
+                if let rest { rest.fixedSize(horizontal: false, vertical: true) }
+            }
+        }
+    }
+
+    private var parts: (stopped: Text, rest: Text?) {
+        let words = values.summaryParts
+        let stopped = Text(words.stopped).foregroundColor(values.count > 0 ? C.orange : C.mute)
+        let rest = words.rest.isEmpty ? nil : Text(words.rest).foregroundColor(C.mute)
+        guard values.stale else { return (stopped, rest) }
+        let away = Text(NeedsYouValues.notUpToDate).foregroundColor(C.amber)
+        return (stopped, rest.map { $0 + Text(" · ").foregroundColor(C.faint) + away } ?? away)
+    }
+}
+
+// MARK: Rows
+
+/// The first line of a row: the name, the age at the right.
+private struct RowHead: View {
+    var name: String
+    var age: String
+
+    var body: some View {
+        HStack(spacing: W.detailGap) {
+            Text(name)
+                .phoneFont(W.nameSize, .semibold)
+                .foregroundStyle(C.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+            Text(age)
+                .phoneFont(W.ageSize)
+                .foregroundStyle(C.mute)
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+}
+
+/// A row with the dot of the workspace list at its left.
+private struct DotRow<Lines: View>: View {
+    var dot: Color
+    @ViewBuilder var lines: Lines
+
+    @Environment(\.dynamicTypeSize) private var setting
+
+    var body: some View {
+        HStack(alignment: .top, spacing: W.rowDotGap) {
+            PhoneDot(color: dot, size: W.rowDot)
+                .frame(height: W.nameLine * PhoneTheme.factor(setting))
+            VStack(alignment: .leading, spacing: W.rowLineGap) { lines }
+        }
+        .padding(.vertical, W.rowVertical)
+        .frame(maxWidth: .infinity, minHeight: W.rowMinHeight, alignment: .topLeading)
+    }
+}
+
+/// The small line under a row: the chat, the project, the Mac.
+@MainActor private func metaLine(_ parts: [String]) -> some View {
+    Text(parts.filter { !$0.isEmpty }.joined(separator: " · "))
+        .phoneFont(N.chatSize)
+        .foregroundStyle(C.mute)
+        .lineLimit(1)
+        .truncationMode(.tail)
+}
+
+private struct NeedsYouAskRow: View {
+    var ask: NeedsYouAsk
+    var manyMachines: Bool
+
+    var body: some View {
+        DotRow(dot: C.orange) {
+            RowHead(name: ask.workspace, age: ask.age)
+            Text(ask.line)
+                .phoneFont(W.detailSize)
+                .foregroundStyle(C.orange)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if !ask.chat.isEmpty || manyMachines {
+                metaLine([ask.chat, manyMachines ? ask.machine.name : ""])
+            }
+        }
+    }
+
+    static func spoken(_ ask: NeedsYouAsk, manyMachines: Bool) -> String {
+        [ask.workspace, ask.line, ask.chat, manyMachines ? ask.machine.name : "", ask.age].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
+
+private struct SetupRow: View {
+    var setup: NeedsYouSetup
+    var manyMachines: Bool
+
+    var body: some View {
+        DotRow(dot: C.del) {
+            RowHead(name: Self.title(setup), age: setup.age)
+            Text(setup.cause)
+                .phoneFont(W.detailSize)
+                .foregroundStyle(C.del)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+            if !setup.project.isEmpty || manyMachines {
+                metaLine([setup.project, manyMachines ? setup.machine.name : ""])
+            }
+        }
+    }
+
+    static func title(_ setup: NeedsYouSetup) -> String { "The setup of \(setup.workspace) failed" }
+
+    static func spoken(_ setup: NeedsYouSetup) -> String {
+        [title(setup), setup.cause, setup.project, setup.age].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
+
+// MARK: A test item
+
+private struct TestCard: View {
+    var test: NeedsYouTest
+    var manyMachines: Bool
+    var answer: @MainActor (BNTestAnswer) -> Void
+    var note: @MainActor () -> Void
+
+    @Environment(\.openURL) private var openURL
+
+    private var sending: Bool { test.sending != nil }
+
+    /// The identifier of the card; its parts add ".open", ".works" and so on.
+    private var ids: String { "needsYou.test.\(test.recordID).\(test.workspaceID).\(test.itemID)" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: W.detailGap) {
+                metaLine([test.workspace, test.project, manyMachines ? test.machine.name : ""])
+                Spacer(minLength: 0)
+                LaterButton(sending: test.sending == .later, off: sending) { answer(.later) }
+                    .accessibilityIdentifier(ids + ".later")
+            }
+            opener
+            if !test.steps.isEmpty { steps }
+            if !test.expect.isEmpty { expect }
+            buttons
+            if let failure = test.failure { failureLine(failure) }
+        }
+        .padding(.vertical, N.cardVertical)
+        .phoneCardRow(first: true, last: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(ids)
+    }
+
+    /// The title and the link: a tap opens the link in Safari.
+    @ViewBuilder private var opener: some View {
+        if case .web(let url, _, _) = test.link {
+            Button { openURL(url) } label: { titleAndLink }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel("\(test.title). Opens \(linkSpoken), in Safari")
+                .accessibilityIdentifier(ids + ".open")
+        } else {
+            titleAndLink
+                .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var linkSpoken: String {
+        switch test.link {
+        case .web(_, let path, let place): "\(path), \(place)"
+        case .devServer(let path): path
+        case .none: ""
+        }
+    }
+
+    private var titleAndLink: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(test.title)
+                .phoneFont(N.titleSize, .semibold, lineHeight: N.titleLine)
+                .foregroundStyle(C.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, N.titleTop)
+            link
+        }
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var link: some View {
+        switch test.link {
+        case .none:
+            EmptyView()
+        case .web(_, let path, let place):
+            LinkBox(icon: "safari", path: path, place: place, opens: true)
+                .padding(.top, N.linkTop)
+        case .devServer(let path):
+            LinkBox(icon: "desktopcomputer", path: path, place: "On the dev server of this workspace: open it on your Mac", opens: false)
+                .padding(.top, N.linkTop)
+        }
+    }
+
+    private var steps: some View {
+        VStack(alignment: .leading, spacing: N.stepGap) {
+            ForEach(Array(test.steps.enumerated()), id: \.offset) { index, step in
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    Text("\(index + 1)")
+                        .phoneFont(N.stepNumberSize, .medium, mono: true)
+                        .foregroundStyle(C.mute)
+                        .frame(width: N.stepNumberWidth, alignment: .leading)
+                    Text(step)
+                        .phoneFont(N.stepSize, lineHeight: N.stepLine)
+                        .foregroundStyle(C.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.top, N.stepsTop)
+    }
+
+    private var expect: some View {
+        VStack(alignment: .leading, spacing: N.labelGap) {
+            Text("What to expect")
+                .phoneFont(N.labelSize, .medium)
+                .foregroundStyle(C.mute)
+                .accessibilityHidden(true)
+            Text(test.expect)
+                .phoneFont(N.stepSize, lineHeight: N.stepLine)
+                .foregroundStyle(C.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("What to expect: \(test.expect)")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, N.labelTop)
+    }
+
+    private var buttons: some View {
+        HStack(spacing: N.buttonGap) {
+            AnswerButton(
+                title: "Does not work", filled: false, sending: test.sending == .doesNotWork, off: sending, action: note
+            )
+            .accessibilityIdentifier(ids + ".doesNotWork")
+            AnswerButton(title: "Works", filled: true, sending: test.sending == .works, off: sending) { answer(.works) }
+                .accessibilityIdentifier(ids + ".works")
+        }
+        .padding(.top, N.buttonsTop)
+    }
+
+    private func failureLine(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: N.laterGap) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .phoneFont(N.failureSize)
+                .accessibilityHidden(true)
+            Text(text)
+                .phoneFont(N.failureSize, .medium)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(C.amber)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, N.failureTop)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(ids + ".failed")
+    }
+}
+
+/// The address of a test item: the path first, in the code font, the site
+/// under it, and an arrow when a tap opens it.
+private struct LinkBox: View {
+    var icon: String
+    var path: String
+    var place: String
+    var opens: Bool
+
+    var body: some View {
+        HStack(alignment: .center, spacing: N.linkGap) {
+            Image(systemName: icon)
+                .phoneFont(N.linkIcon)
+                .foregroundStyle(opens ? C.blue : C.mute)
+                .frame(width: N.linkIconWidth)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: N.placeTop) {
+                Text(path)
+                    .phoneFont(N.linkSize, .medium, mono: true)
+                    .foregroundStyle(opens ? C.text : C.soft)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                Text(place)
+                    .phoneFont(N.placeSize)
+                    .foregroundStyle(C.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if opens {
+                Image(systemName: "arrow.up.right")
+                    .phoneFont(N.linkArrow, .semibold)
+                    .foregroundStyle(C.soft)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(N.linkInside)
+        .background(RoundedRectangle(cornerRadius: N.linkRadius, style: .continuous).fill(C.bg))
+        .overlay(
+            RoundedRectangle(cornerRadius: N.linkRadius, style: .continuous)
+                .strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline)
+        )
+    }
+}
+
+/// "Works" (filled) or "Does not work": a capsule as the buttons of an
+/// approval card. While an answer of the item is on its way, the one sent
+/// says "Sending…" and every button of the item is off.
+private struct AnswerButton: View {
+    var title: String
+    var filled: Bool
+    var sending: Bool
+    var off: Bool
+    var action: @MainActor () -> Void
+
+    private var fill: Color {
+        if sending { return filled ? C.text : C.faint }
+        if off { return filled ? C.hover : C.raised }
+        return filled ? C.text : C.raised
+    }
+
+    private var ink: Color {
+        if sending { return filled ? C.bg : C.text }
+        if off { return filled ? C.soft : C.mute }
+        return filled ? C.bg : C.body
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: N.laterGap) {
+                if sending { ProgressView().controlSize(.small).tint(ink) }
+                Text(sending ? "Sending…" : title)
+                    .phoneFont(N.buttonSize, filled ? .semibold : .medium)
+                    .lineLimit(1)
+                    .minimumScaleFactor(N.buttonMinScale)
+            }
+            .foregroundStyle(ink)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, N.buttonSide)
+            .phoneMinHeight(N.buttonHeight, text: N.buttonSize)
+            .background(Capsule().fill(fill))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(off)
+        .accessibilityLabel(title)
+        .accessibilityValue(sending ? "Sending" : "")
+    }
+}
+
+/// "Later": the item leaves the list for `TEST_LATER_FOR` (12 hours).
+private struct LaterButton: View {
+    var sending: Bool
+    var off: Bool
+    var action: @MainActor () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: N.laterGap) {
+                if sending {
+                    ProgressView().controlSize(.mini).tint(C.soft)
+                } else {
+                    Image(systemName: "clock")
+                        .phoneFont(N.laterIcon, .semibold)
+                        .accessibilityHidden(true)
+                }
+                Text(sending ? "Sending…" : "Later")
+                    .phoneFont(N.laterSize, .medium)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(off && !sending ? C.mute : C.soft)
+            .padding(.horizontal, N.laterSide)
+            .phoneMinHeight(N.laterHeight, text: N.laterSize)
+            .background(Capsule().fill(C.raised))
+            .fixedSize()
+        }
+        .buttonStyle(PhonePlainStyle())
+        .tapTarget(height: N.laterHeight)
+        .disabled(off)
+        .accessibilityLabel("Later")
+        .accessibilityHint("Hides it for 12 hours")
+        .accessibilityValue(sending ? "Sending" : "")
+    }
+}
+
+// MARK: Nothing waits
+
+private struct NothingWaits: View {
+    static let kinds: [(symbol: String, text: String)] = [
+        ("hand.raised", "An agent that asks for your answer, or waits for a usage limit."),
+        ("checklist", "Work that an agent finished for you to test, with its link, its steps and what to expect."),
+        ("exclamationmark.triangle", "A workspace whose setup failed."),
+    ]
+
+    @Environment(\.dynamicTypeSize) private var setting
+
+    var body: some View {
+        let box = N.emptyBox * PhoneTheme.factor(setting)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Nothing waits on you")
+                .phoneFont(N.emptyTitleSize, .semibold)
+                .foregroundStyle(C.text)
+            Text("What your agents need from you shows here, from every Mac:")
+                .phoneFont(W.detailSize)
+                .foregroundStyle(C.mute)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, N.emptyTextTop)
+            VStack(alignment: .leading, spacing: N.emptyGap) {
+                ForEach(Array(Self.kinds.enumerated()), id: \.offset) { _, kind in
+                    HStack(alignment: .center, spacing: N.emptyIconGap) {
+                        Image(systemName: kind.symbol)
+                            .phoneFont(N.emptyIcon, .medium)
+                            .foregroundStyle(C.soft)
+                            .frame(width: box, height: box)
+                            .background(RoundedRectangle(cornerRadius: N.emptyRadius, style: .continuous).fill(C.raised))
+                            .accessibilityHidden(true)
+                        Text(kind.text)
+                            .phoneFont(N.emptySize, lineHeight: N.emptyLine)
+                            .foregroundStyle(C.body)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .padding(.top, N.emptyStepsTop)
+        }
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .padding(.top, N.emptyTop)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("needsYou.empty")
+    }
+}
+
+// MARK: The note of "Does not work"
+
+/// The owner says what is wrong; Send answers DOES_NOT_WORK with the note,
+/// which the engine hands to the workspace's chat, and the agent starts again
+/// (CONTRACTS-17.md 7.4.4).
+private struct NeedsYouNoteSheet: View {
+    var test: NeedsYouTest
+    var send: @MainActor (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var note = ""
+    @FocusState private var focused: Bool
+
+    private var trimmed: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            head
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("What goes wrong in “\(test.title)”?")
+                        .phoneFont(N.noteAskSize, .medium, lineHeight: N.noteAskLine)
+                        .foregroundStyle(C.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    TextField("The second chart stays empty when…", text: $note, axis: .vertical)
+                        .phoneFont(N.noteFieldSize, lineHeight: N.noteFieldLine)
+                        .foregroundStyle(C.text)
+                        .tint(C.accent)
+                        .lineLimit(N.noteFieldMinLines...N.noteFieldMaxLines)
+                        .focused($focused)
+                        .padding(N.noteFieldInside)
+                        .background(RoundedRectangle(cornerRadius: N.noteFieldRadius, style: .continuous).fill(C.bg))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: N.noteFieldRadius, style: .continuous)
+                                .strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline)
+                        )
+                        .padding(.top, N.noteFieldTop)
+                        .accessibilityLabel("What goes wrong")
+                        .accessibilityIdentifier("needsYou.note.field")
+                    Text("Your note goes to the agent of \(test.workspace), and it starts on a fix at once.")
+                        .phoneFont(N.noteHintSize, lineHeight: N.noteHintLine)
+                        .foregroundStyle(C.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, N.noteHintTop)
+                }
+                .padding(.horizontal, PhoneTheme.Metric.side)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(C.surface.ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(C.surface)
+        .presentationCornerRadius(N.noteRadius)
+        .preferredColorScheme(.dark)
+        .onAppear { focused = true }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sheet.needsYouNote")
+    }
+
+    private var head: some View {
+        HStack(spacing: W.detailGap) {
+            Button("Cancel") { dismiss() }
+                .phoneFont(N.noteCancelSize)
+                .foregroundStyle(C.soft)
+                .frame(minHeight: PhoneTheme.Metric.tap)
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityIdentifier("needsYou.note.cancel")
+            Spacer(minLength: 0)
+            Text("Does not work")
+                .phoneFont(N.noteTitleSize, .semibold)
+                .foregroundStyle(C.text)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            Button {
+                send(trimmed)
+                dismiss()
+            } label: {
+                Text("Send")
+                    .phoneFont(N.noteSendSize, .semibold)
+                    .foregroundStyle(trimmed.isEmpty ? C.soft : C.bg)
+                    .padding(.horizontal, N.noteSendSide)
+                    .phoneMinHeight(N.noteSendHeight, text: N.noteSendSize)
+                    .background(Capsule().fill(trimmed.isEmpty ? C.hover : C.text))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .tapTarget(height: N.noteSendHeight)
+            .disabled(trimmed.isEmpty)
+            .accessibilityIdentifier("needsYou.note.send")
+        }
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .padding(.top, N.noteHeadTop)
+        .frame(minHeight: N.noteHeadHeight)
+    }
+}
+
+// MARK: The fixture (`--fixture`)
+
+#if DEBUG || targetEnvironment(simulator)
+// Compiled where `FixtureHost` is.
+
+/// The fixture host of card A715 sends no progress yet: its dialer is
+/// wrapped, so that each reset of the `host` stream holds the progress of the
+/// sample workspaces (their stages, `next` lines and test items), and with
+/// `--setup-failed` one more workspace, "Stripe checkout", whose setup
+/// failed. The app reads them on its real path (`WorkStore`). An answer goes
+/// to the fixture host, which takes a command that it does not know with
+/// `done`; the item then leaves the tab by the rule of `NeedsYouAnswerState`.
+enum NeedsYouFixture {
+    /// `inner`, with every reset of the `host` stream made by `add(to:setupFailed:now:)`.
+    static func dialer(_ inner: any TransportDialer, setupFailed: Bool) -> any TransportDialer {
+        NeedsYouFixtureDialer(inner: inner, setupFailed: setupFailed)
+    }
+
+    /// The workspace of `--setup-failed`.
+    static let failedID = "ws-checkout"
+
+    /// When the sample progress was computed, on the host's clock: one
+    /// value, so that a reconnect brings no newer progress.
+    static let updatedMs = FixtureContent.secondTurnMs
+
+    /// The progress of each sample workspace that `snapshot` lists, and the
+    /// failed workspace with `setupFailed`.
+    static func add(to snapshot: inout BNHostSnapshot, setupFailed: Bool, now: Date) {
+        let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
+        let listed = Set(snapshot.workspaces.map(\.workspaceID))
+        let known = Set(snapshot.workspaceProgress.map(\.workspaceID))
+        snapshot.workspaceProgress += progress(nowMs: nowMs).filter { listed.contains($0.workspaceID) && !known.contains($0.workspaceID) }
+        guard setupFailed, !listed.contains(failedID) else { return }
+        var space = BNWorkspace()
+        space.workspaceID = failedID
+        space.projectID = snapshot.projects.first { $0.name == "fitfight" }?.projectID ?? snapshot.projects.first?.projectID ?? ""
+        space.name = "Stripe checkout"
+        space.branch = "bern/stripe-checkout"
+        space.state = .failed
+        space.step = .setup
+        space.error.code = .internal
+        space.error.message = "pnpm install exited with code 1"
+        space.createdMs = nowMs - 25 * 60_000
+        snapshot.workspaces.append(space)
+    }
+
+    private static let pr = "https://github.com/bern/bastion/pull/"
+    private static let hour: UInt64 = 3_600_000
+
+    /// The progress of the sample workspaces (`PhoneSample.workspaces`), as
+    /// the engine of card E1712 computes it (CONTRACTS-17.md 7.2, 7.3).
+    static func progress(nowMs: UInt64) -> [BNWorkspaceProgress] {
+        let early = (row("agent_done", .done), row("committed", .done), row("questions", .done))
+        return [
+            make(
+                "ws-tie", .building, .you, next: "next: the agent finishes",
+                left: [
+                    row("agent_done", .notDone, .agent, "An agent is working"), row("committed", .notDone, .agent, "4 files not committed"),
+                    row("questions", .notDone, .you, "1 approval waits"), row("pr_open", .notDone, .agent, "No PR yet"),
+                    row("merge", .notDone, .you, "Merge it"),
+                ]),
+            make(
+                "ws-ide", .building, .working, next: "next: the agent finishes",
+                left: [
+                    row("agent_done", .notDone, .agent, "An agent is working"), row("committed", .notDone, .agent, "12 files not committed"),
+                    early.2, row("pr_open", .notDone, .agent, "No PR yet"), row("merge", .notDone, .you, "Merge it"),
+                ]),
+            make(
+                "ws-strava", .building, .working, next: "next: the agent finishes",
+                left: [
+                    row("agent_done", .notDone, .agent, "An agent is working"), row("committed", .notDone, .agent, "1 file not committed"),
+                    early.2, row("pr_open", .notDone, .agent, "No PR yet"), row("merge", .notDone, .you, "Merge it"),
+                ]),
+            make(
+                "ws-scaleway", .building, .idle, next: "next: commit and push", idleSinceMs: nowMs - 3 * hour,
+                left: [
+                    early.0, row("committed", .notDone, .agent, "3 files not committed"), early.2,
+                    row("pr_open", .notDone, .agent, "No PR yet"), row("merge", .notDone, .you, "Merge it"),
+                ]),
+            make(
+                "ws-voice", .idea, .idle, next: "next: open the PR", idleSinceMs: nowMs - hour / 4,
+                left: [early.0, early.1, early.2, row("pr_open", .notDone, .agent, "No PR yet"), row("merge", .notDone, .you, "Merge it")]),
+            make(
+                "ws-images", .readyForPr, .idle, next: "next: open the PR", idleSinceMs: nowMs - 4 * hour,
+                left: [early.0, early.1, early.2, row("pr_open", .notDone, .agent, "No PR yet"), row("merge", .notDone, .you, "Merge it")]),
+            make(
+                "ws-admin", .inReview, .you, next: "next: you test the three admin charts",
+                left: [
+                    early.0, early.1, early.2, row("pr_open", .done, url: pr + "212"), row("ci", .done, url: pr + "212/checks"),
+                    row("preview", .done, url: "https://admin-charts-git-bern.vercel.app"), row("tested", .notDone, .you, "2 of 2 to test"),
+                    row("up_to_date", .done), row("merge", .notDone, .you, "Merge it", url: pr + "212"),
+                ],
+                tests: [
+                    item(
+                        "charts", "Test the three admin charts", url: "/admin/charts",
+                        steps: ["Log in with the admin account of .env.local", "Open Admin, then Charts", "Switch the range to 30 days"],
+                        expect: "Three charts load in under a second, in the colors of the app."),
+                    item(
+                        "light", "Check the charts in the light theme", url: "http://localhost:3000/admin/charts?theme=light",
+                        steps: ["Turn on the light theme in Settings", "Open Admin, then Charts"], expect: "Every line and label stays readable on white."),
+                ]),
+            make(
+                "ws-f1", .inReview, .github, next: "next: checks run",
+                left: [
+                    early.0, early.1, early.2, row("pr_open", .done, url: pr + "208"), row("ci", .notDone, .github, "3 checks run", url: pr + "208/checks"),
+                    row("preview", .notDone, .github, "The preview builds", url: pr + "208"), row("tested", .notDone, .you, "1 of 2 to test"),
+                    row("up_to_date", .done), row("merge", .notDone, .you, "Merge it", url: pr + "208"),
+                ],
+                tests: [
+                    item(
+                        "laps", "Watch the lap times refresh", url: "https://f1-realtime-git-bern.vercel.app/live",
+                        steps: ["Start the replay of the last race", "Keep the live page open for a minute"],
+                        expect: "Each lap time changes within a second of the replay."),
+                    item(
+                        "pit", "Check the pit stop timer", url: "/live/pit", steps: [], expect: "", answer: .later,
+                        laterUntilMs: nowMs + UInt64(Limits.testLaterFor * 1000)),
+                ]),
+            make(
+                "ws-glossary", .readyToMerge, .you, next: "next: you merge",
+                left: [
+                    early.0, early.1, early.2, row("pr_open", .done, url: pr + "199"), row("ci", .done, url: pr + "199/checks"),
+                    row("tested", .done), row("up_to_date", .done), row("merge", .notDone, .you, "Merge it", url: pr + "199"),
+                ],
+                tests: [item("search", "Search a term in French", url: "/glossary?q=garde%20%C3%A0%20vue", steps: [], expect: "", answer: .works)]),
+            make(
+                "ws-cap", .merged, .nobody, next: "",
+                left: [early.0, early.1, early.2, row("pr_open", .done, url: pr + "187"), row("ci", .done), row("up_to_date", .done), row("merge", .done)]),
+            make(
+                "ws-blend", .inReview, .idle, next: "next: address the review", idleSinceMs: nowMs - 3 * 24 * hour,
+                left: [
+                    early.0, early.1, early.2, row("pr_open", .done, url: pr + "181"), row("ci", .done),
+                    row("reviews", .notDone, .agent, "Changes asked", url: pr + "181"), row("up_to_date", .notDone, .agent, "Behind main"),
+                    row("merge", .notDone, .you, "Merge it", url: pr + "181"),
+                ]),
+        ]
+    }
+
+    private static func make(
+        _ workspaceID: String, _ stage: BNWorkspaceStage, _ waitsOn: BNWaitsOn, next: String, idleSinceMs: UInt64 = 0, left: [BNLeftRow],
+        tests: [BNTestItem] = []
+    ) -> BNWorkspaceProgress {
+        var progress = BNWorkspaceProgress()
+        progress.workspaceID = workspaceID
+        progress.stage = stage
+        progress.waitsOn = waitsOn
+        progress.next = next
+        progress.left = left
+        progress.tests = tests
+        progress.idleSinceMs = idleSinceMs
+        progress.updatedMs = updatedMs
+        return progress
+    }
+
+    private static func row(_ id: String, _ state: BNLeftState, _ who: BNLeftWho = .unspecified, _ text: String = "", url: String = "") -> BNLeftRow {
+        var row = BNLeftRow()
+        row.id = id
+        row.state = state
+        row.who = who
+        row.text = text
+        row.url = url
+        return row
+    }
+
+    private static func item(
+        _ id: String, _ title: String, url: String, steps: [String], expect: String, answer: BNTestAnswer = .open, laterUntilMs: UInt64 = 0
+    ) -> BNTestItem {
+        var item = BNTestItem()
+        item.id = id
+        item.title = title
+        item.url = url
+        item.steps = steps
+        item.expect = expect
+        item.answer = answer
+        item.laterUntilMs = laterUntilMs
+        return item
+    }
+}
+
+private struct NeedsYouFixtureDialer: TransportDialer {
+    let inner: any TransportDialer
+    let setupFailed: Bool
+
+    var endpoint: URL? { inner.endpoint }
+
+    func dial() async throws -> any Transport {
+        NeedsYouFixtureTransport(inner: try await inner.dial(), setupFailed: setupFailed)
+    }
+}
+
+/// The fixture's transport, with the reset of the `host` stream made by
+/// `NeedsYouFixture.add`. Every other frame passes as it is.
+private struct NeedsYouFixtureTransport: Transport {
+    let inner: any Transport
+    let setupFailed: Bool
+
+    func send(_ frame: Data) async throws {
+        try await inner.send(frame)
+    }
+
+    func receive() async throws -> Data? {
+        guard let frame = try await inner.receive() else { return nil }
+        guard case .message(var message)? = try? FrameCodec.decodeFromHost(frame), case .resumeReset(let reset)? = message.body,
+            case .host? = reset.state
+        else { return frame }
+        NeedsYouFixture.add(to: &message.resumeReset.host.snapshot, setupFailed: setupFailed, now: Date())
+        return try FrameCodec.encode(message)
+    }
+
+    func close() async {
+        await inner.close()
+    }
+}
+#endif

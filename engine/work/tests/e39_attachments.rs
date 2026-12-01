@@ -8,10 +8,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use pitwall_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES, UPLOAD_PART_MAX_AGE};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_work::attachments::{clean_name, sweep_parts, upload};
+use bastion_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES, UPLOAD_PART_MAX_AGE};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_work::attachments::{clean_name, sweep_parts, upload};
 
 const ID: &str = "11111111-1111-4111-8111-111111111111";
 const OTHER: &str = "22222222-2222-4222-8222-222222222222";

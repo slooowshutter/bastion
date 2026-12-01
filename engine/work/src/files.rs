@@ -4,7 +4,7 @@
 //! **Who calls.** The engine (`review.rs`, the lead) finds the workspace,
 //! checks that it is `READY`, and calls a function here with the folder of
 //! the workspace and the row of its project. For `write_file` it adds the
-//! line `.pitwall-write-*` to the exclude file of the project first, and it
+//! line `.bastion-write-*` to the exclude file of the project first, and it
 //! stores the result for the `command_id`. Nothing here reads the store.
 //!
 //! **No state in memory.** Each call reads the disk again.
@@ -41,15 +41,15 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{
+use bastion_core::EngineError;
+use bastion_core::limits::{
     BINARY_SNIFF_BYTES, FILE_LIST_MAX, FILE_LIST_PAGE, FILE_LIST_PAGE_BYTES, FILE_READ_MAX_BYTES, FILE_WRITE_MAX_BYTES, REBUILD_FOLDERS,
     TOOL_TIMEOUT, WRITE_LEFTOVER_AGE,
 };
-use pitwall_protocol::ids::new_id;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_store::ProjectRow;
+use bastion_protocol::ids::new_id;
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_store::ProjectRow;
 use prost::Message;
 use sha2::{Digest, Sha256};
 use tracing::warn;
@@ -59,12 +59,12 @@ use crate::git::Env;
 use crate::tools::{Tools, run_via_file};
 
 /// The start of the name of the temporary file of a write (3.4 rule 3).
-/// The whole name is this plus a new UUID (`pitwall_protocol::ids::new_id`).
-const WRITE_PREFIX: &str = ".pitwall-write-";
+/// The whole name is this plus a new UUID (`bastion_protocol::ids::new_id`).
+const WRITE_PREFIX: &str = ".bastion-write-";
 
 /// The line of the exclude file of a project that makes git ignore those
 /// temporary files. The engine adds it before it calls `write_file`.
-pub const WRITE_EXCLUDE: &str = ".pitwall-write-*";
+pub const WRITE_EXCLUDE: &str = ".bastion-write-*";
 
 /// The mode of a file that `write_file` makes with `create`.
 const NEW_FILE_MODE: u32 = 0o644;
@@ -391,7 +391,7 @@ pub(crate) struct Item {
 /// `tools.git` is the program. `env` goes to every git run. Each of the
 /// three git lists below can be long, with no limit: they run with
 /// `crate::tools::run_via_file` and `TOOL_TIMEOUT`, through the files
-/// `pitwall-files-<new uuid>` of `tmp`, a folder that exists, each removed
+/// `bastion-files-<new uuid>` of `tmp`, a folder that exists, each removed
 /// in every case. `after` is the last path of the page before, and empty
 /// for the first page. It is compared as bytes and not checked.
 ///
@@ -506,7 +506,7 @@ pub(crate) struct Item {
 /// its size. The walk is the one of the roots above (links not followed
 /// and not listed, names in byte order), and it does not enter a folder
 /// whose name equals `.git` with no regard to case, is one of
-/// `pitwall_core::limits::REBUILD_FOLDERS`, or is an entry of
+/// `bastion_core::limits::REBUILD_FOLDERS`, or is an entry of
 /// `project.settings.rebuildable` that has no `/` (an entry with a `/` is
 /// compared with the whole relative path of the folder). A plain file
 /// whose name starts with `WRITE_PREFIX` is not listed: no exclude file
@@ -701,7 +701,7 @@ fn parse_staged_gitlinks(first: &[u8], head: Option<&[u8]>, map: &mut BTreeMap<V
 
 /// A new output file of a list in `tmp`.
 fn list_file(tmp: &Path) -> PathBuf {
-    tmp.join(format!("pitwall-files-{}", new_id()))
+    tmp.join(format!("bastion-files-{}", new_id()))
 }
 
 /// One git list, through a file of `tmp`. A command that does not start,
@@ -1335,7 +1335,7 @@ fn read_bounded(file: &mut std::fs::File) -> std::io::Result<(Vec<u8>, bool)> {
 ///    stays: another write can be using it. A failure here is a line in
 ///    the log, not an error.
 /// 5. **The write.** A new file `<folder of the target>/<WRITE_PREFIX><uuid>`
-///    (the real folder, after links; `pitwall_protocol::ids::new_id`), made
+///    (the real folder, after links; `bastion_protocol::ids::new_id`), made
 ///    with `create_exclusive` with the mode of the old file (its permission
 ///    bits, from the open file of step 2), or `NEW_FILE_MODE` for a new
 ///    one. It gets `write.data`, then `sync_all` (the `fsync`), then

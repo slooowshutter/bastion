@@ -14,10 +14,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
-use pitwall_core::EngineError;
-use pitwall_core::limits::{FETCH_INTERVAL, GIT_STATE_INTERVAL, PR_INTERVAL, SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
+use bastion_core::EngineError;
+use bastion_core::limits::{FETCH_INTERVAL, GIT_STATE_INTERVAL, PR_INTERVAL, SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
 use tokio::sync::{Notify, broadcast, watch};
 
 use crate::engine::{Engine, Inner, failed, now_ms};
@@ -259,32 +259,36 @@ impl Engine {
             .cloned()
             .unwrap_or_default();
         let unpushed = git::unpushed(self.tools()?, &folder, &workspace.branch, &project.settings.base_branch, &env).await?;
+        let no_origin = project.origin_url.is_empty();
         // A `git status` that fails (a worktree whose main clone moved, a
         // folder that git refuses) counts no file, as the two above count
-        // nothing then: the state still comes, and what git printed goes to
-        // the log only, once for each change (CONTRACTS-6.md, "Error texts").
-        let uncommitted = match git::uncommitted(self.tools()?, &folder, &env).await {
-            Ok(count) => {
-                self.inner.git.looked(workspace_id);
-                count
-            }
-            Err(error) => {
-                self.inner.git.failed_look(workspace_id, &error);
-                0
-            }
-        };
+        // nothing then, and a count of lines that fails (no merge base)
+        // leaves the lines unset (CONTRACTS-22.md 3.2 rule 3): the state
+        // still comes, and what git printed goes to the log only, once for
+        // each change (CONTRACTS-6.md, "Error texts").
+        let uncommitted = git::uncommitted(self.tools()?, &folder, &env).await;
+        let lines = git::lines_changed(self.tools()?, &folder, &project.settings.base_branch, !no_origin, &env).await;
+        // The first cause only: two causes that each cleared the other's
+        // would be logged at every look.
+        match uncommitted.as_ref().err().or(lines.as_ref().err()) {
+            Some(error) => self.inner.git.failed_look(workspace_id, error),
+            None => self.inner.git.looked(workspace_id),
+        }
+        let (lines_added, lines_removed) = lines.ok().unzip();
         let (pull_request, pr_error) = self.inner.git.pulls_of(&project.project_id, &workspace.branch)?;
         Ok(pb::GitState {
             pull_request,
             pr_error,
             unpushed,
-            uncommitted,
+            uncommitted: uncommitted.unwrap_or(0),
+            lines_added,
+            lines_removed,
             branch: workspace.branch,
             behind,
             ahead,
             fetched_ms: fetched.ms,
             fetch_error: fetched.error,
-            no_origin: project.origin_url.is_empty(),
+            no_origin,
         })
     }
 
@@ -652,10 +656,10 @@ mod tests {
         use std::sync::Arc;
         use std::time::{Duration, Instant};
 
-        use pitwall_core::limits::PR_INTERVAL;
-        use pitwall_protocol::pb;
-        use pitwall_protocol::pb::WorkspaceState;
-        use pitwall_term::registry::Upper;
+        use bastion_core::limits::PR_INTERVAL;
+        use bastion_protocol::pb;
+        use bastion_protocol::pb::WorkspaceState;
+        use bastion_term::registry::Upper;
 
         use super::super::common::engine_world::{EngineWorld, PATIENCE};
         use super::super::common::{git, write};
@@ -781,7 +785,7 @@ mod tests {
             let w = EngineWorld::new("exit 1").await;
             let project = w.project("alpha", "").await;
             let id = w.workspace(&project.project_id).await.workspace_id;
-            write(&w.folder(&id).join(".git"), "gitdir: /nonexistent/pitwall/worktree\n");
+            write(&w.folder(&id).join(".git"), "gitdir: /nonexistent/bastion/worktree\n");
             w.engine.watch_ready().await;
             let state = w.engine.inner.git.latest(&id).expect("a state with no client");
             assert_eq!((state.uncommitted, state.ahead, state.unpushed), (0, 0, 0));
@@ -940,8 +944,8 @@ esac"#;
             let mut row = store.project(&project.project_id).expect("read").expect("the project");
             row.origin_url = "git@github.com:acme/app.git".into();
             store.update_project(&row).expect("update");
-            let login = pitwall_store::GitLoginRow {
-                git_login_id: pitwall_protocol::ids::new_id(),
+            let login = bastion_store::GitLoginRow {
+                git_login_id: bastion_protocol::ids::new_id(),
                 name: "work".into(),
                 created_ms: 2_000,
             };

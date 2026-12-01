@@ -8,21 +8,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pitwall_core::limits::FOLDER_ACCESS_WAIT;
+use bastion_core::limits::FOLDER_ACCESS_WAIT;
 use std::sync::{Arc, Mutex};
 
-use pitwall_core::{EngineError, Paths, limits};
-use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
-use pitwall_protocol::commands::Answerer;
-use pitwall_protocol::ids::{is_valid_id, new_id};
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_protocol::pb::host_event::Event;
-use pitwall_store::{GitLoginRow, IntentRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
-use pitwall_term::registry::{Caller, DeviceSubscription, OpenSpec, Registry, RestartPlace, TalkEvents, TalkInput, Upper};
-use pitwall_term::session::State as SessionState;
+use bastion_core::{EngineError, Paths, limits};
+use bastion_net::devices::{CLI_DEVICE_ID, DeviceStore};
+use bastion_protocol::commands::Answerer;
+use bastion_protocol::ids::{is_valid_id, new_id};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_protocol::pb::host_event::Event;
+use bastion_store::{GitLoginRow, IntentRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
+use bastion_term::registry::{Caller, DeviceSubscription, OpenSpec, Registry, RestartPlace, TalkEvents, TalkInput, Upper};
+use bastion_term::session::State as SessionState;
 use prost::Message;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
@@ -92,9 +92,9 @@ impl Default for Waits {
     }
 }
 
-/// The role of the engine, as `pitwalld --role` says (CONTRACTS-4.md 14.5
+/// The role of the engine, as `bastiond --role` says (CONTRACTS-4.md 14.5
 /// rule 1). Not a field of `EngineOptions`: four tests that exist build it
-/// with every field. `pitwalld` gives it to `Engine::start_with`.
+/// with every field. `bastiond` gives it to `Engine::start_with`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineRole {
     /// The engine of a host (also every engine of a test that does not say).
@@ -277,7 +277,7 @@ async fn look_at_folder(
         let mut looks = crate::helpers::lock(table);
         let now = tokio::time::Instant::now();
         let joined = looks.by_folder.get(folder).filter(|waiting| {
-            // macOS can keep a read blocked after the owner allowed pitwalld:
+            // macOS can keep a read blocked after the owner allowed bastiond:
             // past its wait and its age, a look is not joined, while the
             // threads that stay blocked are fewer than the limit.
             let aged = now >= waiting.until && now.duration_since(waiting.started) >= limits.max_age;
@@ -323,7 +323,7 @@ async fn look_at_folder(
         Ok(Some(Ok(()) | Err(std::io::ErrorKind::NotFound))) => Ok(()),
         Ok(Some(Err(std::io::ErrorKind::PermissionDenied))) => Err(failed(
             ErrorCode::FailedPrecondition,
-            "macOS does not let the engine read this folder. On the host: System Settings > Privacy & Security > Files and Folders, allow pitwalld",
+            "macOS does not let the engine read this folder. On the host: System Settings > Privacy & Security > Files and Folders, allow bastiond",
         )),
         Ok(Some(Err(kind))) => Err(failed(ErrorCode::FailedPrecondition, format!("the folder cannot be read: {kind}"))),
         // `wait_for` gives an answer that is there, or a closed channel: the
@@ -344,7 +344,7 @@ fn held_back(folder: &Path, home: &Path) -> String {
         .find(|name| folder.starts_with(home.join(name)))
         .map_or_else(|| "this folder".to_string(), |name| format!("the {name} folder"));
     format!(
-        "macOS may ask on the screen of the host for access to {asked}: click Allow there. If it asks nothing, allow pitwalld on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again"
+        "macOS may ask on the screen of the host for access to {asked}: click Allow there. If it asks nothing, allow bastiond on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again"
     )
 }
 
@@ -446,12 +446,12 @@ pub(crate) fn workspace_folder(paths: &Paths, project: &ProjectRow, workspace: &
 /// The variables of every process of a workspace (CONTRACTS-2.md 3.4).
 pub(crate) fn workspace_env(paths: &Paths, project: &ProjectRow, workspace: &pb::Workspace, git_login_id: &str) -> Vec<(String, String)> {
     let mut env = vec![
-        ("PITWALL_WORKSPACE".to_string(), workspace.name.clone()),
-        ("PITWALL_PROJECT_ROOT".to_string(), project.main_path.clone()),
+        ("BASTION_WORKSPACE".to_string(), workspace.name.clone()),
+        ("BASTION_PROJECT_ROOT".to_string(), project.main_path.clone()),
     ];
     if project.kind == pb::ProjectKind::Git {
-        env.push(("PITWALL_PORT".to_string(), workspace.port_base.to_string()));
-        env.push(("PITWALL_BASE_BRANCH".to_string(), project.settings.base_branch.clone()));
+        env.push(("BASTION_PORT".to_string(), workspace.port_base.to_string()));
+        env.push(("BASTION_BASE_BRANCH".to_string(), project.settings.base_branch.clone()));
     }
     env.extend(organization_env(paths, &project.organization_id, git_login_id));
     env
@@ -498,7 +498,7 @@ impl Engine {
     }
 
     /// `start` with the waits and the role (CONTRACTS-4.md 14.5 rule 1, 16.1).
-    /// `pitwalld` calls it with `Waits::default()` and its `--role`; a test
+    /// `bastiond` calls it with `Waits::default()` and its `--role`; a test
     /// with short waits and the role it checks. Card E419 adds the start of
     /// part 4 (21.4).
     pub async fn start_with(options: EngineOptions, waits: Waits, role: EngineRole) -> Result<Engine, EngineError> {
@@ -774,7 +774,7 @@ impl Engine {
 
     /// The orphans of CONTRACTS-2.md 6.6: a folder in `w/` with no
     /// workspace, and a ready workspace of a git project with no folder.
-    /// Also for `pitwall doctor`.
+    /// Also for `bastion doctor`.
     pub fn orphans_of(store: &Store, paths: &Paths) -> Vec<String> {
         let workspaces = store.workspaces().unwrap_or_default();
         let mut found = Vec::new();
@@ -1029,7 +1029,13 @@ impl Engine {
             // Part 18 (CONTRACTS-18.md, "The approver rule"): the keys of the
             // Vault and the sign-in to X are the Mac app's; a phone lists and
             // syncs, never sets a key.
-            Body::SetVaultKey(_) | Body::RemoveVaultKey(_) | Body::BeginXLogin(_) | Body::FinishXLogin(_) | Body::SignOutX(_)
+            Body::SetVaultKey(_)
+            | Body::RemoveVaultKey(_)
+            | Body::BeginXLogin(_)
+            | Body::FinishXLogin(_)
+            | Body::SignOutX(_)
+            | Body::SetVoiceProvider(_)
+            | Body::RemoveVoiceProvider(_)
                 if !approver =>
             {
                 refused("Do this from Bastion on a Mac.")
@@ -1239,6 +1245,12 @@ impl Engine {
             Body::ReadTalk(read) => self.read_talk(&read.talk_id).map(Outcome::Talk),
             Body::ReadVoiceSettings(_) => self.voice_settings().map(Outcome::VoiceSettings),
             Body::SetVoiceSettings(set) => self.set_voice_settings(set).map(Outcome::VoiceSettings),
+            Body::ReadVoiceAgent(_) => Ok(Outcome::VoiceAgent(self.voice_agent())),
+            Body::SetVoiceAgent(set) => self.set_voice_agent(set).map(Outcome::VoiceAgent),
+            Body::ListVoiceProviders(_) => self.list_voice_providers().await.map(Outcome::VoiceProviders),
+            Body::SetVoiceProvider(set) => self.set_voice_provider(set).await.map(Outcome::VoiceProviders),
+            Body::RemoveVoiceProvider(remove) => self.remove_voice_provider(&remove.provider_id).await.map(Outcome::VoiceProviders),
+            Body::PreviewVoice(preview) => self.preview_voice(&preview.voice_id).await.map(Outcome::VoicePreview),
             Body::ListVoices(_) => self.list_voices().await.map(Outcome::Voices),
             // Part 13 (CONTRACTS-13.md section 3), card E1301: `data/`.
             Body::ListDataConnections(list) => self.list_data_connections(list).await.map(Outcome::DataConnections),
@@ -1284,6 +1296,8 @@ impl Engine {
             Body::SetKeepAwake(set) => self.set_keep_awake(set).await.map(Outcome::MachineHealth),
             Body::RestartMachine(ask) => self.restart_machine(ask).await.map(Outcome::MachineRestart),
             Body::CancelRestart(_) => Ok(Outcome::MachineRestart(self.cancel_restart())),
+            // Part 21 (CONTRACTS-8.md section 21): `machine/access.rs`.
+            Body::ReadAccess(_) => self.read_access().await.map(Outcome::Access),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) | Body::ReadTailnet(_) | Body::TestLink(_) => {
                 Err(EngineError::internal(
@@ -1365,7 +1379,7 @@ impl Engine {
             &self.inner.options.home,
             Arc::new(move |steps| registry.publish(|_| Some(Event::CommandSteps(steps)))),
         );
-        // `/opt/pitwall/state/…` is a path of the host too.
+        // `/opt/bastion/state/…` is a path of the host too.
         let root = self.paths().root();
         steps.hide(root, "the engine folder");
         if let Ok(resolved) = tokio::fs::canonicalize(root).await {
@@ -1532,7 +1546,7 @@ impl Engine {
         organization.name = check_name("an organization", &organization.name)?;
         for account in &organization.accounts {
             check_name("an account", &account.name)?;
-            if !is_valid_id(&account.account_id) || pitwall_agent::decode::AgentKind::from_name(&account.agent).is_none() {
+            if !is_valid_id(&account.account_id) || bastion_agent::decode::AgentKind::from_name(&account.agent).is_none() {
                 return Err(EngineError::invalid(
                     "an account has a UUID as its ID, and its agent is claude, codex or acp",
                 ));
@@ -1929,7 +1943,7 @@ impl Upper for Engine {
         chat_id: String,
         position: Option<pb::Position>,
         lagged: bool,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<pitwall_term::registry::SessionSubscription, EngineError>> + Send>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bastion_term::registry::SessionSubscription, EngineError>> + Send>> {
         let engine = self.clone();
         Box::pin(async move { engine.watch_session(&chat_id, position, lagged).await })
     }
@@ -2138,8 +2152,8 @@ impl Engine {
         match self.store(|s| s.move_row(&ask.move_id))? {
             None => Ok(()),
             Some(row) => match row.side {
-                pitwall_store::MoveSide::Out => self.move_cancel_out(&row).await,
-                pitwall_store::MoveSide::In => self.move_cancel_in(&row).await,
+                bastion_store::MoveSide::Out => self.move_cancel_out(&row).await,
+                bastion_store::MoveSide::In => self.move_cancel_in(&row).await,
             },
         }
     }
@@ -2284,7 +2298,7 @@ mod a978_tests {
             assert_eq!(
                 error.message,
                 format!(
-                    "macOS may ask on the screen of the host for access to {named}: click Allow there. If it asks nothing, allow pitwalld on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again"
+                    "macOS may ask on the screen of the host for access to {named}: click Allow there. If it asks nothing, allow bastiond on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again"
                 ),
                 "{folder:?}"
             );
@@ -2370,7 +2384,7 @@ mod a978_tests {
         look_at_folder(&TABLE, limits, &folder, &home, look).await.expect_err("held back");
         let one = newest(&TABLE, &folder).expect("look 1 waits");
 
-        // The owner allowed pitwalld, but macOS keeps look 1 blocked: a try
+        // The owner allowed bastiond, but macOS keeps look 1 blocked: a try
         // again starts look 2.
         let (release_two, look) = held_look(&started);
         look_at_folder(&TABLE, limits, &folder, &home, look).await.expect_err("held back");
@@ -2440,11 +2454,11 @@ mod a978_tests {
 
 #[cfg(test)]
 mod part7_tests {
-    use pitwall_net::client::{Client, Credentials};
-    use pitwall_net::conn::{self, Host, Via};
-    use pitwall_net::devices::DeviceStore;
-    use pitwall_net::local::LocalListener;
-    use pitwall_term::registry::RegistryOptions;
+    use bastion_net::client::{Client, Credentials};
+    use bastion_net::conn::{self, Host, Via};
+    use bastion_net::devices::DeviceStore;
+    use bastion_net::local::LocalListener;
+    use bastion_term::registry::RegistryOptions;
 
     use super::*;
 
@@ -2485,7 +2499,7 @@ mod part7_tests {
         let (_stopping, stopped) = watch::channel(false);
         let host = Host {
             name: "Test Host".into(),
-            build: pitwall_core::BUILD.into(),
+            build: bastion_core::BUILD.into(),
             devices,
             registry,
             stopping: stopped,
@@ -2499,11 +2513,11 @@ mod part7_tests {
         let credentials = Credentials {
             device_id,
             token,
-            build: pitwall_core::BUILD.into(),
+            build: bastion_core::BUILD.into(),
         };
         let mut client = Client::connect_local(&paths.socket(), &credentials).await.expect("the handshake");
         assert_eq!(client.welcome().protocol, 2);
-        // The three pairing commands are answered in pitwall-net, before the
+        // The three pairing commands are answered in bastion-net, before the
         // upper engine (S7b): the tests of E716 prove them. Here: the four of
         // the upper engine, until their cards are built.
         for body in [
@@ -2579,7 +2593,7 @@ mod part7_tests {
     fn s7d_phone(devices: &DeviceStore) -> String {
         let device_id = new_id();
         devices
-            .store_paired(&pitwall_net::devices::PairedDevice {
+            .store_paired(&bastion_net::devices::PairedDevice {
                 device_id: device_id.clone(),
                 name: "Phone".into(),
                 kind: pb::DeviceKind::Phone,
@@ -2759,10 +2773,10 @@ mod part7_tests {
     /// command of today of the upper engine answers as it did.
     #[tokio::test(flavor = "multi_thread")]
     async fn s7d_unit_push_commands_need_version_2() {
-        use pitwall_net::carrier::{CarrierRx, CarrierTx};
-        use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
-        use pitwall_protocol::pb::client_message::Body as FromClient;
-        use pitwall_protocol::pb::host_message::Body as FromHost;
+        use bastion_net::carrier::{CarrierRx, CarrierTx};
+        use bastion_protocol::message::{HostFrame, decode_host, encode_client};
+        use bastion_protocol::pb::client_message::Body as FromClient;
+        use bastion_protocol::pb::host_message::Body as FromHost;
 
         let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
         let (engine, paths, _store) = s7d_engine(dir.path()).await;
@@ -2772,7 +2786,7 @@ mod part7_tests {
         let (_stopping, stopped) = watch::channel(false);
         let host = Host {
             name: "Test Host".into(),
-            build: pitwall_core::BUILD.into(),
+            build: bastion_core::BUILD.into(),
             devices,
             registry: engine.registry().clone(),
             stopping: stopped,
@@ -2783,7 +2797,7 @@ mod part7_tests {
                 tokio::spawn(conn::serve(rx, tx, "test".into(), Via::Local, host.clone()));
             }
         });
-        let (mut rx, mut tx) = pitwall_net::local::connect(&paths.socket()).await.expect("connect");
+        let (mut rx, mut tx) = bastion_net::local::connect(&paths.socket()).await.expect("connect");
         let send = |body: FromClient| encode_client(&pb::ClientMessage { body: Some(body) }).expect("encodes");
         tx.send(
             send(FromClient::Hello(pb::Hello {
@@ -2800,7 +2814,7 @@ mod part7_tests {
         .expect("hello");
         let patience = Duration::from_secs(20);
         // The next result of `command_id`, past any other message.
-        async fn result_of(rx: &mut pitwall_net::local::LocalRx, command_id: Option<&str>, patience: Duration) -> FromHost {
+        async fn result_of(rx: &mut bastion_net::local::LocalRx, command_id: Option<&str>, patience: Duration) -> FromHost {
             loop {
                 let frame = tokio::time::timeout(patience, rx.recv())
                     .await
@@ -2869,7 +2883,7 @@ mod part7_tests {
         let devices = DeviceStore::open(&paths.devices_file()).expect("the devices");
         let (phone, revoked) = (s7d_phone(&devices), s7d_phone(&devices));
         devices.revoke(&revoked).expect("revoke");
-        let row = |device_id: &str| pitwall_store::PushTargetRow {
+        let row = |device_id: &str| bastion_store::PushTargetRow {
             device_id: device_id.to_string(),
             token: "ab".into(),
             environment: pb::PushEnvironment::Sandbox,
@@ -3028,7 +3042,7 @@ mod part8_tests {
     //! cards of part 8 are built: a caller that the guard lets through gets
     //! whatever the arm answers, never a text of the guard.
 
-    use pitwall_term::registry::RegistryOptions;
+    use bastion_term::registry::RegistryOptions;
 
     use super::*;
 
@@ -3106,7 +3120,7 @@ mod part8_tests {
         let dir = tempfile::Builder::new().prefix("pw-s8g").tempdir_in("/tmp").expect("temp dir");
         let (engine, paths) = s8_engine(dir.path()).await;
         let devices = DeviceStore::open(&paths.devices_file()).expect("the devices");
-        devices.issue(CLI_DEVICE_ID, "pitwall").expect("the device of the tool");
+        devices.issue(CLI_DEVICE_ID, "bastion").expect("the device of the tool");
         let mac = new_id();
         devices.issue(&mac, "MacBook").expect("a token device");
         let revoked = new_id();
@@ -3114,7 +3128,7 @@ mod part8_tests {
         devices.revoke(&revoked).expect("revoke");
         let phone = new_id();
         devices
-            .store_paired(&pitwall_net::devices::PairedDevice {
+            .store_paired(&bastion_net::devices::PairedDevice {
                 device_id: phone.clone(),
                 name: "Phone".into(),
                 kind: pb::DeviceKind::Phone,

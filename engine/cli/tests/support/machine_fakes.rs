@@ -1,4 +1,4 @@
-//! What the tests of `pitwall machine` share (cards E801a, E801b, E803a,
+//! What the tests of `bastion machine` share (cards E801a, E801b, E803a,
 //! CONTRACTS-8.md sections 4 and 5): a fake machine, as small shell
 //! programs in a temp folder that stand for `ssh`, `scp` and the client's
 //! own `tailscale`, and record what the tool gave them; and the lines that
@@ -19,7 +19,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use pitwall_cli::machine_ssh::{Programs, ScriptRun, Target};
+use bastion_cli::machine_ssh::{Programs, ScriptRun, Target};
 
 /// The SSH name of every test.
 pub const NAME: &str = "build-box";
@@ -199,8 +199,8 @@ pub fn gone_soon(pid: i32) -> bool {
 pub fn stable_target() -> Target {
     Target {
         ssh_name: NAME.into(),
-        root: "/opt/pitwall".into(),
-        port: pitwall_core::limits::PORT_STABLE,
+        root: "/opt/bastion".into(),
+        port: bastion_core::limits::PORT_STABLE,
         suffix: String::new(),
         test: false,
         in_root: false,

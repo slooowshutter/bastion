@@ -15,14 +15,14 @@ mod common;
 
 use std::time::{Duration, Instant};
 
+use bastion_agent::Source;
+use bastion_protocol::pb;
+use bastion_protocol::pb::agent_event::Body as EventBody;
+use bastion_protocol::pb::command::Body;
+use bastion_protocol::pb::command_result::Result as Outcome;
+use bastion_work::chats::AgentWaits;
 use common::codex_world::{CodexWorld, approvals, items, notices, turn_completed};
 use common::{git, write};
-use pitwall_agent::Source;
-use pitwall_protocol::pb;
-use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_protocol::pb::command::Body;
-use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_work::chats::AgentWaits;
 use serde_json::{Value, json};
 
 /// The flags of every row but the one of 5.8 rule 5 (19.2).
@@ -142,17 +142,17 @@ async fn e59_a_thread_answers_with_the_command_line_of_5_1() {
         ("features.plugins", "false"),
         ("mcp_servers.alpha.enabled", "false"),
         ("mcp_servers.beta-2.enabled", "false"),
-        ("permissions.pitwall.network.enabled", "false"),
-        ("default_permissions", "\"pitwall\""),
+        ("permissions.bastion.network.enabled", "false"),
+        ("default_permissions", "\"bastion\""),
     ] {
         assert_eq!(flag(&argv, key).as_deref(), Some(value), "{key}");
     }
-    let hub_args: Value = serde_json::from_str(&flag(&argv, "mcp_servers.pitwall.args").expect("the hub args")).expect("JSON");
+    let hub_args: Value = serde_json::from_str(&flag(&argv, "mcp_servers.bastion.args").expect("the hub args")).expect("JSON");
     assert_eq!(
         hub_args,
         json!(["--root", c.w.top.join("root").to_string_lossy(), "mcp", "--chat", chat.chat_id])
     );
-    assert!(flag(&argv, "mcp_servers.pitwall.command").is_some_and(|tool| tool.ends_with("pitwall\"")));
+    assert!(flag(&argv, "mcp_servers.bastion.command").is_some_and(|tool| tool.ends_with("bastion\"")));
     assert!(
         flag(&argv, "model").is_none() && flag(&argv, "model_provider").is_none(),
         "no model on the command line"
@@ -163,13 +163,13 @@ async fn e59_a_thread_answers_with_the_command_line_of_5_1() {
         !env.keys().any(|name| name.starts_with("CODEX_")),
         "account a: no CODEX_ variable: {env:?}"
     );
-    assert_eq!(env["PITWALL_WORKSPACE"], c.workspace.name.as_str());
+    assert_eq!(env["BASTION_WORKSPACE"], c.workspace.name.as_str());
 
     // 5.2: the handshake as it was written, and the hub before the turn.
     let sent = c.sent(&chat.chat_id);
     assert_eq!(sent[0]["method"], "initialize");
-    assert_eq!(sent[0]["params"]["clientInfo"]["name"], "pitwall");
-    assert_eq!(sent[0]["params"]["clientInfo"]["version"], pitwall_core::BUILD);
+    assert_eq!(sent[0]["params"]["clientInfo"]["name"], "bastion");
+    assert_eq!(sent[0]["params"]["clientInfo"]["version"], bastion_core::BUILD);
     assert_eq!(sent[1], json!({"method": "initialized"}));
     let thread = &sent[2];
     assert_eq!(thread["method"], "thread/start");
@@ -194,7 +194,7 @@ async fn e59_a_thread_answers_with_the_command_line_of_5_1() {
     let journal = c.journal(&chat.chat_id);
     let ready = journal
         .iter()
-        .position(|(source, line)| *source == Source::Agent && line["params"]["name"] == "pitwall" && line["params"]["status"] == "ready")
+        .position(|(source, line)| *source == Source::Agent && line["params"]["name"] == "bastion" && line["params"]["status"] == "ready")
         .expect("the hub was ready");
     let turn_at = journal
         .iter()
@@ -263,7 +263,7 @@ async fn e59_an_approval_that_the_owner_allows() {
     let journal = c.journal(&chat.chat_id);
     let note = journal
         .iter()
-        .position(|(_, line)| line["pitwall"] == "approval")
+        .position(|(_, line)| line["bastion"] == "approval")
         .expect("the note");
     let line = journal
         .iter()
@@ -426,9 +426,9 @@ async fn e59_a_commit_in_a_worktree_with_the_profile_of_5_7() {
         assert!(params.get("sandbox").is_none() && params.get("sandboxPolicy").is_none(), "{line}");
     }
     let argv = CodexWorld::argv(&c.chat_starts()[0]);
-    assert_eq!(flag(&argv, "permissions.pitwall.network.enabled").as_deref(), Some("false"));
-    assert_eq!(flag(&argv, "default_permissions").as_deref(), Some("\"pitwall\""));
-    let filesystem = flag(&argv, "permissions.pitwall.filesystem").expect("the table");
+    assert_eq!(flag(&argv, "permissions.bastion.network.enabled").as_deref(), Some("false"));
+    assert_eq!(flag(&argv, "default_permissions").as_deref(), Some("\"bastion\""));
+    let filesystem = flag(&argv, "permissions.bastion.filesystem").expect("the table");
     assert!(!filesystem.contains('\n'), "one line");
     let entries = table(&filesystem);
     let folder = c.folder();
@@ -448,7 +448,7 @@ async fn e59_a_commit_in_a_worktree_with_the_profile_of_5_7() {
     for part in ["objects", "refs", "logs", "packed-refs", "packed-refs.lock", "packed-refs.new"] {
         assert_eq!(access(&format!("{common}/{part}")), Some("write"), "{part}");
     }
-    assert_eq!(access(&format!("{common}/refs/pitwall")), Some("read"));
+    assert_eq!(access(&format!("{common}/refs/bastion")), Some("read"));
     assert_eq!(access(&common), None, "the config and the hooks of the project stay closed");
 }
 
@@ -471,9 +471,9 @@ async fn e59_a_commit_that_asks_with_its_reason() {
 }
 
 /// The hub and its question (19.2, `hub`): the engine waits for `ready` of
-/// `pitwall`; the elicitation is an approval of `mcp__pitwall__workspace_info`;
+/// `bastion`; the elicitation is an approval of `mcp__bastion__workspace_info`;
 /// `ALLOW_ONCE` writes its answer; the call ends `COMPLETED` with the text
-/// of the hub, and its source is `mcp:pitwall`.
+/// of the hub, and its source is `mcp:bastion`.
 #[tokio::test(flavor = "multi_thread")]
 async fn e59_the_hub_and_the_mcp_question_as_an_approval() {
     let c = CodexWorld::new("hub", &["--only-hub"]).await;
@@ -481,7 +481,7 @@ async fn e59_the_hub_and_the_mcp_question_as_an_approval() {
     c.send(&chat.chat_id, "Call the tool workspace_info").await;
     let events = c.wait(&chat.chat_id, "an approval", |events| !approvals(events).is_empty()).await;
     let asked = approvals(&events)[0].clone();
-    assert_eq!(asked.tool_name, "mcp__pitwall__workspace_info");
+    assert_eq!(asked.tool_name, "mcp__bastion__workspace_info");
     c.answer(&chat.chat_id, &asked.request_id, pb::ApprovalOption::AllowOnce).await;
     let events = c.turns(&chat.chat_id, 1).await;
     assert!(
@@ -497,7 +497,7 @@ async fn e59_the_hub_and_the_mcp_question_as_an_approval() {
     let journal = c.journal(&chat.chat_id);
     let ready = journal
         .iter()
-        .position(|(source, line)| *source == Source::Agent && line["params"]["name"] == "pitwall" && line["params"]["status"] == "ready")
+        .position(|(source, line)| *source == Source::Agent && line["params"]["name"] == "bastion" && line["params"]["status"] == "ready")
         .expect("ready");
     let turn = journal
         .iter()
@@ -506,7 +506,7 @@ async fn e59_the_hub_and_the_mcp_question_as_an_approval() {
     assert!(ready < turn);
     let rows = c.w.store.lock().expect("lock").tool_calls_of(&chat.chat_id).expect("the rows");
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].source, "mcp:pitwall");
+    assert_eq!(rows[0].source, "mcp:bastion");
 }
 
 /// A server that starts against the rule (19.2, 5.8 rule 5): `hub-resume`
