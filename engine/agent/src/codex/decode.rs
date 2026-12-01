@@ -336,13 +336,13 @@ impl Decoder {
     fn push_note(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
         // A `process` note starts a new process: the offsets of the deltas
         // of the process that ended are dropped (CONTRACTS-3.md 5.3).
-        if get_str(obj, "bastion") == "process" {
+        if crate::notes::kind(obj) == Some("process") {
             self.stream.offsets.clear();
         }
         // A turn that ends by the note `exit` gets its sums before its
         // `turn_completed` (6.3). The usage is read before `notes_events`
         // drops the turn.
-        let exit_usage = match get_str(obj, "bastion") {
+        let exit_usage = match crate::notes::kind(obj).unwrap_or_default() {
             "exit" => self
                 .turn_usage()
                 .map(|usage| make(ts_ms, &self.state.turn_id(), "", raw_ref, Body::UsageUpdated(usage))),
@@ -353,7 +353,7 @@ impl Decoder {
                 // An allowed approval of a call that the decoder does not
                 // know gets no `item_updated` (9.2): with no name and no end,
                 // it would be a tool row that runs for ever.
-                if get_str(obj, "bastion") == "approval" {
+                if crate::notes::kind(obj) == Some("approval") {
                     events.retain(|event| !matches!(event.body, Some(Body::ItemUpdated(_))) || self.knows_call(&event.item_id));
                 }
                 if let Some(usage) = exit_usage {

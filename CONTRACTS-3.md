@@ -79,7 +79,7 @@ The table `chat` (section 9) and the message `Chat` of the schema.
 | `workspace_id` | The workspace. Never changes |
 | `agent` | `claude` in part 3 |
 | `account` | The alias of the account, for example `a` |
-| `title` | 0 to `CHAT_TITLE_MAX` characters. Empty until the first prompt: then the first line of that prompt, cut at `CHAT_TITLE_MAX` characters. The owner can change it with `update_chat` |
+| `title` | 0 to `CHAT_TITLE_MAX` characters. Empty until the first prompt: then the first line of that prompt. A longer line ends at the last whole word that fits, then "…", never inside a word (one word longer than the title is cut inside it). The owner can change it with `update_chat` |
 | `model`, `effort` | What the owner chose. Empty: the default of the agent. Sent to the agent at each start of a process |
 | `native_session_id` | The session ID of the agent, from its `init` frame. Empty until the first one |
 | `state` | `SessionState`, section 6.1 |

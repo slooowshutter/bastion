@@ -6,6 +6,11 @@ import os
 // Card A7. The Local engine as a child process of the app
 // (ARCHITECTURE.md section 2: "Local engine: child process of the app").
 // Card E32: on the standard root it is a background service (LocalService.swift).
+// Card A2502: the swap of that service's engine waits for the turns of This
+// Mac, keeps the engine of before, and puts it back when the new one does not
+// answer (CONTRACTS-25.md section 6).
+
+private let logger = Logger(subsystem: "com.marclamy.bastion.mac", category: "local-engine")
 
 /// Where the Local engine lives.
 public struct LocalEngineConfig: Sendable {
@@ -22,11 +27,16 @@ public struct LocalEngineConfig: Sendable {
     /// process of the app, so that a try or a test leaves nothing behind.
     public var service: LocalService?
 
-    public init(enginePath: URL, toolPath: URL, root: URL, service: LocalService? = nil) {
+    /// Card A2502. A swap of the service's engine that waits for a turn of
+    /// This Mac is tried again after this, in seconds. Tests make it short.
+    public var swapRetry: TimeInterval
+
+    public init(enginePath: URL, toolPath: URL, root: URL, service: LocalService? = nil, swapRetry: TimeInterval = Limits.localSwapRetry) {
         self.enginePath = enginePath
         self.toolPath = toolPath
         self.root = root
         self.service = service
+        self.swapRetry = swapRetry
     }
 
     /// The service of this engine, when it is one.
@@ -64,6 +74,13 @@ public actor LocalEngine {
     private var currentRecord: HostRecord?
     /// The start that is on its way. A second call waits for the same one.
     private var starting: Task<HostRecord, any Error>?
+    /// Card A2502. The swap that waits for the turns of This Mac. It holds
+    /// this actor weakly, so it ends when the actor ends.
+    private var waitingSwap: Task<Void, Never>?
+    /// Card A2502. The build of this app's engine when it did not answer
+    /// after a swap and the engine of before runs in its place (6.3). Nil
+    /// while no swap failed. That build is not tried again by this actor.
+    public private(set) var failedBuild: String?
     /// Card A976. Told when a token read begins (`true`) and ends
     /// (`false`), with the record whose token it reads (`onTokenRead`).
     private var tokenRead: @Sendable (HostRecord, Bool) -> Void = { _, _ in }
@@ -76,6 +93,10 @@ public actor LocalEngine {
     public init(config: LocalEngineConfig, tokens: any TokenStore) {
         self.config = config
         self.tokens = tokens
+    }
+
+    deinit {
+        waitingSwap?.cancel()
     }
 
     /// Starts `bastiond --role local --root <root>` as a child process and
@@ -222,24 +243,24 @@ public actor LocalEngine {
     /// terminals. The engine is started when it does not run, and started
     /// again when its build is not the build of this app: the terminals live
     /// through that, because the Keeper holds them.
+    ///
+    /// Card A2502: while a chat of This Mac runs a turn, the engine that runs
+    /// stays, and the swap is tried again every `swapRetry`.
     private func startService(_ service: LocalService, build: String) async throws {
+        let running = serviceRuns(service)
+        let decision = swapDecision(bundled: build, running: running)
+        try await runService(service, build: build, decision: decision, running: running)
+        if decision == .wait { waitForTurns(service, build: build) }
+    }
+
+    /// The service with the programs that `decision` gives.
+    private func runService(_ service: LocalService, build: String, decision: LocalSwap.Decision, running: Bool) async throws {
         let bin = config.root.appendingPathComponent("bin")
         let installed = bin.appendingPathComponent("bastiond")
-        var installedBuild = (try? run(installed, ["--build"]))?.stdout ?? ""
-        if installedBuild.hasSuffix("\n") { installedBuild.removeLast() }
-        let replace = !FileManager.default.isExecutableFile(atPath: installed.path) || installedBuild != build
+        var kept = false
         do {
-            if replace {
-                try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-                for (source, name) in [(config.enginePath, "bastiond"), (config.toolPath, "bastion")] {
-                    let new = bin.appendingPathComponent("\(name).new")
-                    try? FileManager.default.removeItem(at: new)
-                    try FileManager.default.copyItem(at: source, to: new)
-                    // A rename: a program that runs keeps its old file.
-                    guard rename(new.path, bin.appendingPathComponent(name).path) == 0 else {
-                        throw LocalEngineError.didNotStart("the program \(name) could not be put in place: \(String(cString: strerror(errno)))")
-                    }
-                }
+            if decision == .swap {
+                kept = try putInPlace(bin)
             }
             let state = config.root.appendingPathComponent("state")
             try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -254,23 +275,194 @@ public actor LocalEngine {
                 let started = LocalService.launchctl(["bootstrap", LocalService.domain, service.keeperPlist().path])
                 guard started.status == 0 else { throw LocalEngineError.didNotStart("the Keeper did not start: \(started.error)") }
             }
-            let running = LocalService.isLoaded(service.engineLabel) && socketReachable(config.socketPath)
-            if !running || replace || engineFileChanged {
-                await LocalService.remove(service.engineLabel)
-                let started = LocalService.launchctl(["bootstrap", LocalService.domain, service.enginePlist().path])
-                guard started.status == 0 else { throw LocalEngineError.didNotStart("the engine did not start: \(started.error)") }
+            // A restart while a turn runs would end it: an engine that waits
+            // takes its new file with the swap.
+            if decision == .swap || (decision == .keep && (!running || engineFileChanged)) {
+                try await restartEngine(service)
             }
         } catch let error as LocalEngineError {
             throw error
         } catch {
             throw LocalEngineError.didNotStart("the Local engine could not be set up as a service: \(error)")
         }
+        let noAnswer = LocalEngineError.didNotStart("the Local engine did not answer on its socket. Its log is in \(config.root.path)/state")
+        if await engineAnswers() { return }
+        guard decision == .swap, kept else { throw noAnswer }
+
+        // 6.3: the engine of before comes back. Without it, a broken engine
+        // would stop the app at every start.
+        logger.error("the engine of build \(build, privacy: .public) did not answer after the swap: the engine of before goes back")
+        do {
+            try putBack(bin)
+            try await restartEngine(service)
+        } catch {
+            logger.error("the engine of before could not go back: \(String(describing: error), privacy: .public)")
+            throw noAnswer
+        }
+        guard await engineAnswers() else {
+            logger.error("the engine of before did not answer either")
+            throw noAnswer
+        }
+        failedBuild = build
+    }
+
+    /// True while the service's engine is loaded and answers on its socket.
+    private func serviceRuns(_ service: LocalService) -> Bool {
+        LocalService.isLoaded(service.engineLabel) && socketReachable(config.socketPath)
+    }
+
+    /// What a start does with the engine of this app (6.1). The turns are
+    /// counted only when they matter: the engine runs and its build is not
+    /// this app's. An engine that does not run has no turn.
+    private func swapDecision(bundled: String, running: Bool) -> LocalSwap.Decision {
+        // A build that did not answer once stays out until the app starts
+        // again: each try would stop the engine for `handshakeTimeout`.
+        if bundled == failedBuild { return .keep }
+        let installed = installedBuild()
+        let turns = installed != bundled && running ? turnsNow() : 0
+        return LocalSwap.decide(installed: installed, bundled: bundled, turns: turns)
+    }
+
+    /// What `<root>/bin/bastiond --build` prints, empty when it is not
+    /// there or does not answer.
+    private func installedBuild() -> String {
+        let installed = config.root.appendingPathComponent("bin/bastiond")
+        guard FileManager.default.isExecutableFile(atPath: installed.path) else { return "" }
+        do {
+            let output = try run(installed, ["--build"])
+            guard output.status == 0 else {
+                logger.error("the installed engine did not tell its build: \(output.stderr, privacy: .public)")
+                return ""
+            }
+            var text = output.stdout
+            if text.hasSuffix("\n") { text.removeLast() }
+            return text
+        } catch {
+            logger.error("the installed engine did not run: \(String(describing: error), privacy: .public)")
+            return ""
+        }
+    }
+
+    /// The turns that run on This Mac, by the installed tool. Nil when the
+    /// list cannot be read: the swap then goes on, and the reason is logged.
+    private func turnsNow() -> Int? {
+        let tool = config.root.appendingPathComponent("bin/bastion")
+        do {
+            let list = try run(tool, ["--root", config.root.path, "chat", "list"])
+            guard list.status == 0 else {
+                logger.error("`bastion chat list` failed, the swap goes on: \(list.stderr, privacy: .public)")
+                return nil
+            }
+            return LocalSwap.runningTurns(list.stdout)
+        } catch {
+            logger.error("`bastion chat list` did not run, the swap goes on: \(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
+
+    /// Tries the swap again every `swapRetry`, until it is done or not
+    /// needed. A start that comes in the meantime decides by itself.
+    private func waitForTurns(_ service: LocalService, build: String) {
+        logger.info("a chat of This Mac runs a turn: the engine of build \(build, privacy: .public) waits")
+        guard waitingSwap == nil else { return }
+        let retry = config.swapRetry
+        waitingSwap = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(retry))
+                guard let self else { return }
+                if await self.retrySwap(service, build: build) { return }
+            }
+        }
+    }
+
+    /// One more try of the swap that waits. True when nothing waits any more.
+    private func retrySwap(_ service: LocalService, build: String) async -> Bool {
+        // A start on its way: the next round looks again.
+        guard starting == nil, let record = currentRecord else { return false }
+        let running = serviceRuns(service)
+        switch swapDecision(bundled: build, running: running) {
+        case .wait:
+            return false
+        case .keep:
+            waitingSwap = nil
+            return true
+        case .swap:
+            break
+        }
+        // As a start: one that comes during the swap waits for its end.
+        let task = Task { () async throws -> HostRecord in
+            try await self.runService(service, build: build, decision: .swap, running: running)
+            return record
+        }
+        starting = task
+        defer {
+            starting = nil
+            waitingSwap = nil
+        }
+        do {
+            _ = try await task.value
+            logger.info("the engine of build \(build, privacy: .public) runs, after the turns of This Mac")
+        } catch {
+            logger.error("the swap after the turns failed: \(String(describing: error), privacy: .public)")
+        }
+        return true
+    }
+
+    /// Puts the programs of this app at their fixed place under `bin`, by
+    /// rename: a program that runs keeps its old file. An engine of another
+    /// build that answers is kept as `.prev` (CONTRACTS-8.md 5.6): a first
+    /// install keeps nothing. Returns true when it was kept.
+    private func putInPlace(_ bin: URL) throws -> Bool {
+        let names = ["bastiond", "bastion"]
+        let keep = !installedBuild().isEmpty && FileManager.default.isExecutableFile(atPath: bin.appendingPathComponent("bastion").path)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        // Both copies first, so that a failed copy changes nothing.
+        for (source, name) in zip([config.enginePath, config.toolPath], names) {
+            let new = bin.appendingPathComponent("\(name).new")
+            try? FileManager.default.removeItem(at: new)
+            try FileManager.default.copyItem(at: source, to: new)
+        }
+        for name in names {
+            let current = bin.appendingPathComponent(name)
+            if keep {
+                // A second name of the same file: the fixed path is never
+                // missing, and the engine of before is kept as it ran.
+                let prev = bin.appendingPathComponent("\(name).prev")
+                try? FileManager.default.removeItem(at: prev)
+                try FileManager.default.linkItem(at: current, to: prev)
+            }
+            guard rename(bin.appendingPathComponent("\(name).new").path, current.path) == 0 else {
+                throw LocalEngineError.didNotStart("the program \(name) could not be put in place: \(String(cString: strerror(errno)))")
+            }
+        }
+        return keep
+    }
+
+    /// The two `.prev` programs go back to their fixed place (6.3).
+    private func putBack(_ bin: URL) throws {
+        for name in ["bastiond", "bastion"] {
+            let prev = bin.appendingPathComponent("\(name).prev")
+            guard rename(prev.path, bin.appendingPathComponent(name).path) == 0 else {
+                throw LocalEngineError.didNotStart("the program \(name).prev could not go back: \(String(cString: strerror(errno)))")
+            }
+        }
+    }
+
+    /// Stops the engine's job and loads it again. The Keeper is not touched.
+    private func restartEngine(_ service: LocalService) async throws {
+        await LocalService.remove(service.engineLabel)
+        let started = LocalService.launchctl(["bootstrap", LocalService.domain, service.enginePlist().path])
+        guard started.status == 0 else { throw LocalEngineError.didNotStart("the engine did not start: \(started.error)") }
+    }
+
+    /// True when the socket answers within `Limits.handshakeTimeout`.
+    private func engineAnswers() async -> Bool {
         let deadline = Date().addingTimeInterval(Limits.handshakeTimeout)
         while Date() < deadline {
-            if socketReachable(config.socketPath) { return }
+            if socketReachable(config.socketPath) { return true }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        throw LocalEngineError.didNotStart("the Local engine did not answer on its socket. Its log is in \(config.root.path)/state")
+        return false
     }
 
     /// Stops the engine: SIGTERM, and SIGKILL after `Limits.engineStopWait`.

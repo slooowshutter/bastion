@@ -22,6 +22,16 @@ fn bytes(note: Value) -> Vec<u8> {
     note.to_string().into_bytes()
 }
 
+/// The kind of a note: its key `bastion`, or the key of the old name in a
+/// journal written before the rename to Bastion (28 Nov 2026). A journal is
+/// kept for ever, so this reader stays when the files of the move go. The old
+/// name is spelled in parts, as in those files.
+pub fn kind(note: &Value) -> Option<&str> {
+    note.get("bastion")
+        .or_else(|| note.get(concat!("pit", "wall")))
+        .and_then(Value::as_str)
+}
+
 /// `send_prompt` was accepted.
 pub fn prompt(prompt_id: &str, blocks: &[pb::PromptBlock]) -> Vec<u8> {
     bytes(json!({ "bastion": "prompt", "prompt_id": prompt_id, "blocks": blocks_value(blocks) }))

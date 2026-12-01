@@ -373,7 +373,7 @@ mod registry_tests {
             workspace_id: new_id(),
             ..Default::default()
         };
-        assert_eq!(engine.registry_agents(&chat).await, ["claude", "codex", "opencode"]);
+        assert_eq!(engine.registry_agents(&chat).await, ["claude", "codex", "opencode", "antigravity"]);
         let entry = pb::Agent {
             agent_id: "codex-work".into(),
             kind: pb::AgentKind::Codex as i32,
@@ -389,7 +389,7 @@ mod registry_tests {
             })
             .await
             .expect("removed");
-        assert_eq!(engine.registry_agents(&chat).await, ["claude", "codex", "opencode"]);
+        assert_eq!(engine.registry_agents(&chat).await, ["claude", "codex", "opencode", "antigravity"]);
 
         // The check of wave 2: changes at once, also while the memory of the
         // tools loads, all land, and the list is the registry's.
@@ -418,7 +418,7 @@ mod registry_tests {
             .into_iter()
             .map(|agent| agent.agent_id)
             .collect();
-        assert_eq!(stored.len(), 19);
+        assert_eq!(stored.len(), 20);
         assert_eq!(engine.registry_agents(&chat).await, stored);
         engine.stop_agents().await;
     }

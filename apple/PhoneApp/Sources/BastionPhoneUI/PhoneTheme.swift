@@ -148,6 +148,9 @@ enum PhoneTheme {
     }
 
     enum Chat {
+        /// The fade of a chat's history when its replay lands: short, so it
+        /// reads as the chat opening, not as a load.
+        static let landFade: Double = 0.18
         static let tabsHeight: CGFloat = 44
         static let tabsLeft: CGFloat = 12
         static let tabsGap: CGFloat = 6
@@ -209,6 +212,8 @@ enum PhoneTheme {
     /// Card A1901. The retry line of a chat, above the composer
     /// (`RetryLineBar`): the line in `amber`, and the tries that a tap opens.
     enum Retry {
+        /// The tries open and close in one short move.
+        static let open: Double = 0.22
         static let size: CGFloat = 13.5
         static let line: CGFloat = 19
         static let icon: CGFloat = 12

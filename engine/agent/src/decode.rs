@@ -599,6 +599,44 @@ mod table_tests {
         }
     }
 
+    /// A journal written before the rename to Bastion names the kind of its
+    /// notes with the old key: each kind decodes it as today's note, so the
+    /// owner's prompts of an old chat still show (1 Dec 2026).
+    #[test]
+    fn notes_of_the_old_name_decode_as_today() {
+        let old = |note: Vec<u8>| -> Vec<u8> {
+            let mut note: Value = serde_json::from_slice(&note).expect("a note is JSON");
+            let kind = note.as_object_mut().and_then(|note| note.remove("bastion")).expect("a kind");
+            note[concat!("pit", "wall")] = kind;
+            note.to_string().into_bytes()
+        };
+        let blocks = [pb::PromptBlock {
+            block: Some(pb::prompt_block::Block::Text("Redesign the phone app".into())),
+        }];
+        let notes = [
+            notes::process(1, "2.1.330", false, "a"),
+            notes::prompt("p1", &blocks),
+            notes::turn("t1", "p1", &blocks),
+            notes::exit(Some(0), None, "stopped"),
+        ];
+        for spec in &AGENTS {
+            let (mut today, mut before) = (AnyDecoder::new(spec.kind), AnyDecoder::new(spec.kind));
+            for (n, note) in notes.iter().enumerate() {
+                let at = Some(RecordRef {
+                    segment: 1,
+                    offset: n as u64,
+                });
+                let want = today.push(Source::Engine, 7, note, at);
+                assert!(
+                    want.iter().all(|event| !matches!(event.body, Some(pb::agent_event::Body::Raw(_)))),
+                    "{}",
+                    spec.name
+                );
+                assert_eq!(before.push(Source::Engine, 7, &old(note.clone()), at), want, "{}", spec.name);
+            }
+        }
+    }
+
     /// Item 4 of brief "agents-engine": one parse per record gives what the
     /// parses of the bytes gave. For every frame of the recorded fixtures of
     /// each kind (and of the other kinds, and cut copies): the journal rule

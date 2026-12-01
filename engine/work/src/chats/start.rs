@@ -217,7 +217,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
         };
         let prompt_id = note["prompt_id"].as_str().unwrap_or_default();
         let state_of = |prompt_id: &str| Ok::<_, EngineError>(store.chat_prompt(chat_id, prompt_id)?.map(|prompt| prompt.state));
-        match note["bastion"].as_str() {
+        match bastion_agent::notes::kind(&note) {
             // A `turn` note that has no row gets its row now.
             Some("turn") => {
                 if known != Some(record.at) {
