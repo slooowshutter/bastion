@@ -171,6 +171,9 @@ public final class AppModel {
     let moves: MoveController
     /// Card A940. The onboarding's tab "Get started".
     public let getStarted: GetStartedController
+    /// Card A2501. The update of the app that waits for a restart
+    /// (CONTRACTS-25.md section 5). `BastionApp/Updater.swift` fills it.
+    public let updates = AppUpdates()
     /// The notifications of the chats (card A31). A test gives its own.
     public var notifier = Notifier(bundleIdentifier: Bundle.main.bundleIdentifier, makePoster: { SystemNotificationPoster() }) {
         didSet { wireNotifier() }
