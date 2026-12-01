@@ -333,9 +333,11 @@ public final class PhoneModel {
     /// What the `session:` streams of the chats watched in this run told, by
     /// chat ID (9.1, 9.2): updated at a reset and at the events that can
     /// change it (the end of a turn, an approval asked or resolved, the end
-    /// of the session); `seenSeq` is the `last_seq` of the chat while it is
-    /// on screen. Kept after `unwatchChat`, for the run, until the `host`
-    /// stream of its record, current, no longer lists the chat.
+    /// of the session); `seenSeq` is the `last_seq` of the chat on screen,
+    /// written with those, when it changes its dot (against `last_seq` of
+    /// the `host` stream), and when the chat leaves the screen. Kept after
+    /// `unwatchChat`, for the run, until the `host` stream of its record,
+    /// current, no longer lists the chat.
     public private(set) var chatFacts: [String: PhoneChatFacts] = [:]
 
     /// The answers of approvals that are on their way (card A716,
@@ -438,9 +440,10 @@ public final class PhoneModel {
     /// Called after each message of a `host` stream is folded, after each new
     /// state of a connection, and after `stop()`. Card A710's notifier.
     @ObservationIgnored var notifyChanged: (@MainActor () -> Void)?
-    /// Called with every event of a `session:` stream of a current
-    /// connection, of the chat on screen or not, before the model reads it.
-    @ObservationIgnored var notifyChatEvent: (@MainActor (_ recordID: String, _ event: ChatEvent) -> Void)?
+    /// Called with the events of the `session:` streams of a current
+    /// connection that came together, of the chat on screen or not, in
+    /// order, before the model reads them.
+    @ObservationIgnored var notifyChatEvents: (@MainActor (_ recordID: String, _ events: [ChatEvent]) -> Void)?
     /// Card A719 (7.3): called with the record each time its connection
     /// becomes `ready`, as `sendPresence` is, so push tells each new connection
     /// by its own event and not by a state that a pass may miss.
@@ -611,9 +614,13 @@ extension PhoneModel {
                     }
                 }
             },
+            // The chat reader takes everything that waits in one job
+            // (`batches`): a `for await` of one event takes one per pass of
+            // the main run loop, with a screen update between two, so a
+            // replay of 3,000 events drew 3,000 times.
             Task { [weak self] in
-                for await event in connection.chatEvents {
-                    self?.received(event, recordID: recordID, connection: connection)
+                for await events in connection.chatEvents.batches() {
+                    self?.received(events, recordID: recordID, connection: connection)
                 }
             },
         ]
@@ -948,9 +955,11 @@ extension PhoneModel {
         if banners.received(message, from: recordID) { newerHosts = banners }
     }
 
-    private func noticeNewer(_ event: ChatEvent, recordID: String) {
+    private func noticeNewer(_ events: [ChatEvent], recordID: String) {
         var banners = newerHosts
-        if banners.received(event, from: recordID) { newerHosts = banners }
+        var changed = false
+        for event in events where banners.received(event, from: recordID) { changed = true }
+        if changed { newerHosts = banners }
     }
 
     /// Card A725. The owner closed the banner of `recordID`: not shown again
@@ -979,6 +988,8 @@ extension PhoneModel {
         hosts[index] = host
         if chatRecordID == recordID, let chat {
             chat.receive(message)
+            // Its `last_seq` in this stream may have moved past what the dot was read against.
+            updateSeen(of: chat)
             refreshChatCatchingUp()
         }
         // A reset, or an event after it: the stream of this record is current.
@@ -1016,13 +1027,32 @@ extension PhoneModel {
         if chatCatchingUp != behind { chatCatchingUp = behind }
     }
 
-    /// An event of the `session:` streams of a connection: only the chat on
-    /// screen is watched, and only events of its own watch count.
-    private func received(_ event: ChatEvent, recordID: String, connection: Connection) {
+    /// The events of the `session:` streams of a connection that came while
+    /// the ones before were handled, in order. Only the chat on screen is
+    /// watched, and only events of its own watch count. Its agent events
+    /// that come in a row are applied together (`ChatModel.receive` of an
+    /// array): the screen draws once for them, however many they are.
+    /// Internal, not private: a test hands it a whole replay as one array.
+    func received(_ events: [ChatEvent], recordID: String, connection: Connection) {
         guard current(connection, recordID) else { return }
-        noticeNewer(event, recordID: recordID)
-        notifyChatEvent?(recordID, event)
+        noticeNewer(events, recordID: recordID)
+        notifyChatEvents?(recordID, events)
         guard chatRecordID == recordID, let chat else { return }
+        var run: [ChatEvent] = []
+        for event in events {
+            if case .event(let id, _) = event, id == chat.chatID {
+                if chatWatchBegun { run.append(event) }
+                continue
+            }
+            // What came before this event is applied first: it reads it.
+            apply(&run, to: chat)
+            received(event, of: chat)
+        }
+        apply(&run, to: chat)
+    }
+
+    /// One event of the chat on screen that is not an agent event.
+    private func received(_ event: ChatEvent, of chat: ChatModel) {
         let chatID = chat.chatID
         switch event {
         case .catchingUp(let id, let behind) where id == chatID:
@@ -1035,11 +1065,6 @@ extension PhoneModel {
             guard chatWatchBegun else { return }
             chat.receive(event)
             chatWasReset(chat)
-        case .event(let id, let agentEvent) where id == chatID:
-            guard chatWatchBegun else { return }
-            let before = chat.state.lastSeq
-            chat.receive(event)
-            chatApplied(chat, agentEvent, stored: chat.state.lastSeq > before)
         case .streamFailed(let id, let code, let message) where id == chatID:
             guard chatWatchBegun else { return }
             modelLog.error("the stream of chat \(id, privacy: .public) failed: \(String(describing: code), privacy: .public) \(message, privacy: .public)")
@@ -1093,21 +1118,53 @@ extension PhoneModel {
         refreshChatCatchingUp()
     }
 
-    /// After one event of the chat on screen (`stored`: it moved
-    /// `lastSeq`). Only the events that can change a fact or an answer read
-    /// more than the event itself: a text delta costs nothing that grows
-    /// with the chat.
-    private func chatApplied(_ chat: ChatModel, _ event: BNAgentEvent, stored: Bool) {
-        switch event.body {
-        case .turnCompleted(let completed)? where stored:
-            updateFacts(of: chat) { facts, _ in facts.lastTurnFailed = completed.status == .failed }
-        case .approvalRequested?, .approvalResolved?, .sessionExited?:
-            updateFacts(of: chat) { facts, state in facts.approvalTool = state.approvals.first?.request.toolName ?? "" }
-            settleAnswers(of: chat, reset: false)
-        default:
-            if stored { updateFacts(of: chat) { _, _ in } }
+    /// Applies `run`, agent events of the chat on screen in a row, with one
+    /// change of its state, then what `chatApplied` reads of them; empties it.
+    private func apply(_ run: inout [ChatEvent], to chat: ChatModel) {
+        guard !run.isEmpty else { return }
+        let before = chat.state.lastSeq
+        chat.receive(run)
+        chatApplied(chat, run.compactMap { if case .event(_, let event) = $0 { event } else { nil } }, from: before)
+        run = []
+    }
+
+    /// After events of the chat on screen, applied from `lastSeq` `before`.
+    /// Only the events that can change a fact or an answer read more than
+    /// the event itself: a text delta costs nothing that grows with the chat.
+    private func chatApplied(_ chat: ChatModel, _ events: [BNAgentEvent], from before: UInt64) {
+        var seen = before
+        var turnFailed: Bool?
+        var approvals = false
+        for event in events {
+            // Stored: it moved `lastSeq`, as `ChatStore.apply` counts it.
+            let stored = event.seq > seen
+            if stored { seen = event.seq }
+            switch event.body {
+            case .turnCompleted(let completed)? where stored: turnFailed = completed.status == .failed
+            case .approvalRequested?, .approvalResolved?, .sessionExited?: approvals = true
+            default: break
+            }
+        }
+        if turnFailed != nil || approvals {
+            updateFacts(of: chat) { facts, state in
+                if let turnFailed { facts.lastTurnFailed = turnFailed }
+                if approvals { facts.approvalTool = state.approvals.first?.request.toolName ?? "" }
+            }
+            if approvals { settleAnswers(of: chat, reset: false) }
+        } else if seen > before {
+            updateSeen(of: chat)
         }
         refreshChatCatchingUp()
+    }
+
+    /// `seenSeq` of the chat on screen follows its `lastSeq` only where the
+    /// dot reads it: when the `last_seq` of the chat in its `host` stream is
+    /// above the one and not the other. Each write draws every tab again,
+    /// so a write for each stored event made a replay draw them each time.
+    private func updateSeen(of chat: ChatModel) {
+        let listed = hosts.first { $0.id == chatRecordID }?.work.chats.first { $0.chatID == chat.chatID }?.lastSeq ?? 0
+        let known = chatFacts[chat.chatID]?.seenSeq ?? 0
+        if (listed > known) != (listed > chat.state.lastSeq) { updateFacts(of: chat) { _, _ in } }
     }
 
     /// The facts of `chat` with `seenSeq` at its `lastSeq` and `change`
@@ -1254,6 +1311,11 @@ extension PhoneModel {
         {
             chatQueue?.send(.unwatchChat(chatID))
         }
+        // What the owner saw: the dot is read against it from now on.
+        if let chat, var facts = chatFacts[chat.chatID], facts.seenSeq < chat.state.lastSeq {
+            facts.seenSeq = chat.state.lastSeq
+            chatFacts[chat.chatID] = facts
+        }
         chat = nil
         chatRecordID = nil
         chatQueue = nil
@@ -1274,9 +1336,11 @@ extension PhoneModel {
     }
 
     /// Older events of the chat on screen (9.1): `ChatModel.loadOlder`
-    /// (`read_events`). An error is logged with its cause.
+    /// (`read_events`). An error is logged with its cause. Nothing while the
+    /// chat catches up: its list is short until the replay is in, and the
+    /// top of it would ask page after page that nobody asked for.
     public func loadOlder() {
-        guard let chat else { return }
+        guard let chat, !chatCatchingUp else { return }
         Task {
             do {
                 try await chat.loadOlder()

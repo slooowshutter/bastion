@@ -609,6 +609,26 @@ public final class ChatModel {
         }
     }
 
+    /// Takes many events at once, in order, with one change of `state`: a
+    /// view that reads it draws once for the whole array, not once per event.
+    public func receive(_ events: [ChatEvent]) {
+        var next = state
+        var changed = false
+        for event in events {
+            switch event {
+            case .reset(let id, let reset) where id == chatID:
+                ChatStore.reset(&next, reset)
+                changed = true
+            case .event(let id, let event) where id == chatID:
+                ChatStore.apply(&next, event)
+                changed = true
+            default:
+                break
+            }
+        }
+        if changed { state = next }
+    }
+
     /// Takes the new record of this chat from a message of the `host`
     /// stream: a `chat_upserted`, or the snapshot of a reset. The snapshot
     /// counts because a `chat_upserted` that was sent while the connection

@@ -299,27 +299,32 @@ extension ChatController {
 
     /// Card A966b. The stream of a chat, in front or followed, is behind or
     /// current again. A followed chat draws once at each change: not at each
-    /// event of a replay, which comes while it is behind.
-    func noteCatchingUp(_ chatID: String, _ behind: Bool, from hostID: String) {
+    /// event of a replay, which comes while it is behind. A chat with a pane
+    /// draws once when it is current again: its whole replay, and the window
+    /// with it (its dot). True: the window draws again; the caller calls
+    /// `changed`, once for all the events that it handles.
+    func noteCatchingUp(_ chatID: String, _ behind: Bool, from hostID: String) -> Bool {
         let key = ChatKey(hostID: hostID, chatID: chatID)
         let changedNow = behind ? follows.behind.insert(key).inserted : follows.behind.remove(key) != nil
-        guard changedNow else { return }
-        if follows.chats[key] != nil {
-            changed()
-        } else if !behind {
-            caughtUp(key)
-        }
+        guard changedNow else { return false }
+        if follows.chats[key] != nil { return true }
+        // A chat with a pane that is current again: all of it, in one draw.
+        // Its events left its rows stale while it replayed (`replays`).
+        guard !behind, let slot = slots[chatID], slot.chat.hostID == hostID, slot.model != nil else { return false }
+        if windowIsKey() { markSeen(slot.chat) }
+        return true
     }
 
     /// An event of the stream of a chat with no pane: one followed takes it.
     /// The window draws again only when what the pages show changed (the
     /// approvals, a stored event, the state of the session), not at each
-    /// piece of streamed text, and not while the stream catches up.
-    func receiveFollowed(_ event: ChatEvent, from hostID: String) {
+    /// piece of streamed text, and not while the stream catches up. True:
+    /// the window draws again; the caller calls `changed`.
+    func receiveFollowed(_ event: ChatEvent, from hostID: String) -> Bool {
         switch event {
         case .streamFailed(let chatID, let code, let message):
             let key = ChatKey(hostID: hostID, chatID: chatID)
-            guard follows.chats[key] != nil else { return }
+            guard follows.chats[key] != nil else { return false }
             notice("The stream of a chat that waits stopped: \(message)")
             // Another code: the connection keeps the watch and subscribes it
             // again at its next connection; it stays behind until then.
@@ -327,10 +332,10 @@ extension ChatController {
                 follows.failed.insert(key)
                 unfollow(key)
             }
-            changed()
+            return true
         case .reset(let chatID, _), .event(let chatID, _):
             let key = ChatKey(hostID: hostID, chatID: chatID)
-            guard let model = follows.chats[key]?.model else { return }
+            guard let model = follows.chats[key]?.model else { return false }
             // Only what the pages show, not the whole state: a second hold
             // on it would copy the rows and the streamed text at each delta.
             let approvals = model.state.approvals
@@ -339,14 +344,11 @@ extension ChatController {
             // Card A1901: the first text that streams ends a retry, and stores no event.
             let retrying = model.state.retry != nil
             model.receive(event)
-            guard !follows.behind.contains(key) else { return }
-            if model.state.approvals != approvals || model.state.lastSeq != lastSeq || model.state.sessionState != session
+            guard !follows.behind.contains(key) else { return false }
+            return model.state.approvals != approvals || model.state.lastSeq != lastSeq || model.state.sessionState != session
                 || (model.state.retry != nil) != retrying
-            {
-                changed()
-            }
         case .catchingUp(let chatID, let behind):
-            noteCatchingUp(chatID, behind, from: hostID)
+            return noteCatchingUp(chatID, behind, from: hostID)
         }
     }
 

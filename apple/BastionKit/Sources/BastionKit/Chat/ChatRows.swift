@@ -602,7 +602,8 @@ public enum ChatRows {
     /// the ID.
     ///
     /// A long chat that streams is not parsed again at each event: the blocks
-    /// of an item are kept with its text, and only an item whose text
+    /// of an item are kept with its text, and what a tool line reads in the
+    /// input of a call with that input. Only an item whose text or input
     /// changed is parsed again.
     public static func make(_ state: ChatState, nestedRuns: [BNAgentEvent], timeZone: TimeZone, locale: Locale, agents: [BNAgent] = []) -> [ChatRow] {
         func formatTime(_ tsMs: UInt64) -> String {
@@ -946,27 +947,72 @@ public enum ChatRows {
     }
 
     private static func toolLine(_ item: BNItem) -> ToolLine {
-        let input = jsonObject(item.inputJson)
+        let input = toolInput(item.inputJson, key: item.itemID)
         let isExecute = item.toolKind == .execute
-        let command = isExecute ? (input?["command"] as? String ?? "") : ""
         return ToolLine(
             id: item.itemID, verb: verb(item.toolKind), name: toolName(item: item, input: input), isPath: item.toolKind == .read || item.toolKind == .edit,
-            status: status(item.status), command: command, output: item.output, outputCut: item.outputCut, inputJSON: item.inputJson)
+            status: status(item.status), command: isExecute ? input.command : "", output: item.output, outputCut: item.outputCut, inputJSON: item.inputJson)
     }
 
-    private static func toolName(item: BNItem, input: [String: Any]?) -> String {
-        if item.toolKind == .execute {
-            let command = input?["command"] as? String ?? ""
-            let firstLine = command.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
-            if !firstLine.isEmpty { return firstLine }
-        }
+    private static func toolName(item: BNItem, input: ToolInput) -> String {
+        if item.toolKind == .execute, !input.commandLine.isEmpty { return input.commandLine }
         if !item.title.isEmpty { return item.title }
-        if item.toolKind == .search {
-            if let pattern = input?["pattern"] as? String, !pattern.isEmpty { return pattern }
-            if let query = input?["query"] as? String, !query.isEmpty { return query }
-        }
+        if item.toolKind == .search, !input.searched.isEmpty { return input.searched }
         if let mcp = mcpName(item.name) { return mcp }
         return item.name
+    }
+
+    /// What a tool line reads in the input of a call. It depends on the
+    /// text of the input alone, so the input is the whole key: the kind,
+    /// title, name, status and output are read from the item at each call.
+    struct ToolInput: Sendable {
+        /// The text value of the key `command`, else empty.
+        var command: String
+        /// The first line of `command`.
+        var commandLine: String
+        /// The text value of the key `pattern` when it is not empty, else
+        /// the one of `query` when it is not empty, else empty.
+        var searched: String
+
+        init(_ json: String) {
+            let input = ChatRows.jsonObject(json)
+            command = input?["command"] as? String ?? ""
+            commandLine = command.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            if let pattern = input?["pattern"] as? String, !pattern.isEmpty {
+                searched = pattern
+            } else if let query = input?["query"] as? String, !query.isEmpty {
+                searched = query
+            } else {
+                searched = ""
+            }
+        }
+    }
+
+    /// The input of each call that was read, with the text it is of, by
+    /// the ID of the item. One entry for each call: a new input replaces
+    /// its entry. Without it, each `make` parsed the JSON of every call of
+    /// the chat again: most of its time in a long chat. Not private, so
+    /// that a test can count it.
+    static let toolInputs = OSAllocatedUnfairLock(initialState: [String: (json: String, input: ToolInput)]())
+
+    /// `ToolInput(json)`, read again only when the input of `key` changed
+    /// since the last call.
+    private static func toolInput(_ json: String, key: String) -> ToolInput {
+        let known = toolInputs.withLock { cache -> ToolInput? in
+            guard let index = cache.index(forKey: key), cache.values[index].json == json else { return nil }
+            // The newest copy of the text, so that the next compare is of
+            // one buffer with itself, not of every byte (a stored event
+            // brings the same input in a new buffer).
+            cache.values[index].json = json
+            return cache.values[index].input
+        }
+        if let known { return known }
+        let input = ToolInput(json)
+        toolInputs.withLock { cache in
+            if cache.count >= Limits.parsedChatItemsMax { cache.removeAll(keepingCapacity: true) }
+            cache[key] = (json, input)
+        }
+        return input
     }
 
     private static func mcpName(_ name: String) -> String? {

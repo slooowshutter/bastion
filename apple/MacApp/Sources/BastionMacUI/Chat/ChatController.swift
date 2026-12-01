@@ -371,7 +371,7 @@ public final class ChatController {
         for slot in slots.values { markSeen(slot.chat) }
     }
 
-    private func markSeen(_ chat: ShownChat) {
+    func markSeen(_ chat: ShownChat) {
         let newest = max(record(of: chat)?.lastSeq ?? 0, state(of: chat.chatID)?.lastSeq ?? 0)
         guard newest > seenSeq(chat.chatID) else { return }
         seen[chat.chatID] = newest
@@ -567,6 +567,7 @@ public final class ChatController {
         if !replaying, slot.rowsAreStale || nested != slot.nested {
             slot.rowsAreStale = false
             slot.nested = nested
+            slot.rowsMade += 1
             list.setRows(
                 ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale, agents: agents(onHost: shown.hostID)),
                 hasOlder: state.hasOlder && slot.model != nil)
@@ -827,37 +828,87 @@ public final class ChatController {
 
     /// An event of `chatEvents` of a host, for the chat with a pane that it names.
     public func receive(_ event: ChatEvent, from hostID: String) {
-        let chatID: String
-        switch event {
-        case .streamFailed(let id, _, let message):
-            if let slot = slots[id], slot.chat.hostID == hostID {
-                fail("The stream of this chat stopped", message, in: slot.chat)
-            } else {
-                receiveFollowed(event, from: hostID)
-            }
-            return
-        case .catchingUp(let id, let behind):
-            // The Mac shows no "catching up" mark for a chat. Card A966b:
-            // answers from outside its card wait for it, and a followed
-            // chat draws once at the end of a replay.
-            noteCatchingUp(id, behind, from: hostID)
-            return
-        case .reset(let id, _), .event(let id, _):
-            chatID = id
-        }
+        receive([event], from: hostID)
+    }
+
+    /// The events of `chatEvents` of a host that came since the last call, in
+    /// their order (`AsyncStream.batches`). Each pane whose chat changed is
+    /// drawn once at the end, not once per event. The whole window draws at
+    /// each change of what the shell shows of a chat (its dot), as it did one
+    /// event at a time, and at most once for the rest.
+    ///
+    /// The events of a chat in front that catches up (its replay) change its
+    /// state at once, and its rows are made when it is current again
+    /// (`renderPane`, `noteCatchingUp`): the whole replay, drawn once.
+    public func receive(_ events: [ChatEvent], from hostID: String) {
         if !follows.chats.isEmpty { adoptFollowed() }
-        guard let slot = slots[chatID], slot.chat.hostID == hostID, let model = slot.model else {
-            receiveFollowed(event, from: hostID)
-            return
+        var replays: [PaneReplay] = []
+        var panes: [ChatPaneSlot] = []
+        var drawWindow = false
+        inOnePass {
+            for event in events {
+                switch event {
+                case .streamFailed(let id, _, let message):
+                    if let slot = slots[id], slot.chat.hostID == hostID {
+                        fail("The stream of this chat stopped", message, in: slot.chat)
+                    } else if receiveFollowed(event, from: hostID) {
+                        drawWindow = true
+                    }
+                case .catchingUp(let id, let behind):
+                    // The replay is all there: it goes before the events after it.
+                    if !behind, let index = replays.firstIndex(where: { $0.slot.chat.chatID == id && $0.slot.chat.hostID == hostID }) {
+                        replays[index].model.receive(replays[index].events)
+                        replays.remove(at: index)
+                    }
+                    // The Mac shows no "catching up" mark for a chat. Card A966b:
+                    // answers from outside its card wait for it.
+                    if noteCatchingUp(id, behind, from: hostID) { drawWindow = true }
+                case .reset(let id, _), .event(let id, _):
+                    guard let slot = slots[id], slot.chat.hostID == hostID, let model = slot.model else {
+                        if receiveFollowed(event, from: hostID) { drawWindow = true }
+                        continue
+                    }
+                    if case .event(_, let event) = event, event.seq > 0, case .prompt(let prompt)? = event.body { endSend(prompt.promptID) }
+                    noteEdits(event, of: slot)
+                    slot.rowsAreStale = true
+                    if !panes.contains(where: { $0 === slot }) { panes.append(slot) }
+                    if isBehind(slot.chat) {
+                        if let index = replays.firstIndex(where: { $0.slot === slot }) {
+                            replays[index].events.append(event)
+                        } else {
+                            replays.append(PaneReplay(slot: slot, model: model, events: [event]))
+                        }
+                        continue
+                    }
+                    let before = shellKey(slot)
+                    model.receive(event)
+                    if windowIsKey() { markSeen(slot.chat) }
+                    // Each state of the dot shows: the window draws now, every pane with it.
+                    if shellKey(slot) != before { changed() }
+                }
+            }
+            // A replay that goes on: one change of the state for all its events.
+            for replay in replays { replay.model.receive(replay.events) }
+            // The whole window draws every pane.
+            guard !drawWindow else { return }
+            for slot in panes where slots[slot.chat.chatID] === slot {
+                if windowIsKey() { markSeen(slot.chat) }
+                renderPane(slot)
+            }
         }
-        let dotChanged = inOnePass { () -> Bool in
-            let before = shellKey(slot)
-            model.receive(event)
-            if case .event(_, let event) = event, event.seq > 0, case .prompt(let prompt)? = event.body { endSend(prompt.promptID) }
-            noteEdits(event, of: slot)
-            return paneChanged(slot, from: before)
-        }
-        if dotChanged { changed() }
+        if drawWindow { changed() }
+    }
+
+    /// The events of a replay for a chat in front, applied together.
+    private struct PaneReplay {
+        let slot: ChatPaneSlot
+        let model: ChatModel
+        var events: [ChatEvent]
+    }
+
+    /// True while the stream of a chat with a pane catches up (card A966b).
+    private func isBehind(_ chat: ShownChat) -> Bool {
+        isBehind(ofChat: chat.chatID, onHost: chat.hostID)
     }
 
     /// The history of a chat with a pane still replays: its stream is
@@ -867,13 +918,6 @@ public final class ChatController {
     func replays(_ slot: ChatPaneSlot) -> Bool {
         guard let state = slot.model?.state else { return false }
         return follows.behind.contains(ChatKey(hostID: slot.chat.hostID, chatID: slot.chat.chatID)) && state.lastSeq < state.chat.lastSeq
-    }
-
-    /// The stream of a chat with a pane is current again: all of it, in one draw.
-    func caughtUp(_ key: ChatKey) {
-        guard let slot = slots[key.chatID], slot.chat.hostID == key.hostID, slot.model != nil else { return }
-        if windowIsKey() { markSeen(slot.chat) }
-        changed()
     }
 
     /// CONTRACTS-6.md 3.5: the files and the diff are read again at the
@@ -1108,7 +1152,9 @@ public final class ChatController {
         if case .loadOlder = action {} else { bringInFront(slot) }
         switch action {
         case .loadOlder:
-            guard let model = slot.model else { return }
+            // Not while the chat catches up: the reset that comes replaces
+            // the state that a page would go before.
+            guard let model = slot.model, !isBehind(shown) else { return }
             Task {
                 do {
                     try await model.loadOlder()

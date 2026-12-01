@@ -1347,7 +1347,9 @@ extension PhoneRoot {
     /// that waits is a block `.approval` whose `request` is set, with
     /// `answering` from `model.answersOnTheirWay` and `answerFailed` from
     /// `model.failedAnswers` for its chat and request (card A716). `hostRow`
-    /// is the row that the host of the chat shows now (section 10).
+    /// is the row that the host of the chat shows now (section 10). While
+    /// the chat catches up, the blocks are those of the last values of this
+    /// watch that were current (none for a new watch).
     static func chatValues(of model: PhoneModel, workspaceID: String) -> ChatValues? {
         chatValues(of: model, recordID: nil, workspaceID: workspaceID)
     }
