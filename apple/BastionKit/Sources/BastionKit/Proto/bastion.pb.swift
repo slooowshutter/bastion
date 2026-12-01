@@ -10276,7 +10276,7 @@ public nonisolated struct BNAgent: Sendable {
 
   public var env: [BNAgentEnv] = []
 
-  /// Empty, or "opencode" for kind ACP.
+  /// Empty, or "opencode" or "antigravity" for kind ACP.
   public var flavor: String = String()
 
   /// Unset: none.
@@ -10289,7 +10289,7 @@ public nonisolated struct BNAgent: Sendable {
   /// Clears the value of `modelProvider`. Subsequent reads from it will return its default value.
   public mutating func clearModelProvider() {self._modelProvider = nil}
 
-  /// Set by the host: one of the three entries that cannot be removed.
+  /// Set by the host: one of the built-in entries that cannot be removed.
   public var builtIn: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()

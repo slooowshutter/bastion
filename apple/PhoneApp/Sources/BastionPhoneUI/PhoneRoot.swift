@@ -1363,12 +1363,13 @@ extension PhoneRoot {
         else { return nil }
         let chats = host.work.chats(ofWorkspace: workspaceID)
         let listed = host.work.chats.first { $0.chatID == chat.chatID }
-        let record = chat.state.chat.chatID == chat.chatID ? chat.state.chat : (listed ?? chat.state.chat)
+        let drawn = drawnState(of: chat, catchingUp: model.chatCatchingUp)
+        let record = drawn.chat.chatID == chat.chatID ? drawn.chat : (listed ?? drawn.chat)
         guard record.workspaceID.isEmpty || record.workspaceID == workspaceID else { return nil }
         let facts = model.chatFacts
         let blocks = chatBlocks(
             of: ChatBlocksInput(
-                chatID: chat.chatID, state: chat.state, machine: machine(of: host.record), answers: model.answersOnTheirWay,
+                chatID: chat.chatID, state: drawn, machine: machine(of: host.record), answers: model.answersOnTheirWay,
                 failed: model.failedAnswers, timeZone: .current, locale: .current, agents: host.work.agents))
         // The model and the effort come from the host's list first, as on the Mac (`record(of:)`): it takes
         // every `chat_upserted` in order, while the stream's copy misses one that lands before its first snapshot.
@@ -1384,9 +1385,34 @@ extension PhoneRoot {
             blocks: blocks, model: model.modelLists.name(of: source.model, agent: source.agent, host: recordID),
             effort: ModelChoices.effortName(source.effort),
             catchingUp: model.chatCatchingUp, chatID: chat.chatID, running: state == .starting || state == .running || state == .compacting,
-            hasOlder: chat.state.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
+            hasOlder: drawn.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
             effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil,
-            retry: retryRow(of: chat.state), connected: host.state == .ready)
+            retry: retryRow(of: drawn), connected: host.state == .ready)
+    }
+
+    /// The chat that the screen drew last, and the model of the watch it
+    /// was drawn from: a new `watchChat` makes a new model.
+    private struct DrawnChat {
+        weak var model: ChatModel?
+        var state: ChatState
+    }
+
+    private static var drawnChat: DrawnChat?
+
+    /// What the chat screen draws of `chat`. While it catches up
+    /// (`chatCatchingUp`), its stream replays the history one event at a
+    /// time: the screen keeps what it drew last in this watch (nothing, for
+    /// a chat that just opened), and takes the whole chat at once when it is
+    /// current. `chat.state` is not read meanwhile, so an event of the
+    /// replay redraws nothing of the list.
+    static func drawnState(of chat: ChatModel, catchingUp: Bool) -> ChatState {
+        if catchingUp {
+            if let drawn = drawnChat, drawn.model === chat { return drawn.state }
+            return ChatState()
+        }
+        let state = chat.state
+        drawnChat = DrawnChat(model: chat, state: state)
+        return state
     }
 
     /// Card A1901. The retry line of a chat: its retry while the newest try

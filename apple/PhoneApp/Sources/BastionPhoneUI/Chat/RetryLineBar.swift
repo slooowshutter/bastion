@@ -33,7 +33,8 @@ struct RetryLineBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                open.toggle()
+                // One move: the tries open under the line as the bar grows.
+                withAnimation(.snappy(duration: R.open)) { open.toggle() }
             } label: {
                 TimelineView(RetryTicks(attempt: retry.newest)) { _ in
                     line(Self.text(retry, at: now()))
@@ -44,12 +45,13 @@ struct RetryLineBar: View {
             .buttonStyle(PhonePlainStyle())
             .accessibilityHint(open ? "Hides the tries" : "Shows each try")
             .accessibilityIdentifier("chat.retry")
-            if open { tries }
+            if open { tries.transition(.opacity) }
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.vertical, R.vertical)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(C.bg)
+        .clipped()
     }
 
     /// The sign of a retry, the count in `amber`, the rest a step quieter,
@@ -75,8 +77,9 @@ struct RetryLineBar: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
-            Image(systemName: open ? "chevron.down" : "chevron.right")
+            Image(systemName: "chevron.right")
                 .phoneFont(R.chevron, .semibold)
+                .rotationEffect(.degrees(open ? 90 : 0))
                 .foregroundStyle(C.amber.opacity(R.quiet))
         }
         .frame(minHeight: PhoneTheme.Metric.tap / 2)

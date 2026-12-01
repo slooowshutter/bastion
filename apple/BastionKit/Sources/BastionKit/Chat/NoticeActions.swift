@@ -192,9 +192,9 @@ public enum NoticeActions {
     /// - kind `CODEX` with a model provider: "Set up the provider
     ///   <provider> in the config of Codex, and its key as Codex asks for
     ///   it. Then press Retry."
-    /// - kind `CODEX`, and kind `ACP` with the flavor "opencode": "Follow
-    ///   the login of <name> below, then close this tab." (the host typed
-    ///   the command);
+    /// - kind `CODEX`, and kind `ACP` with the flavor "opencode" or
+    ///   "antigravity": "Follow the login of <name> below, then close this
+    ///   tab." (the host typed the command);
     /// - kind `CLAUDE`: "Run `claude` here and log in, then close this tab."
     ///   (with the backquotes);
     /// - another `ACP` agent: `status.loginHint` when it is not empty, else
@@ -213,7 +213,7 @@ public enum NoticeActions {
             return follow
         case .claude:
             return "Run `claude` here and log in, then close this tab."
-        case .acp where agent.flavor == "opencode":
+        case .acp where ["opencode", "antigravity"].contains(agent.flavor):
             return follow
         default:
             if let hint = status?.loginHint, !hint.isEmpty { return hint }

@@ -424,7 +424,7 @@ impl Decoder {
     // ------------------------------------------------------------ notes
 
     fn push_note(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let kind = obj.get("bastion").and_then(Value::as_str);
+        let kind = crate::notes::kind(obj);
         let mut events = Vec::new();
         if matches!(kind, Some("turn") | Some("exit"))
             && let Some(mut event) = self.close_part(ts_ms, raw_ref)

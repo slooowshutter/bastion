@@ -152,7 +152,7 @@ pub trait NoteState {
 /// for an object with no text `bastion`: the decoder says what it is. A
 /// note of a kind that no row names is `raw` with `bastion/<kind>`.
 pub fn push(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Option<Events> {
-    let kind = obj.get("bastion").and_then(Value::as_str)?;
+    let kind = crate::notes::kind(obj)?;
     let mut events = match kind {
         "prompt" => note_prompt(state, obj, ts_ms, raw_ref),
         "turn" => note_turn(state, obj, ts_ms, raw_ref),
