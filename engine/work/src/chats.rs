@@ -787,19 +787,33 @@ fn entry_program(paths: &bastion_core::Paths, agent: &pb::Agent) -> Result<Strin
 }
 
 /// The title that a chat gets from its first prompt: the first line of its
-/// first text, at most `CHAT_TITLE_MAX` characters.
+/// first text, as `title_line` makes it.
 fn title_of(blocks: &[pb::PromptBlock]) -> String {
     let text = blocks.iter().find_map(|block| match &block.block {
         Some(Block::Text(text)) => Some(text.as_str()),
         _ => None,
     });
-    let line = text.unwrap_or("").trim().lines().next().unwrap_or("");
-    line.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(CHAT_TITLE_MAX)
-        .collect::<String>()
-        .trim()
-        .to_string()
+    title_line(text.unwrap_or("").trim().lines().next().unwrap_or(""))
+}
+
+/// `line` as the title of a chat: each control character a space, and at
+/// most `CHAT_TITLE_MAX` characters. A longer line ends at the last whole
+/// word that fits, then "…", so a title never stops inside a word. A single
+/// word longer than the title is cut inside it.
+pub(crate) fn title_line(line: &str) -> String {
+    let line: String = line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let line = line.trim();
+    if line.chars().count() <= CHAT_TITLE_MAX {
+        return line.to_string();
+    }
+    // The first CHAT_TITLE_MAX characters: a space among them ends a word
+    // that fits beside the "…".
+    let head: String = line.chars().take(CHAT_TITLE_MAX).collect();
+    let words: String = match head.rfind(' ') {
+        Some(at) if at > 0 => head[..at].to_string(),
+        _ => head.chars().take(CHAT_TITLE_MAX - 1).collect(),
+    };
+    format!("{}…", words.trim_end_matches([' ', ',', ';', ':']))
 }
 
 /// The preview of a prompt of the queue: each text cut at a character
@@ -4684,6 +4698,27 @@ mod tests {
         assert_eq!(title_of(&[text("a\tb")]), "a b");
         assert_eq!(title_of(&[text(&"é".repeat(200))]).chars().count(), CHAT_TITLE_MAX);
         assert_eq!(title_of(&[pb::PromptBlock { block: None }]), "");
+    }
+
+    #[test]
+    fn title_a_long_line_ends_at_a_whole_word() {
+        // The first prompt of 28 Nov whose title stopped inside "first".
+        let spoken = "Hey, can you make do you mind making so you know the app in the IDE? I think first of all you should pull";
+        let title = title_line(spoken);
+        assert_eq!(
+            title,
+            "Hey, can you make do you mind making so you know the app in the IDE? I think…"
+        );
+        assert!(title.chars().count() <= CHAT_TITLE_MAX);
+        // A word that ends just at the limit stays; a comma before the cut goes.
+        let exact = format!("{} tail", "a".repeat(CHAT_TITLE_MAX - 1));
+        assert_eq!(title_line(&exact), format!("{}…", "a".repeat(CHAT_TITLE_MAX - 1)));
+        assert_eq!(
+            title_line(&format!("{}, and more words", "b ".repeat(38).trim_end())),
+            format!("{}…", "b ".repeat(38).trim_end())
+        );
+        // A short line is kept as it is.
+        assert_eq!(title_line("Fix the login"), "Fix the login");
     }
 
     #[test]
