@@ -26,11 +26,13 @@ import Testing
     #expect(AgentKinds.name(ofAgent: "gemini", in: AgentSamples.agents) == "Gemini CLI")
     #expect(["claude", "", "codex", "acp", "other"].map(AgentKinds.name(ofKind:)) == ["Claude Code", "Claude Code", "Codex", "ACP agent", "other"])
     // The lists that the table replaced, unchanged.
-    #expect(AgentChoices.builtInIDs == ["claude", "codex", "opencode"])
+    // 1 Dec 2026 (TODO 112.2): Antigravity is the fourth built-in entry.
+    #expect(AgentChoices.builtInIDs == ["claude", "codex", "opencode", "antigravity"])
     #expect(
         AgentInstall.commands == [
             "codex": "npm install -g @openai/codex", "opencode": "curl -fsSL https://opencode.ai/install | bash",
             "claude": "curl -fsSL https://claude.ai/install.sh | bash",
+            "antigravity": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
         ])
     var draft = AgentDraft()
     draft.command = "opencode acp"

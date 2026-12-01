@@ -60,21 +60,22 @@ The table `agent` (section 21) and the message `Agent` of the schema. The regist
 | `name` | For people: 1 to `AGENT_NAME_MAX` characters, no control character |
 | `command` | The program and its first arguments: 1 to `AGENT_ARGS_MAX` entries of at most `AGENT_ARG_MAX_BYTES`. **The first entry is a program name with no `/`, and no entry starts with `/` or `~`** (rule 4 of the schema: no path of the host in a field; `INVALID_ARGUMENT`). The engine finds the program by 3.4. The engine runs the command itself, never through a shell |
 | `env` | 0 to `AGENT_ENV_MAX` variables, each a name (`[A-Za-z_][A-Za-z0-9_]*`, at most `AGENT_ENV_NAME_MAX` characters) and a value of at most `AGENT_ENV_VALUE_MAX_BYTES`. A value that starts with `/` or `~` is `INVALID_ARGUMENT` (rule 4). **A name that ends with `KEY`, `TOKEN`, `SECRET` or `PASSWORD` (no case) is `INVALID_ARGUMENT`.** This is a guard against a mistake, not a proof: a key under another name would be stored. So the sheet says it (18.4), no value of `env` is ever written to a log or a notice, and Bastion has no field that is meant for a key (section 17). A name that the engine sets itself or that moves an agent's config (every name that starts with `CODEX_`, `CLAUDE_CONFIG`, `OPENCODE_CONFIG`, `BASTION_` or `XDG_`, and `HOME`; names compare with their case) is `INVALID_ARGUMENT`: `OPENCODE_CONFIG=opencode.local.json` would load a workspace file that 5.10 never checks (lead decision, S5c review). Two variables with the same name, and a model name of 0 bytes, are `INVALID_ARGUMENT` |
-| `flavor` | Empty, or `opencode` for kind `ACP`: the engine then gives the agent its settings in OpenCode's own way (7.1). Another value: `INVALID_ARGUMENT` |
+| `flavor` | Empty, or `opencode` for kind `ACP`: the engine then gives the agent its settings in OpenCode's own way (7.1). Or `antigravity` for kind `ACP` (1 Dec 2026, TODO 112.2): a plain ACP agent in every way but its login line (3.5) and its row in the app. Another value: `INVALID_ARGUMENT` |
 | `model_provider` | Not set, or the provider of section 17. Only for kind `CODEX`, and for kind `ACP` with the flavor `opencode`. Else `INVALID_ARGUMENT` |
-| `built_in` | Set by the engine. True for the three entries of 3.2 |
+| `built_in` | Set by the engine. True for the entries of 3.2 |
 
 One encoded `Agent` is at most `AGENT_ENTRY_MAX_BYTES` (`LIMIT_EXCEEDED`), so the `AGENTS_MAX` entries of a snapshot fit in one message frame with room to spare.
 
 ### 3.2 The built-in entries
 
-Three entries exist on every host and cannot be removed. The engine makes them at its start when they are missing. `upsert_agent` can change only the `name` of one.
+Four entries exist on every host and cannot be removed (the fourth since 1 Dec 2026, TODO 112.2). The engine makes them at its start when they are missing. `upsert_agent` can change only the `name` of one.
 
 | `agent_id` | Kind | Flavor | `command` | Name |
 |---|---|---|---|---|
 | `claude` | `CLAUDE` | | `claude` | Claude Code |
 | `codex` | `CODEX` | | `codex` | Codex |
 | `opencode` | `ACP` | `opencode` | `opencode`, `acp` | OpenCode |
+| `antigravity` | `ACP` | `antigravity` | `agy`, `acp` | Antigravity |
 
 The owner adds an entry for another ACP agent (its command, kind `ACP`), and an entry with a model provider (for example `codex-local`, kind `CODEX`, the command `codex`, the provider `local` of his Codex config). Every chat row of part 3 has `agent` = `claude`, which is the ID of the first entry: no row changes.
 
@@ -103,7 +104,7 @@ The tested versions are constants of the engine (section 20): `CODEX_TESTED_VERS
 
 The engine keeps a status for `AGENT_STATUS_FRESH` for each agent and account, so the app can ask at each open of the picker. It runs no model request.
 
-`open_agent_login { agent_id, account }` opens a terminal of no workspace in the home folder of the host user, named `<name of the agent> login`, with the environment that a chat of that agent and account would have (the config folder of the account, the `env` of the entry). **The engine then types the login command of the agent and a Return**, as it types a setup command (CONTRACTS-2.md): `<program> login` for kind `CODEX` and `<program> auth login` for the flavor `opencode`, where `<program>` is the absolute path that 3.4 finds, quoted for the shell (never a bare name that the shell would look up in its own `PATH`). The typed line starts with `env -u <name>` for each variable of the engine's own environment that a chat of that kind drops (`CODEX_` for kind `CODEX`, 5.1; the `OPENCODE_` ones of 7.1 for the flavor `opencode`), except a name that the terminal itself sets (the `CODEX_HOME` of an account), so the terminal has the variables of a chat of that account (lead decisions, S5c review). For kind `CLAUDE`, for a plain ACP agent, and for an entry of kind `CODEX` with a model provider, it types nothing, and the app says what to do (18.5). When the program is not found the terminal opens all the same, with nothing typed: it is where the owner installs it (18.6). The result is the `TerminalInfo`.
+`open_agent_login { agent_id, account }` opens a terminal of no workspace in the home folder of the host user, named `<name of the agent> login`, with the environment that a chat of that agent and account would have (the config folder of the account, the `env` of the entry). **The engine then types the login command of the agent and a Return**, as it types a setup command (CONTRACTS-2.md): `<program> login` for kind `CODEX`, `<program> auth login` for the flavor `opencode` and `<program> acp --login` for the flavor `antigravity` (Google's login in a terminal: a link to open, a code to paste back), where `<program>` is the absolute path that 3.4 finds, quoted for the shell (never a bare name that the shell would look up in its own `PATH`). The typed line starts with `env -u <name>` for each variable of the engine's own environment that a chat of that kind drops (`CODEX_` for kind `CODEX`, 5.1; the `OPENCODE_` ones of 7.1 for the flavors `opencode` and `antigravity`), except a name that the terminal itself sets (the `CODEX_HOME` of an account), so the terminal has the variables of a chat of that account (lead decisions, S5c review). For kind `CLAUDE`, for a plain ACP agent, and for an entry of kind `CODEX` with a model provider, it types nothing, and the app says what to do (18.5). When the program is not found the terminal opens all the same, with nothing typed: it is where the owner installs it (18.6). The result is the `TerminalInfo`.
 
 ### 3.6 Capabilities
 
@@ -943,11 +944,11 @@ The header of a chat shows the name of its agent as a chip, before the account c
 
 ### 18.4 The agents sheet (card A40)
 
-A sheet "Agents", from the menu of the app and from the last line of the menu of 18.1 ("Manage agents…"). It lists the entries with name, kind, command, and the status of `check_agent` (found, version, tested, login). For an entry that is not built-in: edit and remove (`remove_agent`; when a chat names it, the button is off and says "Used by <n> chats"). "Add an agent": name, kind (`ACP` or `Codex`), command, variables, and for an entry that can have one, the model provider (the ID of the provider, the models). Under the provider: "The address and the key of a provider live in the agent's own setup. Bastion stores neither.", with the button "Log in…" (18.5). Under the variables: "Never put a key or a password here. A variable is stored as it is." A status that is blocked has the buttons of 18.1. An empty list cannot happen (three entries are built in).
+A sheet "Agents", from the menu of the app and from the last line of the menu of 18.1 ("Manage agents…"). It lists the entries with name, kind, command, and the status of `check_agent` (found, version, tested, login). For an entry that is not built-in: edit and remove (`remove_agent`; when a chat names it, the button is off and says "Used by <n> chats"). "Add an agent": name, kind (`ACP` or `Codex`), command, variables, and for an entry that can have one, the model provider (the ID of the provider, the models). Under the provider: "The address and the key of a provider live in the agent's own setup. Bastion stores neither.", with the button "Log in…" (18.5). Under the variables: "Never put a key or a password here. A variable is stored as it is." A status that is blocked has the buttons of 18.1. An empty list cannot happen (four entries are built in).
 
 ### 18.5 The login terminal
 
-After `open_agent_login` the app shows the terminal, with a line above it. The engine typed the command for Codex and for OpenCode (3.5): "Follow the login of <name> below, then close this tab." Where it typed nothing: for Claude Code "Run `claude` here and log in, then close this tab."; for a plain ACP agent the `description` of the first entry of `authMethods` that the agent sent, when the engine has one (`AgentStatus.login_hint`: from the agent's last handshake for that account), else "Log in with the agent's own command, then close this tab."; for a Codex entry with a model provider, the line of 17.3. When the tab closes, the app asks `check_agent` again, and for a blocked chat sends `retry_chat`.
+After `open_agent_login` the app shows the terminal, with a line above it. The engine typed the command for Codex, OpenCode and Antigravity (3.5): "Follow the login of <name> below, then close this tab." Where it typed nothing: for Claude Code "Run `claude` here and log in, then close this tab."; for a plain ACP agent the `description` of the first entry of `authMethods` that the agent sent, when the engine has one (`AgentStatus.login_hint`: from the agent's last handshake for that account), else "Log in with the agent's own command, then close this tab."; for a Codex entry with a model provider, the line of 17.3. When the tab closes, the app asks `check_agent` again, and for a blocked chat sends `retry_chat`.
 
 ### 18.6 Blocked chats (card A41)
 
@@ -965,7 +966,7 @@ After `open_agent_login` the app shows the terminal, with a line above it. The e
 | `nested_repo` | The agent made a git repository inside the workspace (5.7 rule 8). The level is `warning`: the chat goes on | "Remove it" (`remove_nested_repo` with `subject`), "Keep it" (the app hides the buttons) |
 | `retry` | Every other failed start and every other stop by the engine: no answer in time (5.2), the message of the agent, "<n> agent processes run, and none of them is idle" (CONTRACTS-3.md 6.2), "The tools of Bastion did not start in this chat.", an MCP server whose name cannot be turned off or that starts all the same (5.8), the MCP servers of Codex or of OpenCode that could not be read (5.8, 7.1), a frame that the journal did not take | "Retry" (`retry_chat`; for a chat with a live process whose hub did not start: `stop_chat`, then `retry_chat`) |
 
-The install commands are texts of the app (`AgentInstall.swift` in BastionKit), for the three built-in agents only: `npm install -g @openai/codex` (Codex), `curl -fsSL https://opencode.ai/install | bash` (OpenCode), `curl -fsSL https://claude.ai/install.sh | bash` (Claude Code). The app copies; it never runs one. An agent that the owner added has no such text, and gets the terminal button alone.
+The install commands are texts of the app (`AgentInstall.swift` in BastionKit), for the built-in agents only: `npm install -g @openai/codex` (Codex), `curl -fsSL https://opencode.ai/install | bash` (OpenCode), `curl -fsSL https://claude.ai/install.sh | bash` (Claude Code), `curl -fsSL https://antigravity.google/cli/install.sh | bash` (Antigravity). The app copies; it never runs one. An agent that the owner added has no such text, and gets the terminal button alone.
 
 The notices that the Claude driver of part 3 writes get their action in part 5 too (card E61): the program is not found (`install`), every other failed start (`retry`).
 
@@ -1059,7 +1060,7 @@ The Rust names go to `engine/core/src/limits.rs`, the ones that the app needs to
 | `ACP_PROTOCOL_VERSION` | 1 | 3.4 |
 | `decoder_version(Codex)` | 1 | 4.4 |
 | `decoder_version(Acp)` | 1 | 4.4 |
-| The three built-in entries | `claude`, `codex`, `opencode` | 3.2 |
+| The built-in entries | `claude`, `codex`, `opencode`, `antigravity` (since 1 Dec 2026) | 3.2 |
 | The capability names | `images`, `model_list`, `effort`, `deny_message`, `account`, `limits` | 3.6 |
 
 **Every wait, in one place.** Each has a number, and each end has a rule.
