@@ -157,6 +157,11 @@ public enum Theme {
         public static let gapListItem: CGFloat = 6
         /// The list counts as "at the bottom" within this distance. Ours.
         public static let stickDistance: CGFloat = 24
+        /// A part that opens or closes (a tool group, a thought) grows or
+        /// shrinks in this time, eased out. Ours.
+        public static let toggleDuration: CFTimeInterval = 0.2
+        /// The rows of a chat that opens fade in, at once, in this time. Ours.
+        public static let fadeInDuration: CFTimeInterval = 0.16
         /// The text of an empty chat: its size, in `mute`, centered, `mt-1.5`
         /// under its title (613).
         public static let emptySize: CGFloat = 13.5
