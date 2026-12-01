@@ -7,7 +7,7 @@ import Foundation
 /// One kind of agent, with what the app shows and offers for it.
 public struct AgentKind: Equatable, Sendable {
     public var kind: BNAgentKind
-    /// The ACP flavor of the row ("opencode"); "" for any other entry.
+    /// The ACP flavor of the row ("opencode", "antigravity"); "" for any other entry.
     public var flavor: String
     /// The kind as text: the `agent` of an account, of a usage sample and of
     /// a project config ("claude", "codex", "acp").
@@ -36,6 +36,10 @@ public enum AgentKinds {
         AgentKind(
             kind: .acp, flavor: "opencode", id: "acp", name: "OpenCode", builtInID: "opencode",
             install: "curl -fsSL https://opencode.ai/install | bash", showsTested: true, takesProvider: true),
+        // `agy` updates itself in the background, so no version is "tested".
+        AgentKind(
+            kind: .acp, flavor: "antigravity", id: "acp", name: "Antigravity", builtInID: "antigravity",
+            install: "curl -fsSL https://antigravity.google/cli/install.sh | bash", showsTested: false, takesProvider: false),
         AgentKind(kind: .acp, flavor: "", id: "acp", name: "ACP agent", builtInID: "", install: "", showsTested: false, takesProvider: false),
     ]
 

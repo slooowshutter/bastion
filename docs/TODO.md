@@ -10888,6 +10888,89 @@ Nothing else reaches the main chat. Several side chats can be open on one answer
 
 Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19.
 
+## 112. More agents: Antigravity for Gemini 4 Neon, Grok Build (once Cursor), xAI's `grok`, Pi, and every harness, model and provider after them (1 Dec)
+
+Asked by the owner on 1 Dec, by voice (`notes/2026-12-01-owner-notes-more-agents.md`, ma-1 and ma-2):
+
+> we need to build the neon thing toway with antigravity [...] we need to start working with a Grok build. And, uh, Antigravity for Google Neon. You can do Antigravity today. The goal is that you just add to do the things that we're going to do, implement more harness or models or providers or whatever.
+
+**What the owner wants.** One list of every agent, model and provider that Bastion should run, in order. Antigravity comes first, today, so that he can use Gemini 4 Neon in Bastion tonight.
+
+**The one fact that makes this cheap.** Every agent below speaks ACP, the Agent Client Protocol. Bastion already runs any ACP agent: "Add an agent" in the Agents sheet (CONTRACTS-5.md 18.4), kind ACP, and its command. The engine does the handshake, the model and effort pickers (from the agent's config options), approvals, interrupt, resume and the hub (CONTRACTS-5.md 7 to 9). So a new agent costs no code to try. Code is only for what the first live chat shows broken, and for a built-in entry with its install and login lines.
+
+### 112.1 What each one is (checked 1 Dec)
+
+| Agent | What it is | How Bastion runs it | Order |
+|---|---|---|---|
+| **Antigravity** (`agy`), for **Gemini 4 Neon** | Google's agent platform: desktop app, CLI and SDK. It replaced Gemini CLI for subscribers on 18 June. Gemini 4 Neon came out 18 Nov: #1 on the Artificial Analysis Coding Agent Index (58.6), $3 and $15 per million tokens, 1M context, just behind Opus 5.5 on Terminal-bench 4.1. Neon needs Google AI Pro or Ultra, or a Gemini API key | `agy acp`: official, ACP version 1, sends `authMethods`, loads and resumes sessions, a model picker and a thinking level picker | **1. Today (112.2)** |
+| **Grok Build**, once **Cursor** | SpaceX bought Cursor (closed in August). This week the Cursor desktop app became Grok Build; @Cursor in Slack and GitHub becomes @Build on 7 Dec. Its CLI is still `agent` (old name `cursor-agent`), and it still runs models of Anthropic, Google and others | `agent acp`: official. Modes agent, plan and ask. Approvals by `session/request_permission`. No usage report (no context meter) and no `session/list` yet. Installed on the 16 (`~/.local/bin/agent`), not on the 14 | **2. Next (112.3)** |
+| **xAI's `grok`** (the first "Grok Build") | xAI's own terminal agent in Rust, open source (Apache-2.0), on Grok 4.6 by default, up to 8 subagents | ACP, in Zed's registry. The command (`grok agent stdio`) is in one blog only: to check | 3. When asked |
+| **Pi** (pi.dev, Mario Zechner) | A minimal harness: 4 tools, a prompt under 1,000 tokens, no MCP, no subagents, no plan mode, **no approvals**. Everything else is a TypeScript extension that the owner writes or installs | Community adapter `npx pi-acp` (Zed's registry) | 4. Not now (112.5) |
+| **Cursor SDK** (`@cursor/sdk`, `cursor-sdk`) | A TypeScript and Python library around the same agent, in beta since 29 April | Not needed: `agent acp` gives Bastion the same agent | Not now |
+| **Neon through OpenCode** | OpenCode's Google provider with a Gemini API key, paid per token | Works today with no code: OpenCode is built in | Fallback of 112.2 |
+
+### 112.2 Antigravity today: the plan
+
+The goal: Gemini 4 Neon in a Bastion chat on the 14, from the Mac and the iPhone, tonight.
+
+| Step | Who | What | Time |
+|---|---|---|---|
+| 1 | Assistant | Install `agy` on the 14: `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (to `~/.local/bin/agy`, beside `claude`; else `agent_paths.antigravity` of 3.4 names it) | 5 min |
+| 2 | Owner | Log in once on the 14: a Bastion terminal there, `agy acp --login`, open the link on any device, paste the code back. The login goes to the Keychain of the 14, where Claude Code's already works | 2 min |
+| 3 | Assistant | Add the entry on the 14 with no code: name "Antigravity", kind ACP, command `agy acp` (Agents sheet, 18.4) | 2 min |
+| 4 | Assistant | A live check in a test workspace of the 14: the model list shows Neon and the effort list its levels; a prompt; an edit card and a command card; interrupt; a restart of the engine and a resume; one tool of the hub; a picture. Every line is in the journal: the good ones become recordings | 45 min |
+| 5 | Assistant | Fix only what step 4 shows broken, with a test from its recording. Likely: the login hint (`login_hint` is always empty today, so the login tab says nothing useful), and any frame of `agy` that the ACP decoder reads as `raw` | 0 to 3 h |
+| 6 | Assistant | Make it built in, so every host has it: a fourth row in `BUILT_IN` (`engine/store/src/agents.rs`) and in `AgentKinds` (Swift) with its install line; `open_agent_login` types `agy acp --login`; CONTRACTS-5.md 3.2, 3.5 and 18.6 get one row each, and test `e56_` its fourth built-in ID (an amendment of the lead) | 1 h |
+| 7 | Assistant, after the owner's yes | Full gate, PR to `develop`, merge, `develop` to `main`: release `vN` and TestFlight build by themselves. The 14 installs `vN` by hand while the repo is private; the Mac app by `deploy/build-app.sh` | 1 h |
+
+Steps 1 to 4 already give Neon in Bastion, with no code. Steps 5 to 7 make it right for every host.
+
+**The terms (read 1 Dec on antigravity.google/terms, section 6).** Allowed: "running the unmodified Antigravity harness through its supported interfaces", "such as wrapping it with a third-party UI (e.g., via agent client protocol)". Not allowed: using it "directly within third-party software [...] outside the official Antigravity runtime", or as "a raw model proxy for an external agent loop". A maintainer added on 12 Nov (issue #1493 of `google-antigravity/antigravity-cli`): a custom ACP UI is fine when a human drives the session; prompts that a third-party harness generates, on a personal login, are not, "even for a personal, single-account, non-commercial setup". So, on the owner's Google login, an Antigravity chat is driven by the owner only: Chief, habits and other agents do not send it prompts. For automation: a Gemini API key, which the FAQ names for that case.
+
+### 112.3 Grok Build (the CLI that was Cursor's): next
+
+1. Install on the 14: `curl https://cursor.com/install -fsS | bash`, then `agent login`.
+2. The same steps 3 to 7 as 112.2, with the command `agent acp`.
+3. To check in the live chat: that the model list holds the models of every vendor that the owner's plan has, and how the modes agent, plan and ask show (a config option of its own, or nothing).
+4. Watch the name: SpaceX may rename the CLI to `grok` or `build`. The entry's command is one field to change.
+
+### 112.4 xAI's `grok`: when asked
+
+The same path as 112.3 with its own command, once the ACP command is read in xAI's docs. It needs a SuperGrok or X Premium Plus plan, or an xAI API key.
+
+### 112.5 Pi, and why not now
+
+| | Pi | OpenCode |
+|---|---|---|
+| The idea | The smallest agent that works; the owner builds the rest | A full product, like Claude Code, open source, any model |
+| Built in | 4 tools (read, write, edit, bash) | Plan and Build agents, subagents, MCP, LSP, approvals, a server with a TUI, a desktop app and a web client |
+| Context | Under 1,000 tokens of prompt and tools: the owner sees all that the model sees | A larger prompt and many tools |
+| Approvals | None by design | Yes (Bastion sets `ask`, 7.1) |
+| Extending | TypeScript extensions, hot reload, a package list on pi.dev | Plugins and config |
+| Logins | Subscriptions by `/login` (Claude, ChatGPT, Copilot and more) and API keys | 75+ providers by API key, and its own gateway |
+| Who picks it | People who want to own their harness and keep the context small, or build their own bot on it | People who want it to work out of the box, with any model |
+
+The choice is mostly the idea and the features, not a better model: the same model runs in both. A harness does change results, but no head-to-head benchmark of the two was found.
+
+**For Bastion, not now.** OpenCode already fills "any model". In a Bastion chat, Pi would show no approval card (it asks for nothing), and `pi-acp` does not pass MCP servers to Pi, so the hub's tools would be missing. Its subscription logins also run into the same terms as 112.2, from the other side.
+
+### 112.6 Rules for every new agent
+
+1. **Try it first as a plain ACP entry**, with no code (112.2 steps 1 to 4).
+2. **Built in only when the owner uses it daily.** A built-in entry has an install line, a login line, a tested version and recordings.
+3. **Read the terms of the plan** before a subscription login runs in Bastion, and say in the agent's row who may send it prompts: the owner only, or also Chief and habits.
+4. **One row of the TODO list per agent**, in 112.1, with its order.
+
+### 112.7 Open questions, each with a proposal
+
+1. **Which login for Antigravity.** Proposal: the owner's Google AI Pro or Ultra plan for chats that he types; a Gemini API key later for Chief and habits.
+2. **Built in today, or added by hand first.** Proposal: by hand for the live check (steps 1 to 4), built in with the fixes in the same PR (steps 5 and 6).
+3. **The default model of an Antigravity chat.** Proposal: none set by Bastion; the agent's own default, which is Neon on a plan that has it.
+
+### 112.8 Status
+
+112.2 planned on 1 Dec, to build the same day. The rest is idea only, not in PLAN.md. 112 points at 1, 4, 20, 22, 103 and CONTRACTS-5.md 3, 7, 13, 14, 15 and 18. 107 to 111 are held by other workspaces, so it took 112.
+
 ## 106. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
@@ -10926,3 +11009,4 @@ Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 
 - Idea added 22 Nov, agreed and built 22 to 23 Nov (part 12, PR #129): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6.
 - Idea added 25 Nov, idea only and not started: 33.1, an adversarial review of every workspace by the other vendor, by the same model with an attacker's prompt, or both, in a fresh context, with proof for each finding, three rounds, then "Needs you". It reopens decision 3 of 52.6 and proposes "observe" by default for 2 weeks, then the score decides per project. Not in PLAN.md. A subsection of 33, so no new number. 33.1 points at 7.2, 8, 20, 23, 30, 49 C, 52, 52.1, 52.3, 52.4, 96, 99 and 101.3. One sentence after the table of 52.6 points at 33.1.
 - Idea added 30 Nov, idea only and not started: 103.3.1, security profiles that Bastion proposes, Security review and Attacker, each recommending the vendor's security model where the account has access (OpenAI's Daybreak Blue and Red with GPT-6 Cyber, Anthropic's Cyber Verification Program), with a fallback said on the chip, targets named in the profile, and the account pinned. Not in PLAN.md. A subsection of 103, so no new number. Two rows in the table of 103.3 and one sentence in 33.1, point 2, point at it.
+- Idea added 1 Dec, from the owner's voice messages ma-1 and ma-2: 112, more agents. Antigravity for Gemini 4 Neon is planned and built the same day (112.2); Grok Build, the CLI that was Cursor's, comes next (112.3); xAI's `grok` when asked; Pi not now (112.5). Not in PLAN.md. 107 to 111 are held by other workspaces (auckland-v2, jarvis-voice-control-app, openrouter-api-analyze, prague-v1, valencia, workspaces-overflowing), so it took 112. "Still to do for this list" stays at 106.

@@ -57,7 +57,8 @@ fn env(name: &str, value: &str) -> pb::AgentEnv {
 fn e56_the_three_built_in_entries() {
     let built = built_in_agents();
     let ids: Vec<&str> = built.iter().map(|agent| agent.agent_id.as_str()).collect();
-    assert_eq!(ids, ["claude", "codex", "opencode"]);
+    // 1 Dec 2026 (TODO 112.2): Antigravity is the fourth built-in entry.
+    assert_eq!(ids, ["claude", "codex", "opencode", "antigravity"]);
     assert_eq!(built[0].kind(), pb::AgentKind::Claude);
     assert_eq!(built[0].command, ["claude"]);
     assert_eq!(built[0].name, "Claude Code");
@@ -68,13 +69,17 @@ fn e56_the_three_built_in_entries() {
     assert_eq!(built[2].flavor, "opencode");
     assert_eq!(built[2].command, ["opencode", "acp"]);
     assert_eq!(built[2].name, "OpenCode");
+    assert_eq!(built[3].kind(), pb::AgentKind::Acp);
+    assert_eq!(built[3].flavor, "antigravity");
+    assert_eq!(built[3].command, ["agy", "acp"]);
+    assert_eq!(built[3].name, "Antigravity");
     for agent in &built {
         assert!(agent.built_in);
         assert!(agent.env.is_empty());
         assert!(agent.model_provider.is_none());
         check_entry(agent).expect("a built-in entry passes every check");
     }
-    assert_eq!(BUILT_IN.len(), 3);
+    assert_eq!(BUILT_IN.len(), 4);
 }
 
 #[test]
@@ -89,7 +94,7 @@ fn e56_the_built_in_entries_are_made_once_and_kept() {
     store.upsert_agent(&renamed, 6).expect("rename");
     store.add_built_in_agents(7).expect("again");
     let agents = store.agents().expect("read");
-    assert_eq!(agents.len(), 3);
+    assert_eq!(agents.len(), BUILT_IN.len());
     assert_eq!(agents[1].name, "Codex (work)");
 }
 
@@ -114,7 +119,7 @@ fn e56_a_new_entry_is_stored_last_and_read_back() {
     assert_eq!(store.agent("none").expect("read"), None);
     // The same entry again: the same row.
     assert_eq!(store.upsert_agent(&sent, 11).expect("again"), stored);
-    assert_eq!(store.agents().expect("read").len(), 4);
+    assert_eq!(store.agents().expect("read").len(), BUILT_IN.len() + 1);
 }
 
 #[test]
@@ -147,7 +152,7 @@ fn e56_a_replace_keeps_the_kind_and_the_place() {
     assert_eq!(stored.kind(), pb::AgentKind::Acp, "the kind never changes");
     assert_eq!(stored.name, "Gemini CLI");
     let ids: Vec<String> = store.agents().expect("read").into_iter().map(|agent| agent.agent_id).collect();
-    assert_eq!(ids, ["claude", "codex", "opencode", "gemini", "other"]);
+    assert_eq!(ids, ["claude", "codex", "opencode", "antigravity", "gemini", "other"]);
 }
 
 #[test]
@@ -173,13 +178,13 @@ fn e56_a_built_in_entry_changes_only_its_name() {
 #[test]
 fn e56_at_most_agents_max_entries() {
     let store = store();
-    for n in 3..AGENTS_MAX {
+    for n in BUILT_IN.len()..AGENTS_MAX {
         store.upsert_agent(&entry(&format!("a{n}")), 10).expect("under the limit");
     }
     assert_eq!(store.agents().expect("read").len(), AGENTS_MAX);
     assert!(matches!(store.upsert_agent(&entry("one-more"), 11), Err(StoreError::Full(_))));
     // A replace at the limit is no new entry.
-    let mut renamed = entry("a3");
+    let mut renamed = entry(&format!("a{}", BUILT_IN.len()));
     renamed.name = "renamed".into();
     store.upsert_agent(&renamed, 12).expect("a replace");
 }
@@ -202,7 +207,7 @@ fn e56_remove_an_entry() {
     store.remove_agent("gemini").expect("remove");
     assert_eq!(store.agent("gemini").expect("read"), None);
     assert!(matches!(store.remove_agent("gemini"), Err(StoreError::NotFound(_))));
-    for built in ["claude", "codex", "opencode"] {
+    for built in ["claude", "codex", "opencode", "antigravity"] {
         assert!(matches!(store.remove_agent(built), Err(StoreError::Refused(_))), "{built}");
     }
 }
