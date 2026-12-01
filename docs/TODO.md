@@ -11324,13 +11324,14 @@ A workspace also has a cap: at most half of the slots of a kind by default, so o
 
 ### 114.5 How a job enters the queue
 
-From the most automatic to the least:
+From the most automatic to the least. Each one was tried on 2 Dec unless it says not (114.12).
 
 1. **Bastion's own work:** Run (41), the gates, the browser of the workspace (41.7), and the app's own screenshot tool. They ask for a slot themselves.
-2. **A browser pool.** The engine keeps the browser slots as running Chromes, with a debugging port on `127.0.0.1`. A script connects to it (`connectOverCDP` in Playwright, `BASTION_CDP` in its environment) and gets a fresh context of its own, closed after use. It costs less than a new Chrome for each shot, and the engine is a second client of every page: the live picture, the downloads and the requests of 114.8 come from it. Without the pool, Playwright starts Chrome with `--remote-debugging-pipe`, which the engine cannot join (to check, 114.12).
-3. **`bastion queue run --kind browser -- <command>`.** The gate of 1 Dec, by the engine: it waits for a slot, runs the command in its own process group, and logs it. The engine puts one line about it in each agent's instructions, as it does for `$BASTION_PORT` (41).
-4. **A hook of the harness.** When an agent forgets, a Claude Code hook before each Bash call wraps a known heavy command in `bastion queue run`. Whether a hook may change the command (`updatedInput`, from memory) is to check (114.12). It wraps, it never refuses (question 3).
-5. **What escapes.** The scan of 78.6 finds a heavy process that did not ask. It counts in the slots anyway, so the others wait, and its row says "Outside the queue". It is never stopped by itself (78.8).
+2. **A tool better than a script of its own.** On 1 Dec the agents wrote 14 screenshot scripts, because nothing else was there. `bastion shot <url> <file>`, and the same as a tool of the engine's MCP server, opens the page in the pool, waits for a slot and returns the file. The instructions of each agent name it, as they name `$BASTION_PORT` (41). Not tried: it is the pool of point 3 with a name.
+3. **The pool, for a script that starts its own Chrome.** The engine keeps one Chrome running for the browser slots, headless, with a debugging port on `127.0.0.1`. Every Node process of an agent loads one small file first (`NODE_OPTIONS=--require <file>`, set by the engine in the agent's environment). When the script calls `chromium.launch()`, that file waits for a slot, then connects to the pool with `connectOverCDP` and hands the script that browser. The script is not changed and does not know; `browser.close()` frees the slot. Without the pool there is no live picture: Playwright talks to its own Chrome through a pipe (`--remote-debugging-pipe`, in its code), which no second client can join. A Python script with Playwright gets the same file as a `sitecustomize.py`, and Puppeteer the same patch on `puppeteer.launch` (neither tried).
+4. **`bastion queue run --kind <kind> -- <command>`.** The gate of 1 Dec, by the engine, for a build or a test run: it waits for a slot, runs the command in its own process group, and logs it.
+5. **A hook of the harness.** When an agent runs a known heavy command without the queue, a Claude Code hook before each Bash call rewrites it into `bastion queue run … -- <command>` (`updatedInput`). It wraps, it never refuses (question 3). For Codex and the other agents, points 2 to 4 do the work until their hooks are checked.
+6. **What escapes.** The scan of 78.6 finds a heavy process that did not ask. It counts in the slots, so the others wait, and its row says "Outside the queue". While the slots of its kind are full, the engine moves it to the background band of the system (`taskpolicy -b -p <pid>`): it still runs, after everything else, and moves back (`-B`) when a slot frees. It is never stopped by itself (78.8).
 
 ### 114.6 The Queue page
 
@@ -11430,7 +11431,7 @@ Under the picture: the agent, its workspace, its state and time, and **a ticker 
 
 - **Read and written by the agent:** the paths of its tool calls in the stream of the harness (Read, Grep, Glob, Edit, Write, and the files of a Bash command when the harness gives them).
 - **Written by a script:** the file events of the worktree (FSEvents on macOS, inotify on Linux), given to the agent that started the script. Build folders (`target/`, `.build/`, `node_modules/`, `.next/`) are counted, not listed.
-- **Downloaded and requested by a browser:** the events of the debugging port for the browsers of the pool and of the workspace (`Browser.downloadWillBegin`, `Browser.downloadProgress`, the `Network` events; names from memory, to check).
+- **Downloaded and requested by a browser:** the events of the debugging port for the browsers of the pool and of the workspace: `Page.downloadWillBegin` and `Network.requestWillBeSent`, which a second client received on 2 Dec (114.12), and `Browser.downloadProgress` for the progress.
 
 **Cost.** A tile sends frames only while it is on screen, at the size of the tile: 2 frames a second, as on the canvas of 42.4.1. Ten tiles at 2 frames a second is 20 small JPEGs a second for Chrome to encode and the engine to pass on (to measure, 114.12). No frame is kept: the wall is live, and a replay is 42.8.
 
@@ -11454,8 +11455,8 @@ Each event carries the job, its kind, the workspace, the chat, the agent and the
 
 ### 114.10 How it would be built
 
-- **The engine:** one queue for each host, with its slots and its time limits in `limits.rs`. `bastion queue run` talks to the engine over its local socket, as `bastion mcp` does. The queue state is a new event of the `host` stream, sent only while a client watches. Each wall tile is a stream of its own, sent only while it is on screen.
-- **Low on macOS:** the background band of the system for the processes of the workspace (`taskpolicy -b`, or `setpriority` with `PRIO_DARWIN_BG`; from memory, to check). They still run, but after everything else.
+- **The engine:** one queue for each host, with its slots and its time limits in `limits.rs`. A slot is a lease: an open connection from the job to the engine, freed when the job ends, crashes or is killed, so a slot is never lost to a dead job (tried, 114.12). `bastion queue run` talks to the engine over its local socket, as `bastion mcp` does. The queue state is a new event of the `host` stream, sent only while a client watches. Each wall tile is a stream of its own, sent only while it is on screen.
+- **Low on macOS:** the background band of the system for the processes of the workspace (`taskpolicy -b`, which calls `setpriority` with `PRIO_DARWIN_BG`; tried on 2 Dec, 114.12). They still run, but after everything else. A process that already runs moves with `taskpolicy -b -p <pid>`, and back with `-B`.
 - **Low on Linux (charlot):** one cgroup for each workspace with a low `cpu.weight`, and `cpu.max` when a hard cap is needed, through `systemd-run --user --scope` (to check on charlot).
 - **The app:** the Queue tab of the Activity page (78), the list of 114.7 in the workspace, and the Wall as its own page (question 5). The tiles reuse the picture of 42.4.1.
 
@@ -11467,27 +11468,54 @@ Each event carries the job, its kind, the workspace, the chat, the agent and the
 - **Recording the wall.** It is live. A finished run is replayed by 42.8.
 - **GPU slots.** Not a cost seen yet.
 
-### 114.12 First test, before any code
+### 114.12 Tried on 2 Dec, on this Mac, and what is left to test
 
-1. **Done on 2 Dec:** the gate by hand, 2 slots with `lockf`, on 19 agents. The load went from 107 to 37 in about 3 minutes, and the headless Chromes from 15 to 0 or 1. Still to read from that chat: how much longer the work took with the gate.
-2. **One shot of the explorer:** its CPU time and peak memory alone, then 2, 4 and 8 at once. It sets the browser slots.
-3. **The pool:** the time of 20 shots through `connectOverCDP` to one running Chrome, against 20 new Chromes. And whether Playwright's own launch uses a pipe that the engine cannot join.
-4. **The hook:** whether a Claude Code hook before a Bash call can change the command, not only refuse it.
-5. **The wall:** 10 screencasts at 2 frames a second on the 16, and the CPU that Chrome and the engine use for them.
-6. **Low:** 8 shots with `taskpolicy -b` and 8 without, while the owner uses the Mac: does it stay smooth, and do the fans calm down.
+A stand-in for the engine, about 120 lines of Node in `/tmp/q114` (not in the repo): one headless Chrome as the pool, a queue of 2 browser slots where a slot is an open HTTP connection, and a second client of the same Chrome that watches every page. The test script is an ordinary Playwright script, as an agent writes one: start Chrome, open a page, download a file, take a screenshot, close. The site was a small local page with a moving square and a download link.
 
-### 114.13 Open questions, each with a proposal
+| What was tried | What happened |
+|---|---|
+| The gate by hand, on the 19 agents of 1 Dec (2 slots with `lockf`) | The load went from 107 to 37 in about 3 minutes, and the headless Chromes from 15 to 0 or 1 |
+| The script, unchanged, through the pool (point 3 of 114.5) | It worked: its screenshot and its download were saved. The 6 runs at once started no Chrome of their own |
+| The time of one job | 2.6 s with its own Chrome, 2.25 s through the pool, of which 2 s are the page's own wait. Starting a Chrome costs about 0.35 s and a tree of processes, every time |
+| 6 jobs at once, 2 slots | 2 ran, 4 waited 2.4 to 4.7 s, in order. Each asked, started and ended was logged with its wait and its run time |
+| The live picture of a headless page | 7 to 13 frames a second at 480 × 300, about 1.7 KB a frame, from `Page.startScreencast`. The frame is the page as it moves: the square mid-way across |
+| What the watcher saw of each page | Its requests (`/`, `/report.csv`) and its download (`report.csv`), from `Network.requestWillBeSent` and `Page.downloadWillBegin` |
+| A Claude Code hook that changes the command (2.1.332, Haiku, $0.01) | The agent sent `echo shot-test-ok`; the shell ran it with the queue's line in front. A hook can wrap a command, not only refuse it |
+| A running process to the background band | `taskpolicy -b -p <pid>`: its priority went from 31 to 4, and back with `-B`. No admin rights needed |
+
+**Still to test:**
+
+1. **One shot of the explorer:** its CPU time and peak memory alone, then 2, 4 and 8 at once. It sets the browser slots. On 1 Dec each one took a full core for 30 to 60 s, so the pool saves little there; the queue is what helps.
+2. **Ten live tiles** at 2 frames a second on real pages: the CPU of Chrome and the engine, and the size of a frame.
+3. **Low:** 8 shots in the background band and 8 not, while the owner uses the Mac: does it stay smooth, and do the fans calm down.
+4. **The preload** with Python Playwright and with Puppeteer.
+5. **Linux on charlot:** one cgroup for each workspace with `systemd-run --user --scope -p CPUWeight=<n>`.
+6. **The cost of the gate:** how much longer the work of 1 Dec took with it, from that chat.
+
+### 114.13 The order to build it
+
+| Step | What | Where | Size | What it gives |
+|---|---|---|---|---|
+| 1 | The queue: slots for each kind from `limits.rs`, fair across workspaces, the load guard, the time limits, `bastion queue run`, the events in the log (source `queue`), one line in each agent's instructions | Engine, CLI | Small | The night of 1 Dec does not happen again |
+| 2 | The pool, the preload file, `bastion shot` and its MCP tool, the hook that wraps | Engine, the setup of each agent | Medium | Scripts wait their turn without being changed, and every browser is visible to the engine |
+| 3 | The Queue page (114.6) and the list of background agents (114.7) | App, Mac and phone | Medium | The owner sees what waits, why, and for how long |
+| 4 | The wall (114.8): tiles from the screencast of the pool, from the terminals and the edits that the engine already streams, and the ticker of files | Engine, app | Large | Every agent live, like the cameras |
+| 5 | Low and Paused: the background band on macOS, a cgroup on Linux | Engine | Small | One workspace never slows the others |
+
+**What each step builds on.** Claude Code already sends `task_started`, `task_progress` and `task_notification` for its background tasks (all three are in the 2.1.332 binary, and the engine handles `task_notification` in `push.rs`), so the list of 114.7 has its source. The engine already reads hook frames (`chats.rs`) and processes (`procinfo.rs`), and the ports of a workspace (`ports.rs`).
+
+### 114.14 Open questions, each with a proposal
 
 1. **The slots: from the machine, or fixed?** Proposed: from the machine (cores and memory), shown on the Queue page, and the owner can change them for each machine. The rule goes into `CONTRACTS.md` with the card.
 2. **A workspace that the owner does not look at: Low by itself?** Proposed: no. All Normal; the owner chooses.
-3. **A heavy command that skips the queue: refuse it?** Proposed: no. The hook wraps it; what still escapes counts in the slots and is shown "Outside the queue".
+3. **A heavy command that skips the queue: refuse it?** Proposed: no. The hook wraps it; what still escapes counts in the slots, is shown "Outside the queue", and runs in the background band while the slots are full.
 4. **The time limit: stop the job by itself?** Proposed: yes, only for jobs that came through the queue, with the limit of their kind, logged, and a line that the agent reads.
 5. **Where the wall lives:** its own page, or a mode of the Activity page? Proposed: its own page, opened from the Activity page, from the list of 114.7 and from the command palette.
 6. **The wall on the phone:** proposed four tiles, a tap for one, read only except Allow, Deny and Stop.
 
-### 114.14 Status
+### 114.15 Status
 
-Idea only, not started. Not in PLAN.md.
+Idea only, not started. Not in PLAN.md. Its hard parts were tried on 2 Dec, outside the repo (114.12).
 
 ## 108. Still to do for this list
 
@@ -11529,4 +11557,4 @@ Idea only, not started. Not in PLAN.md.
 - Idea added 30 Nov, idea only and not started: 103.3.1, security profiles that Bastion proposes, Security review and Attacker, each recommending the vendor's security model where the account has access (OpenAI's Daybreak Blue and Red with GPT-6 Cyber, Anthropic's Cyber Verification Program), with a fallback said on the chip, targets named in the profile, and the account pinned. Not in PLAN.md. A subsection of 103, so no new number. Two rows in the table of 103.3 and one sentence in 33.1, point 2, point at it.
 - Idea added 30 Nov, idea only and not started: 107, Jarvis on the Mac: the voice agent drives the app ("show me the other workspace"), every list of the engine gets views like Notion's databases (table, board, list, calendar, timeline, gallery, chart, dashboard), and the agent makes a view on demand as JSON from that catalog, drawn by SwiftUI. Not in PLAN.md. 106 was this list, and no workspace or branch holds 107 (scanned on 30 Nov), so it took 107. 107 points at 5.2, 5.8, 5.8.3, 8, 14, 15, 19, 30, 30.4, 35, 36, 37, 56.4, 73, 74.3, 74.6, 78, 82, 82.6, 82.7, 83 and 94, and at CONTRACTS-22.md. One sentence in 5.8 and one in 74.3 point at 107. "Still to do for this list" moved from 106 to 108. The same day, 107.6 added Jev (86.1) for the fast choice of the screen, and the research still to do (note jv-2); then the bench of 30 Nov and 107.6.1, the choice made step by step, the category first and then the detail (note jv-3). Then 107.6.2, the demo at testing-ui `/jarvis` and its measures (note jv-4).
 - Idea added 1 Dec, from the owner's voice messages ma-1 and ma-2: 112, more agents. Antigravity for Gemini 4 Neon is planned and built the same day (112.2); Grok Build, the CLI that was Cursor's, comes next (112.3); xAI's `grok` when asked; Pi not now (112.5). Not in PLAN.md. 107 to 111 are held by other workspaces (auckland-v2, jarvis-voice-control-app, openrouter-api-analyze, prague-v1, valencia, workspaces-overflowing), so it took 112. "Still to do for this list" is at 108, where 107 moved it.
-- Idea added 2 Dec, from the owner's three messages of the night of 1 to 2 Dec, idea only and not started: 114, a queue for each machine (browsers, test runs and builds wait for a slot, fairly across workspaces, with Normal, Low and Paused for each workspace), a log of every wait and run, the background agents made useful, and a wall of live agents like a guard with ten cameras, with the files that each one reads, writes and downloads. Not in PLAN.md. 113 is held by two workspaces (agent-loops-and-graphs, west-monroe), not merged, so it took 114. 114 points at 16, 17, 17.2, 17.6, 41, 41.5, 41.6, 41.7, 41.8, 42, 42.4, 42.4.1, 42.4.2, 42.5, 42.8, 78, 78.1, 78.3, 78.4, 78.5, 78.6, 78.8, 80 and 93. One sentence in 42.4.1 and one in 78.4 point at 114. "Still to do for this list" stays at 108.
+- Idea added 2 Dec, from the owner's three messages of the night of 1 to 2 Dec, idea only and not started: 114, a queue for each machine (browsers, test runs and builds wait for a slot, fairly across workspaces, with Normal, Low and Paused for each workspace), a log of every wait and run, the background agents made useful, and a wall of live agents like a guard with ten cameras, with the files that each one reads, writes and downloads. Not in PLAN.md. 113 is held by two workspaces (agent-loops-and-graphs, west-monroe), not merged, so it took 114. 114 points at 16, 17, 17.2, 17.6, 41, 41.5, 41.6, 41.7, 41.8, 42, 42.4, 42.4.1, 42.4.2, 42.5, 42.8, 78, 78.1, 78.3, 78.4, 78.5, 78.6, 78.8, 80 and 93. One sentence in 42.4.1 and one in 78.4 point at 114. "Still to do for this list" stays at 108. The same day, 114.12 tried its hard parts outside the repo (the pool with an unchanged script, the queue, the live picture of a headless page, a hook that rewrites a command, the background band), and 114.13 gave the order to build it.
