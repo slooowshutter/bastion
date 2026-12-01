@@ -1,13 +1,17 @@
 // The spoken line of the Jarvis demo: one or two short sentences for the ear (docs/TODO.md 5.8.3), from what the window
 // now shows. The detail stays on the screen. Haiku 5.5, the brain of Bastion's own voice agent (part 23).
 
-import { failure, haiku } from "../llm";
+import { failure, haiku, refused } from "../llm";
 
 export const dynamic = "force-dynamic";
 
 const MAX = 4_000;
 
+const INTENTS = ["show", "question", "request", "chat"];
+
 export async function POST(request: Request) {
+    const no = refused(request, true);
+    if (no) return no;
     let raw: Record<string, unknown>;
     try {
         raw = (await request.json()) as Record<string, unknown>;
@@ -16,7 +20,7 @@ export async function POST(request: Request) {
     }
     const text = typeof raw.text === "string" ? raw.text.trim().slice(0, 600) : "";
     if (!text) return Response.json({ error: "text is missing" }, { status: 400 });
-    const intent = typeof raw.intent === "string" ? raw.intent : "show";
+    const intent = typeof raw.intent === "string" && INTENTS.includes(raw.intent) ? raw.intent : "show";
     const shown = typeof raw.shown === "string" ? raw.shown.slice(0, MAX) : "nothing changed";
     const system =
         `You are the voice of Bastion, an app that runs coding agents, talking to its owner on his Mac like Jarvis. The window already shows what he asked for; you say the short version out loud.\n` +

@@ -5,6 +5,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { refused } from "../llm";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,9 @@ const azureKey = () =>
               return found;
           }));
 
-export async function GET() {
+export async function GET(request: Request) {
+    const no = refused(request, false);
+    if (no) return no;
     try {
         const answer = await fetch(`https://${REGION}.api.cognitive.microsoft.com/sts/v1.0/issueToken`, {
             method: "POST",

@@ -11082,7 +11082,7 @@ Three steps at Jev's median are about 0.6 s, under Haiku's 0.86 s for one answer
 
 #### 107.6.2 The demo, and what it measured (30 Nov)
 
-Asked by the owner on 30 Nov (note jv-4): "let's do it make me the full demo". Built in testing-ui at `/jarvis` (README, "Jarvis"), not in the app. It has the whole of 107: the Mac window with its Sidebar, the eight layouts of 107.4 drawn from a view's JSON, saved views, a workspace with its chats, terminals, changes and checks, a page made on demand, the ears and the voice of part 23 (Azure Speech) with "hold right ⌥" and a conversation mode, and a panel that shows every step with its choice, its confidence and its time. The data is made up, dated from today.
+Asked by the owner on 30 Nov (note jv-4): "let's do it make me the full demo". Built in testing-ui at `/jarvis` (`npm run jarvis`, README "Jarvis"), not in the app. Its routes spend the owner's OpenRouter and Azure credit, so they listen on 127.0.0.1 only and answer only to their own page. It has the whole of 107: the Mac window with its Sidebar, the eight layouts of 107.4 drawn from a view's JSON, saved views, a workspace with its chats, terminals, changes and checks, a page made on demand, the ears and the voice of part 23 (Azure Speech) with "hold right ⌥" and a conversation mode, and a panel that shows every step with its choice, its confidence and its time. The data is made up, dated from today.
 
 **The test of 107.11, typed, from Home, Jev 1.14, bar at 70%:**
 

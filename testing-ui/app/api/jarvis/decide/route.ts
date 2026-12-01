@@ -33,7 +33,7 @@ import {
     type ViewSpec,
     type When,
 } from "../../../jarvis/model";
-import { ask, DECIDERS, failure, haiku, HAIKU, type Answer } from "../llm";
+import { ask, DECIDERS, failure, haiku, HAIKU, refused, type Answer } from "../llm";
 
 export const dynamic = "force-dynamic";
 
@@ -289,6 +289,8 @@ async function flat(body: Body): Promise<Omit<Decided, "ms" | "cost" | "by"> & {
 }
 
 export async function POST(request: Request) {
+    const no = refused(request, true);
+    if (no) return no;
     let raw: unknown;
     try {
         raw = await request.json();

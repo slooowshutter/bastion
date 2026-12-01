@@ -84,3 +84,23 @@ export async function haiku(system: string, user: string, json: boolean, maxToke
 }
 
 export const failure = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/**
+ * These routes spend the owner's OpenRouter and Azure credit, so they answer only under `npm run jarvis`, which
+ * listens on 127.0.0.1 (`npm run dev` listens on every interface). The Host and Origin checks, as in api/grok, stop
+ * other pages in the browser and DNS rebinding: they are headers, so they prove nothing on their own.
+ */
+export function refused(request: Request, post: boolean): Response | null {
+    if (process.env.JARVIS !== "on") return Response.json({ error: "The Jarvis routes are off. Start this folder with npm run jarvis, which listens on this Mac only." }, { status: 403 });
+    const host = request.headers.get("host") ?? "";
+    let local = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
+    if (local && post) {
+        try {
+            const origin = request.headers.get("origin");
+            local = origin !== null && new URL(origin).host === host;
+        } catch {
+            local = false;
+        }
+    }
+    return local ? null : Response.json({ error: "The Jarvis routes answer only to this Mac's own page." }, { status: 403 });
+}

@@ -70,9 +70,10 @@ node --experimental-strip-types app/grok/map.check.mts
 docs/TODO.md 107: talk, and the window shows it. Hold right ⌥ or click the mic, or type. A decision model of OpenRouter (Jev 1.14 by default) walks the map of the app in steps (107.6.1) or in one call, Haiku 5.5 takes over under the bar of confidence and says the short answer with Azure Speech. Views of every list (table, board, list, calendar, timeline, gallery, chart, dashboard) are JSON drawn by `app/jarvis/views.tsx`; "make me a page…" is a dashboard that Haiku picks from the same parts. The panel on the right shows every step, and "Run the test of 107.11" compares steps and one call on 16 sentences.
 
 ```
-PORT=4377 npm run dev      # then http://localhost:4377/jarvis
+npm run jarvis      # then http://localhost:4377/jarvis
 ```
 
+- Its routes spend the owner's OpenRouter and Azure credit, so they answer only under `npm run jarvis`, which listens on 127.0.0.1, and only to this page (Host and Origin checked, as for /grok). Under `npm run dev` they refuse.
 - The shell needs `OPENROUTER_API_KEY` (decisions and Haiku) and `az login` or `AZURE_SPEECH_KEY` (ears and voice). Without Azure, Chrome's own speech and voice take over.
 - `app/jarvis/model.ts`: the lists, the layouts, a screen, and the options of each step. `app/api/jarvis/`: `decide` (the steps, one call, Haiku), `say` (the spoken line), `token` (Azure).
 - Settings and saved views stay in this browser (`jarvis.prefs`, `jarvis.saved`); the made-up data is dated from today.
