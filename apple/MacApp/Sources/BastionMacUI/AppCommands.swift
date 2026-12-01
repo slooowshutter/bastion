@@ -21,7 +21,7 @@ import AppKit
 public final class AppCommands: NSObject, NSMenuItemValidation {
     /// The items, as the menus show them.
     public enum Command: CaseIterable, Sendable {
-        case agents, workspaces, newChat, newTerminal, closeTerminal, nextUnread, usage, archive
+        case agents, workspaces, newChat, newTerminal, toggleTerminal, closeTerminal, nextUnread, usage, archive
         case copy, paste, selectAll, nextTerminal, previousTerminal, getStarted, playTour
         case home
     }
@@ -52,6 +52,7 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
         case .workspaces: return make("Workspaces", #selector(toggleWorkspaces(_:)), "l", [.command, .shift])
         case .newChat: return make("New Chat", #selector(newChat(_:)), "n")
         case .newTerminal: return make("New Terminal", #selector(newTerminal(_:)), "t")
+        case .toggleTerminal: return make("Toggle Terminal", #selector(toggleTerminal(_:)), "j")
         case .closeTerminal: return make(Self.closeTerminalTitle, #selector(closeTerminal(_:)), "w")
         case .nextUnread: return NextUnreadMenu.makeItem(target: self, action: #selector(nextUnread(_:)))
         case .usage: return make("Usage", #selector(showUsage(_:)), "u", [.command, .shift])
@@ -143,6 +144,7 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
     // MARK: What
 
     @objc func newTerminal(_ sender: Any?) { act { model.addTab() } }
+    @objc func toggleTerminal(_ sender: Any?) { act { model.toggleTerminal() } }
 
     @objc func closeTerminal(_ sender: Any?) {
         switch closing {

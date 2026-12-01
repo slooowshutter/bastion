@@ -458,7 +458,7 @@ public final class AppModel {
         NextUnread.next(rail: chat.railDots(), currentChatID: chat.shown?.chatID) != nil
     }
 
-    /// "Next Unread" (cmd-J): the next chat that needs the owner, then
+    /// "Next Unread" (shift-cmd-J): the next chat that needs the owner, then
     /// the unread ones, then the failed ones (CONTRACTS-6.md section 8).
     public func showNextUnread() {
         let rail = chat.railDots()
@@ -1205,6 +1205,23 @@ public final class AppModel {
     /// list is always open: its tab comes forward (card A911).
     public func toggleWorkspaceList() {
         dock.showWorkspaces()
+    }
+
+    /// Toggle Terminal (cmd-J, Conductor's key). With the keyboard in the
+    /// terminal, it goes back to the chat's composer. Else the terminal of
+    /// the workspace comes forward with the keyboard, and a workspace with
+    /// none opens one, as cmd-T.
+    public func toggleTerminal() {
+        guard let id = selectedTabID else { return addTab() }
+        if let view = surface(of: id), view.window != nil,
+            (host.window?.firstResponder as? NSView)?.isDescendant(of: view) == true
+        {
+            chat.focusComposer()
+            return
+        }
+        drawer = .terminal
+        render()
+        focusContent()
     }
 
     /// New Terminal (cmd-T). With a workspace selected: a terminal in that
