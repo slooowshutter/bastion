@@ -39,6 +39,9 @@ public enum Limits {
     /// An engine looks for a Keeper that died this often, in seconds
     /// (`KEEPER_RETRY` of CONTRACTS-2.md section 10).
     public static let keeperRetry: TimeInterval = 1
+    /// A swap of the Local engine that waits for a turn on This Mac is tried
+    /// again this often, in seconds (CONTRACTS-25.md section 10).
+    public static let localSwapRetry: TimeInterval = 60
     /// Scrollback of a terminal view in the app, in lines.
     public static let clientScrollbackLines = 50_000
     /// A terminal is at least this big and at most this big, in both directions.

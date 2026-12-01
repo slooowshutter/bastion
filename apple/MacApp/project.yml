@@ -2,6 +2,9 @@
 # the Swift package beside it. This file only wraps the program in an app
 # bundle and puts the two engine programs inside.
 #   xcodegen generate && xcodebuild -scheme Bastion build
+# Part 25 (CONTRACTS-25.md section 4.1): Sparkle is pinned here and nowhere
+# else. Package.swift stays without it, so `swift build` and `swift test` need
+# no download, and only Sources/BastionApp/Updater.swift names it.
 name: Bastion
 options:
   bundleIdPrefix: com.marclamy.bastion
@@ -11,13 +14,24 @@ options:
 packages:
   MacApp:
     path: .
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    # A hand build is version 0 (CONTRACTS-25.md 1.4): it never updates by
+    # itself. Only the release workflow passes the number N of `mac-<N>`.
+    MARKETING_VERSION: "0"
+    CURRENT_PROJECT_VERSION: "0"
     CODE_SIGN_IDENTITY: "-"
     CODE_SIGN_STYLE: Manual
+    # The hardened runtime comes from sign-app.sh (CONTRACTS-25.md 3.1), which
+    # signs every item again with `--options runtime`. Xcode's ad-hoc
+    # signature stays without it: with it, library validation refuses every
+    # library of the bundle (Sparkle.framework, the Debug build's
+    # Bastion.debug.dylib) to a program that has no team ("different Team
+    # IDs", tried on 1 Dec 2026), and the gate's run of the bundle would crash.
     ENABLE_HARDENED_RUNTIME: NO
 targets:
   Bastion:
@@ -28,12 +42,27 @@ targets:
     dependencies:
       - package: MacApp
         product: BastionMacUI
+      # Xcode embeds Sparkle.framework in Contents/Frameworks.
+      - package: Sparkle
+        product: Sparkle
     info:
       path: Info.plist
       properties:
         CFBundleName: Bastion
         CFBundleDisplayName: Bastion
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: "14.0"
+        # Sparkle (CONTRACTS-25.md 4.2). The feed's URL never moves (1.1).
+        SUFeedURL: https://github.com/slooowshutter/bastion/releases/download/mac-feed/appcast.xml
+        # The public EdDSA key: card I2501 puts it here (9.1 step 3). Until
+        # then Updater.swift logs that Sparkle did not start.
+        SUPublicEDKey: "oF7/8vpK42sgl4IpCIVRND37YyViNvgSabaxfXN7GFw="
+        # No question at the second start; downloads in the background and
+        # installs at quit; one look an hour, Sparkle's minimum.
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: true
+        SUScheduledCheckInterval: 3600
         NSHighResolutionCapable: true
         NSPrincipalClass: NSApplication
         # A host is reached by ws:// on the tailnet (100.64.0.0/10): Tailscale

@@ -148,6 +148,17 @@ extension Fixture {
         ]
     }
 
+    /// Card A2501. "Restart to update" with the web's sample: Bastion 0.5.1
+    /// is ready, and the chats of Home Mac go on. Its rows do nothing here.
+    /// Not in `statusBarItems`: the a932_ tests hold that bar without it.
+    @MainActor
+    static var statusBarUpdate: StatusBarItem? {
+        var state = AppStatusState()
+        state.machines = [AppStatusState.Machine(id: "home", name: "Home Mac"), AppStatusState.Machine(id: "local", name: "This Mac", isLocal: true)]
+        state.update = AppStatusState.Update(version: "0.5.1")
+        return AppStatusWords.update(state, .none)
+    }
+
     /// Card A3101. The menu of the machine item: Home Mac at work, this Mac,
     /// and a Work Mac that does not answer.
     @MainActor
