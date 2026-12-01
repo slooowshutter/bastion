@@ -91,6 +91,15 @@ impl Engine {
     /// `list_voices` (CONTRACTS-11.md section 5): the voices of the account
     /// of the key, in ElevenLabs' order.
     pub(crate) async fn list_voices(&self) -> Result<pb::VoiceList, EngineError> {
+        // Part 23: Bastion's own agent speaks with the voices of every provider with a key.
+        if self.own_agent_talks() {
+            return self.all_voices().await;
+        }
+        self.elevenlabs_voices().await
+    }
+
+    /// The voices of the ElevenLabs account of the key, in ElevenLabs' order.
+    pub(crate) async fn elevenlabs_voices(&self) -> Result<pb::VoiceList, EngineError> {
         let setup = self.talk_setup();
         let url = format!("{}/v2/voices?page_size={VOICES_MAX}", setup.api);
         let answer = get_with_key(&self.paths().voice_file(), |_| url, MCP_MESSAGE_MAX_BYTES, setup.loopback).await?;
@@ -257,6 +266,7 @@ fn voices_of(status: u16, body: &[u8]) -> Result<pb::VoiceList, EngineError> {
                 name: text(voice, "name"),
                 description,
                 preview_url: text(voice, "preview_url"),
+                ..Default::default()
             }
         })
         .collect();
@@ -488,6 +498,12 @@ async fn read_voice_file(file: &Path) -> Result<(String, String), EngineError> {
 
 /// The `api_key` and the `agent_id` of the bytes of a voice file, each when
 /// it is there and `is_token`. Bytes that are not JSON hold neither.
+/// The ElevenLabs key of `state/voice.json`, for its voices in part 23.
+pub(crate) fn elevenlabs_key(paths: &Paths) -> Option<String> {
+    let bytes = std::fs::read(paths.voice_file()).ok()?;
+    voice_fields(&bytes).0
+}
+
 fn voice_fields(bytes: &[u8]) -> (Option<String>, Option<String>) {
     let value: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
     let text = |name: &str| {

@@ -40,8 +40,8 @@ use std::time::Duration;
 
 use bastion_core::EngineError;
 use bastion_core::limits::{
-    TALK_AUDIO_MAX_BYTES, TALK_LINE_MAX_BYTES, TALK_NO_AUDIO_END, TALK_RESUME_CONTEXT_BYTES, TALK_SUMMARY_WAITS, VOICE_DEFAULT_ID,
-    VOICE_DEFAULT_MUSIC, VOICE_DEFAULT_NAME, VOICE_NAME_MAX_BYTES, VOICE_START_TIMEOUT,
+    TALK_AUDIO_MAX_BYTES, TALK_LINE_MAX_BYTES, TALK_NO_AUDIO_END, TALK_RESUME_CONTEXT_BYTES, TALK_SUMMARY_WAITS, VOICE_DEFAULT_AZURE_NAME,
+    VOICE_DEFAULT_AZURE_VOICE, VOICE_DEFAULT_ID, VOICE_DEFAULT_MUSIC, VOICE_DEFAULT_NAME, VOICE_NAME_MAX_BYTES, VOICE_START_TIMEOUT,
 };
 use bastion_net::eleven::{self, Agent, AgentSender, FromAgent, Received, ToAgent};
 use bastion_protocol::pb;
@@ -57,6 +57,72 @@ use crate::talk_todo_pr::TodoStarts;
 use crate::talk_todos::TodoCache;
 use crate::talk_tools;
 use crate::voice::{self, UNREACHABLE};
+use crate::voice_local::{LocalAgent, LocalSender};
+
+/// The agent of a part: ElevenLabs' socket (version 2), or Bastion's own
+/// agent run here (part 23, CONTRACTS-23.md). Both read and write the same
+/// messages, so the rest of this file is the same for both.
+enum Socket {
+    Eleven(Agent),
+    Local(LocalAgent),
+}
+
+impl Socket {
+    async fn next(&mut self) -> Received {
+        match self {
+            Socket::Eleven(agent) => agent.next().await,
+            Socket::Local(agent) => agent.next().await,
+        }
+    }
+
+    fn audio(&self, pcm: &[u8]) -> bool {
+        match self {
+            Socket::Eleven(agent) => agent.audio(pcm),
+            Socket::Local(agent) => agent.audio(pcm),
+        }
+    }
+
+    fn send(&self, message: ToAgent<'_>) {
+        match self {
+            Socket::Eleven(agent) => agent.send(message),
+            Socket::Local(agent) => agent.send(message),
+        }
+    }
+
+    fn sender(&self) -> Sender {
+        match self {
+            Socket::Eleven(agent) => Sender::Eleven(agent.sender()),
+            Socket::Local(agent) => Sender::Local(agent.sender()),
+        }
+    }
+
+    async fn close(self, wait: Duration) {
+        match self {
+            Socket::Eleven(agent) => agent.close(wait).await,
+            Socket::Local(agent) => agent.close(wait).await,
+        }
+    }
+}
+
+/// Sends to the agent of a part from another task.
+#[derive(Clone)]
+enum Sender {
+    Eleven(AgentSender),
+    Local(LocalSender),
+}
+
+impl Sender {
+    fn send(&self, message: ToAgent<'_>) {
+        match self {
+            Sender::Eleven(sender) => sender.send(message),
+            Sender::Local(sender) => sender.send(message),
+        }
+    }
+}
+
+/// The start of the conversation ID of a part of Bastion's own agent: its
+/// title and summary come from the brain, not from ElevenLabs.
+const OWN_CONVERSATION: &str = "bastion-";
 
 /// The line of `ended` when the agent does not speak PCM at 16 kHz (3.2
 /// step 6).
@@ -360,7 +426,7 @@ impl Engine {
         setup: &TalkSetup,
         before: &mut Option<watch::Receiver<bool>>,
         part: &mut Option<Part>,
-        agent: &mut Option<Agent>,
+        agent: &mut Option<Socket>,
     ) -> Result<pb::TalkReset, Failure> {
         // Step 2: the part before has ended, so at most one part runs.
         wait_before(before).await;
@@ -387,20 +453,41 @@ impl Engine {
         };
         let (first_line, resume) = variables(earlier.as_ref());
         let file = self.paths().voice_file();
+        // Part 23: Bastion's own agent, with its setup ready before the wait of the start.
+        let own = match self.own_agent_talks() {
+            true => Some(self.local_setup(&voice_id, &first_line, &resume).await.map_err(|error| {
+                tracing::warn!(talk_id, %error, "Bastion's own voice agent cannot start");
+                Failure::Refused(error)
+            })?),
+            false => None,
+        };
         let opening = async {
-            let address = voice::talk_address(&file, &setup.api, setup.loopback).await?;
-            let opened = eleven::connect(&address, setup.loopback, VOICE_START_TIMEOUT)
-                .await
-                .map_err(|error| {
-                    tracing::warn!(talk_id, %error, "the socket of ElevenLabs did not open");
-                    EngineError::new(ErrorCode::ToolFailed, UNREACHABLE)
-                })?;
-            let socket = agent.insert(opened);
-            socket.send(ToAgent::Start {
-                voice_id: &voice_id,
-                opening: &first_line,
-                resume: &resume,
-            });
+            let socket = match own {
+                Some(setup) => {
+                    let conversation = format!("{OWN_CONVERSATION}{}", bastion_protocol::ids::new_id());
+                    let started = LocalAgent::start(setup, conversation).await.map_err(|cause| {
+                        tracing::warn!(talk_id, %cause, "Bastion's own voice agent did not start");
+                        EngineError::new(ErrorCode::ToolFailed, format!("The voice agent could not start: {cause}"))
+                    })?;
+                    agent.insert(Socket::Local(started))
+                }
+                None => {
+                    let address = voice::talk_address(&file, &setup.api, setup.loopback).await?;
+                    let opened = eleven::connect(&address, setup.loopback, VOICE_START_TIMEOUT)
+                        .await
+                        .map_err(|error| {
+                            tracing::warn!(talk_id, %error, "the socket of ElevenLabs did not open");
+                            EngineError::new(ErrorCode::ToolFailed, UNREACHABLE)
+                        })?;
+                    let socket = agent.insert(Socket::Eleven(opened));
+                    socket.send(ToAgent::Start {
+                        voice_id: &voice_id,
+                        opening: &first_line,
+                        resume: &resume,
+                    });
+                    socket
+                }
+            };
             loop {
                 match socket.next().await {
                     Received::Message(FromAgent::Started {
@@ -410,7 +497,7 @@ impl Engine {
                     }) => return Ok(Ok((conversation_id, agent_output, user_input))),
                     Received::Message(FromAgent::Ping { event_id }) => socket.send(ToAgent::Pong { event_id }),
                     Received::Message(_) => {}
-                    Received::Closed => return Err(lost_at_start(talk_id, "ElevenLabs closed before the talk started")),
+                    Received::Closed => return Err(lost_at_start(talk_id, "the voice agent closed before the talk started")),
                     Received::Refused { code, reason } => return Ok(Err((code, reason))),
                     Received::Lost(cause) => return Err(lost_at_start(talk_id, &cause)),
                 }
@@ -458,7 +545,7 @@ impl Engine {
     async fn live(
         &self,
         part: &Part,
-        agent: &mut Agent,
+        agent: &mut Socket,
         mic: &mut mpsc::Receiver<Vec<u8>>,
         let_go: &mut oneshot::Receiver<TalkLetGo>,
         replaced: &mut oneshot::Receiver<()>,
@@ -559,7 +646,7 @@ impl Engine {
     /// The store worker of a part, on a blocking thread: each line is
     /// stored, then sent (3.3); each tool runs against the store and is
     /// answered (section 4). One thread keeps the order of the reader.
-    fn store_work(&self, part: &Part, mut queue: mpsc::UnboundedReceiver<Work>, phone: &TalkSender, agent: &AgentSender) {
+    fn store_work(&self, part: &Part, mut queue: mpsc::UnboundedReceiver<Work>, phone: &TalkSender, agent: &Sender) {
         let mut warned_lines = false;
         while let Some(work) = queue.blocking_recv() {
             match work {
@@ -601,7 +688,7 @@ impl Engine {
     /// part gets `ended_ms` and `end_reason` (once), and the phone gets
     /// `ended` when its connection is still there. Then, with a
     /// conversation, the title and summary are asked for (3.6).
-    async fn end_part(&self, part: Option<Part>, agent: Option<Agent>, end: End, phone: &TalkSender, setup: &TalkSetup) {
+    async fn end_part(&self, part: Option<Part>, agent: Option<Socket>, end: End, phone: &TalkSender, setup: &TalkSetup) {
         if let Some(agent) = agent {
             agent.close(VOICE_START_TIMEOUT).await;
         }
@@ -652,6 +739,16 @@ impl Engine {
 
     /// One ask of 3.6. True: stored.
     async fn ask_summary(&self, talk_id: &str, part: u32, conversation_id: &str) -> Result<bool, EngineError> {
+        if conversation_id.starts_with(OWN_CONVERSATION) {
+            let Some((title, summary)) = self.local_summary(talk_id, part).await? else {
+                // A part with no word of the owner has nothing to sum up: done.
+                return Ok(true);
+            };
+            let id = talk_id.to_string();
+            self.store_blocking(move |e| e.store(|s| s.set_talk_summary(&id, part, &title, &summary)))
+                .await?;
+            return Ok(true);
+        }
         let setup = self.talk_setup();
         let file = self.paths().voice_file();
         let Some((title, summary)) = voice::conversation_summary(&file, &setup.api, setup.loopback, conversation_id).await? else {
@@ -715,12 +812,27 @@ impl Engine {
     /// `read_voice_settings` (section 5): the stored settings, else the
     /// defaults of section 1 with `stored` false.
     pub(crate) fn voice_settings(&self) -> Result<pb::VoiceSettings, EngineError> {
-        Ok(self.store(|s| s.voice_settings())?.unwrap_or_else(|| pb::VoiceSettings {
+        let mut settings = self.store(|s| s.voice_settings())?.unwrap_or_else(|| pb::VoiceSettings {
             music: VOICE_DEFAULT_MUSIC.to_string(),
             voice_id: VOICE_DEFAULT_ID.to_string(),
             voice_name: VOICE_DEFAULT_NAME.to_string(),
             stored: false,
-        }))
+        });
+        // Part 23 (CONTRACTS-23.md 1.1): Bastion's own agent speaks with a voice
+        // of a provider of now; one that none speaks reads as the default.
+        if self.own_agent_talks() {
+            let now = self.voice_providers_now();
+            if crate::voice_providers::voice_setup(&settings.voice_id, &now).is_none()
+                && let Some(voice) = crate::voice_providers::default_voice(&now)
+            {
+                settings.voice_name = match voice.ends_with(VOICE_DEFAULT_AZURE_VOICE) {
+                    true => VOICE_DEFAULT_AZURE_NAME.to_string(),
+                    false => voice.rsplit(':').next().unwrap_or("Bastion").to_string(),
+                };
+                settings.voice_id = voice;
+            }
+        }
+        Ok(settings)
     }
 
     /// `set_voice_settings` (section 5): all three, checked. A part that
@@ -776,7 +888,7 @@ fn lost_at_start(talk_id: &str, cause: &str) -> EngineError {
 
 /// One message of ElevenLabs while the part runs (3.3). What needs the
 /// store goes to the store worker; the rest is done here at once.
-fn heard_agent(part: &Part, agent: &Agent, message: FromAgent, phone: &TalkSender, work: &mpsc::UnboundedSender<Work>, live: &mut Live) {
+fn heard_agent(part: &Part, agent: &Socket, message: FromAgent, phone: &TalkSender, work: &mpsc::UnboundedSender<Work>, live: &mut Live) {
     let mut line = |who: &'static str, text: &str| {
         let text = clean(text);
         // An empty line is skipped (3.3).
@@ -832,7 +944,7 @@ fn heard_agent(part: &Part, agent: &Agent, message: FromAgent, phone: &TalkSende
 /// A piece of the mic (3.3): one that is empty, over
 /// `TALK_AUDIO_MAX_BYTES` or of odd length is dropped, with one `warn` for
 /// the part; the others go to ElevenLabs.
-fn heard(part: &Part, agent: &Agent, pcm: &[u8], live: &mut Live) {
+fn heard(part: &Part, agent: &Socket, pcm: &[u8], live: &mut Live) {
     if pcm.is_empty() || pcm.len() > TALK_AUDIO_MAX_BYTES || pcm.len() % 2 == 1 {
         if !std::mem::replace(&mut live.warned_bad_mic, true) {
             tracing::warn!(
@@ -844,7 +956,10 @@ fn heard(part: &Part, agent: &Agent, pcm: &[u8], live: &mut Live) {
         return;
     }
     if !agent.audio(pcm) && !std::mem::replace(&mut live.warned_mic_full, true) {
-        tracing::warn!(talk_id = part.talk_id, "ElevenLabs reads too slowly: audio of the mic is dropped");
+        tracing::warn!(
+            talk_id = part.talk_id,
+            "the voice agent reads too slowly: audio of the mic is dropped"
+        );
     }
 }
 

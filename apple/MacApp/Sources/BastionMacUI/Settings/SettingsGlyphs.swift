@@ -274,6 +274,15 @@ extension SettingsGlyph {
             pen.arc(5, sweep: true, 15.5, 16.429)
             pen.move(12, 20)
             pen.line(12.01, 20)
+        case .mic:
+            // Part 23. Lucide's `mic`: the capsule, the cup under it, and its foot.
+            pen.rect(9, 2, 6, 13, radius: 3)
+            pen.move(19, 10)
+            pen.line(19, 12)
+            pen.arc(7, sweep: true, 5, 12)
+            pen.line(5, 10)
+            pen.move(12, 19)
+            pen.line(12, 22)
         case .search, .swatchBook, .rotateCcw, .chevronsUpDown:
             // Drawn with the window's own glyphs, in `SettingsControls.swift`.
             break

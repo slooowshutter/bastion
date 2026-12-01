@@ -8099,6 +8099,78 @@ Asked by the owner on 23 Nov, in a chat: "what local voice agent could run on Ma
 2. Is a local Qwen good enough as a thinking partner, or is local only for the ears and the voice, with Claude as the brain? The owner thought in 74.1 that the latency and the quality would not be good enough. Still open: decide after the first test.
 3. Local by default, ElevenLabs as the fallback, or the reverse (74.5, question 1)?
 
+Checked on 27 Nov: charlot is an M1 Max with 64 GB.
+
+### 74.8 Alternatives to ElevenLabs, priced (27 Nov)
+
+Asked by the owner on 27 Nov: "eleven labs i have no credits yet for the voice agent. we need to do more research about alternatives". Research only, nothing built.
+
+**Where we are.** Starter is used up: 30,123 of 30,123 credits, back on 23 Dec. 58 talks, 75 minutes, from 22 to 27 Nov, so about 450 minutes a month at this pace. The 24 Nov measure: 83% of the cost is the voice minutes, 17% the LLM, and 1.57 s from the end of speech to sound.
+
+**Unblock today.** The Starter bought on 23 Nov is a new plan, so pay-as-you-go top-ups work: $5 minimum, used once the plan's credits are gone ([ElevenLabs PAYG](https://elevenlabs.io/docs/overview/administration/pay-as-you-go)). Calls cost $0.08 a minute past the plan, plus the LLM ([agents pricing](https://elevenlabs.io/pricing/agents)). Creator is $22 a month for 275 minutes ($11 the first month until 1 Dec).
+
+**The options.** Price is voice plus brain for one minute of talk. "Estimate" means worked out from token prices, not measured. First sound is the Artificial Analysis time to first audio quoted by third parties, which is not the same measure as our 1.57 s.
+
+| Option | Brain | $ a minute | 450 min a month | First sound | Engine work |
+|---|---|---|---|---|---|
+| ElevenLabs Agents (today) | Claude Sonnet 5.5 | about 0.10 (measured) | about $45 | 1.57 s (measured) | None |
+| Grok Voice 3.0 ([xAI](https://docs.x.ai/docs/models)) | Grok | 0.08 flat | $36 | 0.81 s | One card: an OpenAI Realtime client |
+| GPT-Live-1.1, Claude behind it ([OpenAI](https://developers.openai.com/api/docs/guides/live)) | Claude, run by charlot | 0.05, plus Claude when it asks; 0.02 on standby (WebRTC only) | about $27 | 1.24 to 1.34 s | One or two cards: its own Live protocol |
+| gpt-realtime-2.1 ([OpenAI pricing](https://developers.openai.com/api/docs/pricing)) | OpenAI | about 0.05 (estimate) | about $23 | Not found | Same card as Grok |
+| gpt-realtime-2.1-mini | OpenAI mini | about 0.02 (estimate) | about $9 | Not found | Same card as Grok |
+| Gemini 3.8 Live ([Google](https://aistudio.google.com/docs/models/gemini-3.8-live)) | Gemini | 0.03 to 0.06 (estimate). Free tier, but Google trains on it | $14 to $27, or $0 | 1.18 s | One card: its own protocol, and a reconnect every 10 minutes |
+| Own stack on charlot: Deepgram Flux, Claude, Cartesia or Aura-2 | Claude | about 0.03 (estimate) | about $14 | About 1.3 s (estimate) | Two or three cards: three sockets, cutting in, sentence streaming |
+| Local on charlot (74.7) | A local Qwen, or Claude | 0 | $0 | Not measured | The OpenAI Realtime card, and a Python service on charlot |
+
+**Left out.** Deepgram Voice Agent with our Claude ($0.065 a minute plus Claude) and Eleven Realtime ($0.08 a minute plus tokens) cost about what we pay now. Ultravox ($0.05) and Hume EVI 4 mini ($0.02 to $0.035, third-party prices only) do not keep Claude, or are not checked.
+
+**What the prices hide.**
+
+- Gemini bills the whole context again on every turn, at the full audio price, with no cache ([best practices](https://ai.google.dev/gemini-api/docs/live-api/best-practices)). A long talk costs more per minute than the $0.005 in and $0.018 out of its page. A sliding window caps it.
+- gpt-realtime also reads the context again each turn, but cached audio is $0.40 per million in place of $32, so long talks stay cheap.
+- GPT-Live's "client delegation" lets charlot answer with any model or agent, so Claude stays the brain. It is shape B of 5.8.2, the same front that Chief needs later (74.3).
+
+**One protocol, five vendors.** gpt-realtime, Grok Voice, Eleven Realtime, Azure Voice Live and the local Hugging Face pipeline all speak the OpenAI Realtime protocol. One client in charlot, beside `engine/net/src/eleven.rs` (675 lines), lets us switch between them by address and key. Gemini and GPT-Live each have their own protocol. The tools already run on charlot (74.6), so they move as they are; the prompt and the tool list move from `deploy/voice-agent/agent.json` into the session setup that charlot sends.
+
+**Proposal.** A top-up today. Then pick the path by one question: must the brain stay Claude?
+
+- Yes: GPT-Live with Claude behind it, or the own stack.
+- No: the OpenAI Realtime card, then a ten-minute test of gpt-realtime-2.1, its mini, Grok Voice 3.0 and the local pipeline with the same prompt and nine tools, measured like 24 Nov.
+
+At 450 minutes a month the saving is $20 to $35 a month. It matters more once other users talk to Bastion.
+
+**Claude on the subscription as the brain (asked the same day).** The owner: "why can't we use the agent SDK from Claude? [...] use like a transcription tool and then a TTS after on for the rest?" Yes: the engine already runs `claude -p` with stream-json for chats, which is what the Agent SDK drives. Measured on 27 Nov on this Mac: Claude Code 2.1.330, a warm session, the agent's real prompt, no tools, `--include-partial-messages`, three runs of four turns each.
+
+| Brain | First sentence, median | Range | Note |
+|---|---|---|---|
+| Haiku 5.5, effort low | 1.07 s | 0.97 to 1.51 s | Steady. The first turn includes starting the process |
+| Sonnet 5.5, effort low | 2.5 s | 0.72 to 4.49 s | Thinks on some turns. `alwaysThinkingEnabled: false` did not help |
+| Sonnet 5.5 on ElevenLabs (24 Nov) | 0.87 s | | Through the API, for comparison |
+
+The 3.3 to 3.9 s of 24 Nov was Claude Code with its default prompt and tools. With our own prompt and no built-in tools, it is much faster.
+
+- **The stack:** the phone sends sound to charlot. Deepgram Flux turns it into words and says when the owner has finished. Claude Code runs on the subscription with the nine tools through the engine's MCP server. A TTS (Deepgram Aura-2, Cartesia Sonic, MAI-Voice-2-Flash, or ElevenLabs for Emma) reads each sentence as it comes. Cutting in stops the TTS, as today.
+- **Delay, estimated:** about 1.8 s with Haiku and 3.2 s with Sonnet, against 1.57 s today. That is 0.26 s for the end of the turn, plus the brain, plus about 0.15 s of TTS, plus 0.36 s of transport.
+- **Cost:** Flux about $3 and TTS $2 to $7 for 450 minutes, so $5 to $10 a month. The brain uses the Max limits.
+- **Allowed:** "the Claude Agent SDK and claude -p still draw from your subscription limits" (support, 7 Oct 2026, `research/07-terms-compliance.md`). For other users, each signs in to the unmodified `claude` binary. Risk: `--bare`, which skips the subscription login, is planned to become the default for `-p`.
+- **Proposal:** Haiku for the live talk, and a tool that hands a hard question to Sonnet or Opus ("let me think about that") and says the answer when it comes. The work: a Flux client, a TTS client, and the turn loop with cutting in. The Claude runner exists. Two or three cards.
+
+**Turn-taking: the owner pauses to think (asked the same day).** The owner: "I talk, I think by stopping [...] the model needs to understand when I'm actually done." His idea: at each pause, Haiku answers yes or no to "has he finished?", and only on yes does Haiku answer.
+
+- **One call, not two.** A separate yes or no call adds about 1 s before every answer. Instead, Haiku gets the words at every pause, and replies only `…` when he has not finished. The first token decides: `…` means stay silent and keep listening. Haiku sees the whole talk, so it judges better than a classifier that sees one line.
+- **Measured on 27 Nov** (Haiku 5.5 through Claude Code, the agent's prompt and a turn-taking rule, two runs of ten pauses): 18 of 20 right. Both misses: "And the second thing is", then "the price." He was announcing a point, and Haiku answered too early. A "wait" decision arrives in 1.0 to 1.2 s. One reply leaked a tag (`<reasoning_effort>0</reasoning_effort>`), so the engine must filter tags.
+- **Next to try:** give Haiku the length of each pause ("[pause 0.8 s]") and a rule for announced lists. After 4 s of silence, ask again with the longer pause. If the owner speaks while Haiku answers, throw the answer away, as cutting in does today.
+- **To the voice, sentence by sentence:** each sentence goes to the TTS as soon as it is written. Not byte by byte: a TTS needs a phrase to get the tone right. Cartesia, ElevenLabs and Deepgram take text over a socket as it comes.
+- **Gemini 3.8 Flash TTS:** a good voice and cheap ($9 per million audio tokens, about $0.014 a minute of speech), but 2.38 s before the sound starts (median on [OpenRouter](https://openrouter.ai/google/gemini-3.8-flash-tts); Flash Lite 1.50 s). That would add 1.5 to 2.4 s to every answer, so it is not for a live talk. Google's own API was not measured.
+
+**The voice bench (built 27 Nov, `tools/voice-bench/`).** The owner asked for "one page where we can swap the model, [...] the brain, [...] the first model that transcribe, [...] the text-to-speech. So we can see the comparison in time, in duration, in latency, in quality of response." It is a local page on this Mac, `node tools/voice-bench/server.mjs`. It has no packages. The keys stay in the server.
+
+- **Ears:** Azure Speech (company subscription) and Chrome's own recognition.
+- **Brains:** Claude Code on the plan (Haiku, Sonnet, Opus 5.5), the API through OpenRouter (Haiku, Sonnet, Gemini 3.8 Flash, GPT-6 Luna), and Azure (gpt-oss-120b, GPT-5.4 mini, DeepSeek V4.1 Flash).
+- **Voices:** Azure MAI-Voice-2.1 Flash, Ava HD and Emma neural; Gemini 3.8 Flash and Flash Lite TTS through OpenRouter; the Mac's own voice. ElevenLabs is listed, but the key has no text-to-speech access.
+- **What it does:** the "…" turn-taking with the pause length, sentence-by-sentence voice, and cutting in. It records each turn's first sound, ears, brain, voice, waits, too-early answers and cut-ins, with ↑ ↓ ratings and a "wrong moment" mark. A test clip plays the same recording into each setup.
+- **Not yet:** Deepgram Flux and Cartesia (no keys), the nine tools, and an audio turn detector such as Smart Turn.
+
 ## 75. Every file Bastion keeps on a disk, explained in Settings: what it is for, how it works, and whether it can be deleted or copied
 
 Asked by the owner on 21 Nov, in a chat (`notes/2026-11-21-owner-notes-voice.md`, voice-4), in his words:

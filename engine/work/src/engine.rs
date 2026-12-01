@@ -1029,7 +1029,13 @@ impl Engine {
             // Part 18 (CONTRACTS-18.md, "The approver rule"): the keys of the
             // Vault and the sign-in to X are the Mac app's; a phone lists and
             // syncs, never sets a key.
-            Body::SetVaultKey(_) | Body::RemoveVaultKey(_) | Body::BeginXLogin(_) | Body::FinishXLogin(_) | Body::SignOutX(_)
+            Body::SetVaultKey(_)
+            | Body::RemoveVaultKey(_)
+            | Body::BeginXLogin(_)
+            | Body::FinishXLogin(_)
+            | Body::SignOutX(_)
+            | Body::SetVoiceProvider(_)
+            | Body::RemoveVoiceProvider(_)
                 if !approver =>
             {
                 refused("Do this from Bastion on a Mac.")
@@ -1239,6 +1245,12 @@ impl Engine {
             Body::ReadTalk(read) => self.read_talk(&read.talk_id).map(Outcome::Talk),
             Body::ReadVoiceSettings(_) => self.voice_settings().map(Outcome::VoiceSettings),
             Body::SetVoiceSettings(set) => self.set_voice_settings(set).map(Outcome::VoiceSettings),
+            Body::ReadVoiceAgent(_) => Ok(Outcome::VoiceAgent(self.voice_agent())),
+            Body::SetVoiceAgent(set) => self.set_voice_agent(set).map(Outcome::VoiceAgent),
+            Body::ListVoiceProviders(_) => self.list_voice_providers().await.map(Outcome::VoiceProviders),
+            Body::SetVoiceProvider(set) => self.set_voice_provider(set).await.map(Outcome::VoiceProviders),
+            Body::RemoveVoiceProvider(remove) => self.remove_voice_provider(&remove.provider_id).await.map(Outcome::VoiceProviders),
+            Body::PreviewVoice(preview) => self.preview_voice(&preview.voice_id).await.map(Outcome::VoicePreview),
             Body::ListVoices(_) => self.list_voices().await.map(Outcome::Voices),
             // Part 13 (CONTRACTS-13.md section 3), card E1301: `data/`.
             Body::ListDataConnections(list) => self.list_data_connections(list).await.map(Outcome::DataConnections),

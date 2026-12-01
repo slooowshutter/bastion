@@ -108,18 +108,24 @@ private struct SettingsSide: View {
             .padding(.bottom, SettingsMetrics.searchBottom)
 
             // The built pages, a line between two groups. The page in front is lit unless a search shows its results.
+            // In a window shorter than they are, their foot is cut, so the window and the page keep their size.
+            // ponytail: cut, not scrolled: the page's scroll must stay the window's only one; scroll if pages grow.
             let front = model.query.isEmpty ? model.current.id : nil
-            ForEach(Array(model.sidebar.enumerated()), id: \.offset) { index, group in
-                if index > 0 {
-                    Rectangle().fill(tokens.lineShade)
-                        .frame(height: SettingsMetrics.line)
-                        .padding(.horizontal, SettingsMetrics.groupLineInset)
-                        .padding(.vertical, SettingsMetrics.groupLineSpacing)
-                }
-                ForEach(group) { page in
-                    SectionButton(model: model, page: page, on: page.id == front)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(model.sidebar.enumerated()), id: \.offset) { index, group in
+                    if index > 0 {
+                        Rectangle().fill(tokens.lineShade)
+                            .frame(height: SettingsMetrics.line)
+                            .padding(.horizontal, SettingsMetrics.groupLineInset)
+                            .padding(.vertical, SettingsMetrics.groupLineSpacing)
+                    }
+                    ForEach(group) { page in
+                        SectionButton(model: model, page: page, on: page.id == front)
+                    }
                 }
             }
+            .frame(minHeight: 0, alignment: .top)
+            .clipped()
 
             Spacer(minLength: 0)
 
