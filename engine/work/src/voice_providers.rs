@@ -1,0 +1,817 @@
+//! Part 23 (CONTRACTS-23.md 1.2). The providers of the voice agent: their
+//! keys, checked when they are set, what the host found with them, and the
+//! choices that they give each slot (ears, brain, voice).
+//!
+//! The keys are in `state/voice-providers.json`, mode 0600, never in a log or
+//! an answer: an answer gives the key masked as the Vault masks one.
+//! ElevenLabs keeps its key in its row of the Vault (`state/voice.json`), and
+//! Claude Code needs none.
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use bastion_core::EngineError;
+use bastion_core::limits::{VOICE_AZURE_WAIT, VOICE_DEFAULT_AZURE_VOICE};
+use bastion_net::azure_speech::{self, SpeechKey, SpeechSite};
+use bastion_net::mcp_http::{self, HttpWaits};
+use bastion_protocol::pb;
+use bastion_protocol::pb::ErrorCode;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::engine::{Engine, now_ms};
+use crate::voice_chat::ChatSetup;
+use crate::voice_out::{OPENROUTER, VoiceSetup};
+
+pub(crate) const AZURE: &str = "azure";
+pub(crate) const OPENROUTER_ID: &str = "openrouter";
+pub(crate) const ELEVENLABS_ID: &str = "elevenlabs";
+pub(crate) const CLAUDE_ID: &str = "claude";
+
+/// The name of the owner's Vault key of Azure Speech before the providers
+/// (30 Nov 2026): `<region>:<key>`. Read while no Azure provider is set.
+const LEGACY_AZURE_KEY: &str = "Azure Speech";
+
+/// The brains of Claude Code on the owner's plan, with what was measured on
+/// 27 Nov 2026 (`docs/TODO.md` 74.8).
+const CLAUDE_BRAINS: [(&str, &str, &str); 3] = [
+    ("claude-haiku-5-5", "Haiku 5.5", "first words in about 1 s"),
+    ("claude-sonnet-5-5", "Sonnet 5.5", "first words in about 2.5 s"),
+    ("claude-opus-5-5", "Opus 5.5", "first words in about 2.5 s"),
+];
+
+/// The brains of OpenRouter that call tools, with what was measured.
+const OPENROUTER_BRAINS: [(&str, &str, &str); 6] = [
+    (
+        "anthropic/claude-haiku-5.5",
+        "Claude Haiku 5.5",
+        "first words in about 2.4 s, pay per use",
+    ),
+    ("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5", "pay per use"),
+    ("openai/gpt-6-luna", "GPT-6 Luna", "first words in about 1.7 s, pay per use"),
+    (
+        "google/gemini-3.8-flash",
+        "Gemini 3.8 Flash",
+        "first words in about 3.9 s, pay per use",
+    ),
+    ("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "pay per use"),
+    ("moonshotai/kimi-k2.6", "Kimi K2.6", "pay per use"),
+];
+
+/// Google's voice of OpenRouter, and its 30 voices (each checked on 30 Nov 2026).
+const GEMINI_TTS: &str = "google/gemini-3.8-flash-lite-tts";
+const GEMINI_VOICES: [&str; 30] = [
+    "Achernar",
+    "Achird",
+    "Algenib",
+    "Algieba",
+    "Alnilam",
+    "Aoede",
+    "Autonoe",
+    "Callirrhoe",
+    "Charon",
+    "Despina",
+    "Enceladus",
+    "Erinome",
+    "Fenrir",
+    "Gacrux",
+    "Iapetus",
+    "Kore",
+    "Laomedeia",
+    "Leda",
+    "Orus",
+    "Puck",
+    "Pulcherrima",
+    "Rasalgethi",
+    "Sadachbia",
+    "Sadaltager",
+    "Schedar",
+    "Sulafat",
+    "Umbriel",
+    "Vindemiatrix",
+    "Zephyr",
+    "Zubenelgenubi",
+];
+
+/// Models of an Azure deployment that are no chat model.
+const NOT_CHAT: [&str; 9] = [
+    "image",
+    "dall",
+    "whisper",
+    "tts",
+    "embedding",
+    "sora",
+    "transcribe",
+    "realtime",
+    "audio",
+];
+
+/// The answer of the model of a brain is capped: a voice turn is short.
+const ANSWER_TOKENS: u32 = 600;
+
+/// `state/voice-providers.json`.
+#[derive(Default, Serialize, Deserialize)]
+struct ProvidersFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    azure: Option<AzureProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    openrouter: Option<KeyProvider>,
+    /// Azure was removed: the legacy Vault key is not read any more.
+    #[serde(default)]
+    legacy_off: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct AzureProvider {
+    /// Such as `https://blendai-east-us-2.cognitiveservices.azure.com`. Empty
+    /// for the legacy key, which knows its region only.
+    pub endpoint: String,
+    pub key: String,
+    pub region: String,
+    #[serde(default)]
+    pub deployments: Vec<Deployment>,
+    #[serde(default)]
+    set_ms: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub(crate) struct Deployment {
+    pub name: String,
+    pub model: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct KeyProvider {
+    key: String,
+    #[serde(default)]
+    set_ms: i64,
+}
+
+/// The providers as a talk uses them.
+pub(crate) struct Providers {
+    pub azure: Option<AzureProvider>,
+    pub openrouter: Option<String>,
+    pub elevenlabs: Option<String>,
+}
+
+fn http_waits() -> HttpWaits {
+    HttpWaits {
+        connect: VOICE_AZURE_WAIT,
+        answer: VOICE_AZURE_WAIT,
+    }
+}
+
+/// An endpoint as stored: `https://host`, with no path and no slash at its end.
+fn normal_endpoint(endpoint: &str) -> Result<String, String> {
+    let endpoint = endpoint.trim().trim_end_matches('/');
+    let endpoint = if endpoint.contains("://") {
+        endpoint.to_string()
+    } else {
+        format!("https://{endpoint}")
+    };
+    let Some(host) = endpoint.strip_prefix("https://") else {
+        return Err("The endpoint must start with https://.".to_string());
+    };
+    let host = host.split('/').next().unwrap_or("");
+    if host.is_empty() || !host.contains('.') || host.contains(char::is_whitespace) {
+        return Err("This is not the endpoint of an Azure resource.".to_string());
+    }
+    Ok(format!("https://{host}"))
+}
+
+/// Checks Azure: its token service for the endpoint gives the region of the
+/// key; the deployments of the resource give the brains.
+async fn check_azure(endpoint: &str, key: &str) -> Result<AzureProvider, String> {
+    let endpoint = normal_endpoint(endpoint)?;
+    let headers = [("ocp-apim-subscription-key", key), ("content-length", "0")];
+    let answer = mcp_http::request(
+        "POST",
+        &format!("{endpoint}/sts/v1.0/issueToken"),
+        &headers,
+        Some(Vec::new()),
+        16_384,
+        http_waits(),
+        false,
+    )
+    .await
+    .map_err(|error| format!("Azure could not be reached at this endpoint ({error:?})."))?;
+    match answer.status {
+        200 => {}
+        401 | 403 => return Err("Azure refused this key for this endpoint.".to_string()),
+        404 => return Err("This endpoint has no speech service: use the endpoint of an Azure AI services or Speech resource.".to_string()),
+        status => return Err(format!("Azure answered HTTP {status}.")),
+    }
+    let token = String::from_utf8_lossy(&answer.body).to_string();
+    let region = token_region(&token).ok_or("Azure gave a token with no region.")?;
+    let deployments = deployments(&endpoint, key).await;
+    Ok(AzureProvider {
+        endpoint,
+        key: key.to_string(),
+        region,
+        deployments,
+        set_ms: now_ms() as i64,
+    })
+}
+
+/// The `region` claim of a token of Azure's token service.
+fn token_region(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    let region = claims.get("region")?.as_str()?;
+    (!region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric())).then(|| region.to_string())
+}
+
+/// The chat models deployed on the resource of `endpoint`. None when the
+/// endpoint names no resource or the list cannot be read (named in the log).
+async fn deployments(endpoint: &str, key: &str) -> Vec<Deployment> {
+    let host = endpoint.trim_start_matches("https://");
+    let Some(resource) = [".cognitiveservices.azure.com", ".openai.azure.com"]
+        .iter()
+        .find_map(|tail| host.strip_suffix(tail))
+        .filter(|name| !name.is_empty() && !name.contains('.'))
+    else {
+        return Vec::new();
+    };
+    let url = format!("https://{resource}.openai.azure.com/openai/deployments?api-version=2022-12-01");
+    let answer = match mcp_http::request("GET", &url, &[("api-key", key)], None, 1_000_000, http_waits(), false).await {
+        Ok(answer) if answer.status == 200 => answer,
+        Ok(answer) => {
+            tracing::warn!(status = answer.status, "the deployments of Azure could not be listed");
+            return Vec::new();
+        }
+        Err(error) => {
+            tracing::warn!(?error, "the deployments of Azure could not be listed");
+            return Vec::new();
+        }
+    };
+    let listed: Value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
+    listed
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let name = item.get("id")?.as_str()?.to_string();
+            let model = item.get("model").and_then(Value::as_str).unwrap_or(&name).to_string();
+            let lower = model.to_lowercase();
+            (!NOT_CHAT.iter().any(|word| lower.contains(word))).then_some(Deployment { name, model })
+        })
+        .collect()
+}
+
+/// Checks a key of OpenRouter with its own key endpoint.
+async fn check_openrouter(key: &str) -> Result<(), String> {
+    let auth = format!("Bearer {key}");
+    let answer = mcp_http::request(
+        "GET",
+        &format!("{OPENROUTER}/key"),
+        &[("authorization", &auth)],
+        None,
+        100_000,
+        http_waits(),
+        false,
+    )
+    .await
+    .map_err(|error| format!("OpenRouter could not be reached ({error:?})."))?;
+    match answer.status {
+        200 => Ok(()),
+        401 | 403 => Err("OpenRouter refused this key.".to_string()),
+        status => Err(format!("OpenRouter answered HTTP {status}.")),
+    }
+}
+
+/// Whether the ElevenLabs key may speak: an empty text is refused for its
+/// emptiness (400) by a key that may, and for the key (401) by one that may
+/// not. No credit is used.
+async fn elevenlabs_speaks(key: &str) -> Result<(), String> {
+    let headers = [("xi-api-key", key), ("content-type", "application/json")];
+    let url = format!(
+        "https://api.elevenlabs.io/v1/text-to-speech/{}",
+        bastion_core::limits::VOICE_DEFAULT_ID
+    );
+    let answer = mcp_http::request(
+        "POST",
+        &url,
+        &headers,
+        Some(b"{\"text\":\"\"}".to_vec()),
+        16_384,
+        http_waits(),
+        false,
+    )
+    .await
+    .map_err(|error| format!("ElevenLabs could not be reached ({error:?})."))?;
+    match answer.status {
+        401 if String::from_utf8_lossy(&answer.body).contains("text_to_speech") => {
+            Err("Its key has no Text to speech access: turn it on for the key on ElevenLabs.".to_string())
+        }
+        401 | 403 => Err("ElevenLabs refused its key.".to_string()),
+        _ => Ok(()),
+    }
+}
+
+impl Engine {
+    fn read_providers_file(&self) -> ProvidersFile {
+        let file = self.paths().voice_providers_file();
+        match std::fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                tracing::warn!(file = %file.display(), %error, "the voice providers do not parse: none is used");
+                ProvidersFile::default()
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => ProvidersFile::default(),
+            Err(error) => {
+                tracing::warn!(file = %file.display(), %error, "the voice providers cannot be read: none is used");
+                ProvidersFile::default()
+            }
+        }
+    }
+
+    fn write_providers_file(&self, providers: &ProvidersFile) -> Result<(), EngineError> {
+        let file = self.paths().voice_providers_file();
+        let text = serde_json::to_vec_pretty(providers).map_err(|error| EngineError::internal("the voice providers", error))?;
+        crate::helpers::write_atomic(&file, 0o600, &text)
+            .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
+    }
+
+    /// The providers that a talk can use now.
+    pub(crate) fn voice_providers_now(&self) -> Providers {
+        let file = self.read_providers_file();
+        let azure = file.azure.or_else(|| {
+            // The legacy Vault key, `<region>:<key>`, until Azure is set or removed here.
+            if file.legacy_off {
+                return None;
+            }
+            let value = self.vault_value_named(LEGACY_AZURE_KEY)?;
+            let (region, key) = value.expose().trim().split_once(':')?;
+            (!region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric())).then(|| AzureProvider {
+                endpoint: String::new(),
+                key: key.to_string(),
+                region: region.to_string(),
+                deployments: Vec::new(),
+                set_ms: 0,
+            })
+        });
+        Providers {
+            azure,
+            openrouter: file.openrouter.map(|provider| provider.key),
+            elevenlabs: crate::voice::elevenlabs_key(self.paths()),
+        }
+    }
+
+    /// `list_voice_providers` (1.2).
+    pub(crate) async fn list_voice_providers(&self) -> Result<pb::VoiceProviders, EngineError> {
+        let now = self.voice_providers_now();
+        let mut providers = Vec::new();
+        let azure = now.azure.as_ref();
+        providers.push(pb::VoiceProvider {
+            provider_id: AZURE.to_string(),
+            name: "Microsoft Azure".to_string(),
+            gives: "Ears, voices, and the models you deployed".to_string(),
+            needs_endpoint: true,
+            endpoint: azure.map(|azure| azure.endpoint.clone()).unwrap_or_default(),
+            masked: azure.map(|azure| crate::vault::masked_text(&azure.key)).unwrap_or_default(),
+            found: azure
+                .map(|azure| {
+                    let models = match azure.deployments.len() {
+                        0 => "no chat model deployed".to_string(),
+                        1 => "1 chat model deployed".to_string(),
+                        n => format!("{n} chat models deployed"),
+                    };
+                    match azure.endpoint.is_empty() {
+                        true => format!("Speech in {}. Add the endpoint to use its models too.", azure.region),
+                        false => format!("Speech in {}, {models}.", azure.region),
+                    }
+                })
+                .unwrap_or_default(),
+            help_url: "https://portal.azure.com/#view/Microsoft_Azure_ProjectOxford/CognitiveServicesHub/~/AIServices".to_string(),
+            built_in: false,
+        });
+        providers.push(pb::VoiceProvider {
+            provider_id: OPENROUTER_ID.to_string(),
+            name: "OpenRouter".to_string(),
+            gives: "Brains (any model) and Google's voices".to_string(),
+            needs_endpoint: false,
+            endpoint: String::new(),
+            masked: now.openrouter.as_deref().map(crate::vault::masked_text).unwrap_or_default(),
+            found: match now.openrouter.is_some() {
+                true => format!("{} brains and {} voices.", OPENROUTER_BRAINS.len(), GEMINI_VOICES.len()),
+                false => String::new(),
+            },
+            help_url: "https://openrouter.ai/settings/keys".to_string(),
+            built_in: false,
+        });
+        let eleven = match now.elevenlabs.as_deref() {
+            None => "Set the ElevenLabs key in its row of the Vault.".to_string(),
+            Some(key) => match elevenlabs_speaks(key).await {
+                Ok(()) => "Its voices, with the key of its row of the Vault.".to_string(),
+                Err(why) => why,
+            },
+        };
+        providers.push(pb::VoiceProvider {
+            provider_id: ELEVENLABS_ID.to_string(),
+            name: "ElevenLabs".to_string(),
+            gives: "Voices".to_string(),
+            needs_endpoint: false,
+            endpoint: String::new(),
+            masked: String::new(),
+            found: eleven,
+            help_url: "https://elevenlabs.io/app/developers/api-keys".to_string(),
+            built_in: true,
+        });
+        let paths = self.paths().clone();
+        let claude = tokio::task::spawn_blocking(move || crate::chats::claude_program(&paths))
+            .await
+            .map(|program| program.is_ok())
+            .unwrap_or(false);
+        providers.push(pb::VoiceProvider {
+            provider_id: CLAUDE_ID.to_string(),
+            name: "Claude Code".to_string(),
+            gives: "Brains, on your Claude plan".to_string(),
+            needs_endpoint: false,
+            endpoint: String::new(),
+            masked: String::new(),
+            found: match claude {
+                true => "Installed on this server Mac. No key needed.".to_string(),
+                false => "Not installed on this server Mac.".to_string(),
+            },
+            help_url: String::new(),
+            built_in: true,
+        });
+        Ok(pb::VoiceProviders { providers })
+    }
+
+    /// `set_voice_provider` (1.2): the key is checked with the provider first.
+    pub(crate) async fn set_voice_provider(&self, set: pb::SetVoiceProvider) -> Result<pb::VoiceProviders, EngineError> {
+        let key = set.key.trim();
+        if key.is_empty() || key.contains(char::is_whitespace) || key.chars().any(char::is_control) {
+            return Err(EngineError::invalid("This key is empty or has a space in it."));
+        }
+        match set.provider_id.as_str() {
+            AZURE => {
+                let azure = check_azure(&set.endpoint, key).await.map_err(EngineError::invalid)?;
+                let mut file = self.read_providers_file();
+                file.azure = Some(azure);
+                self.write_providers_file(&file)?;
+            }
+            OPENROUTER_ID => {
+                check_openrouter(key).await.map_err(EngineError::invalid)?;
+                let mut file = self.read_providers_file();
+                file.openrouter = Some(KeyProvider {
+                    key: key.to_string(),
+                    set_ms: now_ms() as i64,
+                });
+                self.write_providers_file(&file)?;
+            }
+            ELEVENLABS_ID => return Err(EngineError::invalid("The key of ElevenLabs is in its own row of the Vault.")),
+            CLAUDE_ID => return Err(EngineError::invalid("Claude Code needs no key.")),
+            other => return Err(EngineError::invalid(format!("There is no voice provider {other}."))),
+        }
+        self.list_voice_providers().await
+    }
+
+    /// `remove_voice_provider` (1.2).
+    pub(crate) async fn remove_voice_provider(&self, provider_id: &str) -> Result<pb::VoiceProviders, EngineError> {
+        let mut file = self.read_providers_file();
+        match provider_id {
+            AZURE => {
+                file.azure = None;
+                file.legacy_off = true;
+            }
+            OPENROUTER_ID => file.openrouter = None,
+            other => return Err(EngineError::invalid(format!("{other} has no key to remove here."))),
+        }
+        self.write_providers_file(&file)?;
+        self.list_voice_providers().await
+    }
+
+    /// The voices of every provider with a key, in the order of the menu:
+    /// Azure, then Google's through OpenRouter, then ElevenLabs.
+    pub(crate) async fn all_voices(&self) -> Result<pb::VoiceList, EngineError> {
+        let now = self.voice_providers_now();
+        let mut voices = Vec::new();
+        if let Some(azure) = now.azure.as_ref() {
+            let key = SpeechKey {
+                key: azure.key.clone(),
+                region: azure.region.clone(),
+            };
+            match azure_speech::voices(&SpeechSite::azure(&azure.region), &key, VOICE_AZURE_WAIT).await {
+                Ok(listed) => voices.extend(azure_voices(&listed)),
+                Err(error) => tracing::warn!(%error, "the voices of Azure could not be listed"),
+            }
+        }
+        if now.openrouter.is_some() {
+            voices.extend(GEMINI_VOICES.iter().map(|name| pb::Voice {
+                voice_id: format!("{OPENROUTER_ID}:{GEMINI_TTS}:{name}"),
+                name: (*name).to_string(),
+                description: "Gemini 3.8 Flash Lite".to_string(),
+                preview_url: String::new(),
+                group: "Google, through OpenRouter".to_string(),
+                note: "starts in about 1.5 s, English and French".to_string(),
+            }));
+        }
+        if let Some(key) = now.elevenlabs.as_deref()
+            && elevenlabs_speaks(key).await.is_ok()
+        {
+            match self.elevenlabs_voices().await {
+                Ok(list) => voices.extend(list.voices.into_iter().map(|voice| pb::Voice {
+                    voice_id: format!("{ELEVENLABS_ID}:{}", voice.voice_id),
+                    group: "ElevenLabs".to_string(),
+                    note: "starts in about 0.5 s".to_string(),
+                    ..voice
+                })),
+                Err(error) => tracing::warn!(%error, "the voices of ElevenLabs could not be listed"),
+            }
+        }
+        Ok(pb::VoiceList { voices })
+    }
+
+    /// `preview_voice` (1.2): a few seconds of the voice.
+    pub(crate) async fn preview_voice(&self, voice_id: &str) -> Result<pb::VoicePreview, EngineError> {
+        let now = self.voice_providers_now();
+        let setup = voice_setup(voice_id, &now).ok_or_else(|| EngineError::invalid("No provider with a key speaks this voice."))?;
+        let name = voice_id.rsplit([':', '-']).next().unwrap_or("Bastion");
+        let french = voice_id.contains("fr-FR");
+        let text = match french {
+            true => "Bonjour. Réfléchissons à voix haute, et je retiens vos idées.".to_string(),
+            false => format!("Hi, I'm {name}. Let's think out loud, and I'll keep your ideas."),
+        };
+        let pcm = crate::voice_out::preview(setup, text).await.map_err(|cause| {
+            tracing::warn!(cause, "a preview of a voice failed");
+            EngineError::new(
+                ErrorCode::ToolFailed,
+                format!("The voice did not speak: {}", bastion_core::text::head(&cause, 160)),
+            )
+        })?;
+        Ok(pb::VoicePreview { pcm })
+    }
+}
+
+/// The voice of `voice_id`, with the providers of now. None: no provider
+/// of now speaks it.
+pub(crate) fn voice_setup(voice_id: &str, now: &Providers) -> Option<VoiceSetup> {
+    if let Some(rest) = voice_id.strip_prefix(&format!("{OPENROUTER_ID}:")) {
+        let (model, voice) = rest.rsplit_once(':')?;
+        // Only the voices that the menu offers: the key is never used for another path.
+        if model != GEMINI_TTS || !GEMINI_VOICES.contains(&voice) {
+            return None;
+        }
+        return Some(VoiceSetup::OpenRouter {
+            key: now.openrouter.clone()?,
+            model: model.to_string(),
+            voice: voice.to_string(),
+        });
+    }
+    if let Some(voice) = voice_id.strip_prefix(&format!("{ELEVENLABS_ID}:")) {
+        // A voice of ElevenLabs is letters and digits: it goes in the path of a request.
+        if voice.is_empty() || voice.len() > 64 || !voice.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        return Some(VoiceSetup::ElevenLabs {
+            key: now.elevenlabs.clone()?,
+            voice: voice.to_string(),
+        });
+    }
+    let name = voice_id.strip_prefix(&format!("{AZURE}:")).unwrap_or(voice_id);
+    let azure = now.azure.as_ref()?;
+    is_azure_voice(name).then(|| VoiceSetup::Azure {
+        site: SpeechSite::azure(&azure.region),
+        key: SpeechKey {
+            key: azure.key.clone(),
+            region: azure.region.clone(),
+        },
+        voice: name.to_string(),
+    })
+}
+
+/// An Azure voice name, such as `en-US-Iris:MAI-Voice-2.1-Flash`.
+pub(crate) fn is_azure_voice(voice_id: &str) -> bool {
+    let bytes = voice_id.as_bytes();
+    bytes.len() > 6
+        && bytes.len() <= 100
+        && bytes[2] == b'-'
+        && bytes[5] == b'-'
+        && voice_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | ':' | '.'))
+}
+
+/// The voices of Azure for the menu: MAI-Voice 2.1 Flash and the HD ones, in
+/// English and French, the fast ones first.
+fn azure_voices(listed: &[Value]) -> Vec<pb::Voice> {
+    let mut voices = Vec::new();
+    for voice in listed {
+        let (Some(name), Some(locale)) = (
+            voice.get("ShortName").and_then(Value::as_str),
+            voice.get("Locale").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if locale != "en-US" && locale != "fr-FR" {
+            continue;
+        }
+        let (kind, note) = match name {
+            name if name.ends_with(":MAI-Voice-2.1-Flash") => ("MAI-Voice 2.1 Flash", "starts in about 0.5 s"),
+            name if name.ends_with(":DragonHDLatestNeural") => ("HD", "starts in about 0.5 s, richer"),
+            _ => continue,
+        };
+        let short = name.split(':').next().and_then(|head| head.get(6..)).unwrap_or(name);
+        let gender = voice.get("Gender").and_then(Value::as_str).unwrap_or("");
+        let language = if locale == "fr-FR" { "French" } else { "English" };
+        voices.push(pb::Voice {
+            voice_id: format!("{AZURE}:{name}"),
+            name: format!("{short} ({language})"),
+            description: format!("{kind}, {gender}").trim_end_matches(", ").to_string(),
+            preview_url: String::new(),
+            group: "Microsoft Azure".to_string(),
+            note: note.to_string(),
+        });
+    }
+    voices.sort_by_key(|voice| (!voice.description.starts_with("MAI"), voice.name.contains("French")));
+    voices
+}
+
+/// The brains that the providers of now give, in the order of the menu.
+pub(crate) fn brain_choices(now: &Providers) -> Vec<pb::VoiceChoice> {
+    let choice = |id: String, label: &str, group: &str, note: &str| pb::VoiceChoice {
+        id,
+        label: label.to_string(),
+        group: group.to_string(),
+        note: note.to_string(),
+    };
+    let mut choices: Vec<pb::VoiceChoice> = CLAUDE_BRAINS
+        .iter()
+        .map(|(id, label, note)| choice((*id).to_string(), label, "Claude Code, your plan", note))
+        .collect();
+    if now.openrouter.is_some() {
+        choices.extend(
+            OPENROUTER_BRAINS
+                .iter()
+                .map(|(id, label, note)| choice(format!("{OPENROUTER_ID}:{id}"), label, "OpenRouter", note)),
+        );
+    }
+    if let Some(azure) = now.azure.as_ref().filter(|azure| !azure.endpoint.is_empty()) {
+        choices.extend(azure.deployments.iter().map(|deployment| {
+            let note = if deployment.model.contains("gpt-oss") {
+                "first words in about 0.9 s"
+            } else {
+                "pay per use"
+            };
+            choice(
+                format!("{AZURE}:{}", deployment.name),
+                &deployment.model,
+                "Microsoft Azure, your deployments",
+                note,
+            )
+        }));
+    }
+    choices
+}
+
+/// The ears that the providers of now give.
+pub(crate) fn ears_choices(now: &Providers) -> Vec<pb::VoiceChoice> {
+    match now.azure.is_some() {
+        true => vec![pb::VoiceChoice {
+            id: AZURE.to_string(),
+            label: "Azure Speech".to_string(),
+            group: "Microsoft Azure".to_string(),
+            note: "English and French, found by itself, about $1 an hour".to_string(),
+        }],
+        false => Vec::new(),
+    }
+}
+
+/// How the brain of `brain` is asked, with the providers of now: `None` for
+/// Claude Code (the model is the ID) and for a brain no provider gives.
+pub(crate) fn chat_setup(brain: &str, now: &Providers) -> Option<ChatSetup> {
+    if let Some(model) = brain.strip_prefix(&format!("{OPENROUTER_ID}:")) {
+        let key = now.openrouter.as_ref()?;
+        let mut extra = Map::new();
+        extra.insert("max_tokens".to_string(), json!(ANSWER_TOKENS));
+        extra.insert("reasoning".to_string(), json!({"effort": "low", "exclude": true}));
+        return Some(ChatSetup {
+            url: format!("{OPENROUTER}/chat/completions"),
+            auth: ("authorization".to_string(), format!("Bearer {key}")),
+            model: model.to_string(),
+            extra,
+        });
+    }
+    let name = brain.strip_prefix(&format!("{AZURE}:"))?;
+    let azure = now.azure.as_ref().filter(|azure| !azure.endpoint.is_empty())?;
+    let deployment = azure.deployments.iter().find(|deployment| deployment.name == name)?;
+    let mut extra = Map::new();
+    extra.insert("max_completion_tokens".to_string(), json!(ANSWER_TOKENS));
+    if deployment.model.contains("gpt-oss") {
+        extra.insert("reasoning_effort".to_string(), json!("low"));
+    }
+    Some(ChatSetup {
+        url: format!("{}/openai/v1/chat/completions", azure.endpoint),
+        auth: ("api-key".to_string(), azure.key.clone()),
+        model: name.to_string(),
+        extra,
+    })
+}
+
+/// The voice a talk uses when the stored one is not spoken by any provider
+/// of now: Iris of Azure, else the first voice of the menu.
+pub(crate) fn default_voice(now: &Providers) -> Option<String> {
+    if now.azure.is_some() {
+        return Some(format!("{AZURE}:{VOICE_DEFAULT_AZURE_VOICE}"));
+    }
+    now.openrouter.as_ref().map(|_| format!("{OPENROUTER_ID}:{GEMINI_TTS}:Kore"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e2308_an_endpoint_is_stored_as_https_and_its_host() {
+        assert_eq!(
+            normal_endpoint(" https://blendai-east-us-2.cognitiveservices.azure.com/ ").as_deref(),
+            Ok("https://blendai-east-us-2.cognitiveservices.azure.com")
+        );
+        assert_eq!(
+            normal_endpoint("eastus2.api.cognitive.microsoft.com").as_deref(),
+            Ok("https://eastus2.api.cognitive.microsoft.com")
+        );
+        assert!(normal_endpoint("http://example.com").is_err());
+        assert!(normal_endpoint("not an endpoint").is_err());
+    }
+
+    #[test]
+    fn e2308_the_region_comes_from_the_token() {
+        let claims = URL_SAFE_NO_PAD.encode(br#"{"region":"eastus2","scope":["speechservices"]}"#);
+        assert_eq!(token_region(&format!("head.{claims}.sign")).as_deref(), Some("eastus2"));
+        assert_eq!(token_region("not a token"), None);
+    }
+
+    #[test]
+    fn e2308_each_slot_offers_what_its_providers_give() {
+        let none = Providers {
+            azure: None,
+            openrouter: None,
+            elevenlabs: None,
+        };
+        assert!(ears_choices(&none).is_empty());
+        assert_eq!(brain_choices(&none).len(), CLAUDE_BRAINS.len(), "Claude Code needs no key");
+        assert_eq!(default_voice(&none), None);
+        let all = Providers {
+            azure: Some(AzureProvider {
+                endpoint: "https://example.cognitiveservices.azure.com".into(),
+                key: "test-key".into(),
+                region: "eastus2".into(),
+                deployments: vec![Deployment {
+                    name: "voice-gpt-oss".into(),
+                    model: "gpt-oss-120b".into(),
+                }],
+                set_ms: 0,
+            }),
+            openrouter: Some("test-openrouter".into()),
+            elevenlabs: None,
+        };
+        assert_eq!(ears_choices(&all)[0].id, AZURE);
+        let brains = brain_choices(&all);
+        assert!(brains.iter().any(|brain| brain.id == "openrouter:anthropic/claude-haiku-5.5"));
+        assert!(
+            brains
+                .iter()
+                .any(|brain| brain.id == "azure:voice-gpt-oss" && brain.group.contains("Azure"))
+        );
+        let azure = chat_setup("azure:voice-gpt-oss", &all).expect("an Azure brain");
+        assert_eq!(azure.url, "https://example.cognitiveservices.azure.com/openai/v1/chat/completions");
+        assert_eq!(azure.extra["reasoning_effort"], "low");
+        assert!(chat_setup("claude-haiku-5-5", &all).is_none(), "Claude Code is no chat API");
+        assert!(chat_setup("azure:not-deployed", &all).is_none());
+        assert_eq!(default_voice(&all).as_deref(), Some("azure:en-US-Iris:MAI-Voice-2.1-Flash"));
+    }
+
+    #[test]
+    fn e2308_a_voice_is_only_one_that_its_provider_offers() {
+        let now = Providers {
+            azure: None,
+            openrouter: Some("test-openrouter".into()),
+            elevenlabs: Some("test-eleven".into()),
+        };
+        assert!(voice_setup("openrouter:google/gemini-3.8-flash-lite-tts:Kore", &now).is_some());
+        assert!(
+            voice_setup("openrouter:openai/gpt-6-sol:Kore", &now).is_none(),
+            "another model of OpenRouter"
+        );
+        assert!(voice_setup("openrouter:google/gemini-3.8-flash-lite-tts:Nobody", &now).is_none());
+        assert!(voice_setup("elevenlabs:56bWURjYFHyYyVf490Dp", &now).is_some());
+        assert!(voice_setup("elevenlabs:../../v1/user", &now).is_none(), "a path in the voice");
+        assert!(voice_setup("en-US-Iris:MAI-Voice-2.1-Flash", &now).is_none(), "no Azure provider");
+    }
+
+    #[test]
+    fn e2308_azure_voices_keep_mai_and_hd_in_english_and_french() {
+        let listed = json!([
+            {"ShortName": "en-US-Iris:MAI-Voice-2.1-Flash", "Locale": "en-US", "Gender": "Female"},
+            {"ShortName": "fr-FR-Marc:MAI-Voice-2.1-Flash", "Locale": "fr-FR", "Gender": "Male"},
+            {"ShortName": "en-US-Ava:DragonHDLatestNeural", "Locale": "en-US", "Gender": "Female"},
+            {"ShortName": "en-US-JennyNeural", "Locale": "en-US", "Gender": "Female"},
+            {"ShortName": "de-DE-Mia:MAI-Voice-2.1-Flash", "Locale": "de-DE", "Gender": "Female"}
+        ]);
+        let voices = azure_voices(listed.as_array().expect("a list"));
+        let names: Vec<&str> = voices.iter().map(|voice| voice.name.as_str()).collect();
+        assert_eq!(names, ["Iris (English)", "Marc (French)", "Ava (English)"]);
+        assert_eq!(voices[0].voice_id, "azure:en-US-Iris:MAI-Voice-2.1-Flash");
+    }
+}

@@ -610,6 +610,21 @@ message Command {
     // `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
     ReadTailnet read_tailnet = 200;
     TestLink test_link = 201;
+    // Part 21 (CONTRACTS-8.md section 21): what Bastion can reach on the
+    // host's machine. Protocol 2 only. 210 to 214 are part 21's.
+    // `read_access` answers `access`. Refused from the device `cli`.
+    ReadAccess read_access = 210;
+    // Part 23 (CONTRACTS-23.md section 1): Bastion's own voice agent, its
+    // ears, brain and prompt, and the providers that it can use. Protocol 2
+    // only. 230 to 239 are part 23's. `read_voice_agent` and
+    // `set_voice_agent` answer `voice_agent`; the three of the providers
+    // answer `voice_providers`; `preview_voice` answers `voice_preview`.
+    ReadVoiceAgent read_voice_agent = 230;
+    SetVoiceAgent set_voice_agent = 231;
+    ListVoiceProviders list_voice_providers = 232;
+    SetVoiceProvider set_voice_provider = 233;
+    RemoveVoiceProvider remove_voice_provider = 234;
+    PreviewVoice preview_voice = 235;
   }
 }
 
@@ -753,6 +768,16 @@ message CommandResult {
     Tailnet tailnet = 130;
     // For test_link.
     LinkTest link_test = 131;
+    // Part 21 (CONTRACTS-8.md section 21). 135 to 139 are part 21's.
+    // For read_access.
+    Access access = 135;
+    // Part 23: 150 to 159 are part 23's.
+    // For read_voice_agent and set_voice_agent.
+    VoiceAgent voice_agent = 150;
+    // For list_voice_providers, set_voice_provider and remove_voice_provider.
+    VoiceProviders voice_providers = 151;
+    // For preview_voice.
+    VoicePreview voice_preview = 152;
   }
 }
 
@@ -3615,12 +3640,111 @@ message VoiceSettings {
 // The voices of the ElevenLabs account of this host's key.
 message ListVoices {}
 
+// ==================================================================== part 23
+// Bastion's own voice agent (CONTRACTS-23.md): the host runs the talk, and
+// three slots take any provider that has a key: the ears (speech to text),
+// the brain, and the voice (text to speech, `VoiceSettings.voice_id`).
+
+message ReadVoiceAgent {}
+
+// Each field that is absent stays as stored; an empty one is the default.
+message SetVoiceAgent {
+  // The `id` of one of `VoiceAgent.ears_choices`.
+  optional string ears = 1;
+  // The `id` of one of `VoiceAgent.brain_choices`.
+  optional string brain = 2;
+  // The owner's own prompt. Empty, or `default_prompt`: the default.
+  optional string prompt = 3;
+}
+
+// One choice of a slot, as the menus of the app show it.
+message VoiceChoice {
+  // As stored, such as "azure", "claude-haiku-5-5" or
+  // "openrouter:anthropic/claude-haiku-5.5".
+  string id = 1;
+  // Such as "Haiku 5.5".
+  string label = 2;
+  // Its provider, the heading it sits under: "Claude Code, your plan".
+  string group = 3;
+  // How fast and how dear: "first words in about 1 s".
+  string note = 4;
+}
+
+message VoiceAgent {
+  string ears = 1;
+  repeated VoiceChoice ears_choices = 2;
+  string brain = 3;
+  repeated VoiceChoice brain_choices = 4;
+  // The owner's own prompt; empty: `default_prompt`.
+  string prompt = 5;
+  string default_prompt = 6;
+  // Empty when a talk can start; else what is missing, for the owner.
+  string problem = 7;
+}
+
+message ListVoiceProviders {}
+
+// Sets the key (and the endpoint, for Azure) of one provider. The host tries
+// it first: a key that the provider refuses is `INVALID_ARGUMENT` with the
+// provider's reason, and nothing is stored.
+message SetVoiceProvider {
+  // One of `VoiceProvider.provider_id`.
+  string provider_id = 1;
+  string endpoint = 2;
+  string key = 3;
+}
+
+message RemoveVoiceProvider {
+  string provider_id = 1;
+}
+
+message VoiceProvider {
+  // "azure", "openrouter", "elevenlabs" or "claude".
+  string provider_id = 1;
+  // Such as "Microsoft Azure".
+  string name = 2;
+  // What it gives: "Ears and voices, models of your deployments".
+  string gives = 3;
+  // True: it takes an endpoint as well as a key.
+  bool needs_endpoint = 4;
+  // The endpoint as stored. Not a secret.
+  string endpoint = 5;
+  // The key as the Vault masks a key (part 18); empty when none is set.
+  string masked = 6;
+  // What the host found with the key: "Speech in eastus2, 4 model
+  // deployments". Empty when nothing is set.
+  string found = 7;
+  // Where to make a key: a page of the provider.
+  string help_url = 8;
+  // True for a provider whose key is kept elsewhere (ElevenLabs: its row of
+  // the Vault) or that needs none (Claude Code).
+  bool built_in = 9;
+}
+
+message VoiceProviders {
+  repeated VoiceProvider providers = 1;
+}
+
+// A few seconds of a voice, to hear it before choosing it.
+message PreviewVoice {
+  string voice_id = 1;
+}
+
+message VoicePreview {
+  // 16 kHz 16 bit mono PCM, little endian.
+  bytes pcm = 1;
+}
+
 message Voice {
   string voice_id = 1;
   string name = 2;
   string description = 3;
   // A public MP3 that plays with no key. May be empty.
   string preview_url = 4;
+  // Part 23: its provider, the heading it sits under ("Microsoft Azure"),
+  // and how fast it starts ("starts in about 0.5 s").
+  string group = 5;
+  string note = 6;
 }
 
 message VoiceList {
@@ -4892,4 +5016,51 @@ message SpeedEcho {
   uint32 id = 1;
   // `answer_bytes` zero bytes.
   bytes fill = 2;
+}
+
+// Part 21 (CONTRACTS-8.md section 21). What Bastion can reach on the
+// engine's machine: the permissions macOS gave it, what launchd starts, and
+// the folders it uses. Read when asked; nothing is kept.
+message ReadAccess {}
+
+message Access {
+  // "macos" or "linux".
+  string os = 1;
+  // The account that the engine, its chats and its terminals run as.
+  string user = 2;
+  // In the engine's order (21.2). A group with nothing to show is left out.
+  repeated AccessGroup groups = 3;
+}
+
+// One part of the list, in the engine's words (21.2).
+message AccessGroup {
+  // "permissions", "jobs" or "folders".
+  string id = 1;
+  string title = 2;
+  // What the group is, and where to change it on that machine.
+  string note = 3;
+  // The page of System Settings that changes it. The app opens it only for
+  // the engine of its own Mac. Empty: none.
+  string settings_url = 4;
+  repeated AccessRow rows = 5;
+}
+
+// One permission, one job of launchd, or one folder (21.2).
+message AccessRow {
+  // Unique in its group.
+  string key = 1;
+  // "Full Disk Access", "com.marclamy.bastion.engine", "Bastion's folder".
+  string title = 2;
+  // One plain sentence: what it lets Bastion do, what it runs, what the
+  // folder holds.
+  string detail = 3;
+  // "Allowed", "Not allowed", "Running", "Not running". Empty for a folder.
+  string state = 4;
+  // Allowed or running.
+  bool on = 5;
+  // A folder, or the file of a job. Empty: none.
+  string path = 6;
+  // When macOS last changed a permission, ms since the Unix epoch. 0: not
+  // known.
+  uint64 changed_ms = 7;
 }

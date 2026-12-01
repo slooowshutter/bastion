@@ -1159,7 +1159,7 @@ Rust in `engine/core/src/limits.rs`; the client's in `Limits.swift`.
 | `SYSTEM_UID_BELOW` | 500 | A user ID below it is the system's |
 | `START_NEAR_LIMIT` | 30 seconds | A start this long is a warning |
 | `HEALTH_STARTS_READ` | 50 | The newest starts that the health reads |
-| `MACHINE_READ_TIMEOUT` | 10 seconds | One run of `sysctl`, `ps`, `pmset`, `fdesetup`, `defaults` or `osascript` |
+| `MACHINE_READ_TIMEOUT` | 10 seconds | One run of `sysctl`, `ps`, `pmset`, `fdesetup`, `defaults` or `osascript`; for part 21, `plutil`, `launchctl` or `mdfind` |
 | `KEEP_AWAKE_CHECK_EVERY` | 30 seconds | Between two looks at the work for Keep awake |
 | `RESTART_STALL` | 5 minutes | An engine still running this long after the ask: the restart did not happen |
 | `RESTART_BACK_WAIT` | 10 minutes | Client only: a Mac with no answer this long after it left has not come back |
@@ -1228,3 +1228,31 @@ Rust in `engine/core/src/limits.rs`; the client's in `Limits.swift`.
 | `SPEED_PING_TIMEOUT` | 15 seconds | The whole run of `tailscale ping` |
 
 **Not built in part 20:** a test between two devices that are not the host, the speed of a device with no Bastion app open (nothing there answers), and results kept across a restart of the engine.
+
+## 21. What Bastion can reach (part 21, card E2101 and A2101)
+
+Added on 27 Nov 2026 at the owner's ask: show, plainly, what Bastion may do on a Mac: the permissions macOS gave it, what starts by itself, and the folders it uses. Read from the machine each time, never typed into the app.
+
+### 21.1 The command
+
+Protocol 2 only. `Command` arm 210 and `CommandResult` arm 135 are part 21's; 211 to 214 and 136 to 139 are free. The engine answers it (`machine/access.rs`), beside the later commands. Refused from the device `cli` ("Use the app."): the list names the owner's folders.
+
+| Command | Result |
+|---|---|
+| `read_access {}` | `access { os, user, groups }` |
+
+It never fails for what it cannot read: a part that cannot be read is left out, or says so, and the cause goes to the engine's log. Nothing asks macOS for a permission, so no read shows a prompt. Programs run through the `MachineRunner` of part 19, each up to `MACHINE_READ_TIMEOUT`: `plutil -convert json` for each job, `launchctl list` once, and `mdfind` for each app that Automation names.
+
+### 21.2 The groups, in this order
+
+1. **`permissions`, "macOS permissions"** (macOS only). Full Disk Access first: allowed when the engine can open the user's TCC.db (`~/Library/Application Support/com.apple.TCC/TCC.db`), not allowed on `PermissionDenied`, not known when the file is missing. With Full Disk Access, every row of the user's and the system's TCC.db (`/Library/Application Support/com.apple.TCC/TCC.db`) whose client is the engine's binary (`current_exe`, as started and without its links) or the Mac app (`com.marclamy.bastion.mac`), the engine's before the app's, in the order of the table `SERVICES` (a service not in it last, by the name macOS gives it). `auth_value` 2 is "Allowed", 3 "Limited", 0 "Not allowed", 1 "Not decided". Automation names the app it controls, by its name from Spotlight, else its bundle ID. `changed_ms` is `last_modified`. Without Full Disk Access the note says that macOS keeps the rest of the list from Bastion. Every chat and terminal is a child of the engine, so it has the engine's permissions.
+2. **`jobs`, "Starts by itself"** (macOS only; left out when there is none): each `~/Library/LaunchAgents/com.marclamy.bastion.*.plist`, by label: what it runs (`ProgramArguments`, else `Program`), when (`RunAtLoad`: at login; `KeepAlive` true or a dictionary: again if it stops), and "Running" (a PID in `launchctl list`), "Not running" (listed with no PID) or "Not loaded".
+3. **`folders`, "Folders"**: the note says the account the engine runs as, and that it opens any file that account can (within the macOS permissions on a Mac). Bastion's folder (the root), the projects folder when it exists, each project's main folder by name, and the config folder of each agent account that exists (`<home>/.claude`, `<home>/.claude-<x>` for an account `<x>` of an organization, the same for Codex).
+
+`settings_url` of a group is the page of System Settings that changes it: Privacy & Security for `permissions`, Login Items & Extensions for `jobs`.
+
+### 21.3 In the Mac app
+
+Settings → Files and logs ends with "Access": "What Bastion can reach" and **Show…**, for the host the page shows. The sheet "What Bastion can reach on <host>" reads the list when it opens and on Refresh (the list shown stays until the answer; only the newest answer is shown), and keeps it nowhere. Each group: its title, its note, then its rows: the title, the sentence, the path; at the right the state with a green dot (on) or a hollow one, and "Since <day>" for a permission. "Open System Settings" and "Show in Finder" act on this Mac, so they show only for this Mac's Local engine; "Copy path" always. An engine older than part 21: "Update Bastion on <host> to see this.". The window's search finds the row by "permissions", "full disk", "folders" and the like.
+
+**Not built in part 21:** the iPhone, the Keychain items and notifications of the apps (not in TCC.db), the network ports the engine listens on, systemd units on Linux, and changing a permission from Bastion.

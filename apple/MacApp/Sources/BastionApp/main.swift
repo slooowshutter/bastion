@@ -30,6 +30,8 @@ import BastionMacUI
 //   BastionApp --fixture --settings            the Settings window alone (card A906). ⌘, opens it in the app and in every fixture
 //   BastionApp --fixture --settings --screenshot out.png  draws the Settings window into a PNG and ends (with --size: at that size)
 //   BastionApp --fixture --settings --network <case> --screenshot out.png  the Network page of part 20: tested, testing or fresh
+//   BastionApp --fixture --settings --access <case> --screenshot out.png  part 21's "What Bastion can reach": charlot, this-mac
+//                                              (the sheet), or page (Files and logs with its button)
 //   BastionApp --fixture --palette <text>      the dock window with the command bar open on that text (card A922): "" finds a
 //                                              file, "scft" one by its letters, ">" lists the commands, ">theme" lists the
 //                                              theme rows, "@" the symbols of the open file. The sample's file is open first, behind
@@ -411,11 +413,29 @@ MainActor.assumeIsolated {
                 try png.write(to: URL(fileURLWithPath: path))
                 exit(0)
             }
+            if let sample = value(after: "--access"), let path = value(after: "--screenshot") {
+                // Part 21. "What Bastion can reach" with charlot's list, or the page with its button.
+                let custom = value(after: "--size") == nil ? nil : size
+                guard let png = try SettingsWindowController.accessPicture(style: style, sample: sample, size: custom) else {
+                    fail("--access wants one of: \(AccessPictures.Case.allCases.map(\.rawValue).joined(separator: ", "))")
+                }
+                try png.write(to: URL(fileURLWithPath: path))
+                exit(0)
+            }
             if let sample = value(after: "--network"), let path = value(after: "--screenshot") {
                 // Part 20. The Network page with charlot's tailnet in one of its states.
                 let custom = value(after: "--size") == nil ? nil : size
                 guard let png = try SettingsWindowController.networkPicture(style: style, sample: sample, size: custom) else {
                     fail("--network wants one of: \(NetworkPictures.Case.allCases.map(\.rawValue).joined(separator: ", "))")
+                }
+                try png.write(to: URL(fileURLWithPath: path))
+                exit(0)
+            }
+            if let sample = value(after: "--voice"), let path = value(after: "--screenshot") {
+                // Part 23. The Voice page with charlot's voice agent in one of its states.
+                let custom = value(after: "--size") == nil ? nil : size
+                guard let png = try SettingsWindowController.voicePicture(style: style, sample: sample, size: custom) else {
+                    fail("--voice wants one of: \(VoicePictures.Case.allCases.map(\.rawValue).joined(separator: ", "))")
                 }
                 try png.write(to: URL(fileURLWithPath: path))
                 exit(0)

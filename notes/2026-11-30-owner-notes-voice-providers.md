@@ -1,0 +1,9 @@
+# Owner notes, the voice agent's providers, from 30 Nov 2026
+
+Word for word, as PLAN.md section 7 asks. Numbered vp-1, so that they do not collide with the notes of other workspaces. What they answer is part 23 (`CONTRACTS-23.md`).
+
+## vp-1, 30 Nov 2026: keys of Microsoft, and settings that are not provider agnostic
+
+> im pretty good on usage right now. Question though, how do I use, because I seen the screenshot that you sent. First of all, where do I put all my API keys and all the stuff for Microsoft? Because Microsoft, I think, has endpoint. It's not just like API key, it has like endpoint, URL, deployments, API key and stuff like that. Then how do I, because here I have the voice agent option between Bastion and ElevenLabs. For the brain, it choose Haiku, but then for the voice, which voice is it? Speech to text, text to speech. I don't think this is a very provider agnostic. Do you also know what I'm trying to say or not? Because if, for example, I mean, I guess that if I change from Bastion to ElevenLabs, I'm pretty sure the brain voice and stuff, I will not be able to choose them. Also, why do I have to choose the language? All that stuff is a little bit just... I just feel like there might be a lot of problem down the line, you know, because you have to choose the agent, but then you also have to choose the brain, the voice, which you can do, but I don't know. I'm not, I don't know. Microsoft voice on Azure, like we might not want the voice on Azure. We might want something else, for example, from OpenRouter or from OpenAI. You know those things? You know what I mean?
+
+Answer: a proposal, not built yet. Three slots that each take any provider (ears, brain, voice), no Bastion-or-ElevenLabs switch, no language setting (the ears detect it), and one Providers place in the Vault where each provider asks for what it needs (Azure: endpoint and key; the others: a key).

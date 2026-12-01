@@ -230,6 +230,14 @@ impl Body {
             Body::ReadVoiceSettings(_) => v2("read_voice_settings").app_only(),
             Body::SetVoiceSettings(_) => v2("set_voice_settings").app_only(),
             Body::ListVoices(_) => v2("list_voices").beside().app_only(),
+            // Part 23 (CONTRACTS-23.md 1.1): by the same rule.
+            Body::ReadVoiceAgent(_) => v2("read_voice_agent").beside().app_only(),
+            Body::SetVoiceAgent(_) => v2("set_voice_agent").app_only(),
+            Body::ListVoiceProviders(_) => v2("list_voice_providers").beside().app_only(),
+            // A key of a provider is a key of the Vault: from an approver.
+            Body::SetVoiceProvider(_) => v2("set_voice_provider").beside().approver(),
+            Body::RemoveVoiceProvider(_) => v2("remove_voice_provider").approver(),
+            Body::PreviewVoice(_) => v2("preview_voice").beside().app_only(),
             // Part 13 (CONTRACTS-13.md 3.1): an agent has the project's files,
             // and the owner's databases are not its tool (rule 1). A walk of the
             // workspace, a session that opens, a statement of up to
@@ -291,6 +299,11 @@ impl Body {
             // `cli`: a test sends up to hundreds of MB to a phone.
             Body::ReadTailnet(_) => v2("read_tailnet").by(Connection).beside(),
             Body::TestLink(_) => v2("test_link").by(Connection).beside().app_only(),
+            // Part 21 (CONTRACTS-8.md 21.1): `plutil`, `launchctl` and two
+            // reads of TCC.db, each up to `MACHINE_READ_TIMEOUT`. The list is
+            // the owner's: it names his folders and what macOS lets the
+            // engine do.
+            Body::ReadAccess(_) => v2("read_access").beside().app_only(),
         }
     }
 }

@@ -43,7 +43,7 @@ extension Connection {
 
     /// The address to open in the browser, for the loopback port of the Mac
     /// app (`Limits.xLoginPort`).
-    public func beginXLogin(redirectPort: UInt16 = Limits.xLoginPort) async throws -> PWXLogin {
+    public func beginXLogin(redirectPort: UInt16 = Limits.xLoginPort) async throws -> BNXLogin {
         var begin = BNBeginXLogin()
         begin.redirectPort = UInt32(redirectPort)
         guard case .xLogin(let login) = try await result(of: .beginXLogin(begin)) else { throw Self.otherKind }
@@ -51,7 +51,7 @@ extension Connection {
     }
 
     /// The code and state of X's redirect.
-    public func finishXLogin(code: String, state: String) async throws -> PWXAccount {
+    public func finishXLogin(code: String, state: String) async throws -> BNXAccount {
         var finish = BNFinishXLogin()
         finish.code = code
         finish.state = state
@@ -59,25 +59,25 @@ extension Connection {
         return account
     }
 
-    public func signOutX() async throws -> PWXAccount {
+    public func signOutX() async throws -> BNXAccount {
         guard case .xAccount(let account) = try await result(of: .signOutX(BNSignOutX())) else { throw Self.otherKind }
         return account
     }
 
-    public func readXAccount() async throws -> PWXAccount {
+    public func readXAccount() async throws -> BNXAccount {
         guard case .xAccount(let account) = try await result(of: .readXAccount(BNReadXAccount())) else { throw Self.otherKind }
         return account
     }
 
     /// Reads the new bookmarks, one at a time, and stops at the first known
     /// one (CONTRACTS-18.md 4.1).
-    public func syncX() async throws -> PWXSync {
+    public func syncX() async throws -> BNXSync {
         guard case .xSync(let sync) = try await result(of: .syncX(BNSyncX())) else { throw Self.otherKind }
         return sync
     }
 
     /// `beforeSeq` 0: from the newest. `folderID` empty: every post.
-    public func listXPosts(beforeSeq: Int64 = 0, folderID: String = "") async throws -> PWXPosts {
+    public func listXPosts(beforeSeq: Int64 = 0, folderID: String = "") async throws -> BNXPosts {
         var list = BNListXPosts()
         list.beforeSeq = beforeSeq
         list.folderID = folderID
@@ -86,7 +86,7 @@ extension Connection {
     }
 
     /// One chunk of a downloaded photo or video, from `offset`.
-    public func readXMedia(_ mediaKey: String, offset: UInt64 = 0, preview: Bool = false) async throws -> PWXMediaChunk {
+    public func readXMedia(_ mediaKey: String, offset: UInt64 = 0, preview: Bool = false) async throws -> BNXMediaChunk {
         var read = BNReadXMedia()
         read.mediaKey = mediaKey
         read.offset = offset

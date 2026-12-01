@@ -24,6 +24,7 @@ import {
     type TreeNode,
 } from "../shared/data";
 import { useIde } from "../shared/ide-state";
+import { ArtifactCard } from "../shared/artifacts";
 import { CodeLine, CodeView, MatchText, RichText, baseName, dirName, useDismiss, useRowWindow, useSearchInputFocus, widest, type CodeChrome } from "../shared/parts";
 import { LookRoot, PaletteLayer, openPalette, openSettings, useLook } from "./v11-palette";
 import { ProjectSettingsPanel } from "./v11-project-settings";
@@ -533,6 +534,7 @@ function Message({ message, model, face }: { message: ChatMessage; model: string
             {message.blocks.map((block, index) => (
                 <Block key={index} block={block} id={`${message.id}-${index}`} />
             ))}
+            {message.artifacts?.map((id) => <ArtifactCard key={id} id={id} />)}
             {times ? (
                 <p className="flex items-center gap-2 text-[11.5px] tabular-nums" style={{ color: p.mute }}>
                     <AgentFace seed={face} />

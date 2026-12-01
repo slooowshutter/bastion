@@ -101,6 +101,20 @@ impl Engine {
     pub(crate) fn vault_value(&self, key_id: &str) -> Option<Secret> {
         value_of(self.paths(), key_id)
     }
+
+    /// The value of the owner's key named `name`, case folded: the voice
+    /// agent of part 23 reads "Azure Speech" (CONTRACTS-23.md 1.2). None when
+    /// there is no such key or the file cannot be read.
+    pub(crate) fn vault_value_named(&self, name: &str) -> Option<Secret> {
+        let _one = lock();
+        let vault = read(self.paths()).ok()?;
+        let folded = name.to_lowercase();
+        vault
+            .keys
+            .into_iter()
+            .find(|key| is_owners(key) && key.name.to_lowercase() == folded)
+            .map(|key| key.value)
+    }
 }
 
 /// `work` off the async threads.
@@ -276,6 +290,11 @@ fn row(key_id: &str, name: &str, use_: &str, value: Option<(&Secret, i64)>, buil
 
 /// The masked text of a value (2.2): `DOTS` alone when it has fewer than
 /// 16 characters, else its first 4 characters, `DOTS`, and its last 4.
+/// `masked` of a text, for the keys of part 23 (CONTRACTS-23.md 1.2).
+pub(crate) fn masked_text(value: &str) -> String {
+    masked(&Secret::new(value.to_string()))
+}
+
 fn masked(value: &Secret) -> String {
     let chars: Vec<char> = value.expose().chars().collect();
     match chars.len() {
