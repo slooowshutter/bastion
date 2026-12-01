@@ -207,6 +207,9 @@ enum ChatCommand {
         /// Default: the first claude account of the organization, else "a".
         #[arg(long)]
         account: Option<String>,
+        /// The ID of an entry of the agent registry, for example "codex" or "antigravity". Default: "claude".
+        #[arg(long)]
+        agent: Option<String>,
     },
     /// Sends a prompt and prints its ID.
     Send {
@@ -1058,14 +1061,19 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 );
             }
         }
-        ChatCommand::New { workspace, model, account } => {
+        ChatCommand::New {
+            workspace,
+            model,
+            account,
+            agent,
+        } => {
             let workspace = tool::pick(&snapshot.workspaces, |w| &w.workspace_id, &workspace, "workspace")?;
             let body = Body::CreateChat(pb::CreateChat {
                 workspace_id: workspace.workspace_id.clone(),
                 account: account.unwrap_or_default(),
                 model: model.unwrap_or_default(),
                 effort: String::new(),
-                agent: String::new(),
+                agent: agent.unwrap_or_default(),
             });
             match tool::command(&mut client, body).await? {
                 Outcome::Chat(chat) => println!("{}", chat.chat_id),

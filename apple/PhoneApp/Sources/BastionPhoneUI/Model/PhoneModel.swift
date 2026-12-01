@@ -373,11 +373,6 @@ public final class PhoneModel {
     /// The terminal on screen, from `watchTerminal` until `unwatchTerminal`.
     private(set) var terminal: PhoneTerminalModel?
 
-    /// The blocks that the chat screen made last from the chat on screen
-    /// while it was current (`PhoneRoot.chatValues`): it shows them, and
-    /// makes none, while the chat catches up. Emptied at each watch.
-    @ObservationIgnored var shownBlocks: [PhoneChatEntry] = []
-
     /// Card A725. The hosts that sent something this build does not know
     /// (CONTRACTS-7.md 2.6): each shows the banner "Bastion on <host> is newer
     /// than this app." until the owner closes it (`closeNewerBanner`).
@@ -1292,7 +1287,6 @@ extension PhoneModel {
             return
         }
         chat = ChatModel(chatID: chatID, connection: link.connection)
-        shownBlocks = []
         chatRecordID = recordID
         chatQueue = link.queue
         chatWatchNumber += 1
@@ -1323,7 +1317,6 @@ extension PhoneModel {
             chatFacts[chat.chatID] = facts
         }
         chat = nil
-        shownBlocks = []
         chatRecordID = nil
         chatQueue = nil
         chatWatchNumber += 1

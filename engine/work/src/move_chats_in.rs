@@ -518,7 +518,7 @@ fn said_already(folder: &Path) -> Result<bool, EngineError> {
             continue;
         }
         let note: Value = serde_json::from_slice(&record.payload).unwrap_or(Value::Null);
-        match note["bastion"].as_str() {
+        match bastion_agent::notes::kind(&note) {
             Some("notice") if note["text"].as_str() == Some(NEW_SESSION) => said = true,
             Some("process") => said = false,
             _ => {}

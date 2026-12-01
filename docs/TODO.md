@@ -670,6 +670,8 @@ Asked by the owner on 11 Nov, note 31. Idea only, no build. Written in full so t
 
 A general chat with Chief on the user dashboard is a later idea (section 68). Idea only, not started.
 
+Driving the app by voice on the Mac ("show me this"), with views of every list like Notion's databases and a screen made on demand, is section 107 (30 Nov). Idea only, not started.
+
 #### 5.8.1 What others do (checked on 11 Nov, mostly blogs, not vendor docs)
 
 | Who | What they have | What it tells us |
@@ -8035,6 +8037,7 @@ Version 1 has no Chief (73): it only saves ideas and reads the dashboard. What t
 
 Asked again by voice on 22 Nov at 13:57, and saved by the voice agent as two ideas: "Chief: main agent on top of all workspace agents" ("create the chief, which is kind of like a main agent that is sitting, uh, on top of, like, all the workspace agents") and "Connect the voice agent to the Chief" ("we need to connect the voice agent to the chief"). Nothing new to design here: section 5 is Chief, and this section is the link.
 Ten things said in one talk, which Chief turns into a plan of tasks, queues and review steps that the owner changes by voice and starts with one yes, are section 93. Idea only, not started.
+"Show me this" by voice on the Mac, with the screen moving while the agent talks, is section 107 (30 Nov). It needs no Chief for reads. Idea only, not started.
 
 ### 74.4 The voice vendor: settled
 
@@ -10888,7 +10891,347 @@ Nothing else reaches the main chat. Several side chats can be open on one answer
 
 Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19.
 
-## 106. Still to do for this list
+## 107. Jarvis on the Mac: say "show me" and the app shows it, views of every list like Notion's databases, and a screen made on demand (30 Nov)
+
+Asked by the owner on 30 Nov, in a chat (note jv-1 in `notes/2026-11-30-owner-notes-jarvis.md`). In the owner's words:
+
+> When I'm on my computer, I should be able to control the app just like Jarvis, with Iron Man, where I can just talk and be like, okay, show me this, show me that [...] show me this page, show me this thing, show me the other workspace. And then we can just get the knowledge from my workspace. Maybe we can have views, you know, similar to Notion databases, with some Kanban board, calendars, tables, all those views inside the app. And then we can just tell the voice agent, okay, show me this and show me that, like what's the status for this, what's the status for that. And then it can just generate UI on demand.
+
+Idea only, no build. Not started. Not in PLAN.md.
+
+**What the owner asked, in three parts.**
+
+1. **Drive the app by voice, on the Mac.** "Show me this page", "show me the other workspace": the app goes there while the agent talks.
+2. **Views of the data, like Notion's databases.** The workspaces, chats, PRs, ideas and to-dos as a table, a board, a calendar, and the other layouts.
+3. **A screen made on demand.** "What's the status of this?" The agent answers out loud and puts the answer on the screen, as a view it builds for the question.
+
+**What exists today (30 Nov).** The voice agent runs on the iPhone only, through charlot (74.6, `engine/work/src/talk.rs`). Since 30 Nov charlot runs Bastion's own voice agent in place of ElevenLabs: Azure Speech hears and speaks, Claude Code with Haiku 5.5 thinks (part 23, `CONTRACTS-23.md`, PR #166). Its tools read and save, but none of them moves a screen: `save_idea`, `find_ideas`, `workspaces_status`, `save_feedback`, `web_search`, `list_todos`, `read_todo`, `add_todo`, `change_todo` (`talk_tools.rs`). The Mac app has no voice. It has the Sidebar, Home and the Notion layout (part 22), but no board, calendar or saved view. Section 5.2 plans a board of workspaces, 82.7 plans visuals made as data, and 94 plans web panels made by an agent.
+
+**The one idea that holds the three parts together: a view is data.** A view is a small JSON object: which list, which layout, which filter, sort and grouping, which fields. The owner makes one by hand, the agent makes one by voice, and both are drawn by the same SwiftUI code. So "show me the Bastion workspaces that wait on me, as a board by stage" is one call:
+
+```json
+{"collection": "workspaces", "layout": "board", "group": "stage",
+ "filter": {"project": "Bastion", "waits_on": "owner"}}
+```
+
+Navigation is the same call with no layout: `{"open": "workspace", "id": "..."}`. Nothing is drawn by a model and no code of the agent runs. This is how A2UI 1.0 works (107.1), and how 82.7 already plans its visuals.
+
+### 107.1 What the best do, and what we take
+
+Checked on 30 Nov, from the vendors' own pages where they exist.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Jarvis (Iron Man) | The bar the owner named: he talks, and the right thing is on the screen before the sentence ends. Jarvis speaks the short answer and shows the detail | Speak one or two sentences, show the rest. The screen moves while the agent talks, not after |
+| Notion database views ([help](https://www.notion.com/help/category/database-views/all), [dashboards, Mar 2026](https://alternativeto.net/news/2026/3/notion-introduces-dashboard-views-to-turn-any-database-into-a-customizable-control-center)) | One database, many views: Table, Board, Timeline, Calendar, List, Gallery, Chart, Feed, Map, Form, and since March 2026 Dashboards, which put several views on one page. Each view keeps its own filter, sort, grouping and shown fields. Notion Agent can build a dashboard | The model of views on one list, the layouts of 107.4, the dashboard as a page of views, and an agent that builds one |
+| A2UI 1.0 (Google, [Nov 2026](https://developers.googleblog.com/en/a2ui-1-0-generative-ui)) | The agent describes the screen as data, and each app draws it with its own components from a catalog it trusts. The agent can ask only for parts in the catalog. 1.0 adds calls both ways, so a picker can check a value on the spot. Renderers for the web, Flutter and Lynx, and inside MCP Apps | The catalog: the agent picks from our layouts and parts, the app draws them natively. Not the protocol itself: one app with one catalog does not need it (107.10) |
+| MCP Apps ([Jan 2026](https://blog.modelcontextprotocol.io/posts/2026-01-26-mcp-apps/)) | A tool declares an HTML page that the host shows in a sandboxed frame. In Claude, ChatGPT, VS Code, Cursor. Claude's own generative UI runs on it (one source) | Only as the rare fallback, through 94's panels, as 82.7 already says |
+| Gemini dynamic view ([Google Research, Nov 2025](https://research.google/blog/generative-ui-a-rich-custom-visual-interactive-user-experience-for-any-prompt/)) | Gemini writes the code of a new interactive page for each prompt. Google says it "can sometimes take a minute or more", with occasional mistakes | The warning: a page written as code is too slow for "show me", and looks like nothing else in the app. Data, not code |
+| Siri on macOS 27 ([MacRumors, Jun 2026](https://www.macrumors.com/2026/06/08/apple-unveils-siri-app/), [9to5Mac](https://9to5mac.com/2026/08/19/macos-27-new-siri-app-features/)) | Siri acts inside apps and sees what is on screen, through the App Intents that each app declares. A reviewer found it works only as far as apps adopt App Intents | Later: the same `show` as an App Intent, so "Siri, show my Bastion board" and Spotlight work too (107.9) |
+| GPT-Live in the ChatGPT desktop app (5.8.1) | A voice in front steers several Codex agents behind it | Shape B of 5.8.2: the voice agent answers and shows by itself, and asks Chief for work |
+
+### 107.2 What "show me" covers
+
+Each line is a sentence the owner says, what the app does, and the call. The agent speaks at most two sentences; the screen carries the rest.
+
+| The owner says | The app shows | The agent says | The call |
+|---|---|---|---|
+| "Show me the other workspace" | The workspace before this one, like ⌘-Tab | "Back on FitFight login." | `show {open: "back"}` |
+| "Show me FitFight" | The project's page | Nothing, or its name | `show {open: "project"}` |
+| "Show me the Settings, the Vault" | That page of Settings | Nothing | `show {open: "settings", page: "vault"}` |
+| "What's the status of the login PR?" | The PR's card: checks, review, what is left (35) | "Checks green, one comment open. Ready once you answer it." | `query` then `show {open: "pr"}` |
+| "What's waiting on me?" | "Needs you" (30) | "Three things. The first is FitFight's PR." | `show {open: "needs_you"}` |
+| "Show all my workspaces as a board" | A board, one column for each stage (35) | "Twelve workspaces, four wait on you." | `show {collection: "workspaces", layout: "board", group: "stage"}` |
+| "What did I ship this week?" | A calendar of merged PRs by day | "Nine PRs merged, most on Thursday." | `show {collection: "prs", layout: "calendar", date: "merged_at", filter: {state: "merged"}}` |
+| "Which account is almost out?" | The usage chart of 36 and 37 | "Account B, 88% of its week. It resets Tuesday." | `show {collection: "usage", layout: "chart"}` |
+| "My ideas about voice" | Ideas (19), searched | "Six ideas, the last from Thursday." | `show {collection: "ideas", layout: "list", search: "voice"}` |
+| "Open the second one" | The second item on screen | Nothing | `show {open: "item", index: 2}` |
+| "Group it by project" / "Only Bastion" | The same view, changed | Nothing | `show` with the view changed |
+| "Keep this view" | The view saved under a name the agent proposes | "Saved as 'Waiting on me'." | `save_view` |
+| "Go back" / "Close that" | Back, or the view closes | Nothing | `show {open: "back"}` / `show {close: true}` |
+
+**"This" and "that" work** because the agent knows what is on the screen. With each turn the app sends what it shows: the page, the open item, the view, and the visible items in order. With the own voice agent of part 23 this is one more line in Haiku's context; with ElevenLabs it was a "contextual update". Jev reads the same list (107.6).
+
+### 107.3 The lists the views read
+
+A view reads one list. Each list is something the engine already has. The fields are the ones a view can filter, sort, group or place on a date. A list appears when its part is built, not before.
+
+| List | Where it comes from | Fields for a view |
+|---|---|---|
+| Workspaces | The engine's own table | Project, stage and who it waits on (35), branch, PR, checks, machine, last activity, created |
+| Chats | The engine's own table | Workspace, agent, model, state, waits on the owner, tokens, last message |
+| PRs | GitHub, through the engine (82.6) | Project, state, checks, review, opened at, merged at |
+| Needs you | Section 30 | Kind (test, decision, task), workspace, waited since |
+| Ideas | Section 19, table `idea` | State, source (voice, typed, shared), created |
+| To-dos | Each project's `docs/TODO.md` (`talk_todos.rs`) | Project, section, date in the title |
+| Talks | The talks of the voice agent (74.6) | Started, length, ideas saved |
+| Usage | Sections 36 and 37 | Account, agent, workspace, day, tokens, dollars, % of the week |
+| Machines | Section 78 | Machine, CPU, memory, what runs |
+
+### 107.4 The layouts
+
+| Layout | What it is for | Taken from Notion |
+|---|---|---|
+| Table | Every field, sortable columns | Table |
+| Board | Cards in columns by one field: workspaces by stage, PRs by state. Read only in version 1 (107.10) | Board |
+| List | One line each, for the voice "show me my ideas" | List |
+| Calendar | Items by day on a month or a week: merged PRs, talks, habits that run (15) | Calendar |
+| Timeline | Bars from start to end: workspaces from created to merged | Timeline |
+| Gallery | Cards with a picture: screenshots of pages to test (30.4), the visuals of 82.7 | Gallery |
+| Chart | Bars, lines, a donut, from the numbers of a list: usage, tokens, PRs per day | Chart |
+| Dashboard | Several views on one page, each in a tile | Dashboards (Mar 2026) |
+
+**A view made on demand adds the parts of 82.7:** a number in a tile, a short text, a diagram, steps, before and after. With the eight layouts, that is the whole catalog. The engine checks every view against its schema and refuses one that does not match, with the reason, so the agent fixes its call.
+
+### 107.5 How a talk on the Mac works
+
+- **The Mac gets the voice agent.** The same agent as the iPhone's, with the same talks, kept on the 14 (74.6). Charlot runs the talk (part 23); the Mac is only mic, speaker and screen, like the phone.
+- **Starting a talk.** Hold a key to talk (right ⌥ by default, a setting), or click the mic in the window's toolbar. A double press opens a conversation that stays open until the owner says "thanks" or stays quiet for 30 seconds. No wake word in version 1 (107.10).
+- **Where the screen moves.** `show` acts on the device that started the talk. The talk already carries its device, so the engine sends the call to that app, and the app answers "shown" or the reason it could not. On the iPhone the same call opens the same view, drawn for the small screen.
+- **Two new tools, one changed.**
+
+  | Tool | What it does | Runs on |
+  |---|---|---|
+  | `show(view)` | Opens a page, an item, or a view from 107.3 and 107.4 | The app that started the talk |
+  | `query(view)` | Reads the rows of a view as short text, for the agent to answer from | The host |
+  | `save_view(name)` | Saves the view on screen, in the Sidebar | The host |
+  | `workspaces_status` | Stays, for the iPhone with the screen locked | The host |
+
+  The catalog (the lists, their fields, the layouts) goes in the agent's prompt, so the agent needs no tool to learn it.
+- **The model is the slow part.** Haiku through Claude Code gives its first sentence 1.07 s after it starts (median, 27 Nov), and the voice bench heard the first sound 2.66 s after the owner stopped. A `show` that waits for Haiku moves the screen as late as that. Jev can pick the screen in a fraction of that time (107.6). Once the call is made, the view is drawn by plain code from the engine's data: no model call, no wait.
+- **Questions that need thinking** ("why were my builds slow this week?") go to a Claude Code run on the host, as `web_search` does today, and later to Chief (74.3). The agent says "On it", the owner keeps talking, and the view opens when the answer comes, as a dashboard of 107.4.
+- **Live, not a picture.** A view is a question, not a copy of the answer. The engine pushes each change, as it does for the app's own screens, so a board moves when a PR is merged.
+
+### 107.6 Jev for the fast part, and the research still to do
+
+Added by the owner on 30 Nov (note jv-2): more research is needed, and Jev may do the fast part, because the model behind the voice can be slow to answer and Jev is very fast.
+
+**Jev in one line.** A decision model from TypeSafe AI ("System One", Sep 2026), described in full in section 86.1 (held by the workspace `jev-router-model-auto`, not merged). It writes no text. It answers typed questions, each with a confidence: `choice` (one option of a list), `score`, `noul` (yes or no) and `box`. Several questions go in one call and are answered in parallel. It is called through OpenRouter's Decisions API (`typesafe/jev-1.14`), with no TypeSafe account.
+
+**Measured on 30 Nov,** on the first step only: 156 spoken sentences (plain, French, and 34 hard ones with rambles and self-corrections), two questions in one call: the intent (show, request, question, chat) and which of 20 pages. Two runs each, through OpenRouter. The bench and its raw data are in `prague-v1/.context/router-bench/`, not in the repo.
+
+| Model | Right | Median | 95th percentile | For 1,000 calls |
+|---|---|---|---|---|
+| Jev 1.14 | 97.4% | 180 ms | 239 ms | $0.044 |
+| The best other decision models (Perplexity Decider 1.2, Liquid D1.2 Ultra) | 100% | 261 to 271 ms | 311 to 525 ms | $0.014 to $0.023 |
+| Claude Haiku 5.5, as an LLM | 100% | 859 ms | 1,155 ms | $0.093 |
+
+So a decision model picks the page 3 to 5 times faster than Haiku. Jev is the fastest, and two others were right every time for 80 ms more. Which one to keep is research item 1.
+
+**What Jev would decide, while Haiku talks.** Every field of a view is a closed list (107.3, 107.4), so a view is a set of `choice` questions. The ones that do not depend on each other go in one call; the detail comes in a next call (107.6.1):
+
+| Question to Jev | Kind | Options |
+|---|---|---|
+| Is this a "show me"? | `noul` | |
+| Which page, or which list? | `choice` | The pages of the app, the lists of 107.3, the saved views |
+| Which item? | `choice` | The workspaces, projects and PRs by name, and the items on screen ("the second one") |
+| Which layout? Grouped by what? Filtered on what? | `choice` | The layouts of 107.4, the fields of the list |
+
+- **The split.** Jev moves the screen. Haiku only speaks, and corrects the screen when it disagrees. Plain code turns Jev's answers into the view's JSON: "Jev judges, code acts", as the pi router of 86.1 does.
+- **A low confidence goes to Haiku.** Under a threshold (to set in the test), Jev's answer is dropped and Haiku's `show` decides, as in 107.5.
+- **Earlier still.** Azure Speech gives the words while the owner is still talking. Jev on those partial words could move the screen before he stops. To test: a wrong early screen may be worse than a late right one.
+- **The pause.** Jev's `noul` may also answer "is he done talking?" faster than the Haiku call of 27 Nov (18 of 20 right, a decision in 1.0 to 1.2 s).
+- **The cost of privacy.** The words leave charlot for TypeSafe's servers in the United States, with no zero-retention option (86.1). Only the sentence and the names of the options go, never a chat or a file.
+
+**Research still to do, before any design is final.**
+
+1. **The decision model, measured from charlot.** The first step is measured (the table above, from the 16). Still to do: the same from charlot, the next steps of 107.6.1 (which workspace among about 20 names, which chat), Jev against the two models that were right every time, and the confidence threshold.
+2. **Flat or step by step.** The same sentences with one call that holds every leaf (pages, workspaces, chats) against two or three steps (107.6.1): the time and the right answers.
+3. **Jev against Haiku and a local model.** The same sentences through Haiku's `show`, and through a small local model on charlot (74.7). Jev wins only if it is faster and as right.
+4. **Partial words.** How early Azure Speech's partial words are good enough for Jev, and how often an early screen is wrong.
+5. **What others do for voice that drives an app,** in more depth than 107.1: how Siri on macOS 27 picks an App Intent and how fast, how Notion Agent builds a dashboard, A2UI 1.0's catalogs and its calls both ways, and how ChatGPT's voice steers its desktop app.
+6. **The Mac's audio.** Echo cancellation when the Mac speaks on its speakers, not headphones, so the agent does not hear itself.
+
+#### 107.6.1 Step by step: the category first, then the detail (30 Nov)
+
+Asked by the owner on 30 Nov (note jv-3): "Do we give all the context of every single workspace and conversation inside it? You know, maybe you can do kind of like a discovery tool where it goes like maybe in one, and then it goes in another one."
+
+**Yes, and it is the better way.** Jev never gets what a workspace or a chat contains. At each step it gets the sentence, what is on screen, and only the names of the next level, with one short line each. Plain code owns the map of the app; Jev only picks a branch at each fork.
+
+**The map.** Each place lists what is under it, built by the engine from its own data:
+
+| Step | The options Jev sees | About how many |
+|---|---|---|
+| 1. What and where | The intent (show, request, question, chat) and the place: the pages, the lists of 107.3, the saved views | 4, and about 25 |
+| 2. Which one | Only the items of the place picked in step 1. A workspace is one line: its name, project, branch, last PR title and stage. Or the tabs of Settings, or the titles of the ideas | About 20 workspaces |
+| 3. Inside it | Only what is in the item picked: the chats of that workspace by title, its terminals, its PR | A few to 20 |
+
+**One sentence, step by step.** "Show me the payments chat in FitFight":
+
+1. Call 1: intent `show`, place "a workspace".
+2. Call 2: the 20 workspace lines → "FitFight payments". The window opens the workspace now.
+3. Call 3: that workspace's chats → "Stripe webhook". The chat opens.
+
+Three steps at Jev's median are about 0.6 s, under Haiku's 0.86 s for one answer. The walk stops when the sentence asks for no more: "show me FitFight" ends at step 2.
+
+**Why not everything in one call.**
+
+- **Size.** Jev's fast mode ends at about 32,000 bytes of text. Past that, it runs in a long-context mode that is slower and less accurate (OpenRouter's Jev page). Every chat of every workspace is far more; the names of one level are about 2 KB.
+- **Right answers.** A choice among 20 workspace names should be easier than among hundreds of mixed pages, workspaces and chats. Research item 2 checks it.
+- **Privacy.** Only names leave charlot, never what a chat says.
+
+**When it is not sure.** Jev gives a probability for each option.
+
+- One option clearly ahead: the window moves.
+- Two close, for example FitFight login and FitFight payments: both show side by side, and the agent asks "Login or payments?". The answer is one more call, with those two options only.
+- Nothing good at step 1: Haiku decides, as in 107.5.
+
+**Faster still, to test.** Step 2 can start at the same time as step 1, on a guess: the place most sentences go to (the workspaces), or the one on screen. When step 1 agrees, step 2's answer is already there; when it does not, it is dropped. A call costs about $0.00004, so a wasted guess costs nothing that matters.
+
+**What stays with Haiku.** Jev picks among names that exist. It does not write a filter from free words ("PRs merged since Thursday") or answer "why". Those stay with Haiku (107.5) or Chief (74.3).
+
+#### 107.6.2 The demo, and what it measured (30 Nov)
+
+Asked by the owner on 30 Nov (note jv-4): "let's do it make me the full demo". Built in testing-ui at `/jarvis` (`npm run jarvis`, README "Jarvis"), not in the app. Its routes spend the owner's OpenRouter and Azure credit, so they listen on 127.0.0.1 only and answer only to their own page. It has the whole of 107: the Mac window with its Sidebar, the eight layouts of 107.4 drawn from a view's JSON, saved views, a workspace with its chats, terminals, changes and checks, a page made on demand, the ears and the voice of part 23 (Azure Speech) with "hold right ⌥" and a conversation mode, and a panel that shows every step with its choice, its confidence and its time. The data is made up, dated from today.
+
+**The test of 107.11, typed, from Home, Jev 1.14, bar at 70%:**
+
+| Way | Right | Median time to the screen | Handed to Haiku |
+|---|---|---|---|
+| Steps (107.6.1) | 16 of 16 | 549 ms | 2 |
+| One call, 145 places | 15 of 16 | 249 ms | 4 |
+
+- **One call is twice as fast for a place,** and as right: a page, a workspace, a chat inside it. It misses filters: "the FitFight workspaces on a board" lost "FitFight", because one call has no question for it.
+- **Steps are needed for a view:** the list, then the layout, then the grouping and the filters asked together (7 questions in one call). 3 calls of about 180 ms each.
+- **So the next design is both:** one call for the place, and a second call for the filters only when the place is a list. To build and measure.
+- **Haiku saves the unsure ones,** at about 1 s: "the settings copy chat in Strava" (the word "settings" pulls toward the Settings page), "what's waiting on me", "group it by project".
+- **By voice, end to end** (a spoken clip as the mic): the screen moved 571 ms after Azure gave the words, and the spoken answer started at 2.2 s. The answer is the slow part now: Haiku's line (about 1 s) and Azure's voice (about 0.7 s).
+- **Cost:** a step is about $0.00005; a turn with Haiku's line about $0.0004.
+
+### 107.7 Saved views
+
+- **Where they show:** in the Sidebar under "Views" (part 22), in the order the owner drags them. A view of one project shows inside that project.
+- **Made by hand too.** A "New view" button opens the same view with menus for the list, the layout, the filter, the sort and the grouping, as in Notion. What the owner sets by hand and what he says give the same JSON.
+- **Kept on the 14,** in a table `view` (name, the view's JSON, project or none, made by voice or by hand, created), with a migration taken at build time. Never in the app (the owner's rule of 27 Nov).
+- **A view made by voice and not saved** stays in the back history of the window, so "go back" finds it.
+
+### 107.8 Safety
+
+- `show`, `query` and `save_view` only read, or save a view. Every action by voice ("merge it", "tell FitFight to fix this") stays with 74.3 and Chief, with the spoken yes of 5.8.3.
+- The Mac speaks out loud. A view never shows a secret: the Vault's values stay hidden, and every text passes through the masking of logs (`logs::redact`).
+- The mic shows macOS's orange dot while open. The conversation mode closes when the Mac locks.
+
+### 107.9 What comes after version 1
+
+- **Siri and Spotlight.** `show` as an App Intent: "Siri, show my Bastion board" and Spotlight work with no new tool (107.1).
+- **The board changes things.** Drag a card to another column, and the stage changes, as 5.2 plans for the board of workspaces.
+- **Chief makes dashboards.** "Make me a morning page": Chief builds a dashboard from several views and saves it (5, 15).
+- **Views in 94's panels.** A panel can ask for a view by its JSON, so a person's own screen reuses our layouts.
+
+### 107.10 Left out, and why
+
+- **A wake word ("Hey Bastion") that listens all the time.** False starts in calls and meetings, the mic always on, and battery on the 16. Hold a key and the conversation mode first. Add it if the owner misses it after a week.
+- **A screen written as code by the model** (Gemini's dynamic view). Up to a minute per screen, code of the agent running in the app, and a look that is not the app's. The catalog of 107.4 instead, with 94's panels as the rare fallback.
+- **The A2UI protocol itself.** It is for an agent that draws in apps it does not know. Here one app draws its own catalog, so our small JSON does the same with nothing to follow. Take it if a view must show in another app (Claude, ChatGPT).
+- **Map, Form and Feed.** No list has places. A form is the "ask the owner" of 56.4 and 82. A feed is the PR feed of section 8.
+- **Editing in a view in version 1.** Read only first, so a misheard word changes nothing.
+
+### 107.11 First test, before any code
+
+In testing-ui (the web reference), with no change to the engine: the voice agent with one tool `show`, and the board, the list, the calendar and the chart drawn in React from testing-ui's sample data. The owner says the 13 sentences of 107.2, in his own words, each two times.
+
+- **Pass:** the right screen 24 times out of 26 or better, and the screen moves within 1.5 s of the end of his sentence.
+- **Two brains, same sentences:** Haiku's `show` and Jev's choices (107.6), each timed from the end of the sentence to the screen. Keep Jev if it is faster and right as often.
+- **Also learn:** which sentences he says that 107.2 does not have. They become the next lines of the table.
+
+### 107.12 Open questions, each with a proposal
+
+1. The Mac first, or the Mac and the iPhone together? **Proposal:** the Mac first, as he asked ("when I'm on my computer"). The views are drawn in BastionKit, so the iPhone gets them with little more work.
+2. How does a talk start on the Mac? **Proposal:** hold right ⌥, a double press for the conversation mode, no wake word (107.10).
+3. One voice agent for the Mac and the iPhone, or two? **Proposal:** one, with one list of talks on the 14. `show` acts only where there is a screen.
+4. Saved views for one project, or for all? **Proposal:** both, as 94's panels: in a project, or for every project.
+5. Does a view made by voice stay after the talk? **Proposal:** in the back history only, until he says "keep this".
+6. Can the board move a workspace to another stage in version 1? **Proposal:** no, read only (107.10). Dragging comes with 5.2's board.
+7. Jev for picking the screen, with the owner's words sent to TypeSafe? **Proposal:** yes in the first test, then keep it only if the research of 107.6 says it is faster and as right.
+
+### 107.13 What it points at
+
+5.2 (the board), 5.8 and 5.8.3 (voice for Chief, answers made for the ear), 8, 14, 15, 19, 30, 30.4, 35, 36, 37, 56.4, 73, 74.3, 74.6, 74.7, 78, 82, 82.6, 82.7, 83, 86 and 86.1 (Jev, not merged), 94, part 22 (`CONTRACTS-22.md`, the Sidebar and the Notion layout) and part 23 (`CONTRACTS-23.md`, the own voice agent, PR #166).
+
+## 112. More agents: Antigravity for Gemini 4 Neon, Grok Build (once Cursor), xAI's `grok`, Pi, and every harness, model and provider after them (1 Dec)
+
+Asked by the owner on 1 Dec, by voice (`notes/2026-12-01-owner-notes-more-agents.md`, ma-1 and ma-2):
+
+> we need to build the neon thing toway with antigravity [...] we need to start working with a Grok build. And, uh, Antigravity for Google Neon. You can do Antigravity today. The goal is that you just add to do the things that we're going to do, implement more harness or models or providers or whatever.
+
+**What the owner wants.** One list of every agent, model and provider that Bastion should run, in order. Antigravity comes first, today, so that he can use Gemini 4 Neon in Bastion tonight.
+
+**The one fact that makes this cheap.** Every agent below speaks ACP, the Agent Client Protocol. Bastion already runs any ACP agent: "Add an agent" in the Agents sheet (CONTRACTS-5.md 18.4), kind ACP, and its command. The engine does the handshake, the model and effort pickers (from the agent's config options), approvals, interrupt, resume and the hub (CONTRACTS-5.md 7 to 9). So a new agent costs no code to try. Code is only for what the first live chat shows broken, and for a built-in entry with its install and login lines.
+
+### 112.1 What each one is (checked 1 Dec)
+
+| Agent | What it is | How Bastion runs it | Order |
+|---|---|---|---|
+| **Antigravity** (`agy`), for **Gemini 4 Neon** | Google's agent platform: desktop app, CLI and SDK. It replaced Gemini CLI for subscribers on 18 June. Gemini 4 Neon came out 18 Nov: #1 on the Artificial Analysis Coding Agent Index (58.6), $3 and $15 per million tokens, 1M context, just behind Opus 5.5 on Terminal-bench 4.1. Neon needs Google AI Pro or Ultra, or a Gemini API key | `agy acp`: official, ACP version 1, sends `authMethods`, loads and resumes sessions, a model picker and a thinking level picker | **1. Today (112.2)** |
+| **Grok Build**, once **Cursor** | SpaceX bought Cursor (closed in August). This week the Cursor desktop app became Grok Build; @Cursor in Slack and GitHub becomes @Build on 7 Dec. Its CLI is still `agent` (old name `cursor-agent`), and it still runs models of Anthropic, Google and others | `agent acp`: official. Modes agent, plan and ask. Approvals by `session/request_permission`. No usage report (no context meter) and no `session/list` yet. Installed on the 16 (`~/.local/bin/agent`), not on the 14 | **2. Next (112.3)** |
+| **xAI's `grok`** (the first "Grok Build") | xAI's own terminal agent in Rust, open source (Apache-2.0), on Grok 4.6 by default, up to 8 subagents | ACP, in Zed's registry. The command (`grok agent stdio`) is in one blog only: to check | 3. When asked |
+| **Pi** (pi.dev, Mario Zechner) | A minimal harness: 4 tools, a prompt under 1,000 tokens, no MCP, no subagents, no plan mode, **no approvals**. Everything else is a TypeScript extension that the owner writes or installs | Community adapter `npx pi-acp` (Zed's registry) | 4. Not now (112.5) |
+| **Cursor SDK** (`@cursor/sdk`, `cursor-sdk`) | A TypeScript and Python library around the same agent, in beta since 29 April | Not needed: `agent acp` gives Bastion the same agent | Not now |
+| **Neon through OpenCode** | OpenCode's Google provider with a Gemini API key, paid per token | Works today with no code: OpenCode is built in | Fallback of 112.2 |
+
+### 112.2 Antigravity today: the plan
+
+The goal: Gemini 4 Neon in a Bastion chat on the 14, from the Mac and the iPhone, tonight.
+
+| Step | Who | What | Time |
+|---|---|---|---|
+| 1 | Assistant | Install `agy` on the 14: `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (to `~/.local/bin/agy`, beside `claude`; else `agent_paths.antigravity` of 3.4 names it) | 5 min |
+| 2 | Owner | Log in once on the 14: a Bastion terminal there, `agy acp --login`, open the link on any device, paste the code back. The login goes to the Keychain of the 14, where Claude Code's already works | 2 min |
+| 3 | Assistant | Add the entry on the 14 with no code: name "Antigravity", kind ACP, command `agy acp` (Agents sheet, 18.4) | 2 min |
+| 4 | Assistant | A live check in a test workspace of the 14: the model list shows Neon and the effort list its levels; a prompt; an edit card and a command card; interrupt; a restart of the engine and a resume; one tool of the hub; a picture. Every line is in the journal: the good ones become recordings | 45 min |
+| 5 | Assistant | Fix only what step 4 shows broken, with a test from its recording. Likely: the login hint (`login_hint` is always empty today, so the login tab says nothing useful), and any frame of `agy` that the ACP decoder reads as `raw` | 0 to 3 h |
+| 6 | Assistant | Make it built in, so every host has it: a fourth row in `BUILT_IN` (`engine/store/src/agents.rs`) and in `AgentKinds` (Swift) with its install line; `open_agent_login` types `agy acp --login`; CONTRACTS-5.md 3.2, 3.5 and 18.6 get one row each, and test `e56_` its fourth built-in ID (an amendment of the lead) | 1 h |
+| 7 | Assistant, after the owner's yes | Full gate, PR to `develop`, merge, `develop` to `main`: release `vN` and TestFlight build by themselves. The 14 installs `vN` by hand while the repo is private; the Mac app by `deploy/build-app.sh` | 1 h |
+
+Steps 1 to 4 already give Neon in Bastion, with no code. Steps 5 to 7 make it right for every host.
+
+**The terms (read 1 Dec on antigravity.google/terms, section 6).** Allowed: "running the unmodified Antigravity harness through its supported interfaces", "such as wrapping it with a third-party UI (e.g., via agent client protocol)". Not allowed: using it "directly within third-party software [...] outside the official Antigravity runtime", or as "a raw model proxy for an external agent loop". A maintainer added on 12 Nov (issue #1493 of `google-antigravity/antigravity-cli`): a custom ACP UI is fine when a human drives the session; prompts that a third-party harness generates, on a personal login, are not, "even for a personal, single-account, non-commercial setup". So, on the owner's Google login, an Antigravity chat is driven by the owner only: Chief, habits and other agents do not send it prompts. For automation: a Gemini API key, which the FAQ names for that case.
+
+### 112.3 Grok Build (the CLI that was Cursor's): next
+
+1. Install on the 14: `curl https://cursor.com/install -fsS | bash`, then `agent login`.
+2. The same steps 3 to 7 as 112.2, with the command `agent acp`.
+3. To check in the live chat: that the model list holds the models of every vendor that the owner's plan has, and how the modes agent, plan and ask show (a config option of its own, or nothing).
+4. Watch the name: SpaceX may rename the CLI to `grok` or `build`. The entry's command is one field to change.
+
+### 112.4 xAI's `grok`: when asked
+
+The same path as 112.3 with its own command, once the ACP command is read in xAI's docs. It needs a SuperGrok or X Premium Plus plan, or an xAI API key.
+
+### 112.5 Pi, and why not now
+
+| | Pi | OpenCode |
+|---|---|---|
+| The idea | The smallest agent that works; the owner builds the rest | A full product, like Claude Code, open source, any model |
+| Built in | 4 tools (read, write, edit, bash) | Plan and Build agents, subagents, MCP, LSP, approvals, a server with a TUI, a desktop app and a web client |
+| Context | Under 1,000 tokens of prompt and tools: the owner sees all that the model sees | A larger prompt and many tools |
+| Approvals | None by design | Yes (Bastion sets `ask`, 7.1) |
+| Extending | TypeScript extensions, hot reload, a package list on pi.dev | Plugins and config |
+| Logins | Subscriptions by `/login` (Claude, ChatGPT, Copilot and more) and API keys | 75+ providers by API key, and its own gateway |
+| Who picks it | People who want to own their harness and keep the context small, or build their own bot on it | People who want it to work out of the box, with any model |
+
+The choice is mostly the idea and the features, not a better model: the same model runs in both. A harness does change results, but no head-to-head benchmark of the two was found.
+
+**For Bastion, not now.** OpenCode already fills "any model". In a Bastion chat, Pi would show no approval card (it asks for nothing), and `pi-acp` does not pass MCP servers to Pi, so the hub's tools would be missing. Its subscription logins also run into the same terms as 112.2, from the other side.
+
+### 112.6 Rules for every new agent
+
+1. **Try it first as a plain ACP entry**, with no code (112.2 steps 1 to 4).
+2. **Built in only when the owner uses it daily.** A built-in entry has an install line, a login line, a tested version and recordings.
+3. **Read the terms of the plan** before a subscription login runs in Bastion, and say in the agent's row who may send it prompts: the owner only, or also Chief and habits.
+4. **One row of the TODO list per agent**, in 112.1, with its order.
+
+### 112.7 Open questions, each with a proposal
+
+1. **Which login for Antigravity.** Proposal: the owner's Google AI Pro or Ultra plan for chats that he types; a Gemini API key later for Chief and habits.
+2. **Built in today, or added by hand first.** Proposal: by hand for the live check (steps 1 to 4), built in with the fixes in the same PR (steps 5 and 6).
+3. **The default model of an Antigravity chat.** Proposal: none set by Bastion; the agent's own default, which is Neon on a plan that has it.
+
+### 112.8 Status
+
+112.2 built and deployed on 1 Dec (commit c7da624e on the 14, branch `seoul/google-neon-grok-pi`): `agy` 1.5.21 installed on the 14, Antigravity the fourth built-in agent, "Log in…" types `agy acp --login`, `bastion chat new --agent`. Checked live on the 14 with no login: the handshake answers ACP 1 with resume and pictures, and a chat says "Antigravity is not logged in." with its Log in button. Still to check once the owner is logged in: a turn, the model and effort lists, approvals, interrupt, resume, the hub. The rest is idea only, not in PLAN.md. 112 points at 1, 4, 20, 22, 103 and CONTRACTS-5.md 3, 7, 13, 14, 15 and 18. 107 to 111 are held by other workspaces, so it took 112.
+
+## 108. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -10926,3 +11269,5 @@ Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 
 - Idea added 22 Nov, agreed and built 22 to 23 Nov (part 12, PR #129): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6.
 - Idea added 25 Nov, idea only and not started: 33.1, an adversarial review of every workspace by the other vendor, by the same model with an attacker's prompt, or both, in a fresh context, with proof for each finding, three rounds, then "Needs you". It reopens decision 3 of 52.6 and proposes "observe" by default for 2 weeks, then the score decides per project. Not in PLAN.md. A subsection of 33, so no new number. 33.1 points at 7.2, 8, 20, 23, 30, 49 C, 52, 52.1, 52.3, 52.4, 96, 99 and 101.3. One sentence after the table of 52.6 points at 33.1.
 - Idea added 30 Nov, idea only and not started: 103.3.1, security profiles that Bastion proposes, Security review and Attacker, each recommending the vendor's security model where the account has access (OpenAI's Daybreak Blue and Red with GPT-6 Cyber, Anthropic's Cyber Verification Program), with a fallback said on the chip, targets named in the profile, and the account pinned. Not in PLAN.md. A subsection of 103, so no new number. Two rows in the table of 103.3 and one sentence in 33.1, point 2, point at it.
+- Idea added 30 Nov, idea only and not started: 107, Jarvis on the Mac: the voice agent drives the app ("show me the other workspace"), every list of the engine gets views like Notion's databases (table, board, list, calendar, timeline, gallery, chart, dashboard), and the agent makes a view on demand as JSON from that catalog, drawn by SwiftUI. Not in PLAN.md. 106 was this list, and no workspace or branch holds 107 (scanned on 30 Nov), so it took 107. 107 points at 5.2, 5.8, 5.8.3, 8, 14, 15, 19, 30, 30.4, 35, 36, 37, 56.4, 73, 74.3, 74.6, 78, 82, 82.6, 82.7, 83 and 94, and at CONTRACTS-22.md. One sentence in 5.8 and one in 74.3 point at 107. "Still to do for this list" moved from 106 to 108. The same day, 107.6 added Jev (86.1) for the fast choice of the screen, and the research still to do (note jv-2); then the bench of 30 Nov and 107.6.1, the choice made step by step, the category first and then the detail (note jv-3). Then 107.6.2, the demo at testing-ui `/jarvis` and its measures (note jv-4).
+- Idea added 1 Dec, from the owner's voice messages ma-1 and ma-2: 112, more agents. Antigravity for Gemini 4 Neon is planned and built the same day (112.2); Grok Build, the CLI that was Cursor's, comes next (112.3); xAI's `grok` when asked; Pi not now (112.5). Not in PLAN.md. 107 to 111 are held by other workspaces (auckland-v2, jarvis-voice-control-app, openrouter-api-analyze, prague-v1, valencia, workspaces-overflowing), so it took 112. "Still to do for this list" is at 108, where 107 moved it.

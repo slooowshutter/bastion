@@ -308,8 +308,10 @@ extension ChatController {
         let changedNow = behind ? follows.behind.insert(key).inserted : follows.behind.remove(key) != nil
         guard changedNow else { return false }
         if follows.chats[key] != nil { return true }
-        guard !behind, let slot = slots[chatID], slot.chat.hostID == hostID else { return false }
-        slot.rowsAreStale = true
+        // A chat with a pane that is current again: all of it, in one draw.
+        // Its events left its rows stale while it replayed (`replays`).
+        guard !behind, let slot = slots[chatID], slot.chat.hostID == hostID, slot.model != nil else { return false }
+        if windowIsKey() { markSeen(slot.chat) }
         return true
     }
 

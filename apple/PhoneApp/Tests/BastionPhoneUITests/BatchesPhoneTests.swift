@@ -284,8 +284,12 @@ private func batchesOneByOne(_ reset: BNSessionReset, _ events: [BNAgentEvent]) 
     #expect(model.chatCatchingUp && model.chat?.state.hasOlder == true, "behind, with older events")
 
     // The screen asks nothing, and the model sends nothing, while it catches up.
-    let values = try #require(PhoneRoot.chatValues(of: model, workspaceID: "ws-1"))
-    #expect(values.catchingUp && values.hasOlder)
+    // The screen draws the chat of before its replay (#169's `drawnState`):
+    // none for a new watch, so it shows no older page either. The rule of
+    // `ChatScreen.loadOlder` is tested with one anyway.
+    var values = try #require(PhoneRoot.chatValues(of: model, workspaceID: "ws-1"))
+    #expect(values.catchingUp && !values.hasOlder)
+    values.hasOlder = true
     let asked = BatchesCount()
     var actions = ChatActions.none
     actions.loadOlder = { asked.count += 1 }

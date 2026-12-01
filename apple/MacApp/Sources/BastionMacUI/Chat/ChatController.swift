@@ -371,7 +371,7 @@ public final class ChatController {
         for slot in slots.values { markSeen(slot.chat) }
     }
 
-    private func markSeen(_ chat: ShownChat) {
+    func markSeen(_ chat: ShownChat) {
         let newest = max(record(of: chat)?.lastSeq ?? 0, state(of: chat.chatID)?.lastSeq ?? 0)
         guard newest > seenSeq(chat.chatID) else { return }
         seen[chat.chatID] = newest
@@ -558,10 +558,13 @@ public final class ChatController {
         let kept = keptNotices(of: shown.chatID)
         if list.keptNotices != kept { list.keptNotices = kept }
         let nested = nestedRuns(of: shown, state: state)
-        // The rows of a chat that catches up are made when it is current: its
-        // whole replay at once, scrolled to its end, and no older page asked
-        // for while a few rows show. The rest of the pane follows the state.
-        if !isBehind(shown), slot.rowsAreStale || nested != slot.nested {
+        // While its history replays (or before its first reset) the list
+        // keeps what it shows: no row one by one, and no words of an empty
+        // chat for a chat that is not empty.
+        let replaying = replays(slot)
+        let loading = slot.model != nil && (replaying || state.chat.chatID.isEmpty)
+        if list.isCatchingUp != loading { list.isCatchingUp = loading }
+        if !replaying, slot.rowsAreStale || nested != slot.nested {
             slot.rowsAreStale = false
             slot.nested = nested
             slot.rowsMade += 1
@@ -906,6 +909,15 @@ public final class ChatController {
     /// True while the stream of a chat with a pane catches up (card A966b).
     private func isBehind(_ chat: ShownChat) -> Bool {
         isBehind(ofChat: chat.chatID, onHost: chat.hostID)
+    }
+
+    /// The history of a chat with a pane still replays: its stream is
+    /// behind, and the events have not reached the number of its reset.
+    /// Its rows are not made until then (`renderPane`): the history lands
+    /// in one draw, not event by event.
+    func replays(_ slot: ChatPaneSlot) -> Bool {
+        guard let state = slot.model?.state else { return false }
+        return follows.behind.contains(ChatKey(hostID: slot.chat.hostID, chatID: slot.chat.chatID)) && state.lastSeq < state.chat.lastSeq
     }
 
     /// CONTRACTS-6.md 3.5: the files and the diff are read again at the

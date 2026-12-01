@@ -159,7 +159,9 @@ private func batchesWindow(_ chat: BNChat) throws -> (window: FixtureDock, slot:
         for start in stride(from: 0, to: replay.count, by: size) {
             let end = min(start + size, replay.count)
             window.chat.receive(Array(replay[start..<end]), from: Fixture.workHostID)
-            if end < replay.count {
+            // The rows are made once the last stored event is in (`replays`),
+            // or with the end of the replay: not before.
+            if end < replay.count - 1 {
                 #expect(slot.rowsMade == made, "nothing is drawn while the chat catches up (arrays of \(size))")
             }
         }
