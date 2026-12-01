@@ -10969,7 +10969,7 @@ The choice is mostly the idea and the features, not a better model: the same mod
 
 ### 112.8 Status
 
-112.2 planned on 1 Dec, to build the same day. The rest is idea only, not in PLAN.md. 112 points at 1, 4, 20, 22, 103 and CONTRACTS-5.md 3, 7, 13, 14, 15 and 18. 107 to 111 are held by other workspaces, so it took 112.
+112.2 built and deployed on 1 Dec (commit c7da624e on the 14, branch `seoul/google-neon-grok-pi`): `agy` 1.5.21 installed on the 14, Antigravity the fourth built-in agent, "Log in…" types `agy acp --login`, `bastion chat new --agent`. Checked live on the 14 with no login: the handshake answers ACP 1 with resume and pictures, and a chat says "Antigravity is not logged in." with its Log in button. Still to check once the owner is logged in: a turn, the model and effort lists, approvals, interrupt, resume, the hub. The rest is idea only, not in PLAN.md. 112 points at 1, 4, 20, 22, 103 and CONTRACTS-5.md 3, 7, 13, 14, 15 and 18. 107 to 111 are held by other workspaces, so it took 112.
 
 ## 106. Still to do for this list
 
