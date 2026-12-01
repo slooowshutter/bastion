@@ -4,13 +4,14 @@
 // ?v=p3 opens one design; ← → step between them; ?bare shows the phone alone (for screenshots).
 
 import { useEffect, useState } from "react";
-import { PhoneFrame } from "./kit";
+import { AppearanceContext, PhoneFrame } from "./kit";
 import { PhoneProvider } from "./state";
 import { designs } from "./variants";
 
 export default function Page() {
     const [index, setIndex] = useState<number | null>(null);
     const [bare, setBare] = useState(false);
+    const [mode, setMode] = useState<"light" | "dark">("light");
     // The phone is 898 points tall with its bezel: shrink it to fit a laptop window, never grow it.
     const [zoom, setZoom] = useState(1);
     // Opened on a phone: the design fills the screen, with no iPhone drawn around it.
@@ -31,7 +32,16 @@ export default function Page() {
         const found = designs.findIndex((d) => d.meta.id === params.get("v"));
         setIndex(found < 0 ? 0 : found);
         setBare(params.has("bare"));
+        setMode(params.get("mode") === "dark" ? "dark" : "light");
     }, []);
+
+    const flip = () => {
+        const next = mode === "dark" ? "light" : "dark";
+        setMode(next);
+        const url = new URL(window.location.href);
+        url.searchParams.set("mode", next);
+        window.history.replaceState(null, "", url);
+    };
 
     const go = (next: number) => {
         const i = (next + designs.length) % designs.length;
@@ -46,19 +56,26 @@ export default function Page() {
             if (index === null || (e.target as HTMLElement).closest("input, textarea, [contenteditable]")) return;
             if (e.key === "ArrowRight") go(index + 1);
             if (e.key === "ArrowLeft") go(index - 1);
+            if (e.key === "d") flip();
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
     });
 
     if (index === null) return null;
-    const { meta, Design } = designs[index];
+    const { meta, Design: Raw } = designs[index];
+    const background = mode === "dark" ? meta.dark : meta.light;
+    const design = (
+        <AppearanceContext.Provider value={mode}>
+            <Raw />
+        </AppearanceContext.Provider>
+    );
     // A new provider for each design, so one design's archives do not leak into the next.
     const phone = (
         <PhoneProvider key={meta.id}>
             <div style={{ zoom: bare ? 1 : zoom }}>
-                <PhoneFrame tone={meta.tone} background={meta.background}>
-                    <Design />
+                <PhoneFrame tone={mode === "dark" ? "light" : "dark"} background={background}>
+                    {design}
                 </PhoneFrame>
             </div>
         </PhoneProvider>
@@ -66,10 +83,10 @@ export default function Page() {
 
     if (onPhone && !bare)
         return (
-            <div className="fixed inset-0 overflow-hidden overscroll-none" style={{ background: meta.background ?? "#000" }}>
+            <div className="fixed inset-0 overflow-hidden overscroll-none" style={{ background }}>
                 <div data-phone-screen className="relative overflow-hidden" style={{ zoom: onPhone.zoom, width: 402, height: onPhone.height, fontFamily: "var(--font-system)" }}>
                     <PhoneProvider key={meta.id}>
-                        <Design />
+                        {design}
                     </PhoneProvider>
                     {/* The switcher sits where the drawn status bar would be: every design keeps that band free. */}
                     <div className="absolute inset-x-0 top-[12px] z-[200] flex justify-center">
@@ -82,6 +99,9 @@ export default function Page() {
                             </span>
                             <button onClick={() => go(index + 1)} className="flex h-[36px] w-[40px] items-center justify-center text-[20px]" aria-label="Next design">
                                 ›
+                            </button>
+                            <button onClick={flip} className="flex h-[36px] w-[44px] items-center justify-center border-l border-white/15 text-[15px]" aria-label="Light or dark">
+                                {mode === "dark" ? "☀︎" : "☾"}
                             </button>
                         </div>
                     </div>
@@ -96,8 +116,8 @@ export default function Page() {
             <aside className="flex max-h-full w-[340px] shrink-0 flex-col gap-7 overflow-y-auto py-2">
                 <div>
                     <div className="text-[12px] font-medium uppercase tracking-[0.14em] text-white/40">Pitwall for iPhone</div>
-                    <h1 className="mt-2 text-[28px] font-semibold tracking-[-0.02em]">Five directions</h1>
-                    <p className="mt-2 text-[14px] leading-[1.5] text-white/55">The same workspaces, chats and approvals in each. Everything is live: swipe, tap, send, approve.</p>
+                    <h1 className="mt-2 text-[28px] font-semibold tracking-[-0.02em]">The Drawer, five ways</h1>
+                    <p className="mt-2 text-[14px] leading-[1.5] text-white/55">Five takes on the Drawer design, each in light and dark. Everything is live: swipe, tap, send, approve, merge.</p>
                 </div>
                 <nav className="flex flex-col gap-1">
                     {designs.map((d, i) => (
@@ -127,7 +147,16 @@ export default function Page() {
                         </ul>
                     )}
                 </div>
-                <div className="text-[12px] text-white/30">← → to switch designs</div>
+                <div className="flex items-center justify-between">
+                    <div className="flex rounded-full bg-white/[0.07] p-1 text-[13px]">
+                        {(["light", "dark"] as const).map((m) => (
+                            <button key={m} onClick={() => m !== mode && flip()} className={`rounded-full px-4 py-1.5 capitalize ${m === mode ? "bg-white text-black" : "text-white/60"}`}>
+                                {m}
+                            </button>
+                        ))}
+                    </div>
+                    <div className="text-[12px] text-white/30">← → designs · D light/dark</div>
+                </div>
             </aside>
             {phone}
         </div>

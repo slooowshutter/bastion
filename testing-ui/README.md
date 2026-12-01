@@ -99,8 +99,8 @@ Every workspace, agent and Mac on one page, built from affectUI's blocks (`compo
 
 ## The phone (`/phone`)
 
-Five designs of the iPhone app, each a different way to move through it (an inbox, a Claude-style drawer, a dashboard deck, messaging threads, a pit wall with a bottom sheet). The same workspaces, chats and approvals as the app's sample (`apple/PhoneApp/.../SamplePhoneData.swift`), plus what the app lacks: the Dashboard, archive by swipe with undo, a better way to switch chats than the tab row.
+The iPhone app redesigned around the Drawer (Claude-style) design the owner picked on 28 Nov, in five takes, each in light and dark: D1 Claude (the reference), D2 Home (opens on Home with the usage), D3 Stages (the way to main organizes everything), D4 Rail (a rail of projects, as in Slack), D5 Command (one search that is also a command bar). No tab bar: Dashboard, Needs you, Ideas (Talks, Asks, Build it), Machines and Settings live in the drawer. Each design shows how a workspace becomes a pull request and is merged (`stage` in `data.ts`).
 
-- `/phone` shows one design in an iPhone with what it is about; ← → or the list switch. `?v=p3` opens one, `&bare` shows the phone alone.
-- `app/phone/data.ts` the fake world, `state.tsx` what the owner does (archive, approve, send…), shared by all five, `kit.tsx` the phone frame and the swipe row. `variants/p1-…p5-…tsx` one design per file.
-- `node scripts/phone-shot.mjs p2 [steps.json]`: screenshots in `shots/phone/` (needs the dev server; `PORT` if not 41150).
+- `/phone` shows one design in an iPhone with what it is about; ← → or the list switch, D or the switch flips light and dark. `?v=d3&mode=dark` opens one, `&bare` shows the phone alone. On a phone the design fills the screen, with a small switcher on top.
+- `app/phone/data.ts` the fake world (from `SamplePhoneData.swift` on develop), `state.tsx` what the owner does (archive, approve, send, create PR, merge, ideas, Build it), shared by all five, `kit.tsx` the phone frame, the swipe row and `useDark`. `variants/d1-…d5-…tsx` one design per file; `base-drawer.tsx.txt` the first Drawer, their common start.
+- `node scripts/phone-shot.mjs d2 [steps.json]` (`MODE=dark` for dark): screenshots in `shots/phone/` (needs the dev server; `PORT` if not 41150).

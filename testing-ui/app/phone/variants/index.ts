@@ -1,9 +1,10 @@
-// The five designs of the phone app. Each file exports its `meta` and the design as its default.
-import P1, { meta as m1 } from "./p1-inbox";
-import P2, { meta as m2 } from "./p2-drawer";
-import P3, { meta as m3 } from "./p3-deck";
-import P4, { meta as m4 } from "./p4-threads";
-import P5, { meta as m5 } from "./p5-sheet";
+// The designs of the phone app: five takes on the Drawer (Claude-style) design. Each file exports its `meta` and the
+// design as its default. `base-drawer.tsx.txt` is the first Drawer design, kept as the shared starting point.
+import D1, { meta as m1 } from "./d1-claude";
+import D2, { meta as m2 } from "./d2-home";
+import D3, { meta as m3 } from "./d3-stages";
+import D4, { meta as m4 } from "./d4-rail";
+import D5, { meta as m5 } from "./d5-command";
 
 export type PhoneMeta = {
     id: string;
@@ -14,16 +15,15 @@ export type PhoneMeta = {
     idea: string;
     /** What to try on it, one gesture or tap per line. */
     tryThis: string[];
-    /** The status bar's ink on this design's first screen. */
-    tone?: "light" | "dark";
-    /** The color behind the screen. */
-    background?: string;
+    /** The color behind the screen in light mode, and in dark mode. */
+    light: string;
+    dark: string;
 };
 
 export const designs: { meta: PhoneMeta; Design: () => React.ReactNode }[] = [
-    { meta: m1, Design: P1 },
-    { meta: m2, Design: P2 },
-    { meta: m3, Design: P3 },
-    { meta: m4, Design: P4 },
-    { meta: m5, Design: P5 },
+    { meta: m1, Design: D1 },
+    { meta: m2, Design: D2 },
+    { meta: m3, Design: D3 },
+    { meta: m4, Design: D4 },
+    { meta: m5, Design: D5 },
 ];

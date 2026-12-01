@@ -3,8 +3,12 @@
 // What every design of /phone shares: the iPhone around it, a row that swipes, and the text marks.
 
 import { animate, motion, useMotionValue, useTransform, type MotionValue, type PanInfo } from "framer-motion";
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { parseRich } from "./data";
+
+/** Light or dark, picked on the page (as the iPhone's own setting would be). Every design draws both. */
+export const AppearanceContext = createContext<"light" | "dark">("light");
+export const useDark = () => useContext(AppearanceContext) === "dark";
 
 /** iPhone 17 Pro, in points. The designs keep `SAFE_TOP` and `SAFE_BOTTOM` free, as the real phone does. */
 export const SCREEN = { width: 402, height: 874 };
