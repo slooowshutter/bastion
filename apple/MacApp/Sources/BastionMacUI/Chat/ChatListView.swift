@@ -408,6 +408,13 @@ public final class ChatListView: NSView {
         }
     }
 
+    /// The history of the chat replays, or its stream has not answered yet:
+    /// with no row, the list shows nothing rather than the words of an
+    /// empty chat.
+    public var isCatchingUp = false {
+        didSet { if isCatchingUp != oldValue { updateEmptyVisibility() } }
+    }
+
     /// Card A951. The values of the Appearance page whose chat text size the
     /// rows take, at its change, never at each draw. A test gives values of
     /// its own.
@@ -483,6 +490,25 @@ public final class ChatListView: NSView {
     private var keptDirty: Set<String> = []
     private var currentWidth: CGFloat = 0
     private var displayLink: CADisplayLink?
+    /// A part that opens or closes: the rows that grow or shrink, frame by
+    /// frame. The table's own animation slides rows while the scroll jumps;
+    /// this one moves the heights, so the scroll and the rows stay together.
+    private struct Toggle {
+        var heights: [String: (from: CGFloat, to: CGFloat)] = [:]
+        /// Rows that close keep their open view until the end: it is cut
+        /// from the bottom, as a curtain.
+        var closing: Set<String> = []
+        var start: CFTimeInterval = 0
+        var phase: CGFloat = 0
+
+        func height(_ id: String) -> CGFloat? {
+            heights[id].map { $0.from + ($0.to - $0.from) * phase }
+        }
+    }
+    private var toggle: Toggle?
+    private var toggleLink: CADisplayLink?
+    /// The owner clicked a part open or closed since the last `applyPending`.
+    private var clickedToggle = false
     /// Card A939. What `settings` said at its last change: read here, never at each draw.
     private var look: RowLook
     /// The rows that stay are drawn again at the next `applyPending`: `look` changed.
@@ -653,12 +679,19 @@ public final class ChatListView: NSView {
         let anchor = currentAnchor()
 
         var change = ChatListChange()
+        /// The rows of a part that the owner opened or closed in this pass.
+        var toggleIDs = Set<String>()
+        var fadeIn = false
+        let clicked = clickedToggle
+        clickedToggle = false
 
         if !didReload, !newRows.isEmpty {
             didReload = true
             tableRows = newRows
             table.reloadData()
             change.inserted = newRows.map(\.id)
+            // The rows of a chat that opens come all at once, in a fade.
+            fadeIn = window != nil && Motion.moves
         } else if !didReload {
             tableRows = []
         } else {
@@ -680,7 +713,8 @@ public final class ChatListView: NSView {
             if startDirty {
                 for row in newRows { if case .working(let working) = row, working.start?.done == false { reloadIDs.insert(row.id) } }
             }
-            for key in expandDirty { reloadIDs.formUnion(affectedIDs(for: key, in: newRows)) }
+            for key in expandDirty { toggleIDs.formUnion(affectedIDs(for: key, in: newRows).filter { oldIndex[$0] != nil }) }
+            reloadIDs.formUnion(toggleIDs)
             if hostDirty {
                 for row in newRows {
                     switch row {
@@ -704,8 +738,12 @@ public final class ChatListView: NSView {
                     }
                 }
             }
+            var valueChanged = Set<String>()
             for row in newRows {
-                if let oldI = oldIndex[row.id], oldRows[oldI] != row { reloadIDs.insert(row.id) }
+                if let oldI = oldIndex[row.id], oldRows[oldI] != row {
+                    reloadIDs.insert(row.id)
+                    valueChanged.insert(row.id)
+                }
                 if case .notice(let notice) = row, !notice.action.isEmpty, noticeDirty || keptDirty.contains(row.id) {
                     reloadIDs.insert(row.id)
                 }
@@ -713,12 +751,17 @@ public final class ChatListView: NSView {
 
             var reload = IndexSet()
             if !reloadIDs.isEmpty {
+                // A part that opens or closes grows or shrinks from the height on the screen.
+                var onScreen: [String: CGFloat] = [:]
+                for id in toggleIDs { onScreen[id] = toggle?.height(id) ?? heightCache[cacheKey(id)] }
                 for (i, row) in newRows.enumerated() where reloadIDs.contains(row.id) { reload.insert(i) }
                 // The heights at this width and size are the only ones kept (a new one empties the cache).
                 for id in reloadIDs { heightCache.removeValue(forKey: cacheKey(id)) }
+                if !toggleIDs.isEmpty { reload = startToggle(reload, from: onScreen, changed: valueChanged, clicked: clicked) }
                 if !reload.isEmpty {
                     table.reloadData(forRowIndexes: reload, columnIndexes: IndexSet(integer: 0))
-                    table.noteHeightOfRows(withIndexesChanged: reload)
+                    clipToggledRows()
+                    noteHeights(reload)
                 }
             }
             drawIDs.subtract(reloadIDs)
@@ -745,7 +788,9 @@ public final class ChatListView: NSView {
         updateEmptyVisibility()
         layoutSubtreeIfNeeded()
 
-        if wasAtBottom {
+        // A part that the owner opened or closed stays under the pointer:
+        // the list does not go to the end for it.
+        if wasAtBottom && toggleIDs.isEmpty {
             scrollToBottomStable()
         } else if let anchor {
             restoreAnchor(anchor)
@@ -757,6 +802,123 @@ public final class ChatListView: NSView {
         _ = measureVisibleRows()
         maybeLoadOlder()
         if !change.inserted.isEmpty { onRowsApplied?(tableRows) }
+        // On the layer only: the view is whole at once (a picture taken now has every row).
+        if fadeIn, let layer = scroll.layer {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = Theme.Chat.fadeInDuration
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(fade, forKey: "fadeIn")
+        }
+    }
+
+    // MARK: - A part that opens or closes
+
+    /// An action of a row, for the owner. A part that the owner opens or
+    /// closes with the mouse moves at the next `applyPending`; one that
+    /// code opens changes at once.
+    private func send(_ action: ChatListAction) {
+        // The click being handled now, in this list's window: `currentEvent`
+        // keeps the last event long after it was handled.
+        if case .toggle = action, let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseUp,
+            event.window === window, ProcessInfo.processInfo.systemUptime - event.timestamp < 1
+        {
+            clickedToggle = true
+        }
+        onAction?(action)
+    }
+
+    /// The rows of `reload` that a part opened or closed in start to grow or
+    /// shrink from `from`, their heights on the screen; a part still moving
+    /// goes on from where it is. Returns the rows to make again now: a row
+    /// that only closes keeps its open view until the end. With no motion
+    /// (the owner's choice, no window, or a part opened by code, not by a
+    /// click) the heights change at once.
+    private func startToggle(_ reload: IndexSet, from: [String: CGFloat], changed: Set<String>, clicked: Bool) -> IndexSet {
+        guard clicked, Motion.moves, window != nil else {
+            endToggle()
+            return reload
+        }
+        var next = Toggle(start: CACurrentMediaTime())
+        if let running = toggle {
+            for (id, height) in running.heights { next.heights[id] = (running.height(id) ?? height.to, height.to) }
+            next.closing = running.closing
+        }
+        var now = reload
+        for index in reload {
+            let row = tableRows[index]
+            guard let old = from[row.id] else { continue }
+            let to = height(of: row)
+            heightCache[cacheKey(row.id)] = to
+            next.closing.remove(row.id)
+            guard abs(to - old) >= 1 else {
+                next.heights[row.id] = nil
+                continue
+            }
+            next.heights[row.id] = (old, to)
+            if to < old, !changed.contains(row.id) {
+                next.closing.insert(row.id)
+                now.remove(index)
+            }
+        }
+        guard !next.heights.isEmpty else {
+            endToggle()
+            return now
+        }
+        toggle = next
+        if toggleLink == nil {
+            let link = displayLink(target: self, selector: #selector(toggleTick))
+            link.add(to: .main, forMode: .common)
+            toggleLink = link
+        }
+        return now
+    }
+
+    @objc private func toggleTick() {
+        guard var running = toggle else { return endToggle() }
+        let t = min(1, CGFloat((CACurrentMediaTime() - running.start) / Theme.Chat.toggleDuration))
+        // Eased out: fast at the click, soft at the end.
+        running.phase = 1 - pow(1 - t, 3)
+        toggle = running
+        clipToggledRows()
+        noteHeights(toggleRows(running))
+        if t >= 1 { endToggle() }
+    }
+
+    /// Ends the part that moves: its rows take their heights, and a row that
+    /// closed takes its closed view.
+    private func endToggle() {
+        toggleLink?.invalidate()
+        toggleLink = nil
+        guard let done = toggle else { return }
+        toggle = nil
+        let rows = toggleRows(done)
+        let closed = IndexSet(rows.filter { done.closing.contains(tableRows[$0].id) })
+        if !closed.isEmpty { table.reloadData(forRowIndexes: closed, columnIndexes: IndexSet(integer: 0)) }
+        noteHeights(rows)
+        for index in rows { table.view(atColumn: 0, row: index, makeIfNecessary: false)?.clipsToBounds = false }
+    }
+
+    private func toggleRows(_ running: Toggle) -> IndexSet {
+        IndexSet(tableRows.indices.filter { running.heights[tableRows[$0].id] != nil })
+    }
+
+    /// A row that moves cuts its view at its height: an open view in a row
+    /// that grows or shrinks would draw over the rows under it.
+    private func clipToggledRows() {
+        guard let toggle else { return }
+        for index in toggleRows(toggle) { table.view(atColumn: 0, row: index, makeIfNecessary: false)?.clipsToBounds = true }
+    }
+
+    /// Heights change at once. The table would slide its rows for 0.2 s by
+    /// itself while the scroll jumps to the end: rows that wobble.
+    private func noteHeights(_ rows: IndexSet) {
+        guard !rows.isEmpty else { return }
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration = 0
+        table.noteHeightOfRows(withIndexesChanged: rows)
+        NSAnimationContext.endGrouping()
     }
 
     /// True when the end of the content is at most
@@ -829,6 +991,7 @@ public final class ChatListView: NSView {
         super.viewDidMoveToWindow()
         guard window != nil else {
             invalidateFrame()
+            endToggle()
             return
         }
         if hasPendingWork { scheduleFrame() }
@@ -850,10 +1013,11 @@ public final class ChatListView: NSView {
         currentWidth = width
         column.width = width
         table.frame.size.width = width
+        endToggle()
         heightCache.removeAll()
         guard !tableRows.isEmpty else { return }
         let wasAtBottom = isAtBottom
-        table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableRows.count))
+        noteHeights(IndexSet(integersIn: 0..<tableRows.count))
         let visible = table.rows(in: table.visibleRect)
         if visible.location != NSNotFound, visible.length > 0 {
             let range = visible.location..<(visible.location + visible.length)
@@ -916,7 +1080,7 @@ public final class ChatListView: NSView {
             }
         }
         guard !changed.isEmpty else { return false }
-        table.noteHeightOfRows(withIndexesChanged: changed)
+        noteHeights(changed)
         return true
     }
 
@@ -1071,8 +1235,9 @@ public final class ChatListView: NSView {
     // MARK: - The empty text
 
     private func updateEmptyVisibility() {
-        emptyLabel.isHidden = !tableRows.isEmpty
-        emptyTitleLabel.isHidden = !tableRows.isEmpty
+        let hidden = !tableRows.isEmpty || isCatchingUp
+        emptyLabel.isHidden = hidden
+        emptyTitleLabel.isHidden = hidden
     }
 
     private func layoutEmpty() {
@@ -1190,7 +1355,7 @@ public final class ChatListView: NSView {
             return ChatBlockViews.makeView(
                 for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason, chatSize: look.chatSize
             ) { [weak self] action in
-                self?.onAction?(action)
+                self?.send(action)
             }
         case .turnEnd(let turnEnd): return makeTurnEnd(turnEnd, width: width)
         case .notice(let notice):
@@ -1207,14 +1372,14 @@ public final class ChatListView: NSView {
             if let retry = working.retry {
                 // Card A1901: the retry line, in place of "Working".
                 let view = RetryLineView(retry: retry, open: currentExpanded.contains(retry.key), width: width)
-                view.onToggle = { [weak self] in self?.onAction?(.toggle(retry.key)) }
+                view.onToggle = { [weak self] in self?.send(.toggle(retry.key)) }
                 return view
             }
             guard let start = working.start else { return makeWorking(working) }
             return StartStepsView.make(
                 working, start: start, width: width, open: startIsOpen(working, start), expanded: currentExpanded, fullLog: logChat
             ) { [weak self] action in
-                self?.onAction?(action)
+                self?.send(action)
             }
         }
     }
@@ -2005,6 +2170,12 @@ extension ChatListView: NSTableViewDataSource, NSTableViewDelegate {
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard row >= 0, row < tableRows.count, currentWidth > 0 else { return 0 }
+        if let moving = toggle?.height(tableRows[row].id) { return moving }
+        return finalHeight(row)
+    }
+
+    /// The height of a row once nothing moves.
+    private func finalHeight(_ row: Int) -> CGFloat {
         let chatRow = tableRows[row]
         let key = cacheKey(chatRow.id)
         if let cached = heightCache[key] { return cached }
@@ -2018,7 +2189,8 @@ extension ChatListView: NSTableViewDataSource, NSTableViewDelegate {
         let chatRow = tableRows[row]
         let cell = ChatRowCell()
         cell.identifier = NSUserInterfaceItemIdentifier(ChatListID.row(chatRow.id))
-        let rowHeight = self.tableView(tableView, heightOfRow: row)
+        // A row that grows is made at its full height: it is cut while it moves.
+        let rowHeight = currentWidth > 0 ? finalHeight(row) : 0
         let gap = gapHeight(chatRow.gapAbove)
         let content = contentView(of: chatRow, width: contentWidth)
         cell.install(content, gap: gap, contentHeight: max(0, rowHeight - gap))
