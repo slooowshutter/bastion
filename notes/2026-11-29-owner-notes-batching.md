@@ -25,3 +25,13 @@ Answer given: a push to main builds TestFlight every time, and an engine release
 > go!
 
 Answer given: part 25 started on the branch `sun-valley-v1/part-25-mac-updates`, with every default of `tasks/part25.md` section 4. Three builders at once (S2501, A2501, A2502). Found on the way: FitFight's `fastlane/Fastfile` (`revoke_stale_certificates`) deletes every certificate of the team before each TestFlight archive, the Developer ID included if Apple allows it; its last such run was 2 Nov, before the Developer ID existed (27 Nov).
+
+## bt-4, 1 Dec 2026: the PRs
+
+> what's the status of this branch workspace?
+
+> ready to merge make pr commit and all?
+
+> it's talking a while what's up
+
+Answer given: part 25's trial release passed on GitHub (built, signed, notarized, stapled; three earlier tries got no Mac runner or failed on a duplicate certificate import, fixed). Develop had taken #169, which also holds a chat's rows until its replay is in; the batching branch was merged with it, keeping #169's hold and dropping its own copy. Two PRs to develop: the batching fix first, then part 25.
