@@ -8,13 +8,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Bookmark, Check, ChartScatter, ExternalLink, FileText, Presentation, Table2, Workflow, X, type LucideIcon } from "lucide-react";
+import { AppWindow, Bookmark, Check, ChartScatter, ExternalLink, FileText, Presentation, Table2, Workflow, X, type LucideIcon } from "lucide-react";
 import { say } from "../data-area/kit";
 import { Button, Tag, ease, n, stroke } from "../notion-layout/notion";
 import { useThemeLook } from "../variants/theme-explorer";
+import { KeysStage } from "./artifact-keys";
 import { workspaces } from "./data";
 
-export type ArtifactKind = "Chart" | "Diagram" | "Report" | "Slides" | "Table";
+export type ArtifactKind = "App" | "Chart" | "Diagram" | "Report" | "Slides" | "Table";
 
 export type Artifact = {
     id: string;
@@ -29,6 +30,8 @@ export type Artifact = {
     versions: number;
     /** Saved before this session, so the Saved list is not empty on a first visit. */
     saved: boolean;
+    /** Keys of the Vault the page names, to call an API through Bastion (TODO.md 109, shared/artifact-keys.tsx). */
+    keys?: string[];
 };
 
 export type ArchivedWorkspace = { id: string; title: string; repo: string; archived: string };
@@ -43,6 +46,7 @@ export const archivedWorkspaces: ArchivedWorkspace[] = [
 ];
 
 export const artifacts: Artifact[] = [
+    { id: "model-race", title: "Model race", kind: "App", src: "/artifacts/model-race.html", workspace: "tie-break", chat: "Tie-break rule", made: "Today at 2:40 PM", versions: 1, saved: false, keys: ["openrouter"] },
     { id: "tie-break", title: "Tie-break rule, before and after", kind: "Table", src: "/artifacts/tie-break.html", workspace: "tie-break", chat: "Tie-break rule", made: "Today at 2:15 PM", versions: 1, saved: false },
     { id: "api-latency", title: "Standings API, before and after the cache", kind: "Report", src: "/artifacts/api-latency.html", workspace: "scaleway", chat: "Cache the standings", made: "27 Nov", versions: 2, saved: true },
     { id: "schema", title: "Fight data, the tables", kind: "Diagram", src: "/artifacts/schema.html", workspace: "admin-charts", chat: "Read the tables", made: "25 Nov", versions: 1, saved: true },
@@ -63,7 +67,7 @@ export function placeOf(artifact: Artifact): { title: string; archived?: string 
     return { title: openById.get(artifact.workspace)?.title ?? artifact.workspace };
 }
 
-export const kindIcons: Record<ArtifactKind, LucideIcon> = { Chart: ChartScatter, Diagram: Workflow, Report: FileText, Slides: Presentation, Table: Table2 };
+export const kindIcons: Record<ArtifactKind, LucideIcon> = { App: AppWindow, Chart: ChartScatter, Diagram: Workflow, Report: FileText, Slides: Presentation, Table: Table2 };
 
 // What is saved, outside React, so the chat, the Dashboard and the viewer agree. Kept in localStorage.
 const KEY = "testing-ui.artifacts.saved";
@@ -212,6 +216,7 @@ export function ArtifactViewer({ artifact, onClose }: { artifact: Artifact | nul
 /** The page at full size, in the theme's colors. */
 function ViewerFrame({ artifact }: { artifact: Artifact }) {
     const src = useSchemeSrc(artifact);
+    if (artifact.keys?.length) return <KeysStage artifact={artifact} src={src} />;
     return <iframe src={src} title={artifact.title} sandbox="allow-scripts" className="size-full rounded-[12px] border-0" style={{ background: n.window, boxShadow: `0 0 0 1px ${n.line}, 0 30px 80px -40px rgba(0,0,0,0.6)` }} />;
 }
 
@@ -264,7 +269,7 @@ export function ArtifactCard({ id }: { id: string }) {
             </>
         );
     return (
-        <div data-demo="chat-artifact" className="w-full max-w-[560px] overflow-hidden rounded-[12px]" style={{ background: n.raised, boxShadow: `0 0 0 1px ${n.line}` }}>
+        <div data-demo="chat-artifact" data-artifact={artifact.id} className="w-full max-w-[560px] overflow-hidden rounded-[12px]" style={{ background: n.raised, boxShadow: `0 0 0 1px ${n.line}` }}>
             <button type="button" onClick={() => setOpen(true)} aria-label={`Open ${artifact.title}`} className="group block w-full outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--theme-accent)]">
                 <ArtifactThumb artifact={artifact} className="transition-opacity duration-150 group-hover:opacity-90" />
             </button>

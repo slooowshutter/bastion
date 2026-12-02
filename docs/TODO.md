@@ -11820,6 +11820,67 @@ A stand-in for the engine, about 120 lines of Node in `/tmp/q114` (not in the re
 
 Idea only, not started. Not in PLAN.md. Its hard parts were tried on 2 Dec, outside the repo (114.12).
 
+## 109. Artifacts that use a key of the Vault: a page can call OpenRouter for an app demo, and the key never enters the page (30 Nov)
+
+Asked by the owner on 30 Nov, in a chat (note vr-2 in `notes/2026-11-30-owner-notes-voice-router.md`), in the owner's words:
+
+> add in todo md pls also that those artefacts tgat tge agent will buid in bastion html pages could use api keys like openrouter her for app demo you konw should be able to reference them idk how though so prpose uis on testin ui pls /ui-variant-explorer make 5
+
+A demo in testing-ui, no engine change. Not in PLAN.md.
+
+**What the owner asked.** An artifact is an HTML page that an agent makes in a chat (the artifacts of testing-ui, PR #164). Some pages are app demos: a page that calls a model, a voice, an image API. Such a page should be able to use a key of the Vault, OpenRouter for example, by naming it. How is open, so five ways to show it, in testing-ui.
+
+**The answer: by name, never by value.** The page names the key, and Bastion makes the call with it.
+
+1. The page calls `bastion.api("openrouter", "/api/v1/chat/completions", body)`. The small library of section 94 has it (`bastion.js`).
+2. The page asks the app around it, by a message between windows. The page runs in a frame with scripts only: it reaches no other site, no storage of the app, no form.
+3. The first time a page names a key, the app asks the owner: allow, with a cap in dollars for each day, or not now.
+4. The engine adds the key and calls only the key's own host and paths: OpenRouter's key goes only to `openrouter.ai`, to the paths of chat. A page cannot send it anywhere else, even by mistake.
+5. The answer goes back to the page with what it cost. The app adds it to the page's spend of the day and stops at the cap.
+6. The owner sees, for each page and each key, the spend of the day and every call, and revokes with one click. The page asks again on its next call.
+
+**What the best do.** Checked on 30 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude, AI-powered artifacts ([Anthropic](https://claude.com/blog/claude-powered-artifacts), [support](https://support.claude.com/en/articles/9487310-what-are-artifacts-and-how-do-i-use-them)) | An artifact calls `window.claude.complete()`. It asks for permission the first time; the calls count against the plan of the person who runs it, not its maker | One call of a library, the ask on the first call, and the spend on the person who runs it |
+| Google AI Studio, Build apps ([docs](https://ai.google.dev/gemini-api/docs/aistudio-build-mode)) | The Gemini key is a server-side secret, never in the page; a shared app spends the maker's quota. A forum report says an export put the key into the bundle and cost a stranger $4,010 | A key that only the engine holds, and an export that carries nothing secret |
+| Deno Sandbox, Modal, Cloudflare ([Deno](https://docs.deno.com/sandbox/security/), [Modal](https://modal.com/docs/guide/sandbox-secret-injection), [Cloudflare](https://developers.cloudflare.com/changelog/post/2026-04-13-sandbox-outbound-workers-tls-auth/)) | The code sees a placeholder; the real key is put into a request only on its way out, and only to an allowed host | Each key tied to its own host and paths |
+| MCP Apps ([spec](https://modelcontextprotocol.io/extensions/apps/overview)) | The page runs in a sandboxed frame and asks the host for every tool call by message; the host can ask the user, and never gives the page the user's token | The ask by message, the host that decides |
+| Conductor artifacts | A page can call nothing at all | The other end: our pages can call, but only through Bastion |
+
+**The demo in testing-ui.** The last message of the Tie-break rule chat has "Model race": a page that sends one prompt to Haiku 5.5, GPT-6 Luna and DeepSeek V4.1 Flash at the same time and shows the first full answer. The calls are real: the dev server plays the engine (`app/api/artifact-keys`) with the OpenRouter key of the shell, and a race costs about $0.0001. Five ways to show the ask, the spend and the revoke, in the Designs tray as "Key UI":
+
+| Variant | The ask | The spend and the revoke |
+|---|---|---|
+| Info bar | A bar across the top of the page, as a browser asks for a permission | The same bar, one line: the meter, the spend and the calls, Revoke |
+| Sheet | A sheet over the dimmed page: what goes where, the cap, Allow | A key chip in the page's corner, with a list of the calls |
+| Inspector | A panel beside the page, its key card lit up | The same panel, always open: cap, meter, every call, Revoke |
+| Pill | A pill under the page grows into the ask | The pill shrinks to the meter and opens on a click |
+| Address bar | The page's address with a key button; the ask drops from it | The same button opens the key, the spend and Revoke |
+
+Show link: `http://localhost:4318/?show=artifact:model-race`, then Race.
+
+**Rules.**
+
+- **The key never enters the page,** nor its logs, nor an export. A page sent outside Bastion asks for the key and gets an error: "Open this page in Bastion to use your keys."
+- **One cap for each page and key, and one for all pages.** Proposed: $1 a day for a page, $5 a day for all pages together. Both are numbers of CONTRACTS.md.
+- **A key reaches only its host and its paths.** The table of hosts is the engine's, not the page's.
+- **Only the app can ask the engine, never the page itself.** A page that calls the engine directly, or another site open in the browser, is refused, so the ask and the cap cannot be skipped. The demo found this hole in its own first version: its dev server answered any page on localhost, including the artifact's frame. It now answers only the app's own page.
+- **Which keys in version 1: the ones that only cost money.** Model and voice providers (OpenRouter, OpenAI, Azure, ElevenLabs). Not GitHub, Vercel or Supabase: those change things, and wait for a read-only mode of their own (103).
+- **Every call is logged** with its page, key, path, cost and time, through the masking of logs (`logs::redact`).
+- **A page of another person** that the owner opens in his Bastion spends the owner's key only after the same ask, as Claude does.
+
+**Open questions, each with a proposal.**
+
+1. Ask on the first call, or when the page opens? **Proposal:** on the first call, so a page that never calls never asks, and the ask comes with something on screen that needs it.
+2. One yes for a page, or for its workspace? **Proposal:** for a page. A new version of the page keeps it; another page asks again.
+3. Where does the spend show outside the page? **Proposal:** on the row of the key in Settings, Vault ("Used by 3 pages, $0.42 this week"), and on Dashboard, Artifacts.
+4. Which of the five? **Proposal:** the owner picks after trying them. The Inspector shows the most, the Info bar is the quietest, and the Address bar works the same on the iPhone.
+5. Streaming answers (a chat that types as it comes)? **Proposal:** later. The engine can pass the stream through; version 1 waits for the full answer, so the cost is known before the page gets it.
+
+It points at 94 (the small library and the sandbox of a page), 103 (profiles, and keys that change things), the Vault (`CONTRACTS-18.md` sections 2 and 6.1) and the artifacts of PR #164.
+
 ## 108. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
@@ -11863,3 +11924,4 @@ Idea only, not started. Not in PLAN.md. Its hard parts were tried on 2 Dec, outs
 - Idea added 1 Dec, from the owner's messages lg-1 to lg-3, idea only and not started: 113, loops and graphs of agents, for every agent: what each harness does by itself (Claude Code's `/goal` and workflows, Codex's `/goal` and sub-agents, OpenCode, Antigravity, Grok Build), and one runner in the engine, a loop first and then a graph kept as data. Not in PLAN.md. 109 to 111 were held by other workspaces, so it took 113; Chief stays on top, the runner under it only keeps the order (lg-3). 113 points at 15, 23, 26, 30, 33, 37, 42, 83, 84, 86, 93, 96, 101 and 112. One sentence in 26.2 and one in 93.1 point at 113. "Still to do for this list" stays at 108.
 - Idea added 2 Dec, from the owner's three messages of the night of 1 to 2 Dec, idea only and not started: 114, a queue for each machine (browsers, test runs and builds wait for a slot, fairly across workspaces, with Normal, Low and Paused for each workspace), a log of every wait and run, the background agents made useful, and a wall of live agents like a guard with ten cameras, with the files that each one reads, writes and downloads. Not in PLAN.md. 113 is held by two workspaces (agent-loops-and-graphs, west-monroe), not merged, so it took 114. 114 points at 16, 17, 17.2, 17.6, 41, 41.5, 41.6, 41.7, 41.8, 42, 42.4, 42.4.1, 42.4.2, 42.5, 42.8, 78, 78.1, 78.3, 78.4, 78.5, 78.6, 78.8, 80 and 93. One sentence in 42.4.1 and one in 78.4 point at 114. "Still to do for this list" stays at 108. The same day, 114.12 tried its hard parts outside the repo (the pool with an unchanged script, the queue, the live picture of a headless page, a hook that rewrites a command, the background band), and 114.13 gave the order to build it.
 - Idea added 30 Nov, by voice, idea only and not started: 100.16 to 100.24, the map that teaches you your own app: zoom levels from the screen down to the file and line, in layers that can turn in 3D; the why of each part from the repo's notes, PRs and history, with where each answer comes from; each PR on the map before and after, with claims checked against the diff by another agent; the database on the map, with the rows a change updates, how a new column gets filled, and a flag for a duplicate column. Subsections of 100, so no new number: 107 and 108 are held by another workspace (auckland-v2). The owner's words are in `notes/2026-11-30-owner-notes-codebase-map.md`, cm-1 to cm-13. Thirty web prototypes on a made-up codebase, on Bastion and on BlendAI were built and then deleted (100.21, 100.23). Postponed by the owner on 2 Dec (100.24). Not in PLAN.md. 100.16 to 100.22 point at 8, 12, 13.4, 33.1, 44, 49 B1, 72.5, 72.9, 82.6, 82.7 and part 13. One sentence in 8, 12, 72.5 and 82.6 points at them.
+- Idea added 30 Nov, with a demo in testing-ui and no engine change: 109, artifacts that use a key of the Vault by its name: the page calls `bastion.api`, the owner allows it once with a cap in dollars for each day, the engine adds the key and calls only the key's host, and the page never sees the key; five ways to show it in testing-ui (Info bar, Sheet, Inspector, Pill, Address bar). Not in PLAN.md. 107 and 108 are held by the workspace `jarvis-voice-control-app` (Jarvis on the Mac, and this list), not merged yet, so it took 109. 109 points at 94, 103 and CONTRACTS-18.md sections 2 and 6.1.

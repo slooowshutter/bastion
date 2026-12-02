@@ -32,6 +32,7 @@ http://localhost:4318/?show=dashboard:machines/machines-history       a Dashboar
 http://localhost:4318/?show=data:postgres                             a page of the Data tab
 http://localhost:4318/?show=project:environment                       a tab inside the Settings tab of the dock (General, Scripts, Agent, Environment, Icon)
 http://localhost:4318/?show=project:project.check                     the Settings tab of the dock, that setting's row lit up
+http://localhost:4318/?show=artifact:model-race                       that artifact of the chat in front, open in its viewer
 ...&layout=notion or &layout=classic                                  first picks how the pages are built
 ```
 
@@ -47,6 +48,10 @@ An artifact is a page an agent makes in a chat: a chart, a diagram, a report, sl
 http://localhost:4318/?show=chat:chat-artifact                       the card in the chat in front, lit up
 http://localhost:4318/?show=dashboard:artifacts/artifacts-views      Dashboard → Artifacts, Saved and Archived lit up
 ```
+
+## An artifact that uses a key of the Vault (Model race)
+
+The last message of the Tie-break rule chat has "Model race", a page that races three models on a prompt through OpenRouter (docs/TODO.md 109). The page calls `bastion.api("openrouter", path, body)` (`public/artifacts/bastion.js`); the viewer asks the owner the first time, holds a cap in dollars for each day, and `app/api/artifact-keys` adds the key and calls only openrouter.ai, so the key never enters the page. Five ways to show the ask, the spend and the revoke, in the Designs tray as "Key UI": Info bar, Sheet, Inspector, Pill, Address bar (`app/shared/artifact-keys.tsx`). The calls are real and cost about $0.0001 a race.
 
 ## The Vault (Settings → Vault)
 

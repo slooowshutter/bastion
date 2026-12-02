@@ -10,6 +10,7 @@
 //   /?show=project:environment                   a tab inside the Settings tab of the dock (the project's settings)
 //   /?show=project:project.check                 the Settings tab of the dock, that setting's row lit up
 //   /?show=chat:chat-artifact                    the chat in front, its block with that data-demo lit up
+//   /?show=artifact:model-race                   that artifact of the chat in front, open in its viewer
 // &layout=notion or &layout=classic first picks how the pages are built.
 
 import { useEffect } from "react";
@@ -48,7 +49,7 @@ function lightUp(element: HTMLElement, around: boolean) {
     element.animate(frames, { duration: still ? 2400 : 3400, easing: "ease-in-out" });
 }
 
-async function show(link: string) {
+export async function show(link: string) {
     const at = link.indexOf(":");
     const place = at < 0 ? link : link.slice(0, at);
     const rest = at < 0 ? "" : link.slice(at + 1);
@@ -88,6 +89,13 @@ async function show(link: string) {
         window.setTimeout(() => lightUp(target, Boolean(setting)), 350);
         return;
     }
+    if (place === "artifact") {
+        const open = await until(() => document.querySelector<HTMLButtonElement>(`[data-artifact="${CSS.escape(rest)}"] button[aria-label^="Open"]`));
+        if (!open) throw new Error(`no artifact "${rest}" in the chat in front`);
+        open.scrollIntoView({ block: "center" });
+        open.click();
+        return;
+    }
     if (place === "chat") {
         const target = await until(() => document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(rest || "chat-artifact")}"]`));
         if (!target) throw new Error(`no block "${rest}" in the chat in front`);
@@ -98,7 +106,7 @@ async function show(link: string) {
     const [page, block] = rest.split("/");
     if (place === "dashboard") dock.openDashboard((page || undefined) as DashboardPageId | undefined);
     else if (place === "data") dock.openData(page);
-    else throw new Error(`no place is called "${place}": use settings, project, chat, dashboard or data`);
+    else throw new Error(`no place is called "${place}": use settings, project, chat, artifact, dashboard or data`);
     if (!block) return;
     const target = await until(() => document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(block)}"]`));
     if (!target) throw new Error(`no block "${block}" on ${place} ${page}`);
