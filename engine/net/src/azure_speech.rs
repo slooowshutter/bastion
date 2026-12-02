@@ -97,6 +97,13 @@ pub enum Heard {
     Lost(String),
 }
 
+/// One message of Azure that is used: a thing heard, or the end of the
+/// turn (`turn.end`), which a talk never waits for.
+enum Said {
+    Heard(Heard),
+    TurnEnd,
+}
+
 /// One open socket of speech to text.
 pub struct Ears {
     incoming: SplitStream<WebSocketStream<Io>>,
@@ -186,6 +193,23 @@ impl Ears {
     /// Cancel-safe.
     pub async fn next(&mut self) -> Heard {
         loop {
+            if let Said::Heard(heard) = self.said().await {
+                return heard;
+            }
+        }
+    }
+
+    /// Part 28: as `next`, or `None` at `turn.end`: after `finish`, Azure
+    /// sent every phrase of the audio. Cancel-safe.
+    pub async fn next_or_end(&mut self) -> Option<Heard> {
+        match self.said().await {
+            Said::Heard(heard) => Some(heard),
+            Said::TurnEnd => None,
+        }
+    }
+
+    async fn said(&mut self) -> Said {
+        loop {
             let (incoming, write_failed) = (&mut self.incoming, &mut self.write_failed);
             let frame = tokio::select! {
                 frame = incoming.next() => frame,
@@ -195,7 +219,7 @@ impl Ears {
                         None => std::future::pending().await,
                     }
                 } => match failed {
-                    Ok(cause) => return Heard::Lost(format!("a write failed: {cause}")),
+                    Ok(cause) => return Said::Heard(Heard::Lost(format!("a write failed: {cause}"))),
                     Err(_) => {
                         self.write_failed = None;
                         continue;
@@ -203,21 +227,28 @@ impl Ears {
                 },
             };
             let text = match frame {
-                None => return Heard::Lost("the socket ended with no close".to_string()),
-                Some(Err(error)) => return Heard::Lost(ws_cause(&error)),
+                None => return Said::Heard(Heard::Lost("the socket ended with no close".to_string())),
+                Some(Err(error)) => return Said::Heard(Heard::Lost(ws_cause(&error))),
                 Some(Ok(Message::Text(text))) => text.to_string(),
                 Some(Ok(Message::Close(close))) => {
                     let why = close
                         .map(|close| format!("{} {}", u16::from(close.code), close.reason))
                         .unwrap_or_default();
-                    return Heard::Lost(format!("Azure closed the ears: {why}"));
+                    return Said::Heard(Heard::Lost(format!("Azure closed the ears: {why}")));
                 }
                 Some(Ok(_)) => continue,
             };
-            if let Some(heard) = parse(&text) {
-                return heard;
+            if let Some(said) = parse_said(&text) {
+                return said;
             }
         }
+    }
+
+    /// Part 28 (CONTRACTS-28.md 3.1): the end of the audio, an audio
+    /// message with no body, as the Speech SDK sends it. Azure then ends the
+    /// phrase that runs and answers `turn.end` (`next_or_end` gives `None`).
+    pub fn finish(&self) {
+        self.send_binary(&audio_headers(&self.request_id, false), &[]);
     }
 
     /// Ends the socket: the writer sends a close, then ends by itself.
@@ -266,6 +297,19 @@ where
             return;
         }
     }
+}
+
+/// One message of Azure, with `turn.end`, or `None` for one that is not used.
+fn parse_said(message: &str) -> Option<Said> {
+    let head = message.split_once("\r\n\r\n").map_or(message, |(head, _)| head);
+    let end = head.lines().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(name, value)| name.trim().eq_ignore_ascii_case("path") && value.trim().eq_ignore_ascii_case("turn.end"))
+    });
+    if end {
+        return Some(Said::TurnEnd);
+    }
+    parse(message).map(Said::Heard)
 }
 
 /// One message of Azure, or `None` for one that is not used.
@@ -503,6 +547,18 @@ mod tests {
         assert_eq!(parse("Path:speech.hypothesis\r\n\r\n{\"Text\":\" \"}"), None);
         assert_eq!(parse("Path:turn.start\r\n\r\n{}"), None);
         assert_eq!(parse("not a message"), None);
+    }
+
+    #[test]
+    fn e2802_the_end_of_the_turn_is_read_for_a_dictation_only() {
+        let end = "X-RequestId:AB\r\nPath:turn.end\r\nContent-Type:application/json; charset=utf-8\r\n\r\n{}";
+        assert!(matches!(parse_said(end), Some(Said::TurnEnd)));
+        assert!(matches!(parse_said("path: Turn.End\r\n\r\n"), Some(Said::TurnEnd)));
+        // A talk's `next` never sees it, and other messages are as before.
+        assert_eq!(parse(end), None);
+        let phrase = "Path:speech.phrase\r\n\r\n{\"RecognitionStatus\":\"Success\",\"DisplayText\":\"Done.\"}";
+        assert!(matches!(parse_said(phrase), Some(Said::Heard(Heard::Phrase { .. }))));
+        assert!(parse_said("Path:turn.start\r\n\r\n{}").is_none());
     }
 
     #[test]

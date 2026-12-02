@@ -1089,6 +1089,17 @@ pub const VOICE_DEFAULT_NAME: &str = "Emma";
 /// The music step when none is stored, as `MusicDuck.standard` of version 1.
 pub const VOICE_DEFAULT_MUSIC: &str = "more";
 
+/// Part 28 (CONTRACTS-28.md 3.3): the audio of one dictation, in bytes, ten
+/// minutes of 16 kHz 16-bit mono. Then it ends as done does.
+pub const DICTATION_MAX_BYTES: usize = 19_200_000;
+
+/// After done, how long the host waits for the last words of Azure Speech
+/// (`turn.end`).
+pub const DICTATION_DONE_WAIT: Duration = Duration::from_secs(5);
+
+/// The request of a speech to text that writes the words when done.
+pub const DICTATION_BATCH_WAIT: Duration = Duration::from_secs(60);
+
 /// Credits left below which a refusal of ElevenLabs (close 3000) is said to
 /// be credits that ran out (CONTRACTS-11.md 3.2): about one minute of talk,
 /// at the 399 credits of a talk of 25 s measured on 22 Nov 2026. It refused

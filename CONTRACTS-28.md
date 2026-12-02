@@ -2,21 +2,21 @@
 
 **What it builds.** What the owner asked on 2 Dec 2026: "a button with mic on for every single chat text area so I can just talk", with the transcription model of the voice agent, "with music and lock screen on iPhone like the other voice agent", and "a setting to change the model we use for dictation". The owner taps the mic of a composer and speaks. The host turns his words into text with the speech to text that he chose, and the words go into the composer. He sends them himself.
 
-**Measured on 2 Dec 2026** with the shell's OpenRouter key, a clip of 4 s in English and one of 5 s in French (`say`, 16 kHz): MAI-Transcribe 2 answered both right in 0.5 to 0.7 s, GPT Transcribe in 0.8 to 1 s, Voxtral Small Transcribe 3 in 0.5 to 0.8 s, Scribe v2 in 0.7 to 0.9 s. Deepgram Nova-3 gave nothing for French, so it is not offered. Gemini 3.5 Transcribe took 2.5 s.
+**Measured on 2 Dec 2026** (`e2805`, 9 s of `say` in three phrases, two in English and one in French, sent at the speed of speech): Azure Speech wrote the words as they were said and the last ones 0.18 s after done, but heard "Merci, c'est parfait" as "Mercy say parfait". Every OpenRouter model below wrote all three right; from done to the words: MAI-Transcribe 2 0.7 s, Scribe v2 0.9 s, GPT-4o mini Transcribe 0.9 s, GPT Transcribe 1.1 s, Voxtral Small Transcribe 3 1.2 s, Whisper Large v3 Turbo 1.5 s. Deepgram Nova-3 gave nothing for French, so it is not offered; Gemini 3.5 Transcribe took 2.5 s for 4 s.
 
 ## 1. The setting
 
-A fourth slot of `read_voice_agent` and `set_voice_agent` (CONTRACTS-23.md 1.1): **dictation**, kept in `state/voice-agent.json` (`dictation`). `VoiceAgent.dictation` is the choice, `VoiceAgent.dictation_choices` the menu, `SetVoiceAgent.dictation` the change, checked against the choices of now. An empty or unknown choice is the first of the menu.
+A fourth slot of `read_voice_agent` and `set_voice_agent` (CONTRACTS-23.md 1.1): **dictation**, kept in `state/dictation.json` (`dictation`), mode 0600. `VoiceAgent.dictation` is the choice, `VoiceAgent.dictation_choices` the menu, `SetVoiceAgent.dictation` the change, checked against the choices of now. An empty or unknown choice is the first of the menu.
 
 | Choice | `id` | Group | Note | How |
 |---|---|---|---|---|
 | Azure Speech | `azure` | Microsoft Azure | words as you speak, English and French, about $1 an hour | live (3.1) |
-| MAI-Transcribe 2 | `openrouter:microsoft/mai-transcribe-2` | OpenRouter | words when you stop, in about 0.6 s, $0.10 an hour | when done (3.2) |
-| GPT Transcribe | `openrouter:openai/gpt-transcribe` | OpenRouter | in about 0.9 s, $0.27 an hour | when done |
-| Voxtral Small Transcribe 3 | `openrouter:mistralai/voxtral-small-transcribe-3-0` | OpenRouter | in about 0.7 s, $0.24 an hour | when done |
-| Scribe v2 | `openrouter:elevenlabs/scribe-v2` | OpenRouter | in about 0.8 s, $0.22 an hour | when done |
-| GPT-4o mini Transcribe | `openrouter:openai/gpt-4o-mini-transcribe` | OpenRouter | in about 1 s, $0.11 an hour | when done |
-| Whisper Large v3 Turbo | `openrouter:openai/whisper-large-v3-turbo` | OpenRouter | in about 1 s, $0.05 an hour | when done |
+| MAI-Transcribe 2 | `openrouter:microsoft/mai-transcribe-2` | OpenRouter | words when you stop, in about 0.7 s, $0.10 an hour | when done (3.2) |
+| GPT Transcribe | `openrouter:openai/gpt-transcribe` | OpenRouter | in about 1.1 s, $0.27 an hour | when done |
+| Voxtral Small Transcribe 3 | `openrouter:mistralai/voxtral-small-transcribe-3-0` | OpenRouter | in about 1.2 s, $0.24 an hour | when done |
+| Scribe v2 | `openrouter:elevenlabs/scribe-v2` | OpenRouter | in about 0.9 s, $0.22 an hour | when done |
+| GPT-4o mini Transcribe | `openrouter:openai/gpt-4o-mini-transcribe` | OpenRouter | in about 0.9 s, $0.11 an hour | when done |
+| Whisper Large v3 Turbo | `openrouter:openai/whisper-large-v3-turbo` | OpenRouter | in about 1.5 s, $0.05 an hour | when done |
 
 - Azure Speech is offered when Azure is set in Settings → Vault → Voice providers, the OpenRouter rows when OpenRouter is. Azure comes first, so the default is the voice agent's own ears.
 - Every choice finds the language by itself. There is no language setting (as in part 23).
@@ -92,7 +92,7 @@ The row of the composer shows, from the left: **✕** (`composer.dictateCancel`)
 
 ## 6. Tests
 
-- Engine: `e2801` (the stream name, the choices, the setting), `e2802` (Azure's end of turn), `e2803` (the request of OpenRouter and its answer), `e2804` (a dictation through a connection, with a fake Azure and a fake OpenRouter).
+- Engine: `e2801` (the stream name, the choices, the setting), `e2802` (Azure's end of turn), `e2803` (the request of OpenRouter and its answer), `e2804` (a whole dictation, with a fake Azure and a fake OpenRouter on the loopback).
 - Live, by hand: `e2805_live_dictation` (`BASTION_TEST_AZURE_KEY`, `BASTION_TEST_AZURE_REGION`, `BASTION_TEST_OPENROUTER_KEY`, `BASTION_TEST_DICTATION_WAV`).
 - Apps: `a2801` (`DictationDraft`, `Dictation`, `Connection.dictate`), `a2802` (the Mac composer and Settings → Voice), `a2803` (the iPhone composer and its settings).
 
