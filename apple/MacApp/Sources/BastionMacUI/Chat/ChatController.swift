@@ -68,6 +68,8 @@ public final class ChatController {
 
     /// What the controller keeps for part 5 (`ChatAgents.swift`).
     var part5 = AgentWiring()
+    /// Part 28. The mic of the composers (`ChatDictation.swift`).
+    var mic = ChatMic()
     /// Where "Copy the install command" puts its text. A test gives its own.
     public var pasteboard: NSPasteboard = .general
     /// Opens a menu under a view: the agent menu, and the model picker of
@@ -487,6 +489,8 @@ public final class ChatController {
     /// state says now.
     public func render() {
         installHooks()
+        // Part 28: another chat in front, or the pane gone, ends a dictation as ✓ does.
+        defer { finishDictationOutOfFront() }
         syncModelCatalog()
         guard let selection = selection() else {
             shell.setHeaderCenter(nil, width: 0)
@@ -612,6 +616,9 @@ public final class ChatController {
         // moved (CONTRACTS-8.md 7.12); the composer says why.
         composer.isEnabled = isReady(shown.hostID) && moved == nil
         if let moved { composer.placeholder = moved }
+        // Part 28: the dictation bar while the mic writes into this chat, and why the last one ended early.
+        composer.dictation = dictationLook(of: shown.chatID)
+        composer.dictationError = mic.errors[shown.chatID]
         if pane.composer.model != composer {
             pane.composer.model = composer
             pane.routeDropsToThePane()
@@ -1256,6 +1263,9 @@ public final class ChatController {
         guard isReturn || event.keyCode == 53 else { return false }
         guard event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty else { return false }
         guard let front = frontSlot, !hasSheet, !otherSheetIsOpen(), header.renamingID == nil else { return false }
+        // Part 28: while the chat in front dictates, Escape is ✕ and no key
+        // answers an approval (Return is ✓ in its composer).
+        if dictationLook(of: front.chat.chatID) != nil { return dictationKey(event, in: front) }
         guard movedReason(of: front.chat) == nil else { return false }
         guard let approval = state.approvals.first else { return false }
         let text = front.pane.composerText
@@ -1305,7 +1315,7 @@ public final class ChatController {
 
     // MARK: - The composer
 
-    private func draft(of chatID: String) -> String {
+    func draft(of chatID: String) -> String {
         if let known = drafts[chatID] { return known }
         let stored = defaults?.string(forKey: Self.draftKey(chatID)) ?? ""
         drafts[chatID] = stored
@@ -1329,7 +1339,7 @@ public final class ChatController {
         unsavedDrafts = []
     }
 
-    private func setDraft(_ text: String, of chatID: String) {
+    func setDraft(_ text: String, of chatID: String) {
         drafts[chatID] = text
         unsavedDrafts.insert(chatID)
         guard draftSaver == nil else { return }
@@ -1359,9 +1369,14 @@ public final class ChatController {
             // The box grows with its text.
             var composer = slot.pane.composer.model
             composer.draft = text
+            // Part 28: an edit ends the line of a dictation that ended early.
+            mic.errors[chatID] = nil
+            composer.dictationError = nil
             slot.pane.composer.model = composer
             slot.pane.needsLayout = true
         case .send(let text):
+            // Part 28: Send while the mic listens is ✓.
+            if dictates(shown) { return finishDictation(of: shown) }
             sendPrompt(text, to: shown)
         case .stop:
             command("The turn was not stopped", onHost: shown.hostID, in: shown) { try await $0.interruptChat(chatID, cancelQueued: false) }
@@ -1408,9 +1423,15 @@ public final class ChatController {
         case .cancelQueued(let promptID):
             command("The prompt was not taken back", onHost: shown.hostID, in: shown) { try await $0.cancelPrompt(promptID, in: chatID) }
         case .dictate:
-            // The text of this composer takes the keyboard: its chat is the chat in front then.
+            // The text of this composer takes the keyboard: its chat is the
+            // chat in front then, and the owner can type while he speaks.
             if !hasSheet, !otherSheetIsOpen(), let text = slot.pane.composerText, text.window != nil { text.window?.makeFirstResponder(text) }
-            NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
+            // Part 28: Bastion's dictation, on the host of this chat (no more the dictation of macOS).
+            startDictation(in: slot)
+        case .dictateDone:
+            finishDictation(of: shown)
+        case .dictateCancel:
+            cancelDictation(of: shown)
         }
     }
 

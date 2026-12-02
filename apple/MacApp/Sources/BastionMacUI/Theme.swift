@@ -415,6 +415,38 @@ public enum Theme {
         /// "Runs on <machine>", `text-[12px]` in `mute`, with no dot (729).
         public static let runsOnSize: CGFloat = 12
 
+        // MARK: Part 28: the mic of the composer (ours)
+
+        /// While it listens the row is the dictation bar: ✕ as attach, the
+        /// level of the mic, the time since the tap, ✓ in the place of send;
+        /// this far apart.
+        public static let dictationGap: CGFloat = 10
+        /// The level: a bar for each step, `dictationBarWidth` wide with
+        /// `dictationBarSpace` between two, from a dot (silence) up to
+        /// `dictationBarMax` high, in `text`. The newest comes in at the
+        /// right; the oldest fade out over `dictationFade` at the left.
+        public static let dictationBarWidth: CGFloat = 2
+        public static let dictationBarSpace: CGFloat = 2
+        public static let dictationBarMax: CGFloat = 18
+        public static let dictationFade: CGFloat = 48
+        /// One bar a step: the mic sends a piece each 100 ms.
+        public static let dictationStep: TimeInterval = 0.1
+        /// A level (0 to 1, -50 to 0 dB) under `dictationQuiet` is a dot;
+        /// at `dictationLoud` and above the bar is whole. Speech into a
+        /// Mac's mic is about -35 to -15 dB.
+        public static let dictationQuiet: Float = 0.12
+        public static let dictationLoud: Float = 0.72
+        /// A level narrower than this is not shown.
+        public static let dictationLevelMinWidth: CGFloat = 24
+        /// The time ("0:12") in `controlSize`, digits of one width, in `soft`;
+        /// "Transcribing…" after ✓, in `mute`, after a spinner of `modelSpinnerSize`.
+        public static let dictationStatusGap: CGFloat = 8
+        /// Why a dictation ended early, under the text: 12 in `del`, at
+        /// most `dictationErrorMaxLines` lines, `dictationErrorTop` under the text.
+        public static let dictationErrorSize: CGFloat = 12
+        public static let dictationErrorTop: CGFloat = 2
+        public static let dictationErrorMaxLines = 3
+
         // MARK: The queue above the composer (ours)
 
         /// A prompt that waits: `surface`, a border of 1 in `line`.

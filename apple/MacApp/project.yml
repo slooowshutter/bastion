@@ -65,6 +65,11 @@ targets:
         SUScheduledCheckInterval: 3600
         NSHighResolutionCapable: true
         NSPrincipalClass: NSApplication
+        # Part 28 (CONTRACTS-28.md 4.4): macOS asks the owner once, with
+        # these words, at the first tap of the mic of a chat. The release is
+        # signed with the hardened runtime, which also wants the entitlement
+        # of Bastion.entitlements (sign-app.sh).
+        NSMicrophoneUsageDescription: Bastion listens while you dictate into a chat, and sends the sound to your server Mac, which writes your words.
         # A host is reached by ws:// on the tailnet (100.64.0.0/10): Tailscale
         # encrypts it, and the host has no certificate. App Transport Security
         # refuses a plain connection of an app bundle (NSURLErrorDomain -1022).

@@ -65,6 +65,17 @@ public enum VoicePictures {
         } else {
             agent.earsChoices = [choice("azure", "Azure Speech", "Microsoft Azure", "English and French, found by itself, about $1 an hour")]
             agent.ears = "azure"
+            // Part 28 (CONTRACTS-28.md 1): the choices of the mic of every chat, as the host lists them.
+            agent.dictationChoices = [
+                choice("azure", "Azure Speech", "Microsoft Azure", "words as you speak, English and French, about $1 an hour"),
+                choice("openrouter:microsoft/mai-transcribe-2", "MAI-Transcribe 2", "OpenRouter", "words when you stop, in about 0.7 s, $0.10 an hour"),
+                choice("openrouter:openai/gpt-transcribe", "GPT Transcribe", "OpenRouter", "words when you stop, in about 1.1 s, $0.27 an hour"),
+                choice("openrouter:mistralai/voxtral-small-transcribe-3-0", "Voxtral Small Transcribe 3", "OpenRouter", "words when you stop, in about 1.2 s, $0.24 an hour"),
+                choice("openrouter:elevenlabs/scribe-v2", "Scribe v2", "OpenRouter", "words when you stop, in about 0.9 s, $0.22 an hour"),
+                choice("openrouter:openai/gpt-4o-mini-transcribe", "GPT-4o mini Transcribe", "OpenRouter", "words when you stop, in about 0.9 s, $0.11 an hour"),
+                choice("openrouter:openai/whisper-large-v3-turbo", "Whisper Large v3 Turbo", "OpenRouter", "words when you stop, in about 1.5 s, $0.05 an hour"),
+            ]
+            agent.dictation = "azure"
             agent.brainChoices += [
                 choice("openrouter:anthropic/claude-haiku-5.5", "Claude Haiku 5.5", "OpenRouter", "first words in about 2.4 s, pay per use"),
                 choice("azure:voice-prototype-gpt-oss-120b", "gpt-oss-120b", "Microsoft Azure, your deployments", "first words in about 0.9 s"),
