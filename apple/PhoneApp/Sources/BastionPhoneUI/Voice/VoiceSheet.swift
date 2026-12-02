@@ -3,7 +3,8 @@ import SwiftUI
 // Card A1101 (CONTRACTS-11.md 7.3 and 7.6). The Voice sheet, opened from the
 // row under the Talk button: how far your music goes down while someone
 // speaks, and the voice of the agent. Both are settings of the host; while it
-// cannot be reached the sheet shows the last ones read, dimmed.
+// cannot be reached the sheet shows the last ones read, dimmed. Card A2803
+// (CONTRACTS-28.md 1): and the speech to text of the mic of the chats.
 
 private typealias C = PhoneTheme.Color
 private typealias N = PhoneTheme.NewWorkspace
@@ -24,6 +25,10 @@ struct VoiceSheetValues: Equatable, Sendable {
     var host: String
     /// Why the last change was not stored.
     var failure: String?
+    /// Card A2803: the speech to text of the mic of the chats, and where
+    /// its read stands.
+    var dictation = PhoneDictationSetting()
+    var dictationList: IdeasListState = .notLoaded
 }
 
 /// What the Voice sheet does.
@@ -34,6 +39,10 @@ struct VoiceSheetActions: Sendable {
     var load: @MainActor @Sendable () async -> Void
     /// The sheet closed: a preview that plays stops.
     var closed: @MainActor @Sendable () -> Void
+    /// Card A2803: the dictation choices, asked when the sheet opens and by
+    /// "Try again"; a tap on one stores it on the host.
+    var loadDictation: @MainActor @Sendable () async -> Void = {}
+    var chooseDictation: @MainActor @Sendable (_ id: String) -> Void = { _ in }
 
     static let none = VoiceSheetActions(music: { _ in }, choose: { _ in }, load: {}, closed: {})
 }
@@ -68,6 +77,7 @@ struct VoiceSheet: View {
                     }
                     Group {
                         music
+                        dictation
                         voices
                     }
                     .disabled(!values.ready)
@@ -85,7 +95,10 @@ struct VoiceSheet: View {
         .preferredColorScheme(.dark)
         // Asked when the sheet opens, and again when the host becomes ready while it shows.
         .task(id: values.ready) {
-            if values.ready { await actions.load() }
+            guard values.ready else { return }
+            async let voices: Void = actions.load()
+            async let dictation: Void = actions.loadDictation()
+            _ = await (voices, dictation)
         }
         .onDisappear { actions.closed() }
         .accessibilityElement(children: .contain)
@@ -119,7 +132,7 @@ struct VoiceSheet: View {
                     actions.music(step)
                 }
             }
-            Text("Only while you or Bastion speak. The step applies at once, also during a talk.")
+            Text("Only while you or Bastion speak. The step applies at once, also during a talk or a dictation.")
                 .phoneFont(W.ageSize, lineHeight: N.lineHeight)
                 .foregroundStyle(C.mute)
                 .fixedSize(horizontal: false, vertical: true)
@@ -156,6 +169,62 @@ struct VoiceSheet: View {
                     .padding(.top, W.groupBottom)
             }
         }
+    }
+
+    /// Card A2803: the speech to text of the mic of every chat, under the
+    /// name of its provider; the note of the chosen one under it.
+    @ViewBuilder private var dictation: some View {
+        groupHead("Dictation", first: false)
+        Text("Tap the mic in any chat and speak: this turns your words into text. Each one finds your language by itself.")
+            .phoneFont(W.ageSize, lineHeight: N.lineHeight)
+            .foregroundStyle(C.mute)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, PhoneTheme.Metric.side)
+            .padding(.bottom, W.groupBottom)
+        let inUse = values.dictation.inUse?.id
+        switch values.dictationList {
+        case .loaded where !values.dictation.choices.isEmpty:
+            ForEach(values.dictation.groups) { group in
+                providerHead(group.name)
+                ForEach(group.choices) { choice in
+                    let chosen = choice.id == inUse
+                    row(title: choice.label, detail: chosen ? choice.noteLine : nil, chosen: chosen, id: "voice.dictation.\(choice.id)") {
+                        actions.chooseDictation(choice.id)
+                    }
+                }
+            }
+        case .loaded:
+            let host = values.host.isEmpty ? "your Mac" : values.host
+            Text(verbatim: "No speech to text yet. Add Microsoft Azure or OpenRouter in Settings, Vault, Voice providers on \(host).")
+                .phoneFont(W.detailSize, lineHeight: N.lineHeight)
+                .foregroundStyle(C.mute)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, PhoneTheme.Metric.side)
+                .accessibilityIdentifier("voice.dictation.none")
+        case .failed(let reason):
+            IdeasNoteLine(text: "The dictation choices could not be loaded. \(reason)", failed: true, refresh: actions.loadDictation)
+        default:
+            if values.ready {
+                Text("Loading the dictation choices…")
+                    .phoneFont(W.detailSize)
+                    .foregroundStyle(C.mute)
+                    .padding(.horizontal, PhoneTheme.Metric.side)
+            }
+        }
+    }
+
+    /// The name of a provider over its choices, under the head of the group:
+    /// in capitals, so it reads as a part of the group and not a group.
+    private func providerHead(_ name: String) -> some View {
+        Text(verbatim: name.uppercased())
+            .phoneFont(W.countsSize, .semibold)
+            .tracking(T.providerTracking)
+            .foregroundStyle(C.mute)
+            .padding(.horizontal, PhoneTheme.Metric.side)
+            .padding(.top, W.groupBottom)
+            // VoiceOver says the name as it is written, not letter by letter.
+            .accessibilityLabel(Text(verbatim: name))
+            .accessibilityAddTraits(.isHeader)
     }
 
     /// The voice in use, while the list is not there.
