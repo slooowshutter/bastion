@@ -332,10 +332,17 @@ public final class WorkController: ObservableObject {
             view.hostMenu = { [weak self] id in self?.hostMenu(id) }
             let rowMenu: (String) -> NSMenu? = { [weak self] id in
                 guard let self, let hostID = self.currentHostID else { return nil }
-                return self.rowMenu(id, hostID)
+                return self.menu(forRow: id, onHost: hostID)
             }
             view.list.rowMenu = rowMenu
             view.sidebar.rowMenu = rowMenu
+            // CONTRACTS-2.md 6.7: a title kept in the field of a row goes to the host of the list.
+            let renamed: (String, String) -> Void = { [weak self] id, title in
+                guard let self, let hostID = self.currentHostID else { return }
+                self.rename(id, to: title, onHost: hostID)
+            }
+            view.list.renamer.onRename = renamed
+            view.sidebar.renamer.onRename = renamed
             panel = view
         }
         view.show(hosts: hosts().map(\.chip), currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
@@ -537,6 +544,32 @@ public final class WorkController: ObservableObject {
             return .failure(CommandFailure(message: "\(name(of: hostID)) did not make a workspace: an answer with no workspace"))
         case .failure(let failure):
             return .failure(CommandFailure(message: "\(name(of: hostID)) did not make a workspace: \(failure.message)"))
+        }
+    }
+
+    /// A workspace row's menu: "Rename…" (CONTRACTS-2.md 6.7), then the app's items for it (part 8's moves).
+    /// `nil` when it has none.
+    private func menu(forRow workspaceID: String, onHost hostID: String) -> NSMenu? {
+        let menu = rowMenu(workspaceID, hostID) ?? NSMenu()
+        // A workspace that moves or moved is read-only here (CONTRACTS-8.md 7.12).
+        if let workspace = work(of: hostID)?.workspaces.first(where: { $0.workspaceID == workspaceID }),
+            workspace.state != .moved, workspace.state != .moving
+        {
+            WorkspaceRenamePick.add(to: menu) { [weak self] in self?.panel?.beginRename(workspaceID, title: workspace.label) }
+        }
+        return menu.items.isEmpty ? nil : menu
+    }
+
+    /// CONTRACTS-2.md 6.7: the owner's title of a workspace, from the field of its row. Empty: the host's own
+    /// title again. The host sends the workspace back with it; a refusal is a notice.
+    func rename(_ workspaceID: String, to title: String, onHost hostID: String) {
+        var rename = BNRenameWorkspace()
+        rename.workspaceID = workspaceID
+        rename.title = title
+        Task {
+            if case .failure(let failure) = await self.run(.renameWorkspace(rename), onHost: hostID) {
+                self.notice("\(self.name(of: hostID)) did not rename the workspace: \(failure.message)")
+            }
         }
     }
 
@@ -1502,6 +1535,16 @@ final class WorkPanelView: FlippedView {
 
     @objc private func layoutChanged(_ note: Notification) {
         showLayout()
+    }
+
+    /// CONTRACTS-2.md 6.7: the field over the row of `workspaceID` in the list that shows, the Sidebar in the
+    /// Notion layout.
+    func beginRename(_ workspaceID: String, title: String) {
+        if sidebar.isHidden {
+            list.beginRename(workspaceID, title: title)
+        } else {
+            sidebar.beginRename(workspaceID, title: title)
+        }
     }
 
     /// Part 22, card A2205. The old list and what goes with it in Classic, the Sidebar in Notion. The lines of

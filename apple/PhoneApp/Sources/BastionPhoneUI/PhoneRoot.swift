@@ -1877,7 +1877,7 @@ extension PhoneRoot {
         let activeMs = chats.map(\.activeMs).max() ?? space.createdMs
         let ageSeconds = Int((nowMs > activeMs ? nowMs - activeMs : 0) / 1000)
         return PhoneWorkspace(
-            id: space.workspaceID, name: space.name.isEmpty ? "New workspace" : space.name, branch: space.branch,
+            id: space.workspaceID, name: space.label, branch: space.branch,
             folder: space.name, group: .inProgress, state: state, detail: detail, ageSeconds: ageSeconds, added: 0,
             removed: 0, machine: machine(of: host.record), created: Int(clamping: space.createdMs))
     }

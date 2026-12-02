@@ -270,6 +270,8 @@ fn old_workspace(workspace: &mut pb::Workspace) {
     workspace.moved_ms = 0;
     workspace.came_from_host_id.clear();
     workspace.move_id.clear();
+    // CONTRACTS-2.md 6.7: the title is of protocol 2.
+    workspace.title.clear();
 }
 
 /// To-do 23 (CONTRACTS-6.md 9.4): version 1 knows no continue at a reset.

@@ -393,7 +393,8 @@ private func a926Pick(_ menu: NSMenu?, _ title: String) -> Bool {
         // A row that can move has part 8's move items for its own workspace, selected or not.
         bench.showBox(selecting: a926Moved)
         let ready = try bench.rightClickMenu(WorkID.row(a926Ready))
-        #expect(a926Titles(ready) == ["Move to", "lab-16", "Take offline", "Send back to lab-16"])
+        // CONTRACTS-2.md 6.7 (2 Dec 2026): "Rename…" comes first.
+        #expect(a926Titles(ready) == ["Rename…", "Move to", "lab-16", "Take offline", "Send back to lab-16"])
         #expect(a926Pick(ready, "Send back to lab-16"))
         #expect(bench.app.moves.sheet?.workspaceName == "tie-break" && bench.app.moves.sheet?.targetName == "lab-16")
         bench.app.moves.send(.close)

@@ -293,6 +293,9 @@ impl Body {
             Body::SetKeepAwake(_) => v2("set_keep_awake").beside().app_only(),
             Body::RestartMachine(_) => v2("restart_machine").beside().app_only(),
             Body::CancelRestart(_) => v2("cancel_restart").beside().app_only(),
+            // CONTRACTS-2.md 6.7: a title is the owner's, as `update_chat`'s
+            // title: any device may set it.
+            Body::RenameWorkspace(_) => v2("rename_workspace"),
             // Part 20 (CONTRACTS-8.md 20.1): the connection layer answers
             // them, beside the later commands: it alone knows which device
             // is connected from where. It refuses a test from the device

@@ -134,6 +134,8 @@ public final class WorkspaceListView: NSView {
     /// Card A926. The menu of a row, on its right click: part 8's items for
     /// its workspace. `nil`: none.
     var rowMenu: ((String) -> NSMenu?)?
+    /// CONTRACTS-2.md 6.7: the field of a workspace renamed from its row.
+    let renamer = WorkspaceRenamer()
 
     /// Card A1704b (CONTRACTS-17.md 4.3 rule 3). The notices of the machines
     /// that do not answer that no chat was in front to show (a first run):
@@ -225,6 +227,13 @@ public final class WorkspaceListView: NSView {
             y += block.height
         }
         content.layoutSubtreeIfNeeded()
+        renamer.place(in: self)
+    }
+
+    /// CONTRACTS-2.md 6.7: the field over the name of `workspaceID`'s row, with `title` selected.
+    func beginRename(_ workspaceID: String, title: String) {
+        layoutSubtreeIfNeeded()
+        renamer.begin(workspaceID, title: title, nameID: WorkID.rowName(workspaceID), in: self)
     }
 
     // MARK: - Build

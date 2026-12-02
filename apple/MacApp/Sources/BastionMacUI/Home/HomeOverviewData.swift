@@ -157,7 +157,7 @@ enum HomeOverviewData {
                 let dots = agents.filter { $0.hostID == host.chip.id && $0.workspaceID == id }.map { dot(of: $0.status) }
                 rows.append(
                     HomeWorkspace(
-                        hostID: host.chip.id, hostName: host.chip.name, workspaceID: id, name: workspace.name.isEmpty ? "New workspace" : workspace.name,
+                        hostID: host.chip.id, hostName: host.chip.name, workspaceID: id, name: workspace.label,
                         projectID: project?.projectID ?? "", project: project?.name ?? "", touchedMs: changed ?? made, progress: work.progress[id],
                         mark: mark(of: workspace, dots: dots), ports: ports(host.chip.id, id)))
             }

@@ -93,6 +93,8 @@ final class SidebarView: FlippedView {
     var onArchivedAction: ((ArchivedListAction) -> Void)?
     /// The menu of a row: the old list's items, before "Project settings…".
     var rowMenu: ((String) -> NSMenu?)?
+    /// CONTRACTS-2.md 6.7: the field of a workspace renamed from its row.
+    let renamer = WorkspaceRenamer()
 
     /// True while the window shows Home (`HomeEvents.didChange`).
     private(set) var isHomeOn = false
@@ -386,6 +388,13 @@ final class SidebarView: FlippedView {
         slab.frame = content.bounds
         if let hoveredKey, let view = block(hoveredKey) { slab.place(view.frame) } else { slab.place() }
         content.layoutSubtreeIfNeeded()
+        renamer.place(in: self)
+    }
+
+    /// CONTRACTS-2.md 6.7: the field over the name of `workspaceID`'s row, with `title` selected.
+    func beginRename(_ workspaceID: String, title: String) {
+        layoutSubtreeIfNeeded()
+        renamer.begin(workspaceID, title: title, nameID: SidebarID.rowName(workspaceID), in: self)
     }
 }
 

@@ -229,7 +229,7 @@ extension LocalNotifier {
         let follow = watch.follow(of: PhoneChatRef(recordID: host.id, chatID: chat.chatID))
         let space = host.work.workspaces.first { $0.workspaceID == chat.workspaceID }
         let info = ChatDotInfo(
-            id: chat.chatID, workspaceID: chat.workspaceID, workspaceName: space?.name ?? "", chatTitle: chat.title,
+            id: chat.chatID, workspaceID: chat.workspaceID, workspaceName: space?.label ?? "", chatTitle: chat.title,
             dot: AgentDot.of(chat: chat, seenSeq: 0, lastTurnFailed: follow?.lastTurnFailed ?? false),
             approvalTool: follow?.approvals.first?.toolName ?? "")
         return PhoneNotifyChat(

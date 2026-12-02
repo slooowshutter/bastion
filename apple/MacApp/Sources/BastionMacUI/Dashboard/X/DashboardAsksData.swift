@@ -249,7 +249,7 @@ final class DashboardAsks: ObservableObject {
         let work = commands?.hosts().first { $0.chip.id == row.id.hostID }?.work
         guard let workspace = work?.workspaces.first(where: { $0.workspaceID == row.ask.workspaceID }) else { return .gone }
         let chat = dashboard?.state.all.first { $0.id == row.ask.chatID && $0.hostID == row.id.hostID }
-        return .workspace(name: PairSheetModel.shown(workspace.name), stage: Self.stage(workspace, chat: chat), chat: chat)
+        return .workspace(name: PairSheetModel.shown(workspace.label), stage: Self.stage(workspace, chat: chat), chat: chat)
     }
 
     /// Where a workspace is: its setup, its archive or its move; ready, what its agent does.
