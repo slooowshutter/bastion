@@ -363,3 +363,61 @@ private func dictation(_ mic: FakeMic, allowed: Bool = true, endWait: TimeInterv
     run.cancel()
     await connection.stop()
 }
+
+// MARK: - Live, by hand
+
+/// A mic that plays a recording at the speed of speech, then stays silent.
+@MainActor
+private final class RecordingMic: DictationMic {
+    let pcm: Data
+    var playing: Task<Void, Never>?
+
+    init(_ pcm: Data) { self.pcm = pcm }
+
+    func start(chunk: @escaping @Sendable (Data) -> Void, ended: @escaping @MainActor (String?) -> Void) throws {
+        let pcm = pcm
+        playing = Task.detached {
+            var at = 0
+            while !Task.isCancelled {
+                let end = min(at + 3_200, pcm.count)
+                chunk(at < end ? pcm.subdata(in: at..<end) : Data(count: 3_200))
+                at = end
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    func stop() { playing?.cancel() }
+}
+
+/// CONTRACTS-28.md 6: the app's whole dictation against a real host
+/// (`BASTION_LIVE_HOST_URL`, `BASTION_LIVE_DEVICE`, `BASTION_LIVE_TOKEN`)
+/// with raw 16 kHz speech (`BASTION_LIVE_SPEECH`), with the dictation of the
+/// host's setting. Passes at once when one is not set.
+@MainActor @Test func a2801_live_aDictationAgainstARealHost() async throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let address = env["BASTION_LIVE_HOST_URL"], let url = URL(string: address), let device = env["BASTION_LIVE_DEVICE"],
+        let token = env["BASTION_LIVE_TOKEN"], let speech = env["BASTION_LIVE_SPEECH"]
+    else { return }
+    let pcm = try Data(contentsOf: URL(fileURLWithPath: speech))
+    let connection = Connection(
+        dialer: WebSocketDialer(url: url), credentials: Credentials(deviceID: device, token: token, build: "live-test"), timing: .standard)
+    await connection.start()
+    try await until("the connection is ready") { await connection.connectionVersion == 2 }
+    let field = Field("Note:")
+    let run = Dictation(permission: { true }, denied: "", makeMic: { RecordingMic(pcm) })
+    run.start(key: "live", target: field.target) { connection }
+    try await until("listening") { run.phase == .listening }
+    // The speech, and a second more.
+    try await Task.sleep(for: .milliseconds(pcm.count / 32 + 1_000))
+    print("before done: \(field.text)")
+    let done = ContinuousClock.now
+    run.finish()
+    let deadline = ContinuousClock.now + .seconds(80)
+    while run.phase != .idle, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    print("after done (\(ContinuousClock.now - done)): \(field.text)")
+    #expect(run.phase == .idle)
+    #expect(run.failure(of: "live") == nil)
+    #expect(field.text.hasPrefix("Note: ") && field.text.count > 30)
+    await connection.stop()
+}
