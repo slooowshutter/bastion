@@ -65,6 +65,17 @@ public enum VoicePictures {
         } else {
             agent.earsChoices = [choice("azure", "Azure Speech", "Microsoft Azure", "English and French, found by itself, about $1 an hour")]
             agent.ears = "azure"
+            // Part 28 (CONTRACTS-28.md 1): the choices of the mic of every chat, as the host lists them.
+            agent.dictationChoices = [
+                choice("azure", "Azure Speech", "Microsoft Azure", "words as you speak, English and French, about $1 an hour"),
+                choice("openrouter:microsoft/mai-transcribe-2", "MAI-Transcribe 2", "OpenRouter", "words when you stop, in about 0.7 s, $0.10 an hour"),
+                choice("openrouter:openai/gpt-transcribe", "GPT Transcribe", "OpenRouter", "words when you stop, in about 1.1 s, $0.27 an hour"),
+                choice("openrouter:mistralai/voxtral-small-transcribe-3-0", "Voxtral Small Transcribe 3", "OpenRouter", "words when you stop, in about 1.2 s, $0.24 an hour"),
+                choice("openrouter:elevenlabs/scribe-v2", "Scribe v2", "OpenRouter", "words when you stop, in about 0.9 s, $0.22 an hour"),
+                choice("openrouter:openai/gpt-4o-mini-transcribe", "GPT-4o mini Transcribe", "OpenRouter", "words when you stop, in about 0.9 s, $0.11 an hour"),
+                choice("openrouter:openai/whisper-large-v3-turbo", "Whisper Large v3 Turbo", "OpenRouter", "words when you stop, in about 1.5 s, $0.05 an hour"),
+            ]
+            agent.dictation = "azure"
             agent.brainChoices += [
                 choice("codex:gpt-5.6-luna", "GPT-5.6-Luna", "Codex, your plan", "on your ChatGPT plan"),
                 choice("opencode:openai/gpt-5.4-mini", "GPT-5.4 Mini", "OpenCode · openai", "via OpenCode"),

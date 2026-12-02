@@ -729,7 +729,7 @@ private final class StartControl: NSButton {
 /// motion). Its turn is set by the clock, so a spinner made again at the
 /// next event goes on where the one before was.
 @MainActor
-private final class StartSpinner: NSView {
+final class StartSpinner: NSView {
     init(frame: NSRect, color: NSColor) {
         super.init(frame: frame)
         wantsLayer = true
