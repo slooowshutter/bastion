@@ -197,7 +197,7 @@ final class AgentLoadsState: ObservableObject {
         let organizations = (work?.organizations ?? []).map { Choices.Organization(id: $0.organizationID, accounts: $0.accounts) }
         let projects = Dictionary((work?.projects ?? []).map { ($0.projectID, $0.organizationID) }, uniquingKeysWith: { first, _ in first })
         let workspaces = (work?.workspaces ?? []).filter { !WorkController.isArchived($0) && $0.state != .moved }.compactMap { workspace in
-            projects[workspace.projectID].map { Choices.Workspace(id: workspace.workspaceID, name: workspace.name, organizationID: $0) }
+            projects[workspace.projectID].map { Choices.Workspace(id: workspace.workspaceID, name: workspace.label, organizationID: $0) }
         }
         return Choices(
             hostID: hostID, hostName: machine.name, connected: machine.connection == .ready, agents: agents, organizations: organizations,

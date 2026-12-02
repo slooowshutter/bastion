@@ -9332,6 +9332,8 @@ The owner's rule (nw-3): every function of the app works with Claude Code, Codex
 
 The same first call can name the workspace when it is the first chat of that workspace: the title of its card (44.1). The city ID stays beside it.
 
+**Built for the workspace (2 Dec 2026, CONTRACTS-2.md 6.7).** The first message of a workspace's first chat names it once, beside the chat: Haiku through `claude -p` for a Claude chat, `gpt-5.6-luna` through `codex exec` for a Codex chat, the last model of an entry with a model provider; the first words when the call fails; "Rename…" on the row's right click, which always wins; the workspaces with no title are named at the engine's start. Tried live: "Fix Safari Blank Login Page" in 4 s (Haiku), "Écran Blanc Connexion Safari" in 6 s (Codex). Not built yet: the chat's own title, the OpenCode adapter, the line "small calls" in the ledger.
+
 ### 83.5 The summary at the top right of a chat
 
 **Where.** In the top right of the chat, one line: what the chat does now ("Fixing the Safari login: the cookie is set too late"). A click opens the full summary under it, over the chat.

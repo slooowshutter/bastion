@@ -6,10 +6,10 @@ import BastionKit
 // section 20 (option A: a chip in the header says where the code runs).
 
 public enum WorkspaceHeader {
-    /// The title of the window: the name of the workspace, or "New
-    /// workspace" while it has none.
+    /// The title of the window: `BNWorkspace.label`, its title, else its
+    /// city name, else "New workspace".
     public static func title(_ workspace: BNWorkspace) -> String {
-        workspace.name.isEmpty ? "New workspace" : workspace.name
+        workspace.label
     }
 
     /// The line beside the title: the name of the project, then the branch

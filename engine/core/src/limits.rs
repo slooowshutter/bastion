@@ -135,6 +135,18 @@ pub const NAME_TRIES: usize = 50;
 /// for a project.
 pub const NAME_SUFFIX_MAX: u32 = 99;
 
+/// The title of a workspace, in characters: the one that a small model
+/// made and the one that the owner set (CONTRACTS-2.md 6.7).
+pub const WORKSPACE_TITLE_MAX: usize = 60;
+
+/// What of the first message the small model reads for a workspace title,
+/// in characters (CONTRACTS-2.md 6.7).
+pub const WORKSPACE_TITLE_INPUT_MAX: usize = 2_000;
+
+/// One small call for a workspace title: then its process group is killed
+/// and the title comes from the first words (CONTRACTS-2.md 6.7).
+pub const WORKSPACE_TITLE_WAIT: Duration = Duration::from_secs(30);
+
 /// Workspaces of one host in the state CREATING at one time.
 pub const WORKSPACES_CREATING_MAX: u32 = 16;
 

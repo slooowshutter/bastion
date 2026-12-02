@@ -7,7 +7,9 @@
 //! variables, and its process ID), counts the starts of the chat processes and gives
 //! `--process <n>` to the replay agent, so the start after a restart of the
 //! engine plays process 2. A side process (5.9) plays `config-read-two`,
-//! or the recording that a test names. A test can put a scripted stand-in
+//! or the recording that a test names. `codex exec`, the small call that
+//! names a workspace (CONTRACTS-2.md 6.7), goes to `small-calls.jsonl` and
+//! fails. A test can put a scripted stand-in
 //! (`stand_in.py`, below) in the place of either, for a wait at its limit.
 
 use std::path::{Path, PathBuf};
@@ -42,6 +44,12 @@ if args[:1] == ["--version"]:
     sys.exit(0)
 if args[:2] == ["login", "status"]:
     sys.exit(1 if os.path.exists(os.path.join(here, "logged-out")) else 0)
+if args[:1] == ["exec"]:
+    # The small call that names a workspace (CONTRACTS-2.md 6.7): no chat
+    # and no side process, so it goes to a log of its own, and fails.
+    with open(os.path.join(here, "small-calls.jsonl"), "a") as f:
+        f.write(json.dumps({"argv": args}) + "\n")
+    sys.exit(1)
 chat = "features.multi_agent=false" in args
 env = {k: v for k, v in os.environ.items() if k.startswith(("CODEX_", "BASTION_"))}
 with open(os.path.join(here, "starts.jsonl"), "a") as f:

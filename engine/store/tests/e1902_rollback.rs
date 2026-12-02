@@ -10,7 +10,7 @@ use bastion_store::{SCHEMA_VERSION, Store, StoreError};
 use rusqlite::Connection;
 
 /// The files of `MIGRATIONS`, in its order (the order of the merges).
-const FILES: [(&str, &str); 17] = [
+const FILES: [(&str, &str); 18] = [
     ("0001_part2.sql", include_str!("../../migrations/0001_part2.sql")),
     ("0002_part3.sql", include_str!("../../migrations/0002_part3.sql")),
     ("0003_part6.sql", include_str!("../../migrations/0003_part6.sql")),
@@ -30,6 +30,10 @@ const FILES: [(&str, &str); 17] = [
     (
         "0016_continue_at_reset.sql",
         include_str!("../../migrations/0016_continue_at_reset.sql"),
+    ),
+    (
+        "0029_workspace_title.sql",
+        include_str!("../../migrations/0029_workspace_title.sql"),
     ),
 ];
 
@@ -189,12 +193,12 @@ fn e1902_a_migration_that_fails_leaves_no_row() {
     let path = dir.path().join("bastion.db");
     let last = FILES.len();
     old_database(&path, last - 1);
-    // The last file (to-do 23, merged after part 17) adds the column
-    // `organization.continue_at_reset`: here it is there already, so the
-    // file fails in its transaction.
+    // The last file (the workspace title, CONTRACTS-2.md 6.7) adds the
+    // column `workspace.title`: here it is there already, so the file fails
+    // in its transaction.
     Connection::open(&path)
         .expect("raw")
-        .execute_batch("ALTER TABLE organization ADD COLUMN continue_at_reset TEXT;")
+        .execute_batch("ALTER TABLE workspace ADD COLUMN title TEXT;")
         .expect("the column in the way");
 
     match Store::open(&path, 9_000) {

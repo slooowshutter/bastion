@@ -504,6 +504,22 @@ impl Store {
         }
     }
 
+    /// The first prompt of the first chat of a workspace that has one, nested
+    /// chats left out (CONTRACTS-2.md 6.7 rule 6). `None`: no chat of the
+    /// workspace has a prompt.
+    pub fn first_workspace_prompt(&self, workspace_id: &str) -> Result<Option<ChatPromptRow>> {
+        let sql = format!(
+            "SELECT {PROMPT_COLUMNS} FROM chat_prompt WHERE chat_id = (SELECT chat_id FROM chat \
+             WHERE workspace_id = ?1 AND parent_chat_id = '' \
+             AND EXISTS (SELECT 1 FROM chat_prompt AS p WHERE p.chat_id = chat.chat_id) \
+             ORDER BY created_ms, chat_id LIMIT 1) ORDER BY segment, \"offset\" LIMIT 1"
+        );
+        self.conn()
+            .query_row(&sql, params![workspace_id], |row| Ok(prompt_of(row)))
+            .optional()?
+            .transpose()
+    }
+
     /// The queue of a chat: its prompts with the state `Accepted`, in the
     /// order of their places.
     pub fn accepted_chat_prompts(&self, chat_id: &str) -> Result<Vec<ChatPromptRow>> {

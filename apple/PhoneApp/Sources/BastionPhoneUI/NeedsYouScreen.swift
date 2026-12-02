@@ -253,7 +253,7 @@ struct NeedsYouValues: Equatable, Sendable {
             let machine = PhoneRoot.machine(of: host.record)
             let projects = Dictionary(host.work.projects.map { ($0.projectID, $0.name) }, uniquingKeysWith: { first, _ in first })
             for space in host.work.workspaces where PhoneRoot.isListed(space) {
-                let name = space.name.isEmpty ? "New workspace" : space.name
+                let name = space.label
                 let project = projects[space.projectID] ?? ""
                 if WorkspaceList.status(space.state) == .failed {
                     let step = WorkspaceList.stepText(space.step)

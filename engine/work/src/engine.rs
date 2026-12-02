@@ -640,6 +640,9 @@ impl Engine {
                 }
             });
         }
+        // CONTRACTS-2.md 6.7 rule 6: a workspace with no title yet gets one
+        // from the first message of its first chat, beside the start.
+        engine.title_workspaces_at_start();
         Ok(engine)
     }
 
@@ -1130,6 +1133,7 @@ impl Engine {
             Body::RemoveProject(remove) => self.remove_project(&remove.project_id).await.map(|()| Outcome::Done(pb::Done {})),
             Body::CreateWorkspace(create) => self.create_workspace(create).await.map(Outcome::Workspace),
             Body::RetryWorkspace(retry) => self.retry_workspace(&retry.workspace_id).await.map(Outcome::Workspace),
+            Body::RenameWorkspace(rename) => self.rename_workspace(rename).map(Outcome::Workspace),
             Body::DiscardWorkspace(discard) => self
                 .discard_workspace(&discard.workspace_id)
                 .await

@@ -153,9 +153,20 @@ public enum WorkspaceStatus: String, Equatable, Sendable, CaseIterable {
 }
 
 /// One workspace in the list.
+extension BNWorkspace {
+    /// What a person reads as the name of the workspace (CONTRACTS-2.md
+    /// 6.7): its title, from the first message of its first chat or the
+    /// owner's, else its city name, else "New workspace" while it has none.
+    /// The city stays its branch and its folder.
+    public var label: String {
+        if !title.isEmpty { return title }
+        return name.isEmpty ? "New workspace" : name
+    }
+}
+
 public struct WorkspaceRow: Equatable, Sendable, Identifiable {
     public var id: String
-    /// The name of the workspace. "New workspace" while it has none.
+    /// `BNWorkspace.label`: its title, else its city name, else "New workspace".
     public var name: String
     public var branch: String
     public var status: WorkspaceStatus
@@ -264,7 +275,7 @@ public enum WorkspaceList {
         }
         return WorkspaceRow(
             id: workspace.workspaceID,
-            name: workspace.name.isEmpty ? "New workspace" : workspace.name,
+            name: workspace.label,
             branch: workspace.branch,
             status: status,
             detail: detail,

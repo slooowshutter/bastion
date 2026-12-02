@@ -30,7 +30,7 @@ pub struct IntentRow {
 /// `workspace_of`.
 const WORKSPACE_COLUMNS: &str = "workspace_id, project_id, name, branch, start_ref, state, step, \
      error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms, \
-     moved_to_host_id, moved_ms, came_from_host_id, move_id";
+     moved_to_host_id, moved_ms, came_from_host_id, move_id, title, owner_title";
 
 fn u64_of(value: i64, column: &str) -> Result<u64> {
     u64::try_from(value).map_err(|_| StoreError::Corrupt(format!("{column} does not fit a u64: {value}")))
@@ -63,6 +63,12 @@ fn workspace_of(row: &rusqlite::Row<'_>) -> Result<pb::Workspace> {
     let message: String = row.get("error_message")?;
     // Code 0 is no error, whatever the message holds.
     let error = if code == 0 { None } else { Some(pb::Error { code, message }) };
+    // CONTRACTS-2.md 6.7: the owner's title wins over the one the engine made.
+    let owner_title: String = row.get("owner_title")?;
+    let title = match owner_title.is_empty() {
+        true => row.get("title")?,
+        false => owner_title,
+    };
     Ok(pb::Workspace {
         workspace_id: row.get("workspace_id")?,
         project_id: row.get("project_id")?,
@@ -81,6 +87,7 @@ fn workspace_of(row: &rusqlite::Row<'_>) -> Result<pb::Workspace> {
         moved_ms: u64_of(moved_ms, "moved_ms")?,
         came_from_host_id: row.get("came_from_host_id")?,
         move_id: row.get("move_id")?,
+        title,
     })
 }
 
@@ -207,7 +214,36 @@ impl Store {
         }
     }
 
-    /// Replaces every column except the ID, the project and `created_ms`.
+    /// The title that the engine made (CONTRACTS-2.md 6.7), once: a
+    /// workspace that has one keeps it. True when it was written. `NotFound`
+    /// for no such workspace.
+    pub fn set_workspace_title(&self, workspace_id: &str, title: &str) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE workspace SET title = ?2 WHERE workspace_id = ?1 AND title = ''",
+            params![workspace_id, title],
+        )?;
+        if changed == 0 && self.workspace(workspace_id)?.is_none() {
+            return Err(StoreError::NotFound(workspace_id.to_string()));
+        }
+        Ok(changed > 0)
+    }
+
+    /// The owner's title (CONTRACTS-2.md 6.7). Empty removes it. `NotFound`
+    /// for no such workspace.
+    pub fn set_workspace_owner_title(&self, workspace_id: &str, title: &str) -> Result<()> {
+        let changed = self.conn().execute(
+            "UPDATE workspace SET owner_title = ?2 WHERE workspace_id = ?1",
+            params![workspace_id, title],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(workspace_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Replaces every column except the ID, the project, `created_ms` and
+    /// the titles (CONTRACTS-2.md 6.7: their own calls write them, so an
+    /// older copy of the workspace never takes a title back).
     /// `NotFound` for no such workspace.
     pub fn update_workspace(&self, workspace: &pb::Workspace) -> Result<()> {
         let (error_code, error_message) = error_columns(workspace);

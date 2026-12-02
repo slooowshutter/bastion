@@ -206,7 +206,10 @@ private struct A924Place {
         try prompt("Answer the ping", in: leftPane)
         #expect(app.chat.shown?.chatID == left)
         try await a924Eventually("the left chat's reply, and the end of its turn") { text(of: leftPane).contains("pong") && dot(left) == .idle }
-        #expect(!text(of: rightPane).contains("pong") && !text(of: rightPane).contains("Answer the ping"))
+        // CONTRACTS-2.md 6.7 (2 Dec 2026): the workspace is named from that first prompt, so the empty pane's "New chat
+        // in <workspace>" can hold its words; the prompt and its reply never show there.
+        let rightText = text(of: rightPane).replacingOccurrences(of: rightPane.list.emptyText, with: "")
+        #expect(!rightText.contains("pong") && !rightText.contains("Answer the ping"))
 
         // A prompt in the right pane (its process plays the command that asks
         // an approval), then the keyboard back in the left one: the right

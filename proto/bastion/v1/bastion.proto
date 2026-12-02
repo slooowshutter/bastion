@@ -605,6 +605,9 @@ message Command {
     SetKeepAwake set_keep_awake = 191;
     RestartMachine restart_machine = 192;
     CancelRestart cancel_restart = 193;
+    // CONTRACTS-2.md 6.7 (2 Dec 2026): the owner's title of a workspace.
+    // Protocol 2 only. Answers `workspace`.
+    RenameWorkspace rename_workspace = 195;
     // Part 20 (CONTRACTS-8.md section 20): the speed between the host and
     // each device of its tailnet. Protocol 2 only. 200 to 204 are part 20's.
     // `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
@@ -644,7 +647,7 @@ message CommandResult {
     Project project = 7;
     // For list_repos.
     RepoList repos = 8;
-    // For create_workspace, retry_workspace and copy_again.
+    // For create_workspace, retry_workspace, copy_again and rename_workspace.
     Workspace workspace = 9;
     // For create_organization and update_organization.
     Organization organization = 10;
@@ -1175,6 +1178,13 @@ message Workspace {
   string came_from_host_id = 15;
   // MOVING: the move that runs. Empty otherwise.
   string move_id = 16;
+  // CONTRACTS-2.md 6.7 (2 Dec 2026): what a client shows as the name of the
+  // workspace. The owner's title (`rename_workspace`) when there is one,
+  // else the one that a small model made from the first message of its
+  // first chat. Empty: none yet, and a client shows `name`. `name` stays
+  // the branch and the folder. None is sent on a connection of protocol 1.
+  // 17 and 18 are held by part 26.
+  string title = 19;
 }
 
 // Makes a workspace. The result comes at once, in the state CREATING. The
@@ -2127,6 +2137,14 @@ message ArchiveWorkspace {
 
 message RestoreWorkspace {
   string workspace_id = 1;
+}
+
+// CONTRACTS-2.md 6.7: the owner's title of a workspace. It always wins over
+// the title that the engine made. Empty: the owner's title goes, and the
+// one that the engine made shows again.
+message RenameWorkspace {
+  string workspace_id = 1;
+  string title = 2;
 }
 
 message DeleteWorkspace {
