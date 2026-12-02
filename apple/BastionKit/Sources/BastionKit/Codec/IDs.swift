@@ -42,6 +42,9 @@ public enum StreamName: Equatable, Hashable, Sendable {
     /// "talk:<talk_id>" (part 11): one part of a talk with the voice agent
     /// (CONTRACTS-11.md 3.1). It has no position.
     case talk(String)
+    /// "dictate:<id>" (part 28): the mic of a composer, its words back
+    /// (CONTRACTS-28.md 2). It has no position.
+    case dictate(String)
 
     /// Reads a stream name. `nil` for any other text, and for an ID that
     /// `BastionID.isValid` refuses.
@@ -60,6 +63,7 @@ public enum StreamName: Equatable, Hashable, Sendable {
         case "term": self = .terminal(String(parts[1]))
         case "session": self = .session(String(parts[1]))
         case "talk": self = .talk(String(parts[1]))
+        case "dictate": self = .dictate(String(parts[1]))
         default: return nil
         }
     }
@@ -72,6 +76,7 @@ public enum StreamName: Equatable, Hashable, Sendable {
         case .session(let id): return "session:\(id)"
         case .device: return "device"
         case .talk(let id): return "talk:\(id)"
+        case .dictate(let id): return "dictate:\(id)"
         }
     }
 }

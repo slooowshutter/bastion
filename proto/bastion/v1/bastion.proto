@@ -3506,6 +3506,11 @@ message VoiceSession {
 
 // The mic of a talk, on the handle of its `talk:` subscription: PCM 16 kHz,
 // 16 bit little endian, mono. The phone sends 100 ms at a time.
+//
+// Part 28 (CONTRACTS-28.md 2): the same on a `dictate:` handle, which
+// answers with `resume_reset` (`TalkReset`) and `talk_event` too. There an
+// empty `pcm` says that the owner is done: the host sends the last words,
+// then `ended`.
 message TalkAudio {
   uint32 handle = 1;
   bytes pcm = 2;
@@ -3655,6 +3660,9 @@ message SetVoiceAgent {
   optional string brain = 2;
   // The owner's own prompt. Empty, or `default_prompt`: the default.
   optional string prompt = 3;
+  // Part 28 (CONTRACTS-28.md 1): the `id` of one of
+  // `VoiceAgent.dictation_choices`.
+  optional string dictation = 4;
 }
 
 // One choice of a slot, as the menus of the app show it.
@@ -3680,6 +3688,10 @@ message VoiceAgent {
   string default_prompt = 6;
   // Empty when a talk can start; else what is missing, for the owner.
   string problem = 7;
+  // Part 28 (CONTRACTS-28.md 1): what the mic of a composer uses, the
+  // speech to text of a `dictate:` stream. Empty when no provider gives one.
+  string dictation = 8;
+  repeated VoiceChoice dictation_choices = 9;
 }
 
 message ListVoiceProviders {}

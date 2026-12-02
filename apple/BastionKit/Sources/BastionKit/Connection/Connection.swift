@@ -211,11 +211,18 @@ public struct TalkLink: Sendable {
     public let send: @Sendable (Data) -> Void
     /// Stop: the stream is unsubscribed and `events` ends.
     public let stop: @Sendable () -> Void
+    /// Part 28 (CONTRACTS-28.md 2): done, an empty `talk_audio` after the
+    /// pieces sent before it. The host sends the last words, then `ended`.
+    public let finish: @Sendable () -> Void
 
-    public init(events: AsyncStream<TalkStreamEvent>, send: @escaping @Sendable (Data) -> Void, stop: @escaping @Sendable () -> Void) {
+    public init(
+        events: AsyncStream<TalkStreamEvent>, send: @escaping @Sendable (Data) -> Void, stop: @escaping @Sendable () -> Void,
+        finish: @escaping @Sendable () -> Void = {}
+    ) {
         self.events = events
         self.send = send
         self.stop = stop
+        self.finish = finish
     }
 }
 
@@ -649,6 +656,18 @@ public actor Connection {
     /// at the next connection. On a connection that is not ready, `events`
     /// gives `lost` at once and nothing is sent.
     public func talk(_ talkID: String) -> TalkLink {
+        listen(on: .talk(talkID))
+    }
+
+    /// Part 28 (CONTRACTS-28.md 2). One dictation: subscribes
+    /// `dictate:<a new ID>` as `talk` subscribes a talk, with the same
+    /// events. `finish` sends done.
+    public func dictate() -> TalkLink {
+        listen(on: .dictate(BastionID.make()))
+    }
+
+    /// A `talk:` or `dictate:` stream on a new handle.
+    private func listen(on stream: StreamName) -> TalkLink {
         let (events, emit) = AsyncStream<TalkStreamEvent>.makeStream()
         let (pieces, mic) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(Self.micWaiting))
         guard state == .ready, let handle = takeHandle() else {
@@ -666,11 +685,13 @@ public actor Connection {
         talks[handle] = TalkWatch(number: number, emit: emit, mic: mic)
         var message = BNClientMessage()
         message.subscribe.handle = UInt32(handle)
-        message.subscribe.stream = StreamName.talk(talkID).name
+        message.subscribe.stream = stream.name
         send(message)
         return TalkLink(
-            events: events, send: { mic.yield($0) },
-            stop: { [weak self] in Task { await self?.stopTalk(handle: handle, number: number) } })
+            events: events, send: { if !$0.isEmpty { mic.yield($0) } },
+            stop: { [weak self] in Task { await self?.stopTalk(handle: handle, number: number) } },
+            // Through the queue of the mic: done never passes a piece sent before it.
+            finish: { mic.yield(Data()) })
     }
 
     // MARK: - The life of one connection
@@ -1226,9 +1247,10 @@ public actor Connection {
 
     // MARK: - The talk (card A1101)
 
-    /// One piece of the mic of the talk `number`, while it still runs on this connection.
+    /// One piece of the mic of the talk `number`, while it still runs on
+    /// this connection. An empty one is the done of a dictation.
     private func sendTalkAudio(_ pcm: Data, handle: UInt16, number: Int) {
-        guard state == .ready, talks[handle]?.number == number, !pcm.isEmpty else { return }
+        guard state == .ready, talks[handle]?.number == number else { return }
         var message = BNClientMessage()
         message.talkAudio.handle = UInt32(handle)
         message.talkAudio.pcm = pcm

@@ -12451,6 +12451,11 @@ public nonisolated struct BNVoiceSession: Sendable {
 
 /// The mic of a talk, on the handle of its `talk:` subscription: PCM 16 kHz,
 /// 16 bit little endian, mono. The phone sends 100 ms at a time.
+///
+/// Part 28 (CONTRACTS-28.md 2): the same on a `dictate:` handle, which
+/// answers with `resume_reset` (`TalkReset`) and `talk_event` too. There an
+/// empty `pcm` says that the owner is done: the host sends the last words,
+/// then `ended`.
 public nonisolated struct BNTalkAudio: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -12812,6 +12817,17 @@ public nonisolated struct BNSetVoiceAgent: Sendable {
   /// Clears the value of `prompt`. Subsequent reads from it will return its default value.
   public mutating func clearPrompt() {self._prompt = nil}
 
+  /// Part 28 (CONTRACTS-28.md 1): the `id` of one of
+  /// `VoiceAgent.dictation_choices`.
+  public var dictation: String {
+    get {_dictation ?? String()}
+    set {_dictation = newValue}
+  }
+  /// Returns true if `dictation` has been explicitly set.
+  public var hasDictation: Bool {self._dictation != nil}
+  /// Clears the value of `dictation`. Subsequent reads from it will return its default value.
+  public mutating func clearDictation() {self._dictation = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -12819,6 +12835,7 @@ public nonisolated struct BNSetVoiceAgent: Sendable {
   fileprivate var _ears: String? = nil
   fileprivate var _brain: String? = nil
   fileprivate var _prompt: String? = nil
+  fileprivate var _dictation: String? = nil
 }
 
 /// One choice of a slot, as the menus of the app show it.
@@ -12865,6 +12882,12 @@ public nonisolated struct BNVoiceAgent: Sendable {
 
   /// Empty when a talk can start; else what is missing, for the owner.
   public var problem: String = String()
+
+  /// Part 28 (CONTRACTS-28.md 1): what the mic of a composer uses, the
+  /// speech to text of a `dictate:` stream. Empty when no provider gives one.
+  public var dictation: String = String()
+
+  public var dictationChoices: [BNVoiceChoice] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -32982,7 +33005,7 @@ nonisolated extension BNReadVoiceAgent: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension BNSetVoiceAgent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SetVoiceAgent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ears\0\u{1}brain\0\u{1}prompt\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ears\0\u{1}brain\0\u{1}prompt\0\u{1}dictation\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -32993,6 +33016,7 @@ nonisolated extension BNSetVoiceAgent: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case 1: try { try decoder.decodeSingularStringField(value: &self._ears) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self._brain) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self._prompt) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self._dictation) }()
       default: break
       }
     }
@@ -33012,6 +33036,9 @@ nonisolated extension BNSetVoiceAgent: SwiftProtobuf.Message, SwiftProtobuf._Mes
     try { if let v = self._prompt {
       try visitor.visitSingularStringField(value: v, fieldNumber: 3)
     } }()
+    try { if let v = self._dictation {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -33019,6 +33046,7 @@ nonisolated extension BNSetVoiceAgent: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if lhs._ears != rhs._ears {return false}
     if lhs._brain != rhs._brain {return false}
     if lhs._prompt != rhs._prompt {return false}
+    if lhs._dictation != rhs._dictation {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -33071,7 +33099,7 @@ nonisolated extension BNVoiceChoice: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension BNVoiceAgent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".VoiceAgent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ears\0\u{3}ears_choices\0\u{1}brain\0\u{3}brain_choices\0\u{1}prompt\0\u{3}default_prompt\0\u{1}problem\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ears\0\u{3}ears_choices\0\u{1}brain\0\u{3}brain_choices\0\u{1}prompt\0\u{3}default_prompt\0\u{1}problem\0\u{1}dictation\0\u{3}dictation_choices\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -33086,6 +33114,8 @@ nonisolated extension BNVoiceAgent: SwiftProtobuf.Message, SwiftProtobuf._Messag
       case 5: try { try decoder.decodeSingularStringField(value: &self.prompt) }()
       case 6: try { try decoder.decodeSingularStringField(value: &self.defaultPrompt) }()
       case 7: try { try decoder.decodeSingularStringField(value: &self.problem) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.dictation) }()
+      case 9: try { try decoder.decodeRepeatedMessageField(value: &self.dictationChoices) }()
       default: break
       }
     }
@@ -33113,6 +33143,12 @@ nonisolated extension BNVoiceAgent: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if !self.problem.isEmpty {
       try visitor.visitSingularStringField(value: self.problem, fieldNumber: 7)
     }
+    if !self.dictation.isEmpty {
+      try visitor.visitSingularStringField(value: self.dictation, fieldNumber: 8)
+    }
+    if !self.dictationChoices.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.dictationChoices, fieldNumber: 9)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -33124,6 +33160,8 @@ nonisolated extension BNVoiceAgent: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if lhs.prompt != rhs.prompt {return false}
     if lhs.defaultPrompt != rhs.defaultPrompt {return false}
     if lhs.problem != rhs.problem {return false}
+    if lhs.dictation != rhs.dictation {return false}
+    if lhs.dictationChoices != rhs.dictationChoices {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
