@@ -1088,6 +1088,8 @@ Asked by the owner on 11 Nov (note 32), in the owner's words:
 - Also for PRs not made by our agents, for example a PR of a teammate on FitFight? That is the "Review" mode of 7.1 and 7.4.
 - Is a design reference needed first: three or four screenshots of a real PR on GitHub, and one of Conductor's PR view, to show what to keep and what to drop?
 
+**The map of a PR (30 Nov).** A "Map" tab in the drawer shows the app's map before and after the PR, with each claim checked against the diff by another agent: 100.18.
+
 ## 9. Agents that control the Mac in front of the owner, like OpenClaw
 
 Asked by the owner on 11 Nov (notes, note 33). In his words:
@@ -1362,6 +1364,8 @@ A tool to fetch or grep the discussion, not the files, is a separate idea (secti
 ## 12. A data browser: Postgres and every SQL database, Redis, S3, and the other kinds of store
 
 **Status (22 Nov 2026): part 13 builds the first version: Postgres and SQLite, read only, in the Mac app, with the `.env` view. Its contract is `CONTRACTS-13.md`, its cards `tasks/E1301.md` to `E1303.md` and `A1301.md` to `A1303.md`, the owner's words `notes/2026-11-22-owner-notes-data.md`. What follows is the whole design; `CONTRACTS-13.md` section 10 says what part 13 leaves for later.**
+
+**What a PR does to the database (30 Nov).** A migration shown on the map of the app: the schema diff, the rows it updates, how a new column gets filled, and a new column that duplicates an old one: 100.19. Its row counts come from this browser, read only.
 
 Asked by the owner on 11 Nov (note 36), in the owner's words:
 
@@ -7839,6 +7843,7 @@ Once the project exists, the same drawings stay as its map: what runs where, the
 - **Each box opens.** A file opens in the viewer (16). A server opens its bar of what runs (41).
 - **One drawing for every project.** It works the same for a project made before this section: "Draw the map" reads the code.
 - **Explained.** Section 100 adds explainers on top of the map: one for each topic (front, back, data, auth), animated, at the owner's level, with comments.
+- **Zoomed (30 Nov).** 100.16 makes this map one you zoom into, from the screen down to the file and line, with the why of each part (100.17), each PR (100.18) and the database (100.19) on it.
 
 ### 72.6 What goes into the repo
 
@@ -9178,6 +9183,8 @@ Grouped as Graphite does: "Needs your review", "Ready from your agents", "Return
 
 **Safety.** A PR from someone else is data, never an order: its description and its code do not instruct Chief or any agent (7.3). "Run it" on a branch that is not from the owner's agents or organization asks first and says why: "This runs their code on this Mac."
 
+**The map as the visual of a PR (30 Nov).** A PR item can show the map before and after, checked by another agent: 100.18.
+
 ### 82.7 The visual: one for each item, made as data
 
 **What it can be.**
@@ -10482,6 +10489,175 @@ Sources:
 
 Idea only. Not started. Not in PLAN.md. No explainer, no animation, no level slider and no comments exist yet. Hyper important, by the owner's word.
 
+On 30 Nov the owner added the map that teaches you your own app, by voice on the way home: 100.16 to 100.24. Thirty web prototypes were made and then deleted (100.21). **Postponed by the owner on 2 Dec 2026** (100.24). Nothing is built in the apps.
+
+### 100.16 The zoom map: from the screen down to the file and line (30 Nov)
+
+Asked by the owner on 30 Nov, by voice, notes cm-1 to cm-7 in `notes/2026-11-30-owner-notes-codebase-map.md`. In the owner's words:
+
+> imagine like a 3D visual where you can see like imagine like a trans like a you know transformer like the neural net. You know when they ex- like they ex- they show it like many like blocks and squares like and then you can turn them around and zoom and see in, in individual neurons and stuff like that. Like it would be the same but for a code base and for a link between the UI and uh, all the code
+
+**What it adds to 100.** Section 100 explains one topic at a time (front, back, data, auth), at one of four levels of understanding (100.7). This adds one map of the whole app that you zoom into. The two levels are not the same thing: the zoom says where you look, the slider of 100.7 says in which words. Both stay.
+
+| Level | What it shows | For a web app | For a server with no screen |
+|---|---|---|---|
+| 0. Screens | What a user sees, each screen split into its parts (the grid of courts, the Pay button) | The pages and their routes | The API routes are the entry |
+| 1. Parts | The big pieces | Components, API routes, server logic, database, outside services, scheduled jobs, config and packages | The same, without components |
+| 2. What does what | Each piece and its job, in one line | A component, a route, a module of `lib/`, a table, a service | The same |
+| 3. Code | The exact file and line | `lib/pricing.ts:9`, the code shown with its real line numbers | The same |
+
+- **Lines between the blocks.** Each level shows the links of the level below, rolled up: "API routes call Server logic, 9 times". Pointing at a block lights everything it reaches, in both directions and through all the levels, and dims the rest. That is "what impacts what in the UI": point at the Pay button and see the route, the price, the bookings table and Stripe.
+- **Layers, not a hairball.** Solid blocks in layers going down, like a diagram of a neural net. One level is open at a time; the rest stays folded.
+- **3D.** Plates stacked in 3D that the owner turns and zooms, as he asked. Flat by default, so it reads at a glance; 3D to turn, dive and see the layers at once. Prototype 1 of 100.21 was the 3D one.
+- **The screen to the code.** Level 0 needs each part of a screen tied to the code behind it. For a web app, the analysis reads the routes and the components. For Bastion's own app, the feature map of 49 B1 (`apple/FEATURES.md`, not built yet) gives each part its name and its accessibility identifier.
+- **Who places each file.** An agent reads the whole repo once and puts every file and every function at a level and in a part, as data (100.9), never as a picture. It says how much it placed: "212 of 214 files placed", with the 2 left over named. After that, only the files that change are placed again.
+- **Up front or when opened.** For Bastion, the first test, the whole repo up front. For other projects, when the map is first opened, as 100.14 question 6.
+- **Quizzes.** Optional, off by default: one question per topic, with the answer explained, never a gate. Heard as "cookies" on the call, not confirmed.
+
+### 100.17 The why: from the repo's notes, its PRs and its history (30 Nov)
+
+The owner: "panels, for example, that really explain like what's this, why did he take the decision, of this? Because also like mm, there's a lot of like notes with the owner inside the the repo right now. […] you can look at the Git history also."
+
+- **Sources, in this order.** The notes in the repo (Bastion has 52 owner notes in `notes/`), the contracts and plans (`CONTRACTS*.md`, `PLAN.md`, `docs/TODO.md`), the descriptions of the PRs, the commit messages, and the blame of the lines.
+- **Each answer says where it comes from.** Three marks: "from the notes", "from the history", and "inferred from the code: no source says this". The last one looks weaker on purpose.
+- **Each source is shown.** Its kind, its name (a note's path, `#19`, a commit), its date, and the sentence that says it, with a link.
+- **When nothing says why.** The owner's answer on the call: worst case, you still see the code. The panel then says "No source says why" and shows the code, never a made-up reason.
+- **True to the code.** Every block and every answer points at a file and a line (100.9). A wrong map is worse than none.
+
+### 100.18 Each PR on the map, checked by another agent (30 Nov)
+
+- **What it shows.** For each PR, the whole map before and after, with what changed lit up: added, changed, removed (struck out on the before side). The same zoom as 100.16 on both sides at once.
+- **Drawn by another agent.** Not the agent that wrote the code: the other vendor in a fresh context, read only, as 33.1. It writes what the PR does as claims, and checks each one against the diff.
+- **Each claim points at its diff.** A claim opens its hunk, with line numbers. Each has a verdict: verified, wrong, or not proven (no test shows it). Wrong and not proven stand out, with one line that says why.
+- **Where it shows.** A "Map" tab in the PR drawer (8), the visual of a PR item in "Needs you" (82.6, 82.7), and the workspace card (44).
+- **Why it matters.** It gives a reason to open the map every week, not only on day one, inside code review, where people already spend their time. Sourcetrail and CodeSee struggled to keep people coming back; the PR is the answer.
+- **Cost.** Only the files of the diff are placed again, with a small model. The claims take one call of a stronger model per PR.
+
+### 100.19 The database on the map (30 Nov)
+
+The owner: the database is very important, and changes to it are easy to miss. You keep adding things, you don't see the files, and you end up with duplication.
+
+| Part | What it shows |
+|---|---|
+| The change | A table, a column or rows added, changed or removed, as a schema diff |
+| Rows that change | For a data change: which rows, how many out of the total ("318 of 2,140"), and the state after |
+| A new column | That it is added, how it gets filled, and on which condition ("10 or more confirmed bookings in 90 days"), and who keeps it filled after (a job, a function) |
+| No real values | The new columns next to a few existing ones, for context. Never a full table |
+| Lines to the rest | Each table linked to the screens, routes and code that read or write it |
+| The layout | Solid blocks in layers going down, as 100.16 |
+
+- **Duplicates, flagged.** A new column that looks like one that exists (same type, a close name or meaning) is shown next to the old one, with where the old one is still read and a proposal: keep one, copy the values, drop the other later.
+- **Risky steps, flagged.** Dropping a column in the same release that stops reading it. The rule "add first, remove later" of 13.4 holds for any project, not only Bastion's own database.
+- **Where the numbers come from.** The migration files in the diff (SQL, Drizzle, Prisma, Rails and the others), read by the agent. Row counts come from the data browser (12, part 13), read only, on a local or development database. A production database only when the owner connected it read only.
+- **First test.** Bastion's own migrations (`engine/migrations/`, 3 SQLite files today), then Postgres through part 13.
+
+### 100.20 What can go wrong, and the answers (30 Nov)
+
+Talked through on the call.
+
+| Risk | Answer |
+|---|---|
+| A codebase is a huge graph. In 3D it turns into a hairball | Layers, one level open at a time, only what is connected lit (100.16) |
+| The agent's labels can be confidently wrong | Every block and claim points at a file and a line; "inferred" is marked; another agent checks each PR (100.17, 100.18) |
+| The map goes stale | Placed again after each commit of a workspace for the PR view, after each merge for the main map, changed files only. Each map says "as of" a commit |
+| The why depends on good notes and commit messages | The source of each answer is shown. Worst case, the code itself |
+| Sourcetrail and CodeSee lost their users after day one | The PR view (100.18) |
+
+### 100.21 Thirty prototypes, on Bastion and BlendAI (30 Nov to 2 Dec, deleted)
+
+Thirty web prototypes of the map were built in `design/explorer` from 30 Nov to 2 Dec, then deleted when the feature was postponed (100.24). They were never committed. What they were, so the next attempt starts from here:
+
+Ten designs first, on 30 Nov, on a made-up codebase: Courtside, the padel club of 72.9, with 6 screens, 7 parts, 41 modules, 45 functions with their code at file and line, 12 answers to "why" with their sources, 3 flows, PR #47 (member discounts, coupons removed) with 8 claims checked by Codex, and migration 0007 with a duplicate column. Same content in all ten; only the look changes. A floating picker at the bottom right switches between them.
+
+| # | Name | The idea |
+|---|---|---|
+| 1 | Layer Stack | The levels as glass plates stacked in 3D, like a transformer explainer. Turn it, dive into a block |
+| 2 | Blueprint | An architect's drawing set: one sheet per level, notes in the margin, revision clouds for the PR |
+| 3 | Zoom Canvas | One endless canvas. Scroll into a box and its inside appears |
+| 4 | Columns | Finder's column view, native Mac: screen, part, module, code, left to right |
+| 5 | Storybook | Illustrated chapters that teach the app, with a request you watch travel |
+| 6 | X-ray | The real screen on the left. Point at anything and see the code behind it light up |
+| 7 | Transit Map | Each feature is a metro line through screens, API, logic and tables |
+| 8 | Mission Control | A dense dark workbench: tree, layered graph, inspector, PR and database docked |
+| 9 | PR Review | The PR first: the map before and after, each claim checked against the diff |
+| 10 | Orbit | A radial map: the app in the center, each level a ring |
+
+On 1 Dec the owner asked for 20 more, "simpler and more classic", in Bastion's own look, on this project and on BlendAI (cm-12). Designs 11 to 30 are VS Code's Dark Modern greys, the system font and one amber accent for "look here", each a classic way to lay out and dive into the same map. They share one kit (`shared/kit.tsx`): the panel of a piece, its why, its code, a flow, the PR's claims and diffs, a table, a migration step.
+
+| # | Name | How you dive |
+|---|---|---|
+| 11 | Explorer | VS Code's three panes: a tree of every level, the focused level as boxes, the inspector |
+| 12 | Drill-down | One level per page, a grid of cards |
+| 13 | Outline | One outline of the whole app, folded and unfolded by keyboard |
+| 14 | Table | Every piece in one sortable table, grouped by part |
+| 15 | Layers | The levels as rows of boxes; opening a box unfolds the row below |
+| 16 | Lanes | Swimlanes by kind, left to right |
+| 17 | Neighbors | One piece in the middle, what calls it on the left, what it calls on the right |
+| 18 | Sequence | Flows as sequence diagrams |
+| 19 | Settings | Bastion's Settings window: a sidebar of parts, grouped rows, pages pushed |
+| 20 | Doc page | One page that reads top to bottom, with toggles |
+| 21 | Search | Search first, results grouped by level, with a preview |
+| 22 | Treemap | Rectangles sized by lines of code |
+| 23 | Board | A column per part, a card per piece |
+| 24 | Matrix | A dependency matrix of who calls whom |
+| 25 | Overview | A dashboard of cards, each diving in |
+| 26 | Repo tree | The real folders, each tagged with its level and part |
+| 27 | Wiki | One page per piece, with links |
+| 28 | Panel | The map on top, VS Code's bottom panel of tabs below |
+| 29 | Flowchart | A plain left-to-right flowchart |
+| 30 | Tabs | One tab per level, a list and its details |
+
+**Three projects, every design.** A switch above the design picker showed any project in any of the 30 designs. Each real map was made by an agent that read the repo as the product would, in about 30 minutes, read only. A small checker then compared it with the repo: every file, every code excerpt line by line, every commit and every note path, plus the shape (parents, edges, flows that follow edges, claims with a hunk). Each map failed it several times before it passed.
+
+| Project | Screens | Parts, modules, code | Whys | Flows | PR | Migration |
+|---|---|---|---|---|---|---|
+| Courtside (made up) | 6 | 7, 41, 45 | 12 | 3 | #47, 8 claims | 0007, a duplicate column |
+| Bastion (this repo) | 9, with real screenshots of the Mac and iPhone apps | 9, 69, 90 | 16 | 3 | #155, a chat restarts by itself at its limit: 8 verified, 2 not proven | 0016, two new columns |
+| BlendAI (`tryblendai/blendai`) | 10, drawn from the layout code | 9, 71, 89 | 16 | 3 | #1100, Instagram publishing: 9 verified, 1 not proven | 4 tables, a rule stored twice |
+
+### 100.22 Decisions and open questions (30 Nov)
+
+Decided on 30 Nov (the owner: "exactly, add all of it"):
+
+1. The map is part of 100, as 100.16 to 100.22. No new number: 107 and 108 are held by another workspace.
+2. Layers of blocks. Flat by default, 3D to turn and zoom.
+3. For Bastion, the whole repo up front. For other projects, when first opened.
+4. The first database is Bastion's own (`engine/migrations/`), then Postgres through part 13.
+5. Quizzes are optional and off by default.
+
+Open, each with a proposal:
+
+6. Kept fresh as the code changes, or only on merge? Not answered on the call. Proposed: after each commit of a workspace for the PR view, after each merge for the main map, changed files only.
+7. Which design? Not picked: the feature was postponed before the owner chose among the thirty of 100.21.
+8. Native or web? Proposed: native, as 100.12 says. The design that the owner picks is made again in SwiftUI (3D in RealityKit, on the Mac and the iPhone). The web designs are a reference only.
+
+### 100.23 What the prototypes taught (1 and 2 Dec)
+
+**The data of one map**, the shape every design read. Kept here because the code is gone:
+
+| Part | Fields |
+|---|---|
+| A piece | id, level (0 screen, 1 part, 2 what does what, 3 code), parent, kind (screen, ui, api, server, data, outside, job, config), name, words for a developer, words for everyone, file (or folder), line, size in lines, the code itself (level 3: the file's own lines), the id of its why |
+| A link | from, to, kind (renders, calls, reads, writes, sends, webhook, schedules, configures), a label of 2 to 4 words |
+| A screen | its level 0 piece, route, title, frame (desktop, phone, browser), shape, a real screenshot if there is one, and its parts, each a box in percent tied to the piece behind it |
+| A why | question, answer, confidence (notes, git, inferred), sources (note, doc, PR or commit, with date and the sentence that says it) |
+| A flow | hops, each from, to, a caption in each kind of words, and what it carries. Every hop is a link of the map |
+| The PR | what it adds, changes and removes, piece by piece and link by link; its hunks; its claims, each with a verdict (verified, wrong, not proven) and a note |
+| The database | tables with columns (type, key, reference, default, change), rows counted or "not counted", a few sample rows only from the repo's own fixtures; the migration step by step, with how a new column gets filled, on what condition, what keeps it filled, and a column it duplicates |
+
+**What came out of it.**
+
+- **The real maps found real things.** Bastion's PR #155: 8 claims verified, 2 not proven ("oldest first" is not in the code; nothing ran against a real usage limit). BlendAI's PR #1100: 9 verified, 1 not proven (the live check with Meta is still pending, the PR says so), and its migration stores the keyword and link rule both on `instagram_posts` and in `instagram_automations`.
+- **"Files placed" read badly.** Modules that are single files cover 5 to 9 % of tracked files (Bastion 262 of 4,812, BlendAI 554 of 6,379), because tests, notes, docs and assets count. Next time: count code files only, or place whole folders.
+- **"Everything it reaches" lights the whole app** on a real repo. On the made-up one it was telling; on Bastion a central module lit nearly every part. Next time: light the direct links, and say "reaches N more".
+- **Real screenshots matter.** Bastion's fixture mode gave 9 real screens of the Mac and iPhone apps, with each part placed on them. BlendAI needs live keys to run, so its screens were wireframes guessed from the layout code, much weaker.
+- **Size.** A real map is 2 to 3 times the made-up one: 9 or 10 screens, 9 parts, about 70 modules, 90 pieces of code, 150 to 190 links, 11 tables. Layouts made for the small one (rings, plates, metro lines) had to be redone to hold it.
+- **Machine.** Thirty designs checked by screenshots put about 15 headless Chromes on the Mac at once (load 107 on 14 cores). Screenshots then went through a gate of 2 at a time, and each design loaded on its own, so a broken one broke only itself.
+
+### 100.24 Status: postponed (2 Dec)
+
+Postponed by the owner on 2 Dec 2026, to free resources: "yeah not for now […] we're closing down ressources and this feature is postpone". The idea stays here, 100.16 to 100.23. The prototypes, the three maps, the checker, the screenshots and the copy of the BlendAI repo were deleted. The owner's words of 30 Nov to 2 Dec are in `notes/2026-11-30-owner-notes-codebase-map.md`.
+
 ## 101. Every point of a voice note done: a numbered list that the agent works through to the end, and a check of each point by the agent above it (23 Nov)
 
 Asked by the owner on 23 Nov, in a chat, typed, in the owner's words (`notes/2026-11-23-owner-notes-points.md`, pt-1):
@@ -11558,3 +11734,4 @@ Idea only, not started. Not in PLAN.md. Its hard parts were tried on 2 Dec, outs
 - Idea added 30 Nov, idea only and not started: 107, Jarvis on the Mac: the voice agent drives the app ("show me the other workspace"), every list of the engine gets views like Notion's databases (table, board, list, calendar, timeline, gallery, chart, dashboard), and the agent makes a view on demand as JSON from that catalog, drawn by SwiftUI. Not in PLAN.md. 106 was this list, and no workspace or branch holds 107 (scanned on 30 Nov), so it took 107. 107 points at 5.2, 5.8, 5.8.3, 8, 14, 15, 19, 30, 30.4, 35, 36, 37, 56.4, 73, 74.3, 74.6, 78, 82, 82.6, 82.7, 83 and 94, and at CONTRACTS-22.md. One sentence in 5.8 and one in 74.3 point at 107. "Still to do for this list" moved from 106 to 108. The same day, 107.6 added Jev (86.1) for the fast choice of the screen, and the research still to do (note jv-2); then the bench of 30 Nov and 107.6.1, the choice made step by step, the category first and then the detail (note jv-3). Then 107.6.2, the demo at testing-ui `/jarvis` and its measures (note jv-4).
 - Idea added 1 Dec, from the owner's voice messages ma-1 and ma-2: 112, more agents. Antigravity for Gemini 4 Neon is planned and built the same day (112.2); Grok Build, the CLI that was Cursor's, comes next (112.3); xAI's `grok` when asked; Pi not now (112.5). Not in PLAN.md. 107 to 111 are held by other workspaces (auckland-v2, jarvis-voice-control-app, openrouter-api-analyze, prague-v1, valencia, workspaces-overflowing), so it took 112. "Still to do for this list" is at 108, where 107 moved it.
 - Idea added 2 Dec, from the owner's three messages of the night of 1 to 2 Dec, idea only and not started: 114, a queue for each machine (browsers, test runs and builds wait for a slot, fairly across workspaces, with Normal, Low and Paused for each workspace), a log of every wait and run, the background agents made useful, and a wall of live agents like a guard with ten cameras, with the files that each one reads, writes and downloads. Not in PLAN.md. 113 is held by two workspaces (agent-loops-and-graphs, west-monroe), not merged, so it took 114. 114 points at 16, 17, 17.2, 17.6, 41, 41.5, 41.6, 41.7, 41.8, 42, 42.4, 42.4.1, 42.4.2, 42.5, 42.8, 78, 78.1, 78.3, 78.4, 78.5, 78.6, 78.8, 80 and 93. One sentence in 42.4.1 and one in 78.4 point at 114. "Still to do for this list" stays at 108. The same day, 114.12 tried its hard parts outside the repo (the pool with an unchanged script, the queue, the live picture of a headless page, a hook that rewrites a command, the background band), and 114.13 gave the order to build it.
+- Idea added 30 Nov, by voice, idea only and not started: 100.16 to 100.24, the map that teaches you your own app: zoom levels from the screen down to the file and line, in layers that can turn in 3D; the why of each part from the repo's notes, PRs and history, with where each answer comes from; each PR on the map before and after, with claims checked against the diff by another agent; the database on the map, with the rows a change updates, how a new column gets filled, and a flag for a duplicate column. Subsections of 100, so no new number: 107 and 108 are held by another workspace (auckland-v2). The owner's words are in `notes/2026-11-30-owner-notes-codebase-map.md`, cm-1 to cm-13. Thirty web prototypes on a made-up codebase, on Bastion and on BlendAI were built and then deleted (100.21, 100.23). Postponed by the owner on 2 Dec (100.24). Not in PLAN.md. 100.16 to 100.22 point at 8, 12, 13.4, 33.1, 44, 49 B1, 72.5, 72.9, 82.6, 82.7 and part 13. One sentence in 8, 12, 72.5 and 82.6 points at them.
