@@ -19,6 +19,8 @@ import { VariantSwitcher } from "./variant-switcher";
 export const PAGE_KEYS: Record<string, { name: string; masked: string; host: string }> = {
     openrouter: { name: "OpenRouter", masked: "sk-or-v1-••••91ab", host: "openrouter.ai" },
 };
+/** What a call holds against the cap while it runs, in dollars: more than a call of 1,000 tokens of the demo's models. */
+const RESERVE = 0.02;
 /** The daily caps the owner picks from, in dollars. The first one asked is the middle one. */
 const CAPS = [0.25, 1, 5];
 const FIRST_CAP = 1;
@@ -119,13 +121,16 @@ function useKeyBridge(artifact: Artifact, frame: RefObject<HTMLIFrameElement | n
     const grantRef = useRef(grant);
     grantRef.current = grant;
     const [held, setHeld] = useState<Ask[]>([]);
+    // Dollars held by calls still running: the cap counts them, so calls sent together cannot pass it.
+    const running = useRef(0);
 
     const reply = useCallback((message: Reply) => frame.current?.contentWindow?.postMessage({ type: "bastion.api.reply", ...message }, "*"), [frame]);
 
     const run = useCallback(
         async (ask: Ask) => {
             const now = grantRef.current;
-            if (now.spent >= now.cap) return reply({ id: ask.id, ok: false, error: `The cap of ${money(now.cap)} a day is reached. Raise it to go on.` });
+            if (now.spent + running.current + RESERVE > now.cap) return reply({ id: ask.id, ok: false, error: `The cap of ${money(now.cap)} a day is reached. Raise it to go on.` });
+            running.current += RESERVE;
             const started = performance.now();
             const model = typeof ask.body.model === "string" ? ask.body.model : "?";
             try {
@@ -140,6 +145,8 @@ function useKeyBridge(artifact: Artifact, frame: RefObject<HTMLIFrameElement | n
                 const why = error instanceof Error ? error.message : String(error);
                 write(id, (g) => ({ ...g, calls: [{ at: Date.now(), model, ms: Math.round(performance.now() - started), cost: 0, error: why }, ...g.calls].slice(0, 40) }));
                 reply({ id: ask.id, ok: false, error: why });
+            } finally {
+                running.current -= RESERVE;
             }
         },
         [id, reply],

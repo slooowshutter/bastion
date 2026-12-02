@@ -15,6 +15,39 @@ const KEYS: Record<string, { env: string; origin: string; paths: string[]; model
 /** A page's call cannot ask for more than this, whatever it sends. */
 const MAX_TOKENS = 1_000;
 const MAX_BODY = 64_000;
+/**
+ * The cap of all pages together, in dollars a day (TODO.md 109, "one for all pages"), held here so that no page and
+ * no number of tabs can pass it. Each call holds RESERVE until its answer says what it really cost.
+ */
+const DAY_CAP = 5;
+const RESERVE = 0.02;
+let day = new Date().toDateString();
+let spent = 0;
+let held = 0;
+
+/** Only the fields a chat needs go out: the page cannot add models, providers, plugins, tools or more answers. */
+function outgoing(page: Record<string, unknown>, model: string): Record<string, unknown> | string {
+    const messages = page.messages;
+    if (!Array.isArray(messages) || messages.length === 0 || messages.length > 50) return "messages must be a list of 1 to 50 messages";
+    const clean: { role: string; content: string }[] = [];
+    for (const message of messages) {
+        const { role, content } = (message ?? {}) as { role?: unknown; content?: unknown };
+        if ((role !== "system" && role !== "user" && role !== "assistant") || typeof content !== "string") return "each message needs a role (system, user or assistant) and a text";
+        clean.push({ role, content });
+    }
+    const body: Record<string, unknown> = {
+        model,
+        messages: clean,
+        max_tokens: Math.min(typeof page.max_tokens === "number" && page.max_tokens > 0 ? Math.floor(page.max_tokens) : 400, MAX_TOKENS),
+        // No thinking: it would cost more than max_tokens says.
+        reasoning: { effort: "none" },
+        // The cap counts dollars, so every answer must say what it cost, in one piece.
+        stream: false,
+        usage: { include: true },
+    };
+    if (typeof page.temperature === "number" && page.temperature >= 0 && page.temperature <= 2) body.temperature = page.temperature;
+    return body;
+}
 
 export async function POST(request: Request) {
     const refused = notSameOrigin(request);
@@ -41,9 +74,16 @@ export async function POST(request: Request) {
     const secret = process.env[spec.env];
     if (!secret) return Response.json({ error: `${spec.env} is not set in the shell that runs npm run dev` }, { status: 503 });
 
-    // The cap counts dollars, so every answer must say what it cost, in one piece.
-    const body = { ...(call.body as Record<string, unknown>), stream: false, usage: { include: true } } as Record<string, unknown>;
-    body.max_tokens = Math.min(typeof body.max_tokens === "number" && body.max_tokens > 0 ? body.max_tokens : 400, MAX_TOKENS);
+    const body = outgoing(call.body as Record<string, unknown>, model);
+    if (typeof body === "string") return Response.json({ error: body }, { status: 400 });
+
+    if (day !== new Date().toDateString()) {
+        day = new Date().toDateString();
+        spent = 0;
+    }
+    if (spent + held + RESERVE > DAY_CAP) return Response.json({ error: `All pages together reached $${DAY_CAP} today. It starts again tomorrow.` }, { status: 429 });
+    held += RESERVE;
+    let cost = RESERVE;
     try {
         const answer = await fetch(spec.origin + call.path, { method: "POST", headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
         const text = await answer.text();
@@ -53,10 +93,16 @@ export async function POST(request: Request) {
         } catch {
             data = { error: { message: text.slice(0, 300) } };
         }
+        const said = (data as { usage?: { cost?: unknown } })?.usage?.cost;
+        // An answer that does not say what it cost keeps what was held, so the cap never counts too little.
+        cost = typeof said === "number" && said >= 0 ? said : RESERVE;
         return Response.json({ status: answer.status, data }, { status: answer.ok ? 200 : 502 });
     } catch (error) {
         const why = error instanceof Error ? error.message : String(error);
         console.error(`Artifact key ${String(call.key)}: the call failed:`, why);
         return Response.json({ error: why }, { status: 502 });
+    } finally {
+        held -= RESERVE;
+        spent += cost;
     }
 }
