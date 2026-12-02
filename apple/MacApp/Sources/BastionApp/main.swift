@@ -250,6 +250,7 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     .separator(),
                     commands.item(.newChat),
                     commands.item(.newTerminal),
+                    commands.item(.toggleTerminal),
                     commands.item(.closeTerminal),
                     .separator(),
                     commands.item(.nextUnread),

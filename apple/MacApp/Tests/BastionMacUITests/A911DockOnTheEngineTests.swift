@@ -357,3 +357,46 @@ private final class DockRig {
     }
     await rig.stop()
 }
+
+/// Toggle Terminal (⌘J): a workspace with no terminal opens one, with the
+/// keyboard; again, the keyboard goes back to the chat's composer; again, to
+/// the terminal, not a second one.
+@MainActor
+@Test func a911_toggleTerminalOpensATerminalThenMovesTheKeyboardBetweenItAndTheChat() async throws {
+    let rig = try DockRig(codex: true)
+    do {
+        try await rig.start()
+        let hostID = rig.hostID
+        _ = try await rig.app.work.openProject(atPath: rig.plain.path, onHost: hostID)
+        try await a911Eventually("the workspace of the folder is ready") {
+            rig.app.work.sections.flatMap(\.projects).flatMap(\.rows).first?.status == .ready
+        }
+        let workspaceID = try #require(rig.app.work.sections.flatMap(\.projects).flatMap(\.rows).first?.id)
+        rig.layout()
+        #expect(press(rig.root, WorkID.row(workspaceID)))
+        let chatID = try #require(await rig.app.chat.newChat(inWorkspace: workspaceID, onHost: hostID, agent: "codex"))
+        try await a911Eventually("the chat shows") { rig.app.chat.shown?.chatID == chatID && rig.app.chat.model?.state.chat.chatID == chatID }
+        rig.layout()
+        let window = try #require(rig.dock.window)
+        let composer = try #require(rig.app.chat.pane.composerText)
+        #expect(rig.app.host.model.tabs.isEmpty, "the folder's workspace has no terminal")
+
+        rig.app.toggleTerminal()
+        try await a911Eventually("a terminal opened") { rig.app.host.model.tabs.count == 1 }
+        rig.layout()
+        let terminalID = try #require(rig.app.selectedTerminalID)
+        let surface = try #require(rig.app.surface(of: terminalID))
+        func inTerminal() -> Bool { (window.firstResponder as? NSView)?.isDescendant(of: surface) == true }
+        try await a911Eventually("the terminal has the keyboard") { inTerminal() }
+
+        rig.app.toggleTerminal()
+        #expect(window.firstResponder === composer, "back to the chat")
+        rig.app.toggleTerminal()
+        #expect(inTerminal(), "back to the terminal")
+        #expect(rig.app.host.model.tabs.map(\.id) == [terminalID], "no second terminal")
+    } catch {
+        await rig.stop()
+        throw error
+    }
+    await rig.stop()
+}

@@ -213,7 +213,7 @@ extension A962TourTests {
 
             // Every item that acts on the model is off, Close Window ends the tour, the Edit menu has no target here.
             let off: [AppCommands.Command] = [
-                .agents, .workspaces, .newChat, .newTerminal, .nextUnread, .usage, .archive, .nextTerminal, .previousTerminal, .getStarted, .playTour,
+                .agents, .workspaces, .newChat, .newTerminal, .toggleTerminal, .nextUnread, .usage, .archive, .nextTerminal, .previousTerminal, .getStarted, .playTour,
             ]
             for command in off { #expect(!bench.commands.validateMenuItem(try bench.item(command)), "\(command) is off during the tour") }
             for command in [AppCommands.Command.copy, .paste, .selectAll] {
@@ -225,7 +225,7 @@ extension A962TourTests {
             // Each key, as AppKit gives it to the menu bar, then each action as if its item were clicked: nothing moves.
             let keys: [(String, NSEvent.ModifierFlags)] = [
                 ("v", .command), ("c", .command), ("a", .command), ("t", .command), ("n", .command), ("[", [.command, .shift]),
-                ("]", [.command, .shift]), ("l", [.command, .shift]), ("j", .command), ("u", [.command, .shift]),
+                ("]", [.command, .shift]), ("l", [.command, .shift]), ("j", .command), ("j", [.command, .shift]), ("u", [.command, .shift]),
             ]
             for (key, flags) in keys { _ = try bench.press(key, flags) }
             for command in off + [.copy, .paste, .selectAll] {
