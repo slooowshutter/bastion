@@ -135,7 +135,9 @@ extension VoiceSound {
 /// The sound of the phone, on `AVAudioEngine`.
 @MainActor
 final class VoiceAudio: VoiceSound {
-    private let plan: VoiceSessionPlan
+    let plan: VoiceSessionPlan
+    /// What the owner taps to try again, at the end of the lines of a failure.
+    private let again: String
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private var input = VoiceAudioFormat.standard
@@ -146,8 +148,11 @@ final class VoiceAudio: VoiceSound {
     private var observers: [any NSObjectProtocol] = []
     private var running = false
 
-    init(plan: VoiceSessionPlan = .talk(.standard)) {
+    /// `again` ends the line of a sound that stopped: Talk, or the mic of a
+    /// chat (part 28).
+    init(plan: VoiceSessionPlan = .talk(.standard), again: String = "Tap Talk again.") {
         self.plan = plan
+        self.again = again
     }
 
     func setMusic(_ music: MusicDuck) {
@@ -264,7 +269,7 @@ final class VoiceAudio: VoiceSound {
             })
         observers.append(
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.end(.failed("The sound of the phone restarted. Tap Talk again.")) }
+                MainActor.assumeIsolated { self?.restarted() }
             })
         #endif
     }
@@ -279,8 +284,13 @@ final class VoiceAudio: VoiceSound {
             try wire()
         } catch {
             voiceLog.error("the sound did not start again after a route change: \(VoiceLog.cause(error), privacy: .public)")
-            end(.failed("The sound stopped when the audio route changed. Tap Talk again."))
+            end(.failed("The sound stopped when the audio route changed. \(again)"))
         }
+    }
+
+    /// The sound services of iOS restarted: everything of this sound is gone.
+    private func restarted() {
+        end(.failed("The sound of the phone restarted. \(again)"))
     }
 
     private func end(_ reason: VoiceTalkEnd) {
