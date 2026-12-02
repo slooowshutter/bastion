@@ -82,7 +82,7 @@ pub(crate) struct EarsSetup {
 }
 
 impl EarsSetup {
-    async fn open(&self) -> Result<Ears, azure_speech::SpeechError> {
+    pub(crate) async fn open(&self) -> Result<Ears, azure_speech::SpeechError> {
         azure_speech::listen(&self.site, &self.key, &self.languages, VOICE_SILENCE_MS, VOICE_AZURE_WAIT).await
     }
 }

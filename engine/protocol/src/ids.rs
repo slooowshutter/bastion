@@ -50,6 +50,9 @@ pub enum StreamName {
     /// "talk:<talk_id>": one part of a talk with the voice agent (part 11,
     /// CONTRACTS-11.md 3.1). The ID is a UUID in lower case, of any version.
     Talk(String),
+    /// "dictate:<id>": the mic of a composer, its words back (part 28,
+    /// CONTRACTS-28.md 2). The ID is a UUID in lower case, of any version.
+    Dictate(String),
 }
 
 impl StreamName {
@@ -65,6 +68,9 @@ impl StreamName {
         let (kind, id) = name.split_once(':')?;
         if kind == "talk" {
             return is_lower_uuid(id).then(|| StreamName::Talk(id.to_string()));
+        }
+        if kind == "dictate" {
+            return is_lower_uuid(id).then(|| StreamName::Dictate(id.to_string()));
         }
         if !is_valid_id(id) {
             return None;
@@ -88,6 +94,7 @@ impl fmt::Display for StreamName {
             StreamName::Session(id) => write!(f, "session:{id}"),
             StreamName::Device => f.write_str("device"),
             StreamName::Talk(id) => write!(f, "talk:{id}"),
+            StreamName::Dictate(id) => write!(f, "dictate:{id}"),
         }
     }
 }
@@ -125,6 +132,18 @@ mod tests {
         assert_eq!(StreamName::parse("talk:0B6C3A52-9D4E-4F1A-8C2B-7E5D6F8A9B01"), None);
         assert_eq!(StreamName::parse("talk:not-a-uuid"), None);
         assert_eq!(StreamName::parse("talk"), None);
+    }
+
+    #[test]
+    fn e2801_a_dictate_stream_name_is_a_lower_case_uuid_of_any_version() {
+        for id in [new_id(), "0b6c3a52-9d4e-7f1a-8c2b-7e5d6f8a9b01".to_string()] {
+            let name = format!("dictate:{id}");
+            assert_eq!(StreamName::parse(&name), Some(StreamName::Dictate(id)));
+            assert_eq!(StreamName::parse(&name).map(|n| n.to_string()), Some(name));
+        }
+        assert_eq!(StreamName::parse("dictate:0B6C3A52-9D4E-4F1A-8C2B-7E5D6F8A9B01"), None);
+        assert_eq!(StreamName::parse("dictate:not-a-uuid"), None);
+        assert_eq!(StreamName::parse("dictate"), None);
     }
 
     #[test]

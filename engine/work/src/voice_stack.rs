@@ -23,6 +23,7 @@ use bastion_protocol::pb::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::dictate::{DictationSettings, DictationSetup, NO_DICTATION};
 use crate::engine::Engine;
 use crate::talk_todos::Scratch;
 use crate::voice_local::{BrainSetup, END_CALL, EarsSetup, LocalSetup};
@@ -88,6 +89,28 @@ pub(crate) fn write_settings(file: &Path, settings: &AgentSettings) -> Result<()
         )));
     }
     let text = serde_json::to_vec_pretty(settings).map_err(|error| EngineError::internal("the settings of the voice agent", error))?;
+    crate::helpers::write_atomic(file, 0o600, &text)
+        .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
+}
+
+/// Reads `state/dictation.json`; none (or one that does not parse, named
+/// in the log) is the default.
+pub(crate) fn read_dictation(file: &Path) -> DictationSettings {
+    match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            tracing::warn!(file = %file.display(), %error, "the setting of dictation does not parse: the default is used");
+            DictationSettings::default()
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DictationSettings::default(),
+        Err(error) => {
+            tracing::warn!(file = %file.display(), %error, "the setting of dictation cannot be read: the default is used");
+            DictationSettings::default()
+        }
+    }
+}
+
+fn write_dictation(file: &Path, settings: &DictationSettings) -> Result<(), EngineError> {
+    let text = serde_json::to_vec_pretty(settings).map_err(|error| EngineError::internal("the setting of dictation", error))?;
     crate::helpers::write_atomic(file, 0o600, &text)
         .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
 }
@@ -209,6 +232,8 @@ impl Engine {
             (false, true) => NO_VOICE.to_string(),
             _ => String::new(),
         };
+        let dictation_choices = voice_providers::dictation_choices(&now);
+        let dictation = self.dictation_choice(&dictation_choices).unwrap_or_default();
         pb::VoiceAgent {
             ears,
             ears_choices,
@@ -217,7 +242,27 @@ impl Engine {
             prompt: settings.prompt,
             default_prompt: default_prompt(),
             problem,
+            dictation,
+            dictation_choices,
         }
+    }
+
+    /// Part 28 (CONTRACTS-28.md 1): the choice of the owner when a provider
+    /// of now gives it; else the first of `choices`.
+    fn dictation_choice(&self, choices: &[pb::VoiceChoice]) -> Option<String> {
+        let stored = read_dictation(&self.paths().dictation_file());
+        chosen(&stored.dictation, choices)
+            .or_else(|| choices.first().map(|choice| choice.id.as_str()))
+            .map(ToString::to_string)
+    }
+
+    /// What a dictation of the owner's choice needs (`dictate::run`).
+    pub(crate) fn dictation_setup(&self) -> Result<(String, DictationSetup), EngineError> {
+        let now = self.voice_providers_now();
+        let choices = voice_providers::dictation_choices(&now);
+        self.dictation_choice(&choices)
+            .and_then(|choice| voice_providers::dictation_setup(&choice, &now, &LANGUAGES).map(|setup| (choice, setup)))
+            .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_DICTATION))
     }
 
     /// `set_voice_agent` (1.1): the fields that came change, checked against
@@ -243,6 +288,12 @@ impl Engine {
                 true => String::new(),
                 false => prompt,
             };
+        }
+        if let Some(dictation) = set.dictation {
+            if !dictation.is_empty() && !voice_providers::dictation_choices(&now).iter().any(|choice| choice.id == dictation) {
+                return Err(EngineError::invalid("No provider with a key gives this dictation."));
+            }
+            write_dictation(&self.paths().dictation_file(), &DictationSettings { dictation })?;
         }
         write_settings(&self.paths().voice_agent_file(), &settings)?;
         Ok(self.voice_agent())
@@ -420,6 +471,23 @@ mod tests {
         // The owner's prompt with no place for the resume gets it at its end.
         let own = system_prompt("You are a pirate.", "RECORD", "Ahoy.");
         assert!(own.starts_with("You are a pirate.\n\n# The talk so far\nRECORD"));
+    }
+
+    #[test]
+    fn e2801_the_choice_of_dictation_is_kept_in_its_own_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("dictation.json");
+        assert_eq!(read_dictation(&file), DictationSettings::default());
+        let settings = DictationSettings {
+            dictation: "openrouter:openai/gpt-transcribe".into(),
+        };
+        write_dictation(&file, &settings).expect("written");
+        assert_eq!(read_dictation(&file), settings);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).expect("the file").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        std::fs::write(&file, "not json").expect("a broken file");
+        assert_eq!(read_dictation(&file), DictationSettings::default());
     }
 
     #[test]
