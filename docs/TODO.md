@@ -3398,6 +3398,8 @@ The list at the top of this section already includes loops: back to the builder 
 
 No new limit is set here. The limit on the count is the one already named above, and its number is still open.
 
+**1 Dec.** Section 113 proposes one runner in the engine for these loops and graphs, for every agent: Claude Code, Codex, OpenCode and the ACP agents, mixed in one graph.
+
 ### 26.3 "Jev", an agent that recommends the workflow
 
 Idea only, no build. Not started. The owner called this agent "Jev". The name is to be clarified, so it stays in quotes.
@@ -9741,6 +9743,8 @@ It builds on Chief (5) and its routing (5.2) and cards (5.3), "giving ideas to C
 - **The shape.** Not only "one card, one workspace": small things grouped in one queue, tasks that touch the same files one after the other, a review in the middle.
 - **The picture.** The plan is a graph the owner reads in ten seconds and changes, before it starts and while it runs.
 
+**1 Dec.** Section 113 proposes the runner under this plan: one loop and graph runner in the engine, for every agent.
+
 ### 93.2 What the best do, and what we take
 
 Checked on 23 Nov.
@@ -11409,6 +11413,129 @@ The choice is mostly the idea and the features, not a better model: the same mod
 
 112.2 built and deployed on 1 Dec (commit c7da624e on the 14, branch `seoul/google-neon-grok-pi`): `agy` 1.5.21 installed on the 14, Antigravity the fourth built-in agent, "Log in…" types `agy acp --login`, `bastion chat new --agent`. Checked live on the 14 with no login: the handshake answers ACP 1 with resume and pictures, and a chat says "Antigravity is not logged in." with its Log in button. Still to check once the owner is logged in: a turn, the model and effort lists, approvals, interrupt, resume, the hub. The rest is idea only, not in PLAN.md. 112 points at 1, 4, 20, 22, 103 and CONTRACTS-5.md 3, 7, 13, 14, 15 and 18. 107 to 111 are held by other workspaces, so it took 112.
 
+## 113. Loops and graphs of agents, for every agent: one runner in the engine, not one in each harness (1 Dec)
+
+Asked by the owner on 1 Dec, in a chat, typed (`notes/2026-12-01-owner-notes-loops-graphs.md`, lg-1 and lg-2):
+
+> what do poepl inthech talk about when they talk about their loops aof agent, sometimes graphs
+
+> we should propose that in the todo.md do you know if we can do agent loop and graph with claude agent sdk, codex, opencode andtigravity etc...?
+
+**The words.**
+
+- **A loop.** An agent works, a check reads the result, and the agent goes again until the check passes or a cap is reached. The agent's own tool calls inside one turn are the inner loop. The loops here are outer loops: over turns and over chats.
+- **A graph.** Several steps drawn as boxes and arrows. A box is a chat of an agent, a check, or a wait for the owner. An arrow means "after", "if it passed" or "if it failed". Boxes with no arrow between them run in parallel. An arrow back to an earlier box is a loop.
+
+**The answer: yes, all of them, in two ways.**
+
+1. **Inside each harness.** In 2026 each vendor added its own loop and its own sub-agents, but each only for its own agent, with its own words and limits (113.1).
+2. **In Bastion's engine, the same for every agent.** The engine already starts a chat of any agent and model, sends it a message, knows when its turn ends, interrupts it, resumes it and counts what it costs: Claude Code (stream-json), Codex (`codex app-server`) and every ACP agent (OpenCode, Antigravity, Grok Build). That is all that a loop or a graph needs. Only the runner is missing.
+
+**Proposal: the second.** One runner in the engine for every agent, so a graph can mix them: Claude builds, Codex checks, the owner tests. Each harness's own loop stays usable inside a box.
+
+**Chief stays on top** (5, 99; the owner, lg-3, 1 Dec). Chief draws the plan from the owner's words (93), picks the agents and the checks, and is woken by the engine when a box fails, hits a cap or needs the owner. The runner under it only keeps the order. Chief does not hold the loop in its own context: a long or lost chat of Chief would lose the run, as a lost lead chat loses a builder train today, and a model that polls spends tokens for nothing.
+
+It gathers ideas that are already here: the loops of 26 and the strict judge of 26.2, the pair of Claude and Codex (33), the plan of 93, every point of a voice note done (101), and the habits of 15, which are a loop on a schedule. 42 is where the owner watches a run. `run_agent` (CONTRACTS-4.md section 13) already lets an agent start another one: a graph that the model draws as it goes. Section 86 (rooms of agents that pass the turn by a tag, workspace `jev-router-model-auto`) is not merged yet.
+
+### 113.1 What each harness does by itself (checked 1 Dec)
+
+| | Loop until done | Sub-agents | A graph written as code | Driven from outside by | How Bastion runs it today |
+|---|---|---|---|---|---|
+| **Claude Code** and the Agent SDK | `/goal <condition>` (v2.1.139 and later): after each turn a small model (Haiku by default) checks the condition from what the chat shows, with no tools. The SDK caps a run with `maxTurns` and `maxBudgetUsd`. The Ralph loop plugin sends the prompt again from a Stop hook | Yes: custom ones (`--agents`), and agent teams (experimental) | **Dynamic workflows**: a JavaScript script with `agent()`, `parallel()`, `pipeline()` and `phase()`; 16 agents at once by default, 1,000 for each run; a model for each agent; a stopped run resumes. Also in `claude -p` and the SDK, once `Workflow` is allowed | The CLI in stream-json; the Agent SDK in TypeScript and Python | stream-json; sub-agents edited in part 4 |
+| **Codex** | `/goal` (since May 2026): works across turns to a stated end. One goal for each thread, a token budget, pause, resume and clear. Third-party notes say it stops at a usage limit since 0.132 | On by default. Custom agents in `.codex/agents/*.toml`. A cap of threads for each session | None | The Codex SDK in TypeScript and Python: threads, resume, fork. `codex mcp-server` is removed; the app server replaces it | `codex app-server` |
+| **OpenCode** | None built in. A plugin can send the next message on the `session.idle` event | Yes: `general`, `explore` and custom ones, run in the background. `general` cannot start more | None | `@opencode/sdk`: create a session, prompt it, read its events | ACP (`opencode acp`) |
+| **Antigravity** | Not in the docs read | Yes, in the Python SDK: "static subagents" and "self-cloning" | None | The Python SDK `google-antigravity`, with a Gemini API key or Vertex only | ACP (`agy acp`), on the owner's Google login (112.2) |
+| **Grok Build** (the CLI `agent` that was Cursor's) | None built in; `-p` runs one prompt with no window | In the app. Users report that the CLI's sub-agents are not finished | None | `-p`, ACP, `@cursor/sdk` | Not built in yet (112.3) |
+
+**What the table says.**
+
+- Every harness loops and starts sub-agents, but only with its own agent: a goal of Codex cannot be checked by Claude.
+- Only Claude Code writes a graph as code, and its run stays inside one Claude session, on Claude models.
+- The check of `/goal` is a model that reads the chat. That is still the agent's own word, which 101 refuses. A command that exits with 0 (the tests, `scripts/gate.sh`) is a proof.
+- **Antigravity on the owner's login cannot be in a loop or a graph.** Its terms refuse prompts that another program writes on a personal login (112.2). Only with a Gemini API key.
+
+### 113.2 What the best do, and what we take
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code dynamic workflows | Plain code, not the model, keeps the order. Finished agents are kept, and a run that stops resumes from them. A cap of agents at once | A run that resumes from its finished boxes; a cap of boxes at once |
+| Codex `/goal` | One goal for each thread, with a state (active, paused, over budget, done), a token budget and counters | The four states, and a budget for each loop |
+| The Ralph loop | A fresh agent each round, with the same prompt. What it learned lives in files and git, not in its context | "A fresh chat each round", as an option |
+| LangGraph | A graph of nodes, arrows with a condition, and loops. A checkpoint after each step. A step that stops and waits for a person, then goes on | The shape: boxes, arrows with a condition, a checkpoint after each box, a box that waits for the owner |
+| GitHub Actions | Jobs in parallel unless one `needs:` another; drawn as a graph; a job waits for a named person on a protected environment | The drawing, already taken in 93 |
+| The owner's builder trains | Up to 8 builders on cards with no file in common, the gate of each card, one full gate every 30 minutes, and the lead merges | The first saved graph (113.5) |
+
+### 113.3 The two things that the engine adds
+
+**A loop: one box, run again until a check passes.**
+
+| Part | Proposal |
+|---|---|
+| The box | A chat of any agent and model, with its prompt |
+| The check | One of three: a command that exits with 0 (the tests, the gate); a judge, a chat of another agent (by default of the other vendor, 33) that answers pass or fail with its reasons as one structured answer (83); or the owner, by a card in "Needs you" (30). Never the agent's own "done" (101) |
+| What goes back | What the check said (the failed tests, the judge's reasons), as the next message |
+| The same chat or a fresh one | The same chat by default. A fresh chat each round, as the Ralph loop does, when the context grows (84) |
+| Caps | Rounds, dollars at API prices (37) and time. The first one reached stops the loop and makes a card in "Needs you". The numbers go into a CONTRACTS file when it is built (AGENTS.md rule 8). Proposed: 3 rounds, as in 33.1 and 101 |
+| Usage limits | An account at its limit pauses the loop, and it goes on at the reset (23, 96) |
+
+**A graph: boxes and arrows, kept as data, not as a script.**
+
+| Part | Proposal |
+|---|---|
+| Kinds of box | A chat of any agent; a loop (above); a command; a wait for the owner; a merge |
+| Arrows | "After", "if it passed", "if it failed" |
+| Parallel | Boxes with no arrow between them, up to a cap, and never two boxes on the same files at once (93.4) |
+| Where a box runs | In a workspace: a new one, or one that exists |
+| After a restart | The engine stores each finished box. After a restart of the host, the graph goes on from the first box not finished |
+| Who draws it | Chief from a message (93), the owner by hand, or a saved graph |
+
+**Why data and not a script,** as in Claude's workflows: the owner sees the graph and changes it on the Mac and the iPhone (93, 42), and plain code in the engine runs it, so no model decides the order. A script can do more, but the app cannot draw it.
+
+**Inside a box, the harness's own features stay on.** A Claude box can run its own workflow, a Codex box its own goal. The canvas of 42 shows them as sub-agents of that box.
+
+### 113.4 How it would be built, in three steps
+
+| Step | What | Size |
+|---|---|---|
+| 1. The loop alone | One chat, one check (a command, a judge or the owner), the caps, the pause at a usage limit. A card in the chat shows the round, the check and what it said. `bastion loop` in the CLI, so that an agent can start one too | Medium |
+| 2. The graph runner | Saved graphs as data, a table of runs and of the state of each box, the resume after a restart. Started from the CLI and by Chief. No drawing yet | Medium to large |
+| 3. The drawing | The plan of 93 to read and change a graph, the canvas of 42 to watch it run | Large: it is 93 |
+
+It reuses: the start, the send, the interrupt, the resume and the usage of a chat (parts 1 to 5); the nested chats of `run_agent` (CONTRACTS-4.md section 13), with the stricter of the two modes for a box (CONTRACTS-12.md); the small calls of 83 for the judge; "Needs you" (30); the order of the accounts (96).
+
+### 113.5 The first saved graph: the builder train
+
+The owner's builder trains, as a graph:
+
+1. The cards of a part, each to its own builder, up to 8 at once, never two on the same files.
+2. Each builder is a loop: the check is `scripts/gate.sh <ID> --rust` or `--swift`, up to 3 rounds.
+3. Each card that passes gets a review by the other vendor (33).
+4. The lead merges, then the full gate, then a card "Train ready" in "Needs you".
+
+Today the lead chat keeps the train in its context, so a lost chat loses the train. In the engine it survives a restart, and the owner sees each card on the plan.
+
+### 113.6 Left out, and why
+
+- **A free editor with conditions and loops, like n8n.** 93 already leaves it out: too much for one person.
+- **A graph written as a script.** More power than one person needs, and the app cannot draw it.
+- **Each vendor's own graph as Bastion's graph.** Only Claude Code has one, so every graph would be Claude only.
+- **Antigravity on the owner's Google login in a loop.** Its terms refuse it (112.2). With a Gemini API key, it is a box like any other.
+- **Rooms where agents tag each other** (86, not merged). A different shape: a talk, not a plan. It can become a kind of box later.
+
+### 113.7 Open questions, each with a proposal
+
+1. **Where the loop lives.** Proposal: in the engine, for every agent. A harness's own `/goal` stays usable inside a box.
+2. **The first step.** Proposal: the loop alone (113.4 step 1). It already covers 101, the review rounds of 33 and "fix until the gate passes".
+3. **The check when the owner names none.** Proposal: the project's tests when the engine finds a test command, else a judge of the other vendor.
+4. **The same chat or a fresh one each round.** Proposal: the same chat, and a fresh one with a summary once the context passes the nudge of 84.
+5. **The names in the app.** Proposal: "Loop" for one box that repeats, "Plan" for a graph, as 93 proposes.
+
+### 113.8 Status
+
+Idea only, not started, not in PLAN.md. 113 points at 15, 23, 26, 26.2, 30, 33, 33.1, 37, 42, 83, 84, 86 (not merged), 93, 93.4, 96, 101 and 112.2, at CONTRACTS-4.md section 13 and at CONTRACTS-12.md. One sentence in 26.2 and one in 93.1 point at 113. 109 to 111 are held by other workspaces and 112 is the last on develop, so it took 113 (scanned on 1 Dec: every ide workspace, their uncommitted changes, every branch and `~/bastion-build`).
+
+Sources: [Claude Code docs: dynamic workflows](https://code.claude.com/docs/en/workflows); [Claude Code docs: /goal](https://code.claude.com/docs/en/goal); [Claude Agent SDK: the agent loop](https://code.claude.com/docs/en/agent-sdk/agent-loop); [Claude Agent SDK: hooks](https://code.claude.com/docs/en/agent-sdk/hooks); [Anthropic: introducing dynamic workflows in Claude Code](https://claude.com/blog/introducing-dynamic-workflows-in-claude-code); [Codex docs: follow goals](https://developers.openai.com/codex/use-cases/follow-goals); [OpenAI cookbook: using goals in Codex](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex); [Codex docs: subagents](https://developers.openai.com/codex/subagents); [Codex SDK](https://developers.openai.com/codex/sdk); [OpenCode docs: agents](https://opencode.ai/docs/agents/); [OpenCode docs: SDK](https://opencode.ai/docs/sdk/); [Antigravity SDK overview](https://antigravity.google/docs/sdk/overview); [Cursor docs: headless CLI](https://cursor.com/docs/cli/headless); [Cursor forum: subagents not working in the CLI](https://forum.cursor.com/t/subagents-not-working-in-cursor-cli/151046); [xAI: Grok Build CLI](https://x.ai/cli); [LangGraph docs](https://langchain-ai.github.io/langgraph/); [Anthropic: building effective agents](https://www.anthropic.com/engineering/building-effective-agents).
+
 ## 114. A queue for each machine, and a wall of live agents: heavy work waits its turn, every wait and run is logged, and every agent is seen live, like a guard with ten cameras (2 Dec)
 
 Asked by the owner on the night of 1 to 2 Dec, in a chat, in three messages, in the owner's words (typing errors fixed). He had sent screenshots of Conductor's list "18 background tasks running", while his Mac's fans were loud:
@@ -11733,5 +11860,6 @@ Idea only, not started. Not in PLAN.md. Its hard parts were tried on 2 Dec, outs
 - Idea added 30 Nov, idea only and not started: 103.3.1, security profiles that Bastion proposes, Security review and Attacker, each recommending the vendor's security model where the account has access (OpenAI's Daybreak Blue and Red with GPT-6 Cyber, Anthropic's Cyber Verification Program), with a fallback said on the chip, targets named in the profile, and the account pinned. Not in PLAN.md. A subsection of 103, so no new number. Two rows in the table of 103.3 and one sentence in 33.1, point 2, point at it.
 - Idea added 30 Nov, idea only and not started: 107, Jarvis on the Mac: the voice agent drives the app ("show me the other workspace"), every list of the engine gets views like Notion's databases (table, board, list, calendar, timeline, gallery, chart, dashboard), and the agent makes a view on demand as JSON from that catalog, drawn by SwiftUI. Not in PLAN.md. 106 was this list, and no workspace or branch holds 107 (scanned on 30 Nov), so it took 107. 107 points at 5.2, 5.8, 5.8.3, 8, 14, 15, 19, 30, 30.4, 35, 36, 37, 56.4, 73, 74.3, 74.6, 78, 82, 82.6, 82.7, 83 and 94, and at CONTRACTS-22.md. One sentence in 5.8 and one in 74.3 point at 107. "Still to do for this list" moved from 106 to 108. The same day, 107.6 added Jev (86.1) for the fast choice of the screen, and the research still to do (note jv-2); then the bench of 30 Nov and 107.6.1, the choice made step by step, the category first and then the detail (note jv-3). Then 107.6.2, the demo at testing-ui `/jarvis` and its measures (note jv-4).
 - Idea added 1 Dec, from the owner's voice messages ma-1 and ma-2: 112, more agents. Antigravity for Gemini 4 Neon is planned and built the same day (112.2); Grok Build, the CLI that was Cursor's, comes next (112.3); xAI's `grok` when asked; Pi not now (112.5). Not in PLAN.md. 107 to 111 are held by other workspaces (auckland-v2, jarvis-voice-control-app, openrouter-api-analyze, prague-v1, valencia, workspaces-overflowing), so it took 112. "Still to do for this list" is at 108, where 107 moved it.
+- Idea added 1 Dec, from the owner's messages lg-1 to lg-3, idea only and not started: 113, loops and graphs of agents, for every agent: what each harness does by itself (Claude Code's `/goal` and workflows, Codex's `/goal` and sub-agents, OpenCode, Antigravity, Grok Build), and one runner in the engine, a loop first and then a graph kept as data. Not in PLAN.md. 109 to 111 were held by other workspaces, so it took 113; Chief stays on top, the runner under it only keeps the order (lg-3). 113 points at 15, 23, 26, 30, 33, 37, 42, 83, 84, 86, 93, 96, 101 and 112. One sentence in 26.2 and one in 93.1 point at 113. "Still to do for this list" stays at 108.
 - Idea added 2 Dec, from the owner's three messages of the night of 1 to 2 Dec, idea only and not started: 114, a queue for each machine (browsers, test runs and builds wait for a slot, fairly across workspaces, with Normal, Low and Paused for each workspace), a log of every wait and run, the background agents made useful, and a wall of live agents like a guard with ten cameras, with the files that each one reads, writes and downloads. Not in PLAN.md. 113 is held by two workspaces (agent-loops-and-graphs, west-monroe), not merged, so it took 114. 114 points at 16, 17, 17.2, 17.6, 41, 41.5, 41.6, 41.7, 41.8, 42, 42.4, 42.4.1, 42.4.2, 42.5, 42.8, 78, 78.1, 78.3, 78.4, 78.5, 78.6, 78.8, 80 and 93. One sentence in 42.4.1 and one in 78.4 point at 114. "Still to do for this list" stays at 108. The same day, 114.12 tried its hard parts outside the repo (the pool with an unchanged script, the queue, the live picture of a headless page, a hook that rewrites a command, the background band), and 114.13 gave the order to build it.
 - Idea added 30 Nov, by voice, idea only and not started: 100.16 to 100.24, the map that teaches you your own app: zoom levels from the screen down to the file and line, in layers that can turn in 3D; the why of each part from the repo's notes, PRs and history, with where each answer comes from; each PR on the map before and after, with claims checked against the diff by another agent; the database on the map, with the rows a change updates, how a new column gets filled, and a flag for a duplicate column. Subsections of 100, so no new number: 107 and 108 are held by another workspace (auckland-v2). The owner's words are in `notes/2026-11-30-owner-notes-codebase-map.md`, cm-1 to cm-13. Thirty web prototypes on a made-up codebase, on Bastion and on BlendAI were built and then deleted (100.21, 100.23). Postponed by the owner on 2 Dec (100.24). Not in PLAN.md. 100.16 to 100.22 point at 8, 12, 13.4, 33.1, 44, 49 B1, 72.5, 72.9, 82.6, 82.7 and part 13. One sentence in 8, 12, 72.5 and 82.6 points at them.
