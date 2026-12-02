@@ -1,4 +1,5 @@
 import AVFoundation
+import BastionKit
 import Foundation
 
 // Card A1001 (CONTRACTS-10.md 5.3 to 5.5), kept by card A1101
@@ -229,12 +230,7 @@ final class VoiceAudio: VoiceSound {
     private func wire() throws {
         let hardware = engine.inputNode.outputFormat(forBus: 0)
         guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw VoiceAudioError.noMicrophone }
-        guard
-            let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(input.sampleRate), channels: 1, interleaved: true),
-            let converter = AVAudioConverter(from: hardware, to: target)
-        else { throw VoiceAudioError.noConverter }
-        converter.downmix = true
-        let mic = MicConverter(converter: converter, target: target, ulaw: input == .ulaw8000)
+        guard let mic = MicConverter(from: hardware, rate: input.sampleRate, ulaw: input == .ulaw8000) else { throw VoiceAudioError.noConverter }
         guard let chunk else { return }
         // A tenth of a second for each piece: the agent hears soon, and the socket is not flooded.
         engine.inputNode.installTap(
@@ -292,75 +288,5 @@ final class VoiceAudio: VoiceSound {
         let ended = ended
         stop()
         ended?(reason)
-    }
-}
-
-/// The converter of the mic. Only the audio thread of the tap uses it.
-private final class MicConverter: @unchecked Sendable {
-    private let converter: AVAudioConverter
-    private let target: AVAudioFormat
-    private let ulaw: Bool
-
-    init(converter: AVAudioConverter, target: AVAudioFormat, ulaw: Bool) {
-        self.converter = converter
-        self.target = target
-        self.ulaw = ulaw
-    }
-
-    /// One buffer of the hardware as 16-bit mono PCM at the agent's rate
-    /// (little endian, as the phone stores it), or μ-law for `ulaw_8000`.
-    func convert(_ buffer: AVAudioPCMBuffer) -> Data? {
-        let ratio = target.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 16
-        guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
-        let given = Given(buffer)
-        var error: NSError?
-        let status = converter.convert(to: out, error: &error) { _, state in
-            guard let buffer = given.take() else {
-                state.pointee = .noDataNow
-                return nil
-            }
-            state.pointee = .haveData
-            return buffer
-        }
-        guard status != .error, out.frameLength > 0, let channel = out.int16ChannelData else { return nil }
-        let count = Int(out.frameLength)
-        if ulaw {
-            return Data((0..<count).map { MicConverter.ulaw(channel[0][$0]) })
-        }
-        return Data(bytes: channel[0], count: count * 2)
-    }
-
-    /// One 16-bit sample as μ-law (ITU-T G.711).
-    static func ulaw(_ sample: Int16) -> UInt8 {
-        let bias = 0x84
-        let clip = 32_635
-        var value = Int(sample)
-        let sign: UInt8 = value < 0 ? 0x80 : 0
-        if value < 0 { value = -value }
-        value = min(value, clip) + bias
-        var exponent = 7
-        var mask = 0x4000
-        while exponent > 0, value & mask == 0 {
-            exponent -= 1
-            mask >>= 1
-        }
-        let mantissa = (value >> (exponent + 3)) & 0x0f
-        return ~(sign | UInt8(exponent << 4) | UInt8(mantissa))
-    }
-
-    /// The one buffer that a conversion takes, given once. The converter
-    /// calls its input block on the thread of the tap, in the call.
-    private final class Given: @unchecked Sendable {
-        private var buffer: AVAudioPCMBuffer?
-
-        init(_ buffer: AVAudioPCMBuffer) {
-            self.buffer = buffer
-        }
-
-        func take() -> AVAudioPCMBuffer? {
-            defer { buffer = nil }
-            return buffer
-        }
     }
 }
