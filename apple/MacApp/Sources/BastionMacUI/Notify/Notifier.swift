@@ -270,13 +270,14 @@ public enum UnreadID {
 
 public enum NextUnreadMenu {
     /// The menu item "Next Unread": the title "Next Unread", the key
-    /// equivalent "j" with the Command key (cmd-J), the identifier
+    /// equivalent "j" with Shift and Command (shift-cmd-J; cmd-J is Toggle
+    /// Terminal, as in Conductor), the identifier
     /// `UnreadID.menuItem`, this target and this action. The owner of the
     /// menu (card A35) puts it in a menu of the menu bar and sets `isEnabled`
     /// with `isEnabled(rail:currentChatID:)` each time the dots change.
     public static func makeItem(target: AnyObject?, action: Selector?) -> NSMenuItem {
         let item = NSMenuItem(title: "Next Unread", action: action, keyEquivalent: "j")
-        item.keyEquivalentModifierMask = .command
+        item.keyEquivalentModifierMask = [.command, .shift]
         item.identifier = NSUserInterfaceItemIdentifier(UnreadID.menuItem)
         item.target = target
         return item

@@ -68,6 +68,7 @@ Every package that `Package.resolved` of `apple/BastionKit` or `apple/MacApp` pi
 | swift-argument-parser | 1.8.2 | Apache 2.0 | Pinned by SwiftTerm for its own tools. Not linked into the app |
 | swift-png | 4.5.2 | Apache 2.0 | Pinned by SwiftTerm for Linux and Windows. Not linked on a Mac |
 | h | 1.0.1 | Apache 2.0 | Pinned by swift-png. Not linked on a Mac |
+| sparkle | 2.10.1 | MIT | The Mac app bundle (project.yml), not Package.swift |
 
 ## Tools, not shipped
 

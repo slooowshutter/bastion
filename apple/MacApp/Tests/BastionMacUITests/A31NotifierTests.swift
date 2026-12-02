@@ -133,7 +133,7 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     }
     let target = Target()
     let item = NextUnreadMenu.makeItem(target: target, action: #selector(Target.go(_:)))
-    #expect(item.title == "Next Unread" && item.keyEquivalent == "j" && item.keyEquivalentModifierMask == .command)
+    #expect(item.title == "Next Unread" && item.keyEquivalent == "j" && item.keyEquivalentModifierMask == [.command, .shift])
     #expect(item.identifier?.rawValue == UnreadID.menuItem && item.target === target && item.action == #selector(Target.go(_:)))
     #expect(NextUnreadMenu.isEnabled(rail: [chat("a", .idle), chat("b", .unread)], currentChatID: "a"))
     #expect(!NextUnreadMenu.isEnabled(rail: [chat("a", .idle), chat("b", .unread)], currentChatID: "b"))

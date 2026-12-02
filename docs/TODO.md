@@ -1088,6 +1088,8 @@ Asked by the owner on 11 Nov (note 32), in the owner's words:
 - Also for PRs not made by our agents, for example a PR of a teammate on FitFight? That is the "Review" mode of 7.1 and 7.4.
 - Is a design reference needed first: three or four screenshots of a real PR on GitHub, and one of Conductor's PR view, to show what to keep and what to drop?
 
+**The map of a PR (30 Nov).** A "Map" tab in the drawer shows the app's map before and after the PR, with each claim checked against the diff by another agent: 100.18.
+
 ## 9. Agents that control the Mac in front of the owner, like OpenClaw
 
 Asked by the owner on 11 Nov (notes, note 33). In his words:
@@ -1362,6 +1364,8 @@ A tool to fetch or grep the discussion, not the files, is a separate idea (secti
 ## 12. A data browser: Postgres and every SQL database, Redis, S3, and the other kinds of store
 
 **Status (22 Nov 2026): part 13 builds the first version: Postgres and SQLite, read only, in the Mac app, with the `.env` view. Its contract is `CONTRACTS-13.md`, its cards `tasks/E1301.md` to `E1303.md` and `A1301.md` to `A1303.md`, the owner's words `notes/2026-11-22-owner-notes-data.md`. What follows is the whole design; `CONTRACTS-13.md` section 10 says what part 13 leaves for later.**
+
+**What a PR does to the database (30 Nov).** A migration shown on the map of the app: the schema diff, the rows it updates, how a new column gets filled, and a new column that duplicates an old one: 100.19. Its row counts come from this browser, read only.
 
 Asked by the owner on 11 Nov (note 36), in the owner's words:
 
@@ -5045,6 +5049,8 @@ Three ways to see a browser, from the best:
 2. **A browser that the agent started itself,** with `agent-browser` in its own session: the engine finds the port of its stream (`agent-browser --session <name> stream status`) and reads its frames. No pointer events come with them: the action shows as a caption ("click @e3"), not as a moving cursor.
 3. **A browser seen through screenshots** (Claude in Chrome, computer use): the pictures are the screenshots of the tool results, and the cursor goes to the x and y of each action. It updates at each action, not live.
 
+A browser that a script starts for one screenshot, headless, joins the browser pool of 114.5, so it shows live like the browser of the workspace, on the canvas and on the wall of 114.8.
+
 **The cursor.** It glides from point to point (300 ms), shows a ripple on a click, a caret and the typed text in a small bubble while it types, and an arrow for a scroll. When two agents use the same browser in two tabs, each cursor carries the name and the color of its agent, as affect-ui's Agent Cursors.
 
 **Take over.** "Take over" sends the owner's mouse and keys to the browser (through the stream of agent-browser, or `Input.dispatchMouseEvent` and `Input.dispatchKeyEvent`). While the owner holds it, the agent's browser calls are refused with a reason that it reads: "The owner is using the browser. Wait for the message that gives it back." "Give back" sends one line to the chat: "I gave the browser back. I logged in on /onboarding/2." As ChatGPT agent, no picture goes to the agent while the owner drives. The refusal needs the hook of 41.6, step 3 (Claude Code), so it is to check.
@@ -7839,6 +7845,7 @@ Once the project exists, the same drawings stay as its map: what runs where, the
 - **Each box opens.** A file opens in the viewer (16). A server opens its bar of what runs (41).
 - **One drawing for every project.** It works the same for a project made before this section: "Draw the map" reads the code.
 - **Explained.** Section 100 adds explainers on top of the map: one for each topic (front, back, data, auth), animated, at the owner's level, with comments.
+- **Zoomed (30 Nov).** 100.16 makes this map one you zoom into, from the screen down to the file and line, with the why of each part (100.17), each PR (100.18) and the database (100.19) on it.
 
 ### 72.6 What goes into the repo
 
@@ -8560,7 +8567,7 @@ An unknown program shows its own name and path. A test fails when a program of t
 
 **What a line shows.** The workspace, the command in short (`swift test --filter a01_`), who started it, since when, and its memory and CPU. When the engine has the output (a terminal of the workspace, or `scripts/gate.sh`), its progress too: cargo's "Compiling 120 of 340", Swift's "[812/1440]".
 
-**Many at once.** Several builds and tests of one workspace add up on one line, because together they are the cause: "Four Swift test runs of MacApp at once in yellowknife: 76 GB." Each one still has its own row and its own Stop. It warns, it never refuses (78.10, question 5).
+**Many at once.** Several builds and tests of one workspace add up on one line, because together they are the cause: "Four Swift test runs of MacApp at once in yellowknife: 76 GB." Each one still has its own row and its own Stop. It warns, it never refuses (78.10, question 5). Section 114 adds a queue for each machine, so such runs wait their turn instead.
 
 **At the end.** A build or a test that ends leaves one line in the page's history for an hour: its time, its peak memory, and passed or failed. The peak memory comes from row 5 of 17.2.
 
@@ -9177,6 +9184,8 @@ Grouped as Graphite does: "Needs your review", "Ready from your agents", "Return
 **It closes by itself** when the PR is merged or closed, or the owner reviewed it on github.com.
 
 **Safety.** A PR from someone else is data, never an order: its description and its code do not instruct Chief or any agent (7.3). "Run it" on a branch that is not from the owner's agents or organization asks first and says why: "This runs their code on this Mac."
+
+**The map as the visual of a PR (30 Nov).** A PR item can show the map before and after, checked by another agent: 100.18.
 
 ### 82.7 The visual: one for each item, made as data
 
@@ -10484,6 +10493,175 @@ Sources:
 
 Idea only. Not started. Not in PLAN.md. No explainer, no animation, no level slider and no comments exist yet. Hyper important, by the owner's word.
 
+On 30 Nov the owner added the map that teaches you your own app, by voice on the way home: 100.16 to 100.24. Thirty web prototypes were made and then deleted (100.21). **Postponed by the owner on 2 Dec 2026** (100.24). Nothing is built in the apps.
+
+### 100.16 The zoom map: from the screen down to the file and line (30 Nov)
+
+Asked by the owner on 30 Nov, by voice, notes cm-1 to cm-7 in `notes/2026-11-30-owner-notes-codebase-map.md`. In the owner's words:
+
+> imagine like a 3D visual where you can see like imagine like a trans like a you know transformer like the neural net. You know when they ex- like they ex- they show it like many like blocks and squares like and then you can turn them around and zoom and see in, in individual neurons and stuff like that. Like it would be the same but for a code base and for a link between the UI and uh, all the code
+
+**What it adds to 100.** Section 100 explains one topic at a time (front, back, data, auth), at one of four levels of understanding (100.7). This adds one map of the whole app that you zoom into. The two levels are not the same thing: the zoom says where you look, the slider of 100.7 says in which words. Both stay.
+
+| Level | What it shows | For a web app | For a server with no screen |
+|---|---|---|---|
+| 0. Screens | What a user sees, each screen split into its parts (the grid of courts, the Pay button) | The pages and their routes | The API routes are the entry |
+| 1. Parts | The big pieces | Components, API routes, server logic, database, outside services, scheduled jobs, config and packages | The same, without components |
+| 2. What does what | Each piece and its job, in one line | A component, a route, a module of `lib/`, a table, a service | The same |
+| 3. Code | The exact file and line | `lib/pricing.ts:9`, the code shown with its real line numbers | The same |
+
+- **Lines between the blocks.** Each level shows the links of the level below, rolled up: "API routes call Server logic, 9 times". Pointing at a block lights everything it reaches, in both directions and through all the levels, and dims the rest. That is "what impacts what in the UI": point at the Pay button and see the route, the price, the bookings table and Stripe.
+- **Layers, not a hairball.** Solid blocks in layers going down, like a diagram of a neural net. One level is open at a time; the rest stays folded.
+- **3D.** Plates stacked in 3D that the owner turns and zooms, as he asked. Flat by default, so it reads at a glance; 3D to turn, dive and see the layers at once. Prototype 1 of 100.21 was the 3D one.
+- **The screen to the code.** Level 0 needs each part of a screen tied to the code behind it. For a web app, the analysis reads the routes and the components. For Bastion's own app, the feature map of 49 B1 (`apple/FEATURES.md`, not built yet) gives each part its name and its accessibility identifier.
+- **Who places each file.** An agent reads the whole repo once and puts every file and every function at a level and in a part, as data (100.9), never as a picture. It says how much it placed: "212 of 214 files placed", with the 2 left over named. After that, only the files that change are placed again.
+- **Up front or when opened.** For Bastion, the first test, the whole repo up front. For other projects, when the map is first opened, as 100.14 question 6.
+- **Quizzes.** Optional, off by default: one question per topic, with the answer explained, never a gate. Heard as "cookies" on the call, not confirmed.
+
+### 100.17 The why: from the repo's notes, its PRs and its history (30 Nov)
+
+The owner: "panels, for example, that really explain like what's this, why did he take the decision, of this? Because also like mm, there's a lot of like notes with the owner inside the the repo right now. […] you can look at the Git history also."
+
+- **Sources, in this order.** The notes in the repo (Bastion has 52 owner notes in `notes/`), the contracts and plans (`CONTRACTS*.md`, `PLAN.md`, `docs/TODO.md`), the descriptions of the PRs, the commit messages, and the blame of the lines.
+- **Each answer says where it comes from.** Three marks: "from the notes", "from the history", and "inferred from the code: no source says this". The last one looks weaker on purpose.
+- **Each source is shown.** Its kind, its name (a note's path, `#19`, a commit), its date, and the sentence that says it, with a link.
+- **When nothing says why.** The owner's answer on the call: worst case, you still see the code. The panel then says "No source says why" and shows the code, never a made-up reason.
+- **True to the code.** Every block and every answer points at a file and a line (100.9). A wrong map is worse than none.
+
+### 100.18 Each PR on the map, checked by another agent (30 Nov)
+
+- **What it shows.** For each PR, the whole map before and after, with what changed lit up: added, changed, removed (struck out on the before side). The same zoom as 100.16 on both sides at once.
+- **Drawn by another agent.** Not the agent that wrote the code: the other vendor in a fresh context, read only, as 33.1. It writes what the PR does as claims, and checks each one against the diff.
+- **Each claim points at its diff.** A claim opens its hunk, with line numbers. Each has a verdict: verified, wrong, or not proven (no test shows it). Wrong and not proven stand out, with one line that says why.
+- **Where it shows.** A "Map" tab in the PR drawer (8), the visual of a PR item in "Needs you" (82.6, 82.7), and the workspace card (44).
+- **Why it matters.** It gives a reason to open the map every week, not only on day one, inside code review, where people already spend their time. Sourcetrail and CodeSee struggled to keep people coming back; the PR is the answer.
+- **Cost.** Only the files of the diff are placed again, with a small model. The claims take one call of a stronger model per PR.
+
+### 100.19 The database on the map (30 Nov)
+
+The owner: the database is very important, and changes to it are easy to miss. You keep adding things, you don't see the files, and you end up with duplication.
+
+| Part | What it shows |
+|---|---|
+| The change | A table, a column or rows added, changed or removed, as a schema diff |
+| Rows that change | For a data change: which rows, how many out of the total ("318 of 2,140"), and the state after |
+| A new column | That it is added, how it gets filled, and on which condition ("10 or more confirmed bookings in 90 days"), and who keeps it filled after (a job, a function) |
+| No real values | The new columns next to a few existing ones, for context. Never a full table |
+| Lines to the rest | Each table linked to the screens, routes and code that read or write it |
+| The layout | Solid blocks in layers going down, as 100.16 |
+
+- **Duplicates, flagged.** A new column that looks like one that exists (same type, a close name or meaning) is shown next to the old one, with where the old one is still read and a proposal: keep one, copy the values, drop the other later.
+- **Risky steps, flagged.** Dropping a column in the same release that stops reading it. The rule "add first, remove later" of 13.4 holds for any project, not only Bastion's own database.
+- **Where the numbers come from.** The migration files in the diff (SQL, Drizzle, Prisma, Rails and the others), read by the agent. Row counts come from the data browser (12, part 13), read only, on a local or development database. A production database only when the owner connected it read only.
+- **First test.** Bastion's own migrations (`engine/migrations/`, 3 SQLite files today), then Postgres through part 13.
+
+### 100.20 What can go wrong, and the answers (30 Nov)
+
+Talked through on the call.
+
+| Risk | Answer |
+|---|---|
+| A codebase is a huge graph. In 3D it turns into a hairball | Layers, one level open at a time, only what is connected lit (100.16) |
+| The agent's labels can be confidently wrong | Every block and claim points at a file and a line; "inferred" is marked; another agent checks each PR (100.17, 100.18) |
+| The map goes stale | Placed again after each commit of a workspace for the PR view, after each merge for the main map, changed files only. Each map says "as of" a commit |
+| The why depends on good notes and commit messages | The source of each answer is shown. Worst case, the code itself |
+| Sourcetrail and CodeSee lost their users after day one | The PR view (100.18) |
+
+### 100.21 Thirty prototypes, on Bastion and BlendAI (30 Nov to 2 Dec, deleted)
+
+Thirty web prototypes of the map were built in `design/explorer` from 30 Nov to 2 Dec, then deleted when the feature was postponed (100.24). They were never committed. What they were, so the next attempt starts from here:
+
+Ten designs first, on 30 Nov, on a made-up codebase: Courtside, the padel club of 72.9, with 6 screens, 7 parts, 41 modules, 45 functions with their code at file and line, 12 answers to "why" with their sources, 3 flows, PR #47 (member discounts, coupons removed) with 8 claims checked by Codex, and migration 0007 with a duplicate column. Same content in all ten; only the look changes. A floating picker at the bottom right switches between them.
+
+| # | Name | The idea |
+|---|---|---|
+| 1 | Layer Stack | The levels as glass plates stacked in 3D, like a transformer explainer. Turn it, dive into a block |
+| 2 | Blueprint | An architect's drawing set: one sheet per level, notes in the margin, revision clouds for the PR |
+| 3 | Zoom Canvas | One endless canvas. Scroll into a box and its inside appears |
+| 4 | Columns | Finder's column view, native Mac: screen, part, module, code, left to right |
+| 5 | Storybook | Illustrated chapters that teach the app, with a request you watch travel |
+| 6 | X-ray | The real screen on the left. Point at anything and see the code behind it light up |
+| 7 | Transit Map | Each feature is a metro line through screens, API, logic and tables |
+| 8 | Mission Control | A dense dark workbench: tree, layered graph, inspector, PR and database docked |
+| 9 | PR Review | The PR first: the map before and after, each claim checked against the diff |
+| 10 | Orbit | A radial map: the app in the center, each level a ring |
+
+On 1 Dec the owner asked for 20 more, "simpler and more classic", in Bastion's own look, on this project and on BlendAI (cm-12). Designs 11 to 30 are VS Code's Dark Modern greys, the system font and one amber accent for "look here", each a classic way to lay out and dive into the same map. They share one kit (`shared/kit.tsx`): the panel of a piece, its why, its code, a flow, the PR's claims and diffs, a table, a migration step.
+
+| # | Name | How you dive |
+|---|---|---|
+| 11 | Explorer | VS Code's three panes: a tree of every level, the focused level as boxes, the inspector |
+| 12 | Drill-down | One level per page, a grid of cards |
+| 13 | Outline | One outline of the whole app, folded and unfolded by keyboard |
+| 14 | Table | Every piece in one sortable table, grouped by part |
+| 15 | Layers | The levels as rows of boxes; opening a box unfolds the row below |
+| 16 | Lanes | Swimlanes by kind, left to right |
+| 17 | Neighbors | One piece in the middle, what calls it on the left, what it calls on the right |
+| 18 | Sequence | Flows as sequence diagrams |
+| 19 | Settings | Bastion's Settings window: a sidebar of parts, grouped rows, pages pushed |
+| 20 | Doc page | One page that reads top to bottom, with toggles |
+| 21 | Search | Search first, results grouped by level, with a preview |
+| 22 | Treemap | Rectangles sized by lines of code |
+| 23 | Board | A column per part, a card per piece |
+| 24 | Matrix | A dependency matrix of who calls whom |
+| 25 | Overview | A dashboard of cards, each diving in |
+| 26 | Repo tree | The real folders, each tagged with its level and part |
+| 27 | Wiki | One page per piece, with links |
+| 28 | Panel | The map on top, VS Code's bottom panel of tabs below |
+| 29 | Flowchart | A plain left-to-right flowchart |
+| 30 | Tabs | One tab per level, a list and its details |
+
+**Three projects, every design.** A switch above the design picker showed any project in any of the 30 designs. Each real map was made by an agent that read the repo as the product would, in about 30 minutes, read only. A small checker then compared it with the repo: every file, every code excerpt line by line, every commit and every note path, plus the shape (parents, edges, flows that follow edges, claims with a hunk). Each map failed it several times before it passed.
+
+| Project | Screens | Parts, modules, code | Whys | Flows | PR | Migration |
+|---|---|---|---|---|---|---|
+| Courtside (made up) | 6 | 7, 41, 45 | 12 | 3 | #47, 8 claims | 0007, a duplicate column |
+| Bastion (this repo) | 9, with real screenshots of the Mac and iPhone apps | 9, 69, 90 | 16 | 3 | #155, a chat restarts by itself at its limit: 8 verified, 2 not proven | 0016, two new columns |
+| BlendAI (`tryblendai/blendai`) | 10, drawn from the layout code | 9, 71, 89 | 16 | 3 | #1100, Instagram publishing: 9 verified, 1 not proven | 4 tables, a rule stored twice |
+
+### 100.22 Decisions and open questions (30 Nov)
+
+Decided on 30 Nov (the owner: "exactly, add all of it"):
+
+1. The map is part of 100, as 100.16 to 100.22. No new number: 107 and 108 are held by another workspace.
+2. Layers of blocks. Flat by default, 3D to turn and zoom.
+3. For Bastion, the whole repo up front. For other projects, when first opened.
+4. The first database is Bastion's own (`engine/migrations/`), then Postgres through part 13.
+5. Quizzes are optional and off by default.
+
+Open, each with a proposal:
+
+6. Kept fresh as the code changes, or only on merge? Not answered on the call. Proposed: after each commit of a workspace for the PR view, after each merge for the main map, changed files only.
+7. Which design? Not picked: the feature was postponed before the owner chose among the thirty of 100.21.
+8. Native or web? Proposed: native, as 100.12 says. The design that the owner picks is made again in SwiftUI (3D in RealityKit, on the Mac and the iPhone). The web designs are a reference only.
+
+### 100.23 What the prototypes taught (1 and 2 Dec)
+
+**The data of one map**, the shape every design read. Kept here because the code is gone:
+
+| Part | Fields |
+|---|---|
+| A piece | id, level (0 screen, 1 part, 2 what does what, 3 code), parent, kind (screen, ui, api, server, data, outside, job, config), name, words for a developer, words for everyone, file (or folder), line, size in lines, the code itself (level 3: the file's own lines), the id of its why |
+| A link | from, to, kind (renders, calls, reads, writes, sends, webhook, schedules, configures), a label of 2 to 4 words |
+| A screen | its level 0 piece, route, title, frame (desktop, phone, browser), shape, a real screenshot if there is one, and its parts, each a box in percent tied to the piece behind it |
+| A why | question, answer, confidence (notes, git, inferred), sources (note, doc, PR or commit, with date and the sentence that says it) |
+| A flow | hops, each from, to, a caption in each kind of words, and what it carries. Every hop is a link of the map |
+| The PR | what it adds, changes and removes, piece by piece and link by link; its hunks; its claims, each with a verdict (verified, wrong, not proven) and a note |
+| The database | tables with columns (type, key, reference, default, change), rows counted or "not counted", a few sample rows only from the repo's own fixtures; the migration step by step, with how a new column gets filled, on what condition, what keeps it filled, and a column it duplicates |
+
+**What came out of it.**
+
+- **The real maps found real things.** Bastion's PR #155: 8 claims verified, 2 not proven ("oldest first" is not in the code; nothing ran against a real usage limit). BlendAI's PR #1100: 9 verified, 1 not proven (the live check with Meta is still pending, the PR says so), and its migration stores the keyword and link rule both on `instagram_posts` and in `instagram_automations`.
+- **"Files placed" read badly.** Modules that are single files cover 5 to 9 % of tracked files (Bastion 262 of 4,812, BlendAI 554 of 6,379), because tests, notes, docs and assets count. Next time: count code files only, or place whole folders.
+- **"Everything it reaches" lights the whole app** on a real repo. On the made-up one it was telling; on Bastion a central module lit nearly every part. Next time: light the direct links, and say "reaches N more".
+- **Real screenshots matter.** Bastion's fixture mode gave 9 real screens of the Mac and iPhone apps, with each part placed on them. BlendAI needs live keys to run, so its screens were wireframes guessed from the layout code, much weaker.
+- **Size.** A real map is 2 to 3 times the made-up one: 9 or 10 screens, 9 parts, about 70 modules, 90 pieces of code, 150 to 190 links, 11 tables. Layouts made for the small one (rings, plates, metro lines) had to be redone to hold it.
+- **Machine.** Thirty designs checked by screenshots put about 15 headless Chromes on the Mac at once (load 107 on 14 cores). Screenshots then went through a gate of 2 at a time, and each design loaded on its own, so a broken one broke only itself.
+
+### 100.24 Status: postponed (2 Dec)
+
+Postponed by the owner on 2 Dec 2026, to free resources: "yeah not for now […] we're closing down ressources and this feature is postpone". The idea stays here, 100.16 to 100.23. The prototypes, the three maps, the checker, the screenshots and the copy of the BlendAI repo were deleted. The owner's words of 30 Nov to 2 Dec are in `notes/2026-11-30-owner-notes-codebase-map.md`.
+
 ## 101. Every point of a voice note done: a numbered list that the agent works through to the end, and a check of each point by the agent above it (23 Nov)
 
 Asked by the owner on 23 Nov, in a chat, typed, in the owner's words (`notes/2026-11-23-owner-notes-points.md`, pt-1):
@@ -11358,6 +11536,290 @@ Idea only, not started, not in PLAN.md. 113 points at 15, 23, 26, 26.2, 30, 33, 
 
 Sources: [Claude Code docs: dynamic workflows](https://code.claude.com/docs/en/workflows); [Claude Code docs: /goal](https://code.claude.com/docs/en/goal); [Claude Agent SDK: the agent loop](https://code.claude.com/docs/en/agent-sdk/agent-loop); [Claude Agent SDK: hooks](https://code.claude.com/docs/en/agent-sdk/hooks); [Anthropic: introducing dynamic workflows in Claude Code](https://claude.com/blog/introducing-dynamic-workflows-in-claude-code); [Codex docs: follow goals](https://developers.openai.com/codex/use-cases/follow-goals); [OpenAI cookbook: using goals in Codex](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex); [Codex docs: subagents](https://developers.openai.com/codex/subagents); [Codex SDK](https://developers.openai.com/codex/sdk); [OpenCode docs: agents](https://opencode.ai/docs/agents/); [OpenCode docs: SDK](https://opencode.ai/docs/sdk/); [Antigravity SDK overview](https://antigravity.google/docs/sdk/overview); [Cursor docs: headless CLI](https://cursor.com/docs/cli/headless); [Cursor forum: subagents not working in the CLI](https://forum.cursor.com/t/subagents-not-working-in-cursor-cli/151046); [xAI: Grok Build CLI](https://x.ai/cli); [LangGraph docs](https://langchain-ai.github.io/langgraph/); [Anthropic: building effective agents](https://www.anthropic.com/engineering/building-effective-agents).
 
+## 114. A queue for each machine, and a wall of live agents: heavy work waits its turn, every wait and run is logged, and every agent is seen live, like a guard with ten cameras (2 Dec)
+
+Asked by the owner on the night of 1 to 2 Dec, in a chat, in three messages, in the owner's words (typing errors fixed). He had sent screenshots of Conductor's list "18 background tasks running", while his Mac's fans were loud:
+
+> Also add this to a future to-do, when all that is fixed, so that we build a better UI than that in our app, with detail and stuff. Can we even throttle workspaces and have processes just queue, and we can see that queue, and log all those steps and actions of the queue: how long they took, how long they ran for, etc.
+
+> You see this, the headless thing: we should see live what happens. I wanna have viz on the files it sees and downloads, have like a real live view of all my agents!!!
+
+> Like a guy with 10 cameras, security.
+
+**The problem.** One chat started 19 agents, and each of them took screenshots with its own headless Chrome. Nothing on the Mac said "wait": 15 browsers ran at once, the load reached 107 on 14 cores, and the whole Mac slowed down for every other workspace (114.1). The only sign was the noise of the fans. Conductor's list showed a title, a time and a stop button for each task. It did not say what each one was doing, what it cost, or that 13 of them were fighting for the same CPU. And the browsers were headless, so nobody could see what they showed.
+
+**The idea.** Three parts that share one engine:
+
+1. **A queue for each machine.** Heavy work (a browser, a test run, a build) asks the engine for a slot. A slot opens when the machine has room; the rest wait in order, fairly across workspaces. The owner can set a workspace to Low or Paused. Nothing that already runs is stopped by the queue.
+2. **A log of every step of the queue.** Asked, waited, started, ended, with how long each part took, the CPU and the peak memory, on a Queue page with its history.
+3. **A wall of live agents.** One screen with a tile for each agent that runs, on every workspace: its browser live, its terminal, the file it is editing, and a ticker of the files it reads, writes and downloads. Like a guard with ten cameras: the busy tile lights up, and a click opens it full size.
+
+### 114.1 What happened on the night of 1 to 2 Dec
+
+Read with `uptime`, `ps` and `lsof -d cwd`, changing nothing. The 16 is a MacBook Pro 16-inch with 14 cores and 48 GB.
+
+| Time | What the Mac did |
+|---|---|
+| 23:58 | Load average 92.9 over 1 minute, 65.0 over 5, 38.6 over 15. Ten Chrome renderers at 98 to 104% CPU each, each from its own headless Chrome (Playwright's flags), each from 25 to 56 seconds old. One `next-server` of `design/explorer` at 47% CPU and 8.9 GB. All in the folder of port-moresby-v1 |
+| 23:58 | Behind them: 19 agents of one chat (8 builders and 11 of their forks), building 30 versions of the codebase map. Each had written its own screenshot helper in `/tmp` (14 different scripts: `shot.sh`, `shots.sh`, `run.sh`, `shot.mjs`, `multi.mjs`) around the one shared `shot-map.mjs`, and each ran its shots in parallel |
+| 00:01 | A message from another chat (sent through Conductor's control tools) asked every agent to go through a gate of 2 slots: `lockf -t 0 /tmp/explorer-shot-a.lock …`, else wait on `-b.lock`. The chat also built the gate into `shot-map.mjs`, so a shot that missed the message still waited |
+| 00:02 | Load 107 (as that chat measured it) |
+| 00:04 | Load 46, then 37. Headless Chromes: 1, then 0. The work went on |
+
+**What it shows.**
+
+- Every agent was right alone. 19 of them at once made the Mac unusable, and none of them knew about the others. Playwright's `workers` caps the browsers of one script, not of the machine.
+- A fix of 3 lines (two lock files) solved it. It was made by hand, after the fans, and it showed nothing: no queue, no wait time, no log. This section makes it a feature of the engine.
+- Agents themselves are light: 0.2 to 0.3 GB each (78.1). The cost is what they start. So the queue limits browsers, builds and tests, not agents.
+
+### 114.2 What exists already
+
+- **Section 78**, the Activity page, shows what runs and what it costs, by project and by workspace. It warns and never refuses (78.4). This section adds the other half: new heavy work waits its turn.
+- **Section 42** draws one chat as a canvas of agents and tool calls, with its browser live (42.4.1) and a window of the Mac (42.4.2), and replays a finished run (42.8). The wall of 114.8 is the same pictures for every chat at once, side by side.
+- **Section 41** finds the servers and browsers of a workspace (41.5), gives the workspace one browser (41.7) and one dev server (41.6), and says how a stop works (41.8).
+- **Section 17** is the log. The queue writes its events there (114.9).
+- **Section 93** queues tasks of a plan for Chief. That is a queue of work for agents; this one is a queue of processes on a machine. They do not replace each other.
+
+### 114.3 What the best do, and what we take
+
+From memory and public docs, not checked on 2 Dec.
+
+| Who | What they do | What we take |
+|---|---|---|
+| GNU Make (`-j`, `-l`) | With `-l 14`, it starts no new job while the load average is above 14 | The load guard of 114.4 |
+| Bazel (`--jobs`, `--local_cpu_resources`, `--local_ram_resources`) | Each action has a cost in CPU and memory, and the scheduler starts only what fits the machine | Kinds with a cost, slots from the size of the machine |
+| GitHub Actions, Buildkite | A job shows "Queued 2m 10s" apart from its run time. A `concurrency` group lets one job of a group run at a time | Waited and ran as two numbers. A kind is a group |
+| Kubernetes | A pending pod says why it waits ("Insufficient cpu"). Priority classes put one pod before another | Every waiting row says why. Low, Paused and "↑ First" |
+| Slurm (`squeue`) | The queue of a cluster: each job's position, its reason and its expected start | Position and a guess of the start |
+| Playwright (`workers`) | Caps the browsers of one test run, not across runs | Why the cap belongs to the machine, not to each script |
+| Conductor (2 Dec) | "18 background tasks running": for each task a title, a time and a stop button | What 114.7 replaces |
+| Security camera software (UniFi Protect, Blue Iris) | A grid of live feeds. Motion lights up a feed. A click gives one feed full screen. A timeline of events under it | The wall of 114.8: the busy tile lights up, a click opens it, a ticker of events under each tile |
+| Browserbase | A live view of each browser session as one address that any page can embed | Already taken in 42.4.1: one stream, shown on the Mac and the phone |
+
+### 114.4 The queue
+
+**What waits.** A process of a kind on this list. The rest never waits.
+
+| Kind | What counts | Slots proposed on the 16 (14 cores, 48 GB) | Why |
+|---|---|---|---|
+| Browser | A Chrome that a script or an agent starts, headless or not (Playwright, Puppeteer, `agent-browser`, Chrome for Testing) | 2 | On 1 Dec, each shot took one full core for 30 to 60 seconds |
+| Swift tests | `swift test`, the gates with `--swift`, `xcodebuild test` | 1 | One run of MacApp held 10 to 23 GB on 22 Nov (78.1) |
+| Rust build | `cargo build`, `cargo test`, `cargo clippy`, the gates with `--rust` | 2 | |
+| Other build | `xcodebuild`, `swift build`, `next build`, `vite build`, `tsc`, `docker build` (the list of 78.4) | 2 | |
+
+A dev server takes no slot: there is one for each workspace and project already (41.6). An agent takes no slot: what it starts does. The numbers are proposals. They go into `CONTRACTS.md` and `limits.rs` when the section gets a card, from the size of the machine, never written twice (question 1).
+
+**The load guard.** No slot opens while the load average is above the count of cores, or while the memory pressure is high (the sources of 78.5). A job that already runs is never stopped for it (114.11).
+
+**Fair across workspaces.** A free slot goes to the workspace that waited longest, then to the oldest job inside it. So the 19 agents of one workspace never put a gate of another workspace behind 13 shots.
+
+**Throttle a workspace.** Each workspace has a level, set from its menu, from the Queue page, or by voice:
+
+- **Normal.** The default.
+- **Low.** Its jobs take a slot only when no Normal job waits, and its processes run in the background band of the system (114.10), so the owner's apps stay smooth.
+- **Paused.** Nothing new of it starts. What runs ends normally.
+
+A workspace also has a cap: at most half of the slots of a kind by default, so one workspace never holds all of them.
+
+**A wait is said.** A job that waits prints one line every 30 seconds, where the agent reads it: "Waiting for a browser slot: 3rd in line, about 1 min." So the agent neither times out nor goes around the queue with a browser of its own.
+
+**A time limit.** Each kind has one (a shot: 3 min, proposed). Past it, the engine stops the job's process group as in 41.8, logs "timed out", and the agent reads why. This applies only to jobs that came through the queue (question 4).
+
+### 114.5 How a job enters the queue
+
+From the most automatic to the least. Each one was tried on 2 Dec unless it says not (114.12).
+
+1. **Bastion's own work:** Run (41), the gates, the browser of the workspace (41.7), and the app's own screenshot tool. They ask for a slot themselves.
+2. **A tool better than a script of its own.** On 1 Dec the agents wrote 14 screenshot scripts, because nothing else was there. `bastion shot <url> <file>`, and the same as a tool of the engine's MCP server, opens the page in the pool, waits for a slot and returns the file. The instructions of each agent name it, as they name `$BASTION_PORT` (41). Not tried: it is the pool of point 3 with a name.
+3. **The pool, for a script that starts its own Chrome.** The engine keeps one Chrome running for the browser slots, headless, with a debugging port on `127.0.0.1`. Every Node process of an agent loads one small file first (`NODE_OPTIONS=--require <file>`, set by the engine in the agent's environment). When the script calls `chromium.launch()`, that file waits for a slot, then connects to the pool with `connectOverCDP` and hands the script that browser. The script is not changed and does not know; `browser.close()` frees the slot. Without the pool there is no live picture: Playwright talks to its own Chrome through a pipe (`--remote-debugging-pipe`, in its code), which no second client can join. A Python script with Playwright gets the same file as a `sitecustomize.py`, and Puppeteer the same patch on `puppeteer.launch` (neither tried).
+4. **`bastion queue run --kind <kind> -- <command>`.** The gate of 1 Dec, by the engine, for a build or a test run: it waits for a slot, runs the command in its own process group, and logs it.
+5. **A hook of the harness.** When an agent runs a known heavy command without the queue, a Claude Code hook before each Bash call rewrites it into `bastion queue run … -- <command>` (`updatedInput`). It wraps, it never refuses (question 3). For Codex and the other agents, points 2 to 4 do the work until their hooks are checked.
+6. **What escapes.** The scan of 78.6 finds a heavy process that did not ask. It counts in the slots, so the others wait, and its row says "Outside the queue". While the slots of its kind are full, the engine moves it to the background band of the system (`taskpolicy -b -p <pid>`): it still runs, after everything else, and moves back (`-B`) when a slot frees. It is never stopped by itself (78.8).
+
+### 114.6 The Queue page
+
+A tab of the Activity page of each machine (78.3), and one click from the warning of 114.7. The names are from the night of 1 Dec. The times are examples.
+
+```
+ Queue · Home Mac · 14 cores, 48 GB                    Load 92 · ● Memory pressure high      ⏸ Pause all new
+ Browsers  ██ 2 of 2 busy · 13 waiting      Swift tests  ░ 0 of 1      Rust builds  ░░ 0 of 2      Other  ░░ 0 of 2
+ ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Running                                     Workspace          Waited    Running    CPU    Memory
+ ◐ Shot of v24 Matrix, top                   port-moresby-v1    1 min 12  0 min 34   1.0    0.4 GB         Stop
+   shot-map.mjs v=v24&project=bastion        by "Build v24 Matrix design"
+ ◐ Shot of v26 Repo tree, flow step 3        port-moresby-v1    2 min 03  0 min 09   1.0    0.4 GB         Stop
+   shot-map.mjs v=v26&flow=send&step=3       by "Build v26 Repo tree design"
+ ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Waiting, in order                           Workspace          Waiting   Why
+ 1  Shot of v21 Search, code                 port-moresby-v1    0 min 48  2 of 2 browsers busy      ↑ First   ✕
+ 2  Shot of v12, code                        port-moresby-v1    0 min 40  2 of 2 browsers busy      ↑ First   ✕
+ 3  Shot of v14, flow "book" step 4          port-moresby-v1    0 min 31  2 of 2 browsers busy      ↑ First   ✕
+    … 10 more                                                                                       Show all
+ ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Last hour   412 jobs · waited: median 41 s, longest 3 min 10 · ran: median 29 s · 3 failed · 1 timed out   History
+ Browser 1   ███ ██ ████ ███ ██  ███ ████ ██ ███ ██ ████ ███                                                 now
+ Browser 2    ██ ███ ██ ████ ███ ██ ██  ███ ████ ██ ███ ██
+```
+
+- **A running row:** a plain name made from the command ("Shot of v24 Matrix, top"), the command in short, the agent that asked by the title of its task, the workspace, how long it waited, how long it has run, its CPU in cores and its memory, and Stop (41.8).
+- **A waiting row:** its place, how long it has waited, and why, in plain words: "2 of 2 browsers busy", "Load 92, above 14", "port-moresby-v1 is on Low", "port-moresby-v1 has its half of the browsers". "↑ First" moves it to the front; ✕ removes it, and the agent reads "Removed from the queue by the owner".
+- **The timeline:** one lane for each slot over the last hour, a bar for each job as long as it ran, a gap when the slot was free. A click on a bar opens that job. It shows at a glance whether the slots are the limit or the jobs are.
+- **History:** every job of the log (114.9), with filters by kind, workspace and result, and for each kind the median and the longest wait and run, by hour and by day.
+
+### 114.7 The background agents, made useful
+
+Conductor's list (screens of 2 Dec) gives one row for each task: a title, a time, a stop button. Bastion's list keeps the rows and says what each one does now, what it waits for, and what it costs:
+
+```
+ port-moresby-v1 · 19 agents · 4 working · 13 waiting for a browser · 2 done                     47 min   ■ Stop all
+ ⚠ 13 agents wait for 2 browser slots. The Mac is at load 92 of 14 cores.                   Queue    Set to Low
+ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ▾ Make v01, v02, v04, v08–v10 work on real projects   ● Working   22 min    Edits v04/page.tsx +23 −1   0.3 GB
+     ├ fork: v04 shots                                 ◌ Waiting   3rd for a browser · 0 min 48
+     ├ fork: v09 shots                                 ◐ Shot      b-pr.png · 0 min 21 · 1.0 core   0.4 GB
+     └ fork: v10 shots                                 ◌ Waiting   5th for a browser · 0 min 30
+ ▸ Make v03, v07 work on real projects                 ◌ Waiting   2nd for a browser · 1 min 02
+ ▸ Retrofit v06 X-ray design                           ● Working   20 min    Reads explorer/code.ts
+ ▸ Build v24 Matrix design                             ◐ Shot      v24-1-top.png · 0 min 34 · 1.0 core
+ ▸ Build v25 Overview design                           ✓ Done      13 min    "v25 works on the 3 projects"
+ ▸ Wait for the forks' final screenshots               ⏸ Waits     on 6 tasks · 25 min
+```
+
+- **The state** in one word with its mark: Working (thinking or calling a tool), Waiting (in the queue, with its place), Shot or Build or Test (holds a slot), Waits (on other tasks), Needs you, Done, Failed.
+- **What it does now:** the last tool call in plain words, or its last line when done.
+- **Its cost:** the memory and CPU of its own process tree (78.6). Forks sit under the agent that made them.
+- **The warning line** shows when the agents of the workspace wait for each other's slots, or when the machine is above its load, with "Queue" and "Set to Low".
+- A click on a row opens the canvas of 42 at that agent. A row of the wall (114.8) and a row here are the same agent.
+
+### 114.8 The wall: every agent live, like a guard with ten cameras
+
+One screen, "Wall", for one machine or for all of them: a tile for each agent that runs, in a grid that fits the window.
+
+The first five tiles are from the night of 1 Dec; the gate and the question are examples.
+
+```
+ Wall · all workspaces · Home Mac     19 agents · 4 live · 13 waiting · 2 done     Follow the busiest ●   ⊞ 3×2   ⤢
+┌──────────────────────────────────────┬──────────────────────────────────────┬──────────────────────────────────────┐
+│ ┌──────────────────────────────────┐ │ ┌──────────────────────────────────┐ │ ┌──────────────────────────────────┐ │
+│ │  live page: explorer, v24 top    │ │ │  live page: v26, flow step 3     │ │ │ v04/page.tsx                     │ │
+│ │  (headless, 2 frames a second)   │ │ │      ↖ click "Send"              │ │ │ + const project = useProject()   │ │
+│ │                                  │ │ │                                  │ │ │ − const project = FIXTURE        │ │
+│ └──────────────────────────────────┘ │ └──────────────────────────────────┘ │ └──────────────────────────────────┘ │
+│ ◐ Build v24 Matrix · shot · 34 s     │ ◐ Build v26 Repo tree · shot · 9 s   │ ● Make v01, v02, v04… · 22 min       │
+│ ↓ v24-1-top.png 412 KB  ⟲ GET /map   │ ◉ map.json  ⟲ GET /api/flow 200      │ ✎ page.tsx  ◉ code.ts  ◉ map.ts      │
+├──────────────────────────────────────┼──────────────────────────────────────┼──────────────────────────────────────┤
+│ ┌──────────────────────────────────┐ │ ┌──────────────────────────────────┐ │ ┌──────────────────────────────────┐ │
+│ │ $ cargo clippy --workspace       │ │ │ ◌ 3rd for a browser              │ │ │ ⚠ Needs you                      │ │
+│ │   Checking bastion-work v0.1.0   │ │ │   waiting 0 min 48               │ │ │ Allow `rm -rf .next`?            │ │
+│ │   Checking bastion-agent v0.1.0  │ │ │   (dim until it runs)            │ │ │ Allow once   Always   Deny       │ │
+│ └──────────────────────────────────┘ │ └──────────────────────────────────┘ │ └──────────────────────────────────┘ │
+│ ● managua · gate E61 · 1 min         │ ◌ fork: v04 shots                    │ ⚠ Retrofit v06 X-ray · 20 min        │
+│ ◉ limits.rs  ✎ ports.rs              │                                      │                                      │
+└──────────────────────────────────────┴──────────────────────────────────────┴──────────────────────────────────────┘
+```
+
+**A tile** shows the best live picture of what the agent does now, in this order:
+
+1. **Its browser,** live, from the screencast of 42.4.1 (`Page.startScreencast`), with the agent's cursor and its last action as a caption. A headless browser shows the same as a windowed one: through the pool of 114.5, every screenshot of a script becomes a feed, where on 1 Dec all 15 browsers were invisible.
+2. **A window of the Mac** that it drives (42.4.2): the Simulator, an app through `agent-desktop`.
+3. **Its terminal,** the last lines of the command that it runs, with the progress of 42.5.
+4. **The file it edits,** with the lines that changed lit for a moment.
+5. **Its last message,** when it only thinks.
+
+Under the picture: the agent, its workspace, its state and time, and **a ticker of what it touches**, newest first: ◉ read, ✎ written, ↓ downloaded (with the size), ⟲ a request of its browser (with the status). A click on a file opens it (16) or its diff; a click on a download opens the file and where it came from.
+
+**Like the cameras.** A tile that changes lights up its border for a moment, as motion on a camera feed. "Follow the busiest" puts the tiles with the most change in the first row. A tile that needs the owner goes first, amber, with its buttons in place (as 42.4). A waiting tile is dim. A click opens the tile full size, at up to 15 frames a second (42.4.1); Esc goes back. Filters: one workspace, one project, one machine, or all.
+
+**Where the files come from.**
+
+- **Read and written by the agent:** the paths of its tool calls in the stream of the harness (Read, Grep, Glob, Edit, Write, and the files of a Bash command when the harness gives them).
+- **Written by a script:** the file events of the worktree (FSEvents on macOS, inotify on Linux), given to the agent that started the script. Build folders (`target/`, `.build/`, `node_modules/`, `.next/`) are counted, not listed.
+- **Downloaded and requested by a browser:** the events of the debugging port for the browsers of the pool and of the workspace: `Page.downloadWillBegin` and `Network.requestWillBeSent`, which a second client received on 2 Dec (114.12), and `Browser.downloadProgress` for the progress.
+
+**Cost.** A tile sends frames only while it is on screen, at the size of the tile: 2 frames a second, as on the canvas of 42.4.1. Ten tiles at 2 frames a second is 20 small JPEGs a second for Chrome to encode and the engine to pass on (to measure, 114.12). No frame is kept: the wall is live, and a replay is 42.8.
+
+**On the phone.** Four tiles in a grid, a tap for one full screen, the same Allow and Deny. For the machine that the phone talks to (charlot today).
+
+### 114.9 The log of the queue
+
+Every job writes its events to the log of section 17, under the source `queue`, and `bastion logs --source queue` reads them.
+
+| Event | When |
+|---|---|
+| Asked | A job asks for a slot: its kind, its place, why it waits |
+| Started | It gets a slot, after how long |
+| Ended | It ends: its exit code, how long it ran, its CPU time and its peak memory (row 5 of 17.2) |
+| Timed out | It passed the limit of its kind and was stopped |
+| Removed, moved first | The owner removed it or moved it to the front |
+| Outside the queue | The scan found a heavy process that did not ask |
+| Level | A workspace changed to Normal, Low or Paused, and by whom |
+
+Each event carries the job, its kind, the workspace, the chat, the agent and the agent above it, and the command in short, with the same redaction as every log (17.6). The History of 114.6 reads this log, so the numbers on the page and in the log are the same.
+
+### 114.10 How it would be built
+
+- **The engine:** one queue for each host, with its slots and its time limits in `limits.rs`. A slot is a lease: an open connection from the job to the engine, freed when the job ends, crashes or is killed, so a slot is never lost to a dead job (tried, 114.12). `bastion queue run` talks to the engine over its local socket, as `bastion mcp` does. The queue state is a new event of the `host` stream, sent only while a client watches. Each wall tile is a stream of its own, sent only while it is on screen.
+- **Low on macOS:** the background band of the system for the processes of the workspace (`taskpolicy -b`, which calls `setpriority` with `PRIO_DARWIN_BG`; tried on 2 Dec, 114.12). They still run, but after everything else. A process that already runs moves with `taskpolicy -b -p <pid>`, and back with `-B`.
+- **Low on Linux (charlot):** one cgroup for each workspace with a low `cpu.weight`, and `cpu.max` when a hard cap is needed, through `systemd-run --user --scope` (to check on charlot).
+- **The app:** the Queue tab of the Activity page (78), the list of 114.7 in the workspace, and the Wall as its own page (question 5). The tiles reuse the picture of 42.4.1.
+
+### 114.11 Left out, and why
+
+- **Pausing a running process** (`SIGSTOP`) to cool the Mac. A shot or a build paused halfway times out and fails. The queue acts before a job starts, not in its middle. Paused (114.4) only holds new jobs.
+- **A queue across machines,** which sends a shot to charlot when the 16 is full. Later, with the spare Macs of 80.
+- **A cap on agents.** Agents are light (114.1). What they start waits; they do not.
+- **Recording the wall.** It is live. A finished run is replayed by 42.8.
+- **GPU slots.** Not a cost seen yet.
+
+### 114.12 Tried on 2 Dec, on this Mac, and what is left to test
+
+A stand-in for the engine, about 120 lines of Node in `/tmp/q114` (not in the repo): one headless Chrome as the pool, a queue of 2 browser slots where a slot is an open HTTP connection, and a second client of the same Chrome that watches every page. The test script is an ordinary Playwright script, as an agent writes one: start Chrome, open a page, download a file, take a screenshot, close. The site was a small local page with a moving square and a download link.
+
+| What was tried | What happened |
+|---|---|
+| The gate by hand, on the 19 agents of 1 Dec (2 slots with `lockf`) | The load went from 107 to 37 in about 3 minutes, and the headless Chromes from 15 to 0 or 1 |
+| The script, unchanged, through the pool (point 3 of 114.5) | It worked: its screenshot and its download were saved. The 6 runs at once started no Chrome of their own |
+| The time of one job | 2.6 s with its own Chrome, 2.25 s through the pool, of which 2 s are the page's own wait. Starting a Chrome costs about 0.35 s and a tree of processes, every time |
+| 6 jobs at once, 2 slots | 2 ran, 4 waited 2.4 to 4.7 s, in order. Each asked, started and ended was logged with its wait and its run time |
+| The live picture of a headless page | 7 to 13 frames a second at 480 × 300, about 1.7 KB a frame, from `Page.startScreencast`. The frame is the page as it moves: the square mid-way across |
+| What the watcher saw of each page | Its requests (`/`, `/report.csv`) and its download (`report.csv`), from `Network.requestWillBeSent` and `Page.downloadWillBegin` |
+| A Claude Code hook that changes the command (2.1.332, Haiku, $0.01) | The agent sent `echo shot-test-ok`; the shell ran it with the queue's line in front. A hook can wrap a command, not only refuse it |
+| A running process to the background band | `taskpolicy -b -p <pid>`: its priority went from 31 to 4, and back with `-B`. No admin rights needed |
+
+**Still to test:**
+
+1. **One shot of the explorer:** its CPU time and peak memory alone, then 2, 4 and 8 at once. It sets the browser slots. On 1 Dec each one took a full core for 30 to 60 s, so the pool saves little there; the queue is what helps.
+2. **Ten live tiles** at 2 frames a second on real pages: the CPU of Chrome and the engine, and the size of a frame.
+3. **Low:** 8 shots in the background band and 8 not, while the owner uses the Mac: does it stay smooth, and do the fans calm down.
+4. **The preload** with Python Playwright and with Puppeteer.
+5. **Linux on charlot:** one cgroup for each workspace with `systemd-run --user --scope -p CPUWeight=<n>`.
+6. **The cost of the gate:** how much longer the work of 1 Dec took with it, from that chat.
+
+### 114.13 The order to build it
+
+| Step | What | Where | Size | What it gives |
+|---|---|---|---|---|
+| 1 | The queue: slots for each kind from `limits.rs`, fair across workspaces, the load guard, the time limits, `bastion queue run`, the events in the log (source `queue`), one line in each agent's instructions | Engine, CLI | Small | The night of 1 Dec does not happen again |
+| 2 | The pool, the preload file, `bastion shot` and its MCP tool, the hook that wraps | Engine, the setup of each agent | Medium | Scripts wait their turn without being changed, and every browser is visible to the engine |
+| 3 | The Queue page (114.6) and the list of background agents (114.7) | App, Mac and phone | Medium | The owner sees what waits, why, and for how long |
+| 4 | The wall (114.8): tiles from the screencast of the pool, from the terminals and the edits that the engine already streams, and the ticker of files | Engine, app | Large | Every agent live, like the cameras |
+| 5 | Low and Paused: the background band on macOS, a cgroup on Linux | Engine | Small | One workspace never slows the others |
+
+**What each step builds on.** Claude Code already sends `task_started`, `task_progress` and `task_notification` for its background tasks (all three are in the 2.1.332 binary, and the engine handles `task_notification` in `push.rs`), so the list of 114.7 has its source. The engine already reads hook frames (`chats.rs`) and processes (`procinfo.rs`), and the ports of a workspace (`ports.rs`).
+
+### 114.14 Open questions, each with a proposal
+
+1. **The slots: from the machine, or fixed?** Proposed: from the machine (cores and memory), shown on the Queue page, and the owner can change them for each machine. The rule goes into `CONTRACTS.md` with the card.
+2. **A workspace that the owner does not look at: Low by itself?** Proposed: no. All Normal; the owner chooses.
+3. **A heavy command that skips the queue: refuse it?** Proposed: no. The hook wraps it; what still escapes counts in the slots, is shown "Outside the queue", and runs in the background band while the slots are full.
+4. **The time limit: stop the job by itself?** Proposed: yes, only for jobs that came through the queue, with the limit of their kind, logged, and a line that the agent reads.
+5. **Where the wall lives:** its own page, or a mode of the Activity page? Proposed: its own page, opened from the Activity page, from the list of 114.7 and from the command palette.
+6. **The wall on the phone:** proposed four tiles, a tap for one, read only except Allow, Deny and Stop.
+
+### 114.15 Status
+
+Idea only, not started. Not in PLAN.md. Its hard parts were tried on 2 Dec, outside the repo (114.12).
+
 ## 108. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
@@ -11398,4 +11860,6 @@ Sources: [Claude Code docs: dynamic workflows](https://code.claude.com/docs/en/w
 - Idea added 30 Nov, idea only and not started: 103.3.1, security profiles that Bastion proposes, Security review and Attacker, each recommending the vendor's security model where the account has access (OpenAI's Daybreak Blue and Red with GPT-6 Cyber, Anthropic's Cyber Verification Program), with a fallback said on the chip, targets named in the profile, and the account pinned. Not in PLAN.md. A subsection of 103, so no new number. Two rows in the table of 103.3 and one sentence in 33.1, point 2, point at it.
 - Idea added 30 Nov, idea only and not started: 107, Jarvis on the Mac: the voice agent drives the app ("show me the other workspace"), every list of the engine gets views like Notion's databases (table, board, list, calendar, timeline, gallery, chart, dashboard), and the agent makes a view on demand as JSON from that catalog, drawn by SwiftUI. Not in PLAN.md. 106 was this list, and no workspace or branch holds 107 (scanned on 30 Nov), so it took 107. 107 points at 5.2, 5.8, 5.8.3, 8, 14, 15, 19, 30, 30.4, 35, 36, 37, 56.4, 73, 74.3, 74.6, 78, 82, 82.6, 82.7, 83 and 94, and at CONTRACTS-22.md. One sentence in 5.8 and one in 74.3 point at 107. "Still to do for this list" moved from 106 to 108. The same day, 107.6 added Jev (86.1) for the fast choice of the screen, and the research still to do (note jv-2); then the bench of 30 Nov and 107.6.1, the choice made step by step, the category first and then the detail (note jv-3). Then 107.6.2, the demo at testing-ui `/jarvis` and its measures (note jv-4).
 - Idea added 1 Dec, from the owner's voice messages ma-1 and ma-2: 112, more agents. Antigravity for Gemini 4 Neon is planned and built the same day (112.2); Grok Build, the CLI that was Cursor's, comes next (112.3); xAI's `grok` when asked; Pi not now (112.5). Not in PLAN.md. 107 to 111 are held by other workspaces (auckland-v2, jarvis-voice-control-app, openrouter-api-analyze, prague-v1, valencia, workspaces-overflowing), so it took 112. "Still to do for this list" is at 108, where 107 moved it.
-- Idea added 1 Dec, from the owner's messages lg-1 and lg-2, idea only and not started: 113, loops and graphs of agents, for every agent: what each harness does by itself (Claude Code's `/goal` and workflows, Codex's `/goal` and sub-agents, OpenCode, Antigravity, Grok Build), and one runner in the engine, a loop first and then a graph kept as data. Not in PLAN.md. 109 to 111 are held by other workspaces, so it took 113. 113 points at 15, 23, 26, 30, 33, 37, 42, 83, 84, 86, 93, 96, 101 and 112. One sentence in 26.2 and one in 93.1 point at 113. "Still to do for this list" stays at 108.
+- Idea added 1 Dec, from the owner's messages lg-1 to lg-3, idea only and not started: 113, loops and graphs of agents, for every agent: what each harness does by itself (Claude Code's `/goal` and workflows, Codex's `/goal` and sub-agents, OpenCode, Antigravity, Grok Build), and one runner in the engine, a loop first and then a graph kept as data. Not in PLAN.md. 109 to 111 were held by other workspaces, so it took 113; Chief stays on top, the runner under it only keeps the order (lg-3). 113 points at 15, 23, 26, 30, 33, 37, 42, 83, 84, 86, 93, 96, 101 and 112. One sentence in 26.2 and one in 93.1 point at 113. "Still to do for this list" stays at 108.
+- Idea added 2 Dec, from the owner's three messages of the night of 1 to 2 Dec, idea only and not started: 114, a queue for each machine (browsers, test runs and builds wait for a slot, fairly across workspaces, with Normal, Low and Paused for each workspace), a log of every wait and run, the background agents made useful, and a wall of live agents like a guard with ten cameras, with the files that each one reads, writes and downloads. Not in PLAN.md. 113 is held by two workspaces (agent-loops-and-graphs, west-monroe), not merged, so it took 114. 114 points at 16, 17, 17.2, 17.6, 41, 41.5, 41.6, 41.7, 41.8, 42, 42.4, 42.4.1, 42.4.2, 42.5, 42.8, 78, 78.1, 78.3, 78.4, 78.5, 78.6, 78.8, 80 and 93. One sentence in 42.4.1 and one in 78.4 point at 114. "Still to do for this list" stays at 108. The same day, 114.12 tried its hard parts outside the repo (the pool with an unchanged script, the queue, the live picture of a headless page, a hook that rewrites a command, the background band), and 114.13 gave the order to build it.
+- Idea added 30 Nov, by voice, idea only and not started: 100.16 to 100.24, the map that teaches you your own app: zoom levels from the screen down to the file and line, in layers that can turn in 3D; the why of each part from the repo's notes, PRs and history, with where each answer comes from; each PR on the map before and after, with claims checked against the diff by another agent; the database on the map, with the rows a change updates, how a new column gets filled, and a flag for a duplicate column. Subsections of 100, so no new number: 107 and 108 are held by another workspace (auckland-v2). The owner's words are in `notes/2026-11-30-owner-notes-codebase-map.md`, cm-1 to cm-13. Thirty web prototypes on a made-up codebase, on Bastion and on BlendAI were built and then deleted (100.21, 100.23). Postponed by the owner on 2 Dec (100.24). Not in PLAN.md. 100.16 to 100.22 point at 8, 12, 13.4, 33.1, 44, 49 B1, 72.5, 72.9, 82.6, 82.7 and part 13. One sentence in 8, 12, 72.5 and 82.6 points at them.

@@ -171,6 +171,9 @@ public final class AppModel {
     let moves: MoveController
     /// Card A940. The onboarding's tab "Get started".
     public let getStarted: GetStartedController
+    /// Card A2501. The update of the app that waits for a restart
+    /// (CONTRACTS-25.md section 5). `BastionApp/Updater.swift` fills it.
+    public let updates = AppUpdates()
     /// The notifications of the chats (card A31). A test gives its own.
     public var notifier = Notifier(bundleIdentifier: Bundle.main.bundleIdentifier, makePoster: { SystemNotificationPoster() }) {
         didSet { wireNotifier() }
@@ -455,7 +458,7 @@ public final class AppModel {
         NextUnread.next(rail: chat.railDots(), currentChatID: chat.shown?.chatID) != nil
     }
 
-    /// "Next Unread" (cmd-J): the next chat that needs the owner, then
+    /// "Next Unread" (shift-cmd-J): the next chat that needs the owner, then
     /// the unread ones, then the failed ones (CONTRACTS-6.md section 8).
     public func showNextUnread() {
         let rail = chat.railDots()
@@ -733,6 +736,10 @@ public final class AppModel {
             }
         }
         var record = try await engine.start(record: record)
+        // Card A2502 (CONTRACTS-25.md 6.3): the engine of before came back.
+        if await engine.failedBuild != nil {
+            notice("The engine of this update did not start on This Mac. The engine of before runs.")
+        }
         // The socket is where this app starts the engine, whatever the file says.
         record.endpoint = .local(socketPath: LocalEngineConfig(enginePath: config.enginePath, toolPath: config.toolPath, root: config.localRoot).socketPath)
         return record
@@ -1198,6 +1205,23 @@ public final class AppModel {
     /// list is always open: its tab comes forward (card A911).
     public func toggleWorkspaceList() {
         dock.showWorkspaces()
+    }
+
+    /// Toggle Terminal (cmd-J, Conductor's key). With the keyboard in the
+    /// terminal, it goes back to the chat's composer. Else the terminal of
+    /// the workspace comes forward with the keyboard, and a workspace with
+    /// none opens one, as cmd-T.
+    public func toggleTerminal() {
+        guard let id = selectedTabID else { return addTab() }
+        if let view = surface(of: id), view.window != nil,
+            (host.window?.firstResponder as? NSView)?.isDescendant(of: view) == true
+        {
+            chat.focusComposer()
+            return
+        }
+        drawer = .terminal
+        render()
+        focusContent()
     }
 
     /// New Terminal (cmd-T). With a workspace selected: a terminal in that

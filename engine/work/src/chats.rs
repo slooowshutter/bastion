@@ -4058,9 +4058,10 @@ impl Engine {
     /// account that the owner did not choose), every account of the order
     /// counts, else only the chat's own. The timer is a task of the engine,
     /// no cron job: a restart arms it again from the journal
-    /// (`arm_waits_at_start`). Not armed: the setting is off, no reset is
-    /// known, or the engine continued this chat at a reset and the limit
-    /// came back with no turn done in between, which says so in the chat.
+    /// (`arm_waits_at_start`). Not armed: the setting is off, no account
+    /// has room and no reset is known, or the engine continued this chat at
+    /// a reset and the limit came back with no turn done in between, which
+    /// says so in the chat.
     fn arm_reset(&self, chat: &Chat, st: &mut State) {
         st.wait_no += 1;
         st.continues_at = 0;
@@ -4079,8 +4080,8 @@ impl Engine {
         }
         let kind = st.decoder.kind();
         let now = now_ms();
-        let ahead = self
-            .reset_accounts(chat, st)
+        let listed = self.reset_accounts(chat, st);
+        let ahead = listed
             .iter()
             .map(|account| accounts::ready_at(&self.fresh_limits(kind, account)))
             .filter(|at| *at > now)
@@ -4089,7 +4090,17 @@ impl Engine {
         // down at that moment): its full sample no longer counts, so the
         // chat goes on now, once.
         let passed = st.limit_wait().filter(|at| *at != 0 && *at <= now);
-        let Some(reset) = ahead.or(passed) else {
+        // Neither, but an account of the list has room and the chat hit no
+        // limit on it: there is nothing to wait for. A start on it failed
+        // (it did not answer in time), or the samples of its limit went
+        // stale. With no such rule the chat waited for days.
+        let room = || {
+            listed
+                .iter()
+                .any(|account| !st.limited.contains(account) && self.can_take(kind, account))
+                .then_some(now)
+        };
+        let Some(reset) = ahead.or(passed).or_else(room) else {
             return;
         };
         let grace = u64::try_from(self.agent_waits().reset_grace.as_millis()).unwrap_or(u64::MAX);
@@ -4219,8 +4230,17 @@ impl Engine {
         if self.start_runs(chat, st) {
             return;
         }
-        if st.again.take().is_some() && st.limit_wait().is_none() {
-            self.wait_at_limit(chat, st);
+        if st.again.take().is_none() {
+            return;
+        }
+        match st.limit_wait() {
+            None => self.wait_at_limit(chat, st),
+            // A start in a wait that failed (the owner's retry, or the
+            // engine's own at a reset): the wait arms again, so it never
+            // waits for nothing. A second failure of the engine's start
+            // stops it (9.4 rule 5).
+            Some(_) if !self.chats_stopping() => self.arm_reset(chat, st),
+            Some(_) => {}
         }
     }
 

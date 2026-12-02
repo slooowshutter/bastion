@@ -7,7 +7,8 @@ import BastionMacUI
 //
 //   BastionApp                                 the app: it starts the Local engine and shows it in the dock window. The
 //                                              layout of each workspace is kept in the folder dock/ beside the host file
-//                                              (with --root: <folder>/dock)
+//                                              (with --root: <folder>/dock). In the app bundle, Sparkle looks for updates
+//                                              (part 25, Updater.swift); never with --root, --add-host or --fixture
 //   BastionApp --dock                          accepted, and changes nothing: the dock window is the default (cards A911, A919)
 //   BastionApp --engine-bin <folder>           where `bastiond` and `bastion` are (default: Contents/Helpers of the bundle, else beside this program)
 //   BastionApp --root <folder>                 another folder for the Local engine and the host file, for a try.
@@ -108,6 +109,33 @@ func fail(_ message: String) -> Never {
     exit(2)
 }
 
+/// Part 25. What `<program> --build` prints: the build of the app's engine,
+/// as `LocalEngine.build` reads it. Nil, with the reason logged, when it
+/// does not run.
+func engineBuild(_ program: URL) async -> String? {
+    await Task.detached {
+        let process = Process()
+        process.executableURL = program
+        process.arguments = ["--build"]
+        let output = Pipe()
+        process.standardOutput = output
+        do {
+            try process.run()
+        } catch {
+            NSLog("Bastion: %@ --build did not run: %@", program.path, "\(error)")
+            return nil
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let build = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard process.terminationStatus == 0, !build.isEmpty else {
+            NSLog("Bastion: %@ --build ended with status %d", program.path, process.terminationStatus)
+            return nil
+        }
+        return build
+    }.value
+}
+
 /// The app's delegate and its window's. The menu's items that act on the
 /// model are `AppCommands`' (card A962b: off while the tour plays, or while
 /// another window has the keyboard). A menu holds its target weakly, so this
@@ -116,9 +144,15 @@ func fail(_ message: String) -> Never {
 final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let model: AppModel
     let menu: AppCommands
+    /// Part 25. Sparkle's updater: nil for a try (`--root`).
+    let updater: Updater?
+    /// The app's `bastiond`, whose build About Bastion shows.
+    let engine: URL
 
-    init(model: AppModel) {
+    init(model: AppModel, updater: Updater?, engine: URL) {
         self.model = model
+        self.updater = updater
+        self.engine = engine
         menu = AppCommands(model: model, style: styleModel)
     }
 
@@ -141,6 +175,24 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func didWake(_ notification: Notification) {
         model.probeConnections()
+    }
+
+    /// About Bastion (CONTRACTS-25.md 4.4): the standard panel, whose version
+    /// line is the app's number and the build of its engine, as
+    /// "Version 13 (c4104cf2de7c)".
+    @objc func showAbout(_ sender: Any?) {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        let engine = engine
+        Task {
+            let build = await engineBuild(engine)
+            let app = NSApplication.shared
+            app.orderFrontStandardAboutPanel(options: [
+                .applicationVersion: AppUpdates.versionLine(bundleVersion: version, engineBuild: build),
+                // The line holds the build already: no second "(…)" after it.
+                .version: "",
+            ])
+            app.activate(ignoringOtherApps: true)
+        }
     }
 
     /// The Local engine stops in the planned way before the app ends, so its
@@ -171,10 +223,14 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let commands = self.menu
         let main = NSMenu()
+        // Part 25 (CONTRACTS-25.md 4.4): About Bastion and Check for Updates… above the items of before.
+        let about = item("About Bastion", #selector(showAbout(_:)), "", [])
+        about.target = self
         main.addItem(
             menu(
                 "Bastion",
-                [
+                [about] + [updater?.checkItem].compactMap { $0 } + [
+                    .separator(),
                     SettingsWindowController.menuItem(style: styleModel),
                     commands.item(.agents),
                     .separator(),
@@ -194,6 +250,7 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     .separator(),
                     commands.item(.newChat),
                     commands.item(.newTerminal),
+                    commands.item(.toggleTerminal),
                     commands.item(.closeTerminal),
                     .separator(),
                     commands.item(.nextUnread),
@@ -320,7 +377,10 @@ guard arguments.contains("--fixture") else {
             source.resume()
             pictures = source
         }
-        let commands = Commands(model: model)
+        // Part 25 (CONTRACTS-25.md 4.3). Only the app that people run looks for updates: a try
+        // (`--root`) never replaces the app in /Applications.
+        let updater = tokensFile == nil ? Updater(model: model) : nil
+        let commands = Commands(model: model, updater: updater, engine: bin.appendingPathComponent("bastiond"))
         // Card A962. "Start the tour" of the tab "Get started".
         model.getStarted.onStartTour = { [weak commands] in commands?.menu.startTour(handOff: true) }
         let app = NSApplication.shared
