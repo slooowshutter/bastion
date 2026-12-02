@@ -1,0 +1,42 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Waiting for review</title><link rel="stylesheet" href="base.css"><script src="scheme.js"></script><script src="bastion.js"></script>
+<style>
+.list { display: grid; gap: 8px; max-width: 920px; }
+.row { all: unset; box-sizing: border-box; cursor: pointer; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; padding: 14px 16px; border-radius: 12px; background: var(--card); box-shadow: 0 0 0 1px var(--line); transition: background-color 120ms; }
+.row:hover { background: color-mix(in srgb, var(--ink) 5%, var(--card)); }
+.row:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.title { font-weight: 600; font-size: 15px; }
+.branch { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; color: var(--soft); }
+.side { text-align: right; font-size: 13px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.plus { color: var(--green); } .minus { color: var(--red); } .opened { color: var(--green); } .err { color: var(--red); }
+</style></head><body>
+<h1>Waiting for review</h1>
+<p class="sub" id="line">Reading the workspaces…</p>
+<div class="list" id="list"></div>
+<script>
+const int = new Intl.NumberFormat("en-US");
+const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+async function load() {
+  try {
+    const open = (await bastion.workspaces()).filter((w) => w.status === "in-review" && w.pr);
+    document.getElementById("line").textContent = `${open.length} pull requests wait for you. Open one to read its diff in Bastion.`;
+    document.getElementById("list").innerHTML = open.map((w) =>
+      `<button type="button" class="row" data-id="${esc(w.id)}"><span class="title">${esc(w.title)}</span><span class="side">#${w.pr}</span><span class="branch">${esc(w.repo)} ${esc(w.branch)}</span><span class="side" data-note><span class="plus">+${int.format(w.added)}</span> <span class="minus">-${int.format(w.removed)}</span> on ${esc(w.machine)}</span></button>`
+    ).join("");
+  } catch (error) {
+    document.getElementById("line").innerHTML = `<span class="err">${esc(error.message)}</span>`;
+  }
+}
+document.addEventListener("click", async (event) => {
+  const row = event.target.closest(".row");
+  if (!row) return;
+  const note = row.querySelector("[data-note]");
+  try {
+    await bastion.open(row.dataset.id);
+    note.innerHTML = `<span class="opened">Opened in Bastion</span>`;
+  } catch (error) {
+    note.innerHTML = `<span class="err">${esc(error.message)}</span>`;
+  }
+});
+load();
+</script>
+</body></html>

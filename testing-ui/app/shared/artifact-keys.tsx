@@ -201,8 +201,10 @@ type VariantId = (typeof VARIANTS)[number]["id"];
 const VARIANT_KEY = "artifact-keys.variant";
 
 /** The page of an artifact that uses a key, in the variant picked in the Designs tray. */
-export function KeysStage({ artifact, src }: { artifact: Artifact; src: string }) {
-    const frame = useRef<HTMLIFrameElement>(null);
+export function KeysStage({ artifact, src, frame: given }: { artifact: Artifact; src: string; frame?: RefObject<HTMLIFrameElement | null> }) {
+    // The viewer passes its own frame when the page also reads Bastion (artifact-reads.tsx): both bridges answer it.
+    const own = useRef<HTMLIFrameElement>(null);
+    const frame = given ?? own;
     const state = useKeyBridge(artifact, frame);
     const [variant, setVariant] = useState<VariantId>(() => {
         const saved = typeof window === "undefined" ? null : localStorage.getItem(VARIANT_KEY);

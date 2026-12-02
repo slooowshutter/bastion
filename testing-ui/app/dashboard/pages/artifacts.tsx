@@ -16,7 +16,7 @@ function Tile({ artifact, onOpen }: { artifact: Artifact; onOpen: (artifact: Art
     const Icon = kindIcons[artifact.kind];
     const place = placeOf(artifact);
     return (
-        <article className="flex min-w-0 flex-col overflow-hidden rounded-[10px]" style={{ background: n.raised, boxShadow: `0 0 0 1px ${n.line}` }}>
+        <article data-artifact={artifact.id} className="flex min-w-0 flex-col overflow-hidden rounded-[10px]" style={{ background: n.raised, boxShadow: `0 0 0 1px ${n.line}` }}>
             <button type="button" onClick={() => onOpen(artifact)} aria-label={`Open ${artifact.title}`} className="group block w-full outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--theme-accent)]">
                 <ArtifactThumb artifact={artifact} className="transition-opacity duration-150 group-hover:opacity-90" />
             </button>
@@ -28,6 +28,8 @@ function Tile({ artifact, onOpen }: { artifact: Artifact; onOpen: (artifact: Art
                     </button>
                     <p className="mt-0.5 flex min-w-0 items-center gap-2 text-[12.5px]" style={{ color: n.soft }}>
                         <span className="truncate">{place.title}</span>
+                        {/* A live page reads Bastion each time it opens: its thumbnail shows today's numbers. */}
+                        {artifact.reads?.length ? <Tag tone="blue">Live</Tag> : null}
                         {place.archived ? <Tag>Archived {place.archived}</Tag> : null}
                     </p>
                     <p className="text-[12.5px] tabular-nums" style={{ color: n.faint }}>

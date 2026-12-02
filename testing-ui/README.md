@@ -32,7 +32,7 @@ http://localhost:4318/?show=dashboard:machines/machines-history       a Dashboar
 http://localhost:4318/?show=data:postgres                             a page of the Data tab
 http://localhost:4318/?show=project:environment                       a tab inside the Settings tab of the dock (General, Scripts, Agent, Environment, Icon)
 http://localhost:4318/?show=project:project.check                     the Settings tab of the dock, that setting's row lit up
-http://localhost:4318/?show=artifact:model-race                       that artifact of the chat in front, open in its viewer
+http://localhost:4318/?show=artifact:model-race                       that artifact open in its viewer, from the chat in front or Dashboard → Artifacts
 ...&layout=notion or &layout=classic                                  first picks how the pages are built
 ```
 
@@ -47,6 +47,14 @@ An artifact is a page an agent makes in a chat: a chart, a diagram, a report, sl
 ```
 http://localhost:4318/?show=chat:chat-artifact                       the card in the chat in front, lit up
 http://localhost:4318/?show=dashboard:artifacts/artifacts-views      Dashboard → Artifacts, Saved and Archived lit up
+```
+
+## Live artifacts: a page that reads Bastion
+
+A live page reads Bastion each time it opens, so it shows today's numbers, its thumbnail too. It names what it reads when it is saved (`reads` of an artifact): a database of the Data tab (`bastion.sql("pg-prod", "select ...")`, one SELECT or WITH, Production read only), the workspaces (`bastion.workspace()`, `bastion.workspaces()`), the agents (`bastion.agents()`), or opening a workspace (`bastion.open(id)`). It asks through the same `bastion.js` as the keys below, by a message between windows, from a closed frame. Beside the page, "What this page reads" has a switch for each read and every call the page made; a call to something turned off is refused, the page says why, and Bastion offers to turn it on. The switches are kept in localStorage `testing-ui.artifact-reads.off`. Three are saved in Dashboard → Artifacts: FitFight at a glance (Production), Agents today, Waiting for review (it opens a workspace). `app/shared/artifact-reads.tsx` is the bridge and the panel. `node tests/dashboard/artifacts.mjs [--theme clay] [--shots]` proves it.
+
+```
+http://localhost:4318/?show=artifact:fitfight-glance                  a live page open, with what it reads beside it
 ```
 
 ## An artifact that uses a key of the Vault (Model race)

@@ -10,7 +10,7 @@
 //   /?show=project:environment                   a tab inside the Settings tab of the dock (the project's settings)
 //   /?show=project:project.check                 the Settings tab of the dock, that setting's row lit up
 //   /?show=chat:chat-artifact                    the chat in front, its block with that data-demo lit up
-//   /?show=artifact:model-race                   that artifact of the chat in front, open in its viewer
+//   /?show=artifact:model-race                   that artifact open in its viewer, from the chat in front or Dashboard, Artifacts
 // &layout=notion or &layout=classic first picks how the pages are built.
 
 import { useEffect } from "react";
@@ -23,8 +23,8 @@ import { isProjectTab, projectTabOf, setProjectTab } from "../variants/v11-proje
 type Dock = { openDashboard: (page?: DashboardPageId) => void; openData: (page: string) => void; openProjectSettings: () => void };
 
 /** Waits a frame at a time, up to 8 seconds, for something to exist. */
-async function until<T>(find: () => T | null | undefined): Promise<T | null> {
-    const end = performance.now() + 8000;
+async function until<T>(find: () => T | null | undefined, ms = 8000): Promise<T | null> {
+    const end = performance.now() + ms;
     while (performance.now() < end) {
         const found = find();
         if (found) return found;
@@ -90,8 +90,11 @@ export async function show(link: string) {
         return;
     }
     if (place === "artifact") {
-        const open = await until(() => document.querySelector<HTMLButtonElement>(`[data-artifact="${CSS.escape(rest)}"] button[aria-label^="Open"]`));
-        if (!open) throw new Error(`no artifact "${rest}" in the chat in front`);
+        const find = () => document.querySelector<HTMLButtonElement>(`[data-artifact="${CSS.escape(rest)}"] button[aria-label^="Open"]`);
+        // In the chat in front, or else on Dashboard, Artifacts, where every saved one is.
+        if (!(await until(find, 1500))) dock.openDashboard("artifacts");
+        const open = await until(find);
+        if (!open) throw new Error(`no artifact "${rest}" in the chat in front or in Dashboard, Artifacts`);
         open.scrollIntoView({ block: "center" });
         open.click();
         return;
