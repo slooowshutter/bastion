@@ -356,6 +356,25 @@ export const chats: Chat[] = [
                     { type: "approval", title: "Run a command", command: "npm run dev -- --port 3000", host: "home" },
                 ],
             },
+            {
+                id: "m5",
+                role: "user",
+                time: "2:38 PM",
+                blocks: [{ type: "text", text: "Also make me a small page that races three fast models on one prompt, through OpenRouter. I want to show it in a demo." }],
+            },
+            {
+                id: "m6",
+                role: "agent",
+                time: "2:40 PM",
+                seconds: 48,
+                blocks: [
+                    {
+                        type: "text",
+                        text: "Here it is. The page names your OpenRouter key and asks Bastion to make each call with it, so the key never goes into the page. The first time it calls, Bastion asks you, with a cap in dollars for each day.",
+                    },
+                ],
+                artifacts: ["model-race"],
+            },
         ],
     },
     {
