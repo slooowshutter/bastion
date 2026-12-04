@@ -249,7 +249,7 @@ struct NeedsYouWorkState: Equatable, Sendable {
             let byID = Dictionary(work.workspaces.map { ($0.workspaceID, $0) }, uniquingKeysWith: { first, _ in first })
             for id in order {
                 guard let workspace = byID[id], Self.counts(workspace) else { continue }
-                let name = workspace.name.isEmpty ? "New workspace" : workspace.name
+                let name = workspace.label
                 let project = work.projects.first { $0.projectID == workspace.projectID }?.name ?? ""
                 let mark = work.chats.first { $0.workspaceID == id && $0.parentChatID.isEmpty }?.chatID ?? id
                 if workspace.state == .failed {

@@ -10,6 +10,8 @@ import { branchCost, fmt, hosts, subsOf, toolById, workspaceById, type AgentStat
 import { AgentMark, ToolMark } from "../dashboard/kit";
 import { selectAgent, useClock, useDashboard, type Dashboard } from "../dashboard/state";
 import { setHomeMode } from "../variants/v11-home-mode";
+import { BrandMark, ProjectName, ProjectPicker, openProject, projectOfWorkspace, useProjects, useScope } from "../shared/project-tools";
+import { and, toolById as projectToolById } from "../dashboard/pages/projects.data";
 import { Button, Callout, Facts, Heading, Spinner, Status, Tag, mono, n, stroke, tones, type Tone } from "./notion";
 
 const statusLook: Record<AgentStatus, { tone: Tone; label: string }> = {
@@ -53,8 +55,10 @@ function StepBox({ state }: { state: StepState }) {
 
 // The list ------------------------------------------------------------------------------------------------------------
 
-function LeadRow({ agent, dash, now, selected }: { agent: DashAgent; dash: Dashboard; now: number; selected: string }) {
+function LeadRow({ agent, dash, now, selected, showProject }: { agent: DashAgent; dash: Dashboard; now: number; selected: string; showProject: boolean }) {
     const subs = agent.kind === "chief" ? [] : subsOf(agent.id, dash.agents);
+    const projects = useProjects();
+    const project = showProject ? projectOfWorkspace(projects, agent.workspace) : undefined;
     const on = selected === agent.id;
     return (
         <li style={{ boxShadow: `inset 0 -1px 0 ${n.line}` }}>
@@ -67,8 +71,11 @@ function LeadRow({ agent, dash, now, selected }: { agent: DashAgent; dash: Dashb
             >
                 <AgentMark agent={agent} size={24} />
                 <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[14px] font-medium" style={{ color: n.text }}>
-                        {agent.name}
+                    <span className="flex min-w-0 items-center gap-2">
+                        <span className="truncate text-[14px] font-medium" style={{ color: n.text }}>
+                            {agent.name}
+                        </span>
+                        {project ? <ProjectName project={project} size={13} className="shrink-0 text-[12.5px] text-[var(--theme-faint)]" /> : null}
                     </span>
                     <span className="mt-0.5 block truncate text-[13px]" style={{ color: n.soft }}>
                         {agent.task}
@@ -129,6 +136,7 @@ function AgentDetail({ agent, dash, now }: { agent: DashAgent; dash: Dashboard; 
     const parent = agent.kind === "sub" ? dash.byId.get(agent.parent ?? "") : undefined;
     // The tools it called, with how many times, in the order it first called them.
     const used = agent.steps.reduce<Map<ToolId, number>>((all, step) => all.set(step.tool, (all.get(step.tool) ?? 0) + 1), new Map());
+    const project = projectOfWorkspace(useProjects(), agent.workspace);
     return (
         <div>
             <div className="flex items-start gap-3">
@@ -202,6 +210,16 @@ function AgentDetail({ agent, dash, now }: { agent: DashAgent; dash: Dashboard; 
                     rows={[
                         ["Model", `${agent.model}, ${agent.harness}`],
                         ["Runs on", hosts[agent.host].name],
+                        ...(project
+                            ? ([
+                                  [
+                                      "Project",
+                                      <button key="project" type="button" onClick={() => openProject(project.id)} className="-mx-1 rounded-[4px] px-1 transition-colors duration-100 hover:bg-[var(--theme-tint)]">
+                                          <ProjectName project={project} />
+                                      </button>,
+                                  ],
+                              ] as [string, React.ReactNode][])
+                            : []),
                         ...(workspace ? ([["Workspace", workspace.title]] as [string, string][]) : []),
                         ...(parent ? ([["Started by", parent.name]] as [string, string][]) : []),
                         ["Time", `${fmt.span((agent.ended ?? now) - agent.started)}, since ${fmt.clock(agent.started)}`],
@@ -260,6 +278,36 @@ function AgentDetail({ agent, dash, now }: { agent: DashAgent; dash: Dashboard; 
                 </>
             ) : null}
 
+            {project && agent.kind !== "chief" ? (
+                <>
+                    <Heading className="mt-7" count={project.tools.length}>
+                        {project.name}&apos;s tools
+                    </Heading>
+                    {project.tools.length ? (
+                        <ul className="mt-2">
+                            {project.tools.map((connection) => (
+                                <li key={connection.tool} className="flex items-center gap-2.5 py-1.5 text-[14px]">
+                                    <BrandMark id={connection.tool} size={24} />
+                                    <span className="min-w-0 flex-1">
+                                        <span className="block" style={{ color: n.text }}>
+                                            {projectToolById.get(connection.tool)?.name}
+                                        </span>
+                                        <span className="block truncate text-[12.5px]" style={{ color: n.soft }}>
+                                            Sees {and(connection.sees)}
+                                        </span>
+                                    </span>
+                                    {connection.expired ? <Status tone="orange">Sign in again</Status> : <Tag tone={connection.write ? "blue" : "default"}>{connection.write ? "Read and write" : "Read only"}</Tag>}
+                                </li>
+                            ))}
+                        </ul>
+                    ) : (
+                        <p className="mt-2 text-[14px]" style={{ color: n.soft }}>
+                            {project.name} has no tool yet.
+                        </p>
+                    )}
+                </>
+            ) : null}
+
             <div className="mt-7 flex flex-wrap items-center gap-2">
                 {workspace ? (
                     <Button
@@ -302,23 +350,38 @@ const groups: { id: string; label: string; tone: Tone; has: (status: AgentStatus
 export function NotionAgents() {
     const dash = useDashboard();
     const now = useClock();
+    const projects = useProjects();
+    const scope = useScope();
     const chief = dash.byId.get("chief");
     const first = dash.needsYou.find((agent) => agent.kind === "workspace") ?? dash.running[0] ?? chief;
     const agent = dash.byId.get(dash.selected ?? "") ?? first;
     if (!agent) return null;
-    const leads = chief ? [chief, ...dash.leads] : dash.leads;
-    const total = dash.agents.reduce((sum, item) => sum + item.cost, 0);
+    // Chief works across every project: it shows with All projects. A project shows its own workspaces' agents.
+    const leads = scope ? dash.leads.filter((item) => projectOfWorkspace(projects, item.workspace)?.id === scope.id) : chief ? [chief, ...dash.leads] : dash.leads;
+    const family = new Set(leads.flatMap((item) => [item.id, ...subsOf(item.id, dash.agents).map((sub) => sub.id)]));
+    const counted = scope ? dash.agents.filter((item) => family.has(item.id)) : dash.agents;
+    const total = counted.reduce((sum, item) => sum + item.cost, 0);
+    // The agent in front stays in the project in front: another project's agent gives way to this one's first.
+    const front = scope && !family.has(agent.id) ? (leads.find((item) => item.status === "waiting") ?? leads[0]) : agent;
 
     return (
         <div data-dashboard-page="agents" data-layout="notion" className="@container h-full overflow-hidden">
             <div className="grid h-full @[980px]:grid-cols-[minmax(0,1fr)_minmax(380px,460px)]">
                 <div className="min-w-0 overflow-y-auto px-[clamp(20px,2.5cqw,40px)] pb-16 pt-4 [scrollbar-width:thin]">
-                    <p className="text-[14px]" style={{ color: n.soft }}>
-                        <span className="font-semibold" style={{ color: n.text }}>
-                            {dash.agents.length} agents
-                        </span>{" "}
-                        today, {dash.running.length} running, {fmt.cost(total)} spent at API prices.
-                    </p>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                        <p className="min-w-0 flex-1 text-[14px]" style={{ color: n.soft }}>
+                            <span className="font-semibold" style={{ color: n.text }}>
+                                {counted.length} agents
+                            </span>{" "}
+                            today{scope ? ` in ${scope.name}` : ""}, {counted.filter((item) => item.status === "running").length} running, {fmt.cost(total)} spent at API prices.
+                        </p>
+                        <ProjectPicker />
+                    </div>
+                    {scope && !leads.length ? (
+                        <p className="mt-6 text-[14px]" style={{ color: n.soft }}>
+                            No agent works in {scope.name} today.
+                        </p>
+                    ) : null}
                     {groups.map((group) => {
                         const rows = leads.filter((item) => group.has(item.status));
                         if (!rows.length) return null;
@@ -332,16 +395,18 @@ export function NotionAgents() {
                                 </div>
                                 <ul className="mt-2.5 overflow-hidden rounded-[10px]" style={{ boxShadow: `inset 0 0 0 1px ${n.line}` }}>
                                     {rows.map((item) => (
-                                        <LeadRow key={item.id} agent={item} dash={dash} now={now} selected={agent.id} />
+                                        <LeadRow key={item.id} agent={item} dash={dash} now={now} selected={front?.id ?? ""} showProject={!scope} />
                                     ))}
                                 </ul>
                             </section>
                         );
                     })}
                 </div>
-                <aside aria-label={`${agent.name}, in depth`} className="min-w-0 overflow-y-auto px-7 pb-16 pt-4 [scrollbar-width:thin]" style={{ boxShadow: `inset 1px 0 0 ${n.line}` }}>
-                    <AgentDetail key={agent.id} agent={agent} dash={dash} now={now} />
-                </aside>
+                {front ? (
+                    <aside aria-label={`${front.name}, in depth`} className="min-w-0 overflow-y-auto px-7 pb-16 pt-4 [scrollbar-width:thin]" style={{ boxShadow: `inset 1px 0 0 ${n.line}` }}>
+                        <AgentDetail key={front.id} agent={front} dash={dash} now={now} />
+                    </aside>
+                ) : null}
             </div>
         </div>
     );

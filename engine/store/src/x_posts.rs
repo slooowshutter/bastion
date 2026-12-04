@@ -4,7 +4,8 @@
 //! makes them.
 //!
 //! The engine reads X and decides; the store keeps what it is given. A post
-//! is written once and never changed: only the state of its media moves.
+//! as X sent it is written once and never changed: only the state of its
+//! media moves, and the owner's marks, read and category (section 11).
 
 use bastion_protocol::pb;
 use rusqlite::{OptionalExtension, params};
@@ -118,24 +119,31 @@ impl Store {
     /// the first post that would take the encoded posts above `max_bytes`
     /// (the first post always comes); the bool says that posts are left.
     pub fn list_x_posts(&self, before_seq: i64, folder_id: &str, max_bytes: usize) -> Result<(Vec<pb::XPost>, bool)> {
+        self.list_x_posts_filtered(before_seq, folder_id, "", false, max_bytes)
+    }
+
+    /// As `list_x_posts`, and only the posts of `category` when it is not
+    /// empty (its case ignored), and only those not read when `unread`
+    /// (11.2).
+    pub fn list_x_posts_filtered(
+        &self,
+        before_seq: i64,
+        folder_id: &str,
+        category: &str,
+        unread: bool,
+        max_bytes: usize,
+    ) -> Result<(Vec<pb::XPost>, bool)> {
         let before = if before_seq == 0 { i64::MAX } else { before_seq };
         let mut statement = self.conn().prepare(
-            "SELECT post_id, json, saved_ms, seq FROM x_post
+            "SELECT post_id, json, saved_ms, seq, read_ms, category FROM x_post
              WHERE seq < ?1 AND (?2 = '' OR post_id IN (SELECT post_id FROM x_post_folder WHERE folder_id = ?2))
+               AND (?3 = '' OR category = ?3 COLLATE NOCASE) AND (NOT ?4 OR read_ms = 0)
              ORDER BY seq DESC",
         )?;
-        let mut rows = statement.query(params![before, folder_id])?;
+        let mut rows = statement.query(params![before, folder_id, category, unread])?;
         let (mut posts, mut bytes) = (Vec::new(), 0usize);
         while let Some(row) = rows.next()? {
-            let post_id: String = row.get(0)?;
-            let post = pb::XPost {
-                folder_ids: self.x_folders_of(&post_id)?,
-                media: self.x_media_of(&post_id)?,
-                post_id,
-                json: row.get(1)?,
-                saved_ms: row.get(2)?,
-                seq: row.get(3)?,
-            };
+            let post = self.x_post_of(row)?;
             // What the post adds to the encoded `XPosts`: its tag, its length and its bytes.
             let adds = prost::encoding::message::encoded_len(1, &post);
             if bytes + adds > max_bytes && !posts.is_empty() {
@@ -145,6 +153,79 @@ impl Store {
             posts.push(post);
         }
         Ok((posts, false))
+    }
+
+    /// The post `post_id`, with its folders and media. `None`: not stored.
+    pub fn x_post(&self, post_id: &str) -> Result<Option<pb::XPost>> {
+        let mut statement = self
+            .conn()
+            .prepare("SELECT post_id, json, saved_ms, seq, read_ms, category FROM x_post WHERE post_id = ?1")?;
+        let mut rows = statement.query([post_id])?;
+        rows.next()?.map(|row| self.x_post_of(row)).transpose()
+    }
+
+    /// A row of `post_id, json, saved_ms, seq, read_ms, category` as a post.
+    fn x_post_of(&self, row: &rusqlite::Row<'_>) -> Result<pb::XPost> {
+        let post_id: String = row.get(0)?;
+        Ok(pb::XPost {
+            folder_ids: self.x_folders_of(&post_id)?,
+            media: self.x_media_of(&post_id)?,
+            post_id,
+            json: row.get(1)?,
+            saved_ms: row.get(2)?,
+            seq: row.get(3)?,
+            read_ms: row.get(4)?,
+            category: row.get(5)?,
+        })
+    }
+
+    /// Marks the post read at `now_ms` (a post read already keeps its
+    /// time), or not read (11.3). False: no such post.
+    pub fn mark_x_post_read(&self, post_id: &str, read: bool, now_ms: i64) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE x_post SET read_ms = CASE WHEN ?2 THEN CASE WHEN read_ms = 0 THEN ?3 ELSE read_ms END ELSE 0 END
+             WHERE post_id = ?1",
+            params![post_id, read, now_ms],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Files the post in `category`, already trimmed and checked; a category
+    /// in use whose name differs only in case keeps its spelling (11.3).
+    /// Empty takes the post out of its category. False: no such post.
+    pub fn set_x_post_category(&self, post_id: &str, category: &str) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE x_post SET category = coalesce(
+                (SELECT category FROM x_post WHERE ?2 <> '' AND category = ?2 COLLATE NOCASE AND post_id <> ?1 LIMIT 1), ?2)
+             WHERE post_id = ?1",
+            params![post_id, category],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Every category in use, by name with its case ignored, with its posts
+    /// and those not read (11.2).
+    pub fn x_categories(&self) -> Result<Vec<pb::XCategory>> {
+        let mut statement = self.conn().prepare(
+            "SELECT category, count(*), sum(read_ms = 0) FROM x_post WHERE category <> ''
+             GROUP BY category ORDER BY category COLLATE NOCASE, category",
+        )?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok(pb::XCategory {
+                    name: row.get(0)?,
+                    count: row.get(1)?,
+                    unread: row.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// The posts not read yet.
+    pub fn x_unread_count(&self) -> Result<u32> {
+        Ok(self
+            .conn()
+            .query_row("SELECT count(*) FROM x_post WHERE read_ms = 0", [], |row| row.get(0))?)
     }
 
     /// The folders of the post, by ID.

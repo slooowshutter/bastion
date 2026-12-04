@@ -60,6 +60,8 @@ import BastionMacUI
 //                                              memory), at the fixture's moment. Shell → Dashboard, "+" and the command bar open
 //                                              it in the app and in every fixture
 //   BastionApp --fixture --sidebar             the dock window with the Sidebar's sample: stages and lines (part 22, A2205)
+//   BastionApp --fixture --rename-workspace    the dock window with "Rename…" picked on the selected workspace's row: its
+//                                              field over the name, the title selected (CONTRACTS-2.md 6.7)
 //   BastionApp --fixture --home [page]         the dock window with Home on that page (Overview at first), beside the
 //                                              Sidebar (part 22, card A2206). With --screenshot: drawn into the PNG
 //   BastionApp --fixture --env <path>          the dock window with that env file of the sample in front, in its `.env` view
@@ -555,6 +557,8 @@ MainActor.assumeIsolated {
             }
             // Part 22, card A2205. The Sidebar's sample: card A1711's stages and the lines of each workspace.
             if arguments.contains("--sidebar") { dock.showSidebarSample() }
+            // CONTRACTS-2.md 6.7. "Rename…" of the selected workspace's row, its field open.
+            if arguments.contains("--rename-workspace") { dock.showRenameSample() }
             if arguments.contains("--home") {
                 // Part 22, card A2206. Home on that page (Overview at first), beside the Sidebar.
                 dock.window?.setContentSize(size)

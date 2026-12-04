@@ -5,6 +5,8 @@
 // on the hole (the advisories, what an attacker gets) and the fix (where the code reaches it, the update, its size in
 // lines). "Fix it" opens a draft PR whose title never names the hole; nothing merges without you.
 
+import { ProjectMark, projectOfRepo, useProjects } from "../../shared/project-tools";
+import { and } from "./projects.data";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ArrowUpRight, BellRing, Flame, GitMerge, GitPullRequest, Layers, RefreshCw, ShieldCheck, Wrench } from "lucide-react";
 import { say } from "../../data-area/kit";
@@ -665,6 +667,7 @@ export function Page() {
     const { alerts, checked, checking, off } = useSecurity();
     const [now, setNow] = useState(NOW);
     const [grouping, setGrouping] = useState<Grouping>("urgency");
+    const projects = useProjects();
     const [query, setQuery] = useState("");
     const [focus, setFocus] = useState<string | null>(() => [...alerts].filter((alert) => urgencyOf(alert) === "now").sort(byOrder)[0]?.id ?? null);
     const [folded, setFolded] = useState<Set<string>>(new Set(["done"]));
@@ -688,16 +691,21 @@ export function Page() {
     const groups: Group[] =
         grouping === "urgency"
             ? order.map((id) => ({ id, label: <Status tone={groupLook[id].tone}>{groupLook[id].label}</Status>, hint: groupLook[id].hint, rows: shown.filter((alert) => urgencyOf(alert) === id) }))
-            : watched.map((project) => ({
-                  id: project.id,
-                  label: (
-                      <span className="flex items-center gap-2">
-                          <ProjectIcon repo={project.id} state="idle" />
-                          {project.name}
-                      </span>
-                  ),
-                  rows: shown.filter((alert) => alert.project === project.id).sort((a, b) => order.indexOf(urgencyOf(a)) - order.indexOf(urgencyOf(b)) || byOrder(a, b)),
-              }));
+            : // By the owner's projects (Dashboard → Projects): Lexenso, Blend AI, Personal, each with its repositories.
+              [...projects.projects.map((project) => ({ id: project.id, name: project.name, mark: <ProjectMark project={project} size={18} /> })), { id: "none", name: "In no project", mark: null }].map((group) => {
+                  const repos = watched.filter((repo) => (projectOfRepo(projects, repo.id)?.id ?? "none") === group.id);
+                  return {
+                      id: group.id,
+                      label: (
+                          <span className="flex items-center gap-2">
+                              {group.mark}
+                              {group.name}
+                          </span>
+                      ),
+                      hint: and(repos.map((repo) => repo.name)),
+                      rows: shown.filter((alert) => repos.some((repo) => repo.id === alert.project)).sort((a, b) => order.indexOf(urgencyOf(a)) - order.indexOf(urgencyOf(b)) || byOrder(a, b)),
+                  };
+              });
 
     const urgent = watchedAlerts.filter((alert) => urgencyOf(alert) === "now").sort(byOrder);
     // The same package at the same version, open in more than one project: one button, one PR per project (TODO.md 19.4).
@@ -722,7 +730,7 @@ export function Page() {
         });
     const show = (id: string) => {
         const alert = security.alerts.find((item) => item.id === id);
-        const group = alert && (grouping === "urgency" ? urgencyOf(alert) : alert.project);
+        const group = alert && (grouping === "urgency" ? urgencyOf(alert) : (projectOfRepo(projects, alert.project)?.id ?? "none"));
         if (group) setFolded((before) => new Set([...before].filter((item) => item !== group)));
         setQuery("");
         setFocus(id);

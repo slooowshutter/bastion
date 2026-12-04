@@ -1,0 +1,80 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>FitFight at a glance</title><link rel="stylesheet" href="base.css"><script src="scheme.js"></script><script src="bastion.js"></script>
+<style>
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+.tile b { display: block; font-size: 30px; line-height: 1.15; font-weight: 650; letter-spacing: -.02em; margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
+h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.months { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 10px; align-items: end; height: 176px; margin-top: 16px; }
+.month { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 6px; height: 100%; }
+.month i { width: 100%; max-width: 38px; border-radius: 6px 6px 2px 2px; background: color-mix(in srgb, var(--blue) 78%, transparent); }
+.month.part i { background: color-mix(in srgb, var(--blue) 30%, transparent); }
+.month small, .month em { color: var(--soft); font-size: 12px; font-style: normal; font-variant-numeric: tabular-nums; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 14px; margin-top: 14px; }
+.split { display: flex; height: 10px; border-radius: 99px; overflow: hidden; gap: 2px; margin: 16px 0; }
+.key { display: flex; justify-content: space-between; padding: 5px 0; font-size: 13.5px; }
+.key span { display: flex; align-items: center; gap: 8px; }
+.dot { width: 8px; height: 8px; border-radius: 99px; }
+.bar { display: grid; grid-template-columns: 120px minmax(0, 1fr) 48px; align-items: center; gap: 12px; padding: 4px 0; font-size: 13.5px; }
+.bar i { display: block; height: 8px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 28%, transparent); }
+.err { color: var(--red); }
+</style></head><body>
+<h1>FitFight at a glance</h1>
+<p class="sub" id="when">Reading Production…</p>
+<div class="tiles">
+  <div class="card tile"><span class="k">People</span><b id="people">&nbsp;</b><span class="k" id="people-note">&nbsp;</span></div>
+  <div class="card tile"><span class="k">Fights going on</span><b id="active">&nbsp;</b><span class="k" id="fights-note">&nbsp;</span></div>
+  <div class="card tile"><span class="k">Activities from Strava</span><b id="acts">&nbsp;</b><span class="k">Synced since the first sign up</span></div>
+</div>
+<div class="card"><h2>Sign ups per month</h2><div class="months" id="months"></div></div>
+<div class="two">
+  <div class="card"><h2>Fights</h2><div class="split" id="split"></div><div id="fights"></div></div>
+  <div class="card"><h2 style="margin-bottom: 12px">The last 2,000 activities</h2><div id="sports"></div></div>
+</div>
+<script>
+const int = new Intl.NumberFormat("en-US");
+const $ = (id) => document.getElementById(id);
+const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const words = (name) => name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/ (\w)/g, (_, c) => " " + c.toLowerCase());
+async function load() {
+  try {
+    const [people, fights, acts] = await Promise.all([
+      bastion.sql("pg-prod", "select created_at from profiles limit 5000"),
+      bastion.sql("pg-prod", "select status from fights limit 5000"),
+      bastion.sql("pg-prod", "select sport_type from strava_activities order by start_date desc limit 2000"),
+    ]);
+    const byMonth = {};
+    for (const row of people.rows) byMonth[row.created_at.slice(0, 7)] = (byMonth[row.created_at.slice(0, 7)] || 0) + 1;
+    const last = Object.keys(byMonth).sort().at(-1);
+    const months = [];
+    for (let back = 11; back >= 0; back--) {
+      const at = new Date(Date.UTC(+last.slice(0, 4), +last.slice(5, 7) - 1 - back, 1));
+      months.push({ key: at.toISOString().slice(0, 7), name: at.toLocaleString("en-US", { month: "short", timeZone: "UTC" }) });
+    }
+    const top = Math.max(...months.map((m) => byMonth[m.key] || 0));
+    $("months").innerHTML = months.map((m, i) => {
+      const n = byMonth[m.key] || 0, part = i === months.length - 1;
+      return `<div class="month${part ? " part" : ""}" title="${n} sign ups in ${m.name}${part ? ", so far" : ""}"><em>${n}</em><i style="height:${Math.max(3, (n / top) * 136)}px"></i><small>${m.name}</small></div>`;
+    }).join("");
+    $("people").textContent = int.format(people.total);
+    $("people-note").textContent = `${byMonth[last] || 0} joined this month, so far`;
+
+    const status = { active: 0, finished: 0, draft: 0, cancelled: 0 };
+    for (const row of fights.rows) status[row.status]++;
+    $("active").textContent = int.format(status.active);
+    $("fights-note").textContent = `Of ${int.format(fights.total)} fights made`;
+    const parts = [["active", "Going on", "var(--green)"], ["finished", "Finished", "color-mix(in srgb, var(--ink) 34%, transparent)"], ["draft", "Drafts", "color-mix(in srgb, var(--ink) 14%, transparent)"], ["cancelled", "Cancelled", "var(--red)"]].filter(([id]) => status[id]);
+    $("split").innerHTML = parts.map(([id, , color]) => `<i style="flex:${status[id]};background:${color}"></i>`).join("");
+    $("fights").innerHTML = parts.map(([id, label, color]) => `<div class="key"><span><i class="dot" style="background:${color}"></i>${label}</span><span class="num k">${int.format(status[id])}</span></div>`).join("");
+
+    $("acts").textContent = acts.total >= 1e6 ? (acts.total / 1e6).toFixed(2) + "M" : int.format(acts.total);
+    const sports = {};
+    for (const row of acts.rows) sports[row.sport_type] = (sports[row.sport_type] || 0) + 1;
+    const ranked = Object.entries(sports).sort((a, b) => b[1] - a[1]);
+    $("sports").innerHTML = ranked.map(([name, n]) => `<div class="bar"><span>${esc(words(name))}</span><i style="width:${(n / ranked[0][1]) * 100}%"></i><span class="num k" style="text-align:right">${int.format(n)}</span></div>`).join("");
+    $("when").textContent = "Read from Production just now, read only.";
+  } catch (error) {
+    $("when").innerHTML = `<span class="err">${esc(error.message)}</span>`;
+  }
+}
+load();
+</script>
+</body></html>

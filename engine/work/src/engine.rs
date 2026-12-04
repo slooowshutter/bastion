@@ -640,6 +640,9 @@ impl Engine {
                 }
             });
         }
+        // CONTRACTS-2.md 6.7 rule 6: a workspace with no title yet gets one
+        // from the first message of its first chat, beside the start.
+        engine.title_workspaces_at_start();
         Ok(engine)
     }
 
@@ -1130,6 +1133,7 @@ impl Engine {
             Body::RemoveProject(remove) => self.remove_project(&remove.project_id).await.map(|()| Outcome::Done(pb::Done {})),
             Body::CreateWorkspace(create) => self.create_workspace(create).await.map(Outcome::Workspace),
             Body::RetryWorkspace(retry) => self.retry_workspace(&retry.workspace_id).await.map(Outcome::Workspace),
+            Body::RenameWorkspace(rename) => self.rename_workspace(rename).map(Outcome::Workspace),
             Body::DiscardWorkspace(discard) => self
                 .discard_workspace(&discard.workspace_id)
                 .await
@@ -1287,6 +1291,7 @@ impl Engine {
             Body::ReadXAccount(_) => self.read_x_account().await.map(Outcome::XAccount),
             Body::SyncX(_) => self.sync_x().await.map(Outcome::XSync),
             Body::ListXPosts(list) => self.list_x_posts(list).await.map(Outcome::XPosts),
+            Body::MarkXPost(mark) => self.mark_x_post(mark).await.map(Outcome::XPosts),
             Body::ReadXMedia(read) => self.read_x_media(read).await.map(Outcome::XMediaChunk),
             // Part 18 (CONTRACTS-18.md section 5), card E1802: `builds.rs`.
             Body::StartBuild(start) => self.start_build(start, caller).await.map(Outcome::Ask),

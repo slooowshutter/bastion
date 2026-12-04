@@ -9,7 +9,9 @@ import UIKit
 // in one column: the author, the text with its links, `@names` and `#tags`,
 // the photos (a tap opens them full screen, as the photos of an idea), a
 // video played inline, the quoted post, the date and the counts as plain
-// text, the folders, then Open on X and Build it.
+// text, the folders, then Open on X and Build it. Card A1805 (CONTRACTS-18.md
+// 11.5): Read / Unread and the Category menu in its bar, the category beside
+// the folders, and why a mark did not hold over Open on X.
 
 private typealias C = PhoneTheme.Color
 private typealias H = PhoneTheme.Head
@@ -29,6 +31,8 @@ struct XPostActions: Sendable {
     var showAsks: @MainActor @Sendable () -> Void = {}
     /// The tile of a picture at full size, for the viewer.
     var fullTile: @MainActor @Sendable (_ tile: IdeaPhotoTile) -> IdeaPhotoTile = { $0 }
+    /// Card A1805: a mark of the post (11.3), on screen at once, then on the host.
+    var mark: @MainActor @Sendable (_ postID: String, _ mark: XMark) -> Void = { _, _ in }
 }
 
 struct XPostScreen: View {
@@ -41,6 +45,8 @@ struct XPostScreen: View {
     @State private var sheet: Bool
     @State private var viewing: Int?
     @State private var started: BuildStartedNote?
+    /// The post that "New category…" asks a name for.
+    @State private var naming: String?
 
     init(values: XPostValues, build: BuildItChoices, actions: XPostActions = XPostActions(), building: Bool = false) {
         self.values = values
@@ -79,7 +85,7 @@ struct XPostScreen: View {
                     Text(values.saved)
                         .phoneFont(I.metaSize)
                         .foregroundStyle(C.mute)
-                        .padding(.top, values.folders.isEmpty ? X.foldersTop : X.savedTop)
+                        .padding(.top, values.folders.isEmpty && values.category.isEmpty ? X.foldersTop : X.savedTop)
                         .accessibilityIdentifier("xPost.saved")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -109,6 +115,7 @@ struct XPostScreen: View {
                 close: { viewing = nil }, load: { await actions.load($0, .full) })
         }
         #endif
+        .xNewCategoryAlert(postID: $naming) { [actions] postID, name in actions.mark(postID, .category(name)) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.xPost")
     }
@@ -145,6 +152,8 @@ struct XPostScreen: View {
             .accessibilityLabel("Back to the ideas")
             .accessibilityIdentifier("back")
             Spacer(minLength: 0)
+            readButton
+            categoryMenu
             ShareLink(item: post.link) {
                 Image(systemName: "square.and.arrow.up")
                     .phoneFont(H.terminalIcon, .medium)
@@ -233,33 +242,66 @@ struct XPostScreen: View {
         .map { (XFormat.count($0.0), $0.0 == 1 ? $0.2 : $0.1) }
     }
 
+    /// Read or Unread: the envelope with the dot of a post not read; a tap
+    /// marks it the other way.
+    private var readButton: some View {
+        Button { actions.mark(post.id, .read(!values.isRead)) } label: {
+            Image(systemName: values.isRead ? "envelope.open" : "envelope")
+                .phoneFont(H.terminalIcon - 1, .medium)
+                .foregroundStyle(C.soft)
+                .overlay(alignment: .topTrailing) {
+                    if !values.isRead { XUnreadDot().offset(x: X.unreadDot / 2, y: -X.unreadDot / 3) }
+                }
+                .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Metric.tap)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(XMarkWords.toggle(unread: !values.isRead))
+        .accessibilityValue(values.isRead ? "Read" : "Unread")
+        .accessibilityIdentifier("xPost.read")
+    }
+
+    /// Category: None, each category of the host, New category…
+    private var categoryMenu: some View {
+        Menu {
+            XCategoryItems(
+                current: values.category, categories: values.categories, choose: { [actions, post] in actions.mark(post.id, .category($0)) },
+                new: { [$naming, post] in $naming.wrappedValue = post.id })
+        } label: {
+            Image(systemName: values.category.isEmpty ? "tag" : "tag.fill")
+                .phoneFont(H.terminalIcon - 1, .medium)
+                .foregroundStyle(C.soft)
+                .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Metric.tap)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(XMarkWords.category)
+        .accessibilityValue(values.category.isEmpty ? XMarkWords.none : values.category)
+        .accessibilityIdentifier("xPost.category")
+    }
+
     @ViewBuilder private var folders: some View {
-        if !values.folders.isEmpty {
+        if !values.folders.isEmpty || !values.category.isEmpty {
             HStack(spacing: 6) {
+                if !values.category.isEmpty { XPostChip(icon: "tag.fill", name: values.category) }
                 ForEach(values.folders, id: \.self) { name in
-                    HStack(spacing: 5) {
-                        Image(systemName: "folder")
-                            .phoneFont(X.folderSize - 1)
-                            .foregroundStyle(C.mute)
-                        Text(verbatim: name)
-                            .phoneFont(X.folderSize, .medium)
-                            .foregroundStyle(C.body)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 10)
-                    .phoneMinHeight(X.folderHeight, text: X.folderSize)
-                    .background {
-                        Capsule().fill(C.raised)
-                        Capsule().strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline)
-                    }
-                    .clipShape(Capsule())
+                    XPostChip(icon: "folder", name: name)
                 }
             }
             .padding(.top, X.foldersTop)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Folders: " + values.folders.joined(separator: ", "))
+            .accessibilityLabel(spokenChips)
             .accessibilityIdentifier("xPost.folders")
         }
+    }
+
+    /// "Category: To try, folders: Agents".
+    private var spokenChips: String {
+        [
+            values.category.isEmpty ? "" : "Category: \(values.category)",
+            values.folders.isEmpty ? "" : (values.category.isEmpty ? "Folders: " : "folders: ") + values.folders.joined(separator: ", "),
+        ].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     /// Open on X and Build it, pinned at the bottom; "Started in <project>"
@@ -270,6 +312,11 @@ struct XPostScreen: View {
                 BuildStartedBanner(project: started.project, showAsks: actions.showAsks)
                     .padding(.bottom, X.bannerBottom)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let failure = values.failure {
+                XMarkFailureLine(text: failure)
+                    .padding(.horizontal, 2)
+                    .padding(.bottom, X.bannerBottom)
             }
             HStack(spacing: X.barGap) {
                 OpenOnXButton(link: post.link)
@@ -543,5 +590,30 @@ struct BuildStartedBanner: View {
         .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("build.started")
+    }
+}
+
+/// A folder or the category of a post, under its counts.
+private struct XPostChip: View {
+    var icon: String
+    var name: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .phoneFont(X.folderSize - 1)
+                .foregroundStyle(C.mute)
+            Text(verbatim: name)
+                .phoneFont(X.folderSize, .medium)
+                .foregroundStyle(C.body)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .phoneMinHeight(X.folderHeight, text: X.folderSize)
+        .background {
+            Capsule().fill(C.raised)
+            Capsule().strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline)
+        }
+        .clipShape(Capsule())
     }
 }

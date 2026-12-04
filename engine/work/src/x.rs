@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use base64::Engine as _;
-use bastion_core::limits::{X_LOGIN_PORT, X_LOGIN_WAIT, X_POST_LIST_BYTES, X_SYNC_WAIT};
+use bastion_core::limits::{X_CATEGORY_MAX_BYTES, X_LOGIN_PORT, X_LOGIN_WAIT, X_POST_LIST_BYTES, X_SYNC_WAIT};
 use bastion_core::{EngineError, Secret};
 use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::engine::{Engine, Inner, failed};
+use crate::engine::{Engine, Inner, failed, now_ms};
 
 const NO_CLIENT_ID: &str = "Paste the Client ID of your X app in the Vault first.";
 const TOO_OLD: &str = "This sign-in is too old. Sign in again.";
@@ -251,12 +251,51 @@ impl Engine {
 
     /// `list_x_posts` (4.6).
     pub(crate) async fn list_x_posts(&self, list: pb::ListXPosts) -> Result<pb::XPosts, EngineError> {
-        let (posts, more) = self.store(|s| s.list_x_posts(list.before_seq, &list.folder_id, X_POST_LIST_BYTES))?;
+        let (posts, more) =
+            self.store(|s| s.list_x_posts_filtered(list.before_seq, &list.folder_id, &list.category, list.unread, X_POST_LIST_BYTES))?;
+        self.x_posts_answer(posts, more).await
+    }
+
+    /// `mark_x_post` (CONTRACTS-18.md 11.3): the post as it is now, with the
+    /// counts of the host.
+    pub(crate) async fn mark_x_post(&self, mark: pb::MarkXPost) -> Result<pb::XPosts, EngineError> {
+        use pb::mark_x_post::Mark;
+        let post_id = mark.post_id;
+        let found = match mark.mark {
+            None => return Err(EngineError::new(pb::ErrorCode::InvalidArgument, "Say what to mark.")),
+            Some(Mark::Read(read)) => {
+                let now = now_ms() as i64;
+                self.store(|s| s.mark_x_post_read(&post_id, read, now))?
+            }
+            Some(Mark::Category(category)) => {
+                let category = category.trim();
+                if category.chars().any(char::is_control) {
+                    return Err(EngineError::new(pb::ErrorCode::InvalidArgument, "A category is one line of text."));
+                }
+                if category.len() > X_CATEGORY_MAX_BYTES {
+                    return Err(EngineError::new(pb::ErrorCode::InvalidArgument, "This category is too long."));
+                }
+                self.store(|s| s.set_x_post_category(&post_id, category))?
+            }
+        };
+        let post = match found {
+            true => self.store(|s| s.x_post(&post_id))?,
+            false => None,
+        };
+        let post = post.ok_or_else(|| EngineError::new(pb::ErrorCode::NotFound, "This post is not on this Mac."))?;
+        self.x_posts_answer(vec![post], false).await
+    }
+
+    /// An answer `x_posts` of `posts`, with the folders, the categories and
+    /// the counts of the host, and its account (4.6, 11.2).
+    async fn x_posts_answer(&self, posts: Vec<pb::XPost>, more: bool) -> Result<pb::XPosts, EngineError> {
         Ok(pb::XPosts {
             posts,
             folders: self.store(|s| s.x_folders())?,
             more,
             account: Some(self.x_account().await?),
+            categories: self.store(|s| s.x_categories())?,
+            unread: self.store(|s| s.x_unread_count())?,
         })
     }
 

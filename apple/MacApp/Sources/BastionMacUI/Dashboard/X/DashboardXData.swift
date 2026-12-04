@@ -11,6 +11,13 @@ import BastionKit
 // more. A folder chosen reads the lists of that folder. Older posts are read
 // a page at a time when the end of the list comes in sight, all of them
 // while a search runs. Each post is read from its JSON once (`XPostContent`).
+// Card A1804 (CONTRACTS-18.md 11): the owner marks a post read or not, and
+// files it in a category of his own. A mark shows at once, then goes to the
+// post's host (`mark_x_post`); its answer replaces the post, the host's
+// categories and its unread count, and a failure puts the mark back. The
+// lists are read with two more filters, Unread and a category, as with a
+// folder. A post that a mark takes out of the filter stays in the list until
+// the list is read again, so nothing moves under the pointer.
 
 /// One post of the list, on its host.
 struct DashboardXRow: Equatable, Identifiable {
@@ -21,6 +28,15 @@ struct DashboardXRow: Equatable, Identifiable {
 
     /// When it was bookmarked, as the host saved it.
     var savedMs: Int64 { post.savedMs }
+
+    /// Card A1804. Read by the owner (CONTRACTS-18.md 11.1): its row has no dot.
+    var isRead: Bool { post.readMs > 0 }
+
+    /// Card A1804. The owner's category of the post, as its label shows it; nil for none.
+    var category: String? {
+        let name = PairSheetModel.shown(post.category)
+        return name.isEmpty ? nil : name
+    }
 
     /// True when the host downloaded the medium `key` (CONTRACTS-18.md 4.5).
     func isStored(_ key: String) -> Bool {
@@ -37,11 +53,32 @@ struct DashboardXRow: Equatable, Identifiable {
     }
 }
 
+/// The filters of the lists (CONTRACTS-18.md 6.2 and 11.2), each empty or off for every post. A host applies them.
+struct DashboardXFilter: Equatable {
+    var folderID = ""
+    /// Card A1804. A category, its case ignored.
+    var category = ""
+    /// Card A1804. Only the posts not read.
+    var unread = false
+
+    /// True when it keeps only some posts: the list shows no idea then, as an idea has no folder and no mark.
+    var isOn: Bool { !folderID.isEmpty || !category.isEmpty || unread }
+
+    /// Card A1804. True when the marks of `post` are still the filter's (its folders never change): a list read again
+    /// keeps only these of the pages read before.
+    func keeps(_ post: BNXPost) -> Bool {
+        (!unread || post.readMs == 0) && (category.isEmpty || post.category.caseInsensitiveCompare(category) == .orderedSame)
+    }
+}
+
 /// What a host said of X at the last read: its posts read so far, its folders, its account.
 struct DashboardXHost: Equatable {
     /// Highest `seq` first, as the host gives them.
     var rows: [DashboardXRow] = []
     var folders: [BNXFolder] = []
+    /// Card A1804. Every category in use on the host, and its posts not read, whatever the filter.
+    var categories: [BNXCategory] = []
+    var unread = 0
     /// Posts are left under the last one read.
     var more = false
     var account = BNXAccount()
@@ -49,8 +86,10 @@ struct DashboardXHost: Equatable {
     var readingOlder = false
     /// Why the last page of older posts could not be read.
     var olderError: String?
+    /// The filter the posts were read with.
+    var filter = DashboardXFilter()
     /// The folder the posts are of; empty: every post.
-    var folderID = ""
+    var folderID: String { filter.folderID }
     /// Where the next page of older posts starts: the `seq` of the last post of the last page X gave, read as a post
     /// or not.
     var cursor: Int64?
@@ -103,8 +142,14 @@ final class DashboardX: ObservableObject {
     @Published private(set) var listing: Set<String> = []
     /// Each host's sync in the last Refresh.
     @Published private(set) var syncs: [String: DashboardXSync] = [:]
+    /// The filters chosen: a folder, and since card A1804 a category and Unread.
+    @Published private(set) var filter = DashboardXFilter()
     /// The folder chosen; empty: every post.
-    @Published private(set) var folderID = ""
+    var folderID: String { filter.folderID }
+    /// Card A1804. Why the last mark of a post did not take, by post.
+    @Published private(set) var markErrors: [DashboardRowKey: String] = [:]
+    /// Card A1804. The post whose "New category…" field is open.
+    @Published var naming: DashboardRowKey?
     /// True once a read started.
     @Published private(set) var asked = false
     /// The hosts of the last read, in their order, and their names.
@@ -120,6 +165,20 @@ final class DashboardX: ObservableObject {
     }
     /// Each post read from its JSON once, by host and ID: a post never changes (CONTRACTS-18.md 4.1).
     private var contents: [DashboardRowKey: XPostContent] = [:]
+    /// Card A1804. In-flight marks of a post, tracked per mark kind so overlapping marks never overwrite a newer mark
+    /// or roll back to an unconfirmed optimistic value.
+    private struct MarkFlight {
+        var readTurn = 0
+        var categoryTurn = 0
+        var readInFlight = 0
+        var categoryInFlight = 0
+        var confirmedReadMs: Int64?
+        var confirmedCategory: String?
+    }
+    private var markFlights: [DashboardRowKey: MarkFlight] = [:]
+    /// Monotonic mark counters per host so out-of-order mark replies never overwrite newer host counts.
+    private var hostMarkTurns: [String: Int] = [:]
+    private var appliedHostMarks: [String: Int] = [:]
 
     /// Opens Settings → Vault, where the owner signs in to X. A test keeps the call instead.
     var openVault: @MainActor () -> Void = { SettingsWindowController.open(page: .vault) }
@@ -154,13 +213,36 @@ final class DashboardX: ObservableObject {
         if isLoading && !again { return }
         syncRead += 1
         syncs = [:]
+        // Card A1804. Refresh is a new start: what a mark that failed said goes.
+        if again { markErrors = [:] }
         readLists(commands, thenSync: true)
     }
 
     /// Shows the posts of one folder (empty: every post): the lists are read again, with no sync.
     func choose(folder: String) {
-        guard folder != folderID, let commands else { return }
-        folderID = folder
+        var next = filter
+        next.folderID = folder
+        choose(next)
+    }
+
+    /// Card A1804. Shows the posts of one category (empty: every post).
+    func choose(category: String) {
+        var next = filter
+        next.category = category
+        choose(next)
+    }
+
+    /// Card A1804. Shows only the posts not read, or every post.
+    func choose(unread: Bool) {
+        var next = filter
+        next.unread = unread
+        choose(next)
+    }
+
+    /// Shows the posts that `filter` keeps: the lists are read again, with no sync.
+    func choose(_ filter: DashboardXFilter) {
+        guard filter != self.filter, let commands else { return }
+        self.filter = filter
         readLists(commands, thenSync: false)
     }
 
@@ -184,15 +266,13 @@ final class DashboardX: ObservableObject {
         hosts[hostID]?.readingOlder = false
         listing.insert(hostID)
         let sync = syncRead
-        let folder = folderID
-        var request = BNListXPosts()
-        request.folderID = folder
-        commands.send(hostID, .listXPosts(request)) { [weak self] answer in
+        let filter = filter
+        commands.send(hostID, .listXPosts(Self.request(filter))) { [weak self] answer in
             guard let self, number == self.hostReads[hostID] else { return }
             self.listing.remove(hostID)
             switch answer {
             case .success(.xPosts(let page)):
-                self.take(page, on: hostID, folder: folder)
+                self.take(page, on: hostID, filter: filter)
                 self.errors[hostID] = nil
                 if thenSync, sync == self.syncRead, page.account.signedIn { self.sync(hostID, commands) }
                 if self.readsAll { self.readOlder() }
@@ -206,15 +286,26 @@ final class DashboardX: ObservableObject {
         }
     }
 
+    /// A read of the list with `filter`, from the newest, or under `beforeSeq`.
+    private static func request(_ filter: DashboardXFilter, beforeSeq: Int64 = 0) -> BNListXPosts {
+        var request = BNListXPosts()
+        request.beforeSeq = beforeSeq
+        request.folderID = filter.folderID
+        request.category = filter.category
+        request.unread = filter.unread
+        return request
+    }
+
     /// The first page of a host's list: it takes the place of the newest posts; the older pages read before stay under
-    /// it (posts never change, 4.1, and one of them may be in front), unless the folder changed.
-    private func take(_ page: BNXPosts, on hostID: String, folder: String) {
+    /// it (their JSON never changes, 4.1, and one of them may be in front), unless the filter changed; of those, the
+    /// ones a mark took out of the filter go (card A1804).
+    private func take(_ page: BNXPosts, on hostID: String, filter: DashboardXFilter) {
         let last = page.posts.last?.seq
         var host = DashboardXHost(
-            rows: rows(page.posts, on: hostID), folders: page.folders, more: page.more && last != nil, account: page.account, folderID: folder,
-            cursor: last)
-        if let before = hosts[hostID], before.folderID == folder, host.more, let last {
-            let kept = before.rows.filter { $0.post.seq < last }
+            rows: rows(page.posts, on: hostID), folders: page.folders, categories: page.categories, unread: Int(page.unread),
+            more: page.more && last != nil, account: page.account, filter: filter, cursor: last)
+        if let before = hosts[hostID], before.filter == filter, host.more, let last {
+            let kept = before.rows.filter { $0.post.seq < last && filter.keeps($0.post) }
             if !kept.isEmpty {
                 host.rows += kept
                 host.more = before.more
@@ -251,10 +342,7 @@ final class DashboardX: ObservableObject {
             hosts[hostID]?.readingOlder = true
             hosts[hostID]?.olderError = nil
             let number = hostReads[hostID] ?? 0
-            var request = BNListXPosts()
-            request.beforeSeq = cursor
-            request.folderID = host.folderID
-            commands.send(hostID, .listXPosts(request)) { [weak self] answer in
+            commands.send(hostID, .listXPosts(Self.request(host.filter, beforeSeq: cursor))) { [weak self] answer in
                 guard let self, number == self.hostReads[hostID], self.hosts[hostID] != nil else { return }
                 self.hosts[hostID]?.readingOlder = false
                 switch answer {
@@ -267,6 +355,8 @@ final class DashboardX: ObservableObject {
                     self.hosts[hostID]?.more = page.more && last != nil
                     if let last { self.hosts[hostID]?.cursor = last }
                     self.hosts[hostID]?.folders = page.folders
+                    self.hosts[hostID]?.categories = page.categories
+                    self.hosts[hostID]?.unread = Int(page.unread)
                     if page.hasAccount { self.hosts[hostID]?.account = page.account }
                     if self.readsAll { self.readOlder() }
                 case .success:
@@ -324,14 +414,28 @@ final class DashboardX: ObservableObject {
         order.lazy.compactMap { hostID in self.hosts[hostID]?.olderError.map { "\(self.names[hostID] ?? "A Mac"): \($0)" } }.first
     }
 
-    /// The posts of the lists, with those not read yet: what the host holds (of the folder chosen).
+    /// The posts of the lists, with those not read yet: what the host holds (of the filter chosen).
     var total: Int {
         order.reduce(0) { sum, hostID in
             guard let host = hosts[hostID] else { return sum }
             guard host.more else { return sum + host.rows.count }
-            let held = folderID.isEmpty ? Int(host.account.postCount) : Int(host.folders.first { $0.folderID == folderID }?.count ?? 0)
-            return sum + max(held, host.rows.count)
+            return sum + max(Self.held(host), host.rows.count)
         }
+    }
+
+    /// The posts a host holds of its filter, as far as its answer counts them: a folder, a category (its unread with
+    /// Unread), the posts not read. A folder with a mark is not counted: the pages read so far say how many.
+    private static func held(_ host: DashboardXHost) -> Int {
+        let filter = host.filter
+        if !filter.folderID.isEmpty {
+            guard filter.category.isEmpty && !filter.unread else { return 0 }
+            return Int(host.folders.first { $0.folderID == filter.folderID }?.count ?? 0)
+        }
+        if !filter.category.isEmpty {
+            let category = host.categories.first { $0.name.caseInsensitiveCompare(filter.category) == .orderedSame }
+            return Int((filter.unread ? category?.unread : category?.count) ?? 0)
+        }
+        return filter.unread ? host.unread : Int(host.account.postCount)
     }
 
     /// The folders of every host, each once, in the hosts' order; the larger count of a folder two hosts hold.
@@ -348,6 +452,36 @@ final class DashboardX: ObservableObject {
             }
         }
         return out
+    }
+
+    /// Card A1804. The categories of every host, each once by its name with its case ignored (the first host's
+    /// spelling), its counts added: each host's posts are rows of their own.
+    var categories: [BNXCategory] {
+        var out: [BNXCategory] = []
+        for hostID in order {
+            for category in hosts[hostID]?.categories ?? [] {
+                if let index = out.firstIndex(where: { $0.name.caseInsensitiveCompare(category.name) == .orderedSame }) {
+                    out[index].count += category.count
+                    out[index].unread += category.unread
+                } else {
+                    out.append(category)
+                }
+            }
+        }
+        return out
+    }
+
+    /// Card A1804. The posts not read on every host, whatever the filters.
+    var unreadCount: Int { order.reduce(0) { $0 + (hosts[$1]?.unread ?? 0) } }
+
+    /// Card A1804. True when a host holds posts, or a filter of the marks is on: the Unread toggle shows.
+    var hasPosts: Bool {
+        filter.unread || !filter.category.isEmpty || hosts.values.contains { !$0.rows.isEmpty || $0.account.postCount > 0 }
+    }
+
+    /// Card A1804. The names of the categories of a post's host, for its Category menu.
+    func categoryNames(onHost hostID: String) -> [String] {
+        (hosts[hostID]?.categories ?? []).map(\.name)
     }
 
     /// The names of the folders a post is in, as its host names them.
@@ -406,4 +540,140 @@ final class DashboardX: ObservableObject {
 
     /// True when several Macs are read: a post says on which.
     var manyMacs: Bool { order.count > 1 }
+
+    // MARK: Card A1804: read, and categories
+
+    /// Marks the post `key` read or not, or files it in a category ("": none), as CONTRACTS-18.md 11.3 says: at once
+    /// on the page, then on its host. The answer replaces the post, its host's categories and its unread count. A
+    /// failure puts back what this mark changed, and says why under the post.
+    func mark(_ key: DashboardRowKey, _ mark: BNMarkXPost.OneOf_Mark) {
+        guard let commands, let current = row(key)?.post else { return }
+        var mark = mark
+        if case .category(let name) = mark { mark = .category(Self.category(name, among: categoryNames(onHost: key.hostID))) }
+        let nowMs = Int64((dashboard?.now ?? Date()).timeIntervalSince1970 * 1000)
+        markErrors[key] = nil
+        var flight = markFlights[key] ?? MarkFlight()
+        let isRead: Bool
+        let fieldTurn: Int
+        switch mark {
+        case .read:
+            isRead = true
+            flight.readTurn += 1
+            flight.readInFlight += 1
+            if flight.confirmedReadMs == nil { flight.confirmedReadMs = current.readMs }
+            fieldTurn = flight.readTurn
+        case .category:
+            isRead = false
+            flight.categoryTurn += 1
+            flight.categoryInFlight += 1
+            if flight.confirmedCategory == nil { flight.confirmedCategory = current.category }
+            fieldTurn = flight.categoryTurn
+        }
+        markFlights[key] = flight
+        let hostTurn = (hostMarkTurns[key.hostID] ?? 0) + 1
+        hostMarkTurns[key.hostID] = hostTurn
+        change(key) { post in
+            switch mark {
+            case .read(let read): post.readMs = read ? (post.readMs > 0 ? post.readMs : nowMs) : 0
+            case .category(let name): post.category = name
+            }
+        }
+        var request = BNMarkXPost()
+        request.postID = key.id
+        request.mark = mark
+        commands.send(key.hostID, .markXPost(request)) { [weak self] answer in
+            guard let self else { return }
+            var flight = self.markFlights[key] ?? MarkFlight()
+            let isLatest: Bool
+            if isRead {
+                flight.readInFlight = max(0, flight.readInFlight - 1)
+                isLatest = fieldTurn == flight.readTurn
+            } else {
+                flight.categoryInFlight = max(0, flight.categoryInFlight - 1)
+                isLatest = fieldTurn == flight.categoryTurn
+            }
+            switch answer {
+            case .success(.xPosts(let page)):
+                if let post = page.posts.first(where: { $0.postID == key.id }) {
+                    if isRead {
+                        flight.confirmedReadMs = flight.readInFlight > 0 ? post.readMs : nil
+                    } else {
+                        flight.confirmedCategory = flight.categoryInFlight > 0 ? post.category : nil
+                    }
+                    if isLatest {
+                        self.change(key) { existing in
+                            let keptRead = isRead ? post.readMs : (flight.readInFlight > 0 ? existing.readMs : post.readMs)
+                            let keptCategory = isRead ? (flight.categoryInFlight > 0 ? existing.category : post.category) : post.category
+                            existing = post
+                            existing.readMs = keptRead
+                            existing.category = keptCategory
+                        }
+                    }
+                } else {
+                    if isRead, flight.readInFlight == 0 { flight.confirmedReadMs = nil }
+                    if !isRead, flight.categoryInFlight == 0 { flight.confirmedCategory = nil }
+                }
+                if hostTurn > (self.appliedHostMarks[key.hostID] ?? 0) {
+                    self.appliedHostMarks[key.hostID] = hostTurn
+                    self.hosts[key.hostID]?.categories = page.categories
+                    self.hosts[key.hostID]?.unread = Int(page.unread)
+                }
+            case .success:
+                self.undo(isRead: isRead, of: key, flight: &flight, isLatest: isLatest, because: DashboardCommandFailure.unexpected.text)
+            case .failure(let failure):
+                self.undo(isRead: isRead, of: key, flight: &flight, isLatest: isLatest, because: failure.text)
+            }
+            self.markFlights[key] = (flight.readInFlight == 0 && flight.categoryInFlight == 0) ? nil : flight
+        }
+    }
+
+    /// Marks the post `key` read when it is not, else not read.
+    func toggleRead(_ key: DashboardRowKey) {
+        guard let row = row(key) else { return }
+        mark(key, .read(!row.isRead))
+    }
+
+    /// Keeps the name typed in the "New category…" field of the post `key`: the field closes and the post takes it
+    /// (nothing when it is empty). A name the engine would refuse leaves the field open: its words are returned.
+    func keep(category typed: String, for key: DashboardRowKey) -> String? {
+        let name = Self.trimmed(typed)
+        if let refusal = DashboardXWords.refusal(name) { return refusal }
+        naming = nil
+        if !name.isEmpty { mark(key, .category(name)) }
+        return nil
+    }
+
+    /// A category as the engine keeps it: trimmed of spaces and line ends (CONTRACTS-18.md 11.3).
+    nonisolated static func trimmed(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// A category as a mark sends it: trimmed, and in the spelling of a category of `names` equal to it, its case
+    /// ignored.
+    nonisolated static func category(_ typed: String, among names: [String]) -> String {
+        let name = trimmed(typed)
+        return names.first { $0.caseInsensitiveCompare(name) == .orderedSame } ?? name
+    }
+
+    /// The post `key` changed in its list, its JSON read once still (`contents`).
+    private func change(_ key: DashboardRowKey, _ edit: (inout BNXPost) -> Void) {
+        guard let index = hosts[key.hostID]?.rows.firstIndex(where: { $0.id == key }), let row = hosts[key.hostID]?.rows[index] else { return }
+        var post = row.post
+        edit(&post)
+        hosts[key.hostID]?.rows[index] = DashboardXRow(id: key, post: post, content: row.content)
+    }
+
+    /// A mark that did not take: if it is still the latest of its kind, its field goes back to the last host-confirmed
+    /// value and the post says why.
+    private func undo(isRead: Bool, of key: DashboardRowKey, flight: inout MarkFlight, isLatest: Bool, because why: String) {
+        guard isLatest else { return }
+        if isRead {
+            if let confirmed = flight.confirmedReadMs { change(key) { $0.readMs = confirmed } }
+            flight.confirmedReadMs = nil
+        } else {
+            if let confirmed = flight.confirmedCategory { change(key) { $0.category = confirmed } }
+            flight.confirmedCategory = nil
+        }
+        markErrors[key] = why
+    }
 }

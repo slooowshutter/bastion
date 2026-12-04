@@ -68,7 +68,7 @@ struct DashboardFeedbackNames {
     func workspace(_ report: DashboardFeedbackReport) -> String? {
         let id = report.feedback.workspaceID
         guard let workspace = hosts[report.id.hostID]?.work.workspaces.first(where: { $0.workspaceID == id }) else { return nil }
-        let name = PairSheetModel.shown(workspace.name)
+        let name = PairSheetModel.shown(workspace.label)
         return WorkController.isArchived(workspace) ? "\(name), archived" : name
     }
 

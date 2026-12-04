@@ -21,6 +21,7 @@ import {
     Castle,
     Check,
     ChevronDown,
+    ChevronsUpDown,
     CircleDashed,
     Cloud,
     Code,
@@ -38,6 +39,7 @@ import {
     House,
     Inbox,
     Layers,
+    LayoutGrid,
     Leaf,
     Map,
     Music,
@@ -58,7 +60,8 @@ import {
     Zap,
     type LucideIcon,
 } from "lucide-react";
-import { agentStateLabels, hosts, organizations, statusGroups, workspaces, type AgentState, type HostId, type Workspace } from "../shared/data";
+import { agentStateLabels, hosts, statusGroups, workspaces, type AgentState, type HostId, type Workspace } from "../shared/data";
+import { ProjectMark, openProject, projectOfRepo, setScope, usageOf, useProjects, useScope, workspacesOf } from "../shared/project-tools";
 import { createGroup, deleteGroup, editGroup, moveToGroup, reorderGroup, restore, setGroupBy, useGroups, type WorkspaceGroup } from "./v11-groups";
 import { useIde } from "../shared/ide-state";
 import { setDashboardPage } from "../dashboard";
@@ -202,6 +205,123 @@ function NavRow({ icon: Icon, label, active, onClick, children }: { icon: Lucide
     );
 }
 
+/**
+ * The project in front, at the foot of the Sidebar, as the team switcher sits in Linear's and Vercel's: a click opens
+ * every project above it. Picking one shows only its workspaces; All projects shows them all. Flat: a fill and a line.
+ */
+function ProjectSwitcher() {
+    const s = useProjects();
+    const project = useScope();
+    const [open, setOpen] = useState(false);
+    const reduce = useReducedMotion();
+    const box = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (!open) return;
+        const onPointer = (event: PointerEvent) => {
+            if (box.current && !box.current.contains(event.target as Node)) setOpen(false);
+        };
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === "Escape") setOpen(false);
+        };
+        window.addEventListener("pointerdown", onPointer, true);
+        window.addEventListener("keydown", onKey);
+        return () => {
+            window.removeEventListener("pointerdown", onPointer, true);
+            window.removeEventListener("keydown", onKey);
+        };
+    }, [open]);
+    const pick = (id: string) => {
+        setScope(id);
+        setOpen(false);
+    };
+    const usage = project ? usageOf(project) : undefined;
+    const row = "flex min-h-9 w-full items-center gap-2.5 rounded-[7px] px-2 text-left text-[13.5px] transition-colors duration-100 hover:bg-[var(--tint)]";
+    return (
+        <div ref={box} className="relative">
+            <AnimatePresence>
+                {open ? (
+                    <motion.div
+                        role="menu"
+                        aria-label="Projects"
+                        data-demo="sidebar-projects-menu"
+                        initial={{ opacity: 0, y: reduce ? 0 : 4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, transition: { duration: reduce ? 0 : 0.1 } }}
+                        transition={{ duration: reduce ? 0 : 0.14, ease: [0.2, 0, 0, 1] }}
+                        className="absolute inset-x-0 bottom-[calc(100%+6px)] z-30 rounded-[10px] p-1"
+                        style={{ background: "var(--theme-menu, var(--theme-raised))", boxShadow: "inset 0 0 0 1px color-mix(in srgb, var(--theme-text) 14%, transparent)" }}
+                    >
+                        <button type="button" role="menuitemradio" aria-checked={!project} onClick={() => pick("all")} className={row} style={{ color: p.text }}>
+                            <span className="flex size-[22px] shrink-0 items-center justify-center rounded-[6px]" style={{ background: p.press, color: p.soft }}>
+                                <LayoutGrid size={13} strokeWidth={stroke} aria-hidden />
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">All projects</span>
+                            <span className="text-[12px] tabular-nums" style={{ color: p.faint }}>
+                                {workspaces.length}
+                            </span>
+                            <span className="flex w-4 shrink-0 justify-center">{project ? null : <Check size={14} strokeWidth={2} aria-hidden />}</span>
+                        </button>
+                        <div className="my-1 h-px" style={{ background: p.line }} />
+                        {s.projects.map((item) => (
+                            <button key={item.id} type="button" role="menuitemradio" aria-checked={project?.id === item.id} onClick={() => pick(item.id)} className={row} style={{ color: p.text }}>
+                                <ProjectMark project={item} size={22} />
+                                <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                                <span className="text-[12px] tabular-nums" style={{ color: p.faint }}>
+                                    {workspacesOf(s, item.id).length}
+                                </span>
+                                <span className="flex w-4 shrink-0 justify-center">{project?.id === item.id ? <Check size={14} strokeWidth={2} aria-hidden /> : null}</span>
+                            </button>
+                        ))}
+                        <div className="my-1 h-px" style={{ background: p.line }} />
+                        <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                                setOpen(false);
+                                openProject(project?.id);
+                            }}
+                            className={row}
+                            style={{ color: p.soft }}
+                        >
+                            <span className="flex size-[22px] shrink-0 items-center justify-center">
+                                <Plus size={15} strokeWidth={stroke} aria-hidden />
+                            </span>
+                            Manage projects
+                        </button>
+                    </motion.div>
+                ) : null}
+            </AnimatePresence>
+            <button
+                type="button"
+                data-demo="sidebar-project"
+                aria-haspopup="menu"
+                aria-expanded={open}
+                onClick={() => setOpen(!open)}
+                title={project ? `${project.name}, ${project.account}, 5-hour window` : "Every project"}
+                className={`group flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left transition-colors duration-150 hover:bg-[var(--tint)] active:bg-[var(--press)] ${open ? "bg-[var(--tint)]" : ""}`}
+            >
+                <span className={`flex shrink-0 ${hoverGrow}`}>
+                    {project ? (
+                        <ProjectMark project={project} size={22} />
+                    ) : (
+                        <span className="flex size-[22px] items-center justify-center rounded-[6px]" style={{ background: p.press, color: p.soft }}>
+                            <LayoutGrid size={13} strokeWidth={stroke} aria-hidden />
+                        </span>
+                    )}
+                </span>
+                <span className="min-w-0 flex-1 text-[13.5px] font-medium text-[var(--soft)] transition-colors duration-150 group-hover:text-[var(--text)]">
+                    <span className={`truncate ${hoverShrink}`}>{project ? project.name : "All projects"}</span>
+                </span>
+                {usage !== undefined ? (
+                    <span className="text-[12px] tabular-nums" style={{ color: p.mute }}>
+                        {usage}% used
+                    </span>
+                ) : null}
+                <ChevronsUpDown size={14} strokeWidth={stroke} className="shrink-0" style={{ color: p.faint }} aria-hidden />
+            </button>
+        </div>
+    );
+}
 
 // ponytail: module-level, so the folded groups survive the panel being rebuilt when a workspace's layout comes back.
 let foldedGroups = new Set(["done"]);
@@ -487,7 +607,10 @@ export function SidebarPanel() {
     const hoverRow = (row: HTMLElement) => setHover((h) => ({ top: row.offsetTop, height: row.offsetHeight, on: true, jump: !h.on }));
     const leave = () => setHover((h) => (h.on ? { ...h, on: false } : h));
     const waiting = workspaces.filter((item) => agentOf(item.id) === "needs-you").length;
-    const org = organizations.find((item) => item.id === workspace.org) ?? organizations[0];
+    const projects = useProjects();
+    const project = useScope();
+    // The project in front shows only its workspaces; the one open stays, so its tabs never lose their row.
+    const shown = project ? workspaces.filter((item) => projectOfRepo(projects, item.repo)?.id === project.id || item.id === workspace.id) : workspaces;
     const fold = (id: string) =>
         setFolded((set) => {
             const next = new Set(set);
@@ -680,10 +803,10 @@ export function SidebarPanel() {
         );
     };
 
-    const active = workspaces.filter((item) => item.status !== "done");
+    const active = shown.filter((item) => item.status !== "done");
     const byStatus = (rows: Workspace[]) => [...rows].sort((a, b) => statusRank[a.status] - statusRank[b.status]);
     const loose = byStatus(active.filter((item) => !groups.some((group) => group.id === of[item.id])));
-    const done = workspaces.filter((item) => item.status === "done");
+    const done = shown.filter((item) => item.status === "done");
     const lookGroup = look ? groups.find((group) => group.id === look.id) : undefined;
 
     return (
@@ -734,7 +857,8 @@ export function SidebarPanel() {
                 />
                 {by === "status"
                     ? statusGroups.map((group) => {
-                          const rows = workspaces.filter((item) => item.status === group.id);
+                          const rows = shown.filter((item) => item.status === group.id);
+                          if (!rows.length && project) return null;
                           return section(group.id, group.label, <Heading label={group.label} count={rows.length} open={!folded.has(group.id)} fold={() => fold(group.id)} leave={leave} />, rows, false);
                       })
                     : null}
@@ -743,6 +867,7 @@ export function SidebarPanel() {
                         {groups.map((group) => {
                             const rows = byStatus(active.filter((item) => of[item.id] === group.id));
                             const naming = renaming?.id === group.id;
+                            if (!rows.length && project && !naming && drag?.kind !== "ws") return null;
                             return section(
                                 group.id,
                                 nameOf(group),
@@ -795,6 +920,14 @@ export function SidebarPanel() {
                         {done.length ? section("done", "Done", <Heading label="Done" count={done.length} open={!folded.has("done")} fold={() => fold("done")} leave={leave} />, done, false) : null}
                     </>
                 ) : null}
+                {project && !shown.length ? (
+                    <div className="px-2 pt-2 text-[13px] leading-[1.5]" style={{ color: p.mute }}>
+                        No workspace in {project.name} yet.{" "}
+                        <button type="button" onClick={() => openProject(project.id)} className="underline decoration-[color-mix(in_srgb,var(--theme-text)_30%,transparent)] underline-offset-[3px] hover:text-[var(--text)]">
+                            Add a repository
+                        </button>
+                    </div>
+                ) : null}
             </nav>
             <AnimatePresence>
                 {undo ? (
@@ -832,17 +965,7 @@ export function SidebarPanel() {
                 ) : null}
             </AnimatePresence>
             <div className="shrink-0 px-2 pb-2">
-                <button type="button" title={`${org.account}, 5-hour window`} className="group flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left transition-colors duration-150 hover:bg-[var(--tint)] active:bg-[var(--press)]">
-                    <span className={`flex size-[22px] shrink-0 items-center justify-center rounded-[6px] text-[11.5px] font-semibold ${hoverGrow}`} style={{ background: p.press, color: p.text }}>
-                        {org.initial}
-                    </span>
-                    <span className="min-w-0 flex-1 text-[13.5px] font-medium text-[var(--soft)] transition-colors duration-150 group-hover:text-[var(--text)]">
-                        <span className={`truncate ${hoverShrink}`}>{org.name}</span>
-                    </span>
-                    <span className="text-[12px] tabular-nums" style={{ color: p.mute }}>
-                        {org.usage}% used
-                    </span>
-                </button>
+                <ProjectSwitcher />
             </div>
             <AnimatePresence>
                 {menu ? <Menu key="menu" at={menu.at} label={menu.label} items={menu.items} close={closeMenu} /> : null}

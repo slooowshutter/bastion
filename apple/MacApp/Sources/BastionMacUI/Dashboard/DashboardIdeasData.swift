@@ -21,6 +21,8 @@ import BastionKit
 // (an idea when it was saved, a post when it was bookmarked), filtered by
 // kind (All, Ideas, X), by a folder of X, and by a search. One item is in
 // front, an idea or a post; a link opens either.
+// Card A1804 (CONTRACTS-18.md 11.4): Unread and a category filter the posts
+// as a folder does: the list then shows posts only.
 
 /// One idea of the list.
 struct DashboardIdeaRow: Equatable, Identifiable {
@@ -377,12 +379,12 @@ final class DashboardIdeas: ObservableObject {
     private func showEverything(ideas: Bool) {
         if !query.isEmpty { search("") }
         if kind == (ideas ? .x : .ideas) { kind = .all }
-        if ideas { x?.choose(folder: "") }
+        if ideas { x?.choose(DashboardXFilter()) }
     }
 
-    /// Shows ideas, posts, or both. Ideas are in no folder of X: they show again with every post.
+    /// Shows ideas, posts, or both. Ideas are in no folder of X and have no mark: they show again with every post.
     func show(kind: DashboardIdeasKind) {
-        if kind != .x { x?.choose(folder: "") }
+        if kind != .x { x?.choose(DashboardXFilter()) }
         self.kind = kind
     }
 
@@ -390,6 +392,18 @@ final class DashboardIdeas: ObservableObject {
     func show(folder: String) {
         if !folder.isEmpty { kind = .x }
         x?.choose(folder: folder)
+    }
+
+    /// Card A1804. Shows only the posts not read, or every post again; posts only, as a folder.
+    func show(unread: Bool) {
+        if unread { kind = .x }
+        x?.choose(unread: unread)
+    }
+
+    /// Card A1804. Shows the posts of one category (empty: every post); posts only, as a folder.
+    func show(category: String) {
+        if !category.isEmpty { kind = .x }
+        x?.choose(category: category)
     }
 
     /// Searches the ideas and the posts. While words are searched, every older post is read, so none is left out.
@@ -415,8 +429,8 @@ final class DashboardIdeas: ObservableObject {
     /// post not read yet waits for it (`DashboardX.cutMs`); the ideas alone never wait.
     var items: [DashboardIdeasItem] {
         let words = Self.folded(query)
-        let folder = x?.folderID ?? ""
-        let ideas = kind == .x || !folder.isEmpty ? [] : rows.filter { $0.matches(words) }.map(DashboardIdeasItem.idea)
+        let filtered = x?.filter.isOn ?? false
+        let ideas = kind == .x || filtered ? [] : rows.filter { $0.matches(words) }.map(DashboardIdeasItem.idea)
         let posts = kind == .ideas ? [] : (x?.rows ?? []).filter { $0.matches(words) }.map(DashboardIdeasItem.post)
         let all = (ideas + posts).sorted(by: DashboardIdeasItem.newer)
         guard showsPosts, let cut = x?.cutMs else { return all }
@@ -429,12 +443,12 @@ final class DashboardIdeas: ObservableObject {
         return items.first { $0.id == selection } ?? items.first
     }
 
-    /// How many items each kind holds with the search and the folder: posts not read yet are counted while nothing
-    /// is searched.
+    /// How many items each kind holds with the search and the filters of X: posts not listed yet are counted while
+    /// nothing is searched.
     func count(_ kind: DashboardIdeasKind) -> Int {
         let words = Self.folded(query)
-        let folder = x?.folderID ?? ""
-        let ideas = folder.isEmpty ? rows.filter { $0.matches(words) }.count : 0
+        let filtered = x?.filter.isOn ?? false
+        let ideas = filtered ? 0 : rows.filter { $0.matches(words) }.count
         let posts = words.isEmpty ? (x?.total ?? 0) : (x?.rows ?? []).filter { $0.matches(words) }.count
         switch kind {
         case .all: return ideas + posts

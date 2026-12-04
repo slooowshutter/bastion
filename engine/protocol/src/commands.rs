@@ -285,6 +285,8 @@ impl Body {
             Body::ReadXMedia(_) => v2("read_x_media").app_only(),
             Body::StartBuild(_) => v2("start_build").app_only(),
             Body::ListAsks(_) => v2("list_asks").app_only(),
+            // CONTRACTS-18.md 11.3: the owner's marks, from any of his devices.
+            Body::MarkXPost(_) => v2("mark_x_post").app_only(),
             // Part 19 (CONTRACTS-8.md 19.1): `sysctl`, `ps`, `pmset`,
             // `fdesetup` and `defaults`, each up to `MACHINE_READ_TIMEOUT`.
             // An agent on the host speaks as `cli`: it may read the health,
@@ -293,6 +295,9 @@ impl Body {
             Body::SetKeepAwake(_) => v2("set_keep_awake").beside().app_only(),
             Body::RestartMachine(_) => v2("restart_machine").beside().app_only(),
             Body::CancelRestart(_) => v2("cancel_restart").beside().app_only(),
+            // CONTRACTS-2.md 6.7: a title is the owner's, as `update_chat`'s
+            // title: any device may set it.
+            Body::RenameWorkspace(_) => v2("rename_workspace"),
             // Part 20 (CONTRACTS-8.md 20.1): the connection layer answers
             // them, beside the later commands: it alone knows which device
             // is connected from where. It refuses a test from the device

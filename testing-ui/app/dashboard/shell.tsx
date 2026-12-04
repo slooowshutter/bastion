@@ -4,7 +4,7 @@
 // `DashboardView` fills a tab of the dock; `DashboardStandalone` is the same thing alone in a window, at /dashboard.
 
 import { motion, useReducedMotion } from "framer-motion";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NumberTicker } from "@/components/ui/number-ticker";
 import { RunningNow, type RunningTask } from "@/components/ui/running-now-clean";
 import { Toast, dataVars, g } from "../data-area/kit";
@@ -26,8 +26,13 @@ const radius = "var(--theme-button-radius, 8px)";
  */
 function PageList({ page, waiting, urgent }: { page: DashboardPageId; waiting: number; urgent: number }) {
     const reduced = useReducedMotion();
+    // A narrow tab cannot show every page: the row scrolls so the page in front is always in view.
+    const row = useRef<HTMLElement>(null);
+    useEffect(() => {
+        row.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }, [page]);
     return (
-        <nav aria-label="Dashboard pages" className="-ml-2.5 flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto py-1 [scrollbar-width:none]">
+        <nav ref={row} aria-label="Dashboard pages" className="-ml-2.5 flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto py-1 [scrollbar-width:none]">
             {dashboardPages.map((item) => {
                 const on = item.id === page;
                 const count = item.id === "needs-you" ? waiting : item.id === "security" ? urgent : 0;
@@ -59,7 +64,7 @@ function PageList({ page, waiting, urgent }: { page: DashboardPageId; waiting: n
 
 /**
  * What works right now, on every page: affectUI's Running Now. Its list pauses an agent, or opens it on the page Agents.
- * A tab narrower than 960 px keeps the whole row for the page list, so its ten pages fit.
+ * A tab narrower than 960 px keeps the whole row for the page list.
  */
 function AtWork({ dash }: { dash: Dashboard }) {
     // An agent that failed needs the owner as much as one that asks: the pill then counts what the page list counts.

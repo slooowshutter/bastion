@@ -94,6 +94,32 @@ extension PhoneTheme {
         static let askIcon: CGFloat = 13
         static let stateDot: CGFloat = 7
         static let stateGap: CGFloat = 6
+        // Card A1805: the owner's marks. The menus of the filter, under its chips.
+        static let filterGap: CGFloat = 8
+        /// The dot of a post not read, in the gutter of its card (`cardInside`).
+        static let unreadDot: CGFloat = 8
+        static let unreadChipDot: CGFloat = 7
+        // The category of a row.
+        static let labelHeight: CGFloat = 19
+        static let labelSize: CGFloat = 11.5
+        static let labelIcon: CGFloat = 8.5
+        static let labelSide: CGFloat = 7
+        static let labelGap: CGFloat = 4
+        static let footGap: CGFloat = 8
+        // A swipe on a row.
+        static let swipeButton: CGFloat = 78
+        /// The part of the row past which a swipe from the leading edge is full.
+        static let swipeFull: CGFloat = 0.55
+        /// How much of a move past the trailing button shows.
+        static let swipeGive: CGFloat = 0.25
+        /// Seconds of a flick's speed added to where the face lifts.
+        static let swipeFlick: CGFloat = 0.12
+        static let swipeStart: CGFloat = 12
+        /// The move that tells a swipe from a scroll.
+        static let swipeDecide: CGFloat = 6
+        static let swipeIcon: CGFloat = 17
+        static let swipeSize: CGFloat = 12.5
+        static let swipeLabelGap: CGFloat = 5
     }
 }
 

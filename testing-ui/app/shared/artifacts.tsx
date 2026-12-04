@@ -3,18 +3,22 @@
 // Artifacts: the pages an agent makes in a chat (a chart, a diagram, a report, slides). An artifact lives in its
 // workspace, so it goes when the workspace is archived, unless the owner saves it: a saved artifact stays in
 // Dashboard, Artifacts. That page can also look through every archived workspace and find what was not saved.
-// Made-up data; each page is a real file in public/artifacts/, drawn here as it is.
+// A live page reads Bastion each time it opens (artifact-reads.tsx), a page that calls an API uses a key of the Vault
+// (artifact-keys.tsx); both ask through public/artifacts/bastion.js. Made-up data; each page is a real file in
+// public/artifacts/, drawn here as it is.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Bookmark, Check, ChartScatter, ExternalLink, FileText, Presentation, Table2, Workflow, X, type LucideIcon } from "lucide-react";
+import { AppWindow, Bookmark, Check, ChartScatter, ExternalLink, FileText, Presentation, Table2, Workflow, X, type LucideIcon } from "lucide-react";
 import { say } from "../data-area/kit";
 import { Button, Tag, ease, n, stroke } from "../notion-layout/notion";
 import { useThemeLook } from "../variants/theme-explorer";
+import { KeysStage } from "./artifact-keys";
+import { ReadsPanel, useReadBridge, type Read } from "./artifact-reads";
 import { workspaces } from "./data";
 
-export type ArtifactKind = "Chart" | "Diagram" | "Report" | "Slides" | "Table";
+export type ArtifactKind = "App" | "Chart" | "Diagram" | "Report" | "Slides" | "Table";
 
 export type Artifact = {
     id: string;
@@ -22,13 +26,17 @@ export type Artifact = {
     kind: ArtifactKind;
     /** The page itself, in public/artifacts/. */
     src: string;
-    /** The workspace it was made in: an open one (`workspaces` of data.ts) or an archived one (below). */
+    /** The workspace it was made in: an open one (`workspaces` of data.ts), an archived one (below), or "home" for Chief's. */
     workspace: string;
     chat: string;
     made: string;
     versions: number;
     /** Saved before this session, so the Saved list is not empty on a first visit. */
     saved: boolean;
+    /** Keys of the Vault the page names, to call an API through Bastion (TODO.md 109, shared/artifact-keys.tsx). */
+    keys?: string[];
+    /** What a live page reads in Bastion each time it opens (artifact-reads.tsx). The owner can turn each one off. */
+    reads?: Read[];
 };
 
 export type ArchivedWorkspace = { id: string; title: string; repo: string; archived: string };
@@ -43,7 +51,11 @@ export const archivedWorkspaces: ArchivedWorkspace[] = [
 ];
 
 export const artifacts: Artifact[] = [
+    { id: "model-race", title: "Model race", kind: "App", src: "/artifacts/model-race.html", workspace: "tie-break", chat: "Tie-break rule", made: "Today at 2:40 PM", versions: 1, saved: false, keys: ["openrouter"] },
     { id: "tie-break", title: "Tie-break rule, before and after", kind: "Table", src: "/artifacts/tie-break.html", workspace: "tie-break", chat: "Tie-break rule", made: "Today at 2:15 PM", versions: 1, saved: false },
+    { id: "fitfight-glance", title: "FitFight at a glance", kind: "Chart", src: "/artifacts/fitfight-glance.html", workspace: "admin-charts", chat: "Charts for the admin page", made: "Today at 11:20 AM", versions: 2, saved: true, reads: ["sql:pg-prod"] },
+    { id: "agents-today", title: "Agents today", kind: "Table", src: "/artifacts/agents-today.html", workspace: "home", chat: "Morning check with Chief", made: "29 Nov", versions: 1, saved: true, reads: ["agents"] },
+    { id: "review-queue", title: "Waiting for review", kind: "App", src: "/artifacts/review-queue.html", workspace: "home", chat: "What waits for me", made: "26 Nov", versions: 1, saved: true, reads: ["workspaces", "open"] },
     { id: "api-latency", title: "Standings API, before and after the cache", kind: "Report", src: "/artifacts/api-latency.html", workspace: "scaleway", chat: "Cache the standings", made: "27 Nov", versions: 2, saved: true },
     { id: "schema", title: "Fight data, the tables", kind: "Diagram", src: "/artifacts/schema.html", workspace: "admin-charts", chat: "Read the tables", made: "25 Nov", versions: 1, saved: true },
     { id: "idea-map", title: "The idea map", kind: "Chart", src: "/artifacts/idea-map.html", workspace: "todo-ideas-plot", chat: "Todo.md ideas plot", made: "28 Nov", versions: 3, saved: false },
@@ -58,12 +70,13 @@ const openById = new Map(workspaces.map((workspace) => [workspace.id, workspace]
 
 /** Where an artifact was made: its workspace's name, and the day it was archived when it was. */
 export function placeOf(artifact: Artifact): { title: string; archived?: string } {
+    if (artifact.workspace === "home") return { title: "Home" };
     const archived = archivedById.get(artifact.workspace);
     if (archived) return { title: archived.title, archived: archived.archived };
     return { title: openById.get(artifact.workspace)?.title ?? artifact.workspace };
 }
 
-export const kindIcons: Record<ArtifactKind, LucideIcon> = { Chart: ChartScatter, Diagram: Workflow, Report: FileText, Slides: Presentation, Table: Table2 };
+export const kindIcons: Record<ArtifactKind, LucideIcon> = { App: AppWindow, Chart: ChartScatter, Diagram: Workflow, Report: FileText, Slides: Presentation, Table: Table2 };
 
 // What is saved, outside React, so the chat, the Dashboard and the viewer agree. Kept in localStorage.
 const KEY = "testing-ui.artifacts.saved";
@@ -137,7 +150,9 @@ export function SaveButton({ artifact, small = true }: { artifact: Artifact; sma
 /** The page itself, drawn at 1280 by 800 and shrunk to its box, so the thumbnail is the real thing. */
 export function ArtifactThumb({ artifact, className = "" }: { artifact: Artifact; className?: string }) {
     const box = useRef<HTMLDivElement>(null);
+    const frame = useRef<HTMLIFrameElement>(null);
     const src = useSchemeSrc(artifact);
+    useReadBridge(artifact, frame, src, true);
     const [scale, setScale] = useState(0);
     useLayoutEffect(() => {
         const element = box.current;
@@ -152,6 +167,7 @@ export function ArtifactThumb({ artifact, className = "" }: { artifact: Artifact
         <div ref={box} className={`relative aspect-[16/10] w-full overflow-hidden ${className}`} style={{ background: n.window }}>
             {scale ? (
                 <iframe
+                    ref={frame}
                     src={src}
                     title={artifact.title}
                     aria-hidden
@@ -209,10 +225,23 @@ export function ArtifactViewer({ artifact, onClose }: { artifact: Artifact | nul
     );
 }
 
-/** The page at full size, in the theme's colors. */
+/** The page at full size, in the theme's colors, with what it reads beside it and the ask of its keys around it. */
 function ViewerFrame({ artifact }: { artifact: Artifact }) {
     const src = useSchemeSrc(artifact);
-    return <iframe src={src} title={artifact.title} sandbox="allow-scripts" className="size-full rounded-[12px] border-0" style={{ background: n.window, boxShadow: `0 0 0 1px ${n.line}, 0 30px 80px -40px rgba(0,0,0,0.6)` }} />;
+    const frame = useRef<HTMLIFrameElement>(null);
+    const reads = useReadBridge(artifact, frame, src);
+    const page = artifact.keys?.length ? (
+        <KeysStage artifact={artifact} src={src} frame={frame} />
+    ) : (
+        <iframe ref={frame} src={src} title={artifact.title} sandbox="allow-scripts" className="size-full rounded-[12px] border-0" style={{ background: n.window, boxShadow: `0 0 0 1px ${n.line}, 0 30px 80px -40px rgba(0,0,0,0.6)` }} />
+    );
+    if (!artifact.reads?.length) return page;
+    return (
+        <div className="flex size-full gap-3">
+            <div className="min-w-0 flex-1">{page}</div>
+            <ReadsPanel state={reads} />
+        </div>
+    );
 }
 
 function ViewerHeader({ artifact, closeRef, onClose }: { artifact: Artifact; closeRef: React.RefObject<HTMLButtonElement | null>; onClose: () => void }) {
@@ -264,7 +293,7 @@ export function ArtifactCard({ id }: { id: string }) {
             </>
         );
     return (
-        <div data-demo="chat-artifact" className="w-full max-w-[560px] overflow-hidden rounded-[12px]" style={{ background: n.raised, boxShadow: `0 0 0 1px ${n.line}` }}>
+        <div data-demo="chat-artifact" data-artifact={artifact.id} className="w-full max-w-[560px] overflow-hidden rounded-[12px]" style={{ background: n.raised, boxShadow: `0 0 0 1px ${n.line}` }}>
             <button type="button" onClick={() => setOpen(true)} aria-label={`Open ${artifact.title}`} className="group block w-full outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--theme-accent)]">
                 <ArtifactThumb artifact={artifact} className="transition-opacity duration-150 group-hover:opacity-90" />
             </button>

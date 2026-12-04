@@ -76,12 +76,34 @@ extension Connection {
         return sync
     }
 
-    /// `beforeSeq` 0: from the newest. `folderID` empty: every post.
-    public func listXPosts(beforeSeq: Int64 = 0, folderID: String = "") async throws -> BNXPosts {
+    /// `beforeSeq` 0: from the newest. `folderID` and `category` empty: every post. `unread`: only those not read
+    /// (CONTRACTS-18.md 11.2).
+    public func listXPosts(beforeSeq: Int64 = 0, folderID: String = "", category: String = "", unread: Bool = false) async throws -> BNXPosts {
         var list = BNListXPosts()
         list.beforeSeq = beforeSeq
         list.folderID = folderID
+        list.category = category
+        list.unread = unread
         guard case .xPosts(let posts) = try await result(of: .listXPosts(list)) else { throw Self.otherKind }
+        return posts
+    }
+
+    /// Marks a post read or not read (CONTRACTS-18.md 11.3). The answer holds the post as it is now, and the
+    /// categories and unread count of the host.
+    public func markXPost(_ postID: String, read: Bool) async throws -> BNXPosts {
+        var mark = BNMarkXPost()
+        mark.postID = postID
+        mark.read = read
+        guard case .xPosts(let posts) = try await result(of: .markXPost(mark)) else { throw Self.otherKind }
+        return posts
+    }
+
+    /// Files a post in a category; empty takes it out of its category.
+    public func markXPost(_ postID: String, category: String) async throws -> BNXPosts {
+        var mark = BNMarkXPost()
+        mark.postID = postID
+        mark.category = category
+        guard case .xPosts(let posts) = try await result(of: .markXPost(mark)) else { throw Self.otherKind }
         return posts
     }
 

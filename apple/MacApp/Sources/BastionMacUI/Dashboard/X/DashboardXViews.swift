@@ -8,6 +8,10 @@ import SwiftUI
 // laid out as X lays them out, a video, the quoted post in a card, and the
 // counts as plain words. The row of the list is the same post, short: three
 // lines, and its first picture as a small square at the right.
+// Card A1804 (CONTRACTS-18.md 11.4): a row has a dot in the accent color at
+// its leading edge while its post is not read, as Mail's, and its category
+// as a small label beside its folders; a right click marks it. The post in
+// front has Mark as read and its Category menu beside Open on X (`DashboardXMarks.swift`).
 
 /// The ids that the tests and the pictures find the parts by.
 enum DashboardXID {
@@ -25,6 +29,15 @@ enum DashboardXID {
     static let older = "ideas.olderPosts"
     static let search = "ideas.search"
     static let folders = "ideas.folders"
+    /// Card A1804. The filters Unread and Category; a row's dot and label; the controls of the post in front.
+    static let unread = "ideas.unread"
+    static let categories = "ideas.categories"
+    static let unreadDot = "ideas.post.unreadDot"
+    static let categoryLabel = "ideas.post.categoryLabel"
+    static let markRead = "ideas.post.markRead"
+    static let category = "ideas.post.category"
+    static let newCategory = "ideas.post.newCategory"
+    static let markError = "ideas.post.markError"
     static func kind(_ kind: DashboardIdeasKind) -> String { "ideas.kind.\(kind.rawValue)" }
 }
 
@@ -229,9 +242,14 @@ struct DashboardXTextView: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: NSTextView, context: Context) -> CGSize? {
         guard let container = view.textContainer, let layout = view.layoutManager else { return nil }
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 640
+        let drawn = container.containerSize
         container.containerSize = NSSize(width: max(1, width), height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
-        return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
+        let height = ceil(layout.usedRect(for: container).height)
+        // A width offered is only a question. Card A1804: left at a narrow one, a pane laid out again (a mark's line
+        // under the bar) at the same width drew the text one letter a line, out of sight.
+        container.containerSize = drawn
+        return CGSize(width: width, height: height)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -271,13 +289,18 @@ struct DashboardXAuthorLine: View {
 // MARK: - The row
 
 /// A post in the list: its author's photo with X's mark, the author's line, three lines of its text, its folders, and
-/// its first picture as a small square at the right.
+/// its first picture as a small square at the right. Card A1804: the dot of a post not read in the row's leading
+/// gutter, its category beside its folders, a mark that failed under its text, and Mark as Read and Category on a
+/// right click.
 struct DashboardXPostRow: View {
     @ObservedObject var model: DashboardModel
     let ideas: DashboardIdeas
+    let x: DashboardX
     @ObservedObject var media: DashboardXMedia
     let row: DashboardXRow
     let folders: [String]
+    /// Card A1804. Why its last mark did not take.
+    let markError: String?
     let isOn: Bool
     @State private var hovering = false
 
@@ -296,12 +319,25 @@ struct DashboardXPostRow: View {
                         .lineLimit(3).lineSpacing(1.5)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if !folders.isEmpty {
-                        HStack(spacing: 4) {
-                            Image(systemName: "folder").font(.system(size: 9.5, weight: .medium))
-                            Text(folders.joined(separator: " · ")).font(look.ui(11.5)).lineLimit(1)
+                    if !folders.isEmpty || row.category != nil {
+                        HStack(spacing: 8) {
+                            if !folders.isEmpty {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "folder").font(.system(size: 9.5, weight: .medium))
+                                    Text(folders.joined(separator: " · ")).font(look.ui(11.5)).lineLimit(1)
+                                }
+                                .foregroundStyle(look.muted)
+                            }
+                            if let category = row.category { DashboardXCategoryLabel(name: category, look: look) }
                         }
-                        .foregroundStyle(look.muted)
+                        .padding(.top, 1)
+                    }
+                    if let markError {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.circle").font(.system(size: 10, weight: .semibold))
+                            Text(DashboardXWords.notMarked(markError)).font(look.ui(11.5)).lineLimit(1).truncationMode(.tail)
+                        }
+                        .foregroundStyle(look.red)
                         .padding(.top, 1)
                     }
                 }
@@ -309,14 +345,22 @@ struct DashboardXPostRow: View {
                     DashboardXThumb(media: media, row: row, medium: first, look: look)
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, DashboardXRowMetrics.lead)
+            .padding(.trailing, 10)
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .topLeading) {
+                if !row.isRead { DashboardXUnreadDot(look: look) }
+            }
             .dashboardRow(look, isOn: isOn, hovering: hovering)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .contextMenu {
+            Button(DashboardXWords.markItem(isRead: row.isRead)) { x.toggleRead(row.id) }
+            Menu(DashboardXWords.category) { DashboardXCategoryItems(x: x, ideas: ideas, row: row) }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(DashboardXID.row(row.id))
         .accessibilityAddTraits(isOn ? .isSelected : [])
@@ -355,10 +399,12 @@ private struct DashboardXThumb: View {
 
 // MARK: - The post in front
 
-/// The post in front, whole: when it was saved, Open on X and Build it over it; its author, its text, its media, the
-/// post it quotes, the moment it was posted, its counts, its folders.
+/// The post in front, whole: when it was saved, its marks (card A1804), Open on X and Build it over it; its author, its
+/// text, its media, the post it quotes, the moment it was posted, its counts, its folders.
 struct DashboardXFront: View {
     @ObservedObject var model: DashboardModel
+    /// Card A1804. Marks the post in front.
+    let ideas: DashboardIdeas
     @ObservedObject var x: DashboardX
     @ObservedObject var media: DashboardXMedia
     @ObservedObject var asks: DashboardAsks
@@ -379,9 +425,19 @@ struct DashboardXFront: View {
                     DashboardXMark(size: 11, color: look.soft)
                     Text(DashboardXWords.saved(row.savedMs, in: model)).lineLimit(1).truncationMode(.tail)
                 } actions: {
+                    // Card A1804. Its marks first: what the owner does most to a post read.
+                    DashboardGhostButton(title: DashboardXWords.markButton(isRead: row.isRead), look: look, id: DashboardXID.markRead) { x.toggleRead(row.id) }
+                        .help(row.isRead ? "Mark this post as not read" : "Mark this post as read")
+                    DashboardXCategoryMenu(x: x, ideas: ideas, row: row, look: look)
                     DashboardGhostButton(title: "Open on X", glyph: "arrow.up.right", look: look, id: DashboardXID.openOnX) { openURL(values.link) }
                         .help("Open this post on x.com")
                     DashboardBuildItButton(look: look) { building = asks.draft(for: .post(row)) }
+                }
+                if x.naming == row.id {
+                    DashboardXNewCategory(x: x, key: row.id, look: look).padding(.top, 12)
+                }
+                if let error = x.markErrors[row.id] {
+                    DashboardXMarkError(why: error, look: look).padding(.top, 12)
                 }
                 if let state = asks.builds[.post(row.id)] {
                     DashboardBuildLine(state: state, look: look) { asks.openAsks() }.padding(.top, 12)
@@ -430,6 +486,8 @@ struct DashboardXFront: View {
             }
         }
         .accessibilityIdentifier(DashboardXID.front)
+        // Card A1804. Another post in front: the field of this one's new category closes.
+        .onDisappear { if x.naming == row.id { x.naming = nil } }
         .sheet(item: $building) { draft in
             DashboardBuildSheet(look: look, draft: draft, hostName: asks.hostName(draft.source.hostID)) { asks.start($0) }
         }

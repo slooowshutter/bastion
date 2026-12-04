@@ -21,6 +21,11 @@ final class DockRenameField: NSView, NSTextFieldDelegate {
     let field: NSTextField
     /// The title when the field opened.
     let start: String
+    /// The font of the title, and the space before the field's text:
+    /// `nil` for a tab's (`DockMetrics`). A workspace's row gives its own
+    /// (`WorkspaceRenamer`).
+    private let font: NSFont?
+    private let inset: CGFloat?
     /// The field ends: true keeps its text.
     var onEnd: ((Bool) -> Void)?
     var tokens: StyleTokens {
@@ -30,9 +35,11 @@ final class DockRenameField: NSView, NSTextFieldDelegate {
         }
     }
 
-    init(text: String, tokens: StyleTokens) {
+    init(text: String, tokens: StyleTokens, font: NSFont? = nil, inset: CGFloat? = nil, placeholder: String = "New chat") {
         start = text
         self.tokens = tokens
+        self.font = font
+        self.inset = inset
         field = NSTextField(string: text)
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(Self.id)
@@ -44,7 +51,7 @@ final class DockRenameField: NSView, NSTextFieldDelegate {
         field.usesSingleLineMode = true
         field.lineBreakMode = .byTruncatingTail
         field.cell?.isScrollable = true
-        field.placeholderString = "New chat"
+        field.placeholderString = placeholder
         field.delegate = self
         field.target = self
         field.action = #selector(keep)
@@ -71,7 +78,7 @@ final class DockRenameField: NSView, NSTextFieldDelegate {
     }
 
     private func applyTokens() {
-        field.font = tokens.font(DockMetrics.tabFont)
+        field.font = font ?? tokens.font(DockMetrics.tabFont)
         field.textColor = tokens.text.color()
         needsLayout = true
         needsDisplay = true
@@ -79,7 +86,7 @@ final class DockRenameField: NSView, NSTextFieldDelegate {
 
     override func layout() {
         super.layout()
-        let inset = DockMetrics.tabPadding - DockMetrics.renameTextInset
+        let inset = self.inset ?? DockMetrics.tabPadding - DockMetrics.renameTextInset
         let height = fittedSize(field).height
         field.frame = CGRect(x: inset, y: ((bounds.height - height) / 2).rounded(), width: max(0, bounds.width - 2 * inset), height: height)
     }

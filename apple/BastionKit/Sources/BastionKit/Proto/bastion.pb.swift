@@ -5856,6 +5856,16 @@ public nonisolated struct BNCommand: Sendable {
     set {body = .cancelRestart(newValue)}
   }
 
+  /// CONTRACTS-2.md 6.7 (2 Dec 2026): the owner's title of a workspace.
+  /// Protocol 2 only. Answers `workspace`.
+  public var renameWorkspace: BNRenameWorkspace {
+    get {
+      if case .renameWorkspace(let v)? = body {return v}
+      return BNRenameWorkspace()
+    }
+    set {body = .renameWorkspace(newValue)}
+  }
+
   /// Part 20 (CONTRACTS-8.md section 20): the speed between the host and
   /// each device of its tailnet. Protocol 2 only. 200 to 204 are part 20's.
   /// `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
@@ -5937,6 +5947,17 @@ public nonisolated struct BNCommand: Sendable {
       return BNPreviewVoice()
     }
     set {body = .previewVoice(newValue)}
+  }
+
+  /// CONTRACTS-18.md section 11 (4 Dec 2026): the owner marks a post from X
+  /// read or unread, or files it in a category. Protocol 2 only. 264 to 269
+  /// are left to parts of other workspaces. Answers `x_posts`.
+  public var markXPost: BNMarkXPost {
+    get {
+      if case .markXPost(let v)? = body {return v}
+      return BNMarkXPost()
+    }
+    set {body = .markXPost(newValue)}
   }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -6111,6 +6132,9 @@ public nonisolated struct BNCommand: Sendable {
     case setKeepAwake(BNSetKeepAwake)
     case restartMachine(BNRestartMachine)
     case cancelRestart(BNCancelRestart)
+    /// CONTRACTS-2.md 6.7 (2 Dec 2026): the owner's title of a workspace.
+    /// Protocol 2 only. Answers `workspace`.
+    case renameWorkspace(BNRenameWorkspace)
     /// Part 20 (CONTRACTS-8.md section 20): the speed between the host and
     /// each device of its tailnet. Protocol 2 only. 200 to 204 are part 20's.
     /// `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
@@ -6131,6 +6155,10 @@ public nonisolated struct BNCommand: Sendable {
     case setVoiceProvider(BNSetVoiceProvider)
     case removeVoiceProvider(BNRemoveVoiceProvider)
     case previewVoice(BNPreviewVoice)
+    /// CONTRACTS-18.md section 11 (4 Dec 2026): the owner marks a post from X
+    /// read or unread, or files it in a category. Protocol 2 only. 264 to 269
+    /// are left to parts of other workspaces. Answers `x_posts`.
+    case markXPost(BNMarkXPost)
 
   }
 
@@ -6214,7 +6242,7 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .repos(newValue)}
   }
 
-  /// For create_workspace, retry_workspace and copy_again.
+  /// For create_workspace, retry_workspace, copy_again and rename_workspace.
   public var workspace: BNWorkspace {
     get {
       if case .workspace(let v)? = _storage._result {return v}
@@ -6751,6 +6779,7 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .xSync(newValue)}
   }
 
+  /// For list_x_posts and mark_x_post (CONTRACTS-18.md 11.3).
   public var xPosts: BNXPosts {
     get {
       if case .xPosts(let v)? = _storage._result {return v}
@@ -6875,7 +6904,7 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     case project(BNProject)
     /// For list_repos.
     case repos(BNRepoList)
-    /// For create_workspace, retry_workspace and copy_again.
+    /// For create_workspace, retry_workspace, copy_again and rename_workspace.
     case workspace(BNWorkspace)
     /// For create_organization and update_organization.
     case organization(BNOrganization)
@@ -6985,6 +7014,7 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     case xLogin(BNXLogin)
     case xAccount(BNXAccount)
     case xSync(BNXSync)
+    /// For list_x_posts and mark_x_post (CONTRACTS-18.md 11.3).
     case xPosts(BNXPosts)
     case xMediaChunk(BNXMediaChunk)
     case ask(BNAsk)
@@ -7677,6 +7707,17 @@ public nonisolated struct BNWorkspace: @unchecked Sendable {
   public var moveID: String {
     get {_storage._moveID}
     set {_uniqueStorage()._moveID = newValue}
+  }
+
+  /// CONTRACTS-2.md 6.7 (2 Dec 2026): what a client shows as the name of the
+  /// workspace. The owner's title (`rename_workspace`) when there is one,
+  /// else the one that a small model made from the first message of its
+  /// first chat. Empty: none yet, and a client shows `name`. `name` stays
+  /// the branch and the folder. None is sent on a connection of protocol 1.
+  /// 17 and 18 are held by part 26.
+  public var title: String {
+    get {_storage._title}
+    set {_uniqueStorage()._title = newValue}
   }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -9902,6 +9943,23 @@ public nonisolated struct BNRestoreWorkspace: Sendable {
   // methods supported on all messages.
 
   public var workspaceID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// CONTRACTS-2.md 6.7: the owner's title of a workspace. It always wins over
+/// the title that the engine made. Empty: the owner's title goes, and the
+/// one that the engine made shows again.
+public nonisolated struct BNRenameWorkspace: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  public var title: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -14851,6 +14909,13 @@ public nonisolated struct BNListXPosts: Sendable {
   /// Empty: every post.
   public var folderID: String = String()
 
+  /// CONTRACTS-18.md 11.2. Empty: every post; else only the posts of this
+  /// category, its case ignored.
+  public var category: String = String()
+
+  /// Only the posts not read yet.
+  public var unread: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -14907,36 +14972,123 @@ public nonisolated struct BNXPost: Sendable {
 
   public var media: [BNXMedia] = []
 
+  /// CONTRACTS-18.md 11.1: when the owner marked it read; 0: not read.
+  public var readMs: Int64 = 0
+
+  /// The owner's category; empty: none.
+  public var category: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 }
 
-public nonisolated struct BNXPosts: Sendable {
+/// A category of the owner's, with its posts.
+public nonisolated struct BNXCategory: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var posts: [BNXPost] = []
+  public var name: String = String()
 
-  public var folders: [BNXFolder] = []
+  public var count: UInt32 = 0
 
-  public var more: Bool = false
+  /// Its posts not read yet.
+  public var unread: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct BNXPosts: @unchecked Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var posts: [BNXPost] {
+    get {_storage._posts}
+    set {_uniqueStorage()._posts = newValue}
+  }
+
+  public var folders: [BNXFolder] {
+    get {_storage._folders}
+    set {_uniqueStorage()._folders = newValue}
+  }
+
+  public var more: Bool {
+    get {_storage._more}
+    set {_uniqueStorage()._more = newValue}
+  }
 
   public var account: BNXAccount {
-    get {_account ?? BNXAccount()}
-    set {_account = newValue}
+    get {_storage._account ?? BNXAccount()}
+    set {_uniqueStorage()._account = newValue}
   }
   /// Returns true if `account` has been explicitly set.
-  public var hasAccount: Bool {self._account != nil}
+  public var hasAccount: Bool {_storage._account != nil}
   /// Clears the value of `account`. Subsequent reads from it will return its default value.
-  public mutating func clearAccount() {self._account = nil}
+  public mutating func clearAccount() {_uniqueStorage()._account = nil}
+
+  /// CONTRACTS-18.md 11.2: every category in use, by name.
+  public var categories: [BNXCategory] {
+    get {_storage._categories}
+    set {_uniqueStorage()._categories = newValue}
+  }
+
+  /// The posts not read yet, on the host.
+  public var unread: UInt32 {
+    get {_storage._unread}
+    set {_uniqueStorage()._unread = newValue}
+  }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _account: BNXAccount? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// CONTRACTS-18.md 11.3. One mark at a time, so two devices never undo each
+/// other's other mark.
+public nonisolated struct BNMarkXPost: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var postID: String = String()
+
+  public var mark: BNMarkXPost.OneOf_Mark? = nil
+
+  /// True: read (a post read already keeps its time). False: not read.
+  public var read: Bool {
+    get {
+      if case .read(let v)? = mark {return v}
+      return false
+    }
+    set {mark = .read(newValue)}
+  }
+
+  /// The category, trimmed; empty takes the post out of its category.
+  public var category: String {
+    get {
+      if case .category(let v)? = mark {return v}
+      return String()
+    }
+    set {mark = .category(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Mark: Equatable, Sendable {
+    /// True: read (a post read already keeps its time). False: not read.
+    case read(Bool)
+    /// The category, trimmed; empty takes the post out of its category.
+    case category(String)
+
+  }
+
+  public init() {}
 }
 
 /// Answers `x_media_chunk` (CONTRACTS-18.md 4.5).
@@ -18189,7 +18341,7 @@ nonisolated extension BNExitStatus: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Command"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0\u{4}\u{1f}answer_test_item\0\u{4}\u{a}list_vault\0\u{3}set_vault_key\0\u{3}remove_vault_key\0\u{3}begin_x_login\0\u{3}finish_x_login\0\u{3}sign_out_x\0\u{3}read_x_account\0\u{3}sync_x\0\u{3}list_x_posts\0\u{3}read_x_media\0\u{3}start_build\0\u{3}list_asks\0\u{4}\u{9}read_machine_health\0\u{3}set_keep_awake\0\u{3}restart_machine\0\u{3}cancel_restart\0\u{4}\u{7}read_tailnet\0\u{3}test_link\0\u{4}\u{9}read_access\0\u{4}\u{14}read_voice_agent\0\u{3}set_voice_agent\0\u{3}list_voice_providers\0\u{3}set_voice_provider\0\u{3}remove_voice_provider\0\u{3}preview_voice\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0\u{4}\u{1f}answer_test_item\0\u{4}\u{a}list_vault\0\u{3}set_vault_key\0\u{3}remove_vault_key\0\u{3}begin_x_login\0\u{3}finish_x_login\0\u{3}sign_out_x\0\u{3}read_x_account\0\u{3}sync_x\0\u{3}list_x_posts\0\u{3}read_x_media\0\u{3}start_build\0\u{3}list_asks\0\u{4}\u{9}read_machine_health\0\u{3}set_keep_awake\0\u{3}restart_machine\0\u{3}cancel_restart\0\u{4}\u{2}rename_workspace\0\u{4}\u{5}read_tailnet\0\u{3}test_link\0\u{4}\u{9}read_access\0\u{4}\u{14}read_voice_agent\0\u{3}set_voice_agent\0\u{3}list_voice_providers\0\u{3}set_voice_provider\0\u{3}remove_voice_provider\0\u{3}preview_voice\0\u{4}#mark_x_post\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -19914,6 +20066,19 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .cancelRestart(v)
         }
       }()
+      case 195: try {
+        var v: BNRenameWorkspace?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .renameWorkspace(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .renameWorkspace(v)
+        }
+      }()
       case 200: try {
         var v: BNReadTailnet?
         var hadOneofValue = false
@@ -20029,6 +20194,19 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
         if let v = v {
           if hadOneofValue {try decoder.handleConflictingOneOf()}
           self.body = .previewVoice(v)
+        }
+      }()
+      case 270: try {
+        var v: BNMarkXPost?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .markXPost(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .markXPost(v)
         }
       }()
       default: break
@@ -20573,6 +20751,10 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       guard case .cancelRestart(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 193)
     }()
+    case .renameWorkspace?: try {
+      guard case .renameWorkspace(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 195)
+    }()
     case .readTailnet?: try {
       guard case .readTailnet(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 200)
@@ -20608,6 +20790,10 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     case .previewVoice?: try {
       guard case .previewVoice(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 235)
+    }()
+    case .markXPost?: try {
+      guard case .markXPost(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 270)
     }()
     case nil: break
     }
@@ -23180,7 +23366,7 @@ nonisolated extension BNRemoveProject: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Workspace"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{3}project_id\0\u{1}name\0\u{1}branch\0\u{3}start_ref\0\u{1}state\0\u{1}step\0\u{1}error\0\u{3}port_base\0\u{3}setup_terminal_id\0\u{3}created_ms\0\u{3}archived_ms\0\u{3}moved_to_host_id\0\u{3}moved_ms\0\u{3}came_from_host_id\0\u{3}move_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{3}project_id\0\u{1}name\0\u{1}branch\0\u{3}start_ref\0\u{1}state\0\u{1}step\0\u{1}error\0\u{3}port_base\0\u{3}setup_terminal_id\0\u{3}created_ms\0\u{3}archived_ms\0\u{3}moved_to_host_id\0\u{3}moved_ms\0\u{3}came_from_host_id\0\u{3}move_id\0\u{2}\u{3}title\0")
 
   fileprivate class _StorageClass {
     var _workspaceID: String = String()
@@ -23199,6 +23385,7 @@ nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
     var _movedMs: UInt64 = 0
     var _cameFromHostID: String = String()
     var _moveID: String = String()
+    var _title: String = String()
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -23225,6 +23412,7 @@ nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
       _movedMs = source._movedMs
       _cameFromHostID = source._cameFromHostID
       _moveID = source._moveID
+      _title = source._title
     }
   }
 
@@ -23259,6 +23447,7 @@ nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
         case 14: try { try decoder.decodeSingularUInt64Field(value: &_storage._movedMs) }()
         case 15: try { try decoder.decodeSingularStringField(value: &_storage._cameFromHostID) }()
         case 16: try { try decoder.decodeSingularStringField(value: &_storage._moveID) }()
+        case 19: try { try decoder.decodeSingularStringField(value: &_storage._title) }()
         default: break
         }
       }
@@ -23319,6 +23508,9 @@ nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
       if !_storage._moveID.isEmpty {
         try visitor.visitSingularStringField(value: _storage._moveID, fieldNumber: 16)
       }
+      if !_storage._title.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._title, fieldNumber: 19)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -23344,6 +23536,7 @@ nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
         if _storage._movedMs != rhs_storage._movedMs {return false}
         if _storage._cameFromHostID != rhs_storage._cameFromHostID {return false}
         if _storage._moveID != rhs_storage._moveID {return false}
+        if _storage._title != rhs_storage._title {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -27458,6 +27651,41 @@ nonisolated extension BNRestoreWorkspace: SwiftProtobuf.Message, SwiftProtobuf._
 
   public static func ==(lhs: BNRestoreWorkspace, rhs: BNRestoreWorkspace) -> Bool {
     if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNRenameWorkspace: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RenameWorkspace"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}title\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.title) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.title.isEmpty {
+      try visitor.visitSingularStringField(value: self.title, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNRenameWorkspace, rhs: BNRenameWorkspace) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.title != rhs.title {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -37008,7 +37236,7 @@ nonisolated extension BNXSync: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
 
 nonisolated extension BNListXPosts: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ListXPosts"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}before_seq\0\u{3}folder_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}before_seq\0\u{3}folder_id\0\u{1}category\0\u{1}unread\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -37018,6 +37246,8 @@ nonisolated extension BNListXPosts: SwiftProtobuf.Message, SwiftProtobuf._Messag
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularInt64Field(value: &self.beforeSeq) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.folderID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.category) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.unread) }()
       default: break
       }
     }
@@ -37030,12 +37260,20 @@ nonisolated extension BNListXPosts: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if !self.folderID.isEmpty {
       try visitor.visitSingularStringField(value: self.folderID, fieldNumber: 2)
     }
+    if !self.category.isEmpty {
+      try visitor.visitSingularStringField(value: self.category, fieldNumber: 3)
+    }
+    if self.unread != false {
+      try visitor.visitSingularBoolField(value: self.unread, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: BNListXPosts, rhs: BNListXPosts) -> Bool {
     if lhs.beforeSeq != rhs.beforeSeq {return false}
     if lhs.folderID != rhs.folderID {return false}
+    if lhs.category != rhs.category {return false}
+    if lhs.unread != rhs.unread {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -37123,7 +37361,7 @@ nonisolated extension BNXMedia: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
 
 nonisolated extension BNXPost: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".XPost"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}post_id\0\u{1}json\0\u{3}saved_ms\0\u{1}seq\0\u{3}folder_ids\0\u{1}media\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}post_id\0\u{1}json\0\u{3}saved_ms\0\u{1}seq\0\u{3}folder_ids\0\u{1}media\0\u{3}read_ms\0\u{1}category\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -37137,6 +37375,8 @@ nonisolated extension BNXPost: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
       case 4: try { try decoder.decodeSingularInt64Field(value: &self.seq) }()
       case 5: try { try decoder.decodeRepeatedStringField(value: &self.folderIds) }()
       case 6: try { try decoder.decodeRepeatedMessageField(value: &self.media) }()
+      case 7: try { try decoder.decodeSingularInt64Field(value: &self.readMs) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.category) }()
       default: break
       }
     }
@@ -37161,6 +37401,12 @@ nonisolated extension BNXPost: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
     if !self.media.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.media, fieldNumber: 6)
     }
+    if self.readMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.readMs, fieldNumber: 7)
+    }
+    if !self.category.isEmpty {
+      try visitor.visitSingularStringField(value: self.category, fieldNumber: 8)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -37171,14 +37417,16 @@ nonisolated extension BNXPost: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
     if lhs.seq != rhs.seq {return false}
     if lhs.folderIds != rhs.folderIds {return false}
     if lhs.media != rhs.media {return false}
+    if lhs.readMs != rhs.readMs {return false}
+    if lhs.category != rhs.category {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
 }
 
-nonisolated extension BNXPosts: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".XPosts"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}posts\0\u{1}folders\0\u{1}more\0\u{1}account\0")
+nonisolated extension BNXCategory: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".XCategory"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}count\0\u{1}unread\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -37186,10 +37434,168 @@ nonisolated extension BNXPosts: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
       // allocates stack space for every case branch when no optimizations are
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
-      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.posts) }()
-      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.folders) }()
-      case 3: try { try decoder.decodeSingularBoolField(value: &self.more) }()
-      case 4: try { try decoder.decodeSingularMessageField(value: &self._account) }()
+      case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.count) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.unread) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
+    }
+    if self.count != 0 {
+      try visitor.visitSingularUInt32Field(value: self.count, fieldNumber: 2)
+    }
+    if self.unread != 0 {
+      try visitor.visitSingularUInt32Field(value: self.unread, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNXCategory, rhs: BNXCategory) -> Bool {
+    if lhs.name != rhs.name {return false}
+    if lhs.count != rhs.count {return false}
+    if lhs.unread != rhs.unread {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNXPosts: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".XPosts"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}posts\0\u{1}folders\0\u{1}more\0\u{1}account\0\u{1}categories\0\u{1}unread\0")
+
+  fileprivate class _StorageClass {
+    var _posts: [BNXPost] = []
+    var _folders: [BNXFolder] = []
+    var _more: Bool = false
+    var _account: BNXAccount? = nil
+    var _categories: [BNXCategory] = []
+    var _unread: UInt32 = 0
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _posts = source._posts
+      _folders = source._folders
+      _more = source._more
+      _account = source._account
+      _categories = source._categories
+      _unread = source._unread
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeRepeatedMessageField(value: &_storage._posts) }()
+        case 2: try { try decoder.decodeRepeatedMessageField(value: &_storage._folders) }()
+        case 3: try { try decoder.decodeSingularBoolField(value: &_storage._more) }()
+        case 4: try { try decoder.decodeSingularMessageField(value: &_storage._account) }()
+        case 5: try { try decoder.decodeRepeatedMessageField(value: &_storage._categories) }()
+        case 6: try { try decoder.decodeSingularUInt32Field(value: &_storage._unread) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if !_storage._posts.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._posts, fieldNumber: 1)
+      }
+      if !_storage._folders.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._folders, fieldNumber: 2)
+      }
+      if _storage._more != false {
+        try visitor.visitSingularBoolField(value: _storage._more, fieldNumber: 3)
+      }
+      try { if let v = _storage._account {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+      } }()
+      if !_storage._categories.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._categories, fieldNumber: 5)
+      }
+      if _storage._unread != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._unread, fieldNumber: 6)
+      }
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNXPosts, rhs: BNXPosts) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._posts != rhs_storage._posts {return false}
+        if _storage._folders != rhs_storage._folders {return false}
+        if _storage._more != rhs_storage._more {return false}
+        if _storage._account != rhs_storage._account {return false}
+        if _storage._categories != rhs_storage._categories {return false}
+        if _storage._unread != rhs_storage._unread {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNMarkXPost: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MarkXPost"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}post_id\0\u{1}read\0\u{1}category\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.postID) }()
+      case 2: try {
+        var v: Bool?
+        try decoder.decodeSingularBoolField(value: &v)
+        if let v = v {
+          if self.mark != nil {try decoder.handleConflictingOneOf()}
+          self.mark = .read(v)
+        }
+      }()
+      case 3: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.mark != nil {try decoder.handleConflictingOneOf()}
+          self.mark = .category(v)
+        }
+      }()
       default: break
       }
     }
@@ -37200,26 +37606,26 @@ nonisolated extension BNXPosts: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
     // allocates stack space for every if/case branch local when no optimizations
     // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
     // https://github.com/apple/swift-protobuf/issues/1182
-    if !self.posts.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.posts, fieldNumber: 1)
+    if !self.postID.isEmpty {
+      try visitor.visitSingularStringField(value: self.postID, fieldNumber: 1)
     }
-    if !self.folders.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.folders, fieldNumber: 2)
+    switch self.mark {
+    case .read?: try {
+      guard case .read(let v)? = self.mark else { preconditionFailure() }
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 2)
+    }()
+    case .category?: try {
+      guard case .category(let v)? = self.mark else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    }()
+    case nil: break
     }
-    if self.more != false {
-      try visitor.visitSingularBoolField(value: self.more, fieldNumber: 3)
-    }
-    try { if let v = self._account {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: BNXPosts, rhs: BNXPosts) -> Bool {
-    if lhs.posts != rhs.posts {return false}
-    if lhs.folders != rhs.folders {return false}
-    if lhs.more != rhs.more {return false}
-    if lhs._account != rhs._account {return false}
+  public static func ==(lhs: BNMarkXPost, rhs: BNMarkXPost) -> Bool {
+    if lhs.postID != rhs.postID {return false}
+    if lhs.mark != rhs.mark {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

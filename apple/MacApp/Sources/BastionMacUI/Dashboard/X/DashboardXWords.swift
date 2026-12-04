@@ -169,4 +169,38 @@ enum DashboardXWords {
 
     /// "1 post", "12 posts".
     nonisolated static func posts(_ n: Int) -> String { n == 1 ? "1 post" : "\(n) posts" }
+
+    // MARK: Card A1804: read, and categories (CONTRACTS-18.md 11.4)
+
+    nonisolated static let unread = "Unread"
+    nonisolated static let category = "Category"
+    nonisolated static let allCategories = "All categories"
+    nonisolated static let noCategory = "None"
+    nonisolated static let newCategory = "New category…"
+    nonisolated static let newCategoryPrompt = "New category"
+    nonisolated static let newCategoryHint = "Return to keep · Esc to cancel"
+
+    /// The button of the post in front: what a click does to it.
+    nonisolated static func markButton(isRead: Bool) -> String { isRead ? "Mark as unread" : "Mark as read" }
+
+    /// The item of the menu of a row, in a menu's capitals, as Mail's.
+    nonisolated static func markItem(isRead: Bool) -> String { isRead ? "Mark as Unread" : "Mark as Read" }
+
+    /// A mark that did not take, under its post.
+    nonisolated static func notMarked(_ why: String) -> String { "This post was not marked: \(PairSheetModel.shown(why))" }
+
+    /// Why the engine refuses a category, in its words (CONTRACTS-18.md 11.3); nil when it takes it. `name` is
+    /// trimmed already.
+    nonisolated static func refusal(_ name: String) -> String? {
+        // Control characters only (Cc): a joiner inside an emoji is a name.
+        if name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) { return "A category is one line of text." }
+        if name.utf8.count > Limits.xCategoryMaxBytes { return "This category is too long." }
+        return nil
+    }
+
+    /// The list, empty, with Unread on, or a category chosen.
+    nonisolated static let emptyUnreadTitle = "No unread posts"
+    nonisolated static let emptyUnreadText = "Every post here is read. Turn off Unread to see them again."
+    nonisolated static let emptyCategoryTitle = "No posts in this category"
+    nonisolated static let emptyCategoryText = "File a post in a category from its Category menu, or with a right click on its row."
 }

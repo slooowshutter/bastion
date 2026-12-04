@@ -44,6 +44,9 @@ mod start;
 // Part 12 (CONTRACTS-12.md sections 2, 3 and 5): the steps of a start of a
 // Claude process, card E1201.
 mod steps;
+// CONTRACTS-2.md 6.7: the title of a workspace from the first message of its
+// first chat, and the owner's title.
+mod titles;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -63,7 +66,7 @@ use bastion_core::limits::{
     AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENT_REQUEST_WAIT, AGENT_STATUS_WAIT,
     AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHAT_RETRY_TEXT_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, CLAUDE_MAX_RETRIES, HUB_CALL_MAX,
     HUB_READY_WAIT, LIMIT_RESET_GRACE, LIMIT_RESET_SPACING, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROBE_WAIT, PROMPT_BLOCKS_MAX,
-    PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT,
+    PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT, WORKSPACE_TITLE_WAIT,
 };
 use bastion_protocol::ids::{is_valid_id, new_id};
 use bastion_protocol::pb;
@@ -118,6 +121,9 @@ pub struct AgentWaits {
     pub reset_grace: Duration,
     /// `LIMIT_RESET_SPACING`: between two chats that continue at one reset.
     pub reset_spacing: Duration,
+    /// `WORKSPACE_TITLE_WAIT`: one small call for the title of a workspace
+    /// (CONTRACTS-2.md 6.7).
+    pub workspace_title: Duration,
 }
 
 impl Default for AgentWaits {
@@ -133,6 +139,7 @@ impl Default for AgentWaits {
             listing: TOOL_TIMEOUT,
             reset_grace: LIMIT_RESET_GRACE,
             reset_spacing: LIMIT_RESET_SPACING,
+            workspace_title: WORKSPACE_TITLE_WAIT,
         }
     }
 }
@@ -244,6 +251,8 @@ pub(crate) struct Chats {
     /// The lists of the repositories inside each workspace (5.7 rule 8),
     /// by workspace ID.
     nested: Mutex<HashMap<String, nested::KeptRepos>>,
+    /// The small calls for the titles of workspaces (CONTRACTS-2.md 6.7).
+    titles: titles::Titles,
     /// The waits of section 20 of CONTRACTS-5.md.
     waits: Mutex<AgentWaits>,
     /// One part of an upload at a time (section 15).
@@ -796,22 +805,28 @@ fn title_of(blocks: &[pb::PromptBlock]) -> String {
     title_line(text.unwrap_or("").trim().lines().next().unwrap_or(""))
 }
 
-/// `line` as the title of a chat: each control character a space, and at
-/// most `CHAT_TITLE_MAX` characters. A longer line ends at the last whole
-/// word that fits, then "…", so a title never stops inside a word. A single
-/// word longer than the title is cut inside it.
+/// `line` as the title of a chat: `title_within` of `CHAT_TITLE_MAX`.
 pub(crate) fn title_line(line: &str) -> String {
+    title_within(line, CHAT_TITLE_MAX)
+}
+
+/// `line` as a title of at most `max` characters, `max` above 1: each
+/// control character a space. A longer line ends at the last whole word
+/// that fits, then "…", so a title never stops inside a word. A single
+/// word longer than the title is cut inside it. Also the first words of a
+/// workspace title (CONTRACTS-2.md 6.7).
+pub(crate) fn title_within(line: &str, max: usize) -> String {
     let line: String = line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let line = line.trim();
-    if line.chars().count() <= CHAT_TITLE_MAX {
+    if line.chars().count() <= max {
         return line.to_string();
     }
-    // The first CHAT_TITLE_MAX characters: a space among them ends a word
-    // that fits beside the "…".
-    let head: String = line.chars().take(CHAT_TITLE_MAX).collect();
+    // The first `max` characters: a space among them ends a word that fits
+    // beside the "…".
+    let head: String = line.chars().take(max).collect();
     let words: String = match head.rfind(' ') {
         Some(at) if at > 0 => head[..at].to_string(),
-        _ => head.chars().take(CHAT_TITLE_MAX - 1).collect(),
+        _ => head.chars().take(max - 1).collect(),
     };
     format!("{}…", words.trim_end_matches([' ', ',', ';', ':']))
 }
@@ -3536,6 +3551,11 @@ impl Engine {
         if st.row.title.is_empty() && st.turn_no == 0 && st.queue.len() == 1 {
             st.row.title = title_of(&send.blocks);
         }
+        // CONTRACTS-2.md 6.7: the first message of a chat names a workspace
+        // that has no title yet, beside the chat (never before its start).
+        if st.turn_no == 0 && st.queue.len() == 1 && st.parent_chat_id.is_empty() {
+            self.title_workspace(&chat.workspace_id, &st.row.agent, &st.row.account, &send.blocks);
+        }
         self.save_row(&st);
         self.publish_chat(&mut st);
         self.probe_limits(&st.row.agent, &st.row.account, "turn_start", &chat.chat_id, "");
@@ -4058,9 +4078,10 @@ impl Engine {
     /// account that the owner did not choose), every account of the order
     /// counts, else only the chat's own. The timer is a task of the engine,
     /// no cron job: a restart arms it again from the journal
-    /// (`arm_waits_at_start`). Not armed: the setting is off, no reset is
-    /// known, or the engine continued this chat at a reset and the limit
-    /// came back with no turn done in between, which says so in the chat.
+    /// (`arm_waits_at_start`). Not armed: the setting is off, no account
+    /// has room and no reset is known, or the engine continued this chat at
+    /// a reset and the limit came back with no turn done in between, which
+    /// says so in the chat.
     fn arm_reset(&self, chat: &Chat, st: &mut State) {
         st.wait_no += 1;
         st.continues_at = 0;
@@ -4079,8 +4100,8 @@ impl Engine {
         }
         let kind = st.decoder.kind();
         let now = now_ms();
-        let ahead = self
-            .reset_accounts(chat, st)
+        let listed = self.reset_accounts(chat, st);
+        let ahead = listed
             .iter()
             .map(|account| accounts::ready_at(&self.fresh_limits(kind, account)))
             .filter(|at| *at > now)
@@ -4089,7 +4110,17 @@ impl Engine {
         // down at that moment): its full sample no longer counts, so the
         // chat goes on now, once.
         let passed = st.limit_wait().filter(|at| *at != 0 && *at <= now);
-        let Some(reset) = ahead.or(passed) else {
+        // Neither, but an account of the list has room and the chat hit no
+        // limit on it: there is nothing to wait for. A start on it failed
+        // (it did not answer in time), or the samples of its limit went
+        // stale. With no such rule the chat waited for days.
+        let room = || {
+            listed
+                .iter()
+                .any(|account| !st.limited.contains(account) && self.can_take(kind, account))
+                .then_some(now)
+        };
+        let Some(reset) = ahead.or(passed).or_else(room) else {
             return;
         };
         let grace = u64::try_from(self.agent_waits().reset_grace.as_millis()).unwrap_or(u64::MAX);
@@ -4219,8 +4250,17 @@ impl Engine {
         if self.start_runs(chat, st) {
             return;
         }
-        if st.again.take().is_some() && st.limit_wait().is_none() {
-            self.wait_at_limit(chat, st);
+        if st.again.take().is_none() {
+            return;
+        }
+        match st.limit_wait() {
+            None => self.wait_at_limit(chat, st),
+            // A start in a wait that failed (the owner's retry, or the
+            // engine's own at a reset): the wait arms again, so it never
+            // waits for nothing. A second failure of the engine's start
+            // stops it (9.4 rule 5).
+            Some(_) if !self.chats_stopping() => self.arm_reset(chat, st),
+            Some(_) => {}
         }
     }
 

@@ -8,10 +8,11 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { ArrowUp, BookOpen, Check, ChevronDown, FileSearch, FileText, FlaskConical, Mic, Monitor, Paperclip, PencilLine, Search, SquareTerminal, X, type LucideIcon } from "lucide-react";
+import { ArrowUp, BookOpen, Check, ChevronDown, FileSearch, FileText, FlaskConical, Mic, Monitor, Paperclip, PencilLine, Plug, Search, SquareTerminal, X, type LucideIcon } from "lucide-react";
 import { Avatar, type AvatarSize } from "@/components/ui/avatar";
 import { efforts, hosts, models, type Chat, type ChatBlock, type ChatMessage, type ToolCall } from "../shared/data";
 import { useIde } from "../shared/ide-state";
+import { AppCallSource, BrandMark, ProjectToolsButton } from "../shared/project-tools";
 import { ArtifactCard } from "../shared/artifacts";
 import { FileIcon } from "../shared/icons";
 import { RichText, baseName, useDismiss } from "../shared/parts";
@@ -129,6 +130,7 @@ const toolLook: Record<ToolCall["kind"], { icon: LucideIcon; verb: string }> = {
     search: { icon: Search, verb: "Searched" },
     edit: { icon: PencilLine, verb: "Edited" },
     bash: { icon: SquareTerminal, verb: "Ran" },
+    app: { icon: Plug, verb: "Used" },
 };
 
 function ToolLine({ call }: { call: ToolCall }) {
@@ -136,11 +138,15 @@ function ToolLine({ call }: { call: ToolCall }) {
     const { icon: Icon, verb } = toolLook[call.kind];
     return (
         <div className={`flex h-[30px] items-center gap-2.5 ${quiet}`}>
-            <Icon size={15} strokeWidth={stroke} className="shrink-0" style={{ color: n.faint }} aria-hidden />
+            {call.kind === "app" ? <BrandMark id={call.tool} size={15} bare /> : <Icon size={15} strokeWidth={stroke} className="shrink-0" style={{ color: n.faint }} aria-hidden />}
             <span className="w-[62px] shrink-0" style={{ color: n.soft }}>
-                {verb}
+                {call.kind === "app" ? call.verb : verb}
             </span>
-            {call.kind === "read" || call.kind === "edit" ? (
+            {call.kind === "app" ? (
+                <span className="min-w-0 truncate" style={{ color: n.text }}>
+                    {call.target}
+                </span>
+            ) : call.kind === "read" || call.kind === "edit" ? (
                 <button
                     type="button"
                     onClick={() => openFile(call.path)}
@@ -157,6 +163,7 @@ function ToolLine({ call }: { call: ToolCall }) {
                 </code>
             )}
             <span className="ml-auto shrink-0 pl-3 text-[12.5px] tabular-nums" style={{ color: n.faint }}>
+                {call.kind === "app" ? <AppCallSource call={call} /> : null}
                 {call.kind === "read" ? `lines ${call.lines}` : null}
                 {call.kind === "search" ? `${call.hits} hits` : null}
                 {call.kind === "edit" ? <Counts added={call.added} removed={call.removed} /> : null}
@@ -517,6 +524,7 @@ function Composer({ chat, draft, setDraft, input }: { chat: Chat; draft: string;
                         {effort}
                         <ChevronDown size={14} strokeWidth={stroke} style={{ color: n.faint }} aria-hidden />
                     </button>
+                    <ProjectToolsButton repo={workspace.repo} size="notion" />
                     <span className="ml-auto mr-1.5 hidden min-w-0 items-center gap-1.5 truncate text-[12.5px] @[520px]:flex" style={{ color: n.faint }}>
                         <Monitor size={13} strokeWidth={stroke} className="shrink-0" aria-hidden />
                         <span className="truncate">Runs on {hosts[workspace.host].name}</span>

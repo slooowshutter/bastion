@@ -31,6 +31,7 @@ Written once in `engine/core/src/limits.rs` and once in `apple/BastionKit/Source
 | `X_SYNC_WAIT` | 120 s | the longest one sync runs; what was read by then is kept |
 | `X_POST_JSON_MAX_BYTES` | 262144 | the JSON kept for one post; above it, the `includes` are cut to the post's own author and media |
 | `X_POST_LIST_BYTES` | 786432 | the posts of one `list_x_posts` answer, their JSON counted |
+| `X_CATEGORY_MAX_BYTES` | 64 | the owner's category of a post (section 11, 4 Dec) |
 | `X_MEDIA_MAX_BYTES` | 536870912 (512 MiB) | one downloaded photo or video; a larger one is not downloaded and is `too_large` |
 | `X_MEDIA_CHUNK` | 917504 (896 KiB) | `data` of one `read_x_media` answer |
 | `BUILD_NOTE_MAX_BYTES` | 8192 | `note` of `start_build` |
@@ -353,3 +354,51 @@ CREATE INDEX ask_created ON ask (created_ms);
 ## 10. Not in part 18
 
 Sharing a post into Bastion (part 15's share sheet stays as it is, for ideas). `@bot` on X (43.4 ways 1 and 2, dropped). Chief's note on a post, its transcript, "Make a to-do section" (63.4, removed). Reading a post again, updating counts, the thread, replies. Giving the Vault's keys to agents as variables (21.6 option B, later). The Vault on the iPhone. Chief's own doors in Asks (43, when Chief exists). A host event for new posts (each page refreshes, as in part 10).
+
+## 11. Read, and categories (4 Dec 2026)
+
+The owner's ask of 4 Dec: "I just want the bookmarks be able to mark them as read, classify them", on the Mac and the iPhone. Each post gets two marks of the owner's, kept on the host beside the post as X sent it (that JSON still never changes): **read** (with its time) and one **category**, a name of his own. Cards: E1804 (engine), A1804 (Mac), A1805 (iPhone). Migration `0030_x_marks.sql` (0026 to 0028 are held by parts of other workspaces). `Command` 270 (264 to 269 are left to other workspaces); no new result arm. Limit `X_CATEGORY_MAX_BYTES` = 64 (section 1).
+
+### 11.1 What is kept
+
+Two columns of `x_post`: `read_ms INTEGER NOT NULL DEFAULT 0` (0: not read) and `category TEXT NOT NULL DEFAULT ''` (empty: none). A post that a sync adds is not read and has no category. `XPost` carries both (`read_ms` 7, `category` 8).
+
+### 11.2 The list
+
+`list_x_posts` gets two filters, with `folder_id` and with each other: `category` (empty: every post; else only that category, its case ignored) and `unread` (only `read_ms` 0). `x_posts` gets `categories` (every category in use, by name with its case ignored, each with its `count` and its `unread`) and `unread` (the posts of the host not read, whatever the filters).
+
+### 11.3 The command
+
+`mark_x_post` (270) `{post_id, oneof mark {read, category}}` → `x_posts` (114) `{posts: [the post as it is now], folders, categories, unread, more: false, account}`. Any device but `cli`, protocol 2.
+
+- `read` true: `read_ms` becomes now, or stays when the post was read already. False: 0.
+- `category`: trimmed of spaces and line ends. Empty: the post leaves its category. A control character: `INVALID_ARGUMENT` "A category is one line of text."; above `X_CATEGORY_MAX_BYTES`: `INVALID_ARGUMENT` "This category is too long.". A name equal to a category in use, its case ignored, takes that category's spelling.
+- No `mark`: `INVALID_ARGUMENT` "Say what to mark.". An unknown `post_id`: `NOT_FOUND` "This post is not on this Mac.".
+
+Tests with the prefix `e1804_`: each rule above; the two filters alone, together and with a folder, with paging; the counts; a sync after a mark leaves the mark; the migration on a store of part 18 keeps every post, unread, with no category; `cli` refused; protocol 1 refused.
+
+### 11.4 The Mac (A1804)
+
+On the Ideas page, beside the folder menu and in the same way (the lists are read again with the filter, shown only when posts are shown): an **Unread** toggle with the count of unread posts, and a **Category** menu: "All categories" and each category with its count.
+
+- **A post's row**: a dot in the accent color at its leading edge while it is not read (as Mail does); its category as a small label beside its folders.
+- **A post, selected**: beside Open on X and Build it, **Mark as read** / **Mark as unread**, and a **Category** menu: "None", each category, then "New category…" (a field; Return keeps it, Escape cancels).
+- **Right click** on a post's row: Mark as Read / Mark as Unread, and Category with the same items. No shortcut: ⇧⌘U, Mail's, already opens Usage.
+- The answer replaces the post, the categories and the counts. A post that leaves the filter by a mark stays in the list until the next read of the list, so nothing moves under the pointer. A failure shows under the post, and the mark goes back.
+
+Tests with the prefix `a1804_`: the dot and the label from the values; each control sends the right command; the answer replaces the post and the counts; the filters send their fields; the post that leaves the filter stays.
+
+### 11.5 The iPhone (A1805)
+
+In the Ideas tab, the same filters beside the folder menu: **Unread** with its count, and a **Category** menu.
+
+- **A post's row**: the unread dot and the category label of 11.4.
+- **Swipe** on a post's row: from the leading edge, Read / Unread (a full swipe does it, as in Mail); from the trailing edge, Category. A **long press** gives Mark as Read / Mark as Unread and Category.
+- **A post's screen**: a Read / Unread button and a Category menu in its bar. "New category…" asks for a name in an alert.
+- The answer and the failures as 11.4.
+
+Tests with the prefix `a1805_`: as 11.4's, and the swipe actions' values.
+
+### 11.6 Not in it
+
+Marking a post read when it is opened, marking every post read at once, several categories on one post, Chief choosing the category, and sending a mark back to X (Bastion stays read-only on X).

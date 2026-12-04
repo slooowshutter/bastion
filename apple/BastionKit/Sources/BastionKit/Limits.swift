@@ -99,6 +99,9 @@ public enum Limits {
     /// The title of a pull request, in characters (`PR_TITLE_MAX` of
     /// CONTRACTS-6.md section 14).
     public static let prTitleMax = 256
+    /// The title of a workspace, in characters (`WORKSPACE_TITLE_MAX` of
+    /// CONTRACTS-2.md section 10).
+    public static let workspaceTitleMax = 60
     /// The body of a pull request, in bytes (64 KiB, `PR_BODY_MAX_BYTES` of
     /// CONTRACTS-6.md section 14).
     public static let prBodyMaxBytes = 65_536
@@ -535,6 +538,8 @@ public enum Limits {
     public static let xPostJSONMaxBytes = 262_144
     /// The posts of one `list_x_posts` answer, their JSON counted, in bytes (`X_POST_LIST_BYTES`).
     public static let xPostListBytes = 786_432
+    /// The owner's category of a post from X, in UTF-8 bytes (`X_CATEGORY_MAX_BYTES`, CONTRACTS-18.md 11.3).
+    public static let xCategoryMaxBytes = 64
     /// One downloaded photo or video, in bytes (512 MiB, `X_MEDIA_MAX_BYTES`).
     public static let xMediaMaxBytes: UInt64 = 536_870_912
     /// `data` of one `read_x_media` answer, in bytes (896 KiB, `X_MEDIA_CHUNK`).

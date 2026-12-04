@@ -1,0 +1,80 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Model race</title><link rel="stylesheet" href="base.css"><script src="scheme.js"></script><script src="bastion.js"></script>
+<style>
+.form { display: flex; gap: 10px; margin: 0 0 22px; }
+textarea { flex: 1; min-height: 46px; resize: vertical; font: inherit; color: var(--ink); background: var(--card); border: 0; border-radius: 12px; box-shadow: 0 0 0 1px var(--line); padding: 12px 14px; outline: none; }
+textarea:focus { box-shadow: 0 0 0 2px var(--blue); }
+button { font: inherit; font-weight: 600; color: #fff; background: var(--blue); border: 0; border-radius: 12px; padding: 0 22px; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+.lanes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.lane { background: var(--card); border-radius: 14px; box-shadow: 0 0 0 1px var(--line); padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; min-height: 220px; }
+.lane.won { box-shadow: 0 0 0 2px var(--green); }
+.top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.top b { font-weight: 600; }
+.top span { color: var(--soft); font-size: 12.5px; }
+.time { font-size: 30px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.time small { font-size: 13px; color: var(--soft); font-weight: 500; margin-left: 4px; }
+.bar { height: 6px; border-radius: 3px; background: var(--tint); overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--blue); border-radius: 3px; transition: width .25s; }
+.lane.won .bar i { background: var(--green); }
+.text { color: var(--ink); line-height: 1.55; font-size: 13.5px; white-space: pre-wrap; }
+.text.wait { color: var(--faint); }
+.err { color: var(--red); font-size: 13px; }
+.foot { color: var(--soft); font-size: 12.5px; margin-top: 18px; display: flex; gap: 6px; align-items: center; }
+.foot svg { flex: none; }
+</style></head><body>
+<h1>Model race</h1>
+<p class="sub">Three fast models get the same prompt at the same time. The first full answer wins.</p>
+<div class="form">
+  <textarea id="prompt" aria-label="Prompt">Explain in two sentences why the sky is blue, for a ten-year-old.</textarea>
+  <button id="go" type="button">Race</button>
+</div>
+<div class="lanes" id="lanes"></div>
+<p class="foot"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>Each call goes through Bastion with your OpenRouter key. This page never sees the key.</p>
+<script>
+const models = [
+  ["anthropic/claude-haiku-5.5", "Haiku 5.5", "Anthropic"],
+  ["openai/gpt-6-luna", "GPT-6 Luna", "OpenAI"],
+  ["deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "DeepSeek"],
+];
+const lanes = document.getElementById("lanes");
+lanes.innerHTML = models.map(([id, name, maker], i) => `<div class="lane" id="lane${i}"><div class="top"><b>${name}</b><span>${maker}</span></div><div class="time" id="time${i}">–</div><div class="bar"><i id="bar${i}"></i></div><div class="text wait" id="text${i}">Waiting for a race.</div></div>`).join("");
+const $ = (id) => document.getElementById(id);
+const seconds = (ms) => (ms / 1000).toFixed(2);
+
+// A button, not a form: the frame of an artifact allows scripts only, so a form could not submit.
+$("prompt").addEventListener("keydown", (event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) race(); });
+$("go").addEventListener("click", race);
+async function race() {
+  if ($("go").disabled) return;
+  const prompt = $("prompt").value.trim();
+  if (!prompt) return;
+  $("go").disabled = true;
+  const started = performance.now();
+  let winner = null;
+  const times = [];
+  models.forEach((_, i) => { $(`lane${i}`).classList.remove("won"); $(`time${i}`).innerHTML = "…"; $(`bar${i}`).style.width = "0"; $(`text${i}`).className = "text wait"; $(`text${i}`).textContent = "Thinking…"; });
+  await Promise.all(models.map(async ([id], i) => {
+    try {
+      const answer = await bastion.api("openrouter", "/api/v1/chat/completions", {
+        model: id, max_tokens: 160, temperature: 0.3, reasoning: { effort: "none" },
+        messages: [{ role: "user", content: prompt }],
+      });
+      const ms = performance.now() - started;
+      times[i] = ms;
+      const cost = answer.usage && typeof answer.usage.cost === "number" ? ` · $${answer.usage.cost.toFixed(5)}` : "";
+      $(`time${i}`).innerHTML = `${seconds(ms)}<small>s${cost}</small>`;
+      $(`text${i}`).className = "text";
+      $(`text${i}`).textContent = answer.choices?.[0]?.message?.content?.trim() || "(no text)";
+      if (winner === null) { winner = i; $(`lane${i}`).classList.add("won"); }
+    } catch (error) {
+      $(`time${i}`).innerHTML = "–";
+      $(`text${i}`).className = "err";
+      $(`text${i}`).textContent = error.message;
+    }
+  }));
+  const slowest = Math.max(...times.filter(Boolean), 1);
+  times.forEach((ms, i) => { if (ms) $(`bar${i}`).style.width = `${(ms / slowest) * 100}%`; });
+  $("go").disabled = false;
+}
+</script>
+</body></html>

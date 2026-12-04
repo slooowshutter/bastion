@@ -135,6 +135,18 @@ pub const NAME_TRIES: usize = 50;
 /// for a project.
 pub const NAME_SUFFIX_MAX: u32 = 99;
 
+/// The title of a workspace, in characters: the one that a small model
+/// made and the one that the owner set (CONTRACTS-2.md 6.7).
+pub const WORKSPACE_TITLE_MAX: usize = 60;
+
+/// What of the first message the small model reads for a workspace title,
+/// in characters (CONTRACTS-2.md 6.7).
+pub const WORKSPACE_TITLE_INPUT_MAX: usize = 2_000;
+
+/// One small call for a workspace title: then its process group is killed
+/// and the title comes from the first words (CONTRACTS-2.md 6.7).
+pub const WORKSPACE_TITLE_WAIT: Duration = Duration::from_secs(30);
+
 /// Workspaces of one host in the state CREATING at one time.
 pub const WORKSPACES_CREATING_MAX: u32 = 16;
 
@@ -1378,6 +1390,9 @@ pub const X_POST_JSON_MAX_BYTES: usize = 262_144;
 
 /// The posts of one `list_x_posts` answer, their JSON counted.
 pub const X_POST_LIST_BYTES: usize = 786_432;
+
+/// The owner's category of a post from X, in UTF-8 bytes (CONTRACTS-18.md 11.3).
+pub const X_CATEGORY_MAX_BYTES: usize = 64;
 
 /// One downloaded photo or video (512 MiB); a larger one is `too_large`.
 pub const X_MEDIA_MAX_BYTES: u64 = 536_870_912;

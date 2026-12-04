@@ -12,6 +12,7 @@ import { Page as Machines } from "./machines";
 import { Page as Memory } from "./memory";
 import { Page as NeedsYou } from "./needs-you";
 import { Page as Overview } from "./overview";
+import { Page as Projects } from "./projects";
 import { Page as Security } from "./security";
 import { Page as Tools } from "./tools";
 import { Page as Usage } from "./usage";
@@ -20,6 +21,7 @@ export const pages: Record<DashboardPageId, () => ReactNode> = {
     overview: Overview,
     "needs-you": NeedsYou,
     agents: Agents,
+    projects: Projects,
     machines: Machines,
     security: Security,
     tools: Tools,

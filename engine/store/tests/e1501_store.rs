@@ -119,7 +119,7 @@ fn e1501_a_store_of_part_11_moves_to_10_and_keeps_every_idea() {
     assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
     // Part 12 merged after part 15: its four migrations run after 0014, and
     // part 18's after them, then part 17's.
-    assert_eq!(SCHEMA_VERSION, 17);
+    assert_eq!(SCHEMA_VERSION, 19);
     let read = |idea_id: &str| store.idea(idea_id).expect("read").expect("there");
     let old = read("old");
     assert_eq!(

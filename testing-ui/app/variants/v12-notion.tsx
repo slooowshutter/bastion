@@ -729,7 +729,7 @@ function PageHeader({ showPeek }: { showPeek: (tab: SideTab) => void }) {
 function ToolLine({ call }: { call: ToolCall }) {
     const { openFile } = useIde();
     const Icon = call.kind === "read" ? FileText : call.kind === "search" ? Search : call.kind === "edit" ? PencilLine : SquareTerminal;
-    const verb = call.kind === "read" ? "Read" : call.kind === "search" ? "Searched" : call.kind === "edit" ? "Edited" : "Ran";
+    const verb = call.kind === "app" ? call.verb : call.kind === "read" ? "Read" : call.kind === "search" ? "Searched" : call.kind === "edit" ? "Edited" : "Ran";
     return (
         <div className="flex h-[30px] items-center gap-2.5 text-[14px]">
             <Icon size={15} strokeWidth={stroke} className="shrink-0" style={{ color: n.mute }} />
@@ -743,10 +743,11 @@ function ToolLine({ call }: { call: ToolCall }) {
                 </button>
             ) : (
                 <code className={`min-w-0 truncate ${mono} text-[12.5px]`} style={{ color: n.text }}>
-                    {call.kind === "search" ? call.query : call.command}
+                    {call.kind === "search" ? call.query : call.kind === "app" ? call.target : call.command}
                 </code>
             )}
             <span className="ml-auto shrink-0 pl-3 text-[13px] tabular-nums" style={{ color: n.mute }}>
+                {call.kind === "app" ? call.result : null}
                 {call.kind === "read" ? `lines ${call.lines}` : null}
                 {call.kind === "search" ? `${call.hits} hits` : null}
                 {call.kind === "edit" ? <Counts added={call.added} removed={call.removed} colored className="text-[13px]" /> : null}

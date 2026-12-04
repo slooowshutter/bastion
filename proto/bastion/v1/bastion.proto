@@ -605,6 +605,9 @@ message Command {
     SetKeepAwake set_keep_awake = 191;
     RestartMachine restart_machine = 192;
     CancelRestart cancel_restart = 193;
+    // CONTRACTS-2.md 6.7 (2 Dec 2026): the owner's title of a workspace.
+    // Protocol 2 only. Answers `workspace`.
+    RenameWorkspace rename_workspace = 195;
     // Part 20 (CONTRACTS-8.md section 20): the speed between the host and
     // each device of its tailnet. Protocol 2 only. 200 to 204 are part 20's.
     // `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
@@ -625,6 +628,10 @@ message Command {
     SetVoiceProvider set_voice_provider = 233;
     RemoveVoiceProvider remove_voice_provider = 234;
     PreviewVoice preview_voice = 235;
+    // CONTRACTS-18.md section 11 (4 Dec 2026): the owner marks a post from X
+    // read or unread, or files it in a category. Protocol 2 only. 264 to 269
+    // are left to parts of other workspaces. Answers `x_posts`.
+    MarkXPost mark_x_post = 270;
   }
 }
 
@@ -644,7 +651,7 @@ message CommandResult {
     Project project = 7;
     // For list_repos.
     RepoList repos = 8;
-    // For create_workspace, retry_workspace and copy_again.
+    // For create_workspace, retry_workspace, copy_again and rename_workspace.
     Workspace workspace = 9;
     // For create_organization and update_organization.
     Organization organization = 10;
@@ -754,6 +761,7 @@ message CommandResult {
     XLogin x_login = 111;
     XAccount x_account = 112;
     XSync x_sync = 113;
+    // For list_x_posts and mark_x_post (CONTRACTS-18.md 11.3).
     XPosts x_posts = 114;
     XMediaChunk x_media_chunk = 115;
     Ask ask = 116;
@@ -1175,6 +1183,13 @@ message Workspace {
   string came_from_host_id = 15;
   // MOVING: the move that runs. Empty otherwise.
   string move_id = 16;
+  // CONTRACTS-2.md 6.7 (2 Dec 2026): what a client shows as the name of the
+  // workspace. The owner's title (`rename_workspace`) when there is one,
+  // else the one that a small model made from the first message of its
+  // first chat. Empty: none yet, and a client shows `name`. `name` stays
+  // the branch and the folder. None is sent on a connection of protocol 1.
+  // 17 and 18 are held by part 26.
+  string title = 19;
 }
 
 // Makes a workspace. The result comes at once, in the state CREATING. The
@@ -2127,6 +2142,14 @@ message ArchiveWorkspace {
 
 message RestoreWorkspace {
   string workspace_id = 1;
+}
+
+// CONTRACTS-2.md 6.7: the owner's title of a workspace. It always wins over
+// the title that the engine made. Empty: the owner's title goes, and the
+// one that the engine made shows again.
+message RenameWorkspace {
+  string workspace_id = 1;
+  string title = 2;
 }
 
 message DeleteWorkspace {
@@ -4672,6 +4695,11 @@ message ListXPosts {
   int64 before_seq = 1;
   // Empty: every post.
   string folder_id = 2;
+  // CONTRACTS-18.md 11.2. Empty: every post; else only the posts of this
+  // category, its case ignored.
+  string category = 3;
+  // Only the posts not read yet.
+  bool unread = 4;
 }
 
 message XFolder {
@@ -4695,6 +4723,18 @@ message XPost {
   int64 seq = 4;
   repeated string folder_ids = 5;
   repeated XMedia media = 6;
+  // CONTRACTS-18.md 11.1: when the owner marked it read; 0: not read.
+  int64 read_ms = 7;
+  // The owner's category; empty: none.
+  string category = 8;
+}
+
+// A category of the owner's, with its posts.
+message XCategory {
+  string name = 1;
+  uint32 count = 2;
+  // Its posts not read yet.
+  uint32 unread = 3;
 }
 
 message XPosts {
@@ -4702,6 +4742,22 @@ message XPosts {
   repeated XFolder folders = 2;
   bool more = 3;
   XAccount account = 4;
+  // CONTRACTS-18.md 11.2: every category in use, by name.
+  repeated XCategory categories = 5;
+  // The posts not read yet, on the host.
+  uint32 unread = 6;
+}
+
+// CONTRACTS-18.md 11.3. One mark at a time, so two devices never undo each
+// other's other mark.
+message MarkXPost {
+  string post_id = 1;
+  oneof mark {
+    // True: read (a post read already keeps its time). False: not read.
+    bool read = 2;
+    // The category, trimmed; empty takes the post out of its category.
+    string category = 3;
+  }
 }
 
 // Answers `x_media_chunk` (CONTRACTS-18.md 4.5).

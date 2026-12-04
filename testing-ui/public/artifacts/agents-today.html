@@ -1,0 +1,46 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Agents today</title><link rel="stylesheet" href="base.css"><script src="scheme.js"></script><script src="bastion.js"></script>
+<style>
+.total { font-size: 34px; font-weight: 650; letter-spacing: -.02em; line-height: 1.1; margin: 0 0 2px; font-variant-numeric: tabular-nums; }
+table { width: 100%; border-collapse: collapse; margin-top: 22px; font-size: 14px; }
+th { text-align: left; font-weight: 500; color: var(--soft); font-size: 12.5px; padding: 0 14px 8px 0; }
+td { padding: 10px 14px 10px 0; border-top: 1px solid var(--line); vertical-align: top; }
+td:first-child { width: 36%; }
+.who { display: flex; align-items: center; gap: 9px; font-weight: 500; }
+.dot { width: 8px; height: 8px; border-radius: 99px; flex: none; }
+.task { color: var(--soft); display: block; font-size: 12.5px; margin-left: 17px; }
+.cost { display: grid; grid-template-columns: minmax(0, 1fr) 60px; align-items: center; gap: 12px; }
+.cost i { display: block; height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--blue) 72%, transparent); }
+.err { color: var(--red); }
+</style></head><body>
+<h1>Agents today</h1>
+<p class="sub" id="line">Reading the agents…</p>
+<div class="total" id="total">&nbsp;</div>
+<p class="k">Spent today, at API prices, with their sub-agents</p>
+<table>
+  <thead><tr><th>Agent</th><th>Model</th><th>State</th><th style="text-align:right">Cost today</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<script>
+const states = { running: ["Working", "var(--green)"], waiting: ["Needs you", "var(--amber)"], failed: ["Failed", "var(--red)"], paused: ["Paused", "var(--amber)"], done: ["Done", "var(--soft)"], idle: ["Idle", "var(--faint)"], stopped: ["Stopped", "var(--soft)"] };
+const money = (n) => "$" + n.toFixed(2);
+const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+async function load() {
+  try {
+    const agents = (await bastion.agents()).filter((a) => a.cost > 0).sort((a, b) => b.cost - a.cost);
+    const top = agents[0]?.cost || 1;
+    const working = agents.filter((a) => a.status === "running").length;
+    const waiting = agents.filter((a) => a.status === "waiting" || a.status === "failed").length;
+    document.getElementById("line").textContent = `${working} at work, ${waiting} ${waiting === 1 ? "waits" : "wait"} for you. Read again every 10 seconds.`;
+    document.getElementById("total").textContent = money(agents.reduce((sum, a) => sum + a.cost, 0));
+    document.getElementById("rows").innerHTML = agents.map((a) => {
+      const [word, color] = states[a.status] || states.idle;
+      return `<tr><td><span class="who"><i class="dot" style="background:${color}"></i>${esc(a.name)}</span><span class="task">${esc(a.task)}</span></td><td class="k">${esc(a.model)}</td><td class="k">${word}</td><td><div class="cost"><i style="width:${(a.cost / top) * 100}%"></i><span class="num" style="text-align:right">${money(a.cost)}</span></div></td></tr>`;
+    }).join("");
+  } catch (error) {
+    document.getElementById("line").innerHTML = `<span class="err">${esc(error.message)}</span>`;
+  }
+}
+load();
+setInterval(load, 10000);
+</script>
+</body></html>
