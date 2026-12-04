@@ -294,7 +294,7 @@ function ToolRow({ call }: { call: ToolCall }) {
                 </button>
             ) : (
                 <span className="min-w-0 truncate font-jetbrains text-[12.5px] tracking-normal" style={{ color: p.soft }}>
-                    {call.kind === "search" ? call.query : call.command}
+                    {call.kind === "search" ? call.query : call.kind === "app" ? call.target : call.command}
                 </span>
             )}
             <span className="ml-auto shrink-0 text-[12.5px] tabular-nums" style={{ color: p.mute }}>

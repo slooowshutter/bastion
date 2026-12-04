@@ -383,7 +383,7 @@ function ToolLine({ call }: { call: ToolCall }) {
                     {baseName(call.path)}
                 </button>
             ) : (
-                <span className={`min-w-0 truncate text-[13px] ${mono}`}>{call.kind === "search" ? call.query : call.command}</span>
+                <span className={`min-w-0 truncate text-[13px] ${mono}`}>{call.kind === "search" ? call.query : call.kind === "app" ? call.target : call.command}</span>
             )}
             <span className="ml-auto shrink-0 text-[13px] tabular-nums" style={{ color: c.inkSoft }}>
                 {call.kind === "read" ? `lines ${call.lines}` : null}

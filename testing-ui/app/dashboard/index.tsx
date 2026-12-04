@@ -5,12 +5,13 @@
 
 import { useSyncExternalStore } from "react";
 
-export type DashboardPageId = "overview" | "needs-you" | "agents" | "machines" | "security" | "tools" | "habits" | "usage" | "memory" | "bookmarks" | "artifacts";
+export type DashboardPageId = "overview" | "needs-you" | "agents" | "projects" | "machines" | "security" | "tools" | "habits" | "usage" | "memory" | "bookmarks" | "artifacts";
 
 export const dashboardPages: { id: DashboardPageId; title: string }[] = [
     { id: "overview", title: "Overview" },
     { id: "needs-you", title: "Needs you" },
     { id: "agents", title: "Agents" },
+    { id: "projects", title: "Projects" },
     { id: "machines", title: "Machines" },
     { id: "security", title: "Security" },
     { id: "tools", title: "Tools" },
