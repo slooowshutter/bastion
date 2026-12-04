@@ -15,6 +15,7 @@ import { ago, fmt, hosts, workspaceById, type DashAgent } from "../dashboard/dat
 import { AgentMark, ToolMark } from "../dashboard/kit";
 import { clearedToday, defaults, failureOf, happens, projectOf, riviera, tasks, tests, tiedFight, type Cleared, type Decide, type Do, type Item, type Kind, type Link, type Option, type Picture, type Test } from "../dashboard/pages/needs-you.data";
 import { clockNow, selectAgent, useClock, useDashboard, type Dashboard } from "../dashboard/state";
+import { ProjectMark, ProjectPicker, projectOfWorkspace, useProjects, useScope } from "../shared/project-tools";
 import { setHomeMode } from "../variants/v11-home-mode";
 import { Button, Callout, Caret, Facts, Fold, Heading, Segmented, Spinner, Status, Tag, ease, mono, n, stroke, tones, type Tone } from "./notion";
 
@@ -133,6 +134,10 @@ export function NotionNeedsYou({ fallback }: { fallback: ReactNode }) {
     const now = useClock(15_000);
     const reduced = useReducedMotion();
     const [kind, setKind] = useState<"all" | Kind>("all");
+    // The project in front (the Sidebar's switcher): only its workspaces' items. An item about the owner's Macs belongs to no project.
+    const projects = useProjects();
+    const scope = useScope();
+    const inScope = (entry: Entry) => !scope || projectOfWorkspace(projects, entry.workspace)?.id === scope.id;
     const [picked, setPicked] = useState<string | null>(null);
     /** Items of the data file that are cleared. */
     const [gone, setGone] = useState<string[]>([riviera.id]);
@@ -167,11 +172,13 @@ export function NotionNeedsYou({ fallback }: { fallback: ReactNode }) {
                 live: agent,
             };
         })
-        .sort((a, b) => Number(b.live?.status === "waiting") - Number(a.live?.status === "waiting") || a.since - b.since);
+        .sort((a, b) => Number(b.live?.status === "waiting") - Number(a.live?.status === "waiting") || a.since - b.since)
+        .filter(inScope);
     const own: Entry[] = everything
         .filter((item) => !gone.includes(item.id) && (item.id !== tiedFight.id || tieRuns))
         .map((item): Entry => ({ id: item.id, group: groupOf(item), kind: item.kind, title: item.title, workspace: item.workspace, project: item.project, since: item.id === tiedFight.id ? (tieSince.current ?? now) : ago(item.waited), cost: item.cost, item }))
-        .sort((a, b) => (a.group === "test" && b.group === "test" ? a.since - b.since : 0));
+        .sort((a, b) => (a.group === "test" && b.group === "test" ? a.since - b.since : 0))
+        .filter(inScope);
     const after = (id: string) => later.indexOf(id);
     const all = [...stops, ...own].sort((a, b) => groups.findIndex((group) => group.id === a.group) - groups.findIndex((group) => group.id === b.group) || after(a.id) - after(b.id));
     const shown = all.filter((entry) => kind === "all" || entry.kind === kind);
@@ -261,7 +268,12 @@ export function NotionNeedsYou({ fallback }: { fallback: ReactNode }) {
                             </span>{" "}
                             {rest ? `${word(rest)} ${stops.length ? "more " : ""}${rest === 1 ? "thing" : "things"} can wait.` : all.length ? "Nothing else waits." : "Chief adds what comes up."}
                         </p>
-                        <KindFilter value={kind} onChange={setKind} count={count} />
+                        <div className="flex w-full flex-wrap items-center gap-2">
+                            <KindFilter value={kind} onChange={setKind} count={count} />
+                            <span className="ml-auto">
+                                <ProjectPicker />
+                            </span>
+                        </div>
                     </div>
 
                     {groups.map((group) => {
@@ -402,6 +414,7 @@ export function NotionNeedsYou({ fallback }: { fallback: ReactNode }) {
 
 function Row({ entry, on, later, now, onPick }: { entry: Entry; on: boolean; later: boolean; now: number; onPick: () => void }) {
     const workspace = workspaceById.get(entry.workspace ?? "");
+    const project = projectOfWorkspace(useProjects(), entry.workspace);
     const stops = entry.group === "stops";
     return (
         <button
@@ -416,8 +429,9 @@ function Row({ entry, on, later, now, onPick }: { entry: Entry; on: boolean; lat
                 <span className="line-clamp-2 text-[14px] font-medium leading-[1.4]" style={{ color: later ? n.soft : n.text }}>
                     {entry.title}
                 </span>
-                <span className="mt-0.5 block truncate text-[13px]" style={{ color: n.soft }}>
-                    {[workspace?.title, entry.project].filter(Boolean).join(", ")}
+                <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[13px]" style={{ color: n.soft }}>
+                    {project ? <ProjectMark project={project} size={13} /> : null}
+                    <span className="truncate">{[project?.name, workspace?.title ?? entry.project].filter(Boolean).join(", ")}</span>
                 </span>
             </span>
             <span className="shrink-0 pt-px text-[13px] tabular-nums" style={{ color: stops && !later ? tones.orange.dot : n.soft }}>

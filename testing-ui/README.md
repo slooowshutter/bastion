@@ -61,6 +61,22 @@ http://localhost:4318/?show=artifact:fitfight-glance                  a live pag
 
 The last message of the Tie-break rule chat has "Model race", a page that races three models on a prompt through OpenRouter (docs/TODO.md 109). The page calls `bastion.api("openrouter", path, body)` (`public/artifacts/bastion.js`); the viewer asks the owner the first time, holds a cap in dollars for each day, and `app/api/artifact-keys` adds the key and calls only openrouter.ai, so the key never enters the page. Five ways to show the ask, the spend and the revoke, in the Designs tray as "Key UI": Info bar, Sheet, Inspector, Pill, Address bar (`app/shared/artifact-keys.tsx`). The calls are real and cost about $0.0001 a race.
 
+## Projects (Dashboard → Projects)
+
+A project (Lexenso, Blend AI, Personal) owns its repositories and its tools. A repository is in one project at most; moving it moves its workspaces. A tool (Jira, Linear, Notion, Confluence, Google Drive, Slack, Sentry, PostHog, Figma, Vercel, Supabase, Stripe) is connected to one project, with the account and the part of it that project uses (Jira projects, Notion pages, Slack channels), Read or Read and write; the agents of that project's workspaces see it, no other project does. The same tool can sit in two projects with two accounts, or with one account and different picks. `app/dashboard/pages/projects.tsx` and `projects.data.ts`; the brand marks are Simple Icons paths (CC0). Made up: a sign in waits a moment and calls nothing.
+
+```
+http://localhost:4318/?show=dashboard:projects/projects-tools        a project's tools, lit up
+http://localhost:4318/?show=dashboard:projects/projects-list         the projects
+```
+
+The rest of the app reads the same projects (`app/shared/project-tools.tsx`): the switcher at the foot of the Sidebar (it shows only the project's workspaces, and Agents and Needs you follow it), the project before the workspace's title in the title bar, the tools button of each chat's message box, a call through a project's tool in a chat ("Personal's Supabase", "Lexenso's Jira"), the project of each agent and its tools on Agents, the project of each item on Needs you and of each idea on Bookmarks, and Security's "By project".
+
+```
+http://localhost:4318/?show=chat:chat-project-tools                  the tools button of the chat in front
+http://localhost:4318/?show=dashboard:agents/project-picker          Agents, by project
+```
+
 ## The Vault (Settings → Vault)
 
 Every API key Bastion needs, in one list: a key is pasted once, then shows only its start and last four characters. On a Mac it is kept in the Keychain; a Linux VM has no Keychain, so there it is a file only Bastion can read. `app/variants/v11-vault.tsx`; fake values, nothing reaches an engine.

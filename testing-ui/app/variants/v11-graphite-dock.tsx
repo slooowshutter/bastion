@@ -24,6 +24,7 @@ import {
     type TreeNode,
 } from "../shared/data";
 import { useIde } from "../shared/ide-state";
+import { AppCallSource, AppCallTarget, ProjectMark, ProjectToolsButton, openProject, useProjectOf } from "../shared/project-tools";
 import { ArtifactCard } from "../shared/artifacts";
 import { CodeLine, CodeView, MatchText, RichText, baseName, dirName, useDismiss, useRowWindow, useSearchInputFocus, widest, type CodeChrome } from "../shared/parts";
 import { LookRoot, PaletteLayer, openPalette, openSettings, useLook } from "./v11-palette";
@@ -285,6 +286,30 @@ function openDashboardTab(dock: DockviewApi, page?: DashboardPageId, groupId?: s
 
 // Small parts ---------------------------------------------------------------------------------
 
+/** The project of the workspace in front, before its title: a click opens it in Dashboard → Projects. */
+function TitleProject({ repo }: { repo: string }) {
+    const project = useProjectOf(repo);
+    if (!project) return null;
+    return (
+        <>
+            <button
+                type="button"
+                data-demo="title-project"
+                onClick={() => openProject(project.id)}
+                title={`${project.name}: its repositories and tools`}
+                className="-ml-1 flex h-7 shrink-0 items-center gap-1.5 rounded-lg pl-1 pr-1.5 text-[13px] font-medium transition-colors duration-150 hover:bg-[var(--tint)] hover:text-[var(--text)]"
+                style={{ color: p.soft }}
+            >
+                <ProjectMark project={project} size={16} />
+                {project.name}
+            </button>
+            <span aria-hidden className="-mx-1.5 shrink-0 text-[14px]" style={{ color: p.faint }}>
+                /
+            </span>
+        </>
+    );
+}
+
 function Lights() {
     return (
         <span className="flex shrink-0 items-center gap-2" aria-hidden>
@@ -359,13 +384,15 @@ function FileGlyph({ path, size = 15 }: { path: string; size?: number }) {
 
 function ToolLine({ call }: { call: ToolCall }) {
     const { openFile } = useIde();
-    const verb = call.kind === "read" ? "Read" : call.kind === "search" ? "Searched" : call.kind === "edit" ? "Edited" : "Ran";
+    const verb = call.kind === "app" ? call.verb : call.kind === "read" ? "Read" : call.kind === "search" ? "Searched" : call.kind === "edit" ? "Edited" : "Ran";
     return (
         <div className="flex h-7 items-center gap-3 text-[13px]">
             <span className="w-[58px] shrink-0" style={{ color: p.mute }}>
                 {verb}
             </span>
-            {call.kind === "read" || call.kind === "edit" ? (
+            {call.kind === "app" ? (
+                <AppCallTarget call={call} />
+            ) : call.kind === "read" || call.kind === "edit" ? (
                 <button type="button" onClick={() => openFile(call.path)} title={`Open ${call.path}`} className="min-w-0 truncate rounded-sm underline decoration-transparent underline-offset-4 transition-colors duration-150 hover:decoration-white/40" style={{ color: p.text }}>
                     {baseName(call.path)}
                 </button>
@@ -375,6 +402,7 @@ function ToolLine({ call }: { call: ToolCall }) {
                 </span>
             )}
             <span className="ml-auto shrink-0 text-[12px] tabular-nums" style={{ color: p.mute }}>
+                {call.kind === "app" ? <AppCallSource call={call} /> : null}
                 {call.kind === "read" ? `lines ${call.lines}` : null}
                 {call.kind === "search" ? `${call.hits} hits` : null}
                 {call.kind === "edit" ? <Counts added={call.added} removed={call.removed} colored /> : null}
@@ -677,6 +705,7 @@ function Composer({ chat }: { chat: Chat }) {
                     <IconButton label="Attach a file">
                         <Paperclip size={14} strokeWidth={stroke} />
                     </IconButton>
+                    <ProjectToolsButton repo={workspace.repo} />
                     <span className="ml-auto mr-1.5 truncate text-[12px]" style={{ color: p.mute }}>
                         Runs on {hosts[workspace.host].name}
                     </span>
@@ -1649,6 +1678,7 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
                         </h1>
                     ) : (
                         <>
+                            <TitleProject repo={workspace.repo} />
                             <h1 className="min-w-0 shrink truncate text-[14px] font-semibold tracking-[-0.01em]">{workspace.title}</h1>
                             <span className="flex min-w-0 shrink-[2] items-center gap-1.5 text-[12.5px]" style={{ color: p.mute }}>
                                 <GitBranch size={13} strokeWidth={stroke} className="shrink-0" />

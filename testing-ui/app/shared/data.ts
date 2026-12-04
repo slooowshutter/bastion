@@ -263,7 +263,9 @@ export type ToolCall =
     | { kind: "read"; path: string; lines: string }
     | { kind: "search"; query: string; hits: number }
     | { kind: "edit"; path: string; added: number; removed: number }
-    | { kind: "bash"; command: string; result: string; ok: boolean; seconds: number };
+    | { kind: "bash"; command: string; result: string; ok: boolean; seconds: number }
+    /** A call through a tool of the workspace's project (Dashboard → Projects): Jira, Notion, Supabase. `tool` is its id there. */
+    | { kind: "app"; tool: string; verb: string; target: string; result?: string };
 
 export type ChatBlock =
     | { type: "text"; text: string }
@@ -317,8 +319,9 @@ export const chats: Chat[] = [
                     { type: "thinking", text: "The rank counts members with a total greater or equal. That puts a tie at the wrong place.", seconds: 6 },
                     {
                         type: "tools",
-                        summary: "4 tool calls",
+                        summary: "5 tool calls",
                         calls: [
+                            { kind: "app", tool: "supabase", verb: "Queried", target: "standings of fight 2184", result: "3 tied at 9,000" },
                             { kind: "read", path: "web/lib/scoring/score-fight.ts", lines: "1-46" },
                             { kind: "search", query: "competitionRank", hits: 6 },
                             { kind: "edit", path: "web/lib/scoring/score-fight.ts", added: 12, removed: 3 },
