@@ -4,7 +4,8 @@ import SwiftUI
 // Card A1803 (CONTRACTS-18.md 6.2, 7). The parts of the merged list: the row
 // of a post as X draws it in a timeline, the filter All · Ideas · X with the
 // menu of the folders, the line of the sync, and the row that reads older
-// posts.
+// posts. Card A1805 (11.5): the unread dot and the category of a row, and the
+// filters Unread and Category.
 
 private typealias C = PhoneTheme.Color
 private typealias W = PhoneTheme.Workspaces
@@ -12,16 +13,23 @@ private typealias X = PhoneTheme.X
 
 /// One post in the list: the author's photo with X's mark, the name, the
 /// check, `@username` and the date, three lines of text, the first picture
-/// at the right, and the folders.
+/// at the right, and the folders. Card A1805: the dot of a post not read in
+/// the gutter at its left, its category beside its folders, and why its
+/// last mark did not hold.
 struct XPostRowView: View {
     var row: XPostRow
     var load: @MainActor @Sendable (_ id: String) async -> Void = { _ in }
+
+    @Environment(\.dynamicTypeSize) private var setting
 
     var body: some View {
         HStack(alignment: .top, spacing: X.avatarGap) {
             XAvatar(tile: row.avatar, name: row.name, size: X.avatar, marked: true, load: load)
             VStack(alignment: .leading, spacing: X.lineGap) {
                 XAuthorLine(name: row.name, username: row.username, verified: row.verified, date: row.date, size: X.nameSize)
+                    .overlay(alignment: .leading) {
+                        if row.unread { XUnreadDot().offset(x: -dotOffset) }
+                    }
                 if !row.text.isEmpty {
                     // The text of a post: shown as X sent it, never read as Markdown.
                     Text(verbatim: row.text)
@@ -32,11 +40,23 @@ struct XPostRowView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if let foot {
-                    foot
-                        .phoneFont(X.footSize)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                if !row.category.isEmpty || foot != nil {
+                    HStack(spacing: X.footGap) {
+                        if !row.category.isEmpty {
+                            XCategoryLabel(name: row.category)
+                                .layoutPriority(1)
+                        }
+                        if let foot {
+                            foot
+                                .phoneFont(X.footSize)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .padding(.top, X.footTop - X.lineGap)
+                }
+                if let failure = row.failure {
+                    XMarkFailureLine(text: failure)
                         .padding(.top, X.footTop - X.lineGap)
                 }
             }
@@ -61,6 +81,19 @@ struct XPostRowView: View {
         }
         guard let first = parts.first else { return nil }
         return parts.dropFirst().reduce(first) { $0 + Text("   ") + $1 }
+    }
+
+    /// From the author's line to the middle of the gutter at the left of
+    /// the card, where Mail draws its dot: past the photo, as wide as it is
+    /// drawn at this text size.
+    private var dotOffset: CGFloat {
+        X.avatar * min(PhoneTheme.factor(setting), 1.3) + X.avatarGap + (PhoneTheme.Metric.cardInside + X.unreadDot) / 2
+    }
+
+    /// The owner's marks, for VoiceOver after the row: "Unread, category To try".
+    nonisolated static func spokenMarks(_ row: XPostRow) -> String {
+        [row.unread ? "Unread" : "", row.category.isEmpty ? "" : "category \(row.category)", row.failure ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     /// What VoiceOver says of the row.
@@ -164,20 +197,41 @@ struct XThumb: View {
     }
 }
 
-/// All · Ideas · X, and the menu of the folders while posts show.
+/// All · Ideas · X, and while posts show: Unread at the right (card A1805),
+/// and under them the menus of the folders and of the categories. Unread and
+/// a category, as a folder, show the posts alone; All and Ideas take every
+/// filter of posts off.
 struct IdeasFilterRow: View {
     @Binding var filter: IdeasFilter
     @Binding var folder: String?
     var folders: [PhoneXFolder]
+    /// Card A1805 (CONTRACTS-18.md 11.5): the filters of the host, its
+    /// categories and its count of unread posts; `choose` reads the list
+    /// again with other filters.
+    var postFilter = XPostFilter()
+    var categories: [PhoneXCategory] = []
+    var unread = 0
+    var choose: @MainActor (XPostFilter) -> Void = { _ in }
+
+    private var postsShown: Bool { filter != .ideas }
+    private var categoriesShown: Bool { !categories.isEmpty || !postFilter.category.isEmpty }
 
     var body: some View {
-        HStack(spacing: X.chipGap) {
-            ForEach(IdeasFilter.allCases, id: \.self) { item in
-                chip(item)
+        VStack(alignment: .leading, spacing: X.filterGap) {
+            HStack(spacing: X.chipGap) {
+                ForEach(IdeasFilter.allCases, id: \.self) { item in
+                    chip(item)
+                }
+                Spacer(minLength: X.chipGap)
+                if postsShown { unreadChip }
             }
-            Spacer(minLength: X.chipGap)
-            if !folders.isEmpty, filter != .ideas {
-                folderMenu
+            if postsShown, !folders.isEmpty || categoriesShown {
+                HStack(spacing: X.chipGap) {
+                    if !folders.isEmpty { folderMenu }
+                    if categoriesShown { categoryMenu }
+                    Spacer(minLength: 0)
+                }
+                .transition(.opacity)
             }
         }
         .animation(.easeOut(duration: 0.18), value: filter)
@@ -189,7 +243,10 @@ struct IdeasFilterRow: View {
         let on = item == filter
         return Button {
             filter = item
-            if item != .x { folder = nil }
+            if item != .x {
+                folder = nil
+                if postFilter.isOn { choose(XPostFilter()) }
+            }
         } label: {
             Group {
                 // X is its mark, as the app of X writes its name.
@@ -204,20 +261,45 @@ struct IdeasFilterRow: View {
             }
             .foregroundStyle(on ? C.text : C.soft)
             .padding(.horizontal, X.chipSide)
-            .phoneMinHeight(X.chipHeight, text: X.chipSize)
-            .background {
-                Capsule().fill(on ? C.hover : .clear)
-                Capsule().strokeBorder(on ? C.lineStrong : C.line, lineWidth: PhoneTheme.Metric.hairline)
-            }
-            // As the Resume pill: a capsule's border is clipped to it.
-            .clipShape(Capsule())
-            .contentShape(Capsule())
-            .tapTarget(height: X.chipHeight)
+            .modifier(XChipFace(on: on))
         }
         .buttonStyle(PhonePlainStyle())
         .accessibilityLabel(item == .x ? "Posts from X" : item.title)
         .accessibilityAddTraits(on ? [.isSelected] : [])
         .accessibilityIdentifier("ideas.filter.\(item.rawValue)")
+    }
+
+    /// Unread, with the count of the host's posts not read: on, the list
+    /// holds only those, and the posts alone show.
+    private var unreadChip: some View {
+        let on = postFilter.unread
+        return Button {
+            var next = postFilter
+            next.unread.toggle()
+            if next.unread { filter = .x }
+            choose(next)
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(unread > 0 ? C.accent : C.faint)
+                    .frame(width: X.unreadChipDot, height: X.unreadChipDot)
+                Text(XMarkWords.unread)
+                    .phoneFont(X.chipSize, on ? .semibold : .medium)
+                if unread > 0 {
+                    Text(verbatim: "\(unread)")
+                        .phoneFont(X.chipSize, .medium)
+                        .foregroundStyle(on ? C.soft : C.mute)
+                }
+            }
+            .foregroundStyle(on ? C.text : C.soft)
+            .padding(.horizontal, X.chipSide - 1)
+            .modifier(XChipFace(on: on))
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel("Unread posts")
+        .accessibilityValue(unread == 1 ? "1 post" : "\(unread) posts")
+        .accessibilityAddTraits(on ? [.isSelected] : [])
+        .accessibilityIdentifier("ideas.unread")
     }
 
     private var chosen: PhoneXFolder? { folders.first { $0.id == folder } }
@@ -243,32 +325,84 @@ struct IdeasFilterRow: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "folder")
-                    .phoneFont(X.chipIcon + 1)
-                Text(verbatim: chosen?.name ?? "All folders")
-                    .phoneFont(X.chipSize, .medium)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .phoneFont(X.chipIcon - 1, .semibold)
-                    .foregroundStyle(C.mute)
-            }
-            .foregroundStyle(chosen == nil ? C.soft : C.text)
-            .padding(.horizontal, X.chipSide - 1)
-            .phoneMinHeight(X.chipHeight, text: X.chipSize)
-            .background {
-                Capsule().fill(chosen == nil ? .clear : C.hover)
-                Capsule().strokeBorder(chosen == nil ? C.line : C.lineStrong, lineWidth: PhoneTheme.Metric.hairline)
-            }
-            .clipShape(Capsule())
-            .contentShape(Capsule())
-            .tapTarget(height: X.chipHeight)
+            menuLabel(icon: "folder", title: chosen?.name ?? "All folders", on: chosen != nil)
         }
         .menuStyle(.button)
         .buttonStyle(PhonePlainStyle())
         .accessibilityLabel("Folder")
         .accessibilityValue(chosen?.name ?? "All folders")
         .accessibilityIdentifier("ideas.folders")
+    }
+
+    /// All categories, then each with its count of posts.
+    private var categoryMenu: some View {
+        let chosen = postFilter.category
+        return Menu {
+            Button {
+                var next = postFilter
+                next.category = ""
+                choose(next)
+            } label: {
+                if chosen.isEmpty { Label(XMarkWords.allCategories, systemImage: "checkmark") } else { Text(XMarkWords.allCategories) }
+            }
+            Divider()
+            ForEach(categories) { item in
+                Button {
+                    var next = postFilter
+                    next.category = item.name
+                    filter = .x
+                    choose(next)
+                } label: {
+                    if XCategoryName.same(item.name, chosen) {
+                        Label("\(item.name)  ·  \(item.count)", systemImage: "checkmark")
+                    } else {
+                        Text(verbatim: "\(item.name)  ·  \(item.count)")
+                    }
+                }
+            }
+        } label: {
+            menuLabel(icon: "tag", title: chosen.isEmpty ? XMarkWords.allCategories : chosen, on: !chosen.isEmpty)
+        }
+        .menuStyle(.button)
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(XMarkWords.category)
+        .accessibilityValue(chosen.isEmpty ? XMarkWords.allCategories : chosen)
+        .accessibilityIdentifier("ideas.categories")
+    }
+
+    /// The face of a menu of the filter: its mark, what it shows, a chevron.
+    private func menuLabel(icon: String, title: String, on: Bool) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .phoneFont(X.chipIcon + 1)
+            Text(verbatim: title)
+                .phoneFont(X.chipSize, .medium)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .phoneFont(X.chipIcon - 1, .semibold)
+                .foregroundStyle(C.mute)
+        }
+        .foregroundStyle(on ? C.text : C.soft)
+        .padding(.horizontal, X.chipSide - 1)
+        .modifier(XChipFace(on: on))
+    }
+}
+
+/// The capsule of a chip or a menu of the filter: filled while it is on.
+private struct XChipFace: ViewModifier {
+    var on: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .phoneMinHeight(X.chipHeight, text: X.chipSize)
+            .background {
+                Capsule().fill(on ? C.hover : .clear)
+                Capsule().strokeBorder(on ? C.lineStrong : C.line, lineWidth: PhoneTheme.Metric.hairline)
+            }
+            // As the Resume pill: a capsule's border is clipped to it.
+            .clipShape(Capsule())
+            .contentShape(Capsule())
+            .tapTarget(height: X.chipHeight)
     }
 }
 

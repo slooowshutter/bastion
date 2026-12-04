@@ -1391,6 +1391,9 @@ pub const X_POST_JSON_MAX_BYTES: usize = 262_144;
 /// The posts of one `list_x_posts` answer, their JSON counted.
 pub const X_POST_LIST_BYTES: usize = 786_432;
 
+/// The owner's category of a post from X, in UTF-8 bytes (CONTRACTS-18.md 11.3).
+pub const X_CATEGORY_MAX_BYTES: usize = 64;
+
 /// One downloaded photo or video (512 MiB); a larger one is `too_large`.
 pub const X_MEDIA_MAX_BYTES: u64 = 536_870_912;
 

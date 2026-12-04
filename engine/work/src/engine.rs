@@ -1291,6 +1291,7 @@ impl Engine {
             Body::ReadXAccount(_) => self.read_x_account().await.map(Outcome::XAccount),
             Body::SyncX(_) => self.sync_x().await.map(Outcome::XSync),
             Body::ListXPosts(list) => self.list_x_posts(list).await.map(Outcome::XPosts),
+            Body::MarkXPost(mark) => self.mark_x_post(mark).await.map(Outcome::XPosts),
             Body::ReadXMedia(read) => self.read_x_media(read).await.map(Outcome::XMediaChunk),
             // Part 18 (CONTRACTS-18.md section 5), card E1802: `builds.rs`.
             Body::StartBuild(start) => self.start_build(start, caller).await.map(Outcome::Ask),
