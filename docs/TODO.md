@@ -11972,7 +11972,8 @@ Asked by the owner on 2 Dec (`notes/2026-12-02-owner-notes-workspace-groups.md`,
 
 `app/variants/v11-groups.ts` (the store) and `v11-sidebar.tsx`. Show link: `?show=sidebar:group-ui&layout=notion`.
 
-- A header "Workspaces" with **Group by** (My groups, Status) and **+** (New group).
+- A header "Workspaces" with **Group by** (My groups, Status, New group).
+- **New workspace** (4 Dec, wg-2): the row under Needs you, as in the Mac app, opens the repositories of the project in front (every project's, by project, under All projects), then Add a repository. A group's **+** (on hover) or its menu's New workspace here does the same, and the workspace lands in that group. It opens at once: a city name, its branch from the base branch, the Setup terminal, an empty chat.
 - Each group: its icon in its color, its name, its count. Its rows: in progress first, then in review with a pull request mark (the status moves onto the row).
 - **Move a workspace:** drag it onto a group, or right-click → Move to group (each group, No group, New group with it).
 - **A group:** ⋯ or right-click → Rename, Icon and color, Move up, Move down, Delete group. Drag a heading to reorder (a line shows where it lands).
