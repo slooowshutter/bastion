@@ -24,6 +24,9 @@ import SwiftUI
 // syncs X when it comes forward, when the app does, and on Refresh, and
 // says in one line what the sync brought. Build it, on a post or an idea,
 // starts an agent on it in a new workspace.
+// Card A1804 (CONTRACTS-18.md 11.4): beside the folder menu, Unread with its
+// count and a Category menu; a post's row has the dot of a post not read
+// and its category, and the post in front its marks (`X/DashboardXMarks.swift`).
 
 extension DashboardPage {
     static let ideas = DashboardPage(id: .ideas, title: "Ideas") { model in AnyView(DashboardIdeasPage(model: model)) }
@@ -162,7 +165,7 @@ private struct DashboardIdeasBody: View {
                     .id(front?.id)
                     .accessibilityIdentifier(DashboardIdeasID.front)
             case .post(let row)?:
-                DashboardXFront(model: model, x: x, media: media, asks: asks, row: row, room: room)
+                DashboardXFront(model: model, ideas: ideas, x: x, media: media, asks: asks, row: row, room: room)
                     .id(front?.id)
             case nil:
                 EmptyView()
@@ -242,7 +245,7 @@ private struct IdeasTop: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
                     kinds(look)
-                    folders(look)
+                    postFilters(look)
                     Spacer(minLength: 12)
                     DashboardIdeasSearch(ideas: ideas, look: look).frame(width: 230)
                     refreshButton
@@ -250,7 +253,7 @@ private struct IdeasTop: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         kinds(look)
-                        folders(look)
+                        postFilters(look)
                         Spacer(minLength: 12)
                         refreshButton
                     }
@@ -264,7 +267,7 @@ private struct IdeasTop: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             kinds(look)
-                            folders(look)
+                            postFilters(look)
                         }
                     }
                     DashboardIdeasSearch(ideas: ideas, look: look)
@@ -284,6 +287,15 @@ private struct IdeasTop: View {
             id: DashboardXID.kind
         ) { ideas.show(kind: $0) }
         .accessibilityLabel("Show")
+    }
+
+    /// The filters of the posts, while the list shows posts: the folder menu, and since card A1804 Unread and the
+    /// Category menu.
+    @ViewBuilder
+    private func postFilters(_ look: DashboardLook) -> some View {
+        folders(look)
+        if ideas.kind != .ideas && x.hasPosts { DashboardXUnreadFilter(ideas: ideas, x: x, look: look) }
+        if ideas.kind != .ideas && (!x.categories.isEmpty || !x.filter.category.isEmpty) { DashboardXCategoryFilter(ideas: ideas, x: x, look: look) }
     }
 
     /// The folders of X, when a host has some, and the list shows posts.
@@ -308,17 +320,7 @@ private struct IdeasTop: View {
                     }
                 }
             } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "folder").font(.system(size: 11, weight: .medium)).foregroundStyle(look.soft)
-                    Text(chosen?.name ?? DashboardIdeasWords.allFolders).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.strong).lineLimit(1)
-                    if let chosen { Text("\(chosen.count)").font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted) }
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(look.muted)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: DashboardMetrics.filterHeight + 4)
-                .background(RoundedRectangle(cornerRadius: DashboardMetrics.filterRadius, style: .continuous).fill(chosen == nil ? look.wash : look.card))
-                .overlay(RoundedRectangle(cornerRadius: DashboardMetrics.filterRadius, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
-                .contentShape(Rectangle())
+                DashboardXFilterChip(look: look, glyph: "folder", title: chosen?.name ?? DashboardIdeasWords.allFolders, count: chosen?.count, isOn: chosen != nil)
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
@@ -385,14 +387,20 @@ private struct IdeasList: View {
                     DashboardHostNotes(notes: notes, look: look).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
                 }
                 ForEach(Array(sections.enumerated()), id: \.element.title) { index, section in
-                    DashboardListHead(title: section.title, count: nil, look: look).padding(.top, index == 0 ? 2 : 8)
+                    // Card A1804. In line with the badges, past the gutter of a post's dot.
+                    DashboardListHead(title: section.title, count: nil, look: look)
+                        .padding(.leading, DashboardXRowMetrics.lead - 10)
+                        .padding(.top, index == 0 ? 2 : 8)
                     ForEach(section.items) { item in
                         switch item {
                         case .idea(let row):
                             IdeaRowView(model: model, ideas: ideas, row: row, isOn: item.id == front).id(row.id)
                         case .post(let row):
-                            DashboardXPostRow(model: model, ideas: ideas, media: media, row: row, folders: x.folderNames(of: row), isOn: item.id == front)
-                                .id(item.id)
+                            DashboardXPostRow(
+                                model: model, ideas: ideas, x: x, media: media, row: row, folders: x.folderNames(of: row), markError: x.markErrors[row.id],
+                                isOn: item.id == front
+                            )
+                            .id(item.id)
                         }
                     }
                 }
@@ -503,7 +511,9 @@ private struct IdeaRowView: View {
                     }
                 }
             }
-            .padding(.horizontal, 10)
+            // Card A1804. The gutter of a post's dot: the badges of ideas and posts line up.
+            .padding(.leading, DashboardXRowMetrics.lead)
+            .padding(.trailing, 10)
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .dashboardRow(look, isOn: isOn, hovering: hovering)
@@ -841,6 +851,8 @@ private struct IdeasEmpty: View {
             } else {
                 switch ideas.kind {
                 case .ideas: ("lightbulb", DashboardIdeasWords.emptyTitle, DashboardIdeasWords.emptyText)
+                case .x where x.filter.unread: ("circle.inset.filled", DashboardXWords.emptyUnreadTitle, DashboardXWords.emptyUnreadText)
+                case .x where !x.filter.category.isEmpty: ("tag", DashboardXWords.emptyCategoryTitle, DashboardXWords.emptyCategoryText)
                 case .x: ("bookmark", DashboardIdeasWords.emptyPostsTitle, x.folderID.isEmpty ? DashboardIdeasWords.emptyPostsText : DashboardIdeasWords.emptyFolderText)
                 case .all: ("lightbulb", DashboardIdeasWords.emptyAllTitle, DashboardIdeasWords.emptyAllText)
                 }

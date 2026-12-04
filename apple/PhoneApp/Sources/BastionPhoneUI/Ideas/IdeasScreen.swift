@@ -10,7 +10,9 @@ import SwiftUI
 // with the first photo of its idea, or the mark and site of its link. Card
 // A1803 (CONTRACTS-18.md 7): the posts bookmarked on X in the same list, the
 // filter All · Ideas · X with the folders, the line of the sync, Build it
-// from a long press, and the Asks page.
+// from a long press, and the Asks page. Card A1805 (CONTRACTS-18.md 11.5):
+// the filters Unread and Category, the unread dot and the category of a
+// post's row, its swipes, and its marks from a long press.
 
 private typealias C = PhoneTheme.Color
 private typealias W = PhoneTheme.Workspaces
@@ -160,6 +162,13 @@ struct IdeasValues: Equatable, Sendable {
     /// The filter and the folder shown first (the pictures).
     var filter = IdeasFilter.all
     var folder: String? = nil
+    // Card A1805 (CONTRACTS-18.md 11.5).
+    /// Every category in use on the host, by name.
+    var categories: [PhoneXCategory] = []
+    /// The posts of the host not read, whatever the filters.
+    var unreadPosts = 0
+    /// What the host filters the posts by.
+    var postFilter = XPostFilter()
 
     var count: Int { sections.reduce(0) { $0 + $1.rows.count } }
     var askCount: Int { asks.reduce(0) { $0 + $1.rows.count } }
@@ -244,6 +253,10 @@ struct IdeasActions: Sendable {
     var openAsk: @MainActor @Sendable (_ askID: String) -> Void = { _ in }
     /// Start of Build it: `start_build` with the ask's ID (CONTRACTS-18.md 5.1).
     var startBuild: @MainActor @Sendable (_ request: BuildRequest, _ askID: String) async throws -> Void = { _, _ in }
+    /// Card A1805: the posts read again with other filters (CONTRACTS-18.md 11.2).
+    var filterPosts: @MainActor @Sendable (XPostFilter) async -> Void = { _ in }
+    /// A mark of a post (11.3): on the row at once, then on the host.
+    var markPost: @MainActor @Sendable (_ postID: String, _ mark: XMark) -> Void = { _, _ in }
 
     static let none = IdeasActions(talk: {}, stop: {}, save: { _ in false }, open: { _ in }, refresh: {})
 }
@@ -262,6 +275,10 @@ struct IdeasScreen: View {
     @State private var building: BuildItSource?
     /// "Started in <project>", for a while after a Build it.
     @State private var started: BuildStartedNote?
+    /// Card A1805: the post whose row is swiped open; one at a time.
+    @State private var swiped: String?
+    /// The post that "New category…" asks a name for.
+    @State private var naming: String?
     @Environment(\.openURL) private var openURL
 
     init(values: IdeasValues, actions: IdeasActions = .none, draft: String = "") {
@@ -269,7 +286,8 @@ struct IdeasScreen: View {
         self.actions = actions
         self.draft = draft
         _page = State(initialValue: values.page)
-        _filter = State(initialValue: values.filter)
+        // The filters of the host are of posts: with one on, the posts alone show.
+        _filter = State(initialValue: values.postFilter.isOn ? .x : values.filter)
         _folder = State(initialValue: values.folder)
     }
 
@@ -290,8 +308,12 @@ struct IdeasScreen: View {
                         IdeaField(draft: draft, save: actions.save, compose: actions.compose)
                             .padding(.horizontal, PhoneTheme.Metric.side)
                             .padding(.top, T.fieldTop)
-                        IdeasFilterRow(filter: $filter, folder: $folder, folders: values.folders)
-                            .padding(.horizontal, PhoneTheme.Metric.side)
+                        IdeasFilterRow(
+                            filter: $filter, folder: $folder, folders: values.folders, postFilter: values.postFilter,
+                            categories: values.categories, unread: values.unreadPosts,
+                            choose: { [actions] next in Task { await actions.filterPosts(next) } }
+                        )
+                        .padding(.horizontal, PhoneTheme.Metric.side)
                             .padding(.top, X.filterTop)
                         if filter != .ideas, let line = values.xLine {
                             XSyncLineView(line: line)
@@ -320,7 +342,11 @@ struct IdeasScreen: View {
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
             .scrollDismissesKeyboard(.interactively)
             .coordinateSpace(name: Self.space)
-            .onPreferenceChange(ListOffsetKey.self) { moved = $0 < -PhoneTheme.Metric.moved }
+            .onPreferenceChange(ListOffsetKey.self) { offset in
+                moved = offset < -PhoneTheme.Metric.moved
+                // A scroll closes the row swiped open, as in Mail.
+                if swiped != nil { swiped = nil }
+            }
             .refreshable { await actions.refresh() }
             .overlay(alignment: .bottom) {
                 if let started {
@@ -349,6 +375,7 @@ struct IdeasScreen: View {
                     BuildStartedNote.show(BuildStartedNote(askID: askID, project: project), in: $started)
                 })
         }
+        .xNewCategoryAlert(postID: $naming) { [actions] postID, name in actions.markPost(postID, .category(name)) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.ideas")
     }
@@ -373,7 +400,7 @@ struct IdeasScreen: View {
         }
         if feed.isEmpty, listNote == nil, !(values.morePosts && filter != .ideas) {
             if filter == .x {
-                Text(folder == nil ? Self.noPosts : Self.noPostsInFolder)
+                Text(Self.noPostsText(folder: folder, filter: values.postFilter))
                     .phoneFont(I.stepSize, lineHeight: I.stepLine)
                     .foregroundStyle(C.mute)
                     .fixedSize(horizontal: false, vertical: true)
@@ -413,16 +440,30 @@ struct IdeasScreen: View {
                 .accessibilityLabel(Self.spoken(row))
                 .accessibilityIdentifier("idea.\(row.id)")
         case .post(let row):
-            Button { actions.openPost(row.id) } label: { XPostRowView(row: row, load: actions.loadPicture) }
-                .buttonStyle(PhoneCardRowStyle(first: first, last: last, inset: Self.badgeInset))
-                .contextMenu {
-                    buildButton(Self.source(row))
-                    Button { XOpen.onX(row.link, openURL: openURL) } label: { Label("Open on X", systemImage: "arrow.up.right") }
-                    ShareLink(item: row.link) { Label("Share", systemImage: "square.and.arrow.up") }
+            XSwipeRow(
+                row: row, first: first, last: last, inset: Self.badgeInset, categories: values.categories, open: $swiped,
+                mark: { [actions] in actions.markPost(row.id, $0) }, newCategory: { [$naming] in $naming.wrappedValue = row.id }
+            ) {
+                Button { actions.openPost(row.id) } label: { XPostRowView(row: row, load: actions.loadPicture) }
+                    .buttonStyle(XCardFaceStyle())
+                    .accessibilityLabel(XPostRowView.spoken(row))
+                    .accessibilityValue(XPostRowView.spokenMarks(row))
+                    .accessibilityHint("Opens the post")
+                    .accessibilityAction(named: XMarkWords.toggle(unread: row.unread)) { actions.markPost(row.id, .read(row.unread)) }
+                    .accessibilityIdentifier("post.\(row.id)")
+            }
+            .contextMenu {
+                Button { actions.markPost(row.id, .read(row.unread)) } label: {
+                    Label(XMarkWords.toggle(unread: row.unread), systemImage: row.unread ? "envelope.open" : "envelope.badge")
                 }
-                .accessibilityLabel(XPostRowView.spoken(row))
-                .accessibilityHint("Opens the post")
-                .accessibilityIdentifier("post.\(row.id)")
+                XCategoryMenu(
+                    current: row.category, categories: values.categories, choose: { [actions] in actions.markPost(row.id, .category($0)) },
+                    new: { [$naming] in $naming.wrappedValue = row.id })
+                Divider()
+                buildButton(Self.source(row))
+                Button { XOpen.onX(row.link, openURL: openURL) } label: { Label("Open on X", systemImage: "arrow.up.right") }
+                ShareLink(item: row.link) { Label("Share", systemImage: "square.and.arrow.up") }
+            }
         }
     }
 
@@ -430,8 +471,17 @@ struct IdeasScreen: View {
         Button { building = source } label: { Label("Build it", systemImage: "hammer") }
     }
 
-    static let noPosts = "Posts you bookmark on X show here, newest first, with their photos and videos."
-    static let noPostsInFolder = "No post of this folder is on your Mac yet."
+    nonisolated static let noPosts = "Posts you bookmark on X show here, newest first, with their photos and videos."
+    nonisolated static let noPostsInFolder = "No post of this folder is on your Mac yet."
+    nonisolated static let noUnreadPosts = "No unread posts."
+    nonisolated static let noPostsInCategory = "No post is in this category yet."
+
+    /// What shows when no post is left by the filters.
+    nonisolated static func noPostsText(folder: String?, filter: XPostFilter) -> String {
+        if filter.unread { return noUnreadPosts }
+        if !filter.category.isEmpty { return noPostsInCategory }
+        return folder == nil ? noPosts : noPostsInFolder
+    }
 
     /// What Build it shows of a post's row.
     nonisolated static func source(_ row: XPostRow) -> BuildItSource {

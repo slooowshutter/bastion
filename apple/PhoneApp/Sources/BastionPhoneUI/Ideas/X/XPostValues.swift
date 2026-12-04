@@ -15,6 +15,10 @@ struct PhoneXPost: Identifiable, Equatable, Sendable {
     var folderIDs: [String]
     /// The media that the host downloaded (`stored`), by key.
     var onHost: Set<String>
+    /// Card A1805 (CONTRACTS-18.md 11.1): when the owner marked it read; 0: not read.
+    var readMs: Int64
+    /// The owner's category; empty: none.
+    var category: String
 
     var id: String { content.id }
 
@@ -25,18 +29,85 @@ struct PhoneXPost: Identifiable, Equatable, Sendable {
         seq = post.seq
         savedMs = post.savedMs
         folderIDs = post.folderIds
-        onHost = Set(post.media.filter { $0.state == "stored" }.map(\.mediaKey))
+        onHost = Self.stored(post)
+        readMs = post.readMs
+        category = post.category
     }
 
-    init(content: XPostContent, seq: Int64, savedMs: Int64, folderIDs: [String] = [], onHost: Set<String> = []) {
+    init(
+        content: XPostContent, seq: Int64, savedMs: Int64, folderIDs: [String] = [], onHost: Set<String> = [], readMs: Int64 = 0,
+        category: String = ""
+    ) {
         self.content = content
         self.seq = seq
         self.savedMs = savedMs
         self.folderIDs = folderIDs
         self.onHost = onHost
+        self.readMs = readMs
+        self.category = category
     }
 
     var saved: Date { Date(timeIntervalSince1970: Double(savedMs) / 1000) }
+
+    var isRead: Bool { readMs > 0 }
+
+    /// The post as the host answered it, with the content read before: the
+    /// JSON of a post never changes (CONTRACTS-18.md 11), only what is kept
+    /// beside it.
+    func taking(_ post: BNXPost) -> PhoneXPost {
+        var next = self
+        next.folderIDs = post.folderIds
+        next.onHost = Self.stored(post)
+        next.readMs = post.readMs
+        next.category = post.category
+        return next
+    }
+
+    /// The post with `mark`, as the host applies it (11.3): a post read
+    /// already keeps its time.
+    func applying(_ mark: XMark, nowMs: Int64) -> PhoneXPost {
+        var next = self
+        switch mark {
+        case .read(let read): next.readMs = read ? (isRead ? readMs : nowMs) : 0
+        case .category(let name): next.category = name
+        }
+        return next
+    }
+
+    private static func stored(_ post: BNXPost) -> Set<String> {
+        Set(post.media.filter { $0.state == "stored" }.map(\.mediaKey))
+    }
+}
+
+/// One mark of the owner's on a post (CONTRACTS-18.md 11.3): read or not, or
+/// a category (empty: none), as `mark_x_post` sends it.
+typealias XMark = BNMarkXPost.OneOf_Mark
+
+/// A category of the owner's, with its posts on the host (CONTRACTS-18.md 11.2).
+struct PhoneXCategory: Identifiable, Equatable, Sendable {
+    var name: String
+    var count: Int
+    /// Its posts not read yet.
+    var unread: Int
+
+    var id: String { name }
+}
+
+/// The filters that the host applies to the list of posts (11.2), sent with
+/// every page.
+struct XPostFilter: Equatable, Sendable {
+    /// Empty: every post; else this category, its case ignored.
+    var category = ""
+    /// Only the posts not read.
+    var unread = false
+
+    var isOn: Bool { unread || !category.isEmpty }
+
+    /// True when the marks of `post` still match the filter: a list read again
+    /// keeps only these from the older pages read before.
+    func keeps(_ post: PhoneXPost) -> Bool {
+        (!unread || !post.isRead) && (category.isEmpty || XCategoryName.same(post.category, category))
+    }
 }
 
 /// A bookmark folder of X, with the count of its posts on the host.
@@ -127,6 +198,12 @@ struct XPostRow: Identifiable, Equatable, Sendable {
     var folders: [String]
     var folderIDs: [String]
     var link: URL
+    /// Card A1805 (CONTRACTS-18.md 11.5): not read yet, with the dot of Mail.
+    var unread = false
+    /// The owner's category, as a small label beside the folders; empty: none.
+    var category = ""
+    /// Why the last mark of the post did not hold, under it.
+    var failure: String? = nil
 
     /// Who wrote it, for a line: "Sam Rivera (@samrivera)".
     var author: String { name.isEmpty ? "@\(username)" : "\(name) (@\(username))" }
@@ -169,6 +246,13 @@ struct XPostValues: Equatable, Sendable {
     var folders: [String]
     /// The date of the quoted post, as a timeline writes it.
     var quotedDate: String
+    /// Card A1805 (CONTRACTS-18.md 11.5): the owner's marks, and the
+    /// categories of the host for its Category menu.
+    var isRead = false
+    var category = ""
+    var categories: [PhoneXCategory] = []
+    /// Why the last mark of the post did not hold.
+    var failure: String? = nil
 
     /// The photos only, for the viewer, with the place of each in `media`.
     var photos: [(place: Int, tile: IdeaPhotoTile)] {

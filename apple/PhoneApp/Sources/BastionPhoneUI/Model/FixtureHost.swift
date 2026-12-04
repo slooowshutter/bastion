@@ -237,6 +237,14 @@ struct FixturePhoto: Sendable {
     var data: Data?
 }
 
+/// Card A1805: the owner's two marks of a post on the fixture host.
+struct FixtureXMarks: Sendable {
+    /// 0: not read.
+    var readMs: Int64 = 0
+    /// Empty: none.
+    var category = ""
+}
+
 /// The state of the fixture host, the same for all its connections.
 actor FixtureWorld {
     /// The epoch of every stream.
@@ -263,6 +271,9 @@ actor FixtureWorld {
     private var xAccount: BNXAccount
     private var syncs = 0
     private var asks: [BNAsk]
+    /// Card A1805: the owner's marks of the sample posts, by post
+    /// (CONTRACTS-18.md 11.1). A post with none is not read and has no category.
+    private var xMarks: [String: FixtureXMarks]
     private var chatsMade = 0
     private var workspacesMade = 0
     private let terminalSample: Result<Data, any Error>
@@ -277,6 +288,7 @@ actor FixtureWorld {
         xNow = now
         xAccount = PhoneXSample.account(now: now)
         asks = FixtureContent.asks(now: now)
+        xMarks = FixtureContent.xMarks(now: now)
         do {
             let content = try FixtureContent.make(now: now)
             base = content.snapshot
@@ -565,12 +577,70 @@ actor FixtureWorld {
     // MARK: Card A1803: posts of X, Build it and Asks
 
     /// `list_x_posts`: the sample posts below `beforeSeq` (0: all), of
-    /// `folderID` when it is set, with the folders and the account.
-    func xPosts(beforeSeq: Int64, folderID: String) -> BNXPosts {
+    /// `folderID` when it is set, with the folders and the account. Card
+    /// A1805: with the owner's marks, of `category` (its case ignored) and
+    /// not read when asked, with the categories and the count of unread posts.
+    func xPosts(beforeSeq: Int64, folderID: String, category: String = "", unread: Bool = false) -> BNXPosts {
         var page = PhoneXSample.page(now: xNow)
-        page.posts = page.posts.filter { (beforeSeq == 0 || $0.seq < beforeSeq) && (folderID.isEmpty || $0.folderIds.contains(folderID)) }
+        let all = page.posts.map(marked)
+        page.posts = all.filter {
+            (beforeSeq == 0 || $0.seq < beforeSeq) && (folderID.isEmpty || $0.folderIds.contains(folderID))
+                && (category.isEmpty || XCategoryName.same($0.category, category)) && (!unread || $0.readMs == 0)
+        }
         page.account = xAccount
+        Self.count(all, into: &page)
         return page
+    }
+
+    /// Card A1805: `mark_x_post` as a host answers it (CONTRACTS-18.md 11.3):
+    /// the post as it is now, the folders, the categories and the count of
+    /// unread posts.
+    func markXPost(_ mark: BNMarkXPost, now: Date) -> Result<BNXPosts, FixtureRefusal> {
+        guard let kind = mark.mark else { return .failure(FixtureRefusal(code: .invalidArgument, message: "Say what to mark.")) }
+        var page = PhoneXSample.page(now: xNow)
+        guard let post = page.posts.first(where: { $0.postID == mark.postID }) else {
+            return .failure(FixtureRefusal(code: .notFound, message: "This post is not on this Mac."))
+        }
+        var marks = xMarks[mark.postID] ?? FixtureXMarks()
+        switch kind {
+        case .read(let read):
+            marks.readMs = read ? (marks.readMs > 0 ? marks.readMs : PhoneIdea.milliseconds(now)) : 0
+        case .category(let name):
+            let name = XCategoryName.trimmed(name)
+            if let problem = XCategoryName.problem(name) { return .failure(FixtureRefusal(code: .invalidArgument, message: problem)) }
+            marks.category = xMarks.values.map(\.category).first { !$0.isEmpty && XCategoryName.same($0, name) } ?? name
+        }
+        xMarks[mark.postID] = marks
+        let all = page.posts.map(marked)
+        page.posts = [marked(post)]
+        page.account = xAccount
+        Self.count(all, into: &page)
+        return .success(page)
+    }
+
+    /// A sample post with its marks.
+    private func marked(_ post: BNXPost) -> BNXPost {
+        var post = post
+        let marks = xMarks[post.postID] ?? FixtureXMarks()
+        post.readMs = marks.readMs
+        post.category = marks.category
+        return post
+    }
+
+    /// Every category of `posts` by name, its case ignored, with its counts;
+    /// and the posts not read.
+    private static func count(_ posts: [BNXPost], into page: inout BNXPosts) {
+        var categories: [String: BNXCategory] = [:]
+        for post in posts where !post.category.isEmpty {
+            let key = post.category.lowercased()
+            var category = categories[key] ?? BNXCategory()
+            if category.name.isEmpty { category.name = post.category }
+            category.count += 1
+            if post.readMs == 0 { category.unread += 1 }
+            categories[key] = category
+        }
+        page.categories = categories.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        page.unread = UInt32(posts.filter { $0.readMs == 0 }.count)
     }
 
     func readXAccount() -> BNXAccount { xAccount }
@@ -752,6 +822,22 @@ enum FixtureContent {
     }
     /// Card A1101: the voice settings of a host that has none stored
     /// (CONTRACTS-11.md 1).
+    /// Card A1805: the owner's marks of the sample posts at `now`, so that
+    /// the list shows both states: four read, four not; three categories.
+    static func xMarks(now: Date) -> [String: FixtureXMarks] {
+        func read(hoursAgo: Double) -> Int64 { PhoneIdea.milliseconds(now.addingTimeInterval(-hoursAgo * 3_600)) }
+        return [
+            "2124171199002345472": FixtureXMarks(category: "To try"),
+            "2124118306529101824": FixtureXMarks(category: "To try"),
+            "2124160442118455296": FixtureXMarks(readMs: read(hoursAgo: 2), category: "Design system"),
+            "2123790123488317440": FixtureXMarks(category: "Design system"),
+            "2123877010265882624": FixtureXMarks(readMs: read(hoursAgo: 20), category: "Reference"),
+            "2123020566781374464": FixtureXMarks(readMs: read(hoursAgo: 40)),
+            "2123500000000000016": FixtureXMarks(readMs: read(hoursAgo: 70)),
+            "2123300000000000007": FixtureXMarks(category: "Reference"),
+        ]
+    }
+
     /// Card A1803: the sample asks, on the projects and workspaces of the fixture.
     static func asks(now: Date) -> [BNAsk] {
         let spaces = ["w-review": "ws-ide", "w-leagues": "ws-tie", "w-pair": "ws-voice"]
@@ -1409,7 +1495,15 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + told(change)
         // Card A1803 (CONTRACTS-18.md 4, 5).
         case .listXPosts(let list):
-            reply.commandResult.xPosts = await world.xPosts(beforeSeq: list.beforeSeq, folderID: list.folderID)
+            reply.commandResult.xPosts = await world.xPosts(
+                beforeSeq: list.beforeSeq, folderID: list.folderID, category: list.category, unread: list.unread)
+            return [.message(reply)]
+        // Card A1805 (CONTRACTS-18.md 11.3).
+        case .markXPost(let mark):
+            switch await world.markXPost(mark, now: Date()) {
+            case .success(let posts): reply.commandResult.xPosts = posts
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
             return [.message(reply)]
         case .readXAccount:
             reply.commandResult.xAccount = await world.readXAccount()

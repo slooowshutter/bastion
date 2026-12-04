@@ -13,13 +13,17 @@ import BastionKit
 // find nothing new. Five asks show each state: two started from a post and an
 // idea, one started long ago, one starting, one failed. Build it adds an ask,
 // starting. The other host of the fixture is not signed in.
+// Card A1804 (CONTRACTS-18.md 11): three of the older posts are read, and
+// four are filed in three categories; the two that the sync brings are not
+// read and have none. It marks a post as the engine does, and lists with
+// the filters Unread and a category.
 
 @MainActor
 final class DashboardXSampleHost {
     /// The host that keeps the posts and the asks.
     let hostID: String
-    /// Every post, newest first; the first sync brings the first `waiting` ones.
-    let posts: [BNXPost]
+    /// Every post, newest first; the first sync brings the first `waiting` ones. Card A1804: their marks change.
+    private(set) var posts: [BNXPost]
     private(set) var waiting: Int
     let folders: [(id: String, name: String)]
     private(set) var asks: [BNAsk]
@@ -70,15 +74,37 @@ final class DashboardXSampleHost {
             var page = BNXPosts()
             page.account = account(onHost: hostID)
             guard mine else { return .success(.xPosts(page)) }
-            let held = Array(posts.dropFirst(waiting))
-            page.posts = held.filter { (list.beforeSeq == 0 || $0.seq < list.beforeSeq) && (list.folderID.isEmpty || $0.folderIds.contains(list.folderID)) }
-            page.folders = folders.map { folder in
-                var out = BNXFolder()
-                out.folderID = folder.id
-                out.name = folder.name
-                out.count = UInt32(held.filter { $0.folderIds.contains(folder.id) }.count)
-                return out
+            var filter = DashboardXFilter()
+            filter.category = list.category
+            filter.unread = list.unread
+            page.posts = held.filter {
+                (list.beforeSeq == 0 || $0.seq < list.beforeSeq) && (list.folderID.isEmpty || $0.folderIds.contains(list.folderID)) && filter.keeps($0)
             }
+            fillCounts(&page)
+            return .success(.xPosts(page))
+        case .markXPost(let mark):
+            // Card A1804. As an engine marks a post (CONTRACTS-18.md 11.3).
+            guard mine, let index = held.firstIndex(where: { $0.postID == mark.postID }) else {
+                return .failure(DashboardCommandFailure("This post is not on this Mac."))
+            }
+            switch mark.mark {
+            case .read(let read)?:
+                if !read {
+                    posts[index].readMs = 0
+                } else if posts[index].readMs == 0 {
+                    posts[index].readMs = nowMs
+                }
+            case .category(let typed)?:
+                let name = DashboardX.trimmed(typed)
+                if let refusal = DashboardXWords.refusal(name) { return .failure(DashboardCommandFailure(refusal)) }
+                posts[index].category = DashboardX.category(name, among: categories().map(\.name))
+            case nil:
+                return .failure(DashboardCommandFailure("Say what to mark."))
+            }
+            var page = BNXPosts()
+            page.posts = [posts[index]]
+            page.account = account(onHost: hostID)
+            fillCounts(&page)
             return .success(.xPosts(page))
         case .readXMedia(let read):
             let key = read.preview ? "\(read.mediaKey)-preview" : read.mediaKey
@@ -128,6 +154,42 @@ final class DashboardXSampleHost {
         }
     }
 
+    /// The posts the host holds: the ones the first sync brings wait until it runs.
+    private var held: ArraySlice<BNXPost> { posts.dropFirst(waiting) }
+
+    /// What every answer of `x_posts` says of the whole host: its folders, its categories, its posts not read.
+    private func fillCounts(_ page: inout BNXPosts) {
+        page.folders = folders.map { folder in
+            var out = BNXFolder()
+            out.folderID = folder.id
+            out.name = folder.name
+            out.count = UInt32(held.filter { $0.folderIds.contains(folder.id) }.count)
+            return out
+        }
+        page.categories = categories()
+        page.unread = UInt32(held.filter { $0.readMs == 0 }.count)
+    }
+
+    /// Every category in use, by name with its case ignored (the newest post's spelling), with its posts and its posts
+    /// not read.
+    private func categories() -> [BNXCategory] {
+        var out: [BNXCategory] = []
+        for post in held where !post.category.isEmpty {
+            let unread: UInt32 = post.readMs == 0 ? 1 : 0
+            if let index = out.firstIndex(where: { $0.name.caseInsensitiveCompare(post.category) == .orderedSame }) {
+                out[index].count += 1
+                out[index].unread += unread
+            } else {
+                var category = BNXCategory()
+                category.name = post.category
+                category.count = 1
+                category.unread = unread
+                out.append(category)
+            }
+        }
+        return out.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
     /// The title of a post as an engine makes it (CONTRACTS-18.md 5.3): "@username: " and its first 60 characters, cut
     /// at a word.
     static func title(of post: BNXPost) -> String {
@@ -146,15 +208,16 @@ final class DashboardXSampleHost {
         let minute: Int64 = 60_000
         let hour = 60 * minute
         let folders = [("1590000000000000001", "Agent workflows"), ("1590000000000000002", "Design"), ("1590000000000000003", "Ship it")]
-        // Newest bookmark first: when it was saved, and its folders.
-        let saved: [(json: String, ago: Int64, folders: [Int])] = [
-            (XFixtures.quotePostOldNames, 47 * minute, [1]),
-            (XFixtures.text, hour + 52 * minute, [0]),
-            (XFixtures.onePhoto, 4 * hour + 5 * minute, [1]),
-            (XFixtures.fourPhotos, 6 * hour + 30 * minute, [1]),
-            (XFixtures.video, 15 * hour + 13 * minute, [0, 2]),
-            (XFixtures.gif, 17 * hour + 21 * minute, [2]),
-            (XFixtures.longPost, 20 * hour + 3 * minute, [0]),
+        // Newest bookmark first: when it was saved, its folders, and the owner's marks (card A1804): read how long
+        // after it was saved, and its category.
+        let saved: [(json: String, ago: Int64, folders: [Int], readAfter: Int64?, category: String)] = [
+            (XFixtures.quotePostOldNames, 47 * minute, [1], nil, ""),
+            (XFixtures.text, hour + 52 * minute, [0], nil, ""),
+            (XFixtures.onePhoto, 4 * hour + 5 * minute, [1], 25 * minute, "Design system"),
+            (XFixtures.fourPhotos, 6 * hour + 30 * minute, [1], nil, "Fitfight"),
+            (XFixtures.video, 15 * hour + 13 * minute, [0, 2], 2 * hour, "To try"),
+            (XFixtures.gif, 17 * hour + 21 * minute, [2], 3 * hour, ""),
+            (XFixtures.longPost, 20 * hour + 3 * minute, [0], nil, "To try"),
         ]
         let posts = saved.enumerated().compactMap { index, item -> BNXPost? in
             let json = redated(item.json)
@@ -165,6 +228,8 @@ final class DashboardXSampleHost {
             post.savedMs = now - item.ago
             post.seq = Int64(saved.count - index)
             post.folderIds = item.folders.map { folders[$0].0 }
+            post.readMs = item.readAfter.map { post.savedMs + $0 } ?? 0
+            post.category = item.category
             post.media = content.media.map { medium in
                 var stored = BNXMedia()
                 stored.mediaKey = medium.key

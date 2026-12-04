@@ -3,7 +3,8 @@ import BastionKit
 
 // Card A1803 (CONTRACTS-18.md 7). The values of the screens, from the posts,
 // the asks and the work of the ideas host: the same functions for the store
-// and for the pictures.
+// and for the pictures. Card A1805 (11.5): the owner's marks, the filters
+// and the categories.
 
 /// The tile of a picture at a size, as the screen has it.
 typealias XTile = (_ id: String, _ width: Int, _ height: Int, _ size: PhotoSize) -> IdeaPhotoTile
@@ -14,8 +15,11 @@ func xPlainTile(_ id: String, _ width: Int, _ height: Int, _: PhotoSize) -> Idea
 }
 
 extension XPostRow {
-    /// The row of `post` at `now`, with its pictures from `tile`.
-    static func of(_ post: PhoneXPost, folders: [PhoneXFolder], now: Date, calendar: Calendar = .current, tile: XTile = xPlainTile) -> XPostRow {
+    /// The row of `post` at `now`, with its pictures from `tile`, and why
+    /// its last mark did not hold.
+    static func of(
+        _ post: PhoneXPost, folders: [PhoneXFolder], now: Date, calendar: Calendar = .current, tile: XTile = xPlainTile, failure: String? = nil
+    ) -> XPostRow {
         let content = post.content
         let first = content.media.first ?? content.quoted?.media.first
         let names = Dictionary(folders.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
@@ -26,14 +30,17 @@ extension XPostRow {
             avatar: content.avatarURL.map { tile(XPictureID.avatar($0), 400, 400, .thumb) },
             thumb: first.map { tile(XPictureID.shown($0), $0.width, $0.height, .thumb) }, thumbKind: first?.kind,
             mediaCount: content.media.count, quoting: content.quoted.map { "Quoting @\($0.username)" },
-            folders: post.folderIDs.compactMap { names[$0] }, folderIDs: post.folderIDs, link: content.link)
+            folders: post.folderIDs.compactMap { names[$0] }, folderIDs: post.folderIDs, link: content.link, unread: !post.isRead,
+            category: post.category, failure: failure)
     }
 }
 
 extension XPostValues {
-    /// The screen of `post` at `now`.
+    /// The screen of `post` at `now`, with the categories of the host for
+    /// its Category menu, and why its last mark did not hold.
     static func of(
-        _ post: PhoneXPost, folders: [PhoneXFolder], now: Date, calendar: Calendar = .current, tile: XTile = xPlainTile
+        _ post: PhoneXPost, folders: [PhoneXFolder], now: Date, calendar: Calendar = .current, tile: XTile = xPlainTile,
+        categories: [PhoneXCategory] = [], failure: String? = nil
     ) -> XPostValues {
         let content = post.content
         let names = Dictionary(folders.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
@@ -45,7 +52,8 @@ extension XPostValues {
             quotedAvatar: content.quoted?.avatarURL.map { tile(XPictureID.avatar($0), 400, 400, .thumb) },
             quotedMedia: tiles(content.quoted?.media ?? []), posted: XFormat.posted(content.createdAt, calendar: calendar),
             saved: "Saved " + IdeaValues.date(post.saved, now: now, calendar: calendar),
-            folders: post.folderIDs.compactMap { names[$0] }, quotedDate: XFormat.date(content.quoted?.createdAt, now: now, calendar: calendar))
+            folders: post.folderIDs.compactMap { names[$0] }, quotedDate: XFormat.date(content.quoted?.createdAt, now: now, calendar: calendar),
+            isRead: post.isRead, category: post.category, categories: categories, failure: failure)
     }
 }
 
@@ -112,17 +120,22 @@ extension XStore {
 
     /// The screen of one listed post, or nil when the list has it no more.
     func values(ofPost postID: String, now: Date) -> XPostValues? {
-        post(postID).map { XPostValues.of($0, folders: folders, now: now, tile: cachedTile) }
+        post(postID).map {
+            XPostValues.of($0, folders: folders, now: now, tile: cachedTile, categories: categories, failure: markFailures[postID])
+        }
     }
 
     /// Puts the posts, the folders, the line of the sync, the asks and the
     /// choices of Build it into the values of the Ideas tab.
     func fill(_ values: inout IdeasValues, now: Date) {
         let tile = cachedTile
-        values.posts = posts.map { XPostRow.of($0, folders: folders, now: now, tile: tile) }
+        values.posts = posts.map { XPostRow.of($0, folders: folders, now: now, tile: tile, failure: markFailures[$0.id]) }
         values.morePosts = more
         values.moreFailure = moreFailure
         values.folders = folders
+        values.categories = categories
+        values.unreadPosts = unread
+        values.postFilter = filter
         values.postCount = Int(account?.postCount ?? 0)
         values.xLine = line
         values.postsNote = olderHost ? nil : IdeasScreen.note(list: list, hostReady: host.isReady(), hostName: host.name())
@@ -144,6 +157,8 @@ extension XStore {
         actions.morePosts = { [self] in await loadMore() }
         actions.refreshAsks = { [self] in await refreshAsks() }
         actions.startBuild = { [self] request, askID in try await startBuild(request, askID: askID) }
+        actions.filterPosts = { [self] in await setFilter($0) }
+        actions.markPost = { [self] postID, mark in Task { await self.mark(postID, mark) } }
     }
 
     /// What the screen of a post does on this store.
@@ -151,6 +166,7 @@ extension XStore {
         XPostActions(
             back: back, load: { [self] id, size in await pictures.load(id, size) }, videoFile: { [self] in try await videoFile($0) },
             startBuild: { [self] request, askID in try await startBuild(request, askID: askID) }, showAsks: showAsks,
-            fullTile: { [self] tile in self.tile(tile.id, width: tile.width, height: tile.height, .full) })
+            fullTile: { [self] tile in self.tile(tile.id, width: tile.width, height: tile.height, .full) },
+            mark: { [self] postID, mark in Task { await self.mark(postID, mark) } })
     }
 }
