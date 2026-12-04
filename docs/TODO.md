@@ -11231,6 +11231,57 @@ The choice is mostly the idea and the features, not a better model: the same mod
 
 112.2 built and deployed on 1 Dec (commit c7da624e on the 14, branch `seoul/google-neon-grok-pi`): `agy` 1.5.21 installed on the 14, Antigravity the fourth built-in agent, "Log in…" types `agy acp --login`, `bastion chat new --agent`. Checked live on the 14 with no login: the handshake answers ACP 1 with resume and pictures, and a chat says "Antigravity is not logged in." with its Log in button. Still to check once the owner is logged in: a turn, the model and effort lists, approvals, interrupt, resume, the hub. The rest is idea only, not in PLAN.md. 112 points at 1, 4, 20, 22, 103 and CONTRACTS-5.md 3, 7, 13, 14, 15 and 18. 107 to 111 are held by other workspaces, so it took 112.
 
+## 116. Groups of workspaces: the owner's own themes (UI, Voice, Engine…) in the Sidebar, across every project (2 Dec)
+
+Asked by the owner on 2 Dec (`notes/2026-12-02-owner-notes-workspace-groups.md`, wg-1):
+
+> we need to be able to group workspaces by themes/action/department/part of the system like if we re doing ui stuff we put in there if we're doing thigns connected we can make them in a group etc...
+
+**Today.** The Sidebar groups workspaces only by status (In progress, In review, Done, Archived; part 22, `SidebarGroups.swift`). Rows of many projects mix, and nothing says which ones belong together.
+
+### 116.1 What the best do
+
+| App | How | Taken |
+|---|---|---|
+| Slack | Custom sidebar sections: right-click a channel → Move to, drag between sections, a section menu (rename, delete), the rest in a default section | Right-click Move to, drag, the group menu, "No group" for the rest |
+| Conductor | Custom sections beside Pinned and the status groups | Groups across repositories |
+| Linear | "Group by" in Display: status, project, label… | The Group by switch: My groups or Status |
+| Notion | A page icon in one of nine colors | A group's icon and color, the same picker as a project's icon |
+
+### 116.2 Designed (testing-ui, 2 Dec)
+
+`app/variants/v11-groups.ts` (the store) and `v11-sidebar.tsx`. Show link: `?show=sidebar:group-ui&layout=notion`.
+
+- A header "Workspaces" with **Group by** (My groups, Status) and **+** (New group).
+- Each group: its icon in its color, its name, its count. Its rows: in progress first, then in review with a pull request mark (the status moves onto the row).
+- **Move a workspace:** drag it onto a group, or right-click → Move to group (each group, No group, New group with it).
+- **A group:** ⋯ or right-click → Rename, Icon and color, Move up, Move down, Delete group. Drag a heading to reorder (a line shows where it lands).
+- **New group:** named in place; Escape or an empty name takes it away again. An empty group says "Drag a workspace here".
+- **Delete:** its workspaces go to No group; an Undo note stays 7 seconds.
+- **No group** holds the rest, after the groups. **Done** stays one folded group at the end, whatever the theme.
+
+### 116.3 Decisions (default in brackets)
+
+1. A workspace is in one group, or none: a folder, not tags. [One]
+2. Groups belong to the host and cross every project and both organizations. [Yes]
+3. Group by stays a switch: My groups or Status. [My groups]
+4. Done and Archived leave their group's list and go to the end; Restore brings a workspace back into its group. [Yes]
+5. Placing by itself: after a new workspace's first message, a small model (Haiku 5.5) picks the group from the groups' names, with Undo on the row. [Later, after the owner uses the manual groups for a week]
+6. The iPhone shows the same groups in Workspaces; a long press → Move to group. [In the same part]
+
+### 116.4 Build in the app (a part, its number claimed at the go)
+
+All of it on the host (the 14); the apps only mirror it.
+
+| Card | Where | What |
+|---|---|---|
+| Engine | `engine/store`, a migration that only adds | Table `workspace_groups` (id, name, glyph, color, position, created), column `workspaces.group_id` (empty: no group). Removing a group empties the column of its workspaces in the same transaction |
+| Protocol | `proto/` | `WorkspaceGroup`; commands upsert, remove, reorder, set a workspace's group; `CreateWorkspace.group_id`; the groups in the start state and an event on each change |
+| Mac | `SidebarView`, `SidebarGroups`, `SidebarRows` | 116.2 as drawn, the Group by choice in the app's defaults (a look setting, as the folds) |
+| iPhone | the Workspaces list | Sections by group, a long press → Move to group |
+
+Size: four cards, about one day with the gate. Not started.
+
 ## 108. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
