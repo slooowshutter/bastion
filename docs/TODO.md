@@ -7473,7 +7473,7 @@ None of these is decided.
 
 ### 63.6 Status
 
-Built on 25 and 26 Nov as part 18 (`CONTRACTS-18.md`), as decided in 63.8: the Vault, bookmarks from X read one at a time, folders and media, ideas and posts in one list on the Mac and the iPhone, Build it, and Asks. Not yet tried against a real X account. A first design of the page, with made-up posts, is in testing-ui: the Bookmarks page of the Dashboard, `testing-ui/app/dashboard/pages/bookmarks.tsx` (23 Nov).
+Built on 25 and 26 Nov as part 18 (`CONTRACTS-18.md`), as decided in 63.8: the Vault, bookmarks from X read one at a time, folders and media, ideas and posts in one list on the Mac and the iPhone, Build it, and Asks. Not yet tried against a real X account. A first design of the page, with made-up posts, is in testing-ui: the Bookmarks page of the Dashboard, `testing-ui/app/dashboard/pages/bookmarks.tsx` (23 Nov). On 4 Dec, 115 proposed to put X behind a switch in Settings, Extra features.
 
 ### 63.7 Asked again by voice, 22 Nov: each bookmark is a thing to build
 
@@ -11822,6 +11822,74 @@ A stand-in for the engine, about 120 lines of Node in `/tmp/q114` (not in the re
 
 Idea only, not started. Not in PLAN.md. Its hard parts were tried on 2 Dec, outside the repo (114.12).
 
+## 115. Extra features: one page in Settings that turns on the features not everyone needs, X first (4 Dec)
+
+Asked by the owner on 4 Dec, in a chat, in his words (typing errors fixed):
+
+> We should have an "Extra feature" page, and then put stuff like Twitter in it, you know, in the settings. And then we can be feature man and throw a bunch of stuff there.
+
+**The problem.** Bastion grows one feature at a time, and some of them matter to only some people. X is the first: its posts in Ideas, its sync and its row in the Vault show for everyone, even with no X account. Each new idea in this list adds more. With no place for them, each one either loads the main screens or is never built.
+
+**The idea.** One page in Settings, "Extra features". Each extra feature is one row with a switch. Off: its screens, tabs, filters, badges and background work are gone from the Mac and the iPhone. On: they are back, with their data. So a new feature ships fast, behind its row, and the app stays light for anyone who does not want it.
+
+### 115.1 What the best do, and what we take
+
+From memory, not read again on 4 Dec.
+
+| Who | What they do | What we take |
+|---|---|---|
+| GitHub, a repository's settings | A "Features" block of checkboxes: Wikis, Issues, Discussions, Projects. Off hides the tab; the data stays | The model: one switch hides the whole feature and keeps its data |
+| Linear, workspace settings | A "Features" group: each optional feature has its own page with an on switch and its settings | A line of text for each feature, and a link to its own settings |
+| Chrome, `chrome://flags` | A long list of unfinished features, with a warning | Nothing: an extra feature is finished, just not for everyone |
+
+### 115.2 The page
+
+| Part | Content |
+|---|---|
+| Place | The Settings sidebar, last in the group of Projects, Agents, Vault, Voice, Machines, Files and logs, Network |
+| A row | The feature's name, one line on what it does, the switch, and what it still needs to work. For X: "Add a Client ID in the Vault, then Sign in with X", with a button that opens the X row of the Vault |
+| Search | The Settings search finds each row by its name and its line |
+| Settings of a feature | Stay on the feature's own page (X in the Vault). This page has only the switches |
+
+### 115.3 What off means
+
+1. The feature's screens, tabs, filters and badges are hidden on the Mac and the iPhone.
+2. Its background work stops: no call to an outside service, no sync.
+3. Its data stays on the host, untouched. Turned on again, everything is where it was.
+4. Its key stays in the Vault, which shows "Used by X bookmarks (off)".
+5. The switch lives in the engine, one value for each host, so the Mac and the iPhone always show the same thing.
+
+### 115.4 The first rows
+
+| Feature | What the switch hides | Built | Proposed |
+|---|---|---|---|
+| X bookmarks (63, part 18) | The X filter and the posts in Ideas (Mac and iPhone), the bookmark sync, the X row of the Vault | Yes | A row. On where an X login exists, off on a new install |
+| Talk, the voice agent (73, part 23) | The Talks page of the Dashboard, the Voice page of Settings | Yes | Not a row: the owner uses it every day |
+| Dictation (part 28) | The mic on every composer | Yes | Not a row: one small button, no outside service unless used |
+
+Then the ideas of this list that only some people need, each built as a row from its first card: for example Grok Bot on X (43), the runner of Dillon Mulroy's post (53), Franprix images on a grocery suggestion (64), the iOS Simulator streamed (76). Tier 4 of the ranking at the top of this file ("Extras") is the list to pick from.
+
+### 115.5 The rule for a new feature
+
+A feature that not every user needs is built behind a row of this page from its first card: its name, its line, its switch, and the list of what the switch hides. Its card says "behind Extra features". A feature that every user ends up needing moves out of the page and loses its switch.
+
+### 115.6 Left out, and why
+
+- A switch for each device: one for each host is enough, and keeps the Mac and the iPhone the same.
+- Remote flags, a slow rollout, A/B tests: one owner, one host. They come back if Bastion has many users.
+- A store of features that other people write: that is 94 (make your own screen).
+- "Labs" or "Beta" as the name: an extra feature is not unfinished.
+
+### 115.7 Open questions, each with a proposal
+
+1. **The name.** "Extra features" (the owner's word), "Extras" or "Features"? Proposed: "Extra features".
+2. **A new install.** Every row off? Proposed: yes, and the last step of onboarding shows the page once.
+3. **Delete the data of a feature that stays off?** Proposed: never by itself. A "Delete its data" button on the row, with a confirmation.
+
+### 115.8 Status
+
+Idea only, not started. Not in PLAN.md.
+
 ## 109. Artifacts that use a key of the Vault: a page can call OpenRouter for an app demo, and the key never enters the page (30 Nov)
 
 Asked by the owner on 30 Nov, in a chat (note vr-2 in `notes/2026-11-30-owner-notes-voice-router.md`), in the owner's words:
@@ -11927,3 +11995,4 @@ It points at 94 (the small library and the sandbox of a page), 103 (profiles, an
 - Idea added 2 Dec, from the owner's three messages of the night of 1 to 2 Dec, idea only and not started: 114, a queue for each machine (browsers, test runs and builds wait for a slot, fairly across workspaces, with Normal, Low and Paused for each workspace), a log of every wait and run, the background agents made useful, and a wall of live agents like a guard with ten cameras, with the files that each one reads, writes and downloads. Not in PLAN.md. 113 is held by two workspaces (agent-loops-and-graphs, west-monroe), not merged, so it took 114. 114 points at 16, 17, 17.2, 17.6, 41, 41.5, 41.6, 41.7, 41.8, 42, 42.4, 42.4.1, 42.4.2, 42.5, 42.8, 78, 78.1, 78.3, 78.4, 78.5, 78.6, 78.8, 80 and 93. One sentence in 42.4.1 and one in 78.4 point at 114. "Still to do for this list" stays at 108. The same day, 114.12 tried its hard parts outside the repo (the pool with an unchanged script, the queue, the live picture of a headless page, a hook that rewrites a command, the background band), and 114.13 gave the order to build it.
 - Idea added 30 Nov, by voice, idea only and not started: 100.16 to 100.24, the map that teaches you your own app: zoom levels from the screen down to the file and line, in layers that can turn in 3D; the why of each part from the repo's notes, PRs and history, with where each answer comes from; each PR on the map before and after, with claims checked against the diff by another agent; the database on the map, with the rows a change updates, how a new column gets filled, and a flag for a duplicate column. Subsections of 100, so no new number: 107 and 108 are held by another workspace (auckland-v2). The owner's words are in `notes/2026-11-30-owner-notes-codebase-map.md`, cm-1 to cm-13. Thirty web prototypes on a made-up codebase, on Bastion and on BlendAI were built and then deleted (100.21, 100.23). Postponed by the owner on 2 Dec (100.24). Not in PLAN.md. 100.16 to 100.22 point at 8, 12, 13.4, 33.1, 44, 49 B1, 72.5, 72.9, 82.6, 82.7 and part 13. One sentence in 8, 12, 72.5 and 82.6 points at them.
 - Idea added 30 Nov, with a demo in testing-ui and no engine change: 109, artifacts that use a key of the Vault by its name: the page calls `bastion.api`, the owner allows it once with a cap in dollars for each day, the engine adds the key and calls only the key's host, and the page never sees the key; five ways to show it in testing-ui (Info bar, Sheet, Inspector, Pill, Address bar). Not in PLAN.md. 107 and 108 are held by the workspace `jarvis-voice-control-app` (Jarvis on the Mac, and this list), not merged yet, so it took 109. 109 points at 94, 103 and CONTRACTS-18.md sections 2 and 6.1.
+- Idea added 4 Dec, from the owner's chat message, idea only and not started: 115, Extra features: one page in Settings with a switch for each feature that not everyone needs. Off hides its screens on the Mac and the iPhone and stops its background work; its data stays on the host. X bookmarks is the first row; Talk and dictation stay core. Every such feature after it is built behind a row from its first card. Not in PLAN.md. 115 was free in every workspace and branch on 4 Dec; 116 is held by `tacoma` and `workspace-grouping`. 115 points at 43, 53, 63, 64, 73, 76, 94, part 18 (`CONTRACTS-18.md`), part 23 and part 28. One sentence in 63.6 points at 115. "Still to do for this list" stays at 108.
