@@ -31,6 +31,7 @@ import {
     Ellipsis,
     FileText,
     Flame,
+    FolderPlus,
     Gamepad2,
     Gauge,
     GitPullRequest,
@@ -135,6 +136,12 @@ const subscribeIcons = (listener: () => void) => {
     iconListeners.add(listener);
     return () => iconListeners.delete(listener);
 };
+/** The same icon, read once, for a menu built on a click. */
+function projectLook(repo: string): { Icon: LucideIcon; color: string } {
+    const pick = readPicks()[repo] ?? defaultIcons[repo];
+    return { Icon: pick ? (iconGlyphs[pick.glyph] ?? FileText) : FileText, color: pick?.color ?? p.soft };
+}
+
 /** The icon of a project: the owner's pick, else its own. `picked` says whether the owner chose it. */
 export function useProjectIcon(repo: string): { Icon: LucideIcon; glyph: string; color: string; picked: boolean } {
     const all = useSyncExternalStore(subscribeIcons, readPicks, () => noPicks);
@@ -187,11 +194,14 @@ function MacInitial({ host }: { host: HostId }) {
     );
 }
 
-function NavRow({ icon: Icon, label, active, onClick, children }: { icon: LucideIcon; label: string; active: boolean; onClick: () => void; children?: React.ReactNode }) {
+function NavRow({ icon: Icon, label, active, onClick, menu, demo, children }: { icon: LucideIcon; label: string; active: boolean; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void; menu?: boolean; demo?: string; children?: React.ReactNode }) {
     return (
         <button
             type="button"
             onClick={onClick}
+            aria-haspopup={menu ? "menu" : undefined}
+            onPointerDown={menu ? (event) => event.stopPropagation() : undefined}
+            data-demo={demo}
             aria-current={active ? "page" : undefined}
             className={`flex h-[30px] w-full items-center gap-2 rounded-lg px-2 text-left text-[13.5px] font-medium transition-colors duration-150 ${active ? "bg-[var(--press)]" : "hover:bg-[var(--tint)]"}`}
             style={{ color: active ? p.text : p.soft }}
@@ -473,10 +483,12 @@ function Heading(props: {
     leave: () => void;
     icon?: { Icon: LucideIcon; color: string };
     menu?: (at: Point) => void;
+    /** "+": a new workspace in this group. */
+    add?: (at: Point) => void;
     rename?: { commit: (name: string) => void; cancel: () => void };
     drag?: { start: () => void; end: () => void };
 }) {
-    const { label, count, open, fold, leave, icon, menu, rename, drag } = props;
+    const { label, count, open, fold, leave, icon, menu, add, rename, drag } = props;
     const settled = useRef(false);
     const Glyph = icon?.Icon;
     if (rename) {
@@ -538,7 +550,7 @@ function Heading(props: {
                 }
                 onDragEnd={drag?.end}
                 title={drag ? `${label}: click to fold, drag to reorder, right-click for options` : undefined}
-                className={`group relative flex h-[26px] w-full items-center gap-1.5 rounded-md px-2 text-left text-[12px] font-medium transition-colors duration-150 hover:bg-[var(--tint)] hover:text-[var(--soft)] ${menu ? "pr-8" : ""}`}
+                className={`group relative flex h-[26px] w-full items-center gap-1.5 rounded-md px-2 text-left text-[12px] font-medium transition-colors duration-150 hover:bg-[var(--tint)] hover:text-[var(--soft)] ${menu && add ? "pr-14" : menu || add ? "pr-8" : ""}`}
                 style={{ color: p.mute }}
             >
                 {Glyph ? <Glyph size={14} strokeWidth={stroke} className="shrink-0" style={{ color: icon?.color }} aria-hidden /> : null}
@@ -548,23 +560,36 @@ function Heading(props: {
                 </span>
                 <ChevronDown size={13} strokeWidth={2} className={`shrink-0 transition-[transform,opacity] duration-150 ${open ? "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" : "-rotate-90"}`} />
             </button>
-            {menu ? (
-                <button
-                    type="button"
-                    aria-label={`Options of ${label}`}
-                    title="Rename, icon and color, order, delete"
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                        const box = event.currentTarget.getBoundingClientRect();
-                        menu({ x: box.left, y: box.bottom + 4 });
-                    }}
-                    className="absolute right-1 top-1/2 flex size-[22px] -translate-y-1/2 items-center justify-center rounded-md opacity-0 transition-[opacity,background-color] duration-150 hover:bg-[var(--press)] focus-visible:opacity-100 group-hover/heading:opacity-100"
-                    style={{ color: p.soft }}
-                >
-                    <Ellipsis size={15} strokeWidth={stroke} aria-hidden />
-                </button>
+            {menu || add ? (
+                <span className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/heading:opacity-100">
+                    {add ? (
+                        <HeadingTool label={`New workspace in ${label}`} icon={Plus} onClick={add} />
+                    ) : null}
+                    {menu ? <HeadingTool label={`Options of ${label}`} title="Rename, icon and color, order, delete" icon={Ellipsis} onClick={menu} /> : null}
+                </span>
             ) : null}
         </div>
+    );
+}
+
+/** A small button on a heading's right, shown on hover: "+" and "⋯". Opens its menu under itself. */
+function HeadingTool({ label, title, icon: Icon, onClick }: { label: string; title?: string; icon: LucideIcon; onClick: (at: Point) => void }) {
+    return (
+        <button
+            type="button"
+            aria-label={label}
+            title={title ?? label}
+            aria-haspopup="menu"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+                const box = event.currentTarget.getBoundingClientRect();
+                onClick({ x: box.left, y: box.bottom + 4 });
+            }}
+            className="flex size-[22px] items-center justify-center rounded-md transition-colors duration-150 hover:bg-[var(--press)] hover:text-[var(--text)]"
+            style={{ color: p.soft }}
+        >
+            <Icon size={15} strokeWidth={stroke} aria-hidden />
+        </button>
     );
 }
 
@@ -587,7 +612,7 @@ function IconButton({ icon: Icon, label, onClick, demo }: { icon: LucideIcon; la
 
 /** Home and Needs you turn on Home, the whole window right of the Sidebar; a workspace turns it off and shows its tabs. */
 export function SidebarPanel() {
-    const { workspace, selectWorkspace, agentOf, openSearch } = useIde();
+    const { workspace, selectWorkspace, createWorkspace, agentOf, openSearch } = useIde();
     const homeShown = useHomeMode();
     const grouping = useGroups();
     const { groups, of, by } = grouping;
@@ -637,6 +662,44 @@ export function SidebarPanel() {
 
     const glyphOf = (group: WorkspaceGroup) => iconGlyphs[group.glyph] ?? Layers;
     const nameOf = (group: WorkspaceGroup) => group.name || "New group";
+    const unfold = (key: string) =>
+        setFolded((set) => {
+            if (!set.has(key)) return set;
+            const next = new Set(set);
+            next.delete(key);
+            foldedGroups = next;
+            return next;
+        });
+    // A new workspace opens at once; its row comes into view, in its group when it was made from one.
+    const [made, setMade] = useState<string | null>(null);
+    useEffect(() => {
+        if (made) document.querySelector(`[data-demo="ws-${CSS.escape(made)}"]`)?.scrollIntoView({ block: "nearest" });
+    }, [made]);
+    const newWorkspace = (repo: string, group: WorkspaceGroup | null) => {
+        const id = createWorkspace(repo);
+        if (group) moveToGroup(id, group.id);
+        unfold(by === "status" ? "in-progress" : (group?.id ?? "none"));
+        setHomeMode(false);
+        setMade(id);
+    };
+    /** The repositories of the project in front (of every project when none is), by project. A pick makes the workspace. */
+    const newWorkspaceMenu = (at: Point, group: WorkspaceGroup | null) => {
+        const label = group ? `New workspace in ${nameOf(group)}` : "New workspace";
+        if (menu?.label === label) return setMenu(null);
+        const owners = (project ? [project] : projects.projects).map((owner) => ({ owner, repos: projects.repos.filter((repo) => repo.project === owner.id && repo.world) })).filter((entry) => entry.repos.length);
+        const items: MenuItem[] = [];
+        if (group || owners.length === 1) items.push({ kind: "label", text: group ? label : `New workspace in ${owners[0].owner.name}` });
+        for (const { owner, repos } of owners) {
+            if (owners.length > 1) items.push({ kind: "label", text: owner.name });
+            for (const repo of repos) {
+                const world = repo.world ?? "";
+                const look = projectLook(world);
+                items.push({ kind: "item", text: repo.title, icon: look.Icon, color: look.color, run: () => newWorkspace(world, group) });
+            }
+        }
+        items.push({ kind: "line" }, { kind: "item", text: "Add a repository", icon: FolderPlus, run: () => openProject(project?.id) });
+        setMenu({ at, label, items });
+    };
     const newGroup = (workspaceID?: string) => {
         setMenu(null);
         const id = createGroup(workspaceID);
@@ -659,6 +722,8 @@ export function SidebarPanel() {
         const index = groups.findIndex((item) => item.id === group.id);
         const count = workspaces.filter((item) => of[item.id] === group.id).length;
         const items: MenuItem[] = [
+            { kind: "item", text: "New workspace here", icon: Plus, run: () => newWorkspaceMenu(at, group) },
+            { kind: "line" },
             { kind: "item", text: "Rename", icon: Pencil, run: () => setRenaming({ id: group.id }) },
             { kind: "item", text: "Icon and color", icon: glyphOf(group), color: group.color, run: () => setLook({ id: group.id, at }) },
             { kind: "line" },
@@ -837,13 +902,23 @@ export function SidebarPanel() {
                             </span>
                         ) : null}
                     </NavRow>
+                    <NavRow
+                        icon={Plus}
+                        label="New workspace"
+                        active={false}
+                        menu
+                        demo="sidebar-new-workspace"
+                        onClick={(event) => {
+                            const box = event.currentTarget.getBoundingClientRect();
+                            newWorkspaceMenu({ x: box.left, y: box.bottom + 4 }, null);
+                        }}
+                    />
                 </div>
                 <div className="mt-3 flex h-[26px] items-center gap-0.5 pl-2 pr-0.5" data-demo="sidebar-groups-header">
                     <span className="min-w-0 flex-1 truncate text-[12px] font-medium" style={{ color: p.faint }}>
                         Workspaces
                     </span>
                     <IconButton icon={by === "groups" ? Shapes : Rows3} label={by === "groups" ? "Grouped by my groups. Change" : "Grouped by status. Change"} onClick={viewMenu} demo="sidebar-group-by" />
-                    <IconButton icon={Plus} label="New group" onClick={() => newGroup()} demo="sidebar-new-group" />
                 </div>
             </div>
             <nav className="relative min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Workspaces" data-demo="workspaces" onPointerLeave={leave}>
@@ -880,6 +955,7 @@ export function SidebarPanel() {
                                     leave={leave}
                                     icon={{ Icon: glyphOf(group), color: group.color }}
                                     menu={(at) => groupMenu(group, at)}
+                                    add={(at) => newWorkspaceMenu(at, group)}
                                     drag={{ start: () => setDrag({ kind: "group", id: group.id }), end: endDrag }}
                                     rename={
                                         naming
