@@ -10,6 +10,7 @@
 //   /?show=project:environment                   a tab inside the Settings tab of the dock (the project's settings)
 //   /?show=project:project.check                 the Settings tab of the dock, that setting's row lit up
 //   /?show=chat:chat-artifact                    the chat in front, its block with that data-demo lit up
+//   /?show=sidebar:group-ui                      the Sidebar (layout notion), its block with that data-demo lit up
 //   /?show=artifact:model-race                   that artifact open in its viewer, from the chat in front or Dashboard, Artifacts
 // &layout=notion or &layout=classic first picks how the pages are built.
 
@@ -89,6 +90,14 @@ export async function show(link: string) {
         window.setTimeout(() => lightUp(target, Boolean(setting)), 350);
         return;
     }
+    if (place === "sidebar") {
+        // The Sidebar is the Notion layout's: sidebar:group-ui, sidebar:sidebar-group-by, sidebar:ws-strava.
+        const target = await until(() => document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(rest || "workspaces")}"]`));
+        if (!target) throw new Error(`no block "${rest}" in the Sidebar: add &layout=notion`);
+        target.scrollIntoView({ block: "nearest" });
+        window.setTimeout(() => lightUp(target, false), 350);
+        return;
+    }
     if (place === "artifact") {
         const find = () => document.querySelector<HTMLButtonElement>(`[data-artifact="${CSS.escape(rest)}"] button[aria-label^="Open"]`);
         // In the chat in front, or else on Dashboard, Artifacts, where every saved one is.
@@ -109,7 +118,7 @@ export async function show(link: string) {
     const [page, block] = rest.split("/");
     if (place === "dashboard") dock.openDashboard((page || undefined) as DashboardPageId | undefined);
     else if (place === "data") dock.openData(page);
-    else throw new Error(`no place is called "${place}": use settings, project, chat, artifact, dashboard or data`);
+    else throw new Error(`no place is called "${place}": use settings, project, chat, sidebar, artifact, dashboard or data`);
     if (!block) return;
     const target = await until(() => document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(block)}"]`));
     if (!target) throw new Error(`no block "${block}" on ${place} ${page}`);

@@ -32,6 +32,7 @@ http://localhost:4318/?show=dashboard:machines/machines-history       a Dashboar
 http://localhost:4318/?show=data:postgres                             a page of the Data tab
 http://localhost:4318/?show=project:environment                       a tab inside the Settings tab of the dock (General, Scripts, Agent, Environment, Icon)
 http://localhost:4318/?show=project:project.check                     the Settings tab of the dock, that setting's row lit up
+http://localhost:4318/?show=sidebar:group-ui&layout=notion            the Sidebar, the block with that data-demo lit up (a group, ws-<id>, sidebar-group-by)
 http://localhost:4318/?show=artifact:model-race                       that artifact open in its viewer, from the chat in front or Dashboard → Artifacts
 ...&layout=notion or &layout=classic                                  first picks how the pages are built
 ```
