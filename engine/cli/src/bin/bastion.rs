@@ -858,6 +858,7 @@ async fn workspace(paths: &Paths, command: WorkspaceCommand) -> Result<(), Strin
             let body = Body::CreateWorkspace(pb::CreateWorkspace {
                 project_id: project.project_id.clone(),
                 start: branch.map(pb::create_workspace::Start::Branch),
+                ..Default::default()
             });
             print(tool::command(&mut client, body).await?)?;
         }

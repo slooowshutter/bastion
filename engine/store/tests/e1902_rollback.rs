@@ -10,7 +10,7 @@ use bastion_store::{SCHEMA_VERSION, Store, StoreError};
 use rusqlite::Connection;
 
 /// The files of `MIGRATIONS`, in its order (the order of the merges).
-const FILES: [(&str, &str); 20] = [
+const FILES: [(&str, &str); 21] = [
     ("0001_part2.sql", include_str!("../../migrations/0001_part2.sql")),
     ("0002_part3.sql", include_str!("../../migrations/0002_part3.sql")),
     ("0003_part6.sql", include_str!("../../migrations/0003_part6.sql")),
@@ -37,6 +37,10 @@ const FILES: [(&str, &str); 20] = [
     ),
     ("0030_x_marks.sql", include_str!("../../migrations/0030_x_marks.sql")),
     ("0031_phone_bridge.sql", include_str!("../../migrations/0031_phone_bridge.sql")),
+    (
+        "0032_workspace_groups.sql",
+        include_str!("../../migrations/0032_workspace_groups.sql"),
+    ),
 ];
 
 /// `shasum -a 256 engine/migrations/0001_part2.sql`: the file is frozen.
@@ -195,12 +199,12 @@ fn e1902_a_migration_that_fails_leaves_no_row() {
     let path = dir.path().join("bastion.db");
     let last = FILES.len();
     old_database(&path, last - 1);
-    // The last file (Phone Bridge, CONTRACTS-26.md) creates the table
-    // `phone_bridge`: here it is there already, so the file fails in its
-    // transaction.
+    // The last file (the groups of workspaces, CONTRACTS-2.md 6.8) makes
+    // the table `workspace_group` first: here it is there already, so the
+    // file fails in its transaction.
     Connection::open(&path)
         .expect("raw")
-        .execute_batch("CREATE TABLE phone_bridge (device_id TEXT PRIMARY KEY);")
+        .execute_batch("CREATE TABLE workspace_group (group_id TEXT);")
         .expect("the table in the way");
 
     match Store::open(&path, 9_000) {
@@ -444,4 +448,34 @@ fn e1804_the_migration_keeps_every_post_unread_and_in_no_category() {
         assert_eq!((post.read_ms, post.category.as_str()), (0, ""), "{post_id}");
     }
     assert_eq!(store.x_unread_count().expect("unread"), 2);
+}
+
+/// To-do 116 (CONTRACTS-2.md 6.8): a store from before the groups keeps
+/// every workspace, each in no group, and has no group yet.
+#[test]
+fn e116_the_migration_keeps_every_workspace_in_no_group() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("bastion.db");
+    old_database(&path, FILES.len() - 1);
+    Connection::open(&path)
+        .expect("raw")
+        .execute_batch(
+            "INSERT INTO project (project_id, name, organization_id, kind, main_path, base_branch, copy_list,
+                 shared_folders, rebuildable, created_ms)
+             VALUES ('p', 'alpha', 'o', 'git', '/x/alpha', 'main', '[]', '[]', '[]', 1);
+             INSERT INTO workspace (workspace_id, project_id, name, state, created_ms)
+             VALUES ('w1', 'p', 'oslo', 2, 5), ('w2', 'p', 'lima', 2, 6);",
+        )
+        .expect("two workspaces");
+
+    let store = Store::open(&path, 9_000).expect("open");
+    assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
+    let kept: Vec<(String, String)> = store
+        .workspaces()
+        .expect("read")
+        .into_iter()
+        .map(|workspace| (workspace.name, workspace.group_id))
+        .collect();
+    assert_eq!(kept, [("oslo".to_string(), String::new()), ("lima".to_string(), String::new())]);
+    assert!(store.workspace_groups().expect("read").is_empty());
 }

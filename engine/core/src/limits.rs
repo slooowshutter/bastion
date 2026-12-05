@@ -147,6 +147,10 @@ pub const WORKSPACE_TITLE_INPUT_MAX: usize = 2_000;
 /// and the title comes from the first words (CONTRACTS-2.md 6.7).
 pub const WORKSPACE_TITLE_WAIT: Duration = Duration::from_secs(30);
 
+/// The name of a group of workspaces, in characters, and also its glyph and
+/// its color (CONTRACTS-2.md 6.8).
+pub const WORKSPACE_GROUP_NAME_MAX: usize = 40;
+
 /// Workspaces of one host in the state CREATING at one time.
 pub const WORKSPACES_CREATING_MAX: u32 = 16;
 

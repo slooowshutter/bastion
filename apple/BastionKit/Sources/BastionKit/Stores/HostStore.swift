@@ -206,7 +206,7 @@ public enum HostStore {
         // The events of part 2 and the chats of part 3 belong to `WorkStore`
         // (cards A10 and A17). They change no terminal.
         case .organizationUpserted, .gitLoginUpserted, .projectUpserted, .projectRemoved, .workspaceUpserted, .workspaceRemoved,
-             .chatUpserted, .chatRemoved, .workspaceProgressUpserted, .none:
+             .chatUpserted, .chatRemoved, .workspaceProgressUpserted, .workspaceGroupUpserted, .workspaceGroupRemoved, .none:
             break
         // Part 6: the ports of a workspace (card A33). They change no terminal.
         case .workspacePorts:

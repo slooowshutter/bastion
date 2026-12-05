@@ -927,6 +927,7 @@ impl Engine {
             projects.push(self.pb_project(&row).await);
         }
         let workspaces = self.store(|s| s.workspaces())?;
+        let workspace_groups = self.store(|s| s.workspace_groups())?;
         let chats = self.chats_for_snapshot().await?;
         // Part 4 (section 2): each list in its order.
         let mcp_servers = self.mcp_server_snapshot();
@@ -943,6 +944,7 @@ impl Engine {
             snapshot.git_logins = logins;
             snapshot.projects = projects;
             snapshot.workspaces = workspaces;
+            snapshot.workspace_groups = workspace_groups;
             None
         });
         Ok(())
@@ -986,15 +988,27 @@ impl Engine {
     }
 
     pub(crate) fn publish_workspace(&self, workspace: &pb::Workspace) {
+        self.publish_workspace_as(workspace, false);
+    }
+
+    /// `own_group`: the group of `workspace` is its new one (CONTRACTS-2.md
+    /// 6.8). Else the group that the snapshot holds stays: only the group
+    /// commands change it, and a long task (the steps, an archive, a move)
+    /// publishes a copy that it read before.
+    pub(crate) fn publish_workspace_as(&self, workspace: &pb::Workspace, own_group: bool) {
         self.registry().publish(|snapshot| {
-            upsert(&mut snapshot.workspaces, workspace, |old| {
+            let mut workspace = workspace.clone();
+            if !own_group && let Some(old) = snapshot.workspaces.iter().find(|old| old.workspace_id == workspace.workspace_id) {
+                workspace.group_id.clone_from(&old.group_id);
+            }
+            upsert(&mut snapshot.workspaces, &workspace, |old| {
                 old.workspace_id == workspace.workspace_id
             });
             // Part 17 (CONTRACTS-17.md 7.6): an archived workspace has no progress.
-            if !crate::progress::has_progress_state(workspace) {
+            if !crate::progress::has_progress_state(&workspace) {
                 snapshot.workspace_progress.retain(|old| old.workspace_id != workspace.workspace_id);
             }
-            Some(Event::WorkspaceUpserted(workspace.clone()))
+            Some(Event::WorkspaceUpserted(workspace))
         });
         // Part 17 (CONTRACTS-17.md 7.6): its `workspace_progress` follows.
         self.inner.progress.changed(&workspace.workspace_id);
@@ -1151,6 +1165,11 @@ impl Engine {
             Body::CreateWorkspace(create) => self.create_workspace(create).await.map(Outcome::Workspace),
             Body::RetryWorkspace(retry) => self.retry_workspace(&retry.workspace_id).await.map(Outcome::Workspace),
             Body::RenameWorkspace(rename) => self.rename_workspace(rename).map(Outcome::Workspace),
+            // CONTRACTS-2.md 6.8: `groups.rs`.
+            Body::UpsertWorkspaceGroup(upsert) => self.upsert_workspace_group(upsert).map(Outcome::WorkspaceGroup),
+            Body::RemoveWorkspaceGroup(remove) => self.remove_workspace_group(remove).map(done),
+            Body::ReorderWorkspaceGroups(reorder) => self.reorder_workspace_groups(reorder).map(done),
+            Body::SetWorkspaceGroup(set) => self.set_workspace_group(set).map(Outcome::Workspace),
             Body::DiscardWorkspace(discard) => self
                 .discard_workspace(&discard.workspace_id)
                 .await

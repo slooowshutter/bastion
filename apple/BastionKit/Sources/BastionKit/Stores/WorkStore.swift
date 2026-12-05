@@ -4,7 +4,8 @@ import Foundation
 // host, as the app keeps them, and the list that the app shows. Pure
 // functions. CONTRACTS-2.md sections 3 and 5 (the events of the `host` stream).
 // Card A17 added the chats (CONTRACTS-3.md section 3.1). Skeleton S5a added
-// the agents (CONTRACTS-5.md 3.1).
+// the agents (CONTRACTS-5.md 3.1). To-do 116 added the owner's groups of
+// workspaces (CONTRACTS-2.md 6.8).
 
 /// What one host said about its projects and workspaces.
 public struct WorkState: Equatable, Sendable {
@@ -25,8 +26,17 @@ public struct WorkState: Equatable, Sendable {
     /// `workspaceID`. Removed with its workspace, and when it is archived or
     /// moved (7.6).
     public var progress: [String: BNWorkspaceProgress] = [:]
+    /// CONTRACTS-2.md 6.8: the owner's groups of workspaces, in the order of
+    /// `position`, then of `createdMs` and the ID.
+    public var workspaceGroups: [BNWorkspaceGroup] = []
 
     public init() {}
+
+    /// The group of a workspace. `nil`: in no group, also for a group that
+    /// this state does not know (CONTRACTS-2.md 6.8).
+    public func group(of workspace: BNWorkspace) -> BNWorkspaceGroup? {
+        workspace.groupID.isEmpty ? nil : workspaceGroups.first { $0.groupID == workspace.groupID }
+    }
 
     /// The chats of one workspace, in the order of `chats`. Each has its
     /// title, its state and the counts of what waits (`queued`,
@@ -64,6 +74,7 @@ public enum WorkStore {
                 state.agents = snapshot.agents
                 state.progress = Dictionary(
                     snapshot.workspaceProgress.map { ($0.workspaceID, $0) }, uniquingKeysWith: { _, last in last })
+                state.workspaceGroups = sortedGroups(snapshot.workspaceGroups)
             }
         case .hostEvent(let hostEvent)?:
             switch hostEvent.event {
@@ -101,6 +112,11 @@ public enum WorkStore {
                 upsert(&state.agents, agent, id: \.agentID)
             case .agentRemoved(let removed)?:
                 state.agents.removeAll { $0.agentID == removed.id }
+            case .workspaceGroupUpserted(let group)?:
+                upsert(&state.workspaceGroups, group, id: \.groupID)
+                state.workspaceGroups = sortedGroups(state.workspaceGroups)
+            case .workspaceGroupRemoved(let removed)?:
+                state.workspaceGroups.removeAll { $0.groupID == removed.id }
             default:
                 break
             }
@@ -137,6 +153,10 @@ public enum WorkStore {
 
     private static func sortedWorkspaces(_ list: [BNWorkspace]) -> [BNWorkspace] {
         list.sorted { ($0.createdMs, $0.workspaceID) < ($1.createdMs, $1.workspaceID) }
+    }
+
+    private static func sortedGroups(_ list: [BNWorkspaceGroup]) -> [BNWorkspaceGroup] {
+        list.sorted { ($0.position, $0.createdMs, $0.groupID) < ($1.position, $1.createdMs, $1.groupID) }
     }
 }
 

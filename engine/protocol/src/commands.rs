@@ -300,6 +300,12 @@ impl Body {
             // CONTRACTS-2.md 6.7: a title is the owner's, as `update_chat`'s
             // title: any device may set it.
             Body::RenameWorkspace(_) => v2("rename_workspace"),
+            // CONTRACTS-2.md 6.8: the groups are the owner's arrangement, as
+            // a title: any device may change them.
+            Body::UpsertWorkspaceGroup(_) => v2("upsert_workspace_group"),
+            Body::RemoveWorkspaceGroup(_) => v2("remove_workspace_group"),
+            Body::ReorderWorkspaceGroups(_) => v2("reorder_workspace_groups"),
+            Body::SetWorkspaceGroup(_) => v2("set_workspace_group"),
             // Part 20 (CONTRACTS-8.md 20.1): the connection layer answers
             // them, beside the later commands: it alone knows which device
             // is connected from where. It refuses a test from the device

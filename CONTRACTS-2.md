@@ -179,6 +179,10 @@ A command that runs `git` or `gh` can take a long time. It does not hold the com
 | `retry_workspace` | Runs the steps again, from the step that failed | `workspace`, in `CREATING` | `NOT_FOUND`. `FAILED_PRECONDITION`: not `FAILED` |
 | `discard_workspace` | Section 6.4 | `done` | `NOT_FOUND`. `FAILED_PRECONDITION`: not `FAILED` |
 | `rename_workspace` | The owner's title of the workspace (6.7 rule 5). Empty removes it. Added 2 Dec 2026, protocol 2 | `workspace` | `NOT_FOUND`. `INVALID_ARGUMENT`: more than `WORKSPACE_TITLE_MAX` characters, or a control character |
+| `upsert_workspace_group` | Makes a group of workspaces, last, or changes its name, glyph and color (6.8 rule 2). Added 5 Dec 2026, protocol 2 | `workspace_group` | `INVALID_ARGUMENT`: no group, an ID that is not a UUID v4, a name, glyph or color that breaks 6.8 rule 2 |
+| `remove_workspace_group` | Removes a group; its workspaces are in no group (6.8 rule 3). Protocol 2 | `done` | `NOT_FOUND` |
+| `reorder_workspace_groups` | The new order of every group (6.8 rule 4). Protocol 2 | `done` | `INVALID_ARGUMENT`: not every group of the host, each once |
+| `set_workspace_group` | Puts a workspace in a group, or in none (6.8 rule 5). Protocol 2 | `workspace` | `NOT_FOUND`: the workspace or the group |
 | `copy_again` | Runs the step COPY again, and this time a file that is there is replaced by the file of the main folder. Never a file that git tracks, and never something that is not a plain file (6.1) | `workspace` | `NOT_FOUND`. `FAILED_PRECONDITION`: not `READY`, or kind `FOLDER` |
 | `create_organization` | A new organization with the ID of the client | `organization` | `INVALID_ARGUMENT` (ID, name). `ALREADY_EXISTS` (name, ID) |
 | `update_organization` | Replaces the name, the login, the git identity and the list of accounts | `organization` | `NOT_FOUND` (organization, login). `INVALID_ARGUMENT`. `ALREADY_EXISTS` (name) |
@@ -302,6 +306,23 @@ Workspaces of the same project run the steps NAME and WORKTREE one after the oth
 8. **The title of a chat** (added 5 Dec 2026, the owner's ask: chats read like Conductor's, not as the first line of a message). The first prompt of a chat that has no title (rule 1's moment, nested or not, in any project) still gives it the first line of its text at once (CONTRACTS-3.md); the engine then asks for a title by rules 2 and 3, beside the chat. The first chat of a workspace that has no title makes one call for both. The answer replaces the chat's title only while that is still the first line: a title that the owner put with `update_chat` meanwhile stays. A failure (rule 4) keeps the first line, with the cause in the log. The result is the event `chat_upserted`. Chats made before 5 Dec keep their title: no call at a start.
 
 The Mac app: a right click on a workspace's row in the Sidebar or the list has "Rename…" first. It opens a field over the row's name with the title selected: Return keeps it, Escape keeps the old one, a click somewhere else keeps it, and an empty title gives the workspace its own title back.
+
+### 6.8 Groups of workspaces (added 5 Dec 2026, to-do 116: the owner groups workspaces by theme, "UI", "Voice", "Engine", across every project)
+
+A group is the owner's folder of workspaces: a workspace is in one group or in none, never in two. The groups belong to the host and cross every project and organization of it; the Mac and the iPhone only mirror them. This section is the engine, the protocol and BastionKit (`WorkState.workspaceGroups`); the Sidebar and the iPhone list are cards of their own (`docs/TODO.md` 116.2 and 116.4).
+
+1. **What is kept.** The table `workspace_group` (`group_id`, `name`, `glyph`, `color`, `position`, `created_ms`) and the column `workspace.group_id` (empty: no group), migration `0032_workspace_groups.sql`, after part 26's `0031_phone_bridge.sql`. `WorkspaceGroup` carries a row, `Workspace.group_id` the column.
+2. **`upsert_workspace_group { group }`.** An ID that the host does not know (a UUID v4 that the client made, as for `create_organization`) makes the group, last (one past the highest `position`), at the time of the host. A known ID changes the name, the glyph and the color, and keeps the place and the time: `position` and `created_ms` of the command are not read. The name is trimmed, and has 1 to `WORKSPACE_GROUP_NAME_MAX` characters and no control character. The glyph and the color are the client's own names (an SF Symbol, a hex color), kept as they are: each at most `WORKSPACE_GROUP_NAME_MAX` characters and no control character, empty allowed (the client's own). Two groups may have the same name. Any other value: `INVALID_ARGUMENT`. Result `workspace_group`, event `workspace_group_upserted`.
+3. **`remove_workspace_group { group_id }`.** The group goes, and `group_id` of each of its workspaces becomes empty, in one transaction. Each of those workspaces gets `workspace_upserted`, then the group gets `workspace_group_removed`. The other groups keep their `position`: it is an order, not a count. `NOT_FOUND` for no such group. Result `done`. The Undo of the apps is theirs: the group upserted again with the same ID, a reorder, and each workspace set back.
+4. **`reorder_workspace_groups { group_ids }`.** Every group of the host, each once; anything else is `INVALID_ARGUMENT` and changes nothing. Each group gets its index as `position`, in one transaction, and each whose place changed gets `workspace_group_upserted`. Result `done`.
+5. **`set_workspace_group { workspace_id, group_id }`.** Empty: no group. In any state: an archived or moved workspace keeps its group, so a Restore brings it back into it (116.3 decision 4). `NOT_FOUND` for no such workspace or no such group. Result `workspace`, event `workspace_upserted`.
+6. **`create_workspace` with `group_id`.** The workspace is made in that group. The group is read under the same lock of the store as the write of the workspace, so a removal cannot pass in between: `NOT_FOUND` for no such group, and no workspace is made. Empty: no group.
+7. **Only these write the group.** `update_workspace` leaves the column alone. A task that holds an older copy of a workspace (its steps, an archive, a move) publishes it with the group that the snapshot holds, so a group set in the meantime is never taken back. A move does not carry the group: the target makes the workspace in no group, and the row of the source keeps its own.
+8. **The `host` stream.** `HostSnapshot.workspace_groups`, in the order of `position`, then of `created_ms` and the ID; the events keep the snapshot in that order. A client shows a workspace whose group it does not know (one removed a moment ago) as in no group.
+9. **Protocol.** The four commands are protocol 2 only, not stored, and from any device, as `rename_workspace`. A connection of protocol 1 gets no group in the snapshot, no group event, and `group_id` empty in each workspace (`engine/net/src/version.rs`). The numbers: commands 196 to 199, the result `workspace_group` 170, `Workspace.group_id` 20, `CreateWorkspace.group_id` 6, `HostSnapshot.workspace_groups` 30, the events 42 and 43 (the numbers between are held by parts of other workspaces; 40 and 41 stand for a newer host's arms in the tests of A725).
+10. **Not in it.** The Sidebar and the iPhone list (116.2, cards of their own), Group by (a look setting of the Mac), placing a new workspace by a small model (116.3 decision 5, later).
+
+Tests with the prefix `e116_` (the engine, the store and its migration) and `a116_` (BastionKit).
 
 ## 7. GitHub logins
 
@@ -430,6 +451,7 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `WORKSPACE_TITLE_MAX` | 60 characters | The title of a workspace: the one that the engine makes, and the owner's (6.7) | L |
 | `WORKSPACE_TITLE_INPUT_MAX` | 2,000 characters | What of the first message the small call reads (6.7) | L |
 | `WORKSPACE_TITLE_WAIT` | 30 seconds | One small call for a title, then its group is killed and the first words are the title (6.7) | L |
+| `WORKSPACE_GROUP_NAME_MAX` | 40 characters | The name of a group of workspaces, and each of its glyph and its color (6.8) | L |
 | `WORKSPACES_CREATING_MAX` | 16 | Workspaces of one host in `CREATING` at one time | L |
 | `COPY_FILES_MAX` | 1,000 | Files that one copy step copies | L |
 | `COPY_FILE_MAX_BYTES` | 10,485,760 (10 MiB) | One file of the copy list | L |

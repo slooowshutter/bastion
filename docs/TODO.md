@@ -12001,7 +12001,9 @@ All of it on the host (the 14); the apps only mirror it.
 | Mac | `SidebarView`, `SidebarGroups`, `SidebarRows` | 116.2 as drawn, the Group by choice in the app's defaults (a look setting, as the folds) |
 | iPhone | the Workspaces list | Sections by group, a long press → Move to group |
 
-Size: four cards, about one day with the gate. Not started.
+Size: four cards, about one day with the gate.
+
+**Built 5 Dec: the Engine and Protocol cards, and BastionKit's state** (CONTRACTS-2.md 6.8). The table is `workspace_group` and the column `workspace.group_id`, as every table of the store is named in the singular; migration `0032_workspace_groups.sql`. Commands `upsert_workspace_group`, `remove_workspace_group`, `reorder_workspace_groups`, `set_workspace_group`, and `CreateWorkspace.group_id`; `HostSnapshot.workspace_groups` and the events `workspace_group_upserted` and `workspace_group_removed`; `WorkState.workspaceGroups` and `WorkState.group(of:)` in BastionKit. The Mac and iPhone cards are not started.
 
 ## 108. Still to do for this list
 
