@@ -5961,6 +5961,8 @@ Inside one kind: square first, then the larger size, then the shorter path (`pub
 4. Look again by itself when files change? Proposed: no. At the add, and on "Look again". Icons rarely change.
 5. Who turns an SVG or an ICO into the small image that travels? Proposed: the Mac app, which macOS already gives the means for, and it sends the result back to the engine. The engine stays without a new dependency. To check before building: that the image tools of the macOS version Bastion supports read every SVG of the owner's repositories.
 
+**Status (5 Dec 2026).** Built as part 32 (`CONTRACTS-32.md`), asked again by the owner that day (ps-2 in `notes/2026-12-05-owner-notes-phone-steps.md`): the Mac Sidebar, Home, Settings → Projects and the iPhone Drawer and Dashboard. The five questions are taken with their proposals. Measured on the owner's 89 local repositories: 49 have an image, but 24 of them only create-next-app's `favicon.ico`, which part 32 never picks by itself, so 25 show their own image and the rest their letter tile. macOS draws 30 of the 32 SVGs (the two others are v0's `icon.svg`, styled with CSS).
+
 ### 50.1 The favicon first, and the grid sorted favicon, SVG, PNG (22 Nov)
 
 Asked by the owner on 22 Nov, in a chat about the Notion look of testing-ui, with a screenshot of Conductor's sidebar (note notion-1 in `notes/2026-11-22-owner-notes-notion.md`):
@@ -5976,7 +5978,7 @@ Read "AWS VG" as "an SVG". What this changes in section 50, and only this:
 
 **In testing-ui today.** The Sidebar of the Notion look (`testing-ui/app/variants/v11-sidebar.tsx`) gives each project a glyph in one of Notion's colors, chosen by hand (`projectIcon`). It stands in for the found icon until this is built.
 
-**Status.** Idea only. Not started. Not in PLAN.md, like the rest of section 50.
+**Status.** Built in part 32 (`CONTRACTS-32.md`, 5 Dec 2026): the favicon first, then app icons, then square logos; the grid of the Icon block in four groups (Favicons, SVG, PNG, Other); one click picks, Reset gives back the engine's pick.
 
 ### 50.2 The project's settings as a tab of every workspace (23 Nov)
 
@@ -5998,7 +6000,7 @@ What this adds to section 50:
 
 **In testing-ui today.** Built, 23 and 24 Nov: `ProjectSettingsPanel` in `testing-ui/app/variants/v11-project-settings.tsx`, a tab of the dock in `v11-graphite-dock.tsx`, the icon picks in `v11-sidebar.tsx` (`useProjectIcon`, localStorage `testing-ui.project-icons`). A layout saved before it gets the tab once, in the tools' group; closed, it stays closed (the "+" brings it back).
 
-**Status.** In testing-ui only. Not in PLAN.md, like the rest of section 50.
+**Status.** The web's tab is in testing-ui only. On the Mac, part 32 (`CONTRACTS-32.md` 8.1, 5 Dec 2026) puts the Icon block in Settings → Projects, under the picker; the dock's Settings tab is not built.
 
 ## 51. Notebooks with an agent inside: write what you want in a cell, @ a cell, the agent writes, runs and fixes it
 
