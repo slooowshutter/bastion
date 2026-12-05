@@ -66,6 +66,8 @@ public enum VoicePictures {
             agent.earsChoices = [choice("azure", "Azure Speech", "Microsoft Azure", "English and French, found by itself, about $1 an hour")]
             agent.ears = "azure"
             agent.brainChoices += [
+                choice("codex:gpt-5.6-luna", "GPT-5.6-Luna", "Codex, your plan", "on your ChatGPT plan"),
+                choice("opencode:openai/gpt-5.4-mini", "GPT-5.4 Mini", "OpenCode · openai", "via OpenCode"),
                 choice("openrouter:anthropic/claude-haiku-5.5", "Claude Haiku 5.5", "OpenRouter", "first words in about 2.4 s, pay per use"),
                 choice("azure:voice-prototype-gpt-oss-120b", "gpt-oss-120b", "Microsoft Azure, your deployments", "first words in about 0.9 s"),
             ]
@@ -107,7 +109,10 @@ public enum VoicePictures {
             provider(
                 "elevenlabs", "ElevenLabs", "Voices", found: "Its key has no Text to speech access: turn it on for the key on ElevenLabs.",
                 builtIn: true),
-            provider("claude", "Claude Code", "Brains, on your Claude plan", found: "Installed on this server Mac. No key needed.", builtIn: true),
+            provider("claude", "Claude Code", "Brains, on your Claude plan", found: "Installed on this server Mac (2 accounts). No key needed.", builtIn: true),
+            provider("codex", "Codex", "Brains, on your ChatGPT plan", found: "Installed on this server Mac. No key needed.", builtIn: true),
+            provider("opencode", "OpenCode", "Brains, via your OpenCode providers", found: "Installed on this server Mac. No key needed.", builtIn: true),
+            provider("antigravity", "Antigravity", "Brains, on your Google plan", found: "Not installed on this server Mac.", builtIn: true),
         ]
         state.editing = "openrouter"
         return state

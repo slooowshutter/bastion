@@ -173,6 +173,8 @@ pub(crate) struct Inner {
     /// Part 19: the health of this machine, "Keep this Mac awake" and its
     /// restart (CONTRACTS-8.md section 19, `machine.rs`).
     pub(crate) machine: crate::machine::Machine,
+    /// Cached model lists for Codex / OpenCode / Antigravity voice brains.
+    pub(crate) voice_agents: crate::voice_providers::AgentBrainCache,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -532,6 +534,7 @@ impl Engine {
                 data: Default::default(),
                 progress: Default::default(),
                 machine: Default::default(),
+                voice_agents: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -1249,8 +1252,8 @@ impl Engine {
             Body::ReadTalk(read) => self.read_talk(&read.talk_id).map(Outcome::Talk),
             Body::ReadVoiceSettings(_) => self.voice_settings().map(Outcome::VoiceSettings),
             Body::SetVoiceSettings(set) => self.set_voice_settings(set).map(Outcome::VoiceSettings),
-            Body::ReadVoiceAgent(_) => Ok(Outcome::VoiceAgent(self.voice_agent())),
-            Body::SetVoiceAgent(set) => self.set_voice_agent(set).map(Outcome::VoiceAgent),
+            Body::ReadVoiceAgent(_) => Ok(Outcome::VoiceAgent(self.voice_agent_async().await)),
+            Body::SetVoiceAgent(set) => self.set_voice_agent_async(set).await.map(Outcome::VoiceAgent),
             Body::ListVoiceProviders(_) => self.list_voice_providers().await.map(Outcome::VoiceProviders),
             Body::SetVoiceProvider(set) => self.set_voice_provider(set).await.map(Outcome::VoiceProviders),
             Body::RemoveVoiceProvider(remove) => self.remove_voice_provider(&remove.provider_id).await.map(Outcome::VoiceProviders),
