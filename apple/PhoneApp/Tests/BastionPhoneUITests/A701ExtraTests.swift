@@ -271,8 +271,10 @@ import AppKit
     // The dot sits inside the card of the group (Graphite, 24 Nov 2026).
     let dotLeft = PhoneTheme.Metric.side + PhoneTheme.Metric.cardInside
     let column = Int(dotLeft) * scale..<Int(dotLeft + W.rowDot) * scale
-    let orange = a701_count(bitmap, x: column, y: band) { a701_near($0, (0xf5, 0x89, 0x4d)) }
-    let blue = a701_count(bitmap, x: column, y: band) { a701_near($0, (0x6e, 0xa8, 0xff)) }
+    let orangeColor = try a701_drawn(PhoneTheme.Color.orange)
+    let blueColor = try a701_drawn(PhoneTheme.Color.blue)
+    let orange = a701_count(bitmap, x: column, y: band) { a701_near($0, orangeColor) }
+    let blue = a701_count(bitmap, x: column, y: band) { a701_near($0, blueColor) }
     #expect(orange > 200, "the first row has \(orange) pixels of the orange dot")
     #expect(blue == 0, "the first row has \(blue) pixels of blue")
 }
