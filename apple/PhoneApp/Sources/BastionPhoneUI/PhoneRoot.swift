@@ -23,6 +23,13 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     /// Card A1901: the same chat while its agent retries a request at an
     /// overloaded Anthropic.
     case chatRetry = "chat-retry"
+    /// A chat whose thoughts and tool calls are pills of steps: one closed,
+    /// one that still works.
+    case chatSteps = "chat-steps"
+    /// The pill open, with the output of a run shown.
+    case chatStepsOpen = "chat-steps-open"
+    /// That output pushed full screen.
+    case stepDetail = "step-detail"
     /// One terminal of a workspace.
     case terminal
     /// The Drawer design (1 Dec 2026): the drawer open beside the chat.
@@ -101,12 +108,15 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .ideasPhotos: PhoneIdeaPhotosSample.list
         case .ideasX: PhoneXSample.list()
         case .asks: PhoneXSample.asksPage
-        case .workspaces, .chat, .chatRetry, .terminal, .drawer, .home, .chats, .idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
-            .photoViewer, .screenshotCard, .addToIdea, .machines, .machinesSick, .machinesRestarting, .machinesBack, .xPostPhotos,
+        case .workspaces, .chat, .chatRetry, .chatSteps, .chatStepsOpen, .stepDetail, .terminal, .drawer, .home, .chats, .idea, .talk,
+            .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard, .addToIdea, .machines, .machinesSick, .machinesRestarting, .machinesBack, .xPostPhotos,
             .xPostVideo, .xPostQuote, .buildIt, .network, .networkTesting:
             nil
         }
     }
+
+    /// The pictures of the steps of a chat: drawn as they are, with no stack.
+    static let stepsPictures: [PhoneScreen] = [.chatSteps, .chatStepsOpen, .stepDetail]
 
     /// The pictures of the machines sheet (cards A3101 and A1903).
     static let machinesPictures: [PhoneScreen] = [.machines, .machinesSick, .machinesRestarting, .machinesBack, .network, .networkTesting]
@@ -146,6 +156,11 @@ extension PhoneScreen {
         case .chats:
             ChatsSheet(
                 workspace: PhoneSample.chatWorkspace, tabs: PhoneChatSample.tabs, select: { _ in }, add: {}, openTerminal: {})
+        case .chatSteps:
+            ChatScreen(blocks: PhoneChatSample.stepsBlocks).environment(\.phoneDrawerMenu, {})
+        case .chatStepsOpen:
+            ChatScreen(blocks: PhoneChatSample.stepsOpenBlocks, openSteps: PhoneChatSample.stepsOpen).environment(\.phoneDrawerMenu, {})
+        case .stepDetail: PhoneStepDetailScreen(detail: PhoneChatSample.stepDetail)
         case .chatRetry:
             ChatScreen(
                 tabs: PhoneChatSample.retryTabs, blocks: PhoneChatSample.retryBlocks, retry: PhoneChatSample.retry,
@@ -360,7 +375,7 @@ public struct PhoneRoot: View {
         else { return [] }
         let id = PhoneSample.chatWorkspace.id
         switch screen {
-        case .workspaces, .home: return []
+        case .workspaces, .home, .chatSteps, .chatStepsOpen, .stepDetail: return []
         case .chat, .chatRetry, .drawer, .chats: return [.chat(id)]
         case .terminal: return [.chat(id), .terminal(id)]
         // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
@@ -372,12 +387,14 @@ public struct PhoneRoot: View {
     }
 
     /// The screen of the Ideas tab that `--screen` asks for, or nil. Also
-    /// the machines sheet (card A3101), which the root draws the same way.
+    /// the machines sheet (card A3101) and the pictures of steps, which the
+    /// root draws the same way.
     static func ideasScreen(for arguments: [String]) -> PhoneScreen? {
         guard let flag = arguments.firstIndex(of: "--screen"), arguments.indices.contains(flag + 1),
             let screen = PhoneScreen(rawValue: arguments[flag + 1])
         else { return nil }
-        return PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil || PhoneScreen.machinesPictures.contains(screen) ? screen : nil
+        return PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil || PhoneScreen.machinesPictures.contains(screen)
+            || PhoneScreen.stepsPictures.contains(screen) ? screen : nil
     }
 
     public var body: some View {
@@ -534,6 +551,8 @@ struct PhoneLiveRoot: View {
     @State private var tab = PhoneTab.workspaces
     /// The ideas and talks opened over the Ideas tab.
     @State private var ideaPath: [IdeasRoute] = []
+    /// The filter X Bookmarks and Ideas of the drawer ask the Ideas list for.
+    @State private var ideasFilter = IdeasFilterRequest()
     /// `start()` ran: before it the model has no record yet, and the first
     /// screen of pairing must not flash for a phone that has one.
     @State private var loaded = false
@@ -713,9 +732,10 @@ struct PhoneLiveRoot: View {
                             destination(first, in: $path).id(first)
                         } else {
                             PhoneHomeScreen(
-                                values: PhoneHomeValues.of(rows: rows, needsYou: needs.count, machines: values.machines, now: Date()),
+                                values: PhoneHomeValues.of(
+                                    rows: rows, needsYou: needs.count, machines: values.machines, talking: talk.phase != .idle),
                                 actions: PhoneHomeActions(
-                                    openNeedsYou: { tab = .needsYou }, open: { openRow($0, chatID: nil) },
+                                    talk: startTalk, openNeedsYou: { tab = .needsYou }, open: { openRow($0, chatID: nil) },
                                     openMachines: { showing = .machines }))
                         }
                     }
@@ -742,7 +762,7 @@ struct PhoneLiveRoot: View {
                 NavigationStack(path: $ideaPath) {
                     PhoneIdeasLive(
                         model: model, ideas: ideas, talk: talk, flow: ideaFlow, open: { ideaPath.append(.idea($0)) },
-                        openTalk: { ideaPath.append(.talk($0)) }, openPost: { ideaPath.append(.post($0)) },
+                        openTalk: { ideaPath.append(.talk($0)) }, filterRequest: ideasFilter, openPost: { ideaPath.append(.post($0)) },
                         openAsk: { [model, ideas] askID in
                             // A started ask opens its workspace (CONTRACTS-18.md 7).
                             guard let ask = ideas.x.asks.first(where: { $0.askID == askID }), let recordID = model.hosts.first?.id,
@@ -785,7 +805,7 @@ struct PhoneLiveRoot: View {
         let place: PhoneDrawerPlace
         switch tab {
         case .needsYou: place = .needsYou
-        case .ideas: place = .ideas
+        case .ideas: place = ideasFilter.filter == .x ? .bookmarks : .ideas
         case .workspaces:
             if case .chat(let recordID, let workspaceID)? = path.first {
                 place = .workspace(recordID: recordID, workspaceID: workspaceID, chatID: model.chatRecordID == recordID ? model.chat?.chatID : nil)
@@ -796,7 +816,8 @@ struct PhoneLiveRoot: View {
         let account = PhoneRoot.drawerAccount(hosts: model.hosts)
         return PhoneDrawerValues(
             rows: rows, place: place, needsYou: needs, ideasNotSent: ideas.pending.count, talking: talk.phase != .idle,
-            pinned: pins.ids, accountName: account.name, accountDetail: account.detail, usage: nil, machines: values.machines)
+            bookmarksUnread: ideas.x.unread, pinned: pins.ids, accountName: account.name, accountDetail: account.detail, usage: nil,
+            machines: values.machines)
     }
 
     private var drawerActions: PhoneDrawerActions {
@@ -811,6 +832,15 @@ struct PhoneLiveRoot: View {
                 drawerOpen = false
             },
             openIdeas: {
+                // Back from X Bookmarks: the list shows everything again.
+                if ideasFilter.filter == .x { ideasFilter = ideasFilter.next(.all) }
+                tab = .ideas
+                drawerOpen = false
+            },
+            talk: startTalk,
+            openBookmarks: {
+                ideasFilter = ideasFilter.next(.x)
+                ideaPath = []
                 tab = .ideas
                 drawerOpen = false
             },
@@ -828,6 +858,15 @@ struct PhoneLiveRoot: View {
                 drawerOpen = false
                 showing = .machines
             })
+    }
+
+    /// Talk of the drawer and of the Dashboard: the Ideas place, where the talk shows and stops, and a new talk
+    /// unless one runs. With the ideas host not ready nothing starts, and the place says why (7.3).
+    private func startTalk() {
+        tab = .ideas
+        ideaPath = []
+        drawerOpen = false
+        talk.start()
     }
 
     /// A workspace from the drawer or the Dashboard: its chat (the one given, else the one the phone last watched
@@ -976,15 +1015,23 @@ private struct PhoneIdeasLive: View {
     let flow: IdeaFlow
     let open: @MainActor @Sendable (String) -> Void
     let openTalk: @MainActor @Sendable (String) -> Void
+    /// The filter the drawer asks for.
+    let filterRequest: IdeasFilterRequest
     /// Card A1803: a post's row, and a started ask.
     let openPost: @MainActor @Sendable (String) -> Void
     let openAsk: @MainActor @Sendable (String) -> Void
 
     @State private var voiceOpen = false
 
+    private var values: IdeasValues {
+        var values = PhoneRoot.ideasValues(ideas: ideas, talk: talk, hosts: model.hosts, now: Date(), pictures: flow.pictures)
+        values.filterRequest = filterRequest
+        return values
+    }
+
     var body: some View {
         IdeasScreen(
-            values: PhoneRoot.ideasValues(ideas: ideas, talk: talk, hosts: model.hosts, now: Date(), pictures: flow.pictures),
+            values: values,
             actions: PhoneRoot.ideasActions(
                 ideas: ideas, talk: talk, open: open, openTalk: openTalk, voice: { [$voiceOpen] in $voiceOpen.wrappedValue = true },
                 compose: { [flow] in flow.compose($0) }, loadPhoto: { [flow] in await flow.pictures.load($0, .thumb) }, openPost: openPost,
@@ -2184,10 +2231,11 @@ extension PhoneRoot {
 
     /// The blocks of a chat from its rows (9.1): the parsed text of an agent
     /// (`TextRow.block`, through `ChatText`, never read as Markdown here), the
-    /// tools as lines, each approval with its request and the answer on its
-    /// way. Reasoning and the "Working" row draw nothing on the phone: the
-    /// stop button says it. A message of the owner shows its text blocks as
-    /// they are, one under the other.
+    /// thoughts and tool groups that follow each other as one pill of steps
+    /// (`PhoneStepGroup`), each approval with its request and the answer on
+    /// its way. The "Working" row draws nothing on the phone: the stop button
+    /// says it. A message of the owner shows its text blocks as they are, one
+    /// under the other.
     static func chatBlocks(
         _ rows: [ChatRow], state: ChatState, chatID: String, machine: PhoneMachine,
         answers: [PhoneApprovalKey: PhoneApprovalAnswer], failed: Set<PhoneApprovalKey>
@@ -2205,7 +2253,27 @@ extension PhoneRoot {
             }
             markdown = []
         }
+        var steps = PhoneStepGroup()
+        func flushSteps() {
+            guard !steps.isEmpty else { return }
+            blocks.append(steps.entry)
+            steps = PhoneStepGroup()
+        }
         for row in rows {
+            switch row {
+            case .reasoning(let reasoning):
+                flushText()
+                steps.add(reasoning)
+                continue
+            case .tools(let tools):
+                flushText()
+                steps.add(tools)
+                continue
+            case .working:
+                continue
+            default:
+                flushSteps()
+            }
             if case .text(let text) = row {
                 let itemID = String(text.id[..<(text.id.lastIndex(of: "#") ?? text.id.endIndex)])
                 if itemID != textItem { flushText() }
@@ -2217,9 +2285,6 @@ extension PhoneRoot {
             switch row {
             case .user(let user):
                 blocks.append(PhoneChatEntry(id: user.id, block: .owner(time: user.time, text: owners[user.id] ?? "")))
-            case .tools(let tools):
-                let status = tools.running ? "running" : (tools.failed > 0 ? "failed" : "done")
-                blocks.append(PhoneChatEntry(id: tools.id, block: .tool(title: tools.title, status: status)))
             case .approval(let approval):
                 let key = PhoneApprovalKey(chatID: chatID, requestID: approval.requestID)
                 let request = approval.engineQuestion ?? state.approvals.first { $0.id == approval.requestID }?.request
@@ -2237,11 +2302,12 @@ extension PhoneRoot {
                 blocks.append(PhoneChatEntry(id: notice.id, block: .agentText([.plain(notice.text)])))
             case .restored(let restored):
                 blocks.append(PhoneChatEntry(id: restored.id, block: .agentText([.plain(restored.text)])))
-            case .text, .reasoning, .working:
+            case .text, .reasoning, .tools, .working:
                 break
             }
         }
         flushText()
+        flushSteps()
         return blocks
     }
 

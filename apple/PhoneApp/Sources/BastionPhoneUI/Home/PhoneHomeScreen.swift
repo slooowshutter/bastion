@@ -2,16 +2,16 @@ import BastionKit
 import SwiftUI
 
 // The Dashboard of the Drawer design (d1-claude.tsx `Dashboard`): the first screen when no chat was open. What the
-// phone knows already: a greeting, what waits for the owner, what is ready to ship, what works now, the Macs.
+// phone knows already: what it is, Talk, what waits for the owner, what is ready to ship, what works now, the Macs.
 
 private typealias C = PhoneTheme.Color
 private typealias H = PhoneTheme.Home
 
 extension PhoneTheme {
     enum Home {
-        static let titleSize: CGFloat = 32
+        static let titleSize: CGFloat = 28
         static let summarySize: CGFloat = 15.5
-        static let sectionSize: CGFloat = 20
+        static let sectionSize: CGFloat = 18
         static let sectionTop: CGFloat = 28
         static let cardRadius: CGFloat = 18
         static let rowHeight: CGFloat = 56
@@ -20,16 +20,23 @@ extension PhoneTheme {
         static let project: CGFloat = 30
         static let gap: CGFloat = 12
         static let needsSize: CGFloat = 40
+        static let talkTop: CGFloat = 20
+        static let talkHeight: CGFloat = 68
+        static let talkCircle: CGFloat = 40
+        static let talkIcon: CGFloat = 18
+        static let talkSize: CGFloat = 17
+        static let talkDot: CGFloat = 10
     }
 }
 
 struct PhoneHomeValues: Equatable, Sendable {
-    var greeting: String
     var needsYou: Int
     /// Ready for a pull request, or to merge.
     var ship: [PhoneDrawerRow]
     var working: [PhoneDrawerRow]
     var machines: [PhoneMachineRow]
+    /// A talk with the voice agent runs.
+    var talking = false
 
     /// "2 agents are working, and 1 needs you."
     var summary: String {
@@ -41,24 +48,17 @@ struct PhoneHomeValues: Equatable, Sendable {
         return parts.count == 1 ? parts[0] + "." : parts.dropLast().joined(separator: ", ") + ", and " + (parts.last ?? "") + "."
     }
 
-    /// "Good morning" before noon, "Good afternoon" before six, then "Good evening".
-    static func greeting(at date: Date, calendar: Calendar = .current) -> String {
-        switch calendar.component(.hour, from: date) {
-        case 5..<12: "Good morning"
-        case 12..<18: "Good afternoon"
-        default: "Good evening"
-        }
-    }
-
-    static func of(rows: [PhoneDrawerRow], needsYou: Int, machines: [PhoneMachineRow], now: Date) -> PhoneHomeValues {
+    static func of(rows: [PhoneDrawerRow], needsYou: Int, machines: [PhoneMachineRow], talking: Bool = false) -> PhoneHomeValues {
         PhoneHomeValues(
-            greeting: greeting(at: now), needsYou: needsYou,
+            needsYou: needsYou,
             ship: rows.filter { $0.stage == .readyForPr || $0.stage == .readyToMerge },
-            working: rows.filter { $0.workspace.state == .working }, machines: machines)
+            working: rows.filter { $0.workspace.state == .working }, machines: machines, talking: talking)
     }
 }
 
 struct PhoneHomeActions {
+    /// Talk: a talk with the voice agent starts, on the Ideas place that shows it; while one runs, it opens there.
+    var talk: @MainActor () -> Void = {}
     var openNeedsYou: @MainActor () -> Void = {}
     var open: @MainActor (PhoneDrawerRow) -> Void = { _ in }
     var openMachines: @MainActor () -> Void = {}
@@ -91,13 +91,16 @@ struct PhoneHomeScreen: View {
             .frame(minHeight: PhoneTheme.ChatsSheet.headHeight)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(values.greeting)
-                        .font(.system(size: H.titleSize, weight: .regular, design: .serif))
+                    // The name of the place, as the drawer names it: a greeting said nothing of what the screen is.
+                    Text("Dashboard")
+                        .phoneFont(H.titleSize, .bold)
                         .foregroundStyle(C.text)
+                        .accessibilityAddTraits(.isHeader)
                     Text(values.summary)
                         .phoneFont(H.summarySize, lineHeight: 22)
                         .foregroundStyle(C.soft)
                         .padding(.top, 6)
+                    talk
                     if values.needsYou > 0 { needs }
                     if !values.ship.isEmpty { section("Ready to ship", rows: values.ship) }
                     if !values.working.isEmpty { section("Working now", rows: values.working) }
@@ -112,6 +115,49 @@ struct PhoneHomeScreen: View {
         .background(C.bg.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.home")
+    }
+
+    /// The voice agent, one tap from the first screen: as the Talk button of Ideas, or the talk that runs.
+    private var talk: some View {
+        let talking = values.talking
+        return Button(action: actions.talk) {
+            HStack(spacing: H.gap) {
+                Group {
+                    if talking {
+                        PhoneDot(color: C.add, size: H.talkDot, pulses: true)
+                    } else {
+                        Image(systemName: "waveform").phoneFont(H.talkIcon, .semibold)
+                    }
+                }
+                .frame(width: H.talkCircle, height: H.talkCircle)
+                .background(Circle().fill(talking ? C.add.opacity(0.14) : C.bg.opacity(0.2)))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(talking ? "Talking" : "Talk").phoneFont(H.talkSize, .semibold)
+                    Text(talking ? "Open the talk" : "Ask about your agents, or say an idea")
+                        .phoneFont(H.detailSize)
+                        .opacity(talking ? 1 : 0.85)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").phoneFont(13, .semibold).opacity(0.7)
+            }
+            .foregroundStyle(talking ? C.text : C.bg)
+            .padding(.horizontal, H.gap + 2)
+            .padding(.vertical, H.gap)
+            .frame(minHeight: H.talkHeight)
+            .background(RoundedRectangle(cornerRadius: H.cardRadius, style: .continuous).fill(talking ? C.surface : C.accent))
+            .overlay {
+                if talking { RoundedRectangle(cornerRadius: H.cardRadius, style: .continuous).stroke(C.lineStrong) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .padding(.top, H.talkTop)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(talking ? "Talking" : "Talk")
+        .accessibilityHint(talking ? "Opens the talk" : "Starts a talk with your voice agent")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("home.talk")
     }
 
     private var needs: some View {
@@ -143,7 +189,7 @@ struct PhoneHomeScreen: View {
 
     private func heading(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: H.sectionSize, weight: .regular, design: .serif))
+            .phoneFont(H.sectionSize, .semibold)
             .foregroundStyle(C.text)
             .padding(.top, H.sectionTop)
             .padding(.bottom, 10)

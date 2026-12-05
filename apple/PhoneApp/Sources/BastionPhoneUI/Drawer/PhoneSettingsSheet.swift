@@ -26,7 +26,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("Settings")
-                    .font(.system(size: 20, weight: .semibold, design: .serif))
+                    .phoneFont(20, .semibold)
                     .foregroundStyle(C.text)
                 Spacer()
                 Button("Done") { dismiss() }

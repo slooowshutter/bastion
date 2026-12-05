@@ -68,12 +68,12 @@ enum PhoneDrawerSample {
         let chat = PhoneSample.chatWorkspace
         return PhoneDrawerValues(
             rows: rows, place: .workspace(recordID: "sample", workspaceID: chat.id, chatID: PhoneChatSample.tabs.first?.id),
-            needsYou: 2, ideasNotSent: 1, pinned: [PhoneStageChip.key(recordID: "sample", workspaceID: chat.id)],
+            needsYou: 2, ideasNotSent: 1, bookmarksUnread: 4, pinned: [PhoneStageChip.key(recordID: "sample", workspaceID: chat.id)],
             accountName: PhoneSample.organization, accountDetail: "Claude account b · Max 20x", usage: 0.21,
             machines: PhoneSample.machines)
     }
 
     static var home: PhoneHomeValues {
-        PhoneHomeValues.of(rows: rows, needsYou: 2, machines: PhoneSample.machines, now: PhoneIdeasSample.now)
+        PhoneHomeValues.of(rows: rows, needsYou: 2, machines: PhoneSample.machines)
     }
 }

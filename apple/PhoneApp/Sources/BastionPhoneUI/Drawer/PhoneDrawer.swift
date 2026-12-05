@@ -2,7 +2,7 @@ import BastionKit
 import SwiftUI
 
 // The drawer of the Drawer design (1 Dec 2026, `testing-ui/app/phone/variants/d1-claude.tsx`): the app's places
-// (Dashboard, Needs you, Ideas, New workspace) and every workspace, on the left, under the screen that slides aside.
+// (Dashboard, Needs you, Talk, Ideas, X Bookmarks, New workspace) and every workspace, on the left, under the screen that slides aside.
 // It replaces the tab bar of card A1001.
 
 private typealias C = PhoneTheme.Color
@@ -104,6 +104,8 @@ enum PhoneDrawerPlace: Equatable, Sendable {
     case dashboard
     case needsYou
     case ideas
+    /// The Ideas place showing the posts of X alone.
+    case bookmarks
     /// A chat of a workspace, by its record and its ID, and the chat on screen.
     case workspace(recordID: String, workspaceID: String, chatID: String?)
 }
@@ -115,8 +117,10 @@ struct PhoneDrawerValues: Equatable, Sendable {
     var needsYou = 0
     /// Ideas this phone keeps until a Mac takes them.
     var ideasNotSent = 0
-    /// A talk runs: the Ideas row says so.
+    /// A talk runs: the Talk row says so.
     var talking = false
+    /// The posts of X not read yet.
+    var bookmarksUnread = 0
     /// The pinned rows, by `PhoneDrawerRow.id`.
     var pinned: Set<String> = []
     var accountName = ""
@@ -130,6 +134,10 @@ struct PhoneDrawerActions {
     var openDashboard: @MainActor () -> Void = {}
     var openNeedsYou: @MainActor () -> Void = {}
     var openIdeas: @MainActor () -> Void = {}
+    /// Talk: a talk with the voice agent starts, on the Ideas place that shows it.
+    var talk: @MainActor () -> Void = {}
+    /// The Ideas place with the posts of X alone.
+    var openBookmarks: @MainActor () -> Void = {}
     var newWorkspace: @MainActor () -> Void = {}
     /// A row: its newest chat, or the chat given.
     var openWorkspace: @MainActor (PhoneDrawerRow, String?) -> Void = { _, _ in }
@@ -229,16 +237,22 @@ struct PhoneDrawer: View {
                 "Needs you", symbol: "hand.raised", on: values.place == .needsYou, id: "needsYou",
                 badge: values.needsYou, action: actions.openNeedsYou)
             place(
+                "Talk", symbol: "waveform", on: false, id: "talk", note: values.talking ? "Talking" : nil, hint: "Starts a talk with your voice agent",
+                action: actions.talk)
+            place(
                 "Ideas", symbol: "lightbulb", on: values.place == .ideas, id: "ideas",
-                note: values.talking ? "Talking" : values.ideasNotSent > 0 ? "\(values.ideasNotSent) not sent" : nil,
-                action: actions.openIdeas)
+                note: values.ideasNotSent > 0 ? "\(values.ideasNotSent) not sent" : nil, action: actions.openIdeas)
+            place(
+                "X Bookmarks", symbol: "bookmark", on: values.place == .bookmarks, id: "bookmarks",
+                note: values.bookmarksUnread > 0 ? "\(values.bookmarksUnread) unread" : nil, action: actions.openBookmarks)
             place("New workspace", symbol: "square.and.pencil", on: false, id: "newWorkspace", action: actions.newWorkspace)
         }
         .padding(.horizontal, D.rowInset)
     }
 
     private func place(
-        _ title: String, symbol: String, on: Bool, id: String, badge: Int = 0, note: String? = nil, action: @escaping @MainActor () -> Void
+        _ title: String, symbol: String, on: Bool, id: String, badge: Int = 0, note: String? = nil, hint: String = "",
+        action: @escaping @MainActor () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: D.placeGap) {
@@ -271,6 +285,7 @@ struct PhoneDrawer: View {
         }
         .buttonStyle(PhonePlainStyle())
         .accessibilityLabel(badge > 0 ? "\(title), \(badge)" : note.map { "\(title), \($0)" } ?? title)
+        .accessibilityHint(hint)
         .accessibilityAddTraits(on ? [.isSelected] : [])
         .accessibilityIdentifier("drawer.\(id)")
     }
@@ -576,10 +591,46 @@ private struct PhoneDrawerMenuKey: EnvironmentKey {
     static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
 }
 
+/// Tells the shell that a screen was pushed where the stack of the place does not see it (a block of a step over
+/// the chat): while held, a drag to the right goes back and does not open the drawer.
+private struct PhoneDrawerHoldKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable (Bool) -> Void)? = nil
+}
+
 extension EnvironmentValues {
     var phoneDrawerMenu: (@MainActor @Sendable () -> Void)? {
         get { self[PhoneDrawerMenuKey.self] }
         set { self[PhoneDrawerMenuKey.self] = newValue }
+    }
+
+    var phoneDrawerHold: (@MainActor @Sendable (Bool) -> Void)? {
+        get { self[PhoneDrawerHoldKey.self] }
+        set { self[PhoneDrawerHoldKey.self] = newValue }
+    }
+}
+
+/// ☰ at the left of the head of a place's first screen (Ideas, Needs you): opens the drawer. Nothing on a pushed
+/// screen, and in the pictures, where no drawer is set.
+struct PhoneDrawerMenuButton: View {
+    var id: String
+
+    @Environment(\.phoneDrawerMenu) private var menu
+
+    var body: some View {
+        if let menu {
+            Button { menu() } label: {
+                Image(systemName: "line.3.horizontal")
+                    .phoneFont(PhoneTheme.ChatsSheet.icon)
+                    .foregroundStyle(C.text)
+                    .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            // The glyph sits where the ☰ of the Dashboard and the chat sits.
+            .padding(.leading, 4 - PhoneTheme.Metric.side)
+            .accessibilityLabel("Show the drawer")
+            .accessibilityIdentifier(id)
+        }
     }
 }
 
@@ -594,6 +645,10 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
 
     @Environment(\.colorScheme) private var scheme
     @GestureState private var dragging: CGFloat?
+    /// A screen the place's stack does not count is pushed (`phoneDrawerHold`).
+    @State private var held = false
+
+    private var drags: Bool { open || (dragOpens && !held) }
 
     private var shift: CGFloat {
         let base = open ? D.width : 0
@@ -609,6 +664,7 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
                 .accessibilityHidden(!open)
             screen
                 .environment(\.phoneDrawerMenu, { open = true })
+                .environment(\.phoneDrawerHold, { held = $0 })
                 .allowsHitTesting(!open)
                 .overlay {
                     Color.black
@@ -633,13 +689,13 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
     private var drag: some Gesture {
         DragGesture(minimumDistance: D.dragStart)
             .updating($dragging) { value, state, _ in
-                guard open || dragOpens else { return }
+                guard drags else { return }
                 // A drag that goes more up and down than across is the list's scroll.
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
                 state = value.translation.width
             }
             .onEnded { value in
-                guard open || dragOpens, abs(value.translation.width) > abs(value.translation.height) else { return }
+                guard drags, abs(value.translation.width) > abs(value.translation.height) else { return }
                 let landing = (open ? D.width : 0) + value.translation.width + (value.predictedEndTranslation.width - value.translation.width) * D.flick
                 open = landing > D.width / 2
             }

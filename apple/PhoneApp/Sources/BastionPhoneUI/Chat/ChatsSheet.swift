@@ -146,7 +146,7 @@ struct ChatsSheet: View {
         VStack(alignment: .leading, spacing: S.gap) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(workspace.name)
-                    .font(.system(size: S.sheetTitleSize, weight: .semibold, design: .serif))
+                    .phoneFont(S.sheetTitleSize, .semibold)
                     .foregroundStyle(C.text)
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)

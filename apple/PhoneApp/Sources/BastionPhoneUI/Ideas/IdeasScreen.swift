@@ -119,6 +119,15 @@ struct IdeasVoiceValues: Equatable, Sendable {
     var text: String { "Voice: \(voiceName) · music \(music.inLine)" }
 }
 
+/// A place of the drawer asks the list for a filter: X Bookmarks for the posts alone, Ideas for everything again.
+/// The list takes it on the Ideas page each time `count` grows.
+struct IdeasFilterRequest: Equatable, Sendable {
+    var count = 0
+    var filter = IdeasFilter.all
+
+    func next(_ filter: IdeasFilter) -> IdeasFilterRequest { IdeasFilterRequest(count: count + 1, filter: filter) }
+}
+
 /// What the Ideas tab shows.
 struct IdeasValues: Equatable, Sendable {
     /// The Mac that keeps the ideas, in the pill.
@@ -161,6 +170,8 @@ struct IdeasValues: Equatable, Sendable {
     var asksRequest = 0
     /// The filter and the folder shown first (the pictures).
     var filter = IdeasFilter.all
+    /// The filter the drawer asks for last.
+    var filterRequest = IdeasFilterRequest()
     var folder: String? = nil
     // Card A1805 (CONTRACTS-18.md 11.5).
     /// Every category in use on the host, by name.
@@ -366,6 +377,11 @@ struct IdeasScreen: View {
             if shown == .asks { Task { await actions.refreshAsks() } }
         }
         .onChange(of: values.asksRequest) { _, _ in page = .asks }
+        .onChange(of: values.filterRequest) { _, request in
+            page = .ideas
+            filter = request.filter
+            folder = nil
+        }
         .sheet(item: $building) { source in
             BuildItSheet(
                 source: source, choices: values.build,
@@ -550,6 +566,7 @@ private struct IdeasHead: View {
     var body: some View {
         let factor = PhoneTheme.factor(setting)
         HStack(spacing: 0) {
+            PhoneDrawerMenuButton(id: "ideas.menu")
             RoundedRectangle(cornerRadius: W.orgRadius * factor, style: .continuous)
                 .fill(C.accent)
                 .frame(width: W.orgSquare * factor, height: W.orgSquare * factor)

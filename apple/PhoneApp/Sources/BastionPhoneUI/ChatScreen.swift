@@ -46,6 +46,10 @@ struct ChatScreen: View {
     var retry: RetryRow? = nil
     var retryNow: @Sendable () -> Date = { Date() }
     var retryOpen = false
+    /// The pictures: the pills of steps that start open, and the steps shown in them.
+    var openSteps: Set<String> = []
+    /// A block of a step pushed full screen.
+    @State private var step: PhoneStepDetail?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -56,7 +60,7 @@ struct ChatScreen: View {
             if let banner = live?.values.newerHost {
                 HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
             }
-            ChatList(blocks: blocks, live: live)
+            ChatList(blocks: blocks, live: live, openSteps: openSteps)
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                 .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
@@ -73,6 +77,8 @@ struct ChatScreen: View {
         .accessibilityIdentifier("screen.chat")
         .onAppear { if focusOnOpen && madeChats == 0 { madeChats = 1 } }
         .sheet(isPresented: $showingChats) { chatsSheet }
+        .environment(\.phoneOpenStep, { step = $0 })
+        .navigationDestination(item: $step) { PhoneStepDetailScreen(detail: $0).phoneHidesNavigationBar() }
     }
 
     /// The host is not current: no new chat.
@@ -440,6 +446,7 @@ extension ChatScreen {
 private struct ChatList: View {
     var blocks: [PhoneChatEntry]
     var live: ChatLive?
+    var openSteps: Set<String> = []
 
     /// Where the owner is in the list (the rules are `ChatScroll`'s).
     @State private var scroll = ChatScroll()
@@ -506,8 +513,8 @@ private struct ChatList: View {
         }
         ForEach(Array(blocks.enumerated()), id: \.element.id) { index, entry in
             BlockRow(
-                block: entry.block, chatID: live?.values.chatID ?? "", waiting: live.map { ChatScreen.isWaiting($0.values) } ?? false,
-                answer: live?.actions.answer, live: live != nil
+                id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: live.map { ChatScreen.isWaiting($0.values) } ?? false,
+                answer: live?.actions.answer, live: live != nil, openSteps: openSteps
             )
             .equatable()
             .padding(.top, gap(before: index))
@@ -579,15 +586,18 @@ private struct OlderRow: View {
 /// One block of the list. It is redrawn only when its block, its chat or
 /// `waiting` changes: a text that streams redraws its own block.
 private struct BlockRow: View, Equatable {
+    var id: String
     var block: PhoneBlock
     var chatID: String
     /// The screen waits for the host: the buttons of an approval are off.
     var waiting: Bool
     var answer: (@MainActor @Sendable (String, String, BNApprovalOption, String) -> Void)?
     var live: Bool
+    var openSteps: Set<String> = []
 
     nonisolated static func == (left: BlockRow, right: BlockRow) -> Bool {
-        left.block == right.block && left.chatID == right.chatID && left.waiting == right.waiting && left.live == right.live
+        left.id == right.id && left.block == right.block && left.chatID == right.chatID && left.waiting == right.waiting && left.live == right.live
+            && left.openSteps == right.openSteps
     }
 
     var body: some View {
@@ -615,8 +625,9 @@ private struct BlockRow: View, Equatable {
                     }
                 }
             }
-        case .tool(let title, let status):
-            ToolLine(title: title, status: status)
+        case .tool(let title, let status, let steps):
+            PhoneStepsView(
+                title: title, status: status, steps: steps, open: openSteps.contains(id), shown: openSteps)
         case .turnEnd(let parts):
             TurnEnd(parts: parts)
         case .owner(let time, let text):
@@ -647,35 +658,6 @@ private struct CodeBlock: View {
             )
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: "Code: " + code))
-    }
-}
-
-private struct ToolLine: View {
-    var title: String
-    var status: String
-
-    var body: some View {
-        HStack(spacing: K.toolGap) {
-            Image(systemName: "chevron.right")
-                .phoneFont(K.toolChevron, .semibold)
-                .foregroundStyle(C.mute)
-            Text(title)
-                .phoneFont(K.toolSize)
-                .foregroundStyle(C.mute)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: K.toolGap)
-            HStack(spacing: K.toolStatusGap) {
-                Image(systemName: "checkmark")
-                    .phoneFont(K.toolStatus, .semibold)
-                Text(status)
-                    .phoneFont(K.toolStatus)
-            }
-            .foregroundStyle(C.add)
-            .fixedSize()
-        }
-        .frame(maxWidth: .infinity, minHeight: K.toolHeight)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: title + ", " + status))
     }
 }
 
