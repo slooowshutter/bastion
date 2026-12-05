@@ -56,27 +56,8 @@ struct SidebarRow: Equatable {
     let projectID: String
     let progress: BNWorkspaceProgress?
 
-    /// "+5.6k" and "−4.2k", from the progress; `nil` while the engine has not counted them (CONTRACTS-22.md 3.2
-    /// rule 3).
-    var lines: (added: String, removed: String)? {
-        guard let progress, progress.hasLinesAdded, progress.hasLinesRemoved else { return nil }
-        return ("+" + SidebarLines.short(progress.linesAdded), "\u{2212}" + SidebarLines.short(progress.linesRemoved))
-    }
-
     static func == (left: SidebarRow, right: SidebarRow) -> Bool {
         left.row == right.row && left.projectID == right.projectID && left.progress == right.progress
-    }
-}
-
-enum SidebarLines {
-    /// The web's `compact` (shared/parts.tsx 17): 950, then "5.6k" (".0" left out: "4k"), then "33k".
-    static func short(_ count: UInt32) -> String {
-        if count < 1000 { return String(count) }
-        if count < 10000 {
-            let text = String(format: "%.1f", Double(count) / 1000)
-            return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + "k"
-        }
-        return String(Int((Double(count) / 1000).rounded())) + "k"
     }
 }
 
