@@ -552,6 +552,7 @@ async fn send_prompt(client: &mut Client, chat_id: &str) -> String {
     let prompt_id = new_id();
     let sent = client
         .command(Body::SendPrompt(pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: prompt_id.clone(),
             blocks: vec![pb::PromptBlock {

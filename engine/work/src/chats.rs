@@ -43,6 +43,7 @@ mod run_agent;
 mod start;
 // Part 12 (CONTRACTS-12.md sections 2, 3 and 5): the steps of a start of a
 // Claude process, card E1201.
+mod steer;
 mod steps;
 // CONTRACTS-2.md 6.7: the title of a workspace from the first message of its
 // first chat, and the owner's title.
@@ -577,6 +578,26 @@ struct Run {
     /// server off. No prompt goes to the process before they are answered
     /// (`claude_toggled`), or `AGENT_INIT_WAIT` passed (`toggle_timer`).
     toggles: HashMap<String, (String, bool)>,
+    /// A Claude process printed a `session_state_changed` frame: it says
+    /// when it holds no line (CONTRACTS-3.md 18.6 rule 1).
+    states: bool,
+    /// A prompt was steered into this Claude process, and it did not say
+    /// `idle` since: it may still read that prompt (18.6 rule 1).
+    holds: bool,
+    /// What follows the end of a turn that ended while the process held a
+    /// steered prompt (18.6): done when it holds none.
+    after: Option<AfterTurn>,
+}
+
+/// The end of a turn, for what follows it (`Engine::queue_after_turn`).
+pub(super) struct AfterTurn {
+    /// The turn ended at a usage limit.
+    limit: bool,
+    failed: bool,
+    /// The account that the chat left at a limit before this turn.
+    came_from: Option<String>,
+    /// The agent gave an item of its own in this turn.
+    worked: bool,
 }
 
 struct Turn {
@@ -1078,12 +1099,15 @@ fn chat_retry(retry: &pb::ApiRetry) -> pb::ApiRetry {
 /// `take_capabilities` keeps the answer of the agent.
 fn first_capabilities(agent: &pb::Agent, kind: AgentKind) -> Vec<String> {
     let provider = agent.model_provider.is_some();
-    kind.spec()
+    let mut capabilities = kind
+        .spec()
         .capabilities
         .iter()
         .filter(|name| !(provider && [capability::ACCOUNT, capability::LIMITS].contains(name)))
         .map(|name| name.to_string())
-        .collect()
+        .collect();
+    steer::add_kind_capabilities(kind, &mut capabilities);
+    capabilities
 }
 
 /// CONTRACTS-6.md 9.4: what the engine did at a reset since the chat's last
@@ -1593,11 +1617,12 @@ impl Engine {
     /// keeps the old list there, with the cause in the log.
     fn take_capabilities(&self, chat_id: &str, st: &mut State, given: &[String]) {
         let provider = st.model_provider && st.decoder.kind() == AgentKind::Codex;
-        let now: Vec<String> = given
+        let mut now: Vec<String> = given
             .iter()
             .filter(|name| !(provider && [capability::ACCOUNT, capability::LIMITS].contains(&name.as_str())))
             .cloned()
             .collect();
+        steer::add_kind_capabilities(st.decoder.kind(), &mut now);
         if now == st.capabilities {
             return;
         }
@@ -1658,6 +1683,8 @@ impl Engine {
             "CLAUDE_CODE_MAX_RETRIES".to_string(),
             max_retries(std::env::var("CLAUDE_CODE_MAX_RETRIES").ok()),
         ));
+        // CONTRACTS-3.md 18.6 rule 1: Claude says when it holds no line.
+        env.push(("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS".to_string(), "1".to_string()));
         Ok(Spec {
             program: vec![program],
             cwd: workspace_folder(self.paths(), &project, &workspace),
@@ -2291,6 +2318,9 @@ impl Engine {
             // Each kind sets the mode of its start right after this.
             mode: pb::ApprovalMode::Unspecified,
             toggles: HashMap::new(),
+            states: false,
+            holds: false,
+            after: None,
         });
         st.had_process = true;
         tokio::spawn(self.clone().read_process(chat.clone(), generation, output));
@@ -2366,50 +2396,73 @@ impl Engine {
                 AgentKind::Codex => self.codex_turn_ended(chat, &mut st, recorded.failed).await,
                 AgentKind::Acp => self.acp_turn_ended(chat, &mut st, recorded.failed).await,
             }
-            // The first of the three moments at which the queue goes on
-            // (7.4). Not when this `result` came while the process is being
-            // stopped: the owner, or the engine, ended this process. The
-            // limit rule is for `claude` and for `codex` with no model
-            // provider: never for `acp` and a model provider (12.4).
-            if recorded.limit && self.limit_rule(&st) {
-                self.at_limit(chat, &mut st);
-            } else if let Some(old) = came_from.filter(|_| recorded.failed && !worked && st.next_account.is_none()) {
-                // The new account did not answer (no login, for one): the
-                // chat goes back to the account that it came from, where
-                // its limit is known, and waits. That account is not tried
-                // again by the engine.
-                let failed = st.row.account.clone();
-                st.limited.insert(failed.clone());
-                st.next_account = Some((old, "limit"));
-                st.gone_back = Some(failed);
-                self.begin_stop(chat, &mut st, "stopped");
-            } else if st.next_account.is_some() {
-                // The change of account takes effect at the end of the turn
-                // (CONTRACTS-6.md 9.1): the end of this process makes it.
-                if st.process.is_some() {
-                    self.begin_stop(chat, &mut st, "stopped");
-                    st.want_start = !st.queue.is_empty();
+            let after = AfterTurn {
+                limit: recorded.limit,
+                failed: recorded.failed,
+                came_from,
+                worked,
+            };
+            // CONTRACTS-3.md 18.6: the agent may still read a steered
+            // prompt in a turn of its own; what follows the turn waits.
+            match st.steer_holds() {
+                true => {
+                    if let Some(run) = st.run.as_mut() {
+                        run.after = Some(after);
+                    }
                 }
-            } else if st.process.is_some() && st.run.as_ref().is_some_and(|run| run.config_refused) {
-                // CONTRACTS-5.md 5.10: the place changed during this turn.
-                self.begin_stop(chat, &mut st, "stopped");
-            } else if self.wants_default_model(&st) || self.wants_new_session(&st) || self.wants_new_tools(&st) {
-                self.begin_stop(chat, &mut st, "stopped");
-                st.want_start = !st.queue.is_empty();
-            } else {
-                self.start_head(chat, &mut st, false).await;
-            }
-            // 5.10: whatever the branch above did (a limit with no other
-            // account keeps the process), a process whose place failed the
-            // check during this turn stops at its end.
-            if st.process.is_some() && st.run.as_ref().is_some_and(|run| run.config_refused) {
-                self.begin_stop(chat, &mut st, "stopped");
+                false => self.queue_after_turn(chat, &mut st, after).await,
             }
         }
         // A partial frame changes nothing that the `host` stream holds,
         // except that its first text ends a retry (CONTRACTS-3.md 5.11).
         if recorded.at.is_some() || st.published.as_ref().is_some_and(|chat| chat.retry != st.retry) {
             self.publish_chat(&mut st);
+        }
+    }
+
+    /// What follows the end of a turn on a process that holds no steered
+    /// prompt (CONTRACTS-3.md 18.6): the first of the three moments at
+    /// which the queue goes on (7.4). Not when the `result` came while the
+    /// process is being stopped: the owner, or the engine, ended this
+    /// process. The limit rule is for `claude` and for `codex` with no
+    /// model provider: never for `acp` and a model provider (12.4).
+    pub(super) async fn queue_after_turn(&self, chat: &Arc<Chat>, st: &mut State, after: AfterTurn) {
+        if after.limit && self.limit_rule(st) {
+            self.at_limit(chat, st);
+        } else if let Some(old) = after
+            .came_from
+            .filter(|_| after.failed && !after.worked && st.next_account.is_none())
+        {
+            // The new account did not answer (no login, for one): the
+            // chat goes back to the account that it came from, where
+            // its limit is known, and waits. That account is not tried
+            // again by the engine.
+            let failed = st.row.account.clone();
+            st.limited.insert(failed.clone());
+            st.next_account = Some((old, "limit"));
+            st.gone_back = Some(failed);
+            self.begin_stop(chat, st, "stopped");
+        } else if st.next_account.is_some() {
+            // The change of account takes effect at the end of the turn
+            // (CONTRACTS-6.md 9.1): the end of this process makes it.
+            if st.process.is_some() {
+                self.begin_stop(chat, st, "stopped");
+                st.want_start = !st.queue.is_empty();
+            }
+        } else if st.process.is_some() && st.run.as_ref().is_some_and(|run| run.config_refused) {
+            // CONTRACTS-5.md 5.10: the place changed during this turn.
+            self.begin_stop(chat, st, "stopped");
+        } else if self.wants_default_model(st) || self.wants_new_session(st) || self.wants_new_tools(st) {
+            self.begin_stop(chat, st, "stopped");
+            st.want_start = !st.queue.is_empty();
+        } else {
+            self.start_head(chat, st, false).await;
+        }
+        // 5.10: whatever the branch above did (a limit with no other
+        // account keeps the process), a process whose place failed the
+        // check during this turn stops at its end.
+        if st.process.is_some() && st.run.as_ref().is_some_and(|run| run.config_refused) {
+            self.begin_stop(chat, st, "stopped");
         }
     }
 
@@ -2427,6 +2480,7 @@ impl Engine {
         if recorded.listed {
             self.claude_commands(chat, st);
         }
+        self.claude_session_state(chat, st, recorded.frame.as_ref()).await;
         if let Some(run) = st.run.as_mut().filter(|run| !run.ready) {
             run.last_line = Instant::now();
             note_hook(&mut run.hooks, recorded.frame.as_ref());
@@ -2920,8 +2974,9 @@ impl Engine {
     /// process right before (card E66c). With none, the head of the queue
     /// goes to a live Claude process only after such a listing.
     async fn start_head_listed(&self, chat: &Arc<Chat>, st: &mut State, asked: bool, listed: Listed) {
-        // In a planned stop nothing starts, and that is no notice.
-        if st.turn.is_some() || self.chats_stopping() {
+        // In a planned stop nothing starts, and that is no notice. The agent
+        // may still read a steered prompt: the queue waits for it (18.6).
+        if st.turn.is_some() || self.chats_stopping() || st.steer_holds() {
             return;
         }
         // The prompt of the engine after a limit goes first. Without it the
@@ -3046,25 +3101,7 @@ impl Engine {
         listed: Listed,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
-            let folder = self
-                .workspace(&chat.workspace_id)
-                .and_then(|workspace| Ok(workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace)));
-            let mut pictures = HashMap::new();
-            match folder {
-                Ok(folder) => {
-                    for path in paths {
-                        match read_picture(&folder, &path).await {
-                            Ok(Some(picture)) => {
-                                pictures.insert(path, picture);
-                            }
-                            Ok(None) => tracing::info!(%path, "an attached picture is above the limit: the agent gets its path"),
-                            // The agent still gets the path, and says what it finds there.
-                            Err(error) => tracing::warn!(%error, %path, "an attached picture could not be read"),
-                        }
-                    }
-                }
-                Err(error) => tracing::warn!(%error, chat = %chat.chat_id, "the folder of the pictures of a prompt"),
-            }
+            let pictures = self.read_pictures(&chat, paths).await;
             let mut st = chat.state.lock().await;
             st.loading = false;
             st.loaded = Some((prompt_id, pictures));
@@ -3541,6 +3578,23 @@ impl Engine {
             });
         }
         self.check_blocks(&chat.workspace_id, &send.blocks)?;
+        // CONTRACTS-3.md 18.5 rule 1: the pictures of a prompt to steer are
+        // read with no lock held (6.3). Codex takes a picture as its path.
+        let paths = match send.steer && st.decoder.kind() != AgentKind::Codex {
+            true => pictures_of(&send.blocks),
+            false => Vec::new(),
+        };
+        let mut pictures = HashMap::new();
+        if !paths.is_empty() {
+            drop(st);
+            pictures = self.read_pictures(&chat, paths).await;
+            st = chat.state.lock().await;
+            // Sent again meanwhile: the repeat answers (7.3 rule 1).
+            if self.store(|s| s.chat_prompt(&chat.chat_id, &send.prompt_id))?.is_some() {
+                drop(st);
+                return Box::pin(self.send_prompt(send)).await;
+            }
+        }
         if st.queue.len() >= PROMPT_QUEUE_MAX {
             return Err(failed(
                 ErrorCode::LimitExceeded,
@@ -3556,6 +3610,14 @@ impl Engine {
         if st.turn_no == 0 && st.queue.len() == 1 && st.parent_chat_id.is_empty() {
             self.title_workspace(&chat.workspace_id, &st.row.agent, &st.row.account, &send.blocks);
         }
+        let status = match send.steer {
+            true => self.steer_sent(&chat, &mut st, &send.prompt_id, &pictures).await,
+            false => pb::PromptStatus {
+                prompt_id: send.prompt_id.clone(),
+                state: pb::PromptState::Accepted as i32,
+                turn_id: String::new(),
+            },
+        };
         self.save_row(&st);
         self.publish_chat(&mut st);
         self.probe_limits(&st.row.agent, &st.row.account, "turn_start", &chat.chat_id, "");
@@ -3568,11 +3630,7 @@ impl Engine {
             engine.start_head(&chat, &mut st, true).await;
             engine.publish_chat(&mut st);
         });
-        Ok(pb::PromptStatus {
-            prompt_id: send.prompt_id,
-            state: pb::PromptState::Accepted as i32,
-            turn_id: String::new(),
-        })
+        Ok(status)
     }
 
     /// Takes one accepted prompt out of the queue: the note, then the row.
@@ -3591,6 +3649,10 @@ impl Engine {
             .store(|s| s.chat_prompt(&chat.chat_id, &cancel.prompt_id))?
             .ok_or_else(|| EngineError::not_found(format!("no prompt {}", cancel.prompt_id)))?;
         match row.state {
+            // CONTRACTS-3.md 18.4 rule 4.
+            pb::PromptState::Accepted if st.codex.in_flight(&cancel.prompt_id) => {
+                return Err(failed(ErrorCode::FailedPrecondition, steer::IN_FLIGHT));
+            }
             pb::PromptState::Accepted => self.cancel_queued(&chat, &mut st, &cancel.prompt_id)?,
             pb::PromptState::Delivered => {
                 return Err(failed(
@@ -3609,7 +3671,13 @@ impl Engine {
         let chat = self.chat(&interrupt.chat_id)?;
         let mut st = chat.state.lock().await;
         if interrupt.cancel_queued {
-            let queued: Vec<String> = st.queue.iter().map(|queued| queued.row.prompt_id.clone()).collect();
+            // A prompt that Codex is being given is not taken back (18.4 rule 4).
+            let queued: Vec<String> = st
+                .queue
+                .iter()
+                .map(|queued| queued.row.prompt_id.clone())
+                .filter(|prompt_id| !st.codex.in_flight(prompt_id))
+                .collect();
             for prompt_id in queued {
                 self.cancel_queued(&chat, &mut st, &prompt_id)?;
             }

@@ -310,6 +310,7 @@ impl Engine {
         };
         let chat = self.create_chat(create).await?;
         let send = pb::SendPrompt {
+            steer: false,
             chat_id: chat.chat_id.clone(),
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {

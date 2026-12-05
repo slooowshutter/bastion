@@ -346,6 +346,7 @@ impl Engine {
         };
         self.update_chat(title).await.map_err(not_started)?;
         let send = pb::SendPrompt {
+            steer: false,
             chat_id,
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {

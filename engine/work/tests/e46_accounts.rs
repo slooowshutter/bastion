@@ -284,6 +284,7 @@ impl World {
     /// Sends a prompt of one text.
     async fn send(&self, chat_id: &str, prompt: &str) {
         let send = Body::SendPrompt(pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {

@@ -92,6 +92,10 @@ pub struct AgentSpec {
     /// After each handshake a chat takes the capabilities that the agent
     /// gave (3.6); else it keeps those of its kind.
     pub handshake_capabilities: bool,
+    /// A prompt can go into a turn that runs (CONTRACTS-3.md section 18):
+    /// every chat of the kind has the capability `steer`, whatever its
+    /// handshake gave.
+    pub steer: bool,
     /// The config folder of the account `a` in the home folder; an account
     /// `<x>` has `<folder>-<x>` (CONTRACTS-5.md 13.1). Empty: one login only.
     pub config_folder: &'static str,
@@ -194,6 +198,7 @@ pub static AGENTS: [AgentSpec; 3] = [
         capabilities: &CLAUDE_CAPABILITIES,
         // Claude keeps its list of part 3.
         handshake_capabilities: false,
+        steer: true,
         config_folder: ".claude",
         json_rpc: false,
         approval_options: &[pb::ApprovalOption::AllowOnce, pb::ApprovalOption::Deny],
@@ -221,6 +226,7 @@ pub static AGENTS: [AgentSpec; 3] = [
             capability::LIMITS,
         ],
         handshake_capabilities: true,
+        steer: true,
         config_folder: ".codex",
         json_rpc: true,
         approval_options: &[
@@ -246,6 +252,8 @@ pub static AGENTS: [AgentSpec; 3] = [
         efforts: &[],
         capabilities: &[capability::MODEL_LIST],
         handshake_capabilities: true,
+        // ACP has no message into a prompt that runs.
+        steer: false,
         config_folder: "",
         json_rpc: true,
         approval_options: &[
@@ -270,6 +278,8 @@ pub mod capability {
     pub const DENY_MESSAGE: &str = "deny_message";
     pub const ACCOUNT: &str = "account";
     pub const LIMITS: &str = "limits";
+    /// CONTRACTS-3.md section 18: of the kind (`AgentSpec::steer`).
+    pub const STEER: &str = "steer";
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -157,6 +157,7 @@ pub fn push(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option
         "prompt" => note_prompt(state, obj, ts_ms, raw_ref),
         "turn" => note_turn(state, obj, ts_ms, raw_ref),
         "cancel" => note_cancel(state, obj, ts_ms, raw_ref),
+        "steer" => note_steer(state, obj, ts_ms, raw_ref),
         "process" => note_process(state, ts_ms, raw_ref),
         "notice" => note_notice(state, obj, ts_ms, raw_ref),
         "approval" => note_approval(state, obj, ts_ms, raw_ref),
@@ -228,6 +229,37 @@ fn note_turn(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Optio
         ),
         item_completed(ts_ms, &turn_id, raw_ref, item),
         session_state(ts_ms, &turn_id, raw_ref, pb::SessionState::Running),
+    ]
+}
+
+/// CONTRACTS-3.md 18.5 rule 3: `turn` with no `turn_started` and no
+/// `session_state`, in the turn that is open.
+fn note_steer(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
+    let turn_id = state.turn_id();
+    let prompt_id = get_str(obj, "prompt_id").to_string();
+    let blocks = notes::blocks_of(obj.get("blocks").unwrap_or(&Value::Null));
+    let (item_blocks, text_cut) = cut_blocks(&blocks, ITEM_TEXT_EVENT_MAX_BYTES);
+    let item = pb::Item {
+        item_id: format!("prompt-{prompt_id}"),
+        kind: pb::ItemKind::UserMessage as i32,
+        blocks: item_blocks,
+        text_cut,
+        ..Default::default()
+    };
+    vec![
+        make(
+            ts_ms,
+            &turn_id,
+            "",
+            raw_ref,
+            Body::Prompt(pb::PromptEvent {
+                prompt_id,
+                state: pb::PromptState::Delivered as i32,
+                blocks: Vec::new(),
+                cut: false,
+            }),
+        ),
+        item_completed(ts_ms, &turn_id, raw_ref, item),
     ]
 }
 

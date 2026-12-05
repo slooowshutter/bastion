@@ -1151,6 +1151,7 @@ impl Engine {
             Body::UpdateChat(update) => self.update_chat(update).await.map(Outcome::Chat),
             Body::SendPrompt(send) => self.send_prompt(send).await.map(Outcome::Prompt),
             Body::CancelPrompt(cancel) => self.cancel_prompt(cancel).await.map(done),
+            Body::SteerPrompt(steer) => self.steer_prompt(steer).await.map(Outcome::Prompt),
             Body::InterruptChat(interrupt) => self.interrupt_chat(interrupt).await.map(done),
             Body::AnswerApproval(answer) => self.answer_approval(answer).await.map(done),
             Body::StopChat(stop) => self.stop_chat(&stop.chat_id).await.map(done),

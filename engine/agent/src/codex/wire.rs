@@ -386,7 +386,30 @@ pub fn approval_policy(mode: pb::ApprovalMode) -> &'static str {
 /// `Input` in their order), `model` and `effort` each only when not empty.
 /// Never `sandboxPolicy`, `approvalPolicy` or `cwd`.
 pub fn turn_start(id: u64, thread_id: &str, input: &[Input<'_>], model: &str, effort: &str) -> Vec<u8> {
-    let blocks: Vec<Value> = input
+    let mut params = json!({"threadId": thread_id, "input": input_blocks(input)});
+    if !model.is_empty() {
+        params["model"] = json!(model);
+    }
+    if !effort.is_empty() {
+        params["effort"] = json!(effort);
+    }
+    rpc::request(Dialect::Bare, id, "turn/start", Some(params))
+}
+
+/// `{"id":<id>,"method":"turn/steer","params":{"threadId":…,"expectedTurnId":<native turn>,"input":[…]}}`,
+/// with the `input` of `turn_start` (CONTRACTS-3.md 18.5 rule 2).
+pub fn turn_steer(id: u64, thread_id: &str, turn_id: &str, input: &[Input<'_>]) -> Vec<u8> {
+    rpc::request(
+        Dialect::Bare,
+        id,
+        "turn/steer",
+        Some(json!({"threadId": thread_id, "expectedTurnId": turn_id, "input": input_blocks(input)})),
+    )
+}
+
+/// The `input` list of `turn/start` and `turn/steer` (5.3).
+fn input_blocks(input: &[Input<'_>]) -> Vec<Value> {
+    input
         .iter()
         .flat_map(|block| match block {
             Input::Text(text) => vec![json!({"type": "text", "text": text})],
@@ -396,15 +419,7 @@ pub fn turn_start(id: u64, thread_id: &str, input: &[Input<'_>], model: &str, ef
             ],
             Input::File { relative } => vec![json!({"type": "text", "text": relative})],
         })
-        .collect();
-    let mut params = json!({"threadId": thread_id, "input": blocks});
-    if !model.is_empty() {
-        params["model"] = json!(model);
-    }
-    if !effort.is_empty() {
-        params["effort"] = json!(effort);
-    }
-    rpc::request(Dialect::Bare, id, "turn/start", Some(params))
+        .collect()
 }
 
 /// `{"id":<id>,"method":"turn/interrupt","params":{"threadId":…,"turnId":<native turn>}}` (5.4).

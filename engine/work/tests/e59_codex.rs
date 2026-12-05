@@ -83,7 +83,7 @@ async fn e59_a_thread_answers_with_the_command_line_of_5_1() {
     let chat = c.chat().await;
     assert_eq!(chat.agent, "codex");
     assert_eq!(chat.account, "a");
-    assert_eq!(chat.capabilities, ["images", "model_list", "effort", "account", "limits"]);
+    assert_eq!(chat.capabilities, ["images", "model_list", "effort", "account", "limits", "steer"]);
     c.send(&chat.chat_id, "Reply with the single word pong").await;
     let events = c.turns(&chat.chat_id, 1).await;
     let started = events
@@ -1009,6 +1009,6 @@ async fn e59_create_chat_takes_an_agent_of_the_registry() {
     let claude = c.chat_of("claude", "").await.expect("a Claude chat");
     assert_eq!(
         claude.capabilities,
-        ["images", "model_list", "effort", "deny_message", "account", "limits"]
+        ["images", "model_list", "effort", "deny_message", "account", "limits", "steer"]
     );
 }

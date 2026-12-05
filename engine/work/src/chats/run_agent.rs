@@ -194,6 +194,7 @@ impl Engine {
         }
         let mut events = nested_chat.events.subscribe();
         let send = pb::SendPrompt {
+            steer: false,
             chat_id: nested.chat_id.clone(),
             prompt_id: new_id(),
             blocks,
