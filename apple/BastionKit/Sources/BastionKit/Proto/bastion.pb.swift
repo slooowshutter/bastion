@@ -4550,7 +4550,9 @@ public nonisolated struct BNHostEvent: @unchecked Sendable {
 
   /// CONTRACTS-2.md 6.8 (5 Dec 2026): a group of workspaces was made or
   /// changed, or it was removed. Never sent on a connection of protocol 1.
-  /// 34 to 39 are held by parts of other workspaces.
+  /// 34 to 39 are held by parts of other workspaces; 40 and 41 stand for
+  /// the arms of a newer host in the tests of card A725, so no arm takes
+  /// them.
   public var workspaceGroupUpserted: BNWorkspaceGroup {
     get {
       if case .workspaceGroupUpserted(let v)? = _storage._event {return v}
@@ -4610,7 +4612,9 @@ public nonisolated struct BNHostEvent: @unchecked Sendable {
     case workspaceProgressUpserted(BNWorkspaceProgress)
     /// CONTRACTS-2.md 6.8 (5 Dec 2026): a group of workspaces was made or
     /// changed, or it was removed. Never sent on a connection of protocol 1.
-    /// 34 to 39 are held by parts of other workspaces.
+    /// 34 to 39 are held by parts of other workspaces; 40 and 41 stand for
+    /// the arms of a newer host in the tests of card A725, so no arm takes
+    /// them.
     case workspaceGroupUpserted(BNWorkspaceGroup)
     case workspaceGroupRemoved(BNRemoved)
 
@@ -17787,7 +17791,7 @@ nonisolated extension BNHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
 
 nonisolated extension BNHostEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HostEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}seq\0\u{3}terminal_upserted\0\u{3}terminal_removed\0\u{3}organization_upserted\0\u{3}git_login_upserted\0\u{3}project_upserted\0\u{3}project_removed\0\u{3}workspace_upserted\0\u{3}workspace_removed\0\u{3}chat_upserted\0\u{3}chat_removed\0\u{3}workspace_ports\0\u{3}agent_upserted\0\u{3}agent_removed\0\u{3}mcp_server_upserted\0\u{3}mcp_server_removed\0\u{3}subagent_upserted\0\u{3}subagent_removed\0\u{3}device_upserted\0\u{3}device_removed\0\u{3}tools_changed\0\u{4}\u{8}pair_offer_upserted\0\u{3}pair_offer_ended\0\u{3}command_steps\0\u{3}workspace_progress_upserted\0\u{4}\u{7}workspace_group_upserted\0\u{3}workspace_group_removed\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}seq\0\u{3}terminal_upserted\0\u{3}terminal_removed\0\u{3}organization_upserted\0\u{3}git_login_upserted\0\u{3}project_upserted\0\u{3}project_removed\0\u{3}workspace_upserted\0\u{3}workspace_removed\0\u{3}chat_upserted\0\u{3}chat_removed\0\u{3}workspace_ports\0\u{3}agent_upserted\0\u{3}agent_removed\0\u{3}mcp_server_upserted\0\u{3}mcp_server_removed\0\u{3}subagent_upserted\0\u{3}subagent_removed\0\u{3}device_upserted\0\u{3}device_removed\0\u{3}tools_changed\0\u{4}\u{8}pair_offer_upserted\0\u{3}pair_offer_ended\0\u{3}command_steps\0\u{3}workspace_progress_upserted\0\u{4}\u{9}workspace_group_upserted\0\u{3}workspace_group_removed\0")
 
   fileprivate class _StorageClass {
     var _handle: UInt32 = 0
@@ -18138,7 +18142,7 @@ nonisolated extension BNHostEvent: SwiftProtobuf.Message, SwiftProtobuf._Message
             _storage._event = .workspaceProgressUpserted(v)
           }
         }()
-        case 40: try {
+        case 42: try {
           var v: BNWorkspaceGroup?
           var hadOneofValue = false
           if let current = _storage._event {
@@ -18151,7 +18155,7 @@ nonisolated extension BNHostEvent: SwiftProtobuf.Message, SwiftProtobuf._Message
             _storage._event = .workspaceGroupUpserted(v)
           }
         }()
-        case 41: try {
+        case 43: try {
           var v: BNRemoved?
           var hadOneofValue = false
           if let current = _storage._event {
@@ -18281,11 +18285,11 @@ nonisolated extension BNHostEvent: SwiftProtobuf.Message, SwiftProtobuf._Message
       }()
       case .workspaceGroupUpserted?: try {
         guard case .workspaceGroupUpserted(let v)? = _storage._event else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 40)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 42)
       }()
       case .workspaceGroupRemoved?: try {
         guard case .workspaceGroupRemoved(let v)? = _storage._event else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 41)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 43)
       }()
       case nil: break
       }

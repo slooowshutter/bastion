@@ -363,9 +363,11 @@ message HostEvent {
     WorkspaceProgress workspace_progress_upserted = 33;
     // CONTRACTS-2.md 6.8 (5 Dec 2026): a group of workspaces was made or
     // changed, or it was removed. Never sent on a connection of protocol 1.
-    // 34 to 39 are held by parts of other workspaces.
-    WorkspaceGroup workspace_group_upserted = 40;
-    Removed workspace_group_removed = 41;
+    // 34 to 39 are held by parts of other workspaces; 40 and 41 stand for
+    // the arms of a newer host in the tests of card A725, so no arm takes
+    // them.
+    WorkspaceGroup workspace_group_upserted = 42;
+    Removed workspace_group_removed = 43;
   }
 }
 
