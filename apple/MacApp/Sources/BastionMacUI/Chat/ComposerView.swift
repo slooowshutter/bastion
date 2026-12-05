@@ -115,6 +115,9 @@ public enum ComposerAction: Equatable, Sendable {
     /// Send a prompt with this text (without the white space and the line
     /// ends at its two ends) and the attachments that are ready.
     case send(String)
+    /// Card A318. As `send`, into the turn that runs: `send_prompt` with
+    /// `steer` true (CONTRACTS-3.md 18.8 rule 2).
+    case steer(String)
     /// Stop the turn that runs.
     case stop
     /// A choice of the model picker: an `id` of `ModelChoices.models`, or
@@ -140,6 +143,9 @@ public enum ComposerAction: Equatable, Sendable {
     case removeAttachment(String)
     /// The "x" of a prompt that waits (its `id`).
     case cancelQueued(String)
+    /// Card A318. The Steer button of a prompt that waits (its `id`):
+    /// `steer_prompt` (CONTRACTS-3.md 18.8 rule 3).
+    case steerQueued(String)
     /// The microphone. The owner of the view makes the text view the first
     /// responder and calls `NSApp.sendAction(Selector(("startDictation:")),
     /// to: nil, from: nil)`.
@@ -183,6 +189,8 @@ public enum ComposerID {
     public static let menu = "composer.menu"
     public static func menuItem(_ index: Int) -> String { "composer.menuItem.\(index)" }
     public static func cancelQueued(_ id: String) -> String { "composer.cancelQueued.\(id)" }
+    /// Card A318. The Steer button of a prompt that waits.
+    public static func steerQueued(_ id: String) -> String { "composer.steerQueued.\(id)" }
 }
 
 /// The composer.
@@ -234,7 +242,11 @@ public enum ComposerID {
 ///    label with the identifier `ComposerID.placeholder` shows
 ///    `model.placeholder` at the place of the first line, in the same font,
 ///    in `composerPlaceholder`. With text the label is hidden. The text view
-///    is editable when `model.isEnabled`.
+///    is editable when `model.isEnabled`. Card A318: while the box can steer
+///    (`model.isRunning` and `ChatCapabilities.canSteer`), a default
+///    placeholder reads `steerPlaceholder` or `queuePlaceholder`, by
+///    "While the agent works" of the Chat page; it follows a change of that
+///    setting at once. The label is never wider than the text.
 /// 4. `controlRowTop`, the row of controls (`controlRowHeight` high, each
 ///    control centered in it, `controlRowPaddingX` from each side of the
 ///    box), `controlRowBottom`. From the left, `controlGap` apart:
@@ -383,7 +395,10 @@ public enum ComposerID {
 /// with the text without the white space and the line ends at its two
 /// ends, then the box is made empty and `.draftChanged("")` is sent. With
 /// text in the box while a turn runs, the button sends: the host puts the
-/// prompt in the queue. A text of more than `Limits.promptTextMaxBytes`
+/// prompt in the queue. Card A318: while the box can steer, the button and
+/// the key send `.steer(text)` in place of `.send(text)` when "While the
+/// agent works" is "Steer"; ⌥ with the key does the other one (see
+/// `handleKey`). A text of more than `Limits.promptTextMaxBytes`
 /// UTF-8 bytes stays in the box after `.send`: the host refuses it, so the
 /// owner of the view does not send it and says why.
 ///
@@ -419,7 +434,11 @@ public enum ComposerID {
 /// of `queueCancelIcon` in `mute`, the identifier
 /// `ComposerID.cancelQueued(id)`, which sends `.cancelQueued(id)`. That
 /// button is not enabled while the row is `sending`: the host does not
-/// have the prompt yet.
+/// have the prompt yet. Card A318: while the box can steer, a row that is
+/// not `sending` also has, just left of the "x", the same button with the
+/// SF Symbol `arrow.up.to.line`, the identifier `ComposerID.steerQueued(id)`
+/// and the tooltip "Send into the turn that runs", which sends
+/// `.steerQueued(id)`.
 @MainActor
 public final class ComposerView: NSView {
     /// What the view shows. A new value never sends an action.
@@ -450,8 +469,16 @@ public final class ComposerView: NSView {
     public var pasteboard: NSPasteboard = .general
 
     /// Card A939. The Chat page, read at each Return: "Send with". A test
-    /// gives a store of its own.
-    var settings: ChatSettings
+    /// gives a store of its own. Card A318: "While the agent works" too,
+    /// whose change the placeholder follows at once.
+    var settings: ChatSettings {
+        didSet {
+            guard settings !== oldValue else { return }
+            NotificationCenter.default.removeObserver(self, name: ChatSettings.didChange, object: oldValue)
+            NotificationCenter.default.addObserver(self, selector: #selector(chatSettingsChanged(_:)), name: ChatSettings.didChange, object: settings)
+            updatePlaceholder()
+        }
+    }
 
     /// Card A951. The Appearance page, whose chat text size the text of the
     /// box takes at its change (`AppearanceSettings.chatSizeDidChange`). A
@@ -497,7 +524,7 @@ public final class ComposerView: NSView {
     private var builtChips: ChipsInput?
     private var builtRow: ComposerModel?
     private var builtSend: SendInput?
-    private var builtQueue: [ChatQueueRow]?
+    private var builtQueue: QueueInput?
 
     private struct ChipsInput: Equatable {
         var attachments: [ComposerAttachment]
@@ -507,6 +534,12 @@ public final class ComposerView: NSView {
     private enum SendInput: Equatable {
         case stop(enabled: Bool)
         case send(on: Bool)
+    }
+
+    private struct QueueInput: Equatable {
+        var rows: [ChatQueueRow]
+        /// Card A318: the rows have their Steer button.
+        var steers: Bool
     }
 
     /// True while the view puts text into the box, so that no `.draftChanged`
@@ -542,6 +575,7 @@ public final class ComposerView: NSView {
         super.init(frame: .zero)
         NotificationCenter.default.addObserver(
             self, selector: #selector(chatSizeChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
+        NotificationCenter.default.addObserver(self, selector: #selector(chatSettingsChanged(_:)), name: ChatSettings.didChange, object: settings)
 
         box.identifier = NSUserInterfaceItemIdentifier(ComposerID.box)
         box.wantsLayer = true
@@ -571,7 +605,8 @@ public final class ComposerView: NSView {
         placeholderLabel.isBezeled = false
         placeholderLabel.drawsBackground = false
         placeholderLabel.isSelectable = false
-        placeholderLabel.lineBreakMode = .byClipping
+        // A long placeholder in a narrow box ends with "…" (card A318).
+        placeholderLabel.lineBreakMode = .byTruncatingTail
         placeholderLabel.maximumNumberOfLines = 1
         box.addSubview(placeholderLabel)
 
@@ -587,6 +622,10 @@ public final class ComposerView: NSView {
 
     @objc private func chatSizeChanged(_ note: Notification) {
         applyChatSize()
+    }
+
+    @objc private func chatSettingsChanged(_ note: Notification) {
+        updatePlaceholder()
     }
 
     /// Card A951. The text of the box, its placeholder and its lines at the
@@ -654,14 +693,20 @@ public final class ComposerView: NSView {
     /// Every other key, and Return with Shift, Option or Control: false.
     /// (The text view then adds a line for Shift+Return, and for Return
     /// alone when ⌘ Return sends.)
+    ///
+    /// Card A318 (CONTRACTS-3.md 18.8 rule 2). While the box can steer, the
+    /// key also counts with Option held, and the prompt goes the other way
+    /// of "While the agent works": `.send` for "Steer", `.steer` for
+    /// "Queue". While the box cannot steer, Option is as before.
     public func handleKey(_ event: NSEvent) -> Bool {
         guard event.keyCode == 36 || event.keyCode == 76 else { return false }
         let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard held.intersection([.shift, .option, .control]).isEmpty else { return false }
+        let otherWay = canSteer && held.contains(.option)
+        guard held.intersection(otherWay ? [.shift, .control] : [.shift, .option, .control]).isEmpty else { return false }
         if settings.sendsWithCommand, !held.contains(.command) { return false }
         guard !textView.hasMarkedText() else { return false }
         if isSendOn {
-            sendCurrentText()
+            sendCurrentText(otherWay: otherWay)
         }
         return true
     }
@@ -727,13 +772,21 @@ public final class ComposerView: NSView {
         storedModel.isRunning && !hasText && storedModel.attachments.isEmpty
     }
 
+    /// Card A318. A turn runs and the chat has `steer`. With no
+    /// capabilities (a host of an older part), the host knows no steering.
+    private var canSteer: Bool {
+        storedModel.isRunning && storedModel.capabilities.map { ChatCapabilities($0).canSteer } == true
+    }
+
     private var hasText: Bool {
         textView.string.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted) != nil
     }
 
-    private func sendCurrentText() {
+    /// `otherWay`: ⌥ was held with the key (card A318).
+    private func sendCurrentText(otherWay: Bool = false) {
         let text = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        onAction?(.send(text))
+        let steer = canSteer && settings.steersWhileWorking != otherWay
+        onAction?(steer ? .steer(text) : .send(text))
         // A large paste above the prompt limit of the host is not sent: the
         // text stays where the owner can shorten it (review finding 6).
         guard text.utf8.count <= Limits.promptTextMaxBytes else { return }
@@ -803,11 +856,25 @@ public final class ComposerView: NSView {
 
     /// Card A912. The web's placeholder (712), in place of the default one.
     static let webPlaceholder = "Ask for a change"
+    /// Card A318. The default placeholder while the box can steer, by
+    /// "While the agent works" (CONTRACTS-3.md 18.8 rule 2).
+    static let steerPlaceholder = "Steer the agent: it reads this at its next step"
+    static let queuePlaceholder = "Queue a message for when the agent is done"
     private static let defaultPlaceholder = ComposerModel().placeholder
 
     private func updatePlaceholder() {
-        let web = storedModel.placeholder == Self.defaultPlaceholder
-        placeholderLabel.stringValue = web ? Self.webPlaceholder : storedModel.placeholder
+        let text =
+            if storedModel.placeholder != Self.defaultPlaceholder {
+                storedModel.placeholder
+            } else if canSteer {
+                settings.steersWhileWorking ? Self.steerPlaceholder : Self.queuePlaceholder
+            } else {
+                Self.webPlaceholder
+            }
+        if placeholderLabel.stringValue != text {
+            placeholderLabel.stringValue = text
+            needsLayout = true
+        }
         placeholderLabel.isHidden = !textView.string.isEmpty
     }
 
@@ -1062,7 +1129,8 @@ public final class ComposerView: NSView {
     }
 
     private func buildQueue() {
-        guard storedModel.queue != builtQueue else {
+        let input = QueueInput(rows: storedModel.queue, steers: canSteer)
+        guard input != builtQueue else {
             // The same rows; what they wait for can change all the same (a
             // turn, a step of the setup, the machine): card A1701.
             noteWaits()
@@ -1070,14 +1138,16 @@ public final class ComposerView: NSView {
             countWhileWaiting()
             return
         }
-        builtQueue = storedModel.queue
+        builtQueue = input
         for view in queueRowViews { view.removeFromSuperview() }
         queueRowViews.removeAll()
         noteWaits()
         for entry in storedModel.queue {
-            let row = QueueRowView(entry: entry, state: queueState(entry))
+            let row = QueueRowView(entry: entry, state: queueState(entry), steers: input.steers)
             row.cancelButton.target = self
             row.cancelButton.action = #selector(cancelQueuedPressed(_:))
+            row.steerButton?.target = self
+            row.steerButton?.action = #selector(steerQueuedPressed(_:))
             queueRowViews.append(row)
             addSubview(row)
         }
@@ -1264,7 +1334,7 @@ public final class ComposerView: NSView {
         placeholderLabel.frame = NSRect(
             x: Look.composerPaddingX,
             y: textBottom + textHeight - placeholderHeight,
-            width: ceil(placeholderLabel.fittingSize.width) + 2,
+            width: min(ceil(placeholderLabel.fittingSize.width) + 2, textWidth),
             height: placeholderHeight)
 
         if let chips = chipScroll {
@@ -1448,6 +1518,12 @@ public final class ComposerView: NSView {
     @objc private func cancelQueuedPressed(_ sender: NSButton) {
         guard let id = sender.identifier?.rawValue, id.hasPrefix("composer.cancelQueued.") else { return }
         onAction?(.cancelQueued(String(id.dropFirst("composer.cancelQueued.".count))))
+    }
+
+    @objc private func steerQueuedPressed(_ sender: NSButton) {
+        let prefix = ComposerID.steerQueued("")
+        guard let id = sender.identifier?.rawValue, id.hasPrefix(prefix) else { return }
+        onAction?(.steerQueued(String(id.dropFirst(prefix.count))))
     }
 
     // MARK: - The paste
@@ -2201,10 +2277,13 @@ private final class ChipView: NSView {
 private final class QueueRowView: NSView {
     private let state: NSTextField
     private let text: NSTextField
-    let cancelButton = NSButton()
+    let cancelButton: NSButton
+    /// Card A318. Only while the box can steer, and not while `sending`.
+    let steerButton: NSButton?
 
     /// `stateText`: "Sending", or why the prompt waits (card A1701).
-    init(entry: ChatQueueRow, state stateText: String) {
+    /// `steers`: the box can steer (card A318).
+    init(entry: ChatQueueRow, state stateText: String, steers: Bool) {
         state = NSTextField(labelWithString: stateText)
         state.font = Theme.Font.ui(Look.queueLabelSize)
         state.textColor = Theme.Color.mute
@@ -2228,6 +2307,17 @@ private final class QueueRowView: NSView {
         text.maximumNumberOfLines = 1
         text.lineBreakMode = .byTruncatingTail
 
+        cancelButton = Self.iconButton("xmark", id: ComposerID.cancelQueued(entry.id))
+        cancelButton.isEnabled = !entry.sending
+        if steers, !entry.sending {
+            let steer = Self.iconButton("arrow.up.to.line", id: ComposerID.steerQueued(entry.id))
+            steer.toolTip = "Send into the turn that runs"
+            steer.setAccessibilityLabel("Steer")
+            steerButton = steer
+        } else {
+            steerButton = nil
+        }
+
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = Theme.Color.surface.cgColor
@@ -2236,19 +2326,24 @@ private final class QueueRowView: NSView {
         layer?.borderColor = Theme.Color.line.cgColor
         identifier = NSUserInterfaceItemIdentifier(ComposerID.queueRow(entry.id))
 
-        cancelButton.isBordered = false
-        cancelButton.bezelStyle = .regularSquare
-        cancelButton.imagePosition = .imageOnly
-        cancelButton.imageScaling = .scaleProportionallyDown
-        cancelButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.queueCancelIcon, weight: .regular))
-        cancelButton.contentTintColor = Theme.Color.mute
-        cancelButton.identifier = NSUserInterfaceItemIdentifier(ComposerID.cancelQueued(entry.id))
-        cancelButton.isEnabled = !entry.sending
-
         addSubview(state)
         addSubview(text)
+        if let steerButton { addSubview(steerButton) }
         addSubview(cancelButton)
+    }
+
+    /// A button of the row: an SF Symbol of `queueCancelIcon` in `mute`, with no border.
+    private static func iconButton(_ symbol: String, id: String) -> NSButton {
+        let button = NSButton()
+        button.isBordered = false
+        button.bezelStyle = .regularSquare
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleProportionallyDown
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.queueCancelIcon, weight: .regular))
+        button.contentTintColor = Theme.Color.mute
+        button.identifier = NSUserInterfaceItemIdentifier(id)
+        return button
     }
 
     @available(*, unavailable)
@@ -2268,15 +2363,18 @@ private final class QueueRowView: NSView {
         super.layout()
         let cancelSide: CGFloat = 20
         cancelButton.frame = NSRect(x: bounds.width - Look.queueRowPaddingX - cancelSide, y: (bounds.height - cancelSide) / 2, width: cancelSide, height: cancelSide)
+        // Card A318: the Steer button just left of the "x", in a frame of the same size.
+        steerButton?.frame = cancelButton.frame.offsetBy(dx: -cancelSide, dy: 0)
+        let buttonsLeft = steerButton?.frame.minX ?? cancelButton.frame.minX
         // Card A1701: a reason is longer than "Queued". It gives way to the
         // prompt's text, down to half of the room.
-        let room = max(0, cancelButton.frame.minX - Look.queueRowInnerGap - Look.queueRowPaddingX)
+        let room = max(0, buttonsLeft - Look.queueRowInnerGap - Look.queueRowPaddingX)
         let promptWidth = ceil(text.fittingSize.width) + 2
         let stateWidth = min(ceil(state.fittingSize.width) + 2, max((room / 2).rounded(.down), room - Look.queueRowInnerGap - promptWidth))
         let stateHeight = ceil(state.fittingSize.height)
         state.frame = NSRect(x: Look.queueRowPaddingX, y: (bounds.height - stateHeight) / 2, width: stateWidth, height: stateHeight)
         let textX = state.frame.maxX + Look.queueRowInnerGap
-        let textWidth = max(0, cancelButton.frame.minX - Look.queueRowInnerGap - textX)
+        let textWidth = max(0, buttonsLeft - Look.queueRowInnerGap - textX)
         let textHeight = ceil(text.fittingSize.height)
         text.frame = NSRect(x: textX, y: (bounds.height - textHeight) / 2, width: textWidth, height: textHeight)
     }

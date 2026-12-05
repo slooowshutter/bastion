@@ -120,6 +120,8 @@ extension Fixture {
         window.showA1704bSamples(CommandLine.arguments)
         // Card A1711: `--stage [state]`, from its own file.
         window.showA1711Samples(CommandLine.arguments)
+        // Card A318: `--steer [state]`, from its own file.
+        window.showSteerSample(arguments: CommandLine.arguments)
         return window
     }
 

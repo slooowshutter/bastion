@@ -105,6 +105,12 @@ struct ChatSetting: Identifiable, Hashable, Sendable {
     static let send = ChatSetting(
         id: "chat.send", group: "New messages", label: "Send with", keywords: "enter return keyboard", control: .segmented,
         choices: [ThemeChoice(value: "enter", label: "Return"), ThemeChoice(value: "cmd", label: "⌘ Return")], initial: "enter")
+    /// Card A318. What the key of "Send with" does while a turn runs in a chat that can steer (CONTRACTS-3.md 18.8).
+    static let whileWorking = ChatSetting(
+        id: "chat.whileWorking", group: "New messages", label: "While the agent works",
+        description: "Steer: the agent reads your message at its next step. Queue: it waits until the agent is done.",
+        keywords: "steer queue running working busy follow-up", control: .segmented,
+        choices: [ThemeChoice(value: "steer", label: "Steer"), ThemeChoice(value: "queue", label: "Queue")], initial: "steer")
     // The web's line reads "Thought for 12s."; the Mac's reads "Thought.", with no time: the words say what it shows.
     static let thinking = ChatSetting(
         id: "chat.thinking", group: "What a chat shows", label: "What the agent thought",
@@ -115,7 +121,7 @@ struct ChatSetting: Identifiable, Hashable, Sendable {
     static let times = ChatSetting(id: "chat.times", group: "What a chat shows", label: "Times and durations", control: .toggle, initial: "true")
 
     /// Every row, in the web's order.
-    static let all = [model, effort, send, thinking, toolsOpen, times]
+    static let all = [model, effort, send, whileWorking, thinking, toolsOpen, times]
 }
 
 private let chatSettingsLogger = Logger(subsystem: "bastion", category: "settings.chat")
@@ -277,6 +283,8 @@ final class ChatSettings: ObservableObject {
 
     /// ⌘ Return sends a message, and Return adds a line.
     var sendsWithCommand: Bool { value(of: .send) == "cmd" }
+    /// Card A318. While a turn runs in a chat that can steer, the send key steers; ⌥ and it queue. False: the other way.
+    var steersWhileWorking: Bool { value(of: .whileWorking) == "steer" }
     /// The line of what the agent thought is in the chat.
     var showsThinking: Bool { value(of: .thinking) == "true" }
     /// A group of tool calls is open until a click closes it.
