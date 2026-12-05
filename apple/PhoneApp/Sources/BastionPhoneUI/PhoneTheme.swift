@@ -9,55 +9,69 @@ import AppKit
 
 /// The look of the phone app as numbers. The sizes come from design 15,
 /// "Focus", on a phone (card A701, `design/reference/SHEET.md`); the colors
-/// and the soft panels are those of the Graphite theme of the Mac app
-/// (`Themes.swift`, id "graphite", at its default depth), since the owner
-/// asked for the phone to look like it (24 Nov 2026). A view takes every
+/// are those of the Drawer design (1 Dec 2026), in light and dark. A view takes every
 /// color, size and font from here and writes no number of its own.
 enum PhoneTheme {
-    // MARK: Colors (the Graphite theme)
+    // MARK: Colors (the Drawer design, light and dark)
 
+    /// The two palettes of the Drawer design the owner chose on 1 Dec 2026
+    /// (`testing-ui/app/phone/variants/d1-claude.tsx`): Claude's warm paper
+    /// and terracotta, and the same in Claude's dark. Each color follows the
+    /// iPhone's Light or Dark setting, so a view names a role and never a mode.
+    /// The Mac keeps its Graphite theme.
     enum Color {
-        /// The Graphite theme of the Mac app: each color that it holds is
-        /// read from it, the others are the phone's own.
-        private static let graphite = (Themes.named("graphite") ?? Themes.all[0]).colors
-
-        /// Graphite's `window`: the screen, behind everything.
-        static let bg = rgb(graphite.window)
-        /// Graphite's `work` at depth 70: cards, the composer, sheets.
-        static let surface = hex(0x232322)
-        /// Graphite's `raised`: pills, the tab in front, the owner's bubble.
-        static let raised = rgb(graphite.raised)
+        /// The screen, behind everything.
+        static let bg = pair(0xFAF9F5, 0x262624)
+        /// The drawer, a step darker than the screen.
+        static let drawer = pair(0xF1EEE6, 0x1C1B19)
+        /// Cards, the composer, sheets.
+        static let surface = pair(0xFFFFFF, 0x30302E)
+        /// Sunk fields and the grouped background of a sheet.
+        static let sunk = pair(0xF0EDE5, 0x1F1E1C)
+        /// Pills, the row in front, the owner's bubble.
+        static let raised = pair(0xECE7DD, 0x141413)
         /// Under the finger, and the key that is on.
-        static let hover = hex(0x3a3a37)
-        /// Graphite's `text` at 9 percent, as the Mac draws its lines.
-        static let line = text.opacity(0.09)
+        static let hover = pair(0xE9E7E1, 0x3A3936)
+        /// The ink at 8 percent: every thin line.
+        static let line = pair(0x1F1E1B, 0xF5F3EE, light: 0.08, dark: 0.08)
         /// The same at 14 percent.
-        static let lineStrong = text.opacity(0.14)
-        static let text = rgb(graphite.text)
-        static let body = hex(0xd5d3ce)
-        static let soft = rgb(graphite.soft)
-        static let mute = hex(0x7f7e79)
-        static let faint = hex(0x53524e)
-        /// Graphite's sand: the one warm mark of the theme (the Mac's status
-        /// bar). On the phone: the square of a head, the tab in front of the
-        /// tab bar and the Talk button.
-        static let accent = rgb(graphite.accent)
-        static let add = hex(0x74d39a)
-        static let del = hex(0xf0766b)
-        static let amber = hex(0xf0b545)
-        static let orange = hex(0xf5894d)
-        static let blue = hex(0x6ea8ff)
+        static let lineStrong = pair(0x1F1E1B, 0xF5F3EE, light: 0.14, dark: 0.14)
+        static let text = pair(0x1F1E1B, 0xF5F3EE)
+        /// What sits on `text` when `text` is a fill (the dark Allow button).
+        static let onText = pair(0xFFFFFF, 0x1F1E1C)
+        static let body = pair(0x3D3A35, 0xDEDAD2)
+        static let soft = pair(0x74706A, 0xA29E96)
+        static let mute = pair(0x8C877E, 0x86827A)
+        static let faint = pair(0xA9A49B, 0x6F6B64)
+        /// Terracotta: the one warm mark of the design.
+        static let accent = pair(0xC96442, 0xD97757)
+        /// Terracotta washed out: the fill behind an accent icon.
+        static let accentSoft = pair(0xF5E6DE, 0xD97757, light: 1, dark: 0.16)
+        /// The sand of the Talk button, and its ink.
+        static let sand = pair(0xE9DCC2, 0x4A4033)
+        static let sandInk = pair(0x3B3226, 0xF2E6CF)
+        static let add = pair(0x2F8F55, 0x5FBF83)
+        static let del = pair(0xC2453A, 0xEC7B6D)
+        /// The states of an agent (working, needs you, unread).
+        static let amber = pair(0xD49A1A, 0xE3B040)
+        static let orange = pair(0xD9622B, 0xE8834F)
+        static let blue = pair(0x3A78DC, 0x6FA3F5)
+        /// A merged pull request.
+        static let merged = pair(0x8250DF, 0xA57FF0)
         /// The placeholder of the composer.
-        static let placeholder = hex(0x6b6a66)
-        /// Inline code in the text of the agent: `text` at 9 percent.
-        static let codeWash = text.opacity(0.09)
-        /// The line under a file link: `text` at 35 percent.
-        static let linkLine = text.opacity(0.35)
-        /// The border of the approval card: `orange` at 45 percent.
-        static let approvalBorder = orange.opacity(0.45)
-        /// The fill of the approval card: `orange` at 7 percent over
-        /// `surface`, the warm card of the Mac.
-        static let approvalFill = hex(0x322a25)
+        static let placeholder = pair(0xA9A49B, 0x77736B)
+        /// Inline code in the text of the agent.
+        static let codeWash = pair(0xEEEAE1, 0xF5F3EE, light: 1, dark: 0.08)
+        /// The line under a file link.
+        static let linkLine = pair(0x1F1E1B, 0xF5F3EE, light: 0.35, dark: 0.35)
+        /// The border of the approval card.
+        static let approvalBorder = pair(0xD9622B, 0xE8834F, light: 0.45, dark: 0.45)
+        /// The fill of the approval card: a warm card.
+        static let approvalFill = pair(0xFFFAF6, 0x332C27)
+        /// Over the screen while the drawer or a sheet is open.
+        static let scrim = pair(0x1F1E1B, 0x000000, light: 0.35, dark: 0.5)
+        /// The toast at the bottom, dark in both modes.
+        static let toast = pair(0x2A2925, 0x3B3A37)
     }
 
     /// The color of a machine (SHEET.md, "Machines").
@@ -326,6 +340,10 @@ enum PhoneTheme {
     }
 
     enum Terminal {
+        /// The terminal is dark in both modes, as in the design: its own
+        /// colors, the dark screen's, never the light ones.
+        static let background = SwiftUI.Color(hex: 0x262624)
+        static let foreground = SwiftUI.Color(hex: 0xEDEAE4)
         static let titleSize: CGFloat = 16
         static let nameSize: CGFloat = 11.5
         static let tabsHeight: CGFloat = 44
@@ -510,10 +528,34 @@ enum PhoneTheme {
 
     private static func hex(_ value: UInt32) -> SwiftUI.Color { SwiftUI.Color(hex: value) }
 
-    /// A color of a theme of BastionKit.
-    private static func rgb(_ color: RGB) -> SwiftUI.Color {
-        hex(UInt32(color.red) << 16 | UInt32(color.green) << 8 | UInt32(color.blue))
+    /// A color that is `light` in Light mode and `dark` in Dark mode, each
+    /// with its opacity. The platform color resolves it at drawing time, so
+    /// the whole app follows the iPhone's setting with no view knowing.
+    static func pair(_ light: UInt32, _ dark: UInt32, light lightOpacity: Double = 1, dark darkOpacity: Double = 1) -> SwiftUI.Color {
+        #if canImport(UIKit)
+        let made = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? platform(dark, darkOpacity) : platform(light, lightOpacity)
+        }
+        return SwiftUI.Color(uiColor: made)
+        #else
+        let made = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? platform(dark, darkOpacity) : platform(light, lightOpacity)
+        }
+        return SwiftUI.Color(nsColor: made)
+        #endif
     }
+
+    #if canImport(UIKit)
+    private static func platform(_ value: UInt32, _ opacity: Double) -> UIColor {
+        UIColor(red: channel(value, 16), green: channel(value, 8), blue: channel(value, 0), alpha: opacity)
+    }
+    #else
+    private static func platform(_ value: UInt32, _ opacity: Double) -> NSColor {
+        NSColor(srgbRed: channel(value, 16), green: channel(value, 8), blue: channel(value, 0), alpha: opacity)
+    }
+    #endif
+
+    private static func channel(_ value: UInt32, _ shift: UInt32) -> CGFloat { CGFloat((value >> shift) & 0xff) / 255 }
 }
 
 /// The font of `size` points at the standard setting, scaled by the Dynamic

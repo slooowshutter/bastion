@@ -58,7 +58,6 @@ struct NewWorkspaceSheet: View {
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)
         .interactiveDismissDisabled(making != nil)
-        .preferredColorScheme(.dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.newWorkspace")
     }

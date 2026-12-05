@@ -1,0 +1,647 @@
+import BastionKit
+import SwiftUI
+
+// The drawer of the Drawer design (1 Dec 2026, `testing-ui/app/phone/variants/d1-claude.tsx`): the app's places
+// (Dashboard, Needs you, Ideas, New workspace) and every workspace, on the left, under the screen that slides aside.
+// It replaces the tab bar of card A1001.
+
+private typealias C = PhoneTheme.Color
+private typealias D = PhoneTheme.Drawer
+
+extension PhoneTheme {
+    /// The drawer and the shell that slides the screen aside (d1-claude.tsx `Drawer`, `DRAWER`).
+    enum Drawer {
+        /// The width of the drawer, and how far the screen slides.
+        static let width: CGFloat = 322
+        /// The drawer starts this far left of its place and slides in with the screen.
+        static let lag: CGFloat = 60
+        /// The corner of the screen while it stands aside, at the end of the slide.
+        static let screenRadius: CGFloat = 28
+        /// The scrim over the screen at the end of the slide, in light and in dark.
+        static let dimLight: Double = 0.32
+        static let dimDark: Double = 0.5
+        /// A drag shorter than this moves nothing: a tap stays a tap.
+        static let dragStart: CGFloat = 12
+        /// How much of the speed of a flick counts when the drag ends.
+        static let flick: CGFloat = 0.15
+        static let side: CGFloat = 16
+        static let searchHeight: CGFloat = 40
+        static let searchRadius: CGFloat = 12
+        static let searchSize: CGFloat = 16
+        static let searchIcon: CGFloat = 16
+        static let placeHeight: CGFloat = 44
+        static let placeIcon: CGFloat = 18
+        static let placeSize: CGFloat = 16
+        static let placeGap: CGFloat = 12
+        static let rowRadius: CGFloat = 12
+        static let rowInset: CGFloat = 8
+        static let badgeHeight: CGFloat = 20
+        static let badgeSize: CGFloat = 12
+        static let noteSize: CGFloat = 12.5
+        static let sectionSize: CGFloat = 13
+        static let sectionTop: CGFloat = 16
+        static let sectionBottom: CGFloat = 4
+        static let sectionSide: CGFloat = 20
+        static let workspaceVertical: CGFloat = 9
+        static let nameSize: CGFloat = 15.5
+        static let detailSize: CGFloat = 13
+        static let ageSize: CGFloat = 12.5
+        static let project: CGFloat = 30
+        static let chevronWidth: CGFloat = 30
+        static let chevron: CGFloat = 13
+        static let chatsIndent: CGFloat = 26
+        static let chatHeight: CGFloat = 38
+        static let chatSize: CGFloat = 15
+        static let chatDot: CGFloat = 7
+        static let footTop: CGFloat = 8
+        static let avatar: CGFloat = 34
+        static let avatarSize: CGFloat = 14
+        static let accountSize: CGFloat = 15
+        static let planSize: CGFloat = 12.5
+        static let ring: CGFloat = 30
+        static let ringLine: CGFloat = 3
+        static let ringSize: CGFloat = 9
+        static let machinesIcon: CGFloat = 19
+        static let machineDot: CGFloat = 5
+    }
+}
+
+// MARK: Values
+
+/// One chat of a workspace, under its row once the row is open.
+struct PhoneDrawerChat: Identifiable, Equatable, Sendable {
+    var id: String
+    var title: String
+    var state: PhoneAgentState
+    var age: String
+}
+
+/// One workspace of the drawer, with its project and its chats.
+struct PhoneDrawerRow: Identifiable, Equatable, Sendable {
+    var recordID: String
+    var workspace: PhoneWorkspace
+    /// Empty when the host has not said which project holds it.
+    var projectID: String
+    var stage: BNWorkspaceStage?
+    var chats: [PhoneDrawerChat]
+
+    var id: String { PhoneStageChip.key(recordID: recordID, workspaceID: workspace.id) }
+
+    /// The group of the drawer, as the Sidebar of the Mac groups by stage (`SidebarGroup.of`): no stage yet, Idea,
+    /// Building and Ready for PR are In progress; In review and Ready to merge are In review; Merged and Closed are
+    /// Done.
+    var group: PhoneGroup {
+        switch stage {
+        case .inReview?, .readyToMerge?: .inReview
+        case .merged?, .closed?: .done
+        default: .inProgress
+        }
+    }
+}
+
+/// Where the screen under the drawer is.
+enum PhoneDrawerPlace: Equatable, Sendable {
+    case dashboard
+    case needsYou
+    case ideas
+    /// A chat of a workspace, by its record and its ID, and the chat on screen.
+    case workspace(recordID: String, workspaceID: String, chatID: String?)
+}
+
+struct PhoneDrawerValues: Equatable, Sendable {
+    var rows: [PhoneDrawerRow] = []
+    var place: PhoneDrawerPlace = .dashboard
+    /// The items of Needs you that stop an agent.
+    var needsYou = 0
+    /// Ideas this phone keeps until a Mac takes them.
+    var ideasNotSent = 0
+    /// A talk runs: the Ideas row says so.
+    var talking = false
+    /// The pinned rows, by `PhoneDrawerRow.id`.
+    var pinned: Set<String> = []
+    var accountName = ""
+    var accountDetail = ""
+    /// The 5-hour window used, 0 to 1, when the phone knows it.
+    var usage: Double?
+    var machines: [PhoneMachineRow] = []
+}
+
+struct PhoneDrawerActions {
+    var openDashboard: @MainActor () -> Void = {}
+    var openNeedsYou: @MainActor () -> Void = {}
+    var openIdeas: @MainActor () -> Void = {}
+    var newWorkspace: @MainActor () -> Void = {}
+    /// A row: its newest chat, or the chat given.
+    var openWorkspace: @MainActor (PhoneDrawerRow, String?) -> Void = { _, _ in }
+    var togglePin: @MainActor (PhoneDrawerRow) -> Void = { _ in }
+    var openSettings: @MainActor () -> Void = {}
+    var openMachines: @MainActor () -> Void = {}
+}
+
+// MARK: The drawer
+
+struct PhoneDrawer: View {
+    var values: PhoneDrawerValues
+    var actions: PhoneDrawerActions
+
+    @State private var query = ""
+    /// The rows whose chats show, by `PhoneDrawerRow.id`. The row of the chat on screen opens by itself.
+    @State private var open: Set<String> = []
+    @State private var closed: Set<String> = []
+
+    var body: some View {
+        VStack(spacing: 0) {
+            search
+                .padding(.horizontal, D.side)
+                .padding(.bottom, D.rowInset)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    places
+                    let shown = values.rows.filter(matches)
+                    let pinned = shown.filter { values.pinned.contains($0.id) }
+                    if !pinned.isEmpty {
+                        section("Pinned")
+                        ForEach(pinned) { row($0) }
+                    }
+                    ForEach(PhoneGroup.allCases, id: \.self) { group in
+                        let rows = shown.filter { !values.pinned.contains($0.id) && $0.group == group }
+                        if !rows.isEmpty {
+                            section(group.title)
+                            ForEach(rows) { row($0) }
+                        }
+                    }
+                    if shown.isEmpty && !query.isEmpty {
+                        Text("Nothing matches “\(query)”.")
+                            .phoneFont(D.detailSize)
+                            .foregroundStyle(C.soft)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, D.sectionTop * 2)
+                    }
+                }
+                .padding(.bottom, D.sectionTop)
+            }
+            .scrollIndicators(.hidden)
+            foot
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(C.drawer.ignoresSafeArea())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("drawer")
+    }
+
+    private func matches(_ row: PhoneDrawerRow) -> Bool {
+        let words = query.trimmingCharacters(in: .whitespaces)
+        guard !words.isEmpty else { return true }
+        let haystack = [row.workspace.name, row.workspace.branch, row.workspace.detail] + row.chats.map(\.title)
+        return haystack.contains { $0.localizedCaseInsensitiveContains(words) }
+    }
+
+    private var search: some View {
+        HStack(spacing: D.rowInset) {
+            Image(systemName: "magnifyingglass")
+                .phoneFont(D.searchIcon, .medium)
+                .foregroundStyle(C.soft)
+                .accessibilityHidden(true)
+            TextField("", text: $query, prompt: Text("Search workspaces and chats").foregroundStyle(C.placeholder))
+                .phoneFont(D.searchSize)
+                .foregroundStyle(C.text)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("drawer.search")
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(C.faint)
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel("Clear")
+            }
+        }
+        .padding(.horizontal, D.searchRadius)
+        .frame(minHeight: D.searchHeight)
+        .background(RoundedRectangle(cornerRadius: D.searchRadius, style: .continuous).fill(C.line))
+    }
+
+    // MARK: The places
+
+    private var places: some View {
+        VStack(spacing: 0) {
+            place("Dashboard", symbol: "square.grid.2x2", on: values.place == .dashboard, id: "dashboard", action: actions.openDashboard)
+            place(
+                "Needs you", symbol: "hand.raised", on: values.place == .needsYou, id: "needsYou",
+                badge: values.needsYou, action: actions.openNeedsYou)
+            place(
+                "Ideas", symbol: "lightbulb", on: values.place == .ideas, id: "ideas",
+                note: values.talking ? "Talking" : values.ideasNotSent > 0 ? "\(values.ideasNotSent) not sent" : nil,
+                action: actions.openIdeas)
+            place("New workspace", symbol: "square.and.pencil", on: false, id: "newWorkspace", action: actions.newWorkspace)
+        }
+        .padding(.horizontal, D.rowInset)
+    }
+
+    private func place(
+        _ title: String, symbol: String, on: Bool, id: String, badge: Int = 0, note: String? = nil, action: @escaping @MainActor () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: D.placeGap) {
+                Image(systemName: symbol)
+                    .phoneFont(D.placeIcon)
+                    .foregroundStyle(C.text)
+                    .frame(width: D.placeIcon + D.rowInset)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .phoneFont(D.placeSize, .medium)
+                    .foregroundStyle(C.text)
+                Spacer(minLength: 0)
+                if let note {
+                    Text(note).phoneFont(D.noteSize).foregroundStyle(C.accent)
+                }
+                if badge > 0 {
+                    Text(badge > 99 ? "99+" : "\(badge)")
+                        .phoneFont(D.badgeSize, .semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, D.rowInset - 2)
+                        .frame(minWidth: D.badgeHeight, minHeight: D.badgeHeight)
+                        .background(Capsule().fill(C.orange))
+                }
+            }
+            .padding(.horizontal, D.searchRadius)
+            .frame(minHeight: D.placeHeight)
+            .background(RoundedRectangle(cornerRadius: D.rowRadius, style: .continuous).fill(on ? C.hover : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(badge > 0 ? "\(title), \(badge)" : note.map { "\(title), \($0)" } ?? title)
+        .accessibilityAddTraits(on ? [.isSelected] : [])
+        .accessibilityIdentifier("drawer.\(id)")
+    }
+
+    private func section(_ title: String) -> some View {
+        Text(title)
+            .phoneFont(D.sectionSize, .medium)
+            .foregroundStyle(C.soft)
+            .padding(.horizontal, D.sectionSide)
+            .padding(.top, D.sectionTop)
+            .padding(.bottom, D.sectionBottom)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    // MARK: A workspace
+
+    private func onScreen(_ row: PhoneDrawerRow) -> Bool {
+        if case .workspace(let recordID, let workspaceID, _) = values.place {
+            return recordID == row.recordID && workspaceID == row.workspace.id
+        }
+        return false
+    }
+
+    private func isOpen(_ row: PhoneDrawerRow) -> Bool {
+        row.chats.count > 1 && (open.contains(row.id) || (onScreen(row) && !closed.contains(row.id)))
+    }
+
+    private func row(_ row: PhoneDrawerRow) -> some View {
+        let here = onScreen(row)
+        let expanded = isOpen(row)
+        let pinned = values.pinned.contains(row.id)
+        return VStack(spacing: 0) {
+            HStack(spacing: D.placeGap) {
+                Button { actions.openWorkspace(row, nil) } label: {
+                    HStack(spacing: D.placeGap) {
+                        PhoneProjectBadge(projectID: row.projectID, size: D.project, state: row.workspace.state)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(alignment: .firstTextBaseline, spacing: D.rowInset) {
+                                Text(row.workspace.name)
+                                    .phoneFont(D.nameSize, row.workspace.state == .needsYou || row.workspace.state == .unread ? .semibold : .medium)
+                                    .foregroundStyle(C.text)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                Text(row.workspace.age)
+                                    .phoneFont(D.ageSize)
+                                    .monospacedDigit()
+                                    .foregroundStyle(C.faint)
+                            }
+                            Text(row.workspace.detail)
+                                .phoneFont(D.detailSize)
+                                .foregroundStyle(PhoneDrawer.detailColor(row.workspace.state))
+                                .lineLimit(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel(row.workspace.spoken(host: row.workspace.machine))
+                .accessibilityIdentifier("drawer.workspace.\(row.recordID).\(row.workspace.id)")
+                if row.chats.count > 1 {
+                    Button {
+                        withAnimation(.spring(duration: 0.3)) {
+                            if expanded {
+                                open.remove(row.id)
+                                closed.insert(row.id)
+                            } else {
+                                open.insert(row.id)
+                                closed.remove(row.id)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .phoneFont(D.chevron, .semibold)
+                            .foregroundStyle(C.faint)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .frame(width: D.chevronWidth, height: PhoneTheme.Metric.tap)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .accessibilityLabel(expanded ? "Hide chats" : "Show chats")
+                } else {
+                    Color.clear.frame(width: D.chevronWidth, height: 1)
+                }
+            }
+            .padding(.leading, D.searchRadius)
+            .padding(.trailing, 2)
+            .padding(.vertical, D.workspaceVertical)
+            .background(RoundedRectangle(cornerRadius: D.rowRadius, style: .continuous).fill(here ? C.hover : .clear))
+            .contextMenu {
+                Button { actions.togglePin(row) } label: {
+                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                }
+            }
+            if expanded {
+                chats(of: row)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(.horizontal, D.rowInset)
+    }
+
+    private func chats(of row: PhoneDrawerRow) -> some View {
+        let current: String? = {
+            if case .workspace(let recordID, let workspaceID, let chatID) = values.place,
+                recordID == row.recordID, workspaceID == row.workspace.id
+            {
+                return chatID
+            }
+            return nil
+        }()
+        return VStack(spacing: 0) {
+            ForEach(row.chats) { chat in
+                Button { actions.openWorkspace(row, chat.id) } label: {
+                    HStack(spacing: D.placeGap - 2) {
+                        Circle().fill(chat.state.color).frame(width: D.chatDot, height: D.chatDot)
+                        Text(chat.title)
+                            .phoneFont(D.chatSize)
+                            .foregroundStyle(C.text)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text(chat.age).phoneFont(D.ageSize).monospacedDigit().foregroundStyle(C.faint)
+                    }
+                    .padding(.horizontal, D.searchRadius - 2)
+                    .frame(minHeight: D.chatHeight)
+                    .background(RoundedRectangle(cornerRadius: D.rowRadius - 2, style: .continuous).fill(chat.id == current ? C.hover : .clear))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel("\(chat.state.spoken), \(chat.title)")
+                .accessibilityIdentifier("drawer.chat.\(chat.id)")
+            }
+        }
+        .padding(.vertical, 4)
+        .padding(.leading, D.rowInset)
+        .overlay(alignment: .leading) { Rectangle().fill(C.lineStrong).frame(width: 1) }
+        .padding(.leading, D.chatsIndent)
+    }
+
+    /// The line under a name takes the color of a state that asks for the owner.
+    static func detailColor(_ state: PhoneAgentState) -> Color {
+        switch state {
+        case .needsYou: C.orange
+        case .failed: C.del
+        default: C.soft
+        }
+    }
+
+    // MARK: The foot
+
+    private var foot: some View {
+        HStack(spacing: 4) {
+            Button(action: actions.openSettings) {
+                HStack(spacing: D.placeGap) {
+                    Text(String(values.accountName.first.map(String.init) ?? "B").uppercased())
+                        .phoneFont(D.avatarSize, .semibold)
+                        .foregroundStyle(.white)
+                        .frame(width: D.avatar, height: D.avatar)
+                        .background(Circle().fill(C.accent))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(values.accountName.isEmpty ? "Bastion" : values.accountName)
+                            .phoneFont(D.accountSize, .medium)
+                            .foregroundStyle(C.text)
+                            .lineLimit(1)
+                        if !values.accountDetail.isEmpty {
+                            Text(values.accountDetail).phoneFont(D.planSize).foregroundStyle(C.soft).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if let usage = values.usage { PhoneUsageRing(used: usage) }
+                }
+                .padding(.horizontal, D.rowInset)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityIdentifier("drawer.settings")
+            Button(action: actions.openMachines) {
+                Image(systemName: "desktopcomputer")
+                    .phoneFont(D.machinesIcon)
+                    .foregroundStyle(C.soft)
+                    .overlay(alignment: .bottomTrailing) {
+                        HStack(spacing: 2) {
+                            ForEach(values.machines) { machine in
+                                Circle()
+                                    .fill(machine.link == .connected ? machine.machine.color : C.faint)
+                                    .frame(width: D.machineDot, height: D.machineDot)
+                            }
+                        }
+                        .padding(2)
+                        .background(Capsule().fill(C.drawer))
+                        .offset(x: 4, y: 4)
+                    }
+                    .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityLabel("Machines")
+            .accessibilityIdentifier("drawer.machines")
+        }
+        .padding(.top, D.footTop)
+        .overlay(alignment: .top) { Rectangle().fill(C.line).frame(height: PhoneTheme.Metric.hairline) }
+        .padding(.horizontal, D.rowInset + 4)
+    }
+}
+
+/// The share of the 5-hour window used, as a ring with its number.
+struct PhoneUsageRing: View {
+    var used: Double
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(C.line, lineWidth: D.ringLine)
+            Circle()
+                .trim(from: 0, to: max(0, min(1, used)))
+                .stroke(C.accent, style: StrokeStyle(lineWidth: D.ringLine, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Text("\(Int((used * 100).rounded()))%")
+                .phoneFont(D.ringSize, .semibold)
+                .monospacedDigit()
+                .foregroundStyle(C.soft)
+        }
+        .frame(width: D.ring, height: D.ring)
+        .accessibilityLabel("\(Int((used * 100).rounded())) percent of the 5-hour window used")
+    }
+}
+
+// MARK: The project's icon
+
+/// A project's icon: the glyph and the color the Mac's Sidebar gives the same project (`ProjectIcon.of(projectID:)`
+/// in the Mac app), white on that color, with the state of its agent on the corner.
+struct PhoneProjectBadge: View {
+    var projectID: String
+    var size: CGFloat
+    var state: PhoneAgentState = .idle
+
+    var body: some View {
+        let icon = PhoneProjectBadge.icon(of: projectID)
+        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+            .fill(icon.color)
+            .frame(width: size, height: size)
+            .overlay {
+                Image(systemName: icon.symbol)
+                    .font(.system(size: size * 0.5, weight: .medium))
+                    .foregroundStyle(.white)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if state != .idle {
+                    PhoneDot(color: state.color, size: size * 0.3, pulses: state == .working)
+                        .padding(2)
+                        .background(Circle().fill(C.drawer))
+                        .offset(x: 4, y: 4)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+
+    /// The Mac's 30 glyphs and 9 colors, picked by FNV-1a over the project's ID, as `ProjectIcon.of` does, so a
+    /// project wears the same icon on both. ponytail: a copy of the Mac's table; move both into BastionKit when a
+    /// third place needs it.
+    static let symbols = [
+        "trophy", "building.columns", "waveform", "gauge.with.needle", "camera.filters", "paperplane",
+        "chevron.left.forwardslash.chevron.right", "terminal", "globe", "iphone", "cylinder.split.1x2", "cloud", "cpu",
+        "brain.head.profile", "brain", "square.3.layers.3d", "shippingbox", "bolt", "flame", "leaf", "star", "heart",
+        "music.note", "camera", "paintpalette", "gamecontroller", "dumbbell", "cart", "book", "map",
+    ]
+    static let colors: [UInt32] = [0x9B9B9B, 0xBA856F, 0xE99A5C, 0xCA9849, 0x64B886, 0x5E9BDD, 0xA57BD9, 0xD46A9F, 0xE0675F]
+
+    static func icon(of projectID: String) -> (symbol: String, color: Color) {
+        guard !projectID.isEmpty else { return ("doc.text", C.soft) }
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in projectID.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+        let glyphs = UInt64(symbols.count)
+        return (symbols[Int(hash % glyphs)], Color(hex: colors[Int((hash / glyphs) % UInt64(colors.count))]))
+    }
+}
+
+// MARK: The pins
+
+/// The pinned workspaces. The host has no pin, so the phone keeps them, by record and workspace, in its defaults.
+/// A pin made here does not show on the Mac.
+@MainActor @Observable
+final class PhonePins {
+    private static let key = "phone.drawer.pins"
+    private let defaults: UserDefaults
+    private(set) var ids: Set<String>
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        ids = Set(defaults.stringArray(forKey: Self.key) ?? [])
+    }
+
+    func toggle(_ id: String) {
+        if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
+        defaults.set(ids.sorted(), forKey: Self.key)
+    }
+}
+
+// MARK: The shell
+
+/// Opens the drawer from a screen: the ☰ of a head. Set only on the first screen of a place, so a pushed screen
+/// keeps its back button.
+private struct PhoneDrawerMenuKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var phoneDrawerMenu: (@MainActor @Sendable () -> Void)? {
+        get { self[PhoneDrawerMenuKey.self] }
+        set { self[PhoneDrawerMenuKey.self] = newValue }
+    }
+}
+
+/// The screen over the drawer. ☰ or a drag to the right slides it aside, rounded and dimmed, and shows the drawer; a
+/// tap on it, or a drag back, closes it.
+struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
+    @Binding var open: Bool
+    /// A drag opens the drawer only from the first screen of a place: on a pushed screen it goes back.
+    var dragOpens = true
+    @ViewBuilder var screen: Screen
+    @ViewBuilder var drawer: Drawer
+
+    @Environment(\.colorScheme) private var scheme
+    @GestureState private var dragging: CGFloat?
+
+    private var shift: CGFloat {
+        let base = open ? D.width : 0
+        return max(0, min(D.width, base + (dragging ?? 0)))
+    }
+
+    var body: some View {
+        let progress = shift / D.width
+        ZStack(alignment: .leading) {
+            drawer
+                .frame(width: D.width)
+                .offset(x: -D.lag * (1 - progress))
+                .accessibilityHidden(!open)
+            screen
+                .environment(\.phoneDrawerMenu, { open = true })
+                .allowsHitTesting(!open)
+                .overlay {
+                    Color.black
+                        .opacity((scheme == .dark ? D.dimDark : D.dimLight) * progress)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(open)
+                        .onTapGesture { open = false }
+                        .accessibilityHidden(true)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: D.screenRadius * progress, style: .continuous))
+                .shadow(color: .black.opacity(0.18 * progress), radius: 20, x: -6)
+                .offset(x: shift)
+                .ignoresSafeArea()
+                .accessibilityAction(named: "Show the drawer") { open = true }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(C.drawer.ignoresSafeArea())
+        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: open)
+        .simultaneousGesture(drag)
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: D.dragStart)
+            .updating($dragging) { value, state, _ in
+                guard open || dragOpens else { return }
+                // A drag that goes more up and down than across is the list's scroll.
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                state = value.translation.width
+            }
+            .onEnded { value in
+                guard open || dragOpens, abs(value.translation.width) > abs(value.translation.height) else { return }
+                let landing = (open ? D.width : 0) + value.translation.width + (value.predictedEndTranslation.width - value.translation.width) * D.flick
+                open = landing > D.width / 2
+            }
+    }
+}

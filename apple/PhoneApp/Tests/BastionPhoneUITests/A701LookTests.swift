@@ -27,7 +27,7 @@ import Testing
 /// of design 15 until the owner's redesign of 24 Nov 2026), or that color
 /// behind the dark veil of a sheet.
 @MainActor @Test func a701_theBackgroundIsGraphite() throws {
-    let grounds = [drawnColor(PhoneTheme.Color.bg), drawnColor(PhoneTheme.Color.bg, dimmed: 0.6)]
+    let grounds = [drawnColor(PhoneTheme.Color.bg), drawnColor(PhoneTheme.Color.drawer), drawnColor(PhoneTheme.Color.bg, dimmed: 0.55), drawnColor(PhoneTheme.Color.bg, dimmed: 0.6)]
     for screen in PhoneScreen.allCases {
         let bitmap = try #require(NSBitmapImageRep(data: try PhoneSnapshot.png(of: screen)))
         let corner = try #require(bitmap.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
