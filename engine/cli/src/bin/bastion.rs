@@ -218,6 +218,9 @@ enum ChatCommand {
         /// A file to attach. It goes to .context/attachments/ of the workspace first. Can be given more than once.
         #[arg(long)]
         attach: Vec<PathBuf>,
+        /// While a turn runs, the prompt goes into that turn and the agent reads it at its next step; else it waits in the queue (CONTRACTS-3.md section 18).
+        #[arg(long)]
+        steer: bool,
     },
     /// Sets the model of a chat. "" is the default of the agent.
     Model { chat: String, model: String },
@@ -1080,7 +1083,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 other => return Err(format!("the engine answered {other:?}")),
             }
         }
-        ChatCommand::Send { chat, text, attach } => {
+        ChatCommand::Send { chat, text, attach, steer } => {
             let chat_id = find(&chat)?;
             let workspace_id = snapshot
                 .chats
@@ -1098,6 +1101,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 });
             }
             let body = Body::SendPrompt(pb::SendPrompt {
+                steer,
                 chat_id,
                 prompt_id: new_id(),
                 blocks,

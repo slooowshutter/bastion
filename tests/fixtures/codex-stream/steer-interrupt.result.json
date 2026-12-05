@@ -1,0 +1,50 @@
+{
+ "name": "steer-interrupt",
+ "asked": "turn/steer while a command runs, then turn/interrupt before the agent reads it",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "work": "/private/tmp/pw-p5rec/steer-interrupt",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 13.425,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 47,
+ "kinds": {
+  "notification account/rateLimits/updated": 1,
+  "notification item/commandExecution/outputDelta": 1,
+  "notification item/completed": 3,
+  "notification item/started": 3,
+  "notification mcpServer/startupStatus/updated": 27,
+  "notification remoteControl/status/changed": 1,
+  "notification thread/started": 1,
+  "notification thread/status/changed": 2,
+  "notification thread/tokenUsage/updated": 1,
+  "notification turn/completed": 1,
+  "notification turn/started": 1,
+  "response": 5
+ },
+ "saved": {
+  "thread": "01a245a0-e638-7d22-aec7-ecf2cb7aac94",
+  "turn": "01a245a0-e729-76f2-b24f-7bc275e6ecb5"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 13.426
+}

@@ -168,14 +168,18 @@ async fn e61_create_chat_with_each_agent() {
         (
             "",
             "claude",
-            vec!["images", "model_list", "effort", "deny_message", "account", "limits"],
+            vec!["images", "model_list", "effort", "deny_message", "account", "limits", "steer"],
         ),
         (
             "claude",
             "claude",
-            vec!["images", "model_list", "effort", "deny_message", "account", "limits"],
+            vec!["images", "model_list", "effort", "deny_message", "account", "limits", "steer"],
         ),
-        ("codex", "codex", vec!["images", "model_list", "effort", "account", "limits"]),
+        (
+            "codex",
+            "codex",
+            vec!["images", "model_list", "effort", "account", "limits", "steer"],
+        ),
         ("opencode", "opencode", vec!["model_list"]),
     ];
     for (asked, agent, capabilities) in cases {
@@ -284,7 +288,9 @@ async fn e61_capabilities_after_the_handshake_of_each_kind() {
         names(&started.capabilities),
         ["images", "model_list", "effort", "account", "limits"]
     );
-    a.c.wait_listed(&codex.chat_id, "the capabilities", |chat| chat.capabilities == started.capabilities)
+    // CONTRACTS-3.md 18.3: and `steer`, which belongs to the kind.
+    let with_steer: Vec<String> = started.capabilities.iter().cloned().chain(["steer".to_string()]).collect();
+    a.c.wait_listed(&codex.chat_id, "the capabilities", |chat| chat.capabilities == with_steer)
         .await;
 
     // The two wrappers count their starts in one file: OpenCode plays its
@@ -334,15 +340,15 @@ async fn e61_a_codex_entry_with_a_model_provider() {
     let chat = create(&c, "codex-local", "", "").await.expect("a chat");
     assert_eq!(chat.account, "provider:local");
     assert_eq!(chat.model, "qwen-coder", "the first model of the provider");
-    assert_eq!(names(&chat.capabilities), ["images", "model_list", "effort"]);
+    assert_eq!(names(&chat.capabilities), ["images", "model_list", "effort", "steer"]);
     c.send(&chat.chat_id, "Reply with the single word pong").await;
     let events = c.turns(&chat.chat_id, 1).await;
     assert!(session_started(&events).is_some());
     let listed = c.listed(&chat.chat_id);
     assert_eq!(
         names(&listed.capabilities),
-        ["images", "model_list", "effort"],
-        "the decoder's five, less two"
+        ["images", "model_list", "effort", "steer"],
+        "the decoder's five, less two, and `steer` of the kind (CONTRACTS-3.md 18.3)"
     );
     let start = c.chat_starts().pop().expect("the start");
     let argv = CodexWorld::argv(&start);
@@ -1236,6 +1242,7 @@ async fn e61_a_picture_goes_to_codex_as_a_local_image() {
     std::fs::create_dir_all(file.parent().expect("a folder")).expect("folder");
     std::fs::write(&file, b"\x89PNG\r\n\x1a\nnot more").expect("a picture");
     let send = Body::SendPrompt(pb::SendPrompt {
+        steer: false,
         chat_id: chat.chat_id.clone(),
         prompt_id: new_id(),
         blocks: vec![

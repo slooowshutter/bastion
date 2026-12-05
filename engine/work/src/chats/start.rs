@@ -252,6 +252,10 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
                 Some(pb::PromptState::Accepted) => {}
                 Some(_) => store.set_chat_prompt_state(chat_id, prompt_id, pb::PromptState::Accepted)?,
             },
+            // CONTRACTS-3.md 18.5 rule 4: as a `turn` note, for its prompt.
+            Some("steer") if state_of(prompt_id)? == Some(pb::PromptState::Accepted) => {
+                store.set_chat_prompt_state(chat_id, prompt_id, pb::PromptState::Delivered)?;
+            }
             Some("cancel") if state_of(prompt_id)? == Some(pb::PromptState::Accepted) => {
                 store.set_chat_prompt_state(chat_id, prompt_id, pb::PromptState::Cancelled)?;
             }
@@ -381,6 +385,10 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
             .position(|name| name == capability::IMAGES)
             .map_or(0, |images| images + 1);
         capabilities.insert(at, capability::MODEL_LIST.to_string());
+        store.set_chat_capabilities(&chat_id, &capabilities)?;
+    }
+    // CONTRACTS-3.md 18.3: a chat stored before section 18 gets `steer`.
+    if super::steer::add_kind_capabilities(kind, &mut capabilities) {
         store.set_chat_capabilities(&chat_id, &capabilities)?;
     }
     let mut state = State::new(row, journal, kind);

@@ -1,0 +1,99 @@
+{
+ "name": "steer-tools",
+ "argv": [
+  "claude",
+  "-p",
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--include-partial-messages",
+  "--model",
+  "haiku",
+  "--strict-mcp-config",
+  "--setting-sources",
+  "",
+  "--permission-prompt-tool",
+  "stdio",
+  "--permission-mode",
+  "acceptEdits"
+ ],
+ "cwd": "/tmp/pw-d1/work",
+ "steps": [
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "req-init",
+    "request": {
+     "subtype": "initialize"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "type": "control_response",
+     "response.request_id": "req-init"
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Use the Write tool three times, one call per message, to create a.txt, b.txt and c.txt, each holding its own letter. After the three writes, reply with one short line."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "type": "assistant",
+     "message.content": "*"
+    },
+    "timeout": 120
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Also: end your final line with the word banana."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "type": "result"
+    },
+    "timeout": 180
+   }
+  },
+  {
+   "sleep": 8
+  },
+  {
+   "close_stdin": true
+  },
+  {
+   "wait_exit": {
+    "timeout": 30
+   }
+  }
+ ]
+}

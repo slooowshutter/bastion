@@ -68,6 +68,8 @@ struct Shortcut: Hashable, Sendable {
             // `ComposerView.handleKey`: the key of "Send with" (Chat page) sends; the text view adds a line with the
             // other, Return when ⌘ Return sends, else ⇧ Return.
             .outside("Send a message", sendsWithCommand ? ["⌘", "Return"] : ["Return"]),
+            // Card A318: ⌥ with the key of "Send with" steers or queues, the other way of "While the agent works".
+            .outside("Steer or queue, the other way", sendsWithCommand ? ["⌥", "⌘", "Return"] : ["⌥", "Return"]),
             .outside("A new line in a message", sendsWithCommand ? ["Return"] : ["⇧", "Return"]),
             .menu("Undo", as: "Undo"),
             .menu("Redo", as: "Redo"),

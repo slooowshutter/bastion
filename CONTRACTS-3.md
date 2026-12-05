@@ -112,6 +112,7 @@ A record with the source 3 holds one JSON object that the engine made. Its key `
 | `notice` | `level` (`info`, `warning`, `error`), `text` | The engine has something to say in the chat: a process that did not start, a checkpoint that failed |
 | `hub_approval` | `request_id`, `tool_name`, `title`, `description`, `input`, `server` | Part 4: the engine asks before an outside tool or `run_agent` (CONTRACTS-4.md section 9) |
 | `nested_run` | `chat_id`, `agent`, `model`, `title` | Part 4: a `run_agent` call made a nested chat (CONTRACTS-4.md section 13) |
+| `steer` | `prompt_id`, `turn_id`, `blocks` | Just before the engine writes the user frame of a steered prompt to the agent, or when Codex accepted its `turn/steer` (section 18) |
 
 In a `blocks` list an attachment is its path and its media type. A note never holds a picture.
 
@@ -150,6 +151,7 @@ Every `AgentEvent` has: `seq`, `ts_ms` (the time of its record), `turn_id` (empt
 | note `prompt` | `prompt` with the state `ACCEPTED` and a preview of the blocks: each text cut at `PROMPT_PREVIEW_MAX_BYTES`, with `cut` true when one was cut |
 | note `turn` | `turn_started`, then `prompt` with the state `DELIVERED` (no blocks), then `item_completed` with the `user_message` item `prompt-<prompt_id>` and all the blocks, then `session_state` `RUNNING` |
 | note `cancel` | `prompt` with the state `CANCELLED` |
+| note `steer` | `prompt` with the state `DELIVERED` (no blocks), then `item_completed` with the `user_message` item `prompt-<prompt_id>` and all the blocks (section 18.5) |
 | note `process` | `session_state` `STARTING`. The totals of 5.7 go back to zero |
 | note `notice` | `notice` |
 | sent: a `user` frame, a `control_response` | None. The notes carry what matters |
@@ -445,6 +447,7 @@ ARCHITECTURE.md section 22.4 holds the method. What it leaves open:
 | `create_chat { workspace_id, account, model, effort }` | `chat` | `NOT_FOUND` (the workspace; an account that is not `a` and not an account of the organization), `FAILED_PRECONDITION` (the workspace is not `READY`), `LIMIT_EXCEEDED` (`CHATS_MAX` for one workspace) |
 | `update_chat { chat_id, title?, model?, effort? }` | `chat`. Only a field that is set changes. A model change with a live process sends `set_model` (6.3) before the next prompt. A model that is set back to empty has no such line: the engine stops the idle process (reason `stopped`), or stops it at the end of the turn that runs, and the next process starts with no `--model`. A prompt that waits then starts that process. `effort` counts from the next start of a process | `NOT_FOUND`, `INVALID_ARGUMENT` (a title above `CHAT_TITLE_MAX` characters or with a control character) |
 | `send_prompt { chat_id, prompt_id, blocks }` | `prompt` (`PromptStatus`: the ID and the state) | `NOT_FOUND`, `INVALID_ARGUMENT`, `LIMIT_EXCEEDED` (section 7) |
+| `send_prompt { …, steer }`, `steer_prompt { chat_id, prompt_id }` | `prompt` | Section 18.4 |
 | `cancel_prompt { chat_id, prompt_id }` | `done` | `NOT_FOUND`, `FAILED_PRECONDITION` |
 | `interrupt_chat { chat_id, cancel_queued }` | `done` | `NOT_FOUND` |
 | `answer_approval { chat_id, request_id, decision, message }` | `done` | `NOT_FOUND` (the chat), `INVALID_ARGUMENT` |
@@ -549,7 +552,7 @@ A line whose condition is false is left out. For a project of kind `FOLDER` the 
 | 2 | The epoch of a `session:` stream is made of `DECODER_VERSION` and the count of cuts of the journal of that chat (11.2). A decoder fix that changes events makes every client read the chat again | Sequence numbers are positions in the derived list. They are only stable for one decoder |
 | 3 | The state of the decoder is saved at each turn start (`chat_turn`). A chat is read from a turn on, never from the middle of one | A long chat opens fast with no second copy of its content |
 | 4 | `DELIVERED` means that the engine wrote the note `turn`. The flag `--replay-user-messages` of ARCHITECTURE.md 7.2 is **not** on the command line | The engine knows what it wrote: it needs no echo. An echo of a prompt with a picture would put the picture into the journal a second time, as a frame of the agent. A `user` frame with `isReplay` (the fixture `model-change` has one, for the answer of a model change) gives no event |
-| 5 | A prompt that comes while a turn runs waits in the queue of the engine until the turn ends. Nothing is sent into a running turn | The agent can take a message in a running turn ("steer"), and no fixture shows what it then does. The queue is the Must of the owner's data |
+| 5 | A prompt that comes while a turn runs waits in the queue of the engine until the turn ends, unless the client asks to steer it into the running turn (section 18, 5 Dec 2026) | The agent can take a message in a running turn ("steer"), and no fixture shows what it then does. The queue is the Must of the owner's data |
 | 6 | Agent processes end with the engine. A deploy of the engine during a turn fails that turn | The Keeper passes PTY descriptors. An agent process talks on pipes, and to keep it alive the Keeper would have to hold both pipes and the engine would have to read on from the right byte. That is a design of its own. Until then: deploy when no chat runs, and `bastion chat list` shows which run |
 | 7 | No `-p` on the command line | The fixture `no-print` shows the same frames, and `-p` is about to mean `--bare` |
 | 8 | The config folder of an account comes from its alias: `a` is the default folder with `CLAUDE_CONFIG_DIR` not set, `<x>` is `~/.claude-<x>` | The owner's layout, and the finding of test D4 for account a. No new setting |
@@ -689,3 +692,76 @@ In the folder `<root>/state/probe/` (made when missing, empty), with the environ
 ### 17.4 The rows
 
 Each window of a probe is one row of `limit_sample`: `ts_ms` the time of the start of the probe, `account`, `agent` `claude`, `window` the name, `used_percent`, `resets_at_ms`, `status`, `source` `probe`, `trigger` and `chat_id` and `turn_id` of the request that started the probe (`turn_id` empty for `turn_start`: the turn has no ID before its note; the prompt is known by the time). `bastion limits` prints the newest sample of each window of each account: account, window, percent, reset time, age.
+
+## 18. Steering: a prompt into the turn that runs (5 Dec 2026)
+
+The owner, 28 Nov 2026: "I want steering. I love when I can steer my AIs rather than queue the messages." Decision 5 changes: a prompt that comes while a turn runs still waits in the queue, **unless the client asks to steer it**. Every rule of sections 6 and 7 holds for a prompt that is not steered.
+
+### 18.1 Words
+
+**Steer**: give an accepted prompt to the agent while a turn of its chat runs. The agent reads it at its next step (after the tool call that runs, or after the message that it writes), in the same turn or in a turn that it starts by itself right after. A steered prompt is `DELIVERED` (7.1) from its note `steer` (18.5).
+
+### 18.2 What the recordings show
+
+`tests/fixtures/claude-stream/steer-*` (5 Dec 2026, `claude` 2.1.335, the command of the manifest with `--permission-mode acceptEdits`, the environment of 6.2 with `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`) and `tests/fixtures/codex-stream/steer-*` (`codex-cli` 0.153.4, the command of its README).
+
+| Recording | What the host did | What happened |
+|---|---|---|
+| Claude `steer-tools` | A `user` line right after the first of three tool calls | The agent followed it in the same turn: one `result`, whose answer obeys the line. No frame says when it read it |
+| Claude `steer-text` | A `user` line while a long answer streams, with no tool | The turn ended with its `result`. Then the agent began a second turn by itself for the line: `system` `init` with no `idle` before it, an answer, a second `result`, then `idle` |
+| Claude `steer-two` | Two lines while the answer streams | One second turn reads both: "first\nsecond" |
+| Claude `steer-interrupt` | A line, then `interrupt` before the agent read it | The turn ended as `INTERRUPTED` (5.3), then the agent began a turn by itself for the line |
+| Claude `steer-replay` | `steer-tools` with `--replay-user-messages` | The line came back with `isReplay` at the moment the agent read it, after a tool result. Not used: decision 4 stands |
+| Every Claude recording | | `system` `session_state_changed` `running` at the start, and `idle` only after the last `result`, once the agent holds no line |
+| Codex `steer-tools` | `turn/steer` while a command runs | Answer `{"turnId":…}` at once. After the command, `item/started` and `item/completed` of a `userMessage` with the text, then the agent followed it, in the same turn |
+| Codex `steer-text` | `turn/steer` while the answer streams | The same turn went on after that message: the `userMessage`, a second `agentMessage`, one `turn/completed` |
+| Codex `steer-late` | `turn/steer` right after `turn/completed` | The error `{"code":-32600,"message":"no active turn to steer"}` |
+| Codex `steer-interrupt` | `turn/steer` (answered), then `turn/interrupt` before the agent read it | `turn/completed` `interrupted`. The line never came as a `userMessage`: Codex dropped it |
+
+### 18.3 Which chats
+
+The capability `steer` (CONTRACTS-5.md 3.6): `claude` and `codex`, never `acp` (ACP has no message into a prompt that runs). It belongs to the kind: every chat of `claude` and `codex` has it, also a chat made before this section, and a handshake never takes it out.
+
+A prompt **can be steered** when all of these hold: the chat has `steer`; a turn is open; its process lives and is not being stopped; the owner did not interrupt that turn; for Codex, the answer to its `turn/start` came (the native turn is known, CONTRACTS-5.md 5.3).
+
+### 18.4 The commands
+
+1. `send_prompt { chat_id, prompt_id, blocks, steer }`. Rules 1 and 2 of 7.3 as before: a repeat changes nothing, also with `steer`. Then, with `steer` true and a prompt that can be steered (18.3), the engine steers it (18.5) before it answers. The answer: `DELIVERED` with the open turn's ID when the note `steer` is written (Claude), else `ACCEPTED`: a Codex steer waits for its answer (18.5 rule 2), and a prompt that cannot be steered waits in the queue as with `steer` false. Rule 3 of 7.3 as before. A steer that fails after the prompt was accepted is not an error of this command: the prompt stays in the queue, the cause goes to the log.
+2. `steer_prompt { chat_id, prompt_id }` (protocol 2, `Command` arm 271): steers an accepted prompt of the queue, at any place in it. The answer is `prompt`, as for `send_prompt`. Errors: `NOT_FOUND` (the chat; a prompt that the chat does not hold); `FAILED_PRECONDITION` "This prompt was given to the agent." (delivered), "This prompt was cancelled.", "<name of the agent> takes no message while it works." (no `steer`), "No turn runs that can take it: it waits in the queue." (18.3 does not hold), "This prompt is being given to the agent." (a Codex steer of it waits for its answer).
+3. The tool: `bastion chat send <chat> <text> --steer` sends `steer` true.
+4. `cancel_prompt` of a prompt whose Codex steer waits for its answer: `FAILED_PRECONDITION` "This prompt is being given to the agent." Every other rule of 7.4 holds. A steered prompt is `DELIVERED`: `cancel_prompt` refuses it, and `interrupt_chat` with `cancel_queued` does not take it back.
+
+### 18.5 How the engine steers
+
+Under the lock of the chat, for a prompt that can be steered:
+
+1. **Claude.** The pictures of the prompt are read before the lock is taken, as in 6.3. The engine writes the note `steer`, sets the row of the prompt to `DELIVERED`, takes it out of the queue, then writes the user line of 6.3 (journaled as `sent` first, the picture data replaced, as for a turn). The process now **holds steered lines** (18.6).
+2. **Codex.** The engine writes `{"id":<n>,"method":"turn/steer","params":{"threadId":…,"expectedTurnId":<native turn>,"input":[…]}}`, with the `input` of `turn/start` (CONTRACTS-5.md 5.3). The prompt stays at its place in the queue, **in flight**, until the answer. A result: the note `steer`, the row `DELIVERED`, out of the queue. An error: it stays in the queue, no longer in flight, and the error goes to the log (no notice: nothing is lost, it runs after the turn). No answer in `AGENT_REQUEST_WAIT`: as every request (CONTRACTS-5.md 5.2). The end of the process ends every flight: the prompt stays in the queue. The `userMessage` item that Codex prints for it gives no event, as every `userMessage`: the note made the item.
+3. **The note `steer`** holds `prompt_id`, `turn_id` (the open turn) and `blocks` (as `turn`, section 4). It gives, in this order: `prompt` with the state `DELIVERED` and no blocks, then `item_completed` with the `user_message` item `prompt-<prompt_id>` and all the blocks, both with the `turn_id` of the turn that is open when the note comes (5.2). So a steered prompt shows in the chat where the owner sent it, as the owner's message, and a client folds it as any delivered prompt: it leaves the queue. The Claude `DECODER_VERSION` becomes 7 and the Codex one 4.
+4. **Restart (6.5).** A `steer` note sets a row that is still `ACCEPTED` to `DELIVERED`, as a `turn` note does. `PromptStatus.turn_id` of a repeat of `send_prompt` for a steered prompt is empty: the row of a turn holds the prompt that started it.
+
+### 18.6 When the queue goes on after a steer
+
+The agent may read a steered line after the `result` of its turn, in a turn that it starts by itself (18.2). A prompt of the queue given to it then would be read with that line, and its checkpoint `BEFORE_PROMPT` would be taken while the agent writes. So:
+
+1. **Claude.** Every Claude process starts with `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`, a second `CLAUDE_CODE_*` variable that 6.2 sets (beside `CLAUDE_CODE_MAX_RETRIES`, 5.11); the engine's own value is not passed on. While the process holds steered lines, the head of the queue does not start (none of the three moments of 7.4 starts it). The process holds none any more at its next `system` `session_state_changed` with the state `idle`: then, with no turn open, the queue goes on as after a `result` (7.4). A turn that Claude begins by itself before that `idle` is an `auto-` turn (5.2); prompts can be steered into it as into any turn. This holds only for a process that printed a `session_state_changed` frame before its steered line: with a process that prints none, the queue goes on at the `result`, as before. The end of the process ends the hold. The decoder gives no event for these frames (5.3 is unchanged), and decision 18 stands: the state of a chat still comes from the notes, `can_use_tool` and `result`.
+2. **Codex.** While a `turn/steer` waits for its answer, the head of the queue does not start. Its answer, or the end of the process, starts it as after a `result` when no turn is open.
+
+### 18.7 Interrupt
+
+A steered line that the agent had not read when the owner interrupts:
+
+- Claude reads it after the interrupted turn, in a turn that it begins by itself (`steer-interrupt`).
+- Codex drops it (`steer-interrupt` of Codex): the chat shows the owner's message, and the agent did not read it.
+
+The engine adds nothing to either: an interrupt stops the work that runs, and what the agent does with a line it holds is its own. A prompt that the owner wants to be sure of after a stop is sent again.
+
+### 18.8 In the apps
+
+1. **Mac, Settings → Chat, group "New messages".** A segmented row after "Send with": id `chat.whileWorking`, label "While the agent works", description "Steer: the agent reads your message at its next step. Queue: it waits until the agent is done.", keywords "steer queue running working busy follow-up", choices "Steer" (value `steer`, the initial one) and "Queue" (value `queue`). The web's rows of `testing-ui/app/variants/v11-settings.ts` get the same row.
+2. **Mac, the send key.** "A turn runs" in the apps is the state of the stop button: `STARTING`, `RUNNING` or `COMPACTING`; while an approval waits, a message waits in the queue as before. The key of "Send with" (Return, or ⌘ Return) and the send button, while a turn runs and the chat has `steer`: `send_prompt` with `steer` true for "Steer", false for "Queue". With ⌥ held, the key does the other one. While no turn runs, or with no `steer`: as before, and ⌥ changes nothing. The placeholder of the empty box, while a turn runs and the chat has `steer`: "Steer the agent: it reads this at its next step" for "Steer", "Queue a message for when the agent is done" for "Queue". The Keyboard shortcuts page lists "Steer or queue, the other way: ⌥ and the send key".
+3. **Mac, the queue.** A row of the queue that is not `sending` has a "Steer" button (an arrow up into a line, left of the cancel button, the identifier `composer.steerQueued.<id>`, the tooltip "Send into the turn that runs") while a turn runs and the chat has `steer`. It sends `steer_prompt`. An error shows as the errors of the composer do.
+4. **iPhone.** While a turn runs and the chat has `steer`, Send shows in place of Stop once the box holds text, and steers (`steer` true); Stop shows while the box is empty. The placeholder reads "Steer the agent". No setting: a chat that cannot steer keeps Stop and no Send while it runs, as before.
+5. A steered prompt shows in the chat as every message of the owner, at the place where it was sent.
+
+No new limit.

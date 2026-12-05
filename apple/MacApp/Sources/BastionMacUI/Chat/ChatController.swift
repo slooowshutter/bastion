@@ -1363,6 +1363,8 @@ public final class ChatController {
             slot.pane.needsLayout = true
         case .send(let text):
             sendPrompt(text, to: shown)
+        case .steer(let text):
+            sendPrompt(text, to: shown, steer: true)
         case .stop:
             command("The turn was not stopped", onHost: shown.hostID, in: shown) { try await $0.interruptChat(chatID, cancelQueued: false) }
         case .pickModel(let id):
@@ -1407,6 +1409,8 @@ public final class ChatController {
             renderPane(slot)
         case .cancelQueued(let promptID):
             command("The prompt was not taken back", onHost: shown.hostID, in: shown) { try await $0.cancelPrompt(promptID, in: chatID) }
+        case .steerQueued(let promptID):
+            steerQueued(promptID, in: slot)
         case .dictate:
             // The text of this composer takes the keyboard: its chat is the chat in front then.
             if !hasSheet, !otherSheetIsOpen(), let text = slot.pane.composerText, text.window != nil { text.window?.makeFirstResponder(text) }
@@ -1566,8 +1570,8 @@ public final class ChatController {
     /// the host refuses, they come back: the text into the box, above what
     /// the owner wrote since, with a blank line between them. A text above
     /// `PROMPT_TEXT_MAX_BYTES` (CONTRACTS-3.md 7.2) is not sent, and the
-    /// draft stays as it is.
-    private func sendPrompt(_ text: String, to chat: ShownChat) {
+    /// draft stays as it is. Card A318: `steer`, as `send_prompt` takes it.
+    private func sendPrompt(_ text: String, to chat: ShownChat, steer: Bool = false) {
         // Before the draft is cleared: the composer keeps a text this large
         // in its box (review finding 6).
         guard text.utf8.count <= Limits.promptTextMaxBytes else {
@@ -1614,7 +1618,7 @@ public final class ChatController {
         let promptID = BastionID.make()
         signposts[promptID] = ChatSignposts.begin(chatID: chat.chatID)
         // It shows as "Sending" once it leaves, before the host answers.
-        let sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID, promptID: promptID)
+        let sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID, promptID: promptID, steer: steer)
         Task {
             do {
                 try await sent.value
@@ -1783,19 +1787,49 @@ public final class ChatController {
     /// model waits for the connection, at the same priority (the actor runs
     /// the jobs of one priority in the order they came).
     func enqueue(
-        _ blocks: [BNPromptBlock], through model: ChatModel, on connection: Connection, ofHost hostID: String, promptID: String = BastionID.make()
+        _ blocks: [BNPromptBlock], through model: ChatModel, on connection: Connection, ofHost hostID: String, promptID: String = BastionID.make(),
+        steer: Bool = false
+    ) -> Task<Void, any Error> {
+        enqueue(through: model, on: connection, ofHost: hostID) { try await $0.send(blocks, promptID: promptID, steer: steer) }
+    }
+
+    /// A call of a chat model (`call`, which makes its own call on the
+    /// connection at once) at its place in the queue of `hostID`, as above.
+    private func enqueue(
+        through model: ChatModel, on connection: Connection, ofHost hostID: String, _ call: @escaping @MainActor (ChatModel) async throws -> Void
     ) -> Task<Void, any Error> {
         let (before, sent) = takePlace(ofHost: hostID)
         return Task(priority: Self.callPriority) {
             if let before { for await _ in before {} }
             // Its first step runs on the main actor after this one, which
-            // goes into `model.send` up to the connection.
+            // goes into the call of the model up to the connection.
             Task { @MainActor in
-                // The prompt shows as "Sending" now, before the host answers.
+                // A prompt shows as "Sending" now, before the host answers.
                 if let slot = self.slots[model.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
                 await Self.mark(on: connection, sent: sent)
             }
-            try await model.send(blocks, promptID: promptID)
+            try await call(model)
+        }
+    }
+
+    /// Card A318. The Steer button of a prompt of the queue: `steer_prompt`
+    /// through the model of the chat, which takes the prompt out of its
+    /// queue when the host gave it to the agent. An error shows above the
+    /// composer, as the errors of the other buttons of the queue do.
+    private func steerQueued(_ promptID: String, in slot: ChatPaneSlot) {
+        let chat = slot.chat
+        guard let model = slot.model, model.chatID == chat.chatID, let connection = connection(chat.hostID) else {
+            fail("The prompt was not steered", "no connection to this host", in: chat)
+            return
+        }
+        let steered = enqueue(through: model, on: connection, ofHost: chat.hostID) { try await $0.steer(promptID: promptID) }
+        Task {
+            do {
+                try await steered.value
+            } catch {
+                self.fail("The prompt was not steered", error, in: chat)
+            }
+            if let slot = self.slots[chat.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
         }
     }
 

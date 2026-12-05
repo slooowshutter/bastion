@@ -1,0 +1,116 @@
+{
+ "name": "steer-two",
+ "argv": [
+  "claude",
+  "-p",
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--include-partial-messages",
+  "--model",
+  "haiku",
+  "--strict-mcp-config",
+  "--setting-sources",
+  "",
+  "--permission-prompt-tool",
+  "stdio",
+  "--permission-mode",
+  "acceptEdits"
+ ],
+ "cwd": "/tmp/pw-d1/work",
+ "steps": [
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "req-init",
+    "request": {
+     "subtype": "initialize"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "type": "control_response",
+     "response.request_id": "req-init"
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Count from 1 to 300. One number on each line. No other text."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "type": "stream_event",
+     "event.type": "content_block_delta"
+    },
+    "timeout": 120
+   }
+  },
+  {
+   "sleep": 0.3
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Reply with the single word: first"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Reply with the single word: second"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "type": "result"
+    },
+    "timeout": 180
+   }
+  },
+  {
+   "sleep": 12
+  },
+  {
+   "close_stdin": true
+  },
+  {
+   "wait_exit": {
+    "timeout": 30
+   }
+  }
+ ]
+}
