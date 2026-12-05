@@ -70,6 +70,19 @@ targets:
         # Card A1001 (CONTRACTS-10.md 5.5): the talk with the voice agent uses
         # the mic, and goes on with the screen off.
         NSMicrophoneUsageDescription: Bastion listens while you talk to your voice agent.
+        # Part 26 (CONTRACTS-26.md): Phone Bridge permissions for Mac agents.
+        NSRemindersFullAccessUsageDescription: Bastion lets your Mac agents read and manage your Reminders when you turn Reminders on in Phone Bridge.
+        NSCalendarsFullAccessUsageDescription: Bastion lets your Mac agents read and manage your Calendar events when you turn Calendar on in Phone Bridge.
+        NSHealthShareUsageDescription: Bastion lets your Mac agents read your Apple Health data when you turn Health on in Phone Bridge.
+        NSHealthUpdateUsageDescription: Bastion lets your Mac agents log Apple Health entries when you turn Health on in Phone Bridge.
+        NSPhotoLibraryUsageDescription: Bastion lets your Mac agents search your Photos and inspect thumbnails when you turn Photos on in Phone Bridge.
+        NSPhotoLibraryAddUsageDescription: Bastion lets your Mac agents create photo albums when you turn Photos on in Phone Bridge.
+        NSContactsUsageDescription: Bastion lets your Mac agents search and manage your Contacts when you turn Contacts on in Phone Bridge.
+        NSHomeKitUsageDescription: Bastion lets your Mac agents inspect and control HomeKit devices when you turn Home on in Phone Bridge.
+        NSMotionUsageDescription: Bastion lets your Mac agents read recent step counts and activity when you turn Motion on in Phone Bridge.
+        NSLocationWhenInUseUsageDescription: Bastion lets your Mac agents read your current location and visits when you turn Location on in Phone Bridge.
+        NSAppleMusicUsageDescription: Bastion lets your Mac agents inspect your Music library and control playback when you turn Apple Music on in Phone Bridge.
+        NSFocusStatusUsageDescription: Bastion lets your Mac agents check whether Focus mode is active when you turn Focus Status on in Phone Bridge.
         UIBackgroundModes:
           - audio
         # As in the Mac app: WebSocketDialer.isPlainAllowed, TailnetCheck and
@@ -89,6 +102,9 @@ targets:
         # Part 15: the folder that the share extension writes into (5.4).
         com.apple.security.application-groups:
           - group.com.marclamy.bastion
+        # Part 26: Phone Bridge HealthKit & HomeKit capabilities.
+        com.apple.developer.healthkit: true
+        com.apple.developer.homekit: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion

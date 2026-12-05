@@ -53,9 +53,14 @@ impl Engine {
         let chat_facts = self.chat_facts(&chat)?;
         let input = self.tool_memory().await?.input_for(&chat_facts);
         // (3) With `send_feedback` beside `workspace_info` (CONTRACTS-10.md
-        // section 3), in every chat.
+        // section 3), in every chat, and `phone` whenever a phone is registered
+        // for Phone Bridge (CONTRACTS-26.md section 6).
         let mut tools = tools::offered_hub_tools(&input);
         tools.insert(tools.len().min(1), hub::send_feedback_tool());
+        let phones = self.phone_summaries();
+        if !phones.is_empty() {
+            tools.push(hub::phone_tool(&phones));
+        }
         // (4)
         let (id, tool, arguments) = match hub::step(&call.message, &context, &tools) {
             HubStep::Reply(reply) => {
@@ -95,6 +100,7 @@ impl Engine {
             HubToolKind::Outside { server, tool } => self.call_outside_tool(server, tool, arguments, &guard).await,
             HubToolKind::RunAgent => self.run_agent(&chat, arguments, &guard).await,
             HubToolKind::DeviceRun => self.device_run(&chat, arguments, &guard).await,
+            HubToolKind::Phone => self.call_phone(&chat, arguments, &guard).await,
             HubToolKind::SendFeedback => Some(self.send_feedback(&chat, &arguments)),
             // `step` answers `workspace_info` itself.
             HubToolKind::WorkspaceInfo => Some(CallOutcome::Text {

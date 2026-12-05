@@ -8,5 +8,9 @@
 	<array>
 		<string>group.com.marclamy.bastion</string>
 	</array>
+	<key>com.apple.developer.healthkit</key>
+	<true/>
+	<key>com.apple.developer.homekit</key>
+	<true/>
 </dict>
 </plist>
