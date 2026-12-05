@@ -10,13 +10,14 @@ import Testing
 // host with Chief's sample (`--fixture --chief`), which answers the nine
 // commands of 2.3.
 
-// MARK: - The tab and the screens
+// MARK: - The place and the screens
 
-@Test func a3000_chiefIsTheFourthTab() {
+/// Since the Drawer design (#195) there is no tab bar: Chief is a place of the drawer, as Needs you is
+/// (`a3011_chiefIsTheDrawersRowBetweenTheDashboardAndNeedsYou`).
+@Test func a3000_chiefIsAPlaceOfThePhone() {
     #expect(PhoneTab.allCases == [.workspaces, .needsYou, .ideas, .chief])
     #expect(PhoneTab.chief.title == "Chief" && PhoneTab.chief.rawValue == "chief")
-    #expect(PhoneTabBar.spoken(.chief, talking: true, needsYou: 3) == "Chief")
-    // The three tabs of before keep their names and their icons.
+    // The three places of before keep their names and their icons.
     #expect(PhoneTab.allCases.prefix(3).map(\.title) == ["Workspaces", "Needs you", "Ideas"])
     #expect(PhoneTab.allCases.allSatisfy { !$0.symbol(selected: true).isEmpty && $0.symbol(selected: true) != $0.symbol(selected: false) })
 }
@@ -41,7 +42,7 @@ import Testing
 }
 
 #if os(macOS)
-@MainActor @Test func a3000_theStubsDrawTheMarkAndTheTabBarHasFourTabs() throws {
+@MainActor @Test func a3000_theScreensOfChiefDrawTheMark() throws {
     for screen in PhoneScreen.chiefPictures {
         let png = try PhoneSnapshot.png(of: screen)
         let bitmap = try #require(NSBitmapImageRep(data: png))
@@ -59,12 +60,11 @@ import Testing
         }
         #expect(marked > 50, "\(screen): \(marked) points of the mark")
     }
-    // The Chief tab draws its bar, with Chief in front: not the picture of another tab.
     #expect(try PhoneSnapshot.png(of: .chief) != PhoneSnapshot.png(of: .chiefThread))
-    #expect(try PhoneSnapshot.png(drawing: ChiefTabScreen().phoneTabBar(.chief)) != PhoneSnapshot.png(drawing: ChiefTabScreen().phoneTabBar(.ideas)))
-    // A picture is the same at each run, also while a thread works: the twinkle stands still.
-    let working = PhoneTabBar(selected: .workspaces, chiefWorking: true)
+    // A picture is the same at each run, also while a thread works: the twinkle of the drawer's mark stands still.
+    let working = PhoneDrawer(values: PhoneDrawerValues(chiefWorking: true), actions: PhoneDrawerActions())
     #expect(try PhoneSnapshot.png(drawing: working) == PhoneSnapshot.png(drawing: working))
+    #expect(try PhoneSnapshot.png(drawing: working) != PhoneSnapshot.png(drawing: PhoneDrawer(values: PhoneDrawerValues(), actions: PhoneDrawerActions())))
 }
 #endif
 

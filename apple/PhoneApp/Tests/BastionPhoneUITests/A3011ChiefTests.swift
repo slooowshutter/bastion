@@ -89,12 +89,11 @@ private func a3011_host(
     return (model, temp)
 }
 
-// MARK: - The tab
+// MARK: - The place
 
-@MainActor @Test func a3011_chiefIsTheFourthTabWithItsMarkAndItTwinklesWhileAThreadWorks() throws {
-    #expect(PhoneTab.allCases.firstIndex(of: .chief) == 3 && PhoneTab.allCases.last == .chief)
+@MainActor @Test func a3011_chiefsMarkInTheDrawerTwinklesWhileAThreadWorks() throws {
     #expect(PhoneTab.chief.title == "Chief")
-    // The sample's first thread runs: the mark of the tab twinkles under every tab.
+    // The sample's first thread runs: the mark of Chief's row in the drawer twinkles.
     let working = try a3011_host()
     #expect(PhoneRoot.chiefWorking([working]))
     var idle = working

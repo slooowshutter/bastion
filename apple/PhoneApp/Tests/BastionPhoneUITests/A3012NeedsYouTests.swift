@@ -347,7 +347,7 @@ private func a3012Chief(_ itemID: String, in values: NeedsYouValues) throws -> N
 
 /// One element of the screen as VoiceOver reads it.
 @MainActor
-private struct A3012Node {
+struct A3012Node {
     let object: AnyObject
 
     var children: [A3012Node] { ((object.accessibilityChildren?() ?? nil) ?? []).map { A3012Node(object: $0 as AnyObject) } }
@@ -358,7 +358,7 @@ private struct A3012Node {
 /// The elements under `root`, read while the app is read as by VoiceOver (`AXEnhancedUserInterface`): only then does
 /// SwiftUI make them. The app's own value is back after.
 @MainActor
-private func a3012Nodes(_ root: NSView) -> [A3012Node] {
+func a3012Nodes(_ root: NSView) -> [A3012Node] {
     let key = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
     let app: NSObject = NSApplication.shared
     let before = app.perform(NSSelectorFromString("accessibilityAttributeValue:"), with: key)?.takeUnretainedValue() as? Bool ?? false
