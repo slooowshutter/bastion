@@ -294,6 +294,7 @@ mod tests {
                     settings: crate::project_file::defaults("main"),
                     branch_prefix: String::new(),
                     created_ms: 1,
+                    chief: false,
                 })
                 .expect("insert");
         }

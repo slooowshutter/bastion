@@ -319,6 +319,13 @@ pub struct Caller {
     pub local: bool,
     /// The number of the connection, from 1, unique in this run of the engine. 0: none.
     pub connection: u64,
+    /// The process at the other end of the local socket, its pid with its
+    /// start time, read when the connection was accepted (CONTRACTS-30.md
+    /// 4.3): a later process that gets the same pid is not it. Every
+    /// connection of the local socket has one: `conn.rs` serves none
+    /// without it. `None`: a connection of the tailnet, or a caller that the
+    /// engine makes itself (`Upper::execute`, a test).
+    pub peer_pid: Option<crate::pty::ProcessIdentity>,
 }
 
 /// What a subscriber of the `device` stream gets.

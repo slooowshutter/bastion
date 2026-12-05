@@ -140,7 +140,8 @@ final class DashboardAsks: ObservableObject {
     func draft(for item: DashboardIdeasItem) -> DashboardBuildDraft {
         let source = DashboardBuildSource(item)
         let work = commands?.hosts().first { $0.chip.id == source.hostID }?.work ?? WorkState()
-        let projects = work.projects
+        // Part 30, card A3001: Chief's project is in no picker of a project.
+        let projects = WorkController.withoutChief(work).projects
         let preferred = dashboard?.registeredApp()?.chat.chatSettings.newChatAgent
         let agents = Self.agents(work.agents, preferred: preferred)
         let lastProject = defaults.string(forKey: Self.projectKey(source.hostID))

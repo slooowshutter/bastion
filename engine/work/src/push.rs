@@ -12,12 +12,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::{AbortHandle, JoinSet};
 
-use bastion_core::limits::{APNS_TIMEOUT, NOTIFY_MIN_GAP, SESSION_SUBSCRIBER_QUEUE};
+use bastion_agent::decode::AgentKind;
+use bastion_core::limits::{APNS_TIMEOUT, CHIEF_QUESTION_WAIT, NOTIFY_MIN_GAP, SESSION_SUBSCRIBER_QUEUE};
 use bastion_net::devices::DeviceStore;
 use bastion_protocol::pb;
 use bastion_protocol::pb::agent_event::Body as EventBody;
@@ -107,7 +108,10 @@ pub struct Notification {
     pub kind: NotifyKind,
     /// `NeedsYou` only: the `tool_name` of the oldest approval that waits.
     /// Empty when none waits (a limit, or `REQUIRES_ACTION` with no request
-    /// known yet) and for the other kinds.
+    /// known yet) and for the other kinds. In a workspace at "Chief steers",
+    /// the oldest one that the owner answers: a question that Chief answers
+    /// is not his until it waited `CHIEF_QUESTION_WAIT` (CONTRACTS-30.md
+    /// section 7 rule 6).
     pub tool_name: String,
     /// `NeedsYou` only: the `request_id` of that same oldest approval, when
     /// it offers `DENY` (`APPROVAL_OPTION_DENY` in `options`, or a choice
@@ -176,6 +180,10 @@ struct Approval {
     tool_name: String,
     request_id: String,
     deny: bool,
+    /// Part 30 (CONTRACTS-30.md section 7 rule 6): `CHIEF_QUESTION_WAIT`
+    /// after it was asked. From then on a question that Chief may answer is
+    /// the owner's too.
+    owners_from: Instant,
 }
 
 /// True when the request offers `DENY`, in `options` or as a choice kind
@@ -185,13 +193,15 @@ fn offers_deny(request: &pb::ApprovalRequested) -> bool {
     request.options.contains(&deny) || request.choices.iter().any(|choice| choice.kind == deny)
 }
 
-/// One approval of a `session_reset` or an `approval_requested` event.
-fn waiting_approval(event: &pb::AgentEvent) -> Option<Approval> {
+/// One approval of a `session_reset` or an `approval_requested` event,
+/// which is the owner's from `owners_from` when Chief may answer it.
+fn waiting_approval(event: &pb::AgentEvent, owners_from: Instant) -> Option<Approval> {
     match &event.body {
         Some(EventBody::ApprovalRequested(request)) => Some(Approval {
             tool_name: request.tool_name.clone(),
             request_id: request.request_id.clone(),
             deny: offers_deny(request),
+            owners_from,
         }),
         _ => None,
     }
@@ -216,12 +226,16 @@ struct ChatDot {
     /// The failed mark of the turns before the oldest of `ends`.
     failed: bool,
     /// The ends of turns that the session stream gave, oldest first: the
-    /// `seq` of the event and whether it was a failure (a `FAILED` turn, or
-    /// an agent that ended before its first turn completed). An upsert takes
-    /// the mark of the last end at or below its `last_seq`, so an upsert
-    /// that is read after the session events of a later turn still gets the
-    /// mark of its own turn.
-    ends: VecDeque<(u64, bool)>,
+    /// `seq` of the event, whether it was a failure (a `FAILED` turn, or
+    /// an agent that ended before its first turn completed), and whether a
+    /// prompt of the engine (author `bastion`) started the turn. An upsert
+    /// takes the marks of the last end at or below its `last_seq`, so an
+    /// upsert that is read after the session events of a later turn still
+    /// gets the marks of its own turn.
+    ends: VecDeque<(u64, bool, bool)>,
+    /// Part 30: a prompt of the engine (author `bastion`: in a thread of
+    /// Chief, a wake) started the turn that runs.
+    by_engine: bool,
     /// A process of the agent started and no turn of it completed yet
     /// (7.1 rule 2).
     fresh: bool,
@@ -240,6 +254,22 @@ struct ChatDot {
     /// A change to `NeedsYou` fell inside the gap: when to look again
     /// (7.1 rule 1).
     due: Option<Instant>,
+    /// Part 30 (CONTRACTS-30.md section 7 rule 6): the ID and title of an
+    /// item of this thread of Chief whose notification fell inside the gap. It
+    /// goes at `due`; a newer one takes its place.
+    item: Option<(String, String)>,
+    /// Part 30: the agent entry of the chat, from its last upsert: its kind
+    /// says which requests are questions that Chief may answer (5.3).
+    agent: String,
+    /// Part 30 (CONTRACTS-30.md section 7 rule 6): the chat needs an answer,
+    /// but only to questions that Chief answers and that have not waited
+    /// `CHIEF_QUESTION_WAIT` yet: its dot is `Working`.
+    held: bool,
+    /// The upsert that gave the dot, or the chat of the snapshot: the chat
+    /// takes it again when what it waits for changes with no new upsert (a
+    /// question that waited long enough, a workspace taken back from Chief,
+    /// the approvals of a reset).
+    last: Option<pb::Chat>,
 }
 
 impl ChatDot {
@@ -249,10 +279,22 @@ impl ChatDot {
         ChatDot {
             dot: Some(host_dot(chat, false)),
             workspace_id: chat.workspace_id.clone(),
+            agent: chat.agent.clone(),
             fresh: chat.state == pb::SessionState::Starting as i32,
             seen_seq: chat.last_seq,
+            last: Some(chat.clone()),
             ..Default::default()
         }
+    }
+
+    /// Part 30: while the chat waits for Chief, when its oldest question
+    /// becomes the owner's too (CONTRACTS-30.md section 7 rule 6). `None`
+    /// while an upsert waits: that one moves the chat first.
+    fn owners_from(&self) -> Option<Instant> {
+        if !self.held || !self.waiting.is_empty() {
+            return None;
+        }
+        self.approvals.iter().map(|approval| approval.owners_from).min()
     }
 
     /// The failed mark for an upsert at `seq`.
@@ -260,15 +302,25 @@ impl ChatDot {
         self.ends
             .iter()
             .rev()
-            .find(|(end, _)| *end <= seq)
-            .map_or(self.failed, |(_, failed)| *failed)
+            .find(|(end, _, _)| *end <= seq)
+            .map_or(self.failed, |(_, failed, _)| *failed)
+    }
+
+    /// Part 30: true when a prompt of the engine started the turn whose end
+    /// an upsert at `seq` shows.
+    fn by_engine_at(&self, seq: u64) -> bool {
+        self.ends
+            .iter()
+            .rev()
+            .find(|(end, _, _)| *end <= seq)
+            .is_some_and(|(_, _, by_engine)| *by_engine)
     }
 
     /// One end of a turn at `seq`.
     fn end(&mut self, seq: u64, failed: bool) {
-        self.ends.push_back((seq, failed));
+        self.ends.push_back((seq, failed, self.by_engine));
         if self.ends.len() > WAITING_UPSERTS_MAX
-            && let Some((_, oldest)) = self.ends.pop_front()
+            && let Some((_, oldest, _)) = self.ends.pop_front()
         {
             self.failed = oldest;
         }
@@ -283,9 +335,17 @@ impl ChatDot {
 /// What `HostDots` keeps of one workspace.
 struct WorkspaceView {
     name: String,
+    /// Part 30: the threads of Chief are the chats of the workspace of a
+    /// project with `chief` (`HostDots::chiefs`).
+    project_id: String,
     /// Being archived, or archived (and so maybe being deleted): its chats
     /// send nothing (7.1 rule 4).
     closing: bool,
+    /// Part 30 (CONTRACTS-30.md section 7 rule 6): at "Chief steers". The
+    /// end of a turn of its chats sends nothing, nor a question of their
+    /// agents that Chief answers: Chief hears of both, and brings the owner
+    /// an item.
+    steered: bool,
 }
 
 impl WorkspaceView {
@@ -293,7 +353,9 @@ impl WorkspaceView {
         use pb::WorkspaceState as W;
         WorkspaceView {
             name: workspace.name.clone(),
+            project_id: workspace.project_id.clone(),
             closing: workspace.state == W::Archiving as i32 || workspace.state == W::Archived as i32,
+            steered: crate::chief::level_of(workspace) == pb::WorkspaceLevel::ChiefSteers,
         }
     }
 }
@@ -311,10 +373,53 @@ impl WorkspaceView {
 /// (rule 1); a notification that `deliver` did not hand to any device does
 /// not start the gap (rule 3, through the task); a chat of a workspace that
 /// is being archived or is archived gives none (rule 4).
+///
+/// Part 30 (CONTRACTS-30.md section 7 rule 6): a chat of a workspace at
+/// "Chief steers" gives no `Finished` and no `Failed`. Its agent waits for
+/// Chief, not for the owner, while every request that waits is a question
+/// that Chief may answer (`chief::is_question`, 5.3): for the phone the chat
+/// is then `Working`. A permission, and a question that Chief may not
+/// answer, give `NeedsYou` as before, and the notification names the oldest
+/// of those. A question that Chief may answer and that still waits
+/// `CHIEF_QUESTION_WAIT` after it was asked is the owner's too: the chat
+/// gives the `NeedsYou` of any question then, once, with no new event (the
+/// task wakes for it, as for the end of a gap). The wait counts from the
+/// time of the request on the host's clock: a question that comes on the
+/// session stream is asked as it comes, and one of a reset (a start of the
+/// engine, a lag) was asked at its `ts_ms`. A workspace that the owner
+/// takes back from Chief gives that `NeedsYou` at once. An item of Chief
+/// that is new and open gives one `NeedsYou` for the chat of its thread,
+/// with the title of the item in the place of the name of the workspace, by
+/// the gap of that chat.
 pub struct HostDots {
     chats: HashMap<String, ChatDot>,
     workspaces: HashMap<String, WorkspaceView>,
+    /// The open items of Chief that are known: one that is published again
+    /// (a result whose body was replaced) notifies no second time.
+    items: HashSet<String>,
+    /// Part 30: the kind of each agent entry, by its ID.
+    agents: HashMap<String, AgentKind>,
+    /// Part 30: the IDs of the projects with `chief` (Chief's own).
+    chiefs: HashSet<String>,
     _private: (),
+}
+
+/// The IDs of Chief's projects among `projects`.
+fn chief_projects(projects: &[pb::Project]) -> HashSet<String> {
+    projects
+        .iter()
+        .filter(|project| project.chief)
+        .map(|project| project.project_id.clone())
+        .collect()
+}
+
+/// The kinds of the agent entries of a snapshot, by their IDs. An entry
+/// with no kind is left out, and so read as Claude's (`HostDots::kind_of`).
+fn agent_kinds(agents: &[pb::Agent]) -> HashMap<String, AgentKind> {
+    let known = agents
+        .iter()
+        .filter_map(|agent| AgentKind::from_pb(agent.kind()).map(|kind| (agent.agent_id.clone(), kind)));
+    known.collect()
 }
 
 impl HostDots {
@@ -338,6 +443,10 @@ impl HostDots {
         HostDots {
             chats,
             workspaces,
+            // As the chats: what is open at the start has no before.
+            items: snapshot.chief_items.iter().map(|item| item.item_id.clone()).collect(),
+            agents: agent_kinds(&snapshot.agents),
+            chiefs: chief_projects(&snapshot.projects),
             _private: (),
         }
     }
@@ -364,8 +473,17 @@ impl HostDots {
     ///   dot is `NeedsYou` for an approval while the session stream says
     ///   that no approval waits any more, it is old news and is skipped.
     /// - `chat_removed`: the chat is forgotten.
-    /// - `workspace_upserted`: the name and the state of the workspace, for
-    ///   later notifications. `workspace_removed`: forgotten.
+    /// - `workspace_upserted`: the name, the state and the level of the
+    ///   workspace, for later notifications. One that is no longer at "Chief
+    ///   steers" makes each of its chats that waits for Chief due at `now`
+    ///   (part 30). `workspace_removed`: forgotten.
+    /// - `chief_item_upserted` (part 30): an open item that was not known
+    ///   gives a `NeedsYou` for the chat of its thread, whose
+    ///   `workspace_name` is the title of the item; inside the gap of that
+    ///   chat it waits for the end of the gap, as a change to `NeedsYou`
+    ///   does. An item that has its answer is forgotten.
+    /// - `agent_upserted`, `agent_removed` (part 30): the kind of the entry,
+    ///   for the questions that Chief may answer.
     /// - Any other event: `None`.
     ///
     /// A notification records `now` as the last of its chat: the next one
@@ -381,11 +499,42 @@ impl HostDots {
                 None
             }
             Event::WorkspaceUpserted(workspace) => {
-                self.workspaces.insert(workspace.workspace_id.clone(), WorkspaceView::of(workspace));
+                let view = WorkspaceView::of(workspace);
+                // Part 30 (CONTRACTS-30.md section 7 rule 6): taken back
+                // from Chief, a question that waits for him is the owner's
+                // at once.
+                if !view.steered {
+                    let of_it = self.chats.values_mut().filter(|state| state.workspace_id == workspace.workspace_id);
+                    for state in of_it.filter(|state| state.held) {
+                        state.due = Some(now);
+                    }
+                }
+                self.workspaces.insert(workspace.workspace_id.clone(), view);
                 None
             }
             Event::WorkspaceRemoved(removed) => {
                 self.workspaces.remove(&removed.id);
+                None
+            }
+            Event::ChiefItemUpserted(item) => self.item_upserted(item, now),
+            Event::AgentUpserted(agent) => {
+                self.agents.remove(&agent.agent_id);
+                self.agents.extend(agent_kinds(std::slice::from_ref(agent)));
+                None
+            }
+            Event::AgentRemoved(removed) => {
+                self.agents.remove(&removed.id);
+                None
+            }
+            Event::ProjectUpserted(project) => {
+                match project.chief {
+                    true => self.chiefs.insert(project.project_id.clone()),
+                    false => self.chiefs.remove(&project.project_id),
+                };
+                None
+            }
+            Event::ProjectRemoved(removed) => {
+                self.chiefs.remove(&removed.id);
                 None
             }
             _ => None,
@@ -400,11 +549,24 @@ impl HostDots {
     /// waits for an event of the lag (a "needs you" while the agent waits)
     /// is applied now, as in `session_event`. A chat that is not known (it
     /// was removed) is not made again: `None`.
+    ///
+    /// Part 30: a question of the reset is the owner's `CHIEF_QUESTION_WAIT`
+    /// after its `ts_ms`, on the host's clock, so a start of the engine does
+    /// not count its wait again from zero. A chat of a workspace at "Chief
+    /// steers" (or one that waited for Chief) with no upsert waiting takes
+    /// its last upsert again: the approvals of the reset say whether it
+    /// waits for Chief, which the snapshot of a start could not say.
     pub fn session_reset(&mut self, chat_id: &str, reset: &pb::SessionReset, now: Instant) -> Option<Notification> {
+        let steered = self.steered(&self.chats.get(chat_id)?.workspace_id);
         let state = self.chats.get_mut(chat_id)?;
         let position = reset.chat.as_ref().map_or(0, |chat| chat.last_seq);
         state.seen_seq = state.seen_seq.max(reset.seq).max(position);
-        state.approvals = reset.pending_approvals.iter().filter_map(waiting_approval).collect();
+        let wall = crate::engine::now_ms();
+        let waiting = reset.pending_approvals.iter().filter_map(|event| {
+            let age = Duration::from_millis(wall.saturating_sub(event.ts_ms));
+            waiting_approval(event, now + CHIEF_QUESTION_WAIT.saturating_sub(age))
+        });
+        state.approvals = waiting.collect();
         if reset
             .chat
             .as_ref()
@@ -412,12 +574,20 @@ impl HostDots {
         {
             state.fresh = true;
         }
+        if state.waiting.is_empty()
+            && (steered || state.held)
+            && let Some(last) = state.last.clone()
+        {
+            return self.take(chat_id, &last, now, true);
+        }
         self.reach(chat_id, now)
     }
 
     /// One event of `session:<chat_id>` at `now`. A stored event (`seq`
     /// above 0) raises the highest seen `seq`. `approval_requested` adds an
-    /// approval that waits, at the end; `approval_resolved` removes the one
+    /// approval that waits, at the end, asked at `now` (part 30: the owner's
+    /// at `now + CHIEF_QUESTION_WAIT` when Chief may answer it);
+    /// `approval_resolved` removes the one
     /// with its `request_id`; `turn_completed` sets the failed mark of the
     /// chat to `status == FAILED` (the mark is what `host_dot` gets). A
     /// `session_state` of `STARTING` starts a process; a `session_exited`
@@ -434,12 +604,16 @@ impl HostDots {
         }
         match &event.body {
             Some(EventBody::ApprovalRequested(_)) => {
-                if let Some(approval) = waiting_approval(event) {
+                if let Some(approval) = waiting_approval(event, now + CHIEF_QUESTION_WAIT) {
                     state.approvals.push(approval);
                 }
             }
             Some(EventBody::ApprovalResolved(resolved)) => {
                 state.approvals.retain(|approval| approval.request_id != resolved.request_id);
+            }
+            // Part 30: the prompt that a turn starts with, and who wrote it.
+            Some(EventBody::Prompt(prompt)) if prompt.state == pb::PromptState::Delivered as i32 => {
+                state.by_engine = prompt.author == crate::chief::AUTHOR_BASTION;
             }
             Some(EventBody::TurnCompleted(done)) => {
                 state.fresh = false;
@@ -458,8 +632,9 @@ impl HostDots {
     }
 
     /// The `host` stream lagged, and `snapshot` is that of a new
-    /// subscription (8 of the check of E707a): the workspaces are those of
-    /// the snapshot, a chat that is not in it is forgotten, a chat that is
+    /// subscription (8 of the check of E707a): the workspaces (and the
+    /// agent entries, part 30) are those of the snapshot, a chat that is not
+    /// in it is forgotten, a chat that is
     /// new gets its first state (no before), and each known chat takes the
     /// chat of the snapshot as an upsert. So what the streams said before
     /// (the approvals, the failed marks, the gap, a "needs you" that waits
@@ -471,6 +646,8 @@ impl HostDots {
             .iter()
             .map(|workspace| (workspace.workspace_id.clone(), WorkspaceView::of(workspace)))
             .collect();
+        self.agents = agent_kinds(&snapshot.agents);
+        self.chiefs = chief_projects(&snapshot.projects);
         let kept: HashSet<&str> = snapshot.chats.iter().map(|chat| chat.chat_id.as_str()).collect();
         self.chats.retain(|chat_id, _| kept.contains(chat_id.as_str()));
         let mut notifications = Vec::new();
@@ -481,33 +658,75 @@ impl HostDots {
                 self.chats.insert(chat.chat_id.clone(), ChatDot::first(chat));
             }
         }
+        // Part 30: an item that the lag hid gives its notification, and one
+        // that is no longer open is forgotten.
+        let open: HashSet<&str> = snapshot.chief_items.iter().map(|item| item.item_id.as_str()).collect();
+        self.items.retain(|item_id| open.contains(item_id.as_str()));
+        for state in self.chats.values_mut() {
+            if state.item.as_ref().is_some_and(|(id, _)| !open.contains(id.as_str())) {
+                state.item = None;
+                if state.dot != Some(Dot::NeedsYou) {
+                    state.due = None;
+                }
+            }
+        }
+        for item in &snapshot.chief_items {
+            notifications.extend(self.item_upserted(item, now));
+        }
         notifications
     }
 
-    /// When the task must look again at a chat whose change to `NeedsYou`
-    /// fell inside the gap: the earliest such time, if any (7.1 rule 1).
+    /// When the task must look again at a chat whose change to `NeedsYou`,
+    /// or whose item of Chief, fell inside the gap: the earliest such time,
+    /// if any (7.1 rule 1). Part 30: or at a chat that waits for Chief, when
+    /// its oldest question becomes the owner's.
     fn next_due(&self) -> Option<Instant> {
-        self.chats.values().filter_map(|state| state.due).min()
+        let times = self
+            .chats
+            .values()
+            .flat_map(|state| state.due.into_iter().chain(state.owners_from()));
+        times.min()
     }
 
     /// At `now`, each chat whose gap ended with a change to `NeedsYou` kept:
     /// a `NeedsYou` notification when the chat still needs the owner (and
-    /// its workspace is not being archived), else nothing. In the order of
-    /// the chat IDs.
+    /// its workspace is not being archived), else nothing. Part 30: a chat
+    /// that waits for Chief takes its last upsert again at `now`, so a
+    /// question that waited `CHIEF_QUESTION_WAIT`, or of a workspace taken
+    /// back, gives the `NeedsYou` of any question. In the order of the chat
+    /// IDs.
     fn due(&mut self, now: Instant) -> Vec<Notification> {
         let mut ready: Vec<String> = self
             .chats
             .iter()
-            .filter(|(_, state)| state.due.is_some_and(|due| due <= now))
+            .filter(|(_, state)| state.due.into_iter().chain(state.owners_from()).any(|due| due <= now))
             .map(|(chat_id, _)| chat_id.clone())
             .collect();
         ready.sort_unstable();
         let mut notifications = Vec::new();
         for chat_id in ready {
+            let held = self.chats.get(&chat_id).filter(|state| state.held && state.waiting.is_empty());
+            if let Some(last) = held.and_then(|state| state.last.clone())
+                && let Some(notification) = self.take(&chat_id, &last, now, true)
+            {
+                notifications.push(notification);
+                continue;
+            }
             let Some(state) = self.chats.get_mut(&chat_id) else {
                 continue;
             };
+            if !state.due.is_some_and(|due| due <= now) {
+                continue;
+            }
             state.due = None;
+            // Part 30: an item that waited for the gap is the "needs you"
+            // of its thread, only while still open.
+            if let Some((item_id, title)) = state.item.take()
+                && self.items.contains(&item_id)
+            {
+                notifications.extend(self.notify_item(&chat_id, title, now));
+                continue;
+            }
             let workspace_id = state.workspace_id.clone();
             if state.dot == Some(Dot::NeedsYou) && !self.closing(&workspace_id) {
                 notifications.extend(self.notify(&chat_id, NotifyKind::NeedsYou, now));
@@ -538,6 +757,67 @@ impl HostDots {
     /// True when the workspace is being archived or is archived.
     fn closing(&self, workspace_id: &str) -> bool {
         self.workspaces.get(workspace_id).is_some_and(|workspace| workspace.closing)
+    }
+
+    /// True when the workspace is at "Chief steers" (part 30).
+    fn steered(&self, workspace_id: &str) -> bool {
+        self.workspaces.get(workspace_id).is_some_and(|workspace| workspace.steered)
+    }
+
+    /// True for the workspace of Chief's project: its chats are threads.
+    fn holds_threads(&self, workspace_id: &str) -> bool {
+        self.workspaces
+            .get(workspace_id)
+            .is_some_and(|workspace| self.chiefs.contains(&workspace.project_id))
+    }
+
+    /// The kind of an agent entry (part 30). One that is not known is
+    /// Claude's, as `answer_question` reads it.
+    fn kind_of(&self, agent: &str) -> AgentKind {
+        self.agents.get(agent).copied().unwrap_or(AgentKind::Claude)
+    }
+
+    /// One `chief_item_upserted` (CONTRACTS-30.md section 7 rule 6). See
+    /// `host_event`. The chat of the thread must be known: an item of a
+    /// thread that is gone has no chat to open, and gives none.
+    fn item_upserted(&mut self, item: &pb::ChiefItem, now: Instant) -> Option<Notification> {
+        if item.answered_ms != 0 {
+            self.items.remove(&item.item_id);
+            if let Some(state) = self.chats.get_mut(&item.thread_id)
+                && state.item.as_ref().is_some_and(|(id, _)| id == &item.item_id)
+            {
+                state.item = None;
+                if state.dot != Some(Dot::NeedsYou) {
+                    state.due = None;
+                }
+            }
+            return None;
+        }
+        let state = self.chats.get_mut(&item.thread_id)?;
+        if !self.items.insert(item.item_id.clone()) {
+            return None;
+        }
+        if !state.gap_ok(now) {
+            state.item = Some((item.item_id.clone(), item.title.clone()));
+            state.due = state.last_notify.map(|last| last + NOTIFY_MIN_GAP);
+            return None;
+        }
+        self.notify_item(&item.thread_id, item.title.clone(), now)
+    }
+
+    /// Records the notification of an item of Chief for the chat of its
+    /// thread at `now`, and makes it: a `NeedsYou` with the title of the
+    /// item, and no approval.
+    fn notify_item(&mut self, chat_id: &str, title: String, now: Instant) -> Option<Notification> {
+        let state = self.chats.get_mut(chat_id)?;
+        state.gap_before = state.last_notify.replace(now);
+        Some(Notification {
+            chat_id: chat_id.to_string(),
+            workspace_name: title,
+            kind: NotifyKind::NeedsYou,
+            tool_name: String::new(),
+            deny_request_id: String::new(),
+        })
     }
 
     /// One `chat_upserted`. See `host_event`.
@@ -582,24 +862,49 @@ impl HostDots {
 
     /// Takes the new dot of `chat`, and when `notify`, gives the rule answer
     /// and records the notification, or keeps a change to `NeedsYou` that
-    /// the gap holds back. `chat_id` is known.
+    /// the gap holds back. `chat_id` is known. A chat of a workspace at
+    /// "Chief steers" gives no `Finished` and no `Failed`, and is `Working`
+    /// while only questions that Chief answers wait, none of them for
+    /// `CHIEF_QUESTION_WAIT` at `now` (part 30). Nor does a turn of a thread
+    /// that a wake started: each one follows the end of a turn of such a
+    /// workspace, and Chief brings the owner an item when he is needed.
     fn take(&mut self, chat_id: &str, chat: &pb::Chat, now: Instant, notify: bool) -> Option<Notification> {
         let closing = self.closing(&chat.workspace_id);
+        let steered = self.steered(&chat.workspace_id);
+        let thread = self.holds_threads(&chat.workspace_id);
+        let agent_kind = self.kind_of(&chat.agent);
         let kind = {
             let state = self.chats.get_mut(chat_id)?;
             let late = chat.last_seq < state.seen_seq;
-            let dot = host_dot(chat, state.failed_at(chat.last_seq));
-            let answered = dot == Dot::NeedsYou && state.approvals.is_empty() && chat.state != pb::SessionState::LimitWait as i32;
+            let mut dot = host_dot(chat, state.failed_at(chat.last_seq));
+            let limit_wait = chat.state == pb::SessionState::LimitWait as i32;
+            let answered = dot == Dot::NeedsYou && state.approvals.is_empty() && !limit_wait;
             if late && answered {
                 return None;
+            }
+            // Part 30 (CONTRACTS-30.md section 7 rule 6): the agent waits for
+            // Chief, who answers its questions in the owner's place, until
+            // one of them waited too long.
+            let chiefs = |approval: &Approval| approval.owners_from > now && crate::chief::is_question(agent_kind, &approval.tool_name);
+            state.held =
+                steered && dot == Dot::NeedsYou && !limit_wait && !state.approvals.is_empty() && state.approvals.iter().all(chiefs);
+            if state.held {
+                dot = Dot::Working;
             }
             let before = state.dot;
             state.dot = Some(dot);
             state.workspace_id = chat.workspace_id.clone();
+            state.agent = chat.agent.clone();
+            state.last = Some(chat.clone());
             if !notify || closing {
                 return None;
             }
+            let woken = thread && state.by_engine_at(chat.last_seq);
             match rule(before, dot, false, false, state.gap_ok(now)) {
+                // Part 30 (CONTRACTS-30.md section 7 rule 6): the end of a
+                // turn of a workspace at "Chief steers", and of a wake that
+                // it gave Chief, notifies nobody.
+                Some(NotifyKind::Finished | NotifyKind::Failed) if steered || woken => return None,
                 Some(kind) => kind,
                 None => {
                     if rule(before, dot, false, false, true) == Some(NotifyKind::NeedsYou) {
@@ -613,12 +918,22 @@ impl HostDots {
     }
 
     /// Records a notification of `kind` for `chat_id` at `now` and makes
-    /// it: a `NeedsYou` names the oldest approval that waits.
+    /// it: a `NeedsYou` names the oldest approval that waits, and in a
+    /// workspace at "Chief steers" the oldest one that is not a question
+    /// that Chief answers, or that waited `CHIEF_QUESTION_WAIT` (part 30).
     fn notify(&mut self, chat_id: &str, kind: NotifyKind, now: Instant) -> Option<Notification> {
+        let (steered, agent_kind) = {
+            let state = self.chats.get(chat_id)?;
+            (self.steered(&state.workspace_id), self.kind_of(&state.agent))
+        };
         let state = self.chats.get_mut(chat_id)?;
         state.gap_before = state.last_notify.replace(now);
         state.due = None;
-        let (tool_name, deny_request_id) = match state.approvals.first() {
+        state.item = None;
+        let chiefs =
+            |approval: &&Approval| steered && approval.owners_from > now && crate::chief::is_question(agent_kind, &approval.tool_name);
+        let owners = state.approvals.iter().find(|approval| !chiefs(approval));
+        let (tool_name, deny_request_id) = match owners {
             Some(approval) if kind == NotifyKind::NeedsYou => (
                 approval.tool_name.clone(),
                 if approval.deny {
@@ -1315,6 +1630,45 @@ mod tests {
         HostDots::new(&snapshot(vec![workspace("w", "oslo")], vec![chat("c", state, 0, last_seq)]))
     }
 
+    /// Review finding: a wake of a thread of Chief follows the end of a turn
+    /// of a workspace at "Chief steers", which notifies nobody: the end of
+    /// the wake does not either. A turn of the owner's prompt there does.
+    #[test]
+    fn e3004_the_turn_of_a_wake_in_a_thread_gives_no_finished() {
+        let delivered = |seq: u64, author: &str| {
+            let prompt = pb::PromptEvent {
+                prompt_id: format!("p{seq}"),
+                state: pb::PromptState::Delivered as i32,
+                author: author.into(),
+                ..Default::default()
+            };
+            stored(seq, EventBody::Prompt(prompt))
+        };
+        let thread_of = pb::Workspace {
+            project_id: "chief".into(),
+            ..workspace("w", "Chief")
+        };
+        let mut first = snapshot(vec![thread_of], vec![chat("c", S::Running, 0, 0)]);
+        first.projects = vec![pb::Project {
+            project_id: "chief".into(),
+            chief: true,
+            ..Default::default()
+        }];
+        let mut dots = HostDots::new(&first);
+        let t0 = Instant::now();
+        dots.session_event("c", &delivered(1, crate::chief::AUTHOR_BASTION), t0);
+        dots.session_event("c", &turn_end(2, pb::TurnStatus::Completed), t0);
+        assert_eq!(dots.host_event(&upsert(chat("c", S::Idle, 0, 2)), t0), None, "a wake");
+        dots.host_event(&upsert(chat("c", S::Running, 0, 2)), t0);
+        dots.session_event("c", &delivered(3, ""), t0);
+        dots.session_event("c", &turn_end(4, pb::TurnStatus::Completed), t0);
+        assert_eq!(
+            dots.host_event(&upsert(chat("c", S::Idle, 0, 4)), t0),
+            Some(note("c", "Chief", NotifyKind::Finished, "", "")),
+            "the owner's prompt"
+        );
+    }
+
     /// 7.1 rule 1: a second approval inside the gap is sent when the gap
     /// ends, with its own tool; one that is answered before the end is not;
     /// a "finished" inside the gap is dropped, and a "needs you" right after
@@ -1376,6 +1730,80 @@ mod tests {
         dots.session_event("c", &turn_end(12, pb::TurnStatus::Completed), t3 + SECOND);
         assert_eq!(dots.host_event(&upsert(chat("c", S::Idle, 0, 12)), t3 + SECOND), None);
         assert_eq!(dots.next_due(), None);
+    }
+
+    /// CONTRACTS-30.md section 7 rule 6: an item of Chief that comes inside
+    /// the gap of the chat of its thread is not lost to the gap of a device
+    /// (7.3 rule 4): it waits, and goes when the gap ends.
+    #[test]
+    fn e3004_an_item_inside_the_gap_of_its_thread_goes_when_the_gap_ends() {
+        let item = |item_id: &str, title: &str| {
+            Event::ChiefItemUpserted(pb::ChiefItem {
+                item_id: item_id.into(),
+                thread_id: "c".into(),
+                kind: pb::ChiefItemKind::Question as i32,
+                title: title.into(),
+                created_ms: 5_000,
+                ..Default::default()
+            })
+        };
+        let mut dots = one_chat(S::Running, 0);
+        let t0 = Instant::now();
+        // The turn of the thread ends: "Finished" for the chat of Chief.
+        assert_eq!(dots.session_event("c", &turn_end(1, pb::TurnStatus::Completed), t0), None);
+        assert_eq!(
+            dots.host_event(&upsert(chat("c", S::Idle, 0, 1)), t0),
+            Some(note("c", "oslo", NotifyKind::Finished, "", ""))
+        );
+        // Two items inside the gap: none goes yet, and the task is to look
+        // again at the end of the gap.
+        let soon = t0 + Duration::from_secs(10);
+        assert_eq!(dots.host_event(&item("i1", "Which color?"), soon), None);
+        assert_eq!(dots.host_event(&item("i2", "Which size?"), soon + Duration::from_secs(5)), None);
+        assert_eq!(dots.next_due(), Some(t0 + NOTIFY_MIN_GAP));
+        assert!(dots.due(t0 + NOTIFY_MIN_GAP - Duration::from_millis(1)).is_empty());
+        // At its end: one "needs you" for the thread, with the title of the
+        // newest item that waited.
+        let end = t0 + NOTIFY_MIN_GAP;
+        assert_eq!(dots.due(end), [note("c", "Which size?", NotifyKind::NeedsYou, "", "")]);
+        assert_eq!(dots.next_due(), None);
+        assert!(dots.due(end + NOTIFY_MIN_GAP).is_empty(), "once");
+        // That notification began a gap of its own.
+        assert_eq!(dots.host_event(&item("i3", "Which font?"), end + Duration::from_secs(1)), None);
+        assert_eq!(dots.next_due(), Some(end + NOTIFY_MIN_GAP));
+        // One that no device was shown starts no gap (7.1 rule 3): the item
+        // that waits goes by the gap before.
+        let mut dots = one_chat(S::Idle, 0);
+        assert_eq!(
+            dots.host_event(&item("i1", "Which color?"), t0),
+            Some(note("c", "Which color?", NotifyKind::NeedsYou, "", ""))
+        );
+        dots.not_shown("c", t0);
+        assert_eq!(
+            dots.host_event(&item("i2", "Which size?"), t0 + Duration::from_secs(1)),
+            Some(note("c", "Which size?", NotifyKind::NeedsYou, "", ""))
+        );
+        // After a lag of the host stream, an item that the lag hid notifies
+        // and one that is known does not.
+        let again = pb::HostSnapshot {
+            chief_items: vec![
+                pb::ChiefItem {
+                    item_id: "i2".into(),
+                    thread_id: "c".into(),
+                    title: "Which size?".into(),
+                    ..Default::default()
+                },
+                pb::ChiefItem {
+                    item_id: "i9".into(),
+                    thread_id: "c".into(),
+                    title: "Which font?".into(),
+                    ..Default::default()
+                },
+            ],
+            ..snapshot(vec![workspace("w", "oslo")], vec![chat("c", S::Idle, 0, 0)])
+        };
+        let late = t0 + NOTIFY_MIN_GAP * 3;
+        assert_eq!(dots.resync(&again, late), [note("c", "Which font?", NotifyKind::NeedsYou, "", "")]);
     }
 
     /// 7.1 rule 2: an agent that ends before its first turn completes (it
@@ -1646,6 +2074,177 @@ mod tests {
         assert_eq!(dots.next_due(), Some(t0 + NOTIFY_MIN_GAP));
     }
 
+    // ----------------------------------------- card E3009, a question that waits
+
+    const MS: Duration = Duration::from_millis(1);
+
+    /// The workspace `w` at "Chief steers", or taken back by the owner.
+    fn steered_as(level: pb::WorkspaceLevel) -> pb::Workspace {
+        pb::Workspace {
+            level: level as i32,
+            chief_thread_id: "thread".into(),
+            ..workspace("w", "oslo")
+        }
+    }
+
+    /// The chat `c` of `w` at "Chief steers", whose Claude agent asks the
+    /// question `q1` at `asked`: Chief answers it, and the phone hears
+    /// nothing (E3004).
+    fn waits_for_chief(asked: Instant) -> HostDots {
+        let snapshot = snapshot(vec![steered_as(pb::WorkspaceLevel::ChiefSteers)], vec![chat("c", S::Running, 0, 1)]);
+        let mut dots = HostDots::new(&snapshot);
+        assert_eq!(dots.session_event("c", &asks(2, "q1", "AskUserQuestion"), asked), None);
+        assert_eq!(dots.host_event(&upsert(chat("c", S::RequiresAction, 1, 2)), asked), None);
+        dots
+    }
+
+    /// CONTRACTS-30.md section 7 rule 6: a question that Chief may answer
+    /// and that still waits `CHIEF_QUESTION_WAIT` after it was asked
+    /// notifies as any question does, with no event of the chat, and once.
+    #[test]
+    fn e3009_a_question_that_chief_leaves_waiting_reaches_the_phone_once() {
+        let t0 = Instant::now();
+        let mut dots = waits_for_chief(t0);
+        assert_eq!(dots.next_due(), Some(t0 + CHIEF_QUESTION_WAIT));
+        assert!(dots.due(t0 + CHIEF_QUESTION_WAIT - MS).is_empty());
+        // The push of any question: its tool, and DENY from the lock screen.
+        let late = t0 + CHIEF_QUESTION_WAIT;
+        assert_eq!(dots.due(late), [note("c", "oslo", NotifyKind::NeedsYou, "AskUserQuestion", "q1")]);
+        assert_eq!(dots.next_due(), None);
+        assert!(dots.due(late + CHIEF_QUESTION_WAIT).is_empty(), "once");
+        // A second question while the first one waits: the chat needs the
+        // owner already, and its wait gives nothing either.
+        let later = late + NOTIFY_MIN_GAP;
+        assert_eq!(dots.session_event("c", &asks(3, "q2", "ExitPlanMode"), later), None);
+        assert_eq!(dots.host_event(&upsert(chat("c", S::RequiresAction, 2, 3)), later), None);
+        assert_eq!(dots.next_due(), None);
+        assert!(dots.due(later + CHIEF_QUESTION_WAIT).is_empty());
+        // Chief answers both at last; the end of the turn tells nobody.
+        let t1 = later + CHIEF_QUESTION_WAIT;
+        assert_eq!(dots.session_event("c", &answered(4, "q1"), t1), None);
+        assert_eq!(dots.session_event("c", &answered(5, "q2"), t1), None);
+        assert_eq!(dots.host_event(&upsert(chat("c", S::Running, 0, 5)), t1), None);
+        assert_eq!(dots.session_event("c", &turn_end(6, pb::TurnStatus::Completed), t1), None);
+        assert_eq!(dots.host_event(&upsert(chat("c", S::Idle, 0, 6)), t1), None);
+        // A new question waits for Chief the whole wait again.
+        let t2 = t1 + SECOND;
+        assert_eq!(dots.host_event(&upsert(chat("c", S::Running, 0, 6)), t2), None);
+        assert_eq!(dots.session_event("c", &asks(7, "q3", "AskUserQuestion"), t2), None);
+        assert_eq!(dots.host_event(&upsert(chat("c", S::RequiresAction, 1, 7)), t2), None);
+        assert_eq!(dots.next_due(), Some(t2 + CHIEF_QUESTION_WAIT));
+        assert_eq!(
+            dots.due(t2 + CHIEF_QUESTION_WAIT),
+            [note("c", "oslo", NotifyKind::NeedsYou, "AskUserQuestion", "q3")]
+        );
+        // An upsert that comes past the wait, before the task looked, gives
+        // the same push itself.
+        let mut dots = waits_for_chief(t0);
+        assert_eq!(
+            dots.host_event(&upsert(chat("c", S::RequiresAction, 1, 2)), late),
+            Some(note("c", "oslo", NotifyKind::NeedsYou, "AskUserQuestion", "q1"))
+        );
+        assert!(dots.due(late).is_empty(), "once");
+    }
+
+    /// A question that Chief answers before the end of its wait reaches
+    /// nobody, also when the upsert of its answer is late. Each question
+    /// counts its own wait.
+    #[test]
+    fn e3009_a_question_that_chief_answers_in_time_reaches_nobody() {
+        let t0 = Instant::now();
+        let mut dots = waits_for_chief(t0);
+        let end = t0 + CHIEF_QUESTION_WAIT;
+        assert_eq!(dots.session_event("c", &answered(3, "q1"), end - MS), None);
+        assert_eq!(dots.next_due(), None, "nothing waits");
+        assert!(dots.due(end).is_empty());
+        assert_eq!(dots.host_event(&upsert(chat("c", S::Running, 0, 3)), end), None);
+        assert!(dots.due(end + CHIEF_QUESTION_WAIT).is_empty());
+
+        // Two questions: Chief answers the first in time, and leaves the
+        // second one waiting.
+        let mut dots = waits_for_chief(t0);
+        let second = t0 + CHIEF_QUESTION_WAIT / 2;
+        assert_eq!(dots.session_event("c", &asks(3, "q2", "ExitPlanMode"), second), None);
+        assert_eq!(dots.host_event(&upsert(chat("c", S::RequiresAction, 2, 3)), second), None);
+        assert_eq!(dots.next_due(), Some(end));
+        assert_eq!(dots.session_event("c", &answered(4, "q1"), end - MS), None);
+        assert_eq!(dots.host_event(&upsert(chat("c", S::RequiresAction, 1, 4)), end - MS), None);
+        assert_eq!(dots.next_due(), Some(second + CHIEF_QUESTION_WAIT));
+        assert!(dots.due(end).is_empty());
+        assert_eq!(
+            dots.due(second + CHIEF_QUESTION_WAIT),
+            [note("c", "oslo", NotifyKind::NeedsYou, "ExitPlanMode", "q2")]
+        );
+    }
+
+    /// A workspace that the owner takes back while a question waits for
+    /// Chief: the push of any question at once, by the gap of the chat
+    /// (E3004's note 5).
+    #[test]
+    fn e3009_a_workspace_taken_back_before_the_wait_tells_the_phone_at_once() {
+        let t0 = Instant::now();
+        let mut dots = waits_for_chief(t0);
+        let back = |level| Event::WorkspaceUpserted(steered_as(level));
+        // Its name changes, it stays at "Chief steers": nothing moves.
+        assert_eq!(dots.host_event(&back(pb::WorkspaceLevel::ChiefSteers), t0 + SECOND), None);
+        assert_eq!(dots.next_due(), Some(t0 + CHIEF_QUESTION_WAIT));
+        let at = t0 + SECOND * 60;
+        assert_eq!(dots.host_event(&back(pb::WorkspaceLevel::YouSteer), at), None);
+        assert_eq!(dots.next_due(), Some(at));
+        assert_eq!(dots.due(at), [note("c", "oslo", NotifyKind::NeedsYou, "AskUserQuestion", "q1")]);
+        assert_eq!(dots.next_due(), None);
+        assert!(dots.due(t0 + CHIEF_QUESTION_WAIT).is_empty(), "once");
+
+        // Taken back inside the gap of a permission that he answered: the
+        // question goes when that gap ends.
+        let mut dots = waits_for_chief(t0);
+        assert_eq!(dots.session_event("c", &asks(3, "p1", "Bash"), t0), None);
+        assert_eq!(
+            dots.host_event(&upsert(chat("c", S::RequiresAction, 2, 3)), t0),
+            Some(note("c", "oslo", NotifyKind::NeedsYou, "Bash", "p1"))
+        );
+        assert_eq!(dots.session_event("c", &answered(4, "p1"), t0 + SECOND), None);
+        assert_eq!(dots.host_event(&upsert(chat("c", S::RequiresAction, 1, 4)), t0 + SECOND), None);
+        let at = t0 + SECOND * 10;
+        assert_eq!(dots.host_event(&back(pb::WorkspaceLevel::ChiefDrafts), at), None);
+        assert!(dots.due(at).is_empty(), "inside the gap");
+        assert_eq!(dots.next_due(), Some(t0 + NOTIFY_MIN_GAP));
+        assert_eq!(
+            dots.due(t0 + NOTIFY_MIN_GAP),
+            [note("c", "oslo", NotifyKind::NeedsYou, "AskUserQuestion", "q1")]
+        );
+    }
+
+    /// After a restart of the engine the wait counts from the time of the
+    /// request on the host's clock, as the pending approval of the reset
+    /// says, and not again from zero.
+    #[test]
+    fn e3009_after_a_restart_the_wait_counts_from_the_question() {
+        let waiting = chat("c", S::RequiresAction, 1, 2);
+        let snapshot = snapshot(vec![steered_as(pb::WorkspaceLevel::ChiefSteers)], vec![waiting.clone()]);
+        let mut dots = HostDots::new(&snapshot);
+        let t0 = Instant::now();
+        let before = Duration::from_secs(4 * 60);
+        let ts_ms = crate::engine::now_ms() - before.as_millis() as u64;
+        let reset = pb::SessionReset {
+            seq: 2,
+            chat: Some(waiting),
+            pending_approvals: vec![pb::AgentEvent {
+                ts_ms,
+                ..asks(2, "q1", "AskUserQuestion")
+            }],
+            ..Default::default()
+        };
+        assert_eq!(dots.session_reset("c", &reset, t0), None, "Chief answers it");
+        // The two clocks are read a moment apart: at most that moment early.
+        let end = t0 + CHIEF_QUESTION_WAIT - before;
+        let due = dots.next_due().expect("the end of the wait");
+        assert!(due <= end && due + SECOND > end, "{due:?} for {end:?}");
+        assert!(dots.due(end - SECOND).is_empty());
+        assert_eq!(dots.due(end), [note("c", "oslo", NotifyKind::NeedsYou, "AskUserQuestion", "q1")]);
+        assert!(dots.due(end + CHIEF_QUESTION_WAIT).is_empty(), "once");
+    }
+
     /// Finding 4: the flag of the `host` watch goes back to false when the
     /// watch ends, by a return and by a panic.
     #[test]
@@ -1811,6 +2410,7 @@ mod tests {
                 device_id: phone.clone(),
                 local: false,
                 connection: 1,
+                peer_pid: None,
             },
             &pb::RegisterPush {
                 token: "ab".repeat(32),
@@ -1997,6 +2597,61 @@ mod tests {
 
     fn ready_workspace(engine: &Engine) {
         publish_workspace(engine, workspace_in("w", "oslo", pb::WorkspaceState::Ready));
+    }
+
+    /// CONTRACTS-30.md section 7 rule 6 at the level of the task: the end of
+    /// a turn of a workspace at "Chief steers" notifies nobody, and an item
+    /// that a card publishes (`publish_chief_item`) does.
+    #[tokio::test]
+    async fn e3004_task_tells_the_phone_of_an_item_and_not_of_a_steered_turn() {
+        let (_dir, engine) = test_engine().await;
+        let steered = pb::Workspace {
+            level: pb::WorkspaceLevel::ChiefSteers as i32,
+            chief_thread_id: "thread".into(),
+            ..workspace_in("w", "oslo", pb::WorkspaceState::Ready)
+        };
+        publish_workspace(&engine, steered);
+        publish_workspace(&engine, workspace_in("kept", "rome", pb::WorkspaceState::Ready));
+        publish_workspace(&engine, workspace_in("home", "Chief", pb::WorkspaceState::Ready));
+        let in_workspace = |chat_id: &str, workspace_id: &str, state: S| pb::Chat {
+            workspace_id: workspace_id.into(),
+            ..chat(chat_id, state, 0, 0)
+        };
+        publish_chat(&engine, in_workspace("c", "w", S::Running));
+        publish_chat(&engine, in_workspace("k", "kept", S::Running));
+        publish_chat(&engine, in_workspace("thread", "home", S::Idle));
+        let mut watched = watched(&engine, Vec::new(), 0).await;
+        // Both turns end, the steered one first: only the other is told.
+        publish_chat(&engine, in_workspace("c", "w", S::Idle));
+        publish_chat(&engine, in_workspace("k", "kept", S::Idle));
+        assert_eq!(
+            next(&mut watched.notes).await,
+            Some(note("k", "rome", NotifyKind::Finished, "", ""))
+        );
+        // The result of the steered workspace: an item, with its title.
+        let item = pb::ChiefItem {
+            item_id: "i1".into(),
+            thread_id: "thread".into(),
+            kind: pb::ChiefItemKind::Result as i32,
+            workspace_id: "w".into(),
+            title: "oslo".into(),
+            created_ms: 5_000,
+            ..Default::default()
+        };
+        engine.publish_chief_item(&item).expect("published");
+        assert_eq!(
+            next(&mut watched.notes).await,
+            Some(note("thread", "oslo", NotifyKind::NeedsYou, "", ""))
+        );
+        // Its answer is no notification.
+        let answered = pb::ChiefItem {
+            choice_id: "right".into(),
+            answered_ms: 6_000,
+            ..item
+        };
+        engine.publish_chief_item(&answered).expect("published");
+        assert!(nothing(&mut watched.notes).await);
+        watched.task.abort();
     }
 
     /// Finding 4 and fault T1 at the level of the task: the flag is true
@@ -2689,6 +3344,7 @@ mod tests {
             device_id,
             local: false,
             connection: 1,
+            peer_pid: None,
         };
         let token = "5a".repeat(32);
         let register = pb::RegisterPush {

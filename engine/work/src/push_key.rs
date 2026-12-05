@@ -534,6 +534,7 @@ mod tests {
             device_id: "00000000-0000-4000-8000-00000000c11d".into(),
             local: true,
             connection: 1,
+            peer_pid: None,
         }
     }
 

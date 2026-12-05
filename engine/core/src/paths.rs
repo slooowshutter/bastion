@@ -209,6 +209,12 @@ impl Paths {
     pub fn machine_file(&self) -> PathBuf {
         self.state().join("machine.json")
     }
+
+    /// The folder of Chief's project: `<root>/chief` (CONTRACTS-30.md
+    /// section 1). `open_chief` makes it.
+    pub fn chief(&self) -> PathBuf {
+        self.root.join("chief")
+    }
 }
 
 #[cfg(test)]
@@ -220,6 +226,12 @@ mod tests {
         let paths = Paths::new("/opt/bastion");
         assert_eq!(paths.chats(), Path::new("/opt/bastion/state/chats"));
         assert_eq!(paths.chat("abc"), Path::new("/opt/bastion/state/chats/abc"));
+    }
+
+    #[test]
+    fn s3001_the_folder_of_chief_is_under_the_root() {
+        let paths = Paths::new("/opt/bastion");
+        assert_eq!(paths.chief(), Path::new("/opt/bastion/chief"));
     }
 
     #[test]

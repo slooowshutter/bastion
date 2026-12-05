@@ -72,13 +72,16 @@ struct DashboardCommands {
     }
 
     /// The fixture's: its window's hosts, each connected, answered by `host` at once; the commands of part 18 by
-    /// `x` (card A1802).
+    /// `x` (card A1802); the nine of part 30 by `chief`, once its sample is on (card A3000).
     static func sample(
-        _ host: DashboardTalksSampleHost, x: DashboardXSampleHost = .fixture(), hosts: @escaping @MainActor () -> [WorkHost]
+        _ host: DashboardTalksSampleHost, x: DashboardXSampleHost = .fixture(), chief: ChiefFixture? = nil,
+        hosts: @escaping @MainActor () -> [WorkHost]
     ) -> DashboardCommands {
         DashboardCommands(
             hosts: hosts, isReady: { _ in true },
-            send: { hostID, command, done in done(x.answer(command, onHost: hostID) ?? host.answer(command, onHost: hostID)) })
+            send: { [weak chief] hostID, command, done in
+                done(chief?.answer(command, onHost: hostID) ?? x.answer(command, onHost: hostID) ?? host.answer(command, onHost: hostID))
+            })
     }
 
     // Which commands a Dashboard sends.

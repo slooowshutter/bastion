@@ -45,6 +45,7 @@ impl World {
             },
             branch_prefix: String::new(),
             created_ms: 1,
+            chief: false,
         };
         World {
             tools: common::tools(&top, "exit 1"),

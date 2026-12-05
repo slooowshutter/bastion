@@ -21,6 +21,9 @@ import BastionKit
 // and the to-dos (a setup that failed, a machine that needs an update), in
 // NeedsYouTestsData.swift. Their cards are drawn and armed by the same rules
 // as an approval's (`NeedsYouCard.test`, `.todo`).
+//
+// Card A3003. And first of all Chief's open items (CONTRACTS-30.md 10.4), in
+// NeedsYouChiefData.swift, armed by those rules too (`NeedsYouCard.chief`).
 
 /// The keys of the page: an item is a chat of a host, an action a request (or a notice) of that chat.
 enum NeedsYouKey {
@@ -33,6 +36,8 @@ enum NeedsYouKey {
     static func setup(_ hostID: String, _ workspaceID: String) -> String { "setup|\(hostID)|\(workspaceID)" }
     /// Card A1712. The to-do of a machine that needs an update.
     static func update(_ hostID: String) -> String { "update|\(hostID)" }
+    /// Card A3003. An item of Chief: its line and its card are one. An item ID is unique on its host only.
+    static func chief(_ hostID: String, _ itemID: String) -> String { "chief|\(hostID)|\(itemID)" }
 }
 
 /// What a button of an item sends: exactly what the button of the chat's own card sends.
@@ -72,6 +77,8 @@ enum NeedsYouCard: Equatable, Sendable {
     case test(NeedsYouTestCard)
     /// Card A1712. A to-do, with the words it showed.
     case todo(NeedsYouToDo)
+    /// Card A3003. An item of Chief, as the host gave it.
+    case chief(NeedsYouChiefCard)
 }
 
 /// One agent stopped on the owner.
@@ -122,9 +129,10 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
         switch card {
         case .approval(let row): NeedsYouKey.request(agent.hostID, agent.id, row.requestID)
         case .notice(let notice, _): NeedsYouKey.notice(agent.hostID, agent.id, notice.id)
-        // Card A1712: a test or a to-do is never a card of an agent's item.
+        // Card A1712: a test or a to-do is never a card of an agent's item; card A3003: nor an item of Chief.
         case .test(let test): test.key
         case .todo(let todo): todo.id
+        case .chief(let item): item.key
         }
     }
 

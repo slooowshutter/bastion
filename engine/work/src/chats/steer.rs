@@ -254,7 +254,10 @@ impl Engine {
             return;
         }
         match st.run.as_mut().and_then(|run| run.after.take()) {
-            Some(after) => self.queue_after_turn(chat, st, after).await,
+            // The turn ended before: Chief's cards heard of it then.
+            Some(after) => {
+                self.queue_after_turn(chat, st, after).await;
+            }
             None => self.start_head(chat, st, false).await,
         }
     }

@@ -20,6 +20,7 @@ async fn e56_the_cli_cannot_change_an_agent_or_allow_a_project_config() {
         device_id: CLI_DEVICE_ID.to_string(),
         local: true,
         connection: 1,
+        peer_pid: None,
     };
     let agent = pb::Agent {
         agent_id: "mine".into(),
@@ -57,6 +58,7 @@ async fn e56_the_cli_cannot_change_an_agent_or_allow_a_project_config() {
         device_id: "app".into(),
         local: true,
         connection: 2,
+        peer_pid: None,
     };
     let agent = pb::Agent {
         agent_id: "mine".into(),

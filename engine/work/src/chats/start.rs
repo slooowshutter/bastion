@@ -134,6 +134,27 @@ fn disallowed(organization: &HashMap<String, pb::ToolState>, workspace: &HashMap
         .collect()
 }
 
+/// The built-in tools that are off for a thread of Chief (CONTRACTS-30.md
+/// 4.3 rule 2): those that the tool states turn off, and those of the
+/// thread, each once, in the order that a start of the family takes them:
+/// sorted for Claude, the order of 10.3 for Codex and OpenCode (a name
+/// that their fixed list does not hold comes last).
+fn with_thread_tools(family: Family, mut off: Vec<String>, thread: &[String]) -> Vec<String> {
+    for name in thread {
+        if !off.contains(name) {
+            off.push(name.clone());
+        }
+    }
+    match family {
+        Family::Claude => off.sort(),
+        Family::Codex | Family::OpenCode => {
+            let place = |name: &String| family.builtins().iter().position(|listed| listed == name).unwrap_or(usize::MAX);
+            off.sort_by_key(place);
+        }
+    }
+    off
+}
+
 /// How the notice of a change of account that did not finish starts.
 const UNFINISHED: &str = "The change to account";
 
@@ -248,6 +269,8 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
                     segment: record.at.segment,
                     offset: record.at.offset,
                     accepted_ms: record.ts_ms,
+                    // Part 30 (CONTRACTS-30.md 2.1): as its note says.
+                    author: notes::author_of(&note).to_string(),
                 })?,
                 Some(pb::PromptState::Accepted) => {}
                 Some(_) => store.set_chat_prompt_state(chat_id, prompt_id, pb::PromptState::Accepted)?,
@@ -518,6 +541,19 @@ impl Engine {
             Some(Family::Codex) => (memory.off_builtins(facts), Vec::new()),
             None => (Vec::new(), Vec::new()),
         };
+        // Part 30 (CONTRACTS-30.md 4.3 rule 2): in a thread of Chief the
+        // built-in tools that change something are off, whatever the
+        // owner's tool states say.
+        let disallowed = match facts.family {
+            Some(family) => {
+                let project = self.project(&self.workspace(&facts.workspace_id)?.project_id)?;
+                match self.thread_spec(&project, Some(family)) {
+                    Some(thread) => with_thread_tools(family, disallowed, &thread.tools_off),
+                    None => disallowed,
+                }
+            }
+            None => disallowed,
+        };
         let mut agents_json = agents_json(&subagents);
         let too_large = facts.family == Some(Family::Claude) && agents_json.len() > SUBAGENTS_ARG_MAX_BYTES;
         if too_large {
@@ -758,6 +794,34 @@ mod tests {
     /// Code check 2, finding 15: a `builtin:claude:` key with the name of a
     /// tool of the hub never reaches `--disallowedTools`. The old code gave
     /// `mcp__bastion__workspace_info`, a locked tool.
+    /// CONTRACTS-30.md 4.3 rule 2: the tools that a thread of Chief turns
+    /// off join those of the tool states, each once, in the order that the
+    /// start of the family takes them.
+    #[test]
+    fn s3001_the_tools_of_a_thread_join_those_that_are_off() {
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            with_thread_tools(Family::Claude, names(&["WebFetch", "Bash"]), &names(&["Write", "Bash", "Edit"])),
+            ["Bash", "Edit", "WebFetch", "Write"],
+            "sorted, as `--disallowedTools` takes them"
+        );
+        assert_eq!(
+            with_thread_tools(
+                Family::Codex,
+                names(&["web_search"]),
+                &names(&["apply_patch", "shell", "web_search"])
+            ),
+            ["shell", "apply_patch", "web_search"],
+            "the order of the fixed list of Codex"
+        );
+        assert_eq!(
+            with_thread_tools(Family::OpenCode, names(&["webfetch"]), &names(&["edit", "bash", "other"])),
+            ["bash", "edit", "webfetch", "other"],
+            "a name that the fixed list does not hold comes last"
+        );
+        assert_eq!(with_thread_tools(Family::Claude, names(&["Bash"]), &[]), ["Bash"]);
+    }
+
     #[test]
     fn e413_a_hub_name_is_never_disallowed() {
         let organization = HashMap::from([

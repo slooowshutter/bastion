@@ -396,7 +396,8 @@ fn one_line(text: &str) -> String {
 
 /// `text` between two fences of backticks longer than any run of
 /// backticks in it (at least three), so nothing in it can end the quote.
-fn fenced(text: &str) -> String {
+/// `ask_chief` fences the owner's lines and the voice agent's message too.
+pub(crate) fn fenced(text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
     format!("{fence}text\n{text}\n{fence}")

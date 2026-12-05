@@ -2,7 +2,8 @@ import BastionKit
 import SwiftUI
 
 // The drawer of the Drawer design (1 Dec 2026, `testing-ui/app/phone/variants/d1-claude.tsx`): the app's places
-// (Dashboard, Needs you, Talk, Ideas, X Bookmarks, New workspace) and every workspace, on the left, under the screen that slides aside.
+// (Dashboard, Chief, Needs you, Talk, Ideas, X Bookmarks, New workspace) and every workspace, on the left, under the screen that
+// slides aside.
 // It replaces the tab bar of card A1001.
 
 private typealias C = PhoneTheme.Color
@@ -102,6 +103,8 @@ struct PhoneDrawerRow: Identifiable, Equatable, Sendable {
 /// Where the screen under the drawer is.
 enum PhoneDrawerPlace: Equatable, Sendable {
     case dashboard
+    /// Card A3000 (CONTRACTS-30.md 11.1): Chief's threads, under the Dashboard.
+    case chief
     case needsYou
     case ideas
     /// The Ideas place showing the posts of X alone.
@@ -115,6 +118,8 @@ struct PhoneDrawerValues: Equatable, Sendable {
     var place: PhoneDrawerPlace = .dashboard
     /// The items of Needs you that stop an agent.
     var needsYou = 0
+    /// Card A3011: a thread of Chief works on a Mac: the mark of its row twinkles.
+    var chiefWorking = false
     /// Ideas this phone keeps until a Mac takes them.
     var ideasNotSent = 0
     /// A talk runs: the Talk row says so.
@@ -132,6 +137,7 @@ struct PhoneDrawerValues: Equatable, Sendable {
 
 struct PhoneDrawerActions {
     var openDashboard: @MainActor () -> Void = {}
+    var openChief: @MainActor () -> Void = {}
     var openNeedsYou: @MainActor () -> Void = {}
     var openIdeas: @MainActor () -> Void = {}
     /// Talk: a talk with the voice agent starts, on the Ideas place that shows it.
@@ -233,6 +239,10 @@ struct PhoneDrawer: View {
     private var places: some View {
         VStack(spacing: 0) {
             place("Dashboard", symbol: "square.grid.2x2", on: values.place == .dashboard, id: "dashboard", action: actions.openDashboard)
+            // Card A3000 (CONTRACTS-30.md 11.1): Chief, with its mark, which twinkles while a thread works.
+            place(
+                "Chief", icon: PhoneChiefMark(size: D.placeIcon, color: C.text, working: values.chiefWorking), on: values.place == .chief,
+                id: "chief", note: values.chiefWorking ? "Working" : nil, action: actions.openChief)
             place(
                 "Needs you", symbol: "hand.raised", on: values.place == .needsYou, id: "needsYou",
                 badge: values.needsYou, action: actions.openNeedsYou)
@@ -254,11 +264,19 @@ struct PhoneDrawer: View {
         _ title: String, symbol: String, on: Bool, id: String, badge: Int = 0, note: String? = nil, hint: String = "",
         action: @escaping @MainActor () -> Void
     ) -> some View {
+        place(
+            title, icon: Image(systemName: symbol).phoneFont(D.placeIcon).foregroundStyle(C.text), on: on, id: id, badge: badge, note: note,
+            hint: hint, action: action)
+    }
+
+    /// A place with an icon of its own: Chief's mark.
+    private func place<Icon: View>(
+        _ title: String, icon: Icon, on: Bool, id: String, badge: Int = 0, note: String? = nil, hint: String = "",
+        action: @escaping @MainActor () -> Void
+    ) -> some View {
         Button(action: action) {
             HStack(spacing: D.placeGap) {
-                Image(systemName: symbol)
-                    .phoneFont(D.placeIcon)
-                    .foregroundStyle(C.text)
+                icon
                     .frame(width: D.placeIcon + D.rowInset)
                     .accessibilityHidden(true)
                 Text(title)

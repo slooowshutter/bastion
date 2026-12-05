@@ -38,6 +38,11 @@ pub struct Spec {
     pub mcp_config: String,
     /// The value of `--allowedTools`: the hub tools that only read.
     pub allowed_tools: String,
+    /// The flags of a thread of Chief, right after the hub's: those with
+    /// which it reads nothing of its folder (CONTRACTS-30.md 4.3,
+    /// `--setting-sources user --strict-mcp-config`). The engine gives
+    /// them; empty for every other chat.
+    pub thread_flags: Vec<String>,
     /// The session of the agent to go on with. Empty: a new one.
     pub resume: String,
     /// The built-in tools that are off, for `--disallowedTools` (CONTRACTS-4.md
@@ -90,6 +95,7 @@ pub fn arguments(spec: &Spec) -> Vec<String> {
         args.extend(["--mcp-config".to_string(), spec.mcp_config.clone()]);
         args.extend(["--allowedTools".to_string(), spec.allowed_tools.clone()]);
     }
+    args.extend(spec.thread_flags.iter().cloned());
     // Claude splits this list at a comma: each name is checked to hold none
     // (CONTRACTS-4.md 10.1).
     if !spec.disallowed_tools.is_empty() {
@@ -558,6 +564,29 @@ mod tests {
         spec.agents_json.clear();
         let args = arguments(&spec);
         assert!(!args.iter().any(|arg| arg == "--disallowedTools" || arg == "--agents"), "{args:?}");
+    }
+
+    /// Card E3010 (CONTRACTS-30.md 4.3): the flags of a thread come right
+    /// after the hub's, and a chat that has none starts as before.
+    #[test]
+    fn e3010_the_flags_of_a_thread_come_right_after_the_hub() {
+        let mut spec = spec("");
+        spec.mcp_config = "{}".to_string();
+        spec.allowed_tools = "mcp__bastion".to_string();
+        spec.disallowed_tools = vec!["Bash".to_string()];
+        spec.resume = "abc".to_string();
+        let before = arguments(&spec);
+        spec.thread_flags = ["--setting-sources", "user", "--strict-mcp-config"]
+            .iter()
+            .map(|flag| flag.to_string())
+            .collect();
+        assert_eq!(
+            arguments(&spec)[10..].join(" "),
+            "--append-system-prompt start --mcp-config {} --allowedTools mcp__bastion \
+             --setting-sources user --strict-mcp-config --disallowedTools Bash --resume abc"
+        );
+        spec.thread_flags.clear();
+        assert_eq!(arguments(&spec), before);
     }
 
     #[test]

@@ -89,14 +89,39 @@ public struct UserRow: Equatable, Sendable, Identifiable {
     /// `nil` when there is none: the view then shows no button. (A project
     /// with no git has no checkpoint.)
     public var restorePoint: UInt32?
+    /// Part 30 (CONTRACTS-30.md 10.3 rule 4): who wrote the prompt, the
+    /// `author` of the entry. For any author but the owner a view draws
+    /// `author.name` above the bubble (Chief with its mark, Bastion with a
+    /// gear), and `blocks` hold the text without the first line of 5.2
+    /// (`PromptAuthor.blocks`). A voice message keeps that line: its first
+    /// block is the line, which a view may draw smaller or dimmed
+    /// (`PromptAuthor.head(of:)`).
+    public var author: PromptAuthor
+    /// Card A3002. How many of the first `blocks` are the head of a voice
+    /// message (`PromptAuthor.head(of:)`): a view draws them smaller and
+    /// dimmed, the rest whole. 0 for every other prompt.
+    public var headBlocks: Int
+    /// Card A3002 (10.3 rule 4). A prompt of Bastion, one event on each
+    /// line (a wake, section 6): each line with something on it, parsed
+    /// alone, oldest first. A thread draws it folded to its first event
+    /// with the count of the others, and whole on a click; `blocks` stay
+    /// the text as it came. Empty for every other prompt, and for a text
+    /// of one line.
+    public var events: [[ChatTextBlock]]
 
-    public init(id: String, gapAbove: ChatGap, time: String, blocks: [ChatTextBlock], attachments: [AttachmentChip], restorePoint: UInt32?) {
+    public init(
+        id: String, gapAbove: ChatGap, time: String, blocks: [ChatTextBlock], attachments: [AttachmentChip], restorePoint: UInt32?,
+        author: PromptAuthor = .owner, headBlocks: Int = 0, events: [[ChatTextBlock]] = []
+    ) {
         self.id = id
         self.gapAbove = gapAbove
         self.time = time
         self.blocks = blocks
         self.attachments = attachments
         self.restorePoint = restorePoint
+        self.author = author
+        self.headBlocks = headBlocks
+        self.events = events
     }
 }
 
@@ -511,13 +536,17 @@ public struct ChatQueueRow: Equatable, Sendable, Identifiable {
     public var sending: Bool
     /// `cut` of the prompt: the host cut its text.
     public var cut: Bool
+    /// Part 30 (CONTRACTS-30.md 10.3 rule 4): who wrote the prompt. `text`
+    /// is without the first line of 5.2 (`PromptAuthor.blocks`).
+    public var author: PromptAuthor
 
-    public init(id: String, text: String, attachments: Int, sending: Bool, cut: Bool) {
+    public init(id: String, text: String, attachments: Int, sending: Bool, cut: Bool, author: PromptAuthor = .owner) {
         self.id = id
         self.text = text
         self.attachments = attachments
         self.sending = sending
         self.cut = cut
+        self.author = author
     }
 }
 
@@ -669,7 +698,8 @@ public enum ChatRows {
                     if item.synthetic {
                         rows.append(.notice(syntheticNotice(item)))
                     } else {
-                        rows.append(.user(userRow(item: item, restorePoint: lookups.restorePoints[entry.id], time: formatTime(entry.tsMs))))
+                        rows.append(
+                            .user(userRow(item: item, author: entry.author, restorePoint: lookups.restorePoints[entry.id], time: formatTime(entry.tsMs))))
                     }
                 case .assistantText:
                     let blocks = parsed(item.text, key: item.itemID)
@@ -748,7 +778,8 @@ public enum ChatRows {
     /// The prompts that wait, in the order of `state.queue`.
     public static func queue(_ state: ChatState) -> [ChatQueueRow] {
         state.queue.map { prompt in
-            let firstText = prompt.blocks.lazy.compactMap { block -> String? in
+            // Part 30: the text of Chief, Bastion and the command line without their first line (10.3 rule 4).
+            let firstText = prompt.author.blocks(prompt.blocks).lazy.compactMap { block -> String? in
                 if case .text(let text)? = block.block { return text }
                 return nil
             }.first ?? ""
@@ -760,7 +791,8 @@ public enum ChatRows {
                 if case .attachment? = block.block { return true }
                 return false
             }
-            return ChatQueueRow(id: prompt.id, text: text, attachments: attachments, sending: prompt.state == .sending, cut: prompt.cut)
+            return ChatQueueRow(
+                id: prompt.id, text: text, attachments: attachments, sending: prompt.state == .sending, cut: prompt.cut, author: prompt.author)
         }
     }
 
@@ -849,12 +881,22 @@ public enum ChatRows {
         "Starting \(AgentKinds.name(ofAgent: chat.agent, in: agents))"
     }
 
-    private static func userRow(item: BNItem, restorePoint: UInt32?, time: String) -> UserRow {
+    private static func userRow(item: BNItem, author: PromptAuthor, restorePoint: UInt32?, time: String) -> UserRow {
         var blocks: [ChatTextBlock] = []
         var attachments: [AttachmentChip] = []
-        for (index, block) in item.blocks.enumerated() {
+        var headBlocks = 0
+        var events: [[ChatTextBlock]] = []
+        // Part 30: a prompt of Chief or Bastion is drawn without its first line (CONTRACTS-30.md 10.3 rule 4).
+        for (index, block) in author.blocks(item.blocks).enumerated() {
             switch block.block {
             case .text(let text)?:
+                if blocks.isEmpty, let head = author.head(of: text) {
+                    // A voice message keeps its line: the view draws it as a head.
+                    headBlocks = parsed(head.head, key: "\(item.itemID)/head").count
+                }
+                if author == .bastion, blocks.isEmpty {
+                    events = wakeEvents(text, key: "\(item.itemID)/\(index)")
+                }
                 blocks.append(contentsOf: parsed(text, key: "\(item.itemID)/\(index)"))
             case .attachment(let attachment)?:
                 attachments.append(AttachmentChip(name: lastName(attachment.path), path: attachment.path, mediaType: attachment.mediaType))
@@ -862,7 +904,18 @@ public enum ChatRows {
                 break
             }
         }
-        return UserRow(id: item.itemID, gapAbove: .none, time: time, blocks: blocks, attachments: attachments, restorePoint: restorePoint)
+        return UserRow(
+            id: item.itemID, gapAbove: .none, time: time, blocks: blocks, attachments: attachments, restorePoint: restorePoint, author: author,
+            headBlocks: headBlocks, events: events)
+    }
+
+    /// The events of a text of Bastion: each line with something on it,
+    /// parsed alone (the engine writes one event on each line, section 6).
+    /// Empty for a text of one line: there is nothing to fold.
+    private static func wakeEvents(_ text: String, key: String) -> [[ChatTextBlock]] {
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard lines.count > 1 else { return [] }
+        return lines.enumerated().map { index, line in parsed(line, key: "\(key)/line\(index)") }
     }
 
     private static func lastName(_ path: String) -> String {

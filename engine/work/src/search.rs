@@ -957,6 +957,7 @@ mod tests {
             settings: pb::ProjectSettings::default(),
             branch_prefix: String::new(),
             created_ms: 1,
+            chief: false,
         };
         let needle = Needle::new("ab");
         let paths = ["a.txt".to_string()];

@@ -27,6 +27,7 @@ fn local_tool() -> Caller {
         device_id: CLI_DEVICE_ID.into(),
         local: true,
         connection: 1,
+        peer_pid: None,
     }
 }
 
@@ -35,6 +36,7 @@ fn token_device(host: &TestHost) -> Caller {
         device_id: host.mac.device_id.clone(),
         local: false,
         connection: 2,
+        peer_pid: None,
     }
 }
 
@@ -98,6 +100,7 @@ fn keyed_caller(host: &TestHost) -> Caller {
         device_id: phone.device_id,
         local: false,
         connection: 3,
+        peer_pid: None,
     }
 }
 
@@ -717,6 +720,7 @@ async fn e716_unknown_device_cannot_answer() {
         device_id: bastion_protocol::ids::new_id(),
         local: false,
         connection: 9,
+        peer_pid: None,
     };
     assert_no_approver(&host, &stranger, &offer, &phone, &mut wait).await;
 }

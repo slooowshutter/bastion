@@ -223,6 +223,8 @@ enum NeedsYouStageWords {
 
 /// Everything the page reads of the hosts' progress at one moment.
 struct NeedsYouWorkState: Equatable, Sendable {
+    /// Card A3003. Chief's open items of every host, the oldest first (`NeedsYouChief.all`).
+    var chief: [NeedsYouChief] = []
     /// The OPEN test items, in the order `make` gives (the oldest workspace first, then the file's order).
     var tests: [NeedsYouTest] = []
     var todos: [NeedsYouToDo] = []
@@ -243,7 +245,7 @@ struct NeedsYouWorkState: Equatable, Sendable {
         var tests: [(created: UInt64, host: Int, test: NeedsYouTest)] = []
         var stages: [BNWorkspaceStage: [NeedsYouStageRow]] = [:]
         for (hostIndex, host) in hosts.enumerated() {
-            let work = WorkController.active(host.work)
+            let work = WorkController.withoutChief(WorkController.active(host.work))
             // The order of the list of workspaces: each organization, each project, each row.
             let order = WorkspaceList.sections(work).flatMap(\.projects).flatMap(\.rows).map(\.id)
             let byID = Dictionary(work.workspaces.map { ($0.workspaceID, $0) }, uniquingKeysWith: { first, _ in first })
@@ -294,6 +296,7 @@ struct NeedsYouWorkState: Equatable, Sendable {
                     markID: machine.id))
         }
         state.stages = NeedsYouStageWords.order.compactMap { stage in stages[stage].map { NeedsYouStageGroup(stage: stage, rows: $0) } }
+        state.chief = NeedsYouChief.all(hosts)
         return state
     }
 

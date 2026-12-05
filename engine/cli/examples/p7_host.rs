@@ -347,6 +347,7 @@ async fn setup_chat(engine: &bastion_work::engine::Engine, paths: &Paths, home: 
         device_id: CLI_DEVICE_ID.to_string(),
         local: true,
         connection: 0,
+        peer_pid: None,
     };
     // A start after the first one finds the project already there.
     let find_paths = paths.clone();

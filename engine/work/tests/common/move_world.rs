@@ -72,6 +72,7 @@ pub fn mac(w: &EngineWorld) -> Caller {
         device_id,
         local: true,
         connection: 1,
+        peer_pid: None,
     }
 }
 

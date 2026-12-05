@@ -374,6 +374,10 @@ impl Engine {
         });
         if published {
             lock(&shared.sent).insert(workspace_id.to_string(), Instant::now());
+            // Part 30 (CONTRACTS-30.md section 6): Chief's cards hear of it.
+            self.chief_event(crate::chief::ChiefEvent::Progress {
+                workspace_id: workspace_id.to_string(),
+            });
         }
         waits
     }

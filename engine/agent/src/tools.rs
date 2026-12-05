@@ -390,6 +390,97 @@ pub struct ChatToolsInput {
     pub outside: bool,
 }
 
+/// A tool of Chief (CONTRACTS-30.md sections 5, 7 and 8), and the tool of a
+/// reviewer of a plan (8.6). The engine offers them only to a thread of
+/// Chief, and `ReviewVerdict` only to the chat of a review step that runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChiefTool {
+    // 5.1, reading.
+    Overview,
+    ReadWorkspace,
+    ReadChat,
+    ReadDiff,
+    // 5.2, acting.
+    Send,
+    StartWorkspace,
+    StartChat,
+    StopChat,
+    OpenPullRequest,
+    PushBranch,
+    MergePullRequest,
+    ArchiveWorkspace,
+    SaveIdea,
+    // 5.3, a question of an agent.
+    AnswerQuestion,
+    // Section 7, items on "Needs you".
+    AskOwner,
+    ReportResult,
+    // 8.1, plans.
+    ProposePlan,
+    ChangePlan,
+    ReadPlan,
+    StartPlan,
+    StopPlan,
+    // 8.6, the verdict of a reviewer.
+    ReviewVerdict,
+}
+
+impl ChiefTool {
+    /// Every tool, in the order of the contract.
+    pub const ALL: [ChiefTool; 22] = [
+        ChiefTool::Overview,
+        ChiefTool::ReadWorkspace,
+        ChiefTool::ReadChat,
+        ChiefTool::ReadDiff,
+        ChiefTool::Send,
+        ChiefTool::StartWorkspace,
+        ChiefTool::StartChat,
+        ChiefTool::StopChat,
+        ChiefTool::OpenPullRequest,
+        ChiefTool::PushBranch,
+        ChiefTool::MergePullRequest,
+        ChiefTool::ArchiveWorkspace,
+        ChiefTool::SaveIdea,
+        ChiefTool::AnswerQuestion,
+        ChiefTool::AskOwner,
+        ChiefTool::ReportResult,
+        ChiefTool::ProposePlan,
+        ChiefTool::ChangePlan,
+        ChiefTool::ReadPlan,
+        ChiefTool::StartPlan,
+        ChiefTool::StopPlan,
+        ChiefTool::ReviewVerdict,
+    ];
+
+    /// Its hub name: an agent calls `mcp__bastion__<name>`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            ChiefTool::Overview => "overview",
+            ChiefTool::ReadWorkspace => "read_workspace",
+            ChiefTool::ReadChat => "read_chat",
+            ChiefTool::ReadDiff => "read_diff",
+            ChiefTool::Send => "send",
+            ChiefTool::StartWorkspace => "start_workspace",
+            ChiefTool::StartChat => "start_chat",
+            ChiefTool::StopChat => "stop_chat",
+            ChiefTool::OpenPullRequest => "open_pull_request",
+            ChiefTool::PushBranch => "push_branch",
+            ChiefTool::MergePullRequest => "merge_pull_request",
+            ChiefTool::ArchiveWorkspace => "archive_workspace",
+            ChiefTool::SaveIdea => "save_idea",
+            ChiefTool::AnswerQuestion => "answer_question",
+            ChiefTool::AskOwner => "ask_owner",
+            ChiefTool::ReportResult => "report_result",
+            ChiefTool::ProposePlan => "propose_plan",
+            ChiefTool::ChangePlan => "change_plan",
+            ChiefTool::ReadPlan => "read_plan",
+            ChiefTool::StartPlan => "start_plan",
+            ChiefTool::StopPlan => "stop_plan",
+            ChiefTool::ReviewVerdict => "review_verdict",
+        }
+    }
+}
+
 /// What a hub tool is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HubToolKind {
@@ -405,6 +496,10 @@ pub enum HubToolKind {
         server: String,
         tool: String,
     },
+    /// Part 30 (CONTRACTS-30.md section 5): a tool of Chief, or the verdict
+    /// of a reviewer. Never in `offered_hub_tools`: the engine adds them for
+    /// a thread and for a reviewer (`Engine::chief_tools`).
+    Chief(ChiefTool),
 }
 
 /// One hub tool of a chat (5.3).
@@ -1188,6 +1283,69 @@ mod table_tests {
         assert_eq!((CODEX_APPLY_PATCH.name, CODEX_APPLY_PATCH.kind), ("apply_patch", Edit));
         assert!(CODEX_APPLY_PATCH.off.is_empty(), "nothing turns it off");
         assert!(Family::OpenCode.tools().is_empty());
+    }
+
+    /// CONTRACTS-30.md sections 5, 7 and 8: one variant for each tool, with
+    /// the name of its table.
+    #[test]
+    fn s3001_every_tool_of_chief_has_its_name() {
+        let names: Vec<&str> = ChiefTool::ALL.iter().map(|tool| tool.name()).collect();
+        assert_eq!(
+            names,
+            [
+                // 5.1
+                "overview",
+                "read_workspace",
+                "read_chat",
+                "read_diff",
+                // 5.2
+                "send",
+                "start_workspace",
+                "start_chat",
+                "stop_chat",
+                "open_pull_request",
+                "push_branch",
+                "merge_pull_request",
+                "archive_workspace",
+                "save_idea",
+                // 5.3
+                "answer_question",
+                // 7
+                "ask_owner",
+                "report_result",
+                // 8.1
+                "propose_plan",
+                "change_plan",
+                "read_plan",
+                "start_plan",
+                "stop_plan",
+                // 8.6
+                "review_verdict",
+            ]
+        );
+        let unique: HashSet<&str> = names.iter().copied().collect();
+        assert_eq!(unique.len(), ChiefTool::ALL.len());
+        // None takes the name of a hub tool that exists, and each is a hub
+        // name as 10.1 allows it.
+        for name in names {
+            assert!(
+                !["workspace_info", "run_agent", "device_run", "send_feedback"].contains(&name),
+                "{name}"
+            );
+            assert!(valid_name(name) && name.len() <= HUB_NAME_MAX, "{name}");
+        }
+        // The engine adds them: `offered_hub_tools` never lists one.
+        let input = ChatToolsInput {
+            chat_id: "chat-1".into(),
+            family: Some(Family::Claude),
+            outside: true,
+            ..ChatToolsInput::default()
+        };
+        assert!(
+            offered_hub_tools(&input)
+                .iter()
+                .all(|tool| !matches!(tool.kind, HubToolKind::Chief(_)))
+        );
     }
 
     #[test]
