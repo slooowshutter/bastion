@@ -17,7 +17,6 @@ enum SidebarID {
     static let needsYou = "sidebar.needsYou"
     static let needsYouCount = "sidebar.needsYouCount"
     static let newWorkspace = "sidebar.newWorkspace"
-    static let hover = "sidebar.hover"
     static let list = "sidebar.list"
     static func group(_ id: String) -> String { "sidebar.group.\(id)" }
     static func groupCount(_ id: String) -> String { "sidebar.groupCount.\(id)" }
@@ -102,13 +101,12 @@ final class SidebarView: FlippedView {
     let needsYouRow = SidebarNavRow(symbol: "tray", title: "Needs you", id: SidebarID.needsYou, countID: SidebarID.needsYouCount)
     let newRow = SidebarNavRow(symbol: "plus", title: "New workspace", id: SidebarID.newWorkspace)
     let footer = SidebarFooter()
-    let slab = SidebarSlab()
     private let scroll = NSScrollView()
     private let content = SidebarListView()
     /// The views of the list from the top, with their key (to keep the hover across a build), height and gap above.
     private var blocks: [(view: SidebarButton, key: String, height: CGFloat, gap: CGFloat)] = []
     private var needsRebuild = true
-    /// The key of the row under the pointer, while the list's background is on it.
+    /// The key of the row under the pointer, so a row made again under it keeps its hover.
     private(set) var hoveredKey: String?
     /// The menu of New workspace while it is open: a menu keeps its targets weakly.
     private var shownMenu: NSMenu?
@@ -135,8 +133,7 @@ final class SidebarView: FlippedView {
         scroll.documentView = content
         content.identifier = NSUserInterfaceItemIdentifier(SidebarID.list)
         content.setAccessibilityLabel("Workspaces")
-        content.onLeave = { [weak self] in self?.leave() }
-        content.addSubview(slab)
+        content.onLeave = { [weak self] in self?.hover(nil) }
         [searchRow, homeRow, needsYouRow, newRow, scroll, footer].forEach(addSubview)
         applyColors()
     }
@@ -167,7 +164,6 @@ final class SidebarView: FlippedView {
         for part in [searchRow, homeRow, needsYouRow, newRow, footer] as [SidebarButton] {
             part.changed(animated: false)
         }
-        slab.applyColors()
         invalidate()
     }
 
@@ -277,8 +273,6 @@ final class SidebarView: FlippedView {
             let open = !folds.isFolded(group)
             let heading = SidebarHeading(group: group, count: count, open: open)
             heading.onClick = { [weak self] in self?.fold(group) }
-            // On a heading the list's background leaves, as the web's `onPointerEnter={leave}`.
-            heading.onHover = { [weak self] on in if on { self?.leave() } }
             add(heading, key: "g:" + group.rawValue, height: M.headingHeight, gap: blocks.isEmpty ? 0 : M.groupGap)
             guard open else { continue }
             if group == .archived {
@@ -304,14 +298,14 @@ final class SidebarView: FlippedView {
                 add(view, key: "r:" + id, height: SidebarWorkspaceRow.height(item.row), gap: M.rowGap)
             }
         }
-        if let hoveredKey, !blocks.contains(where: { $0.key == hoveredKey }) { leave() }
+        if let hoveredKey, !blocks.contains(where: { $0.key == hoveredKey }) { self.hoveredKey = nil }
     }
 
     private func add(_ view: SidebarButton, key: String, height: CGFloat, gap: CGFloat) {
         if !(view is SidebarHeading) {
-            view.onHover = { [weak self, weak view] on in
-                guard on, let self, let view else { return }
-                self.hover(key, view: view)
+            view.onHover = { [weak self] on in
+                guard let self else { return }
+                if on { self.hover(key) } else if self.hoveredKey == key { self.hoveredKey = nil }
             }
         }
         // Made again under the pointer: it keeps its hover, at once.
@@ -331,16 +325,11 @@ final class SidebarView: FlippedView {
         invalidate()
     }
 
-    /// The pointer came on a row: the list's one background slides there, or fades in there when it was off.
-    private func hover(_ key: String, view: NSView) {
+    /// The row of `key` takes the hover, or none. A row made again under a still pointer gets no exit from AppKit,
+    /// so the last one is let go here.
+    private func hover(_ key: String?) {
+        if let old = hoveredKey, old != key { block(old)?.setHovered(false, animated: false) }
         hoveredKey = key
-        slab.show(view.frame, moves: Motion.moves)
-    }
-
-    /// The pointer left the list, or came on a heading: the background fades out.
-    private func leave() {
-        hoveredKey = nil
-        slab.hide(moves: Motion.moves)
     }
 
     /// The view of `key` in the list, for tests.
@@ -383,8 +372,6 @@ final class SidebarView: FlippedView {
             y += block.height
         }
         content.frame = NSRect(x: 0, y: 0, width: width, height: max(y + M.listBottom, scroll.contentSize.height))
-        slab.frame = content.bounds
-        if let hoveredKey, let view = block(hoveredKey) { slab.place(view.frame) } else { slab.place() }
         content.layoutSubtreeIfNeeded()
         renamer.place(in: self)
     }
