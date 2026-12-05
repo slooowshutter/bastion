@@ -78,6 +78,28 @@ struct Ready {
     folder: PathBuf,
 }
 
+/// A workspace of a GitHub project, ready for a command of 5.7.
+struct OnGithub {
+    ready: Ready,
+    repo: String,
+    env: Vec<(String, String)>,
+    tmp: PathBuf,
+}
+
+impl OnGithub {
+    fn place<'a>(&'a self, tools: &'a crate::tools::Tools) -> pulls::Place<'a> {
+        pulls::Place {
+            tools,
+            worktree: &self.ready.folder,
+            env: &self.env,
+            repo: &self.repo,
+            branch: &self.ready.workspace.branch,
+            base_branch: &self.ready.project.settings.base_branch,
+            tmp: &self.tmp,
+        }
+    }
+}
+
 impl Engine {
     /// The workspace, when it is `READY` (the table of CONTRACTS-6.md
     /// section 2). `NOT_FOUND` for no such workspace.
@@ -316,6 +338,55 @@ impl Engine {
         // The push of step 2 can have worked when a later step failed.
         self.pushed(&ready.project.project_id, &ready.workspace.branch, made.as_ref().ok());
         made
+    }
+
+    // ------------------------------- merge and details (CONTRACTS-6.md 5.7)
+
+    /// The workspace of a command of 5.7, with the refusals of
+    /// `push_branch` (5.1).
+    fn on_github(&self, workspace_id: &str) -> Result<OnGithub, EngineError> {
+        let ready = self.ready_git(workspace_id)?;
+        let (repo, env) = self.github(&ready)?;
+        Ok(OnGithub {
+            ready,
+            repo,
+            env,
+            tmp: self.tmp_folder()?,
+        })
+    }
+
+    /// 5.7.1. The `git:` streams show the merged pull request at once.
+    pub(crate) async fn merge_pull_request(&self, merge: pb::MergePullRequest) -> Result<pb::PullRequest, EngineError> {
+        let on = self.on_github(&merge.workspace_id)?;
+        let merged = pulls::merge_pull_request(on.place(self.tools()?), merge.method).await?;
+        self.pushed(&on.ready.project.project_id, &on.ready.workspace.branch, Some(&merged));
+        Ok(merged)
+    }
+
+    /// 5.7.2. What it read goes to the `git:` streams too: it is fresh.
+    pub(crate) async fn read_pull_request(&self, read: pb::ReadPullRequest) -> Result<pb::PullRequestDetails, EngineError> {
+        let on = self.on_github(&read.workspace_id)?;
+        let details = pulls::read_pull_request(on.place(self.tools()?)).await?;
+        self.pushed(
+            &on.ready.project.project_id,
+            &on.ready.workspace.branch,
+            details.pull_request.as_ref(),
+        );
+        Ok(details)
+    }
+
+    /// 5.7.3. Gives `pull_request`, or `done` when the branch has none.
+    // ponytail: `pushed` keeps the last round's review when this read gives
+    // none; a review that GitHub dropped shows until the next round, at
+    // most `PR_INTERVAL` later.
+    pub(crate) async fn refresh_pull_request(&self, refresh: pb::RefreshPullRequest) -> Result<Outcome, EngineError> {
+        let on = self.on_github(&refresh.workspace_id)?;
+        let pull_request = pulls::refresh_pull_request(on.place(self.tools()?)).await?;
+        self.pushed(&on.ready.project.project_id, &on.ready.workspace.branch, pull_request.as_ref());
+        Ok(match pull_request {
+            Some(pull_request) => Outcome::PullRequest(pull_request),
+            None => Outcome::Done(pb::Done {}),
+        })
     }
 }
 
