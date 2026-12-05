@@ -3548,13 +3548,17 @@ impl Engine {
             ));
         }
         self.accept(&chat, &mut st, &send.prompt_id, &send.blocks, false)?;
-        if st.row.title.is_empty() && st.turn_no == 0 && st.queue.len() == 1 {
+        let name_chat = st.row.title.is_empty() && st.turn_no == 0 && st.queue.len() == 1;
+        if name_chat {
             st.row.title = title_of(&send.blocks);
         }
-        // CONTRACTS-2.md 6.7: the first message of a chat names a workspace
-        // that has no title yet, beside the chat (never before its start).
-        if st.turn_no == 0 && st.queue.len() == 1 && st.parent_chat_id.is_empty() {
-            self.title_workspace(&chat.workspace_id, &st.row.agent, &st.row.account, &send.blocks);
+        // CONTRACTS-2.md 6.7: the first message of a chat names the chat, and
+        // a workspace that has no title yet, beside the chat (never before
+        // its start).
+        let name_workspace = st.turn_no == 0 && st.queue.len() == 1 && st.parent_chat_id.is_empty();
+        if name_chat || name_workspace {
+            let first_line = name_chat.then(|| st.row.title.clone());
+            self.title_first_prompt(&chat, first_line, name_workspace, &st.row.agent, &st.row.account, &send.blocks);
         }
         self.save_row(&st);
         self.publish_chat(&mut st);
