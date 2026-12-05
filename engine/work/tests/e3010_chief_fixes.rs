@@ -496,6 +496,21 @@ async fn e3010_the_command_line_touches_no_thread_and_nothing_of_chiefs_workspac
     w.w().engine.stop_agents().await;
 }
 
+/// 4.3 with develop's steering (CONTRACTS-3.md 18.4): `steer_prompt` from
+/// the command line on a thread is refused with "Use the app.", as
+/// `send_prompt` is.
+#[tokio::test(flavor = "multi_thread")]
+async fn e3010_the_command_line_steers_into_no_thread() {
+    let w = World::new().await;
+    let steer = Body::SteerPrompt(pb::SteerPrompt {
+        chat_id: w.thread.clone(),
+        prompt_id: new_id(),
+        ..Default::default()
+    });
+    refused_with(w.cli(steer).await, ErrorCode::FailedPrecondition, USE_THE_APP, "steer_prompt");
+    w.w().engine.stop_agents().await;
+}
+
 // ------------------------------------------------ 4.2, writes refused
 
 /// 4.2: `write_file` and `upload_attachment` refuse Chief's project, from
