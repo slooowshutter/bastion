@@ -148,7 +148,7 @@ final class SidebarNavRow: SidebarButton {
 
     init(symbol: String, title: String, id: String, countID: String? = nil) {
         words = title
-        label = shellLabel(title, font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+        label = shellLabel(title, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
         super.init()
         identifier = NSUserInterfaceItemIdentifier(id)
         glyph.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
@@ -313,8 +313,6 @@ final class SidebarWorkspaceRow: SidebarButton {
     private let homeOn: Bool
     private let readOnly: Bool
     private let detailField: NSTextField?
-    private let addedField: NSTextField?
-    private let removedField: NSTextField?
     private let retryChip: NSView?
     private let retryField: NSTextField?
     private var actions: [SidebarQuietButton] = []
@@ -327,20 +325,11 @@ final class SidebarWorkspaceRow: SidebarButton {
         let row = item.row
         icon = ProjectIconView(projectID: item.projectID, state: mark)
         icon.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowIcon(row.id))
-        nameField = shellLabel(row.name, font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+        nameField = shellLabel(row.name, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
         nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowName(row.id))
         nameField.wantsLayer = true
         detailField = row.detail.isEmpty ? nil : shellLabel(row.detail, font: SidebarColors.font(M.detailSize), color: SidebarColors.faint)
         detailField?.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowDetail(row.id))
-        if let lines = item.lines {
-            addedField = shellLabel(lines.added, font: SidebarColors.digits(M.linesSize), color: SidebarColors.added)
-            removedField = shellLabel(lines.removed, font: SidebarColors.digits(M.linesSize), color: SidebarColors.removed)
-            addedField?.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowAdded(row.id))
-            removedField?.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowRemoved(row.id))
-        } else {
-            addedField = nil
-            removedField = nil
-        }
         if retrying {
             let field = shellLabel("retrying", font: SidebarColors.font(Theme.List.chipSize), color: Theme.Color.amber)
             field.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowRetrying(row.id))
@@ -359,12 +348,11 @@ final class SidebarWorkspaceRow: SidebarButton {
         super.init()
         identifier = NSUserInterfaceItemIdentifier(SidebarID.row(row.id))
         toolTip = row.branch.isEmpty ? row.name : "\(row.name), \(row.branch)"
-        let lineWords = item.lines.map { "\($0.added) lines, \($0.removed)" } ?? ""
-        let spoken = [row.name, mark == .idle ? "" : mark.label.lowercased(), retrying ? "retrying" : "", row.detail, lineWords]
+        let spoken = [row.name, mark == .idle ? "" : mark.label.lowercased(), retrying ? "retrying" : "", row.detail]
         setAccessibilityLabel(spoken.filter { !$0.isEmpty }.joined(separator: ", "))
         if selected { setAccessibilitySelected(true) }
         [icon, nameField].forEach(addSubview)
-        for view in [detailField, addedField, removedField, retryChip] as [NSView?] {
+        for view in [detailField, retryChip] as [NSView?] {
             if let view { addSubview(view) }
         }
         if row.status == .failed {
@@ -428,18 +416,7 @@ final class SidebarWorkspaceRow: SidebarButton {
             right -= width + Theme.List.buttonGap
         }
         right = showsActions ? right + Theme.List.buttonGap - M.rowInnerGap : bounds.width - M.rowPaddingX
-        for field in [addedField, removedField] {
-            field?.isHidden = showsActions
-        }
         retryChip?.isHidden = showsActions
-        if let addedField, let removedField, !showsActions {
-            let removed = fittedSize(removedField)
-            removedField.frame = NSRect(x: right - removed.width, y: (middle - removed.height / 2).rounded(), width: removed.width, height: removed.height)
-            let added = fittedSize(addedField)
-            addedField.frame = NSRect(
-                x: removedField.frame.minX - M.linesGap - added.width, y: (middle - added.height / 2).rounded(), width: added.width, height: added.height)
-            right = addedField.frame.minX - M.rowInnerGap
-        }
         if let retryChip, let retryField, !showsActions {
             let size = fittedSize(retryField)
             let width = size.width + 2 * Theme.List.chipPaddingX
@@ -482,7 +459,7 @@ final class SidebarArchivedRow: SidebarButton {
 
     init(row: ArchivedRow, projectID: String?) {
         icon = ProjectIconView(projectID: projectID)
-        nameField = shellLabel(row.name.isEmpty ? "New workspace" : row.name, font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+        nameField = shellLabel(row.name.isEmpty ? "New workspace" : row.name, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
         nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.archivedName(row.id))
         nameField.wantsLayer = true
         let meta: String
@@ -620,7 +597,7 @@ final class SidebarFooter: SidebarButton {
 
     private let square = FlippedView()
     private let initialField = shellLabel("", font: SidebarColors.font(M.initialSize, .semibold), color: SidebarColors.text)
-    let nameField = shellLabel("", font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+    let nameField = shellLabel("", font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
     private let usageField = shellLabel("", font: SidebarColors.digits(M.usageSize), color: SidebarColors.mute)
 
     override init() {

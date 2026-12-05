@@ -4,7 +4,7 @@ import BastionKit
 // Part 22, card A2205 (CONTRACTS-22.md 5). The web's Sidebar (`testing-ui/app/variants/v11-sidebar.tsx`,
 // `design/reference/part21/web-workspace.png`) in the dock's tab while the layout is Notion: the search, Home and
 // Needs you, New workspace, then every workspace of the host picked by status, with its project's icon, the
-// agent's state on the icon's corner and the lines it changed, and the footer with the organization and the
+// agent's state on the icon's corner (no count of lines: the owner's ask, 5 Dec 2026), and the footer with the organization and the
 // 5-hour window. It changes nothing itself: a row sends the old list's `WorkspaceListAction`s, Home and Needs you
 // ask the window through the responder chain (`HomeActions`), and the window says when Home is on
 // (`HomeEvents.didChange`).
@@ -25,8 +25,6 @@ enum SidebarID {
     static func rowIcon(_ workspaceID: String) -> String { "sidebar.rowIcon.\(workspaceID)" }
     static func rowName(_ workspaceID: String) -> String { "sidebar.rowName.\(workspaceID)" }
     static func rowDetail(_ workspaceID: String) -> String { "sidebar.rowDetail.\(workspaceID)" }
-    static func rowAdded(_ workspaceID: String) -> String { "sidebar.rowAdded.\(workspaceID)" }
-    static func rowRemoved(_ workspaceID: String) -> String { "sidebar.rowRemoved.\(workspaceID)" }
     static func rowRetrying(_ workspaceID: String) -> String { "sidebar.rowRetrying.\(workspaceID)" }
     static func retry(_ workspaceID: String) -> String { "sidebar.retry.\(workspaceID)" }
     static func discard(_ workspaceID: String) -> String { "sidebar.discard.\(workspaceID)" }
