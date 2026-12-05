@@ -363,6 +363,7 @@ async fn look_at(engine: &Engine, shared: &Shared, thread_id: &str) {
         return;
     }
     let send = pb::SendPrompt {
+        steer: false,
         chat_id: thread_id.to_string(),
         prompt_id: new_id(),
         blocks: vec![pb::PromptBlock {
@@ -1629,6 +1630,7 @@ for line in sys.stdin:
 
     fn prompt(chat_id: &str, words: &str) -> pb::SendPrompt {
         pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {

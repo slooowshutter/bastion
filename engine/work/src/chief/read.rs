@@ -2608,6 +2608,7 @@ index 6666666..7777777 100644
         let engine = c.c.w.engine.clone();
         let chat = c.claude_chat().await;
         let prompt = |words: &str| pb::SendPrompt {
+            steer: false,
             chat_id: chat.chat_id.clone(),
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {

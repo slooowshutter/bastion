@@ -425,6 +425,7 @@ impl Engine {
     pub(crate) fn touches_chief(&self, body: &Body) -> Result<bool, EngineError> {
         let chat_id = match body {
             Body::SendPrompt(send) => &send.chat_id,
+            Body::SteerPrompt(steer) => &steer.chat_id,
             Body::AnswerApproval(answer) => &answer.chat_id,
             Body::InterruptChat(interrupt) => &interrupt.chat_id,
             Body::StopChat(stop) => &stop.chat_id,
@@ -689,6 +690,7 @@ mod tests {
 
     fn send(chat_id: &str, words: &str) -> pb::SendPrompt {
         pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: new_id(),
             blocks: vec![text(words)],

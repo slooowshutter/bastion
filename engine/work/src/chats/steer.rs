@@ -146,7 +146,14 @@ impl Engine {
     /// rules 1 to 3).
     pub(super) fn steered(&self, chat: &Chat, st: &mut State, prompt_id: &str, blocks: &[pb::PromptBlock]) -> Result<(), EngineError> {
         let turn_id = st.turn.as_ref().map(|turn| turn.turn_id.clone()).unwrap_or_default();
-        self.record(chat, st, Source::Engine, &notes::steer(&turn_id, prompt_id, blocks))?;
+        // Part 30 (CONTRACTS-30.md 2.1): the author that its row keeps.
+        let author = st
+            .queue
+            .iter()
+            .find(|queued| queued.row.prompt_id == prompt_id)
+            .map(|queued| queued.row.author.clone())
+            .unwrap_or_default();
+        self.record(chat, st, Source::Engine, &notes::steer(&turn_id, prompt_id, blocks, &author))?;
         self.store(|s| s.set_chat_prompt_state(&chat.chat_id, prompt_id, pb::PromptState::Delivered))?;
         st.queue.retain(|queued| queued.row.prompt_id != prompt_id);
         Ok(())

@@ -1257,6 +1257,7 @@ async fn action_steps(engine: &Engine, action: &mut pb::ChiefAction, author: &st
 /// which changes nothing.
 async fn say(engine: &Engine, action: &pb::ChiefAction, author: &str) -> Result<(), EngineError> {
     let send = pb::SendPrompt {
+        steer: false,
         chat_id: action.chat_id.clone(),
         prompt_id: action.action_id.clone(),
         blocks: vec![pb::PromptBlock {
@@ -1285,6 +1286,7 @@ async fn new_workspace(engine: &Engine, action: &mut pb::ChiefAction) -> Result<
         // comes after this one, never under it.
         let _one = engine.inner.chief.act.making.lock().await;
         let create = pb::CreateWorkspace {
+            group_id: String::new(),
             project_id: action.project_id.clone(),
             start: None,
         };

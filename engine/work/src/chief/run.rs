@@ -690,7 +690,11 @@ async fn apply(engine: &Engine, plan: &pb::Plan, effect: Effect) -> Result<(), E
             // finds its workspace by the thread and the level, set with no
             // wait after it: only a kill between the two leaves one with
             // neither, which `found_workspaces` takes after the restart.
-            let create = pb::CreateWorkspace { project_id, start: None };
+            let create = pb::CreateWorkspace {
+                group_id: String::new(),
+                project_id,
+                start: None,
+            };
             let workspace = engine.create_workspace(create).await?;
             bind(engine, plan, &workspace.workspace_id)?;
             // As the store holds it now: its steps run beside this.
@@ -767,6 +771,7 @@ async fn apply(engine: &Engine, plan: &pb::Plan, effect: Effect) -> Result<(), E
             Some(_) => Ok(()),
             None => {
                 let send = pb::SendPrompt {
+                    steer: false,
                     chat_id,
                     prompt_id,
                     blocks: vec![pb::PromptBlock {
@@ -3057,6 +3062,7 @@ for line in sys.stdin:
         let (plan_id, a) = (plan.plan_id.clone(), plan.lanes[0].lane_id.clone());
         w.c.w.store.lock().expect("lock").put_plan(&plan).expect("stored");
         let create = pb::CreateWorkspace {
+            group_id: String::new(),
             project_id: w.c.project.project_id.clone(),
             start: None,
         };

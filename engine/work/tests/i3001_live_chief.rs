@@ -454,6 +454,7 @@ impl Live {
     async fn workspace(&mut self, project_id: &str) -> pb::Workspace {
         let created = match self
             .run(Body::CreateWorkspace(pb::CreateWorkspace {
+                group_id: String::new(),
                 project_id: project_id.to_string(),
                 start: None,
             }))
@@ -519,6 +520,7 @@ impl Live {
     async fn prompt(&mut self, chat_id: &str, words: &str) -> u64 {
         let sent = now_ms();
         let send = Body::SendPrompt(pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {

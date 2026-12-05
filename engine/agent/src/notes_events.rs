@@ -261,6 +261,8 @@ fn note_steer(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<p
                 state: pb::PromptState::Delivered as i32,
                 blocks: Vec::new(),
                 cut: false,
+                // Part 30: a steered prompt names its author as a turn's does.
+                author: notes::author_of(obj).to_string(),
             }),
         ),
         item_completed(ts_ms, &turn_id, raw_ref, item),

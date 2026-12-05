@@ -4201,6 +4201,7 @@ Lane: Share from Instagram into an idea
     /// A prompt of `author` to a chat.
     async fn says(w: &EngineWorld, chat_id: &str, author: &str, words: &str) {
         let send = pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {

@@ -44,6 +44,7 @@ fn text(text: &str) -> Vec<pb::PromptBlock> {
 
 fn prompt(chat_id: &str, words: &str) -> pb::SendPrompt {
     pb::SendPrompt {
+        steer: false,
         chat_id: chat_id.to_string(),
         prompt_id: new_id(),
         blocks: text(words),

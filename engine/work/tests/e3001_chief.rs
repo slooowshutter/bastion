@@ -99,6 +99,7 @@ fn text(words: &str) -> Vec<pb::PromptBlock> {
 fn prompt(chat_id: &str, words: &str) -> (Body, String) {
     let prompt_id = new_id();
     let send = Body::SendPrompt(pb::SendPrompt {
+        steer: false,
         chat_id: chat_id.to_string(),
         prompt_id: prompt_id.clone(),
         blocks: text(words),
@@ -554,6 +555,7 @@ async fn e3001_each_change_of_chiefs_project_is_refused() {
         (
             "create_workspace",
             Body::CreateWorkspace(pb::CreateWorkspace {
+                group_id: String::new(),
                 project_id: project_id.clone(),
                 start: None,
             }),

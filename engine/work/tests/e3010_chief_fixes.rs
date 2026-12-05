@@ -435,6 +435,7 @@ fn naming(chat_id: &str, workspace_id: &str) -> Vec<Body> {
             ..Default::default()
         }),
         Body::SendPrompt(pb::SendPrompt {
+            steer: false,
             chat_id,
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {

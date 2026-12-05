@@ -74,14 +74,19 @@ pub fn author_of(note: &Value) -> &str {
 }
 
 /// A prompt goes into the turn that runs (CONTRACTS-3.md 18.5): just
-/// before its user frame, or when Codex accepted its `turn/steer`.
-pub fn steer(turn_id: &str, prompt_id: &str, blocks: &[pb::PromptBlock]) -> Vec<u8> {
-    bytes(json!({
+/// before its user frame, or when Codex accepted its `turn/steer`. With
+/// who wrote it, by the rule of `prompt_by` (CONTRACTS-30.md 2.1).
+pub fn steer(turn_id: &str, prompt_id: &str, blocks: &[pb::PromptBlock], author: &str) -> Vec<u8> {
+    let mut note = json!({
         "bastion": "steer",
         "turn_id": turn_id,
         "prompt_id": prompt_id,
         "blocks": blocks_value(blocks),
-    }))
+    });
+    if !author.is_empty() {
+        note["author"] = json!(author);
+    }
+    bytes(note)
 }
 
 /// An agent process started.
