@@ -426,6 +426,15 @@ pub const PR_LIST_MAX: usize = 200;
 /// Checks of one pull request in the `git:` stream.
 pub const CHECKS_MAX: usize = 100;
 
+/// Comments, and reviews, of one `read_pull_request`: the newest of each
+/// (CONTRACTS-6.md 5.7.2).
+pub const PR_COMMENTS_MAX: usize = 50;
+
+/// The body of one comment or review of `read_pull_request` (4 KiB). With
+/// the body of the pull request and its checks, a whole answer stays far
+/// below `MAX_MESSAGE_FRAME`.
+pub const PR_COMMENT_MAX_BYTES: usize = 4_096;
+
 /// Entries of `lost` of one `preview_archive`.
 pub const LOST_LIST_MAX: usize = 1_000;
 

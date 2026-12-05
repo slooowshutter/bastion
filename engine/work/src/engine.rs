@@ -1213,6 +1213,10 @@ impl Engine {
             Body::DiffFile(ask) => self.diff_file(ask).await.map(Outcome::FileDiff),
             Body::PushBranch(push) => self.push_branch(push).await,
             Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
+            // CONTRACTS-6.md 5.7, card E44d: `review.rs`.
+            Body::MergePullRequest(merge) => self.merge_pull_request(merge).await.map(Outcome::PullRequest),
+            Body::ReadPullRequest(read) => self.read_pull_request(read).await.map(Outcome::PullRequestDetails),
+            Body::RefreshPullRequest(refresh) => self.refresh_pull_request(refresh).await,
             Body::UsageQuery(query) => self
                 .store_blocking(move |engine| engine.store(|s| s.usage_query(&query)))
                 .await

@@ -157,6 +157,13 @@ impl Body {
             Body::UsageQuery(_) => v1("usage_query").beside(),
             Body::LimitHistory(_) => v1("limit_history").beside(),
             Body::PushBranch(_) => v1("push_branch").stored().beside(),
+            // CONTRACTS-6.md 5.7: `gh`, as above. A merge is the owner's click,
+            // and a resend after a cut must not merge twice; an agent on the
+            // host speaks as `cli` and merges with `gh` itself (5.6). The
+            // two reads are anyone's.
+            Body::MergePullRequest(_) => v2("merge_pull_request").stored().beside().app_only(),
+            Body::ReadPullRequest(_) => v2("read_pull_request").beside(),
+            Body::RefreshPullRequest(_) => v2("refresh_pull_request").beside(),
             // Part 5 (the table of CONTRACTS-5.md section 2): a program of an
             // agent, the files of a workspace, git, a side process. An agent
             // entry names the program that the engine starts, and an allowed

@@ -33,6 +33,9 @@ Every command of part 6 is a command of the upper engine (CONTRACTS-2.md section
 | `diff_workspace`, `diff_file` | `diff`, `file_diff` | no | yes | every state but `READY`; a project of kind `FOLDER` |
 | `push_branch` | `pull_request` or `done` | **yes** | yes | every state but `READY`; kind `FOLDER`; no GitHub origin |
 | `create_pull_request` | `pull_request` | **yes** | yes | the same |
+| `merge_pull_request` (5.7.1, protocol 2, refused from `cli`) | `pull_request` | **yes** | yes | the same |
+| `read_pull_request` (5.7.2, protocol 2) | `pull_request_details` | no | yes | the same |
+| `refresh_pull_request` (5.7.3, protocol 2) | `pull_request` or `done` | no | yes | the same |
 | `preview_archive` | `archive_preview` | no | yes | every state but `READY`; kind `FOLDER` |
 | `archive_workspace` | `workspace` | **yes** | yes | the same, except `ARCHIVING` with `error` set (a resend goes on, 7.1) |
 | `restore_workspace` | `workspace` | **yes** | yes | every state but `ARCHIVED`, and `RESTORING` with `error` set |
@@ -183,6 +186,34 @@ No row holds: no button. The prompt goes to the chat on the screen, or to a new 
 6. `Merge pull request #<number> with gh pr merge <number> --squash. If it is a draft, mark it ready first with gh pr ready. If GitHub refuses, tell me why and change nothing else.`
 
 "Rebase" (section 6) stays as it is, beside the button. It does not push, so a branch that it rewrote still has its old commits on origin, and the next step is "Commit and push" or "Push". Prompts 1 and 2 then push with a lease, as "Push with force" of 5.2 did: a merge would bring the old copies of the commits back into the PR (review of 26 Nov 2026). `--force-if-includes` refuses when origin got a commit that this branch never saw, also after the engine's own fetch moved `origin/<branch>`.
+
+### 5.7 The merge, the details and the refresh of a PR (cards E44d, A28d)
+
+Added on 5 Dec 2026 at the owner's ask: the app merges a PR itself, shows what GitHub shows of it, and asks for its state when it comes to the front. The action button of 5.6 stays as it is; these commands are for the PR drawer of `docs/TODO.md` section 8. Each runs `gh` with `--repo R` in the worktree, with the environment of the workspace, and is refused as `push_branch` is (section 2 and 5.1). A failure of `gh` is one of the fixed texts of 5.4 rule 7 unless a rule below says otherwise; what `gh` printed goes to the log only.
+
+#### 5.7.1 `merge_pull_request { workspace_id, method }`
+
+Only on the owner's click: from the device `cli` it is refused with "Use the app." (an agent merges with `gh` itself, 5.6 prompt 6). Stored, so a resend after a cut never merges twice.
+
+1. `method` is `MERGE`, `SQUASH` or `REBASE`, else `INVALID_ARGUMENT`, before any run.
+2. The open PR of the branch, as 5.3 step 3. None: `FAILED_PRECONDITION` `this branch has no open pull request`.
+3. `gh pr view <number> --repo R --json statusCheckRollup,mergeable,reviewDecision,mergeStateStatus,headRefOid`: its checks (5.4), `conflicts` (5.6) and review (CONTRACTS-17.md 8.2).
+4. Each `FAILED_PRECONDITION`, the first that holds: a draft, `a draft pull request cannot be merged`; `conflicts`, or the merge state `DIRTY`, `the pull request has conflicts with its base branch`; `checks_failed` or `checks_pending` above 0, `a check of the pull request failed or still runs`; a merge state other than `CLEAN`, `HAS_HOOKS` and `UNSTABLE` (`BLOCKED`, `BEHIND`, `UNKNOWN`, none), `GitHub does not allow this merge yet`.
+5. `headRefOid` must be the last commit of `refs/heads/<branch>` in the worktree, so GitHub merges what the workspace holds: no commit that is not pushed is left behind, and none that the owner never saw goes in. Else, and when the worktree has no such branch, `FAILED_PRECONDITION` `the pull request does not end at the last commit of this branch`. A `headRefOid` that is not 40 or 64 lower-case hex characters: `TOOL_FAILED` `gh failed`. A `git` that does not start or end: `TOOL_FAILED` `git could not read the branch`.
+6. `gh pr merge <number> --repo R --merge|--squash|--rebase --match-head-commit=<headRefOid>`, under `TOOL_TIMEOUT`: GitHub refuses too when the head moved after step 3. Never `--admin` (it passes over the rules of the branch), `--auto` or `--delete-branch` (the worktree stands on the branch). A status that is not 0: the texts of 5.4 rule 7, with `GitHub refused the merge` in the place of `gh failed`.
+7. The PR is read back (`number,url,state,isDraft,statusCheckRollup,mergeable,reviewDecision,mergeStateStatus`) and is the answer: `MERGED`, or still `OPEN` when a merge queue took it. A read back that fails: the PR of step 3 with the state `MERGED`, `conflicts` false and no merge state (decision 19: the merge happened). The `git:` streams show the answer at once.
+
+#### 5.7.2 `read_pull_request { workspace_id }`
+
+Reads only.
+
+1. **The PR of the branch**: `gh pr list --repo R --head <branch> --state all --limit PR_LIST_MAX --json number,url,state,isDraft,headRefName,isCrossRepository,updatedAt`, picked as 5.4 rule 1 (open first, else the newest). None: an empty `pull_request_details`, with no `pull_request`.
+2. `gh pr view <number> --repo R --json title,body,comments,reviews,statusCheckRollup,mergeable,reviewDecision,mergeStateStatus`. `pull_request` gets its checks, `conflicts`, `review_decision` and `merge_state` as a round does (5.4, CONTRACTS-17.md 8.2); the `git:` streams show it at once.
+3. `title` cut at `PR_TITLE_MAX` characters; `body` at `PR_BODY_MAX_BYTES`. `comments` (`author.login`, `body`, `createdAt`, `url`) and `reviews` (`author.login`, `state`, `body`, `submittedAt`), each in GitHub's order, oldest first: the newest `PR_COMMENTS_MAX`, and `cut` true when some were left out. Each `body` cut at `PR_COMMENT_MAX_BYTES`, at a character border. Only GitHub's words and forms reach a client: a review `state` other than `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED`, `PENDING`, a time not of the form `2026-12-05T10:00:00Z` (a fraction and an offset may follow), and a URL that is not `https://` are empty. An output that is no JSON object: `TOOL_FAILED` `gh failed`.
+
+#### 5.7.3 `refresh_pull_request { workspace_id }`
+
+An app that comes to the front sends it for the workspace on its screen, so it does not wait up to `PR_INTERVAL` for the next round. The PR of the branch as 5.7.2 rule 1, viewed as a round views it (`statusCheckRollup,mergeable,reviewDecision,mergeStateStatus`). The answer is that `pull_request`, or `done` when the branch has none, and the `git:` streams show it at once.
 
 ## 6. Behind, and the rebase button (card A29)
 
@@ -381,6 +412,8 @@ The Rust names go to `engine/core/src/limits.rs`, the ones the app needs to `Lim
 | `PR_INTERVAL` | 30 seconds | Between two asks of the PRs of a project (60 until 25 Nov 2026, 5.6) |
 | `PR_LIST_MAX` | 200 | PRs of one ask |
 | `CHECKS_MAX` | 100 | Checks of one PR in the `git:` stream |
+| `PR_COMMENTS_MAX` | 50 | Comments, and reviews, of one `read_pull_request`: the newest (5.7.2) |
+| `PR_COMMENT_MAX_BYTES` | 4,096 | The body of one comment or review of `read_pull_request` |
 | `LOST_LIST_MAX` | 1,000 | Entries of `lost` |
 | `LOST_LIST_BYTES` | 393,216 | Encoded entries of `lost` (the choices of an archive repeat its paths: both fit in a frame) |
 | `BINARY_SNIFF_BYTES` | 8,000 | A NUL in these first bytes makes a file binary (git's rule) |

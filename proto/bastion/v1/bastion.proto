@@ -672,6 +672,15 @@ message Command {
     // CONTRACTS-3.md section 18 (5 Dec 2026): a prompt of the queue goes
     // into the turn that runs. Protocol 2 only. Answers `prompt`.
     SteerPrompt steer_prompt = 271;
+    // CONTRACTS-6.md 5.7 (5 Dec 2026): the owner merges the pull request of
+    // a workspace's branch, reads its details, and asks for its state now.
+    // Protocol 2 only. 280 to 284 are this section's. `merge_pull_request`
+    // answers `pull_request`; `refresh_pull_request` answers `pull_request`,
+    // or `done` when the branch has none; `read_pull_request` answers
+    // `pull_request_details`.
+    MergePullRequest merge_pull_request = 280;
+    ReadPullRequest read_pull_request = 281;
+    RefreshPullRequest refresh_pull_request = 282;
   }
 }
 
@@ -834,6 +843,10 @@ message CommandResult {
     // CONTRACTS-2.md 6.8: for upsert_workspace_group. 160 to 169 are held by
     // parts of other workspaces.
     WorkspaceGroup workspace_group = 170;
+    // CONTRACTS-6.md 5.7. 190 to 194 are this section's; 180 to 189 are
+    // held by parts of other workspaces.
+    // For read_pull_request.
+    PullRequestDetails pull_request_details = 190;
   }
 }
 
@@ -2150,6 +2163,73 @@ message PullRequest {
   // Part 17: GitHub's `mergeStateStatus`, for example "BEHIND", "CLEAN",
   // "BLOCKED", or empty. Not sent on protocol 1.
   string merge_state = 21;
+}
+
+// CONTRACTS-6.md 5.7: how GitHub merges a pull request.
+enum MergeMethod {
+  MERGE_METHOD_UNSPECIFIED = 0;
+  // A merge commit.
+  MERGE_METHOD_MERGE = 1;
+  MERGE_METHOD_SQUASH = 2;
+  MERGE_METHOD_REBASE = 3;
+}
+
+// CONTRACTS-6.md 5.7.1. Only on the owner's click.
+message MergePullRequest {
+  string workspace_id = 1;
+  MergeMethod method = 2;
+}
+
+// CONTRACTS-6.md 5.7.2. Reads only.
+message ReadPullRequest {
+  string workspace_id = 1;
+}
+
+// CONTRACTS-6.md 5.7.3: an app that comes to the front asks for the state
+// of the pull request now, and not at the next round of the `git:` stream.
+message RefreshPullRequest {
+  string workspace_id = 1;
+}
+
+// A comment of the conversation of a pull request (CONTRACTS-6.md 5.7.2).
+message PullRequestComment {
+  // The GitHub login of the author. Empty for a deleted account.
+  string author = 1;
+  // Markdown, cut at PR_COMMENT_MAX_BYTES.
+  string body = 2;
+  // As GitHub writes it, for example "2026-12-05T10:00:00Z". Empty when
+  // GitHub gave none.
+  string created_at = 3;
+  // Only an https:// URL, else empty.
+  string url = 4;
+}
+
+// A review of a pull request (CONTRACTS-6.md 5.7.2).
+message PullRequestReview {
+  string author = 1;
+  // GitHub's word: "APPROVED", "CHANGES_REQUESTED", "COMMENTED",
+  // "DISMISSED" or "PENDING". Any other: empty.
+  string state = 2;
+  // Its summary, Markdown, cut at PR_COMMENT_MAX_BYTES. Often empty.
+  string body = 3;
+  string submitted_at = 4;
+}
+
+// The answer of read_pull_request (CONTRACTS-6.md 5.7.2).
+message PullRequestDetails {
+  // The pull request of the branch, with its checks, review decision and
+  // merge state: the open one, else the newest. Unset: the branch has none,
+  // and every other field is empty.
+  PullRequest pull_request = 1;
+  string title = 2;
+  // Markdown, cut at PR_BODY_MAX_BYTES.
+  string body = 3;
+  // Oldest first: the newest PR_COMMENTS_MAX.
+  repeated PullRequestComment comments = 4;
+  // Oldest first: the newest PR_COMMENTS_MAX.
+  repeated PullRequestReview reviews = 5;
+  // Older comments or reviews were left out.
+  bool cut = 6;
 }
 
 message PreviewArchive {

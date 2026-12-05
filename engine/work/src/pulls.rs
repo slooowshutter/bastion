@@ -24,16 +24,22 @@
 //!
 //! Part 17 (CONTRACTS-17.md 8.2), card E1711: `round_with_reviews`, the
 //! round of the `git:` loops, also reads the review of each watched branch.
+//!
+//! CONTRACTS-6.md 5.7 (5 Dec 2026), card E44d: `merge_pull_request`,
+//! `read_pull_request` and `refresh_pull_request`.
 
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
 use bastion_core::EngineError;
-use bastion_core::limits::{CHECKS_MAX, PR_BODY_MAX_BYTES, PR_LIST_MAX, PR_TITLE_MAX, PUSH_TIMEOUT, TOOL_TIMEOUT};
+use bastion_core::limits::{
+    CHECKS_MAX, PR_BODY_MAX_BYTES, PR_COMMENT_MAX_BYTES, PR_COMMENTS_MAX, PR_LIST_MAX, PR_TITLE_MAX, PUSH_TIMEOUT, TOOL_TIMEOUT,
+};
+use bastion_core::text::shorten;
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
-use bastion_protocol::pb::{CheckState, ErrorCode, PullRequestState};
+use bastion_protocol::pb::{CheckState, ErrorCode, MergeMethod, PullRequestState};
 use serde_json::Value;
 
 use crate::git::Env;
@@ -64,6 +70,33 @@ pub const NOT_LOGGED_IN: &str = "the GitHub login of this organization is not lo
 /// 5.4 rule 7: every other failure of `gh`, and an output of `gh` that
 /// cannot be read.
 pub const GH_FAILED: &str = "gh failed";
+
+/// 5.7.1 rule 2: `list` found no open pull request of the branch.
+/// `FAILED_PRECONDITION`, as every refusal of 5.7.1 but the last.
+pub const NO_OPEN_PULL_REQUEST: &str = "this branch has no open pull request";
+
+/// 5.7.1 rule 4.
+pub const MERGE_DRAFT: &str = "a draft pull request cannot be merged";
+
+/// 5.7.1 rule 4.
+pub const MERGE_CONFLICTS: &str = "the pull request has conflicts with its base branch";
+
+/// 5.7.1 rule 4.
+pub const MERGE_CHECKS: &str = "a check of the pull request failed or still runs";
+
+/// 5.7.1 rule 4: GitHub's merge state is none of `MERGEABLE_STATES`.
+pub const MERGE_BLOCKED: &str = "GitHub does not allow this merge yet";
+
+/// 5.7.1 rule 5: the head of the pull request is not the last commit of
+/// the branch of the workspace.
+pub const MERGE_NOT_PUSHED: &str = "the pull request does not end at the last commit of this branch";
+
+/// 5.7.1 rule 5: `git rev-parse` did not start or did not end. `TOOL_FAILED`.
+pub const BRANCH_UNREAD: &str = "git could not read the branch";
+
+/// 5.7.1 rule 6: `gh pr merge` failed, and not for a login or the network.
+/// `TOOL_FAILED`.
+pub const MERGE_REFUSED: &str = "GitHub refused the merge";
 
 /// The start of the name of the body file of `gh pr create`, in `tmp`. The
 /// whole name is this plus a new UUID.
@@ -551,6 +584,29 @@ pub struct Place<'a> {
 /// (the message of the error of `run` holds `did not end`); `GH_FAILED`
 /// when it did not start, and when its output cannot be read.
 pub async fn open_pull_request(place: Place<'_>) -> Result<Option<pb::PullRequest>, EngineError> {
+    let Some(mut pull_request) = open_listed(place).await? else {
+        return Ok(None);
+    };
+    let number = pull_request.number.to_string();
+    let json = gh_whole(
+        place.tools,
+        &["pr", "view", &number, "--repo", place.repo, "--json", "statusCheckRollup,mergeable"],
+        place.worktree,
+        place.env,
+    )
+    .await?;
+    let (checks, counts) = checks_of(&json)?;
+    pull_request.checks = checks;
+    pull_request.checks_passed = counts.passed;
+    pull_request.checks_failed = counts.failed;
+    pull_request.checks_pending = counts.pending;
+    pull_request.conflicts = conflicts_of(&json, pull_request.state);
+    Ok(Some(pull_request))
+}
+
+/// Steps 1 and 2 of `open_pull_request`: the open pull request of the
+/// branch, with no checks, or `None`.
+async fn open_listed(place: Place<'_>) -> Result<Option<pb::PullRequest>, EngineError> {
     let list = gh_run(
         place.tools,
         &[
@@ -569,25 +625,7 @@ pub async fn open_pull_request(place: Place<'_>) -> Result<Option<pb::PullReques
         place.env,
     )
     .await?;
-    let by_branch = pull_requests_of(&list.stdout)?;
-    let Some(mut pull_request) = by_branch.get(place.branch).cloned() else {
-        return Ok(None);
-    };
-    let number = pull_request.number.to_string();
-    let json = gh_whole(
-        place.tools,
-        &["pr", "view", &number, "--repo", place.repo, "--json", "statusCheckRollup,mergeable"],
-        place.worktree,
-        place.env,
-    )
-    .await?;
-    let (checks, counts) = checks_of(&json)?;
-    pull_request.checks = checks;
-    pull_request.checks_passed = counts.passed;
-    pull_request.checks_failed = counts.failed;
-    pull_request.checks_pending = counts.pending;
-    pull_request.conflicts = conflicts_of(&json, pull_request.state);
-    Ok(Some(pull_request))
+    Ok(pull_requests_of(&list.stdout)?.remove(place.branch))
 }
 
 /// The push of 5.2, with no look at GitHub after it.
@@ -1019,25 +1057,30 @@ pub(crate) async fn round_with_reviews(
 /// Step 1 of `round`: the pull requests of the project, by branch, with no
 /// checks.
 async fn listed(tools: &Tools, main: &Path, env: &Env, repo: &str) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
+    listed_of(tools, main, env, repo, &[]).await
+}
+
+/// `gh pr list --repo <repo> [more] --state all --limit <PR_LIST_MAX> --json …`,
+/// read by `pull_requests_of`.
+async fn listed_of(
+    tools: &Tools,
+    cwd: &Path,
+    env: &Env,
+    repo: &str,
+    more: &[&str],
+) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
     let limit = PR_LIST_MAX.to_string();
-    let json = gh_whole(
-        tools,
-        &[
-            "pr",
-            "list",
-            "--repo",
-            repo,
-            "--state",
-            "all",
-            "--limit",
-            &limit,
-            "--json",
-            "number,url,state,isDraft,headRefName,isCrossRepository,updatedAt",
-        ],
-        main,
-        env,
-    )
-    .await?;
+    let mut args = vec!["pr", "list", "--repo", repo];
+    args.extend_from_slice(more);
+    args.extend_from_slice(&[
+        "--state",
+        "all",
+        "--limit",
+        &limit,
+        "--json",
+        "number,url,state,isDraft,headRefName,isCrossRepository,updatedAt",
+    ]);
+    let json = gh_whole(tools, &args, cwd, env).await?;
     pull_requests_of(&json)
 }
 
@@ -1058,6 +1101,284 @@ fn fill(pull_request: &mut pb::PullRequest, json: &str) -> Result<(), EngineErro
     pull_request.conflicts = conflicts_of(json, pull_request.state);
     (pull_request.review_decision, pull_request.merge_state) = review_of(json);
     Ok(())
+}
+
+// ------------------------------------------- merge and details (5.7)
+
+/// What a merge reads of the pull request before it (5.7.1 rule 3).
+const MERGE_VIEW: &str = "statusCheckRollup,mergeable,reviewDecision,mergeStateStatus,headRefOid";
+
+/// The read back after a merge (5.7.1 rule 7).
+const MERGED_VIEW: &str = "number,url,state,isDraft,statusCheckRollup,mergeable,reviewDecision,mergeStateStatus";
+
+/// What `read_pull_request` reads (5.7.2 rule 2).
+const DETAILS_VIEW: &str = "title,body,comments,reviews,statusCheckRollup,mergeable,reviewDecision,mergeStateStatus";
+
+/// The merge states of GitHub that a merge goes on with (5.7.1 rule 4).
+/// `UNSTABLE` is a check that is not required and did not pass: rule 4
+/// already refused a failed or running one.
+const MERGEABLE_STATES: [&str; 3] = ["CLEAN", "HAS_HOOKS", "UNSTABLE"];
+
+/// The words of a review's `state` that `PullRequestReview.state` takes.
+const REVIEW_STATES: [&str; 5] = ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"];
+
+/// The flag of `gh pr merge` for a `MergeMethod`, or `None` for none.
+fn merge_flag(method: i32) -> Option<&'static str> {
+    match MergeMethod::try_from(method).ok()? {
+        MergeMethod::Merge => Some("--merge"),
+        MergeMethod::Squash => Some("--squash"),
+        MergeMethod::Rebase => Some("--rebase"),
+        MergeMethod::Unspecified => None,
+    }
+}
+
+/// Why this open pull request is not merged now (5.7.1 rule 4), as its
+/// fixed text, or `None`. Pure.
+fn merge_refusal(pull_request: &pb::PullRequest) -> Option<&'static str> {
+    if pull_request.state == PullRequestState::Draft as i32 {
+        Some(MERGE_DRAFT)
+    } else if pull_request.conflicts || pull_request.merge_state == "DIRTY" {
+        Some(MERGE_CONFLICTS)
+    } else if pull_request.checks_failed > 0 || pull_request.checks_pending > 0 {
+        Some(MERGE_CHECKS)
+    } else if !MERGEABLE_STATES.contains(&pull_request.merge_state.as_str()) {
+        Some(MERGE_BLOCKED)
+    } else {
+        None
+    }
+}
+
+/// `headRefOid` of what `gh pr view` printed: 40 or 64 lower-case hex
+/// characters, else `None`. Pure.
+fn head_of(json: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    let head = value.get("headRefOid")?.as_str()?;
+    let hex = head.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    (hex && matches!(head.len(), 40 | 64)).then(|| head.to_string())
+}
+
+/// The last commit of `refs/heads/<branch>` in the worktree (5.7.1 rule 5).
+async fn branch_head(place: Place<'_>) -> Result<String, EngineError> {
+    let reference = format!("refs/heads/{}", place.branch);
+    match run(
+        &place.tools.git,
+        &["rev-parse", "--verify", "--quiet", &reference],
+        place.worktree,
+        place.env,
+        TOOL_TIMEOUT,
+    )
+    .await
+    {
+        Ok(found) if found.success() => Ok(found.stdout.trim().to_string()),
+        // No such branch here: the pull request cannot end at it.
+        Ok(_) => Err(refused(MERGE_NOT_PUSHED)),
+        Err(error) => {
+            tracing::warn!(%error, "the branch of a merge could not be read");
+            Err(failed(BRANCH_UNREAD))
+        }
+    }
+}
+
+/// `merge_pull_request` (5.7.1): GitHub merges the open pull request of the
+/// branch of `place` with `method`. The answer is the pull request, read
+/// back after the merge.
+///
+/// 1. `method` must be one of the three, else `INVALID_ARGUMENT`, before
+///    any run.
+/// 2. `open_listed`: none is `FAILED_PRECONDITION` `NO_OPEN_PULL_REQUEST`.
+/// 3. `gh pr view <number> --repo <repo> --json MERGE_VIEW` fills its
+///    checks, `conflicts`, review and merge state (`fill`).
+/// 4. `merge_refusal`: a draft, conflicts, a check that failed or runs, a
+///    merge state that is not in `MERGEABLE_STATES`.
+/// 5. `headRefOid` must be the last commit of `refs/heads/<branch>`, so
+///    what GitHub merges is what the workspace holds: no commit that is not
+///    pushed is left behind, and none that the owner never saw goes in.
+/// 6. `gh pr merge <number> --repo <repo> --<method> --match-head-commit=<oid>`:
+///    GitHub refuses too if the head moved after step 3. Never `--admin`
+///    (it would pass over the rules of the branch), never `--auto`, never
+///    `--delete-branch` (the worktree stands on the branch). A status that
+///    is not 0 is `gh_error`, with `MERGE_REFUSED` in the place of
+///    `GH_FAILED`; what `gh` printed goes to the log only.
+/// 7. The read back of `MERGED_VIEW`, as `create_pull_request` step 7 (a
+///    merge queue can leave it open). When it fails, the pull request of
+///    step 3, merged: the merge happened.
+pub async fn merge_pull_request(place: Place<'_>, method: i32) -> Result<pb::PullRequest, EngineError> {
+    let flag = merge_flag(method).ok_or_else(|| EngineError::invalid("the merge method is missing"))?;
+    let Some(mut pull_request) = open_listed(place).await? else {
+        return Err(refused(NO_OPEN_PULL_REQUEST));
+    };
+    let json = viewed(place.tools, place.worktree, place.env, place.repo, pull_request.number, MERGE_VIEW).await?;
+    fill(&mut pull_request, &json)?;
+    if let Some(text) = merge_refusal(&pull_request) {
+        return Err(refused(text));
+    }
+    let head = head_of(&json).ok_or_else(|| failed(GH_FAILED))?;
+    if branch_head(place).await? != head {
+        return Err(refused(MERGE_NOT_PUSHED));
+    }
+
+    let number = pull_request.number.to_string();
+    let match_head = format!("--match-head-commit={head}");
+    let args = ["pr", "merge", &number, "--repo", place.repo, flag, &match_head];
+    match run(&place.tools.gh, &args, place.worktree, place.env, TOOL_TIMEOUT).await {
+        Ok(merged) if merged.success() => {}
+        Ok(merged) => {
+            let said = crate::logs::redact::hide(merged.stderr.trim());
+            tracing::warn!(status = ?merged.status, stderr = %said, "gh pr merge failed");
+            let text = gh_error(merged.status, &merged.stderr);
+            return Err(failed(if text == GH_FAILED { MERGE_REFUSED } else { text }));
+        }
+        Err(error) => return Err(gh_failure(&error)),
+    }
+
+    let read_back = viewed(place.tools, place.worktree, place.env, place.repo, pull_request.number, MERGED_VIEW)
+        .await
+        .and_then(|json| {
+            let mut read = view_pull_request(&json)?;
+            (read.review_decision, read.merge_state) = review_of(&json);
+            Ok(read)
+        });
+    match read_back {
+        Ok(read) => Ok(read),
+        Err(error) => {
+            tracing::warn!(%error, "the merged pull request could not be read back");
+            Ok(pb::PullRequest {
+                state: PullRequestState::Merged as i32,
+                conflicts: false,
+                merge_state: String::new(),
+                ..pull_request
+            })
+        }
+    }
+}
+
+/// The pull request of the branch of `place` (5.7.2 rule 1): of the whole
+/// list of its head, the one that `pull_requests_of` picks (the open one,
+/// else the newest), with no checks; or `None`.
+async fn branch_listed(place: Place<'_>) -> Result<Option<pb::PullRequest>, EngineError> {
+    let more = ["--head", place.branch];
+    Ok(listed_of(place.tools, place.worktree, place.env, place.repo, &more)
+        .await?
+        .remove(place.branch))
+}
+
+/// `refresh_pull_request` (5.7.3): the pull request of the branch of
+/// `place`, read now as a round of the `git:` loops reads it
+/// (`branch_listed`, then the view of `REVIEW_VIEW`); `None` when the
+/// branch has none.
+pub async fn refresh_pull_request(place: Place<'_>) -> Result<Option<pb::PullRequest>, EngineError> {
+    let Some(mut pull_request) = branch_listed(place).await? else {
+        return Ok(None);
+    };
+    let json = viewed(place.tools, place.worktree, place.env, place.repo, pull_request.number, REVIEW_VIEW).await?;
+    fill(&mut pull_request, &json)?;
+    Ok(Some(pull_request))
+}
+
+/// `read_pull_request` (5.7.2): the pull request of the branch of `place`
+/// (`branch_listed`) with its title, body, comments, reviews and checks,
+/// from `gh pr view <number> --repo <repo> --json DETAILS_VIEW` and
+/// `details_of`. A branch with none: an empty answer. Reads only.
+pub async fn read_pull_request(place: Place<'_>) -> Result<pb::PullRequestDetails, EngineError> {
+    let Some(mut pull_request) = branch_listed(place).await? else {
+        return Ok(pb::PullRequestDetails::default());
+    };
+    let json = viewed(
+        place.tools,
+        place.worktree,
+        place.env,
+        place.repo,
+        pull_request.number,
+        DETAILS_VIEW,
+    )
+    .await?;
+    fill(&mut pull_request, &json)?;
+    details_of(&json, pull_request)
+}
+
+/// The details of 5.7.2 rule 3 from the object that `gh pr view … --json
+/// DETAILS_VIEW` printed, around `pull_request` (already filled). Pure.
+///
+/// - Not JSON or not an object: `TOOL_FAILED` with `GH_FAILED`.
+/// - `title`: cut at `PR_TITLE_MAX` characters. `body`: at
+///   `PR_BODY_MAX_BYTES`, at a character border.
+/// - `comments` (`author.login`, `body`, `createdAt`, `url`) and `reviews`
+///   (`author.login`, `state`, `body`, `submittedAt`), each in GitHub's
+///   order (oldest first): the last `PR_COMMENTS_MAX`, with `cut` true
+///   when some were left out. A missing list, or one that is no list, is
+///   empty; an entry that is no object is skipped. Each body is cut at
+///   `PR_COMMENT_MAX_BYTES`.
+/// - Only GitHub's words and forms reach a client, as in `review_of`: a
+///   review `state` not in `REVIEW_STATES`, a time that is not of the form
+///   `2026-12-05T10:00:00Z`, and a URL that is not `https://` are empty.
+pub fn details_of(json: &str, pull_request: pb::PullRequest) -> Result<pb::PullRequestDetails, EngineError> {
+    let value: Value = serde_json::from_str(json).map_err(|_| failed(GH_FAILED))?;
+    let object = value.as_object().ok_or_else(|| failed(GH_FAILED))?;
+    let mut title = text_field(object, "title");
+    if let Some((end, _)) = title.char_indices().nth(PR_TITLE_MAX) {
+        title.truncate(end);
+    }
+    let mut body = text_field(object, "body");
+    shorten(&mut body, PR_BODY_MAX_BYTES);
+    let (comments, comments_cut) = newest(object.get("comments"), |entry| pb::PullRequestComment {
+        author: author_of(entry),
+        body: comment_body(entry),
+        created_at: time_of(entry, "createdAt"),
+        url: safe_url(entry.get("url")),
+    });
+    let (reviews, reviews_cut) = newest(object.get("reviews"), |entry| pb::PullRequestReview {
+        author: author_of(entry),
+        state: Some(text_field(entry, "state"))
+            .filter(|word| REVIEW_STATES.contains(&word.as_str()))
+            .unwrap_or_default(),
+        body: comment_body(entry),
+        submitted_at: time_of(entry, "submittedAt"),
+    });
+    Ok(pb::PullRequestDetails {
+        pull_request: Some(pull_request),
+        title,
+        body,
+        comments,
+        reviews,
+        cut: comments_cut || reviews_cut,
+    })
+}
+
+/// The last `PR_COMMENTS_MAX` objects of a JSON list, made with `make`,
+/// and whether some were left out.
+fn newest<T>(list: Option<&Value>, make: impl Fn(&serde_json::Map<String, Value>) -> T) -> (Vec<T>, bool) {
+    let entries: Vec<_> = list
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_object).collect())
+        .unwrap_or_default();
+    let skip = entries.len().saturating_sub(PR_COMMENTS_MAX);
+    (entries[skip..].iter().map(|entry| make(entry)).collect(), skip > 0)
+}
+
+/// `author.login` of a comment or a review. GitHub gives none for a
+/// deleted account.
+fn author_of(entry: &serde_json::Map<String, Value>) -> String {
+    entry
+        .get("author")
+        .and_then(Value::as_object)
+        .map(|author| text_field(author, "login"))
+        .unwrap_or_default()
+}
+
+/// `body` of a comment or a review, cut at `PR_COMMENT_MAX_BYTES`.
+fn comment_body(entry: &serde_json::Map<String, Value>) -> String {
+    let mut body = text_field(entry, "body");
+    shorten(&mut body, PR_COMMENT_MAX_BYTES);
+    body
+}
+
+/// A time of GitHub (`2026-12-05T10:00:00Z`, also with a fraction or an
+/// offset), or an empty text.
+fn time_of(entry: &serde_json::Map<String, Value>, key: &str) -> String {
+    let time = text_field(entry, key);
+    let fine =
+        (20..=35).contains(&time.len()) && time.as_bytes()[4] == b'-' && time.bytes().all(|b| b.is_ascii_digit() || b"-:.+TZ".contains(&b));
+    if fine { time } else { String::new() }
 }
 
 #[cfg(test)]
@@ -1192,6 +1513,138 @@ mod tests {
         // A run that did not start is not a time limit.
         let error = EngineError::new(ErrorCode::ToolFailed, "gh pr create did not start: no such file");
         assert_eq!(gh_failure(&error).message, GH_FAILED);
+    }
+
+    #[test]
+    fn e44d_each_method_has_its_flag_and_no_method_has_none() {
+        assert_eq!(merge_flag(MergeMethod::Merge as i32), Some("--merge"));
+        assert_eq!(merge_flag(MergeMethod::Squash as i32), Some("--squash"));
+        assert_eq!(merge_flag(MergeMethod::Rebase as i32), Some("--rebase"));
+        assert_eq!(merge_flag(MergeMethod::Unspecified as i32), None);
+        assert_eq!(merge_flag(42), None);
+    }
+
+    #[test]
+    fn e44d_a_merge_is_refused_in_the_order_of_the_rules() {
+        let fine = pb::PullRequest {
+            number: 1,
+            state: PullRequestState::Open as i32,
+            merge_state: "CLEAN".into(),
+            ..Default::default()
+        };
+        assert_eq!(merge_refusal(&fine), None);
+        for word in MERGEABLE_STATES {
+            assert_eq!(
+                merge_refusal(&pb::PullRequest {
+                    merge_state: word.into(),
+                    ..fine.clone()
+                }),
+                None,
+                "{word}"
+            );
+        }
+        // A draft with conflicts and a failed check: the draft first.
+        let all = pb::PullRequest {
+            state: PullRequestState::Draft as i32,
+            conflicts: true,
+            checks_failed: 1,
+            merge_state: "BLOCKED".into(),
+            ..fine.clone()
+        };
+        assert_eq!(merge_refusal(&all), Some(MERGE_DRAFT));
+        let open = pb::PullRequest {
+            state: PullRequestState::Open as i32,
+            ..all
+        };
+        assert_eq!(merge_refusal(&open), Some(MERGE_CONFLICTS));
+        assert_eq!(
+            merge_refusal(&pb::PullRequest {
+                conflicts: false,
+                ..open.clone()
+            }),
+            Some(MERGE_CHECKS)
+        );
+        let pending = pb::PullRequest {
+            checks_pending: 2,
+            ..fine.clone()
+        };
+        assert_eq!(merge_refusal(&pending), Some(MERGE_CHECKS));
+        for word in ["BLOCKED", "BEHIND", "UNKNOWN", "DRAFT", ""] {
+            assert_eq!(
+                merge_refusal(&pb::PullRequest {
+                    merge_state: word.into(),
+                    ..fine.clone()
+                }),
+                Some(MERGE_BLOCKED),
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn e44d_the_head_of_a_pull_request_is_a_commit_id_or_nothing() {
+        let sha1 = "0123456789abcdef0123456789abcdef01234567";
+        let sha256 = "a".repeat(64);
+        assert_eq!(head_of(&json_of("headRefOid", sha1)).as_deref(), Some(sha1));
+        assert_eq!(head_of(&json_of("headRefOid", &sha256)), Some(sha256));
+        for bad in [
+            "",
+            "abc",
+            &sha1.to_uppercase(),
+            &format!("{sha1}0"),
+            "--upload-pack=x0123456789abcdef0123456789abcdef",
+        ] {
+            assert_eq!(head_of(&json_of("headRefOid", bad)), None, "{bad}");
+        }
+        assert_eq!(head_of("{}"), None);
+        assert_eq!(head_of("not json"), None);
+    }
+
+    fn json_of(key: &str, value: &str) -> String {
+        serde_json::json!({ key: value }).to_string()
+    }
+
+    #[test]
+    fn e44d_the_details_cut_the_title_and_the_bodies_at_a_character_border() {
+        let title = "é".repeat(PR_TITLE_MAX + 5);
+        let body = "é".repeat(PR_BODY_MAX_BYTES);
+        let comment = "é".repeat(PR_COMMENT_MAX_BYTES);
+        let json = serde_json::json!({
+            "title": title, "body": body,
+            "comments": [{"author": {"login": "ana"}, "body": comment, "createdAt": "2026-12-05T10:00:00.123+01:00"}, "not an object"],
+            "reviews": "not a list",
+        });
+        let pull_request = pb::PullRequest {
+            number: 7,
+            ..Default::default()
+        };
+        let details = details_of(&json.to_string(), pull_request.clone()).expect("the details");
+        assert_eq!(details.pull_request, Some(pull_request.clone()));
+        assert_eq!(details.title.chars().count(), PR_TITLE_MAX);
+        assert_eq!(details.body.len(), PR_BODY_MAX_BYTES);
+        assert_eq!(details.comments.len(), 1);
+        assert_eq!(details.comments[0].body.len(), PR_COMMENT_MAX_BYTES);
+        assert_eq!(details.comments[0].created_at, "2026-12-05T10:00:00.123+01:00");
+        assert_eq!(
+            (details.comments[0].url.as_str(), details.reviews.len(), details.cut),
+            ("", 0, false)
+        );
+        // Not an object: `GH_FAILED`.
+        for bad in ["[]", "not json", "3"] {
+            let error = details_of(bad, pull_request.clone()).expect_err(bad);
+            assert_eq!((error.code, error.message.as_str()), (ErrorCode::ToolFailed, GH_FAILED));
+        }
+    }
+
+    #[test]
+    fn e44d_a_time_is_one_of_github_or_nothing() {
+        let entry = |time: &str| serde_json::json!({ "at": time }).as_object().cloned().expect("an object");
+        for fine in ["2026-12-05T10:00:00Z", "2026-12-05T10:00:00.5Z", "2026-12-05T10:00:00+01:00"] {
+            assert_eq!(time_of(&entry(fine), "at"), fine);
+        }
+        for bad in ["", "yesterday", "2026-12-05", "20261205T100000Z<script>", "1-2-3-4-5-6-7-8-9-10-11"] {
+            assert_eq!(time_of(&entry(bad), "at"), "", "{bad}");
+        }
     }
 
     /// CONTRACTS-17.md 8.2: the two words of GitHub, and only the words it lists.
