@@ -28,6 +28,8 @@ struct ChatScreen: View {
     /// What the field holds when the screen opens, and whether the line of a
     /// failed send shows: for the pictures of the states of the composer.
     var draft: (text: String, failed: Bool) = ("", false)
+    /// Card A2803: a dictation of the chat as the pictures draw it.
+    var dictationPicture: DictationPicture? = nil
 
     /// "+" asked the host for a chat and waits for it.
     @State private var making = false
@@ -66,7 +68,7 @@ struct ChatScreen: View {
                 RetryLineBar(retry: retry, now: retryNow, open: retryOpen)
             }
             if live?.values.catchingUp == true { CatchingUpBar() }
-            Composer(model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats)
+            Composer(model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats, picture: dictationPicture)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
@@ -234,6 +236,26 @@ extension ChatScreen {
     static func loadOlder(values: ChatValues, actions: ChatActions) {
         if values.hasOlder && !values.loadingOlder { actions.loadOlder() }
     }
+
+    /// Card A2803 (CONTRACTS-28.md 4.1 and 4.3). Why the mic of the composer
+    /// is off now, for VoiceOver; nil when a tap dictates. It is off while
+    /// the composer is off (`isWaiting`), while a talk runs (one mic), and
+    /// while a dictation of another chat runs.
+    static func micOff(values: ChatValues, actions: ChatActions) -> String? {
+        guard let dictation = actions.dictation else { return "There is no mic here." }
+        if values.catchingUp { return "Off while the chat catches up." }
+        if isWaiting(values) { return "Off until \(hostName(values.workspace.machine.name)) is connected." }
+        if actions.talking() { return "Off while a talk runs." }
+        if dictation.isRunning { return "Off while you dictate in another chat." }
+        return nil
+    }
+
+    /// A tap on the mic: a dictation into `target`, the field of the chat on
+    /// screen, on the connection of its host. Nothing while the mic is off.
+    static func dictate(values: ChatValues, actions: ChatActions, target: DictationTarget) {
+        guard micOff(values: values, actions: actions) == nil, let dictation = actions.dictation else { return }
+        dictation.start(key: values.chatID, target: target, connect: actions.dictationHost)
+    }
 }
 
 /// What the composer keeps for each chat while the screen lives: the text
@@ -248,6 +270,8 @@ struct ChatComposer {
     private var sending: Set<String> = []
     private var stopAsked: Set<String> = []
     private var stopFailed: Set<String> = []
+    /// Card A2803: the line of the last dictation of a chat that failed.
+    private var dictationFailures: [String: String] = [:]
 
     /// An empty composer, or one that holds `text` for `chat` (and shows the
     /// line of a failed send): the pictures.
@@ -263,10 +287,33 @@ struct ChatComposer {
     /// Stop was tapped while the host was not connected: `stopFailedLine` shows.
     func showsStopError(chat: String) -> Bool { stopFailed.contains(chat) }
 
-    /// The field of `chat` was edited: the line of its failed send goes.
+    /// The field of `chat` was edited: the line of its failed send goes,
+    /// and so does the line of a dictation that failed.
     mutating func edit(_ text: String, chat: String) {
         drafts[chat] = text.isEmpty ? nil : text
         failed.remove(chat)
+        dictationFailures[chat] = nil
+    }
+
+    /// Card A2803. Why the last dictation of `chat` ended before its words
+    /// came, until the next edit or dictation (CONTRACTS-28.md 4.2).
+    func dictationFailure(chat: String) -> String? { dictationFailures[chat] }
+
+    /// A dictation of `chat` starts: the line of the last one goes.
+    mutating func dictationStarted(chat: String) {
+        dictationFailures[chat] = nil
+    }
+
+    /// The dictation of `chat` ended with `failure`: it shows under its text.
+    mutating func dictationFailed(chat: String, _ failure: String) {
+        dictationFailures[chat] = failure
+    }
+
+    /// The field that a dictation of `chat` writes in: the draft of that
+    /// chat in `composer`, also once another chat is on screen, so the
+    /// words go to the chat where the tap was.
+    static func dictationTarget(chat: String, in composer: Binding<ChatComposer>) -> DictationTarget {
+        DictationTarget(read: { composer.wrappedValue.text(of: chat) }, write: { composer.wrappedValue.edit($0, chat: chat) })
     }
 
     /// Send is on for `chat`: `ChatScreen.canSend`, and no send of this chat
@@ -998,6 +1045,8 @@ private struct Composer: View {
     var live: ChatLive?
     /// One more each time "+" made a chat: the field takes the keyboard.
     var focusRequests = 0
+    /// Card A2803: a dictation as the pictures draw it, with no mic.
+    var picture: DictationPicture?
 
     /// What is typed, sent and stopped for each chat (`ChatComposer`).
     @State private var composer: ChatComposer
@@ -1017,11 +1066,15 @@ private struct Composer: View {
     @Environment(\.dynamicTypeSize) private var setting
     private typealias Z = PhoneTheme.Composer
 
-    init(model: String, effort: String, live: ChatLive?, draft: (text: String, failed: Bool), focusRequests: Int = 0) {
+    init(
+        model: String, effort: String, live: ChatLive?, draft: (text: String, failed: Bool), focusRequests: Int = 0,
+        picture: DictationPicture? = nil
+    ) {
         self.model = model
         self.effort = effort
         self.live = live
         self.focusRequests = focusRequests
+        self.picture = picture
         _composer = State(initialValue: ChatComposer(chat: live?.values.chatID ?? "", text: draft.text, failed: draft.failed))
     }
 
@@ -1033,6 +1086,33 @@ private struct Composer: View {
         return !startingChat && composer.canSend(chat: chat, values: live.values)
     }
     private var factor: CGFloat { PhoneTheme.factor(setting) }
+
+    /// Card A2803: the dictation of the app.
+    private var dictation: Dictation? { live?.actions.dictation }
+
+    /// Where the dictation of the chat on screen stands: idle when none runs
+    /// for it (another chat may dictate).
+    private var dictationPhase: DictationPhase {
+        if let picture { return picture.phase }
+        guard let dictation, dictation.key == chat else { return .idle }
+        return dictation.phase
+    }
+
+    private var dictationFailure: String? {
+        picture?.failure ?? composer.dictationFailure(chat: chat)
+    }
+
+    /// Why the mic is off, or nil. The pictures show it on.
+    private var micOff: String? {
+        live.flatMap { ChatScreen.micOff(values: $0.values, actions: $0.actions) }
+    }
+
+    /// The mic: the words go into the draft of the chat on screen.
+    private func dictate() {
+        guard let live, micOff == nil else { return }
+        composer.dictationStarted(chat: chat)
+        ChatScreen.dictate(values: live.values, actions: live.actions, target: ChatComposer.dictationTarget(chat: chat, in: $composer))
+    }
 
     /// The field of the chat on screen: what is typed belongs to that chat.
     private var typed: Binding<String> {
@@ -1067,6 +1147,15 @@ private struct Composer: View {
                     .padding(.top, A.detailTop)
                     .accessibilityIdentifier("composer.error")
             }
+            if let dictationFailure {
+                Text(dictationFailure)
+                    .phoneFont(A.detailSize)
+                    .foregroundStyle(C.del)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Z.textSide)
+                    .padding(.top, A.detailTop)
+                    .accessibilityIdentifier("composer.dictateError")
+            }
             if composer.showsStopError(chat: chat) {
                 Text(ChatScreen.stopFailedLine(host: live?.values.workspace.machine.name ?? ""))
                     .phoneFont(A.detailSize)
@@ -1099,7 +1188,17 @@ private struct Composer: View {
         .onChange(of: focusRequests) { focused = true }
         // The host's efforts are those of the model the chat has now: asked again when it changes.
         .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }
-        .onChange(of: chat) { pickFailure = nil }
+        .onChange(of: chat) { old, _ in
+            pickFailure = nil
+            // Another chat on screen: done, and the words go to the chat of the tap.
+            if dictation?.key == old { dictation?.finish() }
+        }
+        // A dictation that failed says why under the text of its chat.
+        .onChange(of: dictation?.phase) { _, phase in
+            if phase == .idle, let failure = dictation?.failure { composer.dictationFailed(chat: failure.key, failure.text) }
+        }
+        // The composer gone (the terminal over it, or the way back): done.
+        .onDisappear { if dictation?.key == chat { dictation?.finish() } }
         .sheet(isPresented: $showingSettings) {
             PhoneChatSettings(choices: choices?.newChatModels ?? [], selected: $preferredModel,
                               save: { live?.actions.saveDefaultModel($0) }, done: { showingSettings = false })
@@ -1161,8 +1260,10 @@ private struct Composer: View {
         let spacing = PhoneTheme.lineSpacing(Z.textLine, size: Z.textSize, factor: factor)
         return ZStack(alignment: .topLeading) {
             if empty {
-                // Card A318: while the agent works, a message steers it.
-                Text(live?.values.running == true && live?.values.steers == true ? "Steer the agent" : "Ask for a change")
+                // Card A318: while the agent works, a message steers it. Part 28: the mic listens.
+                Text(
+                    dictationPhase == .starting || dictationPhase == .listening
+                        ? "Listening…" : live?.values.running == true && live?.values.steers == true ? "Steer the agent" : "Ask for a change")
                     .phoneFont(Z.textSize)
                     .foregroundStyle(C.placeholder)
                     .accessibilityHidden(true)
@@ -1183,7 +1284,22 @@ private struct Composer: View {
         .padding(.vertical, spacing / 2)
     }
 
-    private var controls: some View {
+    /// The menus, attach, the mic and Send; while the mic of this chat
+    /// dictates, the row of the dictation.
+    @ViewBuilder private var controls: some View {
+        if dictationPhase != .idle {
+            DictationBar(
+                phase: dictationPhase, level: { [dictation] in dictation?.level ?? 0 }, startedAt: dictation?.startedAt, picture: picture,
+                cancel: { [dictation] in dictation?.cancel() }, done: { [dictation] in dictation?.finish() }
+            )
+            .padding(.horizontal, Z.rowSide)
+            .frame(minHeight: Z.rowHeight)
+        } else {
+            row
+        }
+    }
+
+    private var row: some View {
         let send = Z.send * factor
         return HStack(spacing: 0) {
             menu(
@@ -1206,6 +1322,7 @@ private struct Composer: View {
             .buttonStyle(PhonePlainStyle())
             .accessibilityLabel("Attach")
             Spacer(minLength: 0)
+            micButton
             if let live, ChatScreen.showsStop(text, values: live.values) {
                 stopButton(send)
             } else {
@@ -1214,6 +1331,24 @@ private struct Composer: View {
         }
         .padding(.horizontal, Z.rowSide)
         .frame(minHeight: Z.rowHeight)
+    }
+
+    /// Card A2803: the mic, as the attach button, just before Send.
+    private var micButton: some View {
+        let off = micOff
+        return Button(action: dictate) {
+            Image(systemName: "mic")
+                .phoneFont(Z.attachIcon)
+                .foregroundStyle(C.mute)
+                .frame(minWidth: PhoneTheme.Metric.tap, minHeight: Z.rowHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(off != nil)
+        .opacity(off == nil ? 1 : PhoneTheme.Talks.dimmed)
+        .accessibilityLabel("Dictate")
+        .accessibilityHint(off ?? "Speak, and your words go into the text")
+        .accessibilityIdentifier("composer.dictate")
     }
 
     private func sendButton(_ side: CGFloat) -> some View {

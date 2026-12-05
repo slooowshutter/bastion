@@ -67,6 +67,71 @@ struct PhoneVoice: Equatable, Sendable, Identifiable {
     }
 }
 
+/// One choice of a slot of the voice agent (`BNVoiceChoice`), as a menu
+/// shows it: "MAI-Transcribe 2", under "OpenRouter", with "in about 0.7 s".
+struct PhoneVoiceChoice: Equatable, Sendable, Identifiable {
+    var id: String
+    var label: String
+    var group: String
+    var note: String
+
+    init(id: String, label: String, group: String, note: String) {
+        self.id = id
+        self.label = label
+        self.group = group
+        self.note = note
+    }
+
+    init(_ choice: BNVoiceChoice) {
+        self.init(id: choice.id, label: choice.label, group: choice.group, note: choice.note)
+    }
+
+    /// The note as a line of its own: "Words as you speak, …".
+    var noteLine: String { note.prefix(1).uppercased() + note.dropFirst() }
+}
+
+/// The choices of one provider, under its name.
+struct PhoneVoiceGroup: Equatable, Sendable, Identifiable {
+    var name: String
+    var choices: [PhoneVoiceChoice]
+
+    var id: String { name }
+}
+
+/// Card A2803 (CONTRACTS-28.md 1): the speech to text of the mic of the
+/// chats, as the voice agent of the ideas host holds it (`dictation`,
+/// `dictation_choices`).
+struct PhoneDictationSetting: Equatable, Sendable {
+    /// As stored: empty or unknown is the first choice.
+    var chosen: String
+    var choices: [PhoneVoiceChoice]
+
+    init(chosen: String = "", choices: [PhoneVoiceChoice] = []) {
+        self.chosen = chosen
+        self.choices = choices
+    }
+
+    init(_ agent: BNVoiceAgent) {
+        self.init(chosen: agent.dictation, choices: agent.dictationChoices.map(PhoneVoiceChoice.init))
+    }
+
+    /// The choice that the mic uses: the stored one, else the first of the menu.
+    var inUse: PhoneVoiceChoice? { choices.first { $0.id == chosen } ?? choices.first }
+
+    /// The choices under the name of their provider, in the host's order.
+    var groups: [PhoneVoiceGroup] {
+        var groups: [PhoneVoiceGroup] = []
+        for choice in choices {
+            if let index = groups.firstIndex(where: { $0.name == choice.group }) {
+                groups[index].choices.append(choice)
+            } else {
+                groups.append(PhoneVoiceGroup(name: choice.group, choices: [choice]))
+            }
+        }
+        return groups
+    }
+}
+
 extension MusicDuck {
     /// The step inside a sentence: "lower it more".
     var inLine: String { title.prefix(1).lowercased() + title.dropFirst() }
@@ -84,6 +149,10 @@ final class VoiceSettingsStore {
     private(set) var voicesList: IdeasListState = .notLoaded
     /// Why the last change was not stored; nil once one was.
     private(set) var failure: String?
+    /// Card A2803: the speech to text of the mic of the chats, from
+    /// `read_voice_agent`, and where its read stands.
+    private(set) var dictation = PhoneDictationSetting()
+    private(set) var dictationList: IdeasListState = .notLoaded
 
     @ObservationIgnored let host: IdeasHost
     @ObservationIgnored private let defaults: UserDefaults
@@ -94,6 +163,8 @@ final class VoiceSettingsStore {
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var listing = false
     @ObservationIgnored private var writes = 0
+    @ObservationIgnored private var readingAgent = false
+    @ObservationIgnored private var dictationWrites = 0
     @ObservationIgnored private let preview = VoicePreview()
 
     /// `defaults` holds the step of version 1, if any.
@@ -188,6 +259,59 @@ final class VoiceSettingsStore {
         }
     }
 
+    /// Card A2803: the dictation slot of the voice agent of the host, when it
+    /// is ready (`read_voice_agent`); the last one read stays while it is not.
+    func loadDictation() async {
+        guard !readingAgent, host.isReady() else { return }
+        readingAgent = true
+        defer { readingAgent = false }
+        if dictationList != .loaded { dictationList = .loading }
+        let before = dictationWrites
+        do {
+            let agent = try Self.agent(of: try await host.run(.readVoiceAgent(BNReadVoiceAgent())))
+            // A choice made while the read was on its way is newer than its answer.
+            guard dictationWrites == before else { return }
+            dictation = PhoneDictationSetting(agent)
+            dictationList = .loaded
+        } catch {
+            // The sheet went: the command was dropped, as when the host is not ready.
+            if Task.isCancelled {
+                if dictationList == .loading { dictationList = .notLoaded }
+                return
+            }
+            voiceLog.error("read_voice_agent failed: \(VoiceLog.cause(error), privacy: .public)")
+            dictationList = .failed(IdeasStore.reason(error, host: host.name()))
+        }
+    }
+
+    /// The owner picked the speech to text of the mic: shown at once, and
+    /// stored on the host with `set_voice_agent { dictation }`. A refusal
+    /// shows why, and the menu goes back to what it was.
+    func chooseDictation(_ id: String) {
+        guard host.isReady(), dictation.choices.contains(where: { $0.id == id }), id != dictation.inUse?.id else { return }
+        let previous = dictation
+        dictation.chosen = id
+        dictationWrites += 1
+        let mine = dictationWrites
+        Task {
+            do {
+                var set = BNSetVoiceAgent()
+                set.dictation = id
+                let agent = try Self.agent(of: try await host.run(.setVoiceAgent(set)))
+                // The last choice wins: an older answer changes nothing.
+                guard mine == dictationWrites else { return }
+                dictation = PhoneDictationSetting(agent)
+                dictationList = .loaded
+                failure = nil
+            } catch {
+                voiceLog.error("set_voice_agent failed: \(VoiceLog.cause(error), privacy: .public)")
+                guard mine == dictationWrites else { return }
+                failure = IdeasStore.reason(error, host: host.name())
+                dictation = previous
+            }
+        }
+    }
+
     /// Plays the preview of `voice`; nothing is shown when it does not play.
     func play(_ voice: PhoneVoice) {
         preview.play(voice.preview, sessionFree: !talking())
@@ -254,6 +378,14 @@ final class VoiceSettingsStore {
         let step = settings.music
         settings = answer
         if answer.music != step { musicChanged(answer.music) }
+    }
+
+    private static func agent(of result: BNCommandResult) throws -> BNVoiceAgent {
+        switch result.result {
+        case .voiceAgent(let agent)?: return agent
+        case .error(let error)?: throw IdeasError.refused(error.message)
+        default: throw IdeasError.unexpected
+        }
     }
 
     private static func settings(of result: BNCommandResult) throws -> PhoneVoiceSettings {

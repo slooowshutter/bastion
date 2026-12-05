@@ -83,6 +83,12 @@ public struct ComposerModel: Equatable, Sendable {
     public var isEnabled = true
     /// Shown in the box while it has no text.
     public var placeholder = "Ask for a change, @ for files, / for skills"
+    /// Part 28. The mic of this chat while it listens: the row is the
+    /// dictation bar. `nil`: the normal row.
+    public var dictation: ComposerDictation?
+    /// Part 28. Why the last dictation of this chat ended before its
+    /// words came, as a line under the text. `nil`: none.
+    public var dictationError: String?
 
     public init() {}
 
@@ -95,6 +101,23 @@ public struct ComposerModel: Equatable, Sendable {
     }
     /// What the effort picker shows.
     public var effortLabel: String { ModelChoices.effortName(effort) }
+}
+
+/// Part 28 (CONTRACTS-28.md 4.2). A dictation into the composer, as its
+/// owner gives it from `Dictation`.
+public struct ComposerDictation: Equatable, Sendable {
+    /// ✓ was pressed: the mic stopped and the last words are on their way.
+    public var isFinishing: Bool
+    /// The tap: the time counts from it.
+    public var startedAt: Date
+    /// The level of the mic now, from 0 to 1.
+    public var level: Float
+
+    public init(isFinishing: Bool = false, startedAt: Date, level: Float = 0) {
+        self.isFinishing = isFinishing
+        self.startedAt = startedAt
+        self.level = level
+    }
 }
 
 /// One thing of a paste that is not text.
@@ -146,10 +169,16 @@ public enum ComposerAction: Equatable, Sendable {
     /// Card A318. The Steer button of a prompt that waits (its `id`):
     /// `steer_prompt` (CONTRACTS-3.md 18.8 rule 3).
     case steerQueued(String)
-    /// The microphone. The owner of the view makes the text view the first
-    /// responder and calls `NSApp.sendAction(Selector(("startDictation:")),
-    /// to: nil, from: nil)`.
+    /// The microphone. Part 28: the owner of the view makes the text view
+    /// the first responder and starts a dictation of Bastion into this
+    /// chat (no more the dictation of macOS).
     case dictate
+    /// Part 28. ✓ of the dictation bar, Send or Return while it listens:
+    /// the mic stops and the last words come.
+    case dictateDone
+    /// Part 28. ✕ of the dictation bar, or Escape: the text goes back to
+    /// what it was at the tap.
+    case dictateCancel
 }
 
 /// The identifiers of the views of the composer: `view.identifier?.rawValue`.
@@ -175,6 +204,16 @@ public enum ComposerID {
     public static let retryModels = "composer.retryModels"
     public static let attach = "composer.attach"
     public static let dictate = "composer.dictate"
+    /// Part 28. The dictation bar: ✕, the level of the mic, the time since
+    /// the tap, ✓; after ✓ the spinner and "Transcribing…"; and the line
+    /// under the text of a dictation that ended early.
+    public static let dictateCancel = "composer.dictateCancel"
+    public static let dictateLevel = "composer.dictateLevel"
+    public static let dictateTime = "composer.dictateTime"
+    public static let dictateDone = "composer.dictateDone"
+    public static let dictateSpinner = "composer.dictateSpinner"
+    public static let dictateStatus = "composer.dictateStatus"
+    public static let dictateError = "composer.dictateError"
     public static let send = "composer.send"
     public static let stop = "composer.stop"
     /// The label "Runs on <machine>".
@@ -402,6 +441,23 @@ public enum ComposerID {
 /// UTF-8 bytes stays in the box after `.send`: the host refuses it, so the
 /// owner of the view does not send it and says why.
 ///
+/// **The mic (part 28, CONTRACTS-28.md 4.2).** While `model.dictation` is
+/// set, the row is the dictation bar: no picker, no attach, no "Runs on",
+/// no mic. From the left: ✕ (`ComposerID.dictateCancel`, as attach, the SF
+/// Symbol `xmark`; it sends `.dictateCancel`); the level of the mic
+/// (`ComposerID.dictateLevel`, bars that come in at the right, one each
+/// `dictationStep`); the time since the tap (`ComposerID.dictateTime`,
+/// "0:12", at each whole second of `now`); and in the place of send ✓
+/// (`ComposerID.dictateDone`, as send that is on, the SF Symbol
+/// `checkmark`; it sends `.dictateDone`). The level gives way first, then
+/// the time: ✕ and ✓ always stay. With `isFinishing` the level and the
+/// time give their place to a spinner (`ComposerID.dictateSpinner`) and
+/// "Transcribing…" (`ComposerID.dictateStatus`, cut with "…"), and ✓ is
+/// not enabled. While it listens Return (as it sends) is ✓ and Escape is
+/// ✕, and an empty box reads "Listening…". The owner can type meanwhile.
+/// With `model.dictationError` and no dictation, the line
+/// `ComposerID.dictateError` is under the text, in `del`.
+///
 /// **The text of the owner.** Every change of the text by the owner (a
 /// key, a paste of text, a cut, dictation) sends `.draftChanged` with the
 /// whole new text. A change by a new `model` sends nothing.
@@ -455,6 +511,13 @@ public final class ComposerView: NSView {
             guard newValue != storedModel else { return }
             let previous = storedModel
             storedModel = newValue
+            // Part 28: the level of the mic changes ten times a second; it moves the bars alone.
+            var levelAlone = newValue
+            levelAlone.dictation?.level = previous.dictation?.level ?? 0
+            if levelAlone == previous, let level = newValue.dictation?.level {
+                levelMeter?.level = level
+                return
+            }
             if newValue.draft != previous.draft, newValue.draft != textView.string {
                 setText(newValue.draft)
             }
@@ -516,6 +579,15 @@ public final class ComposerView: NSView {
     private var dictateButton: RoundButton?
     private var hostLabel: NSTextField?
     private var sendOrStop: RoundButton?
+    /// Part 28. The dictation bar's parts, while `model.dictation` is set.
+    private var dictateCancelButton: RoundButton?
+    private(set) var levelMeter: DictationMeter?
+    private var timeLabel: NSTextField?
+    private var statusSpinner: NSView?
+    private var statusLabel: NSTextField?
+    private var dictationTicker: Task<Void, Never>?
+    /// Part 28. The line under the text of a dictation that ended early.
+    private var errorLabel: NSTextField?
 
     /// What the chips, the row, send and the queue were made from last: each
     /// is made again only when its own inputs change, so a keystroke makes
@@ -534,6 +606,8 @@ public final class ComposerView: NSView {
     private enum SendInput: Equatable {
         case stop(enabled: Bool)
         case send(on: Bool)
+        /// Part 28: ✓ of the dictation bar.
+        case done(enabled: Bool)
     }
 
     private struct QueueInput: Equatable {
@@ -698,13 +772,27 @@ public final class ComposerView: NSView {
     /// key also counts with Option held, and the prompt goes the other way
     /// of "While the agent works": `.send` for "Steer", `.steer` for
     /// "Queue". While the box cannot steer, Option is as before.
+    ///
+    /// Part 28. While `model.dictation` is set, the Return that would send
+    /// sends `.dictateDone` (nothing after ✓), and Escape with no modifier
+    /// sends `.dictateCancel`: true for both.
     public func handleKey(_ event: NSEvent) -> Bool {
-        guard event.keyCode == 36 || event.keyCode == 76 else { return false }
         let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if storedModel.dictation != nil, event.keyCode == 53, held.intersection([.shift, .option, .control, .command]).isEmpty,
+            !textView.hasMarkedText()
+        {
+            onAction?(.dictateCancel)
+            return true
+        }
+        guard event.keyCode == 36 || event.keyCode == 76 else { return false }
         let otherWay = canSteer && held.contains(.option)
         guard held.intersection(otherWay ? [.shift, .control] : [.shift, .option, .control]).isEmpty else { return false }
         if settings.sendsWithCommand, !held.contains(.command) { return false }
         guard !textView.hasMarkedText() else { return false }
+        if let dictation = storedModel.dictation {
+            if !dictation.isFinishing { onAction?(.dictateDone) }
+            return true
+        }
         if isSendOn {
             sendCurrentText(otherWay: otherWay)
         }
@@ -716,6 +804,7 @@ public final class ComposerView: NSView {
     private var boxHeight: CGFloat {
         var height = 2 + Look.composerPaddingTop + CGFloat(lineCount) * lineHeight
         height += Look.controlRowTop + Look.controlRowHeight + Look.controlRowBottom
+        height += errorBlock(textWidth: textWidthForBounds)
         if !storedModel.attachments.isEmpty {
             height += Look.chipHeight + Look.chipsSpace
         }
@@ -818,6 +907,7 @@ public final class ComposerView: NSView {
         builtRow = nil
         builtSend = nil
         builtQueue = nil
+        errorLabel?.textColor = Theme.Color.del
         render()
     }
 
@@ -827,6 +917,8 @@ public final class ComposerView: NSView {
         buildChips()
         buildControls()
         buildQueue()
+        buildError()
+        countWhileDictating()
         needsLayout = true
         invalidateIntrinsicContentSize()
     }
@@ -834,7 +926,17 @@ public final class ComposerView: NSView {
     private func setText(_ value: String) {
         isRendering = true
         let attributes = textAttributes()
+        // Part 28: the words of a dictation come at the end while the owner
+        // may type: the cursor stays where he left it, in the text that did not change.
+        let previous = textView.string as NSString
+        let selection = textView.selectedRange()
         textView.textStorage?.setAttributedString(NSAttributedString(string: value, attributes: attributes))
+        if storedModel.dictation != nil {
+            let kept = (value as NSString).commonPrefix(with: previous as String, options: .literal) as NSString
+            // A cursor at the end follows the words.
+            let atEnd = NSMaxRange(selection) >= previous.length
+            textView.setSelectedRange(!atEnd && NSMaxRange(selection) <= kept.length ? selection : NSRange(location: (value as NSString).length, length: 0))
+        }
         textView.typingAttributes = attributes
         isRendering = false
         updatePlaceholder()
@@ -862,9 +964,15 @@ public final class ComposerView: NSView {
     static let queuePlaceholder = "Queue a message for when the agent is done"
     private static let defaultPlaceholder = ComposerModel().placeholder
 
+    /// Part 28. An empty box while the mic listens.
+    static let listeningPlaceholder = "Listening…"
+
     private func updatePlaceholder() {
+        // Part 28: while the mic listens the empty box says so; nothing after ✓.
         let text =
-            if storedModel.placeholder != Self.defaultPlaceholder {
+            if let dictation = storedModel.dictation {
+                dictation.isFinishing ? "" : Self.listeningPlaceholder
+            } else if storedModel.placeholder != Self.defaultPlaceholder {
                 storedModel.placeholder
             } else if canSteer {
                 settings.steersWhileWorking ? Self.steerPlaceholder : Self.queuePlaceholder
@@ -1047,12 +1155,22 @@ public final class ComposerView: NSView {
 
     /// What the row but send shows: the model without what it never reads.
     private var rowInput: ComposerModel {
+        // Part 28: the dictation bar reads its dictation alone, so the end of
+        // a turn meanwhile does not make its level again. The level moves the bars alone.
+        if var dictation = storedModel.dictation {
+            dictation.level = 0
+            var input = ComposerModel()
+            input.dictation = dictation
+            return input
+        }
         var input = storedModel
         input.draft = ""
         input.attachments = []
         input.queue = []
         input.placeholder = ""
         input.hostColorHex = ""
+        // Part 28: the line under the text is not in the row.
+        input.dictationError = nil
         return input
     }
 
@@ -1070,8 +1188,18 @@ public final class ComposerView: NSView {
         attachButton = nil
         dictateButton = nil
         hostLabel = nil
+        dictateCancelButton = nil
+        levelMeter = nil
+        timeLabel = nil
+        statusSpinner = nil
+        statusLabel = nil
 
         let enabled = storedModel.isEnabled
+
+        if let dictation = storedModel.dictation {
+            buildDictationBar(dictation)
+            return
+        }
 
         // Card A912. The web's row has no agent chip: the agent heads the
         // model's menu instead.
@@ -1104,12 +1232,23 @@ public final class ComposerView: NSView {
 
     /// Send, or stop: the one control that the text of the box changes.
     private func buildSendOrStop() {
-        let input: SendInput = showStop ? .stop(enabled: storedModel.isEnabled) : .send(on: isSendOn)
+        var input: SendInput = showStop ? .stop(enabled: storedModel.isEnabled) : .send(on: isSendOn)
+        if let dictation = storedModel.dictation { input = .done(enabled: !dictation.isFinishing) }
         guard input != builtSend else { return }
         builtSend = input
         sendOrStop?.removeFromSuperview()
         let button: RoundButton
         switch input {
+        case .done(let enabled):
+            // In the place of send, as send that is on: the one way out that keeps the words.
+            button = makeRoundButton(
+                id: ComposerID.dictateDone, symbol: "checkmark", icon: Look.sendIcon, diameter: Look.sendButton,
+                color: enabled ? Theme.Color.bg : Theme.Color.mute,
+                background: enabled ? Theme.Color.text : Look.sendOff,
+                selector: #selector(dictateDonePressed), weight: .semibold)
+            button.isEnabled = enabled
+            button.toolTip = enabled ? "Done: the words stay in the text" : nil
+            button.setAccessibilityLabel("Done dictating")
         case .stop(let enabled):
             button = makeRoundButton(
                 id: ComposerID.stop, symbol: "stop.fill", icon: Look.sendIcon, diameter: Look.sendButton,
@@ -1324,7 +1463,13 @@ public final class ComposerView: NSView {
         box.frame = NSRect(x: boxX, y: boxY, width: boxWidth, height: height)
 
         let textWidth = boxWidth - 2 * Look.composerPaddingX
-        let textBottom = 1 + Look.controlRowBottom + Look.controlRowHeight + Look.controlRowTop
+        let rowTop = 1 + Look.controlRowBottom + Look.controlRowHeight + Look.controlRowTop
+        // Part 28: the line of a dictation that ended early sits between the text and the row.
+        let errorSpace = errorBlock(textWidth: textWidth)
+        if let label = errorLabel {
+            label.frame = NSRect(x: Look.composerPaddingX, y: rowTop, width: textWidth, height: max(0, errorSpace - Look.dictationErrorTop))
+        }
+        let textBottom = rowTop + errorSpace
         let textHeight = CGFloat(lineCount) * lineHeight
         textScroll.frame = NSRect(x: Look.composerPaddingX, y: textBottom, width: textWidth, height: textHeight)
         let used = measuredTextHeight(textWidth: textWidth)
@@ -1357,6 +1502,7 @@ public final class ComposerView: NSView {
     /// on" (the web cuts it first), the account, dictate, attach, the
     /// effort; then the model gets narrower, down to "…". Send always stays.
     private func layoutControls(boxWidth: CGFloat) {
+        if storedModel.dictation != nil { return layoutDictationBar(boxWidth: boxWidth) }
         let center = 1 + Look.controlRowBottom + Look.controlRowHeight / 2
         let gap = Look.controlGap
         let hostWidth = hostLabel.map { ceil($0.fittingSize.width) + 2 } ?? 0
@@ -1439,6 +1585,15 @@ public final class ComposerView: NSView {
 
     @objc private func dictatePressed() {
         onAction?(.dictate)
+    }
+
+    @objc private func dictateCancelPressed() {
+        onAction?(.dictateCancel)
+    }
+
+    @objc private func dictateDonePressed() {
+        guard storedModel.dictation?.isFinishing == false else { return }
+        onAction?(.dictateDone)
     }
 
     @objc private func modelItemPicked(_ sender: NSMenuItem) {
@@ -1599,18 +1754,194 @@ public final class ComposerView: NSView {
         return pill
     }
 
-    private func makeRoundButton(id: String, symbol: String, icon: CGFloat, diameter: CGFloat, color: NSColor, background: NSColor?, selector: Selector) -> RoundButton {
+    private func makeRoundButton(
+        id: String, symbol: String, icon: CGFloat, diameter: CGFloat, color: NSColor, background: NSColor?, selector: Selector,
+        weight: NSFont.Weight = .regular
+    ) -> RoundButton {
         // Attach and dictate are the web's rounded squares (270); send stays round.
         let square = background == nil ? Look.iconButtonRadius : .greatestFiniteMagnitude
         let button = RoundButton(diameter: diameter, radius: min(diameter / 2, square))
         button.identifier = NSUserInterfaceItemIdentifier(id)
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: icon, weight: .regular))
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: icon, weight: weight))
         button.contentTintColor = color
         button.baseBackground = background
         button.target = self
         button.action = selector
         return button
+    }
+}
+
+// MARK: - The dictation bar (part 28)
+
+extension ComposerView {
+    /// ✕, the level and the time; after ✓ the spinner and "Transcribing…".
+    /// ✓ is made in the place of send (`buildSendOrStop`).
+    private func buildDictationBar(_ dictation: ComposerDictation) {
+        // The pickers are gone: a menu that one of them opened goes with them.
+        closeWebMenu()
+        let cancel = makeRoundButton(
+            id: ComposerID.dictateCancel, symbol: "xmark", icon: Look.attachIcon, diameter: Look.attachButton,
+            color: Theme.Color.mute, background: nil, selector: #selector(dictateCancelPressed))
+        cancel.toolTip = "Cancel: the text goes back to what it was (Esc)"
+        cancel.setAccessibilityLabel("Cancel dictation")
+        dictateCancelButton = cancel
+        addControl(cancel)
+
+        if dictation.isFinishing {
+            let side = Look.modelSpinnerSize
+            let spinner = StartSpinner(frame: NSRect(x: 0, y: 0, width: side, height: side), color: Theme.Color.soft)
+            spinner.identifier = NSUserInterfaceItemIdentifier(ComposerID.dictateSpinner)
+            statusSpinner = spinner
+            addControl(spinner)
+            let label = makeLabel(Self.transcribing, font: Theme.Font.ui(Look.controlSize), color: Theme.Color.mute, truncating: true)
+            label.identifier = NSUserInterfaceItemIdentifier(ComposerID.dictateStatus)
+            statusLabel = label
+            addControl(label)
+            return
+        }
+        let meter = DictationMeter()
+        meter.identifier = NSUserInterfaceItemIdentifier(ComposerID.dictateLevel)
+        meter.level = dictation.level
+        levelMeter = meter
+        addControl(meter)
+        let time = makeLabel(
+            Self.elapsedText(now().timeIntervalSince(dictation.startedAt)),
+            font: NSFont.monospacedDigitSystemFont(ofSize: Look.controlSize, weight: .regular), color: Theme.Color.soft)
+        time.identifier = NSUserInterfaceItemIdentifier(ComposerID.dictateTime)
+        timeLabel = time
+        addControl(time)
+    }
+
+    /// What the bar says after ✓, while the last words come.
+    static let transcribing = "Transcribing…"
+
+    /// The time since the tap, in whole seconds: "0:12", "1:05", "10:00".
+    static func elapsedText(_ interval: TimeInterval) -> String {
+        let seconds = max(0, Int(interval.rounded(.down)))
+        return "\(seconds / 60):" + String(format: "%02d", seconds % 60)
+    }
+
+    /// ✕ at the left and ✓ at the right always stay. Between them, the time
+    /// before ✓, then the level in the room that is left; the level goes
+    /// first, then the time, when the box is too narrow. After ✓: the
+    /// spinner and "Transcribing…", cut with "…".
+    private func layoutDictationBar(boxWidth: CGFloat) {
+        let center = 1 + Look.controlRowBottom + Look.controlRowHeight / 2
+        let gap = Look.dictationGap
+        var left = Look.controlRowPaddingX
+        if let cancel = dictateCancelButton {
+            cancel.frame = NSRect(x: left, y: center - Look.attachButton / 2, width: Look.attachButton, height: Look.attachButton)
+            left = cancel.frame.maxX + gap
+        }
+        var right = boxWidth - Look.controlRowPaddingX
+        if let done = sendOrStop {
+            done.frame = NSRect(x: right - done.diameter, y: center - done.diameter / 2, width: done.diameter, height: done.diameter)
+            right = done.frame.minX - gap
+        }
+        if let spinner = statusSpinner {
+            let side = spinner.frame.width
+            spinner.frame.origin = NSPoint(x: left, y: (center - side / 2).rounded())
+            let fits = spinner.frame.maxX <= right
+            if spinner.isHidden == fits { spinner.isHidden = !fits }
+            if let label = statusLabel {
+                let x = spinner.frame.maxX + Look.dictationStatusGap
+                let size = fittedSize(label)
+                let width = min(size.width + 2, max(0, right - x))
+                // A label of a few points would show only "…".
+                let shows = fits && width >= size.width / 3
+                if label.isHidden == shows { label.isHidden = !shows }
+                label.frame = NSRect(x: x, y: center - size.height / 2, width: width, height: size.height)
+            }
+        }
+        if let time = timeLabel {
+            let size = fittedSize(time)
+            let width = size.width + 2
+            let fits = right - width >= left
+            if time.isHidden == fits { time.isHidden = !fits }
+            time.frame = NSRect(x: right - width, y: center - size.height / 2, width: width, height: size.height)
+            if fits { right = time.frame.minX - gap }
+        }
+        if let meter = levelMeter {
+            let width = right - left
+            let shows = width >= Look.dictationLevelMinWidth
+            if meter.isHidden == shows { meter.isHidden = !shows }
+            meter.frame = NSRect(x: left, y: center - Look.controlRowHeight / 2, width: max(0, width), height: Look.controlRowHeight)
+        }
+    }
+
+    /// While the mic listens, the time is said again at each whole second since the tap.
+    private func countWhileDictating() {
+        guard let dictation = storedModel.dictation, !dictation.isFinishing else {
+            dictationTicker?.cancel()
+            dictationTicker = nil
+            return
+        }
+        refreshDictationTime()
+        guard dictationTicker == nil else { return }
+        dictationTicker = Task { [weak self] in
+            while !Task.isCancelled, let wait = self?.untilNextDictationSecond() {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
+                self?.refreshDictationTime()
+            }
+            if !Task.isCancelled { self?.dictationTicker = nil }
+        }
+    }
+
+    /// The time until the count grows by one. `nil`: the mic does not listen.
+    private func untilNextDictationSecond() -> TimeInterval? {
+        guard let dictation = storedModel.dictation, !dictation.isFinishing else { return nil }
+        let waited = max(0, now().timeIntervalSince(dictation.startedAt))
+        return waited.rounded(.down) + 1 - waited
+    }
+
+    /// The time says the whole seconds since the tap, at the time of `now`.
+    func refreshDictationTime() {
+        guard let label = timeLabel, let dictation = storedModel.dictation else { return }
+        let text = Self.elapsedText(now().timeIntervalSince(dictation.startedAt))
+        guard label.stringValue != text else { return }
+        label.stringValue = text
+        // "9:59" to "10:00" is wider.
+        needsLayout = true
+    }
+
+    /// The line under the text of a dictation that ended early, while the
+    /// mic does not listen again.
+    private func buildError() {
+        guard storedModel.dictation == nil, let text = storedModel.dictationError, !text.isEmpty else {
+            errorLabel?.removeFromSuperview()
+            errorLabel = nil
+            return
+        }
+        let label: NSTextField
+        if let existing = errorLabel {
+            label = existing
+        } else {
+            label = NSTextField(wrappingLabelWithString: "")
+            label.identifier = NSUserInterfaceItemIdentifier(ComposerID.dictateError)
+            label.font = Theme.Font.ui(Look.dictationErrorSize)
+            label.textColor = Theme.Color.del
+            label.isEditable = false
+            label.isSelectable = false
+            label.drawsBackground = false
+            label.isBezeled = false
+            label.maximumNumberOfLines = Look.dictationErrorMaxLines
+            label.lineBreakMode = .byWordWrapping
+            label.cell?.truncatesLastVisibleLine = true
+            box.addSubview(label)
+            errorLabel = label
+        }
+        if label.stringValue != text { label.stringValue = text }
+    }
+
+    /// The room of the line under the text, with the space above it, at
+    /// the width of the text: 0 with no line.
+    private func errorBlock(textWidth: CGFloat) -> CGFloat {
+        guard let label = errorLabel, let cell = label.cell, let font = label.font else { return 0 }
+        let line = ceil(font.ascender - font.descender + font.leading)
+        let measured = ceil(cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: textWidth, height: .greatestFiniteMagnitude)).height)
+        return Look.dictationErrorTop + min(max(line, measured), line * CGFloat(Look.dictationErrorMaxLines))
     }
 }
 

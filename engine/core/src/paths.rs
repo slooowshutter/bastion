@@ -188,6 +188,12 @@ impl Paths {
         self.state().join("voice-providers.json")
     }
 
+    /// Part 28 (CONTRACTS-28.md 1). `state/dictation.json`, mode 0600: the
+    /// speech to text of the mic of a composer. No file: the default.
+    pub fn dictation_file(&self) -> PathBuf {
+        self.state().join("dictation.json")
+    }
+
     // Part 18 (CONTRACTS-18.md 2.1).
 
     /// `state/vault.json`, mode 0600: the keys of the Vault but the

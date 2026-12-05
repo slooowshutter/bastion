@@ -1955,6 +1955,10 @@ impl Upper for Engine {
         Engine::talk(self, &caller.device_id, talk_id, input)
     }
 
+    fn dictate(&self, _caller: &Caller, id: String, input: TalkInput) -> TalkEvents {
+        Engine::dictate(self, id, input)
+    }
+
     fn connection_closed(&self, caller: &Caller) {
         self.hub_connection_closed(caller);
         // Part 7 (7.4): its presence goes with it.

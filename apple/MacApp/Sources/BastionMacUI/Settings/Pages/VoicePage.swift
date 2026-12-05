@@ -29,12 +29,23 @@ extension SettingsPage {
 /// The rows of the page for the window's search and the command bar ("Voice: Brain").
 enum VoicePageRows {
     static let ears = "voice.ears"
+    /// Part 28: the speech to text of the mic of every chat.
+    static let dictation = "voice.dictation"
     static let brain = "voice.brain"
     static let voice = "voice.voice"
     static let prompt = "voice.prompt"
-    static let note = "Talk's voice agent, on each server Mac. The providers and their keys are in the Vault."
+    static let note = "Talk's voice agent and the mic of every chat, on each server Mac. The providers and their keys are in the Vault."
+
+    /// The note of the chosen item: how fast and how dear, with its provider.
+    static func note(of id: String, in choices: [BNVoiceChoice], none: String) -> String {
+        guard let choice = choices.first(where: { $0.id == id }) else { return none }
+        return choice.note.isEmpty ? choice.group : "\(choice.group): \(choice.note)."
+    }
     static let rows = [
         SettingsPage.Row(id: ears, label: "Ears", description: "Speech to text", keywords: "stt speech to text transcription azure listen"),
+        SettingsPage.Row(
+            id: dictation, label: "Dictation", description: "The mic of every chat",
+            keywords: "dictation dictate mic microphone speech to text transcription whisper scribe"),
         SettingsPage.Row(
             id: brain, label: "Brain", description: "The model that answers",
             keywords: "model haiku sonnet opus claude codex opencode antigravity openrouter azure llm"),
@@ -346,6 +357,10 @@ private struct VoiceRows: View {
             .settingsRow(VoicePageRows.ears, model: model)
             VoiceDivider(tokens: tokens)
 
+            VoiceDictationRow(feed: feed, hostID: hostID, agent: agent, tokens: tokens)
+                .settingsRow(VoicePageRows.dictation, model: model)
+            VoiceDivider(tokens: tokens)
+
             VoiceRow(tokens: tokens, label: "Brain", description: note(of: agent.brain, in: agent.brainChoices, none: "The model that answers.")) {
                 VoiceMenu(
                     items: agent.brainChoices.map { VoiceMenu.Item(id: $0.id, label: $0.label, group: $0.group) },
@@ -379,7 +394,7 @@ private struct VoiceRows: View {
                 VoiceLine(text: "Not done: \(refused)", color: AgentsMetrics.red(tokens), tokens: tokens)
             }
             VoiceLine(
-                text: "A change applies to the next talk. English and French are both heard: the agent answers in the one you speak.",
+                text: "A change applies to the next talk or dictation. English and French are both heard: the agent answers in the one you speak.",
                 color: Color(tokens.soft), tokens: tokens
             )
             .padding(.top, NetworkMetrics.footTop - SettingsMetrics.rowSpacing)
@@ -388,8 +403,7 @@ private struct VoiceRows: View {
 
     /// The note of the chosen item: how fast and how dear, with its provider.
     private func note(of id: String, in choices: [BNVoiceChoice], none: String) -> String {
-        guard let choice = choices.first(where: { $0.id == id }) else { return none }
-        return choice.note.isEmpty ? choice.group : "\(choice.group): \(choice.note)."
+        VoicePageRows.note(of: id, in: choices, none: none)
     }
 
     private var voiceItems: [VoiceMenu.Item] {
@@ -407,6 +421,41 @@ private struct VoiceRows: View {
             return state.voices.isEmpty ? "Text to speech. Add a provider in the Vault." : "Text to speech. ▶ plays it."
         }
         return voice.note.isEmpty ? "\(voice.group). ▶ plays it." : "\(voice.group): \(voice.note). ▶ plays it."
+    }
+}
+
+/// Part 28 (CONTRACTS-28.md 1). The speech to text of the mic of every chat
+/// on this server Mac: its own slot of the voice agent, apart from the ears
+/// of Talk. The menu is the host's choices under their provider; a pick is
+/// sent at once.
+struct VoiceDictationRow: View {
+    @ObservedObject var feed: VoiceFeed
+    let hostID: String
+    let agent: BNVoiceAgent
+    let tokens: StyleTokens
+
+    /// With no provider for it in the Vault.
+    static let none = "The mic of every chat. Add Microsoft Azure or OpenRouter in the Vault."
+
+    /// The choices of the host, in its order, under their provider.
+    var items: [VoiceMenu.Item] {
+        agent.dictationChoices.map { VoiceMenu.Item(id: $0.id, label: $0.label, group: $0.group) }
+    }
+
+    /// The note of the choice ("Microsoft Azure: words as you speak, …"), or what is missing.
+    var description: String {
+        VoicePageRows.note(of: agent.dictation, in: agent.dictationChoices, none: Self.none)
+    }
+
+    /// A choice of the menu: the host keeps it, the other slots stay.
+    func pick(_ id: String) {
+        feed.setAgent(hostID) { $0.dictation = id }
+    }
+
+    var body: some View {
+        VoiceRow(tokens: tokens, label: "Dictation", description: description) {
+            VoiceMenu(items: items, value: agent.dictation, label: "Dictation", empty: "No provider", tokens: tokens) { pick($0) }
+        }
     }
 }
 

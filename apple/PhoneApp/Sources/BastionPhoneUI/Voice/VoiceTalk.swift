@@ -113,6 +113,9 @@ final class VoiceTalk {
     @ObservationIgnored private var link: TalkLink?
     @ObservationIgnored private var sound: (any VoiceSound)?
     @ObservationIgnored private var whenIdle: [@MainActor () -> Void] = []
+    /// Part 28 (CONTRACTS-28.md 4.3): a dictation holds the mic. Talk and
+    /// Resume do nothing then: one mic.
+    @ObservationIgnored var micInUse: @MainActor () -> Bool = { false }
 
     /// - `settings`: the voice settings of the host; a new store on the
     ///   host of `store` when not given.
@@ -139,8 +142,8 @@ final class VoiceTalk {
     /// The talk until now, one "Owner: …" or "Agent: …" line for each.
     var transcript: [String] { lines.map(\.spoken) }
 
-    /// Talk: a new talk. Nothing while one runs, or while the ideas host is
-    /// not ready (the button is dimmed, 7.3).
+    /// Talk: a new talk. Nothing while one runs, while the ideas host is
+    /// not ready (the button is dimmed, 7.3), or while a dictation runs.
     func start() {
         begin(talkID: BastionID.make(), title: nil)
     }
@@ -163,7 +166,7 @@ final class VoiceTalk {
     }
 
     private func begin(talkID: String, title: String?) {
-        guard phase == .idle, store.hostReady else { return }
+        guard phase == .idle, store.hostReady, !micInUse() else { return }
         number += 1
         let current = number
         self.talkID = talkID
@@ -178,7 +181,7 @@ final class VoiceTalk {
     /// The mic, then the stream of the talk until its end.
     private func run(_ current: Int, talkID: String) async {
         guard await permission() else {
-            finish(current, .failed("Bastion needs the microphone. Turn it on in Settings, Privacy, Microphone."))
+            finish(current, .failed(Self.microphoneDenied))
             return
         }
         guard current == number, phase == .connecting else { return }
@@ -262,6 +265,9 @@ final class VoiceTalk {
         whenIdle = []
         for action in waiting { action() }
     }
+
+    /// The line when the owner refused the mic, for a talk and a dictation.
+    static let microphoneDenied = "Bastion needs the microphone. Turn it on in Settings, Privacy, Microphone."
 
     /// The permission of the mic: asked once, then the answer of Settings.
     static func microphonePermission() async -> Bool {

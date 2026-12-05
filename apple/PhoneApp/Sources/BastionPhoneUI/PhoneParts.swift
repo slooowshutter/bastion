@@ -523,6 +523,14 @@ struct ChatActions: Sendable {
     var startModelChat: @MainActor @Sendable (NewChatModel) async throws -> Void = { _ in }
     var defaultModel: @MainActor @Sendable () -> NewChatModel? = { nil }
     var saveDefaultModel: @MainActor @Sendable (NewChatModel) -> Void = { _ in }
+    /// Card A2803 (CONTRACTS-28.md 4.1): the one dictation of the app, which
+    /// the mic of the composer starts. Nil: the mic only shows.
+    var dictation: Dictation? = nil
+    /// The connection of the host of the chat on screen, which hears the
+    /// words; nil when it has none.
+    var dictationHost: @MainActor @Sendable () -> Connection? = { nil }
+    /// A talk runs: the mic of the composer is off (one mic, 4.3).
+    var talking: @MainActor @Sendable () -> Bool = { false }
 
     /// Actions that do nothing: the pictures.
     static let none = ChatActions(
