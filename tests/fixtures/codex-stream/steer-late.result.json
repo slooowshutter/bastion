@@ -1,0 +1,51 @@
+{
+ "name": "steer-late",
+ "asked": "turn/steer with a wrong expectedTurnId",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "work": "/private/tmp/pw-p5rec/steer-late",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 7.336,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 39,
+ "kinds": {
+  "error response": 1,
+  "notification account/rateLimits/updated": 1,
+  "notification item/agentMessage/delta": 1,
+  "notification item/completed": 2,
+  "notification item/started": 2,
+  "notification mcpServer/startupStatus/updated": 22,
+  "notification remoteControl/status/changed": 1,
+  "notification thread/started": 1,
+  "notification thread/status/changed": 2,
+  "notification thread/tokenUsage/updated": 1,
+  "notification turn/completed": 1,
+  "notification turn/started": 1,
+  "response": 3
+ },
+ "saved": {
+  "thread": "01a245a0-c964-7071-8408-7ec50b232d2b",
+  "turn": "01a245a0-cabc-75d2-8314-257d0673d641"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 7.337
+}

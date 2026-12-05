@@ -63,7 +63,6 @@ enum SidebarMetrics {
     static let iconBox: CGFloat = 20
     static let glyph: CGFloat = 16
     static let linesSize: CGFloat = 11.5
-    static let linesGap: CGFloat = 6
     /// Ours: the step of a workspace that sets up or failed, as the old list has it (`Theme.List.detailSize`), on a
     /// second line under the name: the row 16 higher.
     static let detailSize: CGFloat = 12

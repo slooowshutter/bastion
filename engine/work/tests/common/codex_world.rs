@@ -368,6 +368,7 @@ impl CodexWorld {
     pub async fn send(&self, chat_id: &str, text: &str) -> String {
         let prompt_id = new_id();
         let send = Body::SendPrompt(pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: prompt_id.clone(),
             blocks: vec![pb::PromptBlock {

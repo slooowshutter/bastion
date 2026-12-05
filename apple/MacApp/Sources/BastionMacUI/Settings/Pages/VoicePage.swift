@@ -35,7 +35,9 @@ enum VoicePageRows {
     static let note = "Talk's voice agent, on each server Mac. The providers and their keys are in the Vault."
     static let rows = [
         SettingsPage.Row(id: ears, label: "Ears", description: "Speech to text", keywords: "stt speech to text transcription azure listen"),
-        SettingsPage.Row(id: brain, label: "Brain", description: "The model that answers", keywords: "model haiku sonnet opus claude openrouter azure llm"),
+        SettingsPage.Row(
+            id: brain, label: "Brain", description: "The model that answers",
+            keywords: "model haiku sonnet opus claude codex opencode antigravity openrouter azure llm"),
         SettingsPage.Row(id: voice, label: "Voice", description: "Text to speech", keywords: "tts text to speech voice mai iris gemini elevenlabs preview"),
         SettingsPage.Row(id: prompt, label: "System prompt", description: "Who the agent is and how it talks", keywords: "prompt instructions persona"),
     ]
@@ -410,10 +412,31 @@ private struct VoiceRows: View {
 
 /// A menu of items under the heading of their provider, drawn as `MenuField`.
 struct VoiceMenu: View {
-    struct Item: Hashable {
+    nonisolated struct Item: Hashable, Sendable {
         let id: String
         let label: String
         let group: String
+    }
+
+    nonisolated struct GroupSection: Equatable, Sendable {
+        let group: String
+        let items: [Item]
+        let asSubmenu: Bool
+    }
+
+    nonisolated static let submenuThreshold = 12
+
+    nonisolated static func sections(from items: [Item]) -> [GroupSection] {
+        var groups: [String] = []
+        var grouped: [String: [Item]] = [:]
+        for item in items {
+            if grouped[item.group] == nil { groups.append(item.group) }
+            grouped[item.group, default: []].append(item)
+        }
+        return groups.map { group in
+            let groupItems = grouped[group] ?? []
+            return GroupSection(group: group, items: groupItems, asSubmenu: groupItems.count > submenuThreshold)
+        }
     }
 
     let items: [Item]
@@ -425,16 +448,23 @@ struct VoiceMenu: View {
 
     var body: some View {
         let chosen = items.first { $0.id == value }?.label ?? (items.isEmpty ? empty : value)
-        var groups: [String] = []
-        for item in items where !groups.contains(item.group) { groups.append(item.group) }
+        let sections = Self.sections(from: items)
         return Menu {
-            ForEach(groups, id: \.self) { group in
-                Section(group) {
-                    ForEach(items.filter { $0.group == group }, id: \.id) { item in
-                        Button {
-                            onChange(item.id)
-                        } label: {
-                            if item.id == value { Label(item.label, systemImage: "checkmark") } else { Text(item.label) }
+            ForEach(sections, id: \.group) { section in
+                if section.asSubmenu {
+                    let hasChosen = section.items.contains { $0.id == value }
+                    Menu {
+                        ForEach(section.items, id: \.id) { item in
+                            menuItemButton(item)
+                        }
+                    } label: {
+                        let title = "\(section.group) (\(section.items.count))"
+                        if hasChosen { Label(title, systemImage: "checkmark") } else { Text(title) }
+                    }
+                } else {
+                    Section(section.group) {
+                        ForEach(section.items, id: \.id) { item in
+                            menuItemButton(item)
                         }
                     }
                 }
@@ -462,6 +492,14 @@ struct VoiceMenu: View {
         .disabled(items.isEmpty)
         .opacity(items.isEmpty ? SettingsMetrics.offAlpha : 1)
         .accessibilityLabel("\(label): \(chosen)")
+    }
+
+    @ViewBuilder private func menuItemButton(_ item: Item) -> some View {
+        Button {
+            onChange(item.id)
+        } label: {
+            if item.id == value { Label(item.label, systemImage: "checkmark") } else { Text(item.label) }
+        }
     }
 }
 

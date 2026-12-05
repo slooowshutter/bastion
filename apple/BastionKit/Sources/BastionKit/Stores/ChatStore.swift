@@ -275,6 +275,14 @@ public enum ChatStore {
         }
     }
 
+    /// Card A318. The answer of `steer_prompt`: a prompt that is no longer
+    /// `ACCEPTED` leaves the queue; an `ACCEPTED` one stays, as the host
+    /// still holds it there (CONTRACTS-3.md 18.4 rule 2).
+    public static func steered(_ state: inout ChatState, _ status: BNPromptStatus) {
+        guard status.state != .accepted else { return }
+        state.queue.removeAll { $0.id == status.promptID && $0.state == .accepted }
+    }
+
     /// `send_prompt` failed: the prompt leaves the queue. The caller still
     /// has the text and shows the error.
     public static func sendFailed(_ state: inout ChatState, promptID: String) {
@@ -577,8 +585,8 @@ public enum ChatStore {
     }
 }
 
-/// One chat for a view: the state, and the two calls that change it from
-/// this side. The app passes what the connection tells to `receive`: each
+/// One chat for a view: the state, and the calls that change it from this
+/// side. The app passes what the connection tells to `receive`: each
 /// event of `chatEvents`, and each message of the `host` stream.
 @MainActor
 @Observable
@@ -629,14 +637,22 @@ public final class ChatModel {
     /// Sends a prompt. It is in the queue at once, as `sending`. An error
     /// takes it out again and is thrown: the caller keeps the text.
     /// Card A1201: the caller may give the `prompt_id` (it times the prompt).
-    public func send(_ blocks: [BNPromptBlock], promptID: String = BastionID.make()) async throws {
+    /// Card A318: `steer`, as `Connection.sendPrompt` takes it.
+    public func send(_ blocks: [BNPromptBlock], promptID: String = BastionID.make(), steer: Bool = false) async throws {
         ChatStore.sending(&state, promptID: promptID, blocks: blocks)
         do {
-            ChatStore.sent(&state, try await connection.sendPrompt(blocks, to: chatID, promptID: promptID))
+            ChatStore.sent(&state, try await connection.sendPrompt(blocks, to: chatID, promptID: promptID, steer: steer))
         } catch {
             ChatStore.sendFailed(&state, promptID: promptID)
             throw error
         }
+    }
+
+    /// Card A318. Gives a prompt of the queue to the turn that runs
+    /// (`steer_prompt`), and folds the answer (`ChatStore.steered`). An
+    /// error is thrown, and the prompt stays where it is.
+    public func steer(promptID: String) async throws {
+        ChatStore.steered(&state, try await connection.steerPrompt(promptID, in: chatID))
     }
 
     /// Reads one page of older events and puts it before the rows. It does

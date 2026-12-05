@@ -169,7 +169,8 @@ async fn fix_agents_engine_an_old_claude_chat_gets_model_list() {
         .set_chat_capabilities(&chat.chat_id, &old)
         .expect("stored");
     c.w.restart(true).await;
-    let six = ["images", "model_list", "effort", "deny_message", "account", "limits"];
+    // And `steer` (CONTRACTS-3.md 18.3), which an old chat gets the same way.
+    let six = ["images", "model_list", "effort", "deny_message", "account", "limits", "steer"];
     assert_eq!(c.listed(&chat.chat_id).capabilities, six);
     let stored = c.w.store.lock().expect("the store").chat_capabilities(&chat.chat_id).expect("read");
     assert_eq!(stored, six);

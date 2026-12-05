@@ -490,8 +490,9 @@ fn resolved(events: &[pb::AgentEvent]) -> Vec<pb::ApprovalResolved> {
 /// The engine's question, its answer, a nested run and the end of the
 /// process, through the decoder of `kind`, whose version grew by one.
 fn reads_the_notes(kind: AgentKind) {
-    // Codex grew once more for `api_retry` (to-do 24).
-    let version = if kind == AgentKind::Codex { 3 } else { 2 };
+    // Codex grew once more for `api_retry` (to-do 24), and for the note
+    // `steer` (CONTRACTS-3.md 18.5).
+    let version = if kind == AgentKind::Codex { 4 } else { 2 };
     assert_eq!(decoder_version(kind), version, "{kind:?}");
     let mut live = Live::in_a_turn(kind);
     let state: Value = serde_json::from_str(&live.decoder.state()).expect("the state");

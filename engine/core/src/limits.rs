@@ -1055,6 +1055,10 @@ pub const VOICE_PIECE_BYTES: usize = 3_200;
 /// The wait for Azure Speech to open the ears or to start a sentence.
 pub const VOICE_AZURE_WAIT: Duration = Duration::from_secs(10);
 
+/// How long a voice brain process (Codex or ACP) may take to finish its
+/// handshake at talk start, or for an ACP model list probe.
+pub const VOICE_BRAIN_START_WAIT: Duration = Duration::from_secs(15);
+
 /// The ears are opened again this many times in a part before it is lost.
 pub const VOICE_EARS_REOPENS: u32 = 20;
 
