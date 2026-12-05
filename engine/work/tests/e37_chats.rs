@@ -260,7 +260,7 @@ impl World {
         let project = self.open(&main).await;
         let create = Body::CreateWorkspace(pb::CreateWorkspace {
             project_id: project.project_id,
-            start: None,
+            ..Default::default()
         });
         let Ok(Outcome::Workspace(created)) = self.run(create).await else {
             panic!("create_workspace");

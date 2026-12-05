@@ -134,6 +134,8 @@ impl HostNumbers {
             snapshot.pair_offer = None;
             snapshot.workspaces.iter_mut().for_each(old_workspace);
             snapshot.workspace_progress.clear();
+            // CONTRACTS-2.md 6.8: the groups are of protocol 2.
+            snapshot.workspace_groups.clear();
             snapshot.organizations.iter_mut().for_each(old_organization);
             snapshot.chats.iter_mut().for_each(old_chat);
         }
@@ -149,7 +151,12 @@ impl HostNumbers {
         }
         if matches!(
             event,
-            Event::PairOfferUpserted(_) | Event::PairOfferEnded(_) | Event::CommandSteps(_) | Event::WorkspaceProgressUpserted(_)
+            Event::PairOfferUpserted(_)
+                | Event::PairOfferEnded(_)
+                | Event::CommandSteps(_)
+                | Event::WorkspaceProgressUpserted(_)
+                | Event::WorkspaceGroupUpserted(_)
+                | Event::WorkspaceGroupRemoved(_)
         ) {
             return None;
         }
@@ -272,6 +279,8 @@ fn old_workspace(workspace: &mut pb::Workspace) {
     workspace.move_id.clear();
     // CONTRACTS-2.md 6.7: the title is of protocol 2.
     workspace.title.clear();
+    // CONTRACTS-2.md 6.8: so is the group.
+    workspace.group_id.clear();
 }
 
 /// To-do 23 (CONTRACTS-6.md 9.4): version 1 knows no continue at a reset.

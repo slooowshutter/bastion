@@ -166,7 +166,7 @@ impl Engine {
         let events = self.registry().subscribe_host().events;
         let create = pb::CreateWorkspace {
             project_id: project.project_id.clone(),
-            start: None,
+            ..Default::default()
         };
         let workspace = match self.create_workspace(create).await {
             Ok(workspace) => workspace,

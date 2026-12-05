@@ -102,6 +102,9 @@ public enum Limits {
     /// The title of a workspace, in characters (`WORKSPACE_TITLE_MAX` of
     /// CONTRACTS-2.md section 10).
     public static let workspaceTitleMax = 60
+    /// The name of a group of workspaces, and its glyph and its color, in characters (`WORKSPACE_GROUP_NAME_MAX` of
+    /// CONTRACTS-2.md section 10).
+    public static let workspaceGroupNameMax = 40
     /// The body of a pull request, in bytes (64 KiB, `PR_BODY_MAX_BYTES` of
     /// CONTRACTS-6.md section 14).
     public static let prBodyMaxBytes = 65_536

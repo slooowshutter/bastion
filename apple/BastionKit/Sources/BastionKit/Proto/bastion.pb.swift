@@ -4306,6 +4306,14 @@ public nonisolated struct BNHostSnapshot: @unchecked Sendable {
     set {_uniqueStorage()._workspaceProgress = newValue}
   }
 
+  /// CONTRACTS-2.md 6.8 (5 Dec 2026): the owner's groups of workspaces, in
+  /// the order of `position`. Empty on a connection of protocol 1. 22 to 29
+  /// are held by parts of other workspaces.
+  public var workspaceGroups: [BNWorkspaceGroup] {
+    get {_storage._workspaceGroups}
+    set {_uniqueStorage()._workspaceGroups = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -4540,6 +4548,25 @@ public nonisolated struct BNHostEvent: @unchecked Sendable {
     set {_uniqueStorage()._event = .workspaceProgressUpserted(newValue)}
   }
 
+  /// CONTRACTS-2.md 6.8 (5 Dec 2026): a group of workspaces was made or
+  /// changed, or it was removed. Never sent on a connection of protocol 1.
+  /// 34 to 39 are held by parts of other workspaces.
+  public var workspaceGroupUpserted: BNWorkspaceGroup {
+    get {
+      if case .workspaceGroupUpserted(let v)? = _storage._event {return v}
+      return BNWorkspaceGroup()
+    }
+    set {_uniqueStorage()._event = .workspaceGroupUpserted(newValue)}
+  }
+
+  public var workspaceGroupRemoved: BNRemoved {
+    get {
+      if case .workspaceGroupRemoved(let v)? = _storage._event {return v}
+      return BNRemoved()
+    }
+    set {_uniqueStorage()._event = .workspaceGroupRemoved(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Event: Equatable, Sendable {
@@ -4581,6 +4608,11 @@ public nonisolated struct BNHostEvent: @unchecked Sendable {
     /// Part 17 (CONTRACTS-17.md 7.6): where a workspace is. Never sent on a
     /// connection of protocol 1.
     case workspaceProgressUpserted(BNWorkspaceProgress)
+    /// CONTRACTS-2.md 6.8 (5 Dec 2026): a group of workspaces was made or
+    /// changed, or it was removed. Never sent on a connection of protocol 1.
+    /// 34 to 39 are held by parts of other workspaces.
+    case workspaceGroupUpserted(BNWorkspaceGroup)
+    case workspaceGroupRemoved(BNRemoved)
 
   }
 
@@ -5866,6 +5898,42 @@ public nonisolated struct BNCommand: Sendable {
     set {body = .renameWorkspace(newValue)}
   }
 
+  /// CONTRACTS-2.md 6.8 (5 Dec 2026): the owner's groups of workspaces.
+  /// Protocol 2 only. `upsert_workspace_group` answers `workspace_group`;
+  /// `remove_workspace_group` and `reorder_workspace_groups` answer `done`;
+  /// `set_workspace_group` answers `workspace`.
+  public var upsertWorkspaceGroup: BNUpsertWorkspaceGroup {
+    get {
+      if case .upsertWorkspaceGroup(let v)? = body {return v}
+      return BNUpsertWorkspaceGroup()
+    }
+    set {body = .upsertWorkspaceGroup(newValue)}
+  }
+
+  public var removeWorkspaceGroup: BNRemoveWorkspaceGroup {
+    get {
+      if case .removeWorkspaceGroup(let v)? = body {return v}
+      return BNRemoveWorkspaceGroup()
+    }
+    set {body = .removeWorkspaceGroup(newValue)}
+  }
+
+  public var reorderWorkspaceGroups: BNReorderWorkspaceGroups {
+    get {
+      if case .reorderWorkspaceGroups(let v)? = body {return v}
+      return BNReorderWorkspaceGroups()
+    }
+    set {body = .reorderWorkspaceGroups(newValue)}
+  }
+
+  public var setWorkspaceGroup: BNSetWorkspaceGroup {
+    get {
+      if case .setWorkspaceGroup(let v)? = body {return v}
+      return BNSetWorkspaceGroup()
+    }
+    set {body = .setWorkspaceGroup(newValue)}
+  }
+
   /// Part 20 (CONTRACTS-8.md section 20): the speed between the host and
   /// each device of its tailnet. Protocol 2 only. 200 to 204 are part 20's.
   /// `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
@@ -6135,6 +6203,14 @@ public nonisolated struct BNCommand: Sendable {
     /// CONTRACTS-2.md 6.7 (2 Dec 2026): the owner's title of a workspace.
     /// Protocol 2 only. Answers `workspace`.
     case renameWorkspace(BNRenameWorkspace)
+    /// CONTRACTS-2.md 6.8 (5 Dec 2026): the owner's groups of workspaces.
+    /// Protocol 2 only. `upsert_workspace_group` answers `workspace_group`;
+    /// `remove_workspace_group` and `reorder_workspace_groups` answer `done`;
+    /// `set_workspace_group` answers `workspace`.
+    case upsertWorkspaceGroup(BNUpsertWorkspaceGroup)
+    case removeWorkspaceGroup(BNRemoveWorkspaceGroup)
+    case reorderWorkspaceGroups(BNReorderWorkspaceGroups)
+    case setWorkspaceGroup(BNSetWorkspaceGroup)
     /// Part 20 (CONTRACTS-8.md section 20): the speed between the host and
     /// each device of its tailnet. Protocol 2 only. 200 to 204 are part 20's.
     /// `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
@@ -6206,7 +6282,8 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .terminals(newValue)}
   }
 
-  /// For close_terminal, remove_project and discard_workspace.
+  /// For close_terminal, remove_project and discard_workspace, and from
+  /// CONTRACTS-2.md 6.8 remove_workspace_group and reorder_workspace_groups.
   public var done: BNDone {
     get {
       if case .done(let v)? = _storage._result {return v}
@@ -6242,7 +6319,8 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .repos(newValue)}
   }
 
-  /// For create_workspace, retry_workspace, copy_again and rename_workspace.
+  /// For create_workspace, retry_workspace, copy_again, rename_workspace and
+  /// set_workspace_group.
   public var workspace: BNWorkspace {
     get {
       if case .workspace(let v)? = _storage._result {return v}
@@ -6888,6 +6966,16 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .voicePreview(newValue)}
   }
 
+  /// CONTRACTS-2.md 6.8: for upsert_workspace_group. 160 to 169 are held by
+  /// parts of other workspaces.
+  public var workspaceGroup: BNWorkspaceGroup {
+    get {
+      if case .workspaceGroup(let v)? = _storage._result {return v}
+      return BNWorkspaceGroup()
+    }
+    set {_uniqueStorage()._result = .workspaceGroup(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Result: Equatable, Sendable {
@@ -6896,7 +6984,8 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     case terminal(BNTerminalInfo)
     /// For list_terminals.
     case terminals(BNTerminalList)
-    /// For close_terminal, remove_project and discard_workspace.
+    /// For close_terminal, remove_project and discard_workspace, and from
+    /// CONTRACTS-2.md 6.8 remove_workspace_group and reorder_workspace_groups.
     case done(BNDone)
     /// For list_folder.
     case folder(BNFolderList)
@@ -6904,7 +6993,8 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     case project(BNProject)
     /// For list_repos.
     case repos(BNRepoList)
-    /// For create_workspace, retry_workspace, copy_again and rename_workspace.
+    /// For create_workspace, retry_workspace, copy_again, rename_workspace and
+    /// set_workspace_group.
     case workspace(BNWorkspace)
     /// For create_organization and update_organization.
     case organization(BNOrganization)
@@ -7039,6 +7129,9 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     case voiceProviders(BNVoiceProviders)
     /// For preview_voice.
     case voicePreview(BNVoicePreview)
+    /// CONTRACTS-2.md 6.8: for upsert_workspace_group. 160 to 169 are held by
+    /// parts of other workspaces.
+    case workspaceGroup(BNWorkspaceGroup)
 
   }
 
@@ -7720,6 +7813,15 @@ public nonisolated struct BNWorkspace: @unchecked Sendable {
     set {_uniqueStorage()._title = newValue}
   }
 
+  /// CONTRACTS-2.md 6.8 (5 Dec 2026): the owner's group of the workspace, a
+  /// `WorkspaceGroup.group_id`. Empty: no group. A client shows a workspace
+  /// whose group it does not know as in no group. Not sent on a connection
+  /// of protocol 1.
+  public var groupID: String {
+    get {_storage._groupID}
+    set {_uniqueStorage()._groupID = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -7775,6 +7877,10 @@ public nonisolated struct BNCreateWorkspace: Sendable {
     }
     set {start = .existingBranch(newValue)}
   }
+
+  /// CONTRACTS-2.md 6.8 (5 Dec 2026): the workspace is made in this group.
+  /// Empty: in no group.
+  public var groupID: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -9960,6 +10066,107 @@ public nonisolated struct BNRenameWorkspace: Sendable {
   public var workspaceID: String = String()
 
   public var title: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// CONTRACTS-2.md 6.8 (5 Dec 2026). A group of workspaces of the owner's, by
+/// theme ("UI", "Voice", "Engine"), across every project and organization of
+/// the host. A workspace is in one group or in none.
+public nonisolated struct BNWorkspaceGroup: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// UUID v4, lower case, made by the client.
+  public var groupID: String = String()
+
+  /// Trimmed, not empty, at most WORKSPACE_GROUP_NAME_MAX characters, no
+  /// control character. Two groups may have the same name.
+  public var name: String = String()
+
+  /// The client's name of its icon, for example the SF Symbol "cpu". Empty:
+  /// the client's own. At most WORKSPACE_GROUP_NAME_MAX characters, no
+  /// control character; the host keeps it as it is.
+  public var glyph: String = String()
+
+  /// The client's name of its color, for example "#64B886". Empty: the
+  /// client's own. The same rule as `glyph`.
+  public var color: String = String()
+
+  /// Its place among the groups, from 0. The host sets it: a new group is
+  /// last, and `reorder_workspace_groups` gives each its place.
+  public var position: UInt32 = 0
+
+  public var createdMs: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Makes a group with the ID of the client, last, or changes the name, the
+/// glyph and the color of the group with that ID. `position` and
+/// `created_ms` of `group` are not read.
+public nonisolated struct BNUpsertWorkspaceGroup: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var group: BNWorkspaceGroup {
+    get {_group ?? BNWorkspaceGroup()}
+    set {_group = newValue}
+  }
+  /// Returns true if `group` has been explicitly set.
+  public var hasGroup: Bool {self._group != nil}
+  /// Clears the value of `group`. Subsequent reads from it will return its default value.
+  public mutating func clearGroup() {self._group = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _group: BNWorkspaceGroup? = nil
+}
+
+/// Removes a group. Its workspaces are in no group from then on.
+public nonisolated struct BNRemoveWorkspaceGroup: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var groupID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// The new order of the groups: every group of the host, each once.
+public nonisolated struct BNReorderWorkspaceGroups: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var groupIds: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Puts a workspace in a group, or in none.
+public nonisolated struct BNSetWorkspaceGroup: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  /// Empty: no group.
+  public var groupID: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -17419,7 +17626,7 @@ nonisolated extension BNStreamError: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension BNHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HostSnapshot"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}terminals\0\u{1}organizations\0\u{3}git_logins\0\u{1}projects\0\u{1}workspaces\0\u{1}chats\0\u{1}ports\0\u{1}agents\0\u{3}mcp_servers\0\u{1}subagents\0\u{1}devices\0\u{4}\u{9}pair_offer\0\u{3}workspace_progress\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}terminals\0\u{1}organizations\0\u{3}git_logins\0\u{1}projects\0\u{1}workspaces\0\u{1}chats\0\u{1}ports\0\u{1}agents\0\u{3}mcp_servers\0\u{1}subagents\0\u{1}devices\0\u{4}\u{9}pair_offer\0\u{3}workspace_progress\0\u{4}\u{9}workspace_groups\0")
 
   fileprivate class _StorageClass {
     var _terminals: [BNTerminalInfo] = []
@@ -17435,6 +17642,7 @@ nonisolated extension BNHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
     var _devices: [BNDeviceTool] = []
     var _pairOffer: BNPairOfferInfo? = nil
     var _workspaceProgress: [BNWorkspaceProgress] = []
+    var _workspaceGroups: [BNWorkspaceGroup] = []
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -17458,6 +17666,7 @@ nonisolated extension BNHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
       _devices = source._devices
       _pairOffer = source._pairOffer
       _workspaceProgress = source._workspaceProgress
+      _workspaceGroups = source._workspaceGroups
     }
   }
 
@@ -17489,6 +17698,7 @@ nonisolated extension BNHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
         case 11: try { try decoder.decodeRepeatedMessageField(value: &_storage._devices) }()
         case 20: try { try decoder.decodeSingularMessageField(value: &_storage._pairOffer) }()
         case 21: try { try decoder.decodeRepeatedMessageField(value: &_storage._workspaceProgress) }()
+        case 30: try { try decoder.decodeRepeatedMessageField(value: &_storage._workspaceGroups) }()
         default: break
         }
       }
@@ -17540,6 +17750,9 @@ nonisolated extension BNHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
       if !_storage._workspaceProgress.isEmpty {
         try visitor.visitRepeatedMessageField(value: _storage._workspaceProgress, fieldNumber: 21)
       }
+      if !_storage._workspaceGroups.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._workspaceGroups, fieldNumber: 30)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -17562,6 +17775,7 @@ nonisolated extension BNHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
         if _storage._devices != rhs_storage._devices {return false}
         if _storage._pairOffer != rhs_storage._pairOffer {return false}
         if _storage._workspaceProgress != rhs_storage._workspaceProgress {return false}
+        if _storage._workspaceGroups != rhs_storage._workspaceGroups {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -17573,7 +17787,7 @@ nonisolated extension BNHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
 
 nonisolated extension BNHostEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HostEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}seq\0\u{3}terminal_upserted\0\u{3}terminal_removed\0\u{3}organization_upserted\0\u{3}git_login_upserted\0\u{3}project_upserted\0\u{3}project_removed\0\u{3}workspace_upserted\0\u{3}workspace_removed\0\u{3}chat_upserted\0\u{3}chat_removed\0\u{3}workspace_ports\0\u{3}agent_upserted\0\u{3}agent_removed\0\u{3}mcp_server_upserted\0\u{3}mcp_server_removed\0\u{3}subagent_upserted\0\u{3}subagent_removed\0\u{3}device_upserted\0\u{3}device_removed\0\u{3}tools_changed\0\u{4}\u{8}pair_offer_upserted\0\u{3}pair_offer_ended\0\u{3}command_steps\0\u{3}workspace_progress_upserted\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}seq\0\u{3}terminal_upserted\0\u{3}terminal_removed\0\u{3}organization_upserted\0\u{3}git_login_upserted\0\u{3}project_upserted\0\u{3}project_removed\0\u{3}workspace_upserted\0\u{3}workspace_removed\0\u{3}chat_upserted\0\u{3}chat_removed\0\u{3}workspace_ports\0\u{3}agent_upserted\0\u{3}agent_removed\0\u{3}mcp_server_upserted\0\u{3}mcp_server_removed\0\u{3}subagent_upserted\0\u{3}subagent_removed\0\u{3}device_upserted\0\u{3}device_removed\0\u{3}tools_changed\0\u{4}\u{8}pair_offer_upserted\0\u{3}pair_offer_ended\0\u{3}command_steps\0\u{3}workspace_progress_upserted\0\u{4}\u{7}workspace_group_upserted\0\u{3}workspace_group_removed\0")
 
   fileprivate class _StorageClass {
     var _handle: UInt32 = 0
@@ -17924,6 +18138,32 @@ nonisolated extension BNHostEvent: SwiftProtobuf.Message, SwiftProtobuf._Message
             _storage._event = .workspaceProgressUpserted(v)
           }
         }()
+        case 40: try {
+          var v: BNWorkspaceGroup?
+          var hadOneofValue = false
+          if let current = _storage._event {
+            hadOneofValue = true
+            if case .workspaceGroupUpserted(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._event = .workspaceGroupUpserted(v)
+          }
+        }()
+        case 41: try {
+          var v: BNRemoved?
+          var hadOneofValue = false
+          if let current = _storage._event {
+            hadOneofValue = true
+            if case .workspaceGroupRemoved(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._event = .workspaceGroupRemoved(v)
+          }
+        }()
         default: break
         }
       }
@@ -18038,6 +18278,14 @@ nonisolated extension BNHostEvent: SwiftProtobuf.Message, SwiftProtobuf._Message
       case .workspaceProgressUpserted?: try {
         guard case .workspaceProgressUpserted(let v)? = _storage._event else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 33)
+      }()
+      case .workspaceGroupUpserted?: try {
+        guard case .workspaceGroupUpserted(let v)? = _storage._event else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 40)
+      }()
+      case .workspaceGroupRemoved?: try {
+        guard case .workspaceGroupRemoved(let v)? = _storage._event else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 41)
       }()
       case nil: break
       }
@@ -18341,7 +18589,7 @@ nonisolated extension BNExitStatus: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Command"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0\u{4}\u{1f}answer_test_item\0\u{4}\u{a}list_vault\0\u{3}set_vault_key\0\u{3}remove_vault_key\0\u{3}begin_x_login\0\u{3}finish_x_login\0\u{3}sign_out_x\0\u{3}read_x_account\0\u{3}sync_x\0\u{3}list_x_posts\0\u{3}read_x_media\0\u{3}start_build\0\u{3}list_asks\0\u{4}\u{9}read_machine_health\0\u{3}set_keep_awake\0\u{3}restart_machine\0\u{3}cancel_restart\0\u{4}\u{2}rename_workspace\0\u{4}\u{5}read_tailnet\0\u{3}test_link\0\u{4}\u{9}read_access\0\u{4}\u{14}read_voice_agent\0\u{3}set_voice_agent\0\u{3}list_voice_providers\0\u{3}set_voice_provider\0\u{3}remove_voice_provider\0\u{3}preview_voice\0\u{4}#mark_x_post\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0\u{4}\u{1f}answer_test_item\0\u{4}\u{a}list_vault\0\u{3}set_vault_key\0\u{3}remove_vault_key\0\u{3}begin_x_login\0\u{3}finish_x_login\0\u{3}sign_out_x\0\u{3}read_x_account\0\u{3}sync_x\0\u{3}list_x_posts\0\u{3}read_x_media\0\u{3}start_build\0\u{3}list_asks\0\u{4}\u{9}read_machine_health\0\u{3}set_keep_awake\0\u{3}restart_machine\0\u{3}cancel_restart\0\u{4}\u{2}rename_workspace\0\u{3}upsert_workspace_group\0\u{3}remove_workspace_group\0\u{3}reorder_workspace_groups\0\u{3}set_workspace_group\0\u{3}read_tailnet\0\u{3}test_link\0\u{4}\u{9}read_access\0\u{4}\u{14}read_voice_agent\0\u{3}set_voice_agent\0\u{3}list_voice_providers\0\u{3}set_voice_provider\0\u{3}remove_voice_provider\0\u{3}preview_voice\0\u{4}#mark_x_post\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -20079,6 +20327,58 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .renameWorkspace(v)
         }
       }()
+      case 196: try {
+        var v: BNUpsertWorkspaceGroup?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .upsertWorkspaceGroup(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .upsertWorkspaceGroup(v)
+        }
+      }()
+      case 197: try {
+        var v: BNRemoveWorkspaceGroup?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .removeWorkspaceGroup(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .removeWorkspaceGroup(v)
+        }
+      }()
+      case 198: try {
+        var v: BNReorderWorkspaceGroups?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .reorderWorkspaceGroups(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .reorderWorkspaceGroups(v)
+        }
+      }()
+      case 199: try {
+        var v: BNSetWorkspaceGroup?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .setWorkspaceGroup(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .setWorkspaceGroup(v)
+        }
+      }()
       case 200: try {
         var v: BNReadTailnet?
         var hadOneofValue = false
@@ -20755,6 +21055,22 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       guard case .renameWorkspace(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 195)
     }()
+    case .upsertWorkspaceGroup?: try {
+      guard case .upsertWorkspaceGroup(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 196)
+    }()
+    case .removeWorkspaceGroup?: try {
+      guard case .removeWorkspaceGroup(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 197)
+    }()
+    case .reorderWorkspaceGroups?: try {
+      guard case .reorderWorkspaceGroups(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 198)
+    }()
+    case .setWorkspaceGroup?: try {
+      guard case .setWorkspaceGroup(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 199)
+    }()
     case .readTailnet?: try {
       guard case .readTailnet(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 200)
@@ -20810,7 +21126,7 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CommandResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0\u{1}agent\0\u{3}agent_status\0\u{1}models\0\u{3}check_needed\0\u{3}project_config\0\u{3}mcp_server\0\u{3}mcp_login\0\u{3}chat_tools\0\u{1}subagent\0\u{1}device\0\u{3}device_run_result\0\u{4}\u{d}pairing_offer\0\u{4}\u{a}move_preview\0\u{3}move_manifest\0\u{3}move_chunk\0\u{3}move_in_status\0\u{3}move_written\0\u{3}search_results\0\u{1}idea\0\u{1}ideas\0\u{3}feedback_list\0\u{1}feedback\0\u{3}voice_session\0\u{1}talks\0\u{1}talk\0\u{3}voice_settings\0\u{1}voices\0\u{3}chat_starts\0\u{3}agent_inventory\0\u{3}agent_sign_in\0\u{3}approval_modes\0\u{3}log_files\0\u{3}log_chunk\0\u{3}data_connections\0\u{3}data_schema\0\u{3}data_structure\0\u{3}data_result\0\u{3}idea_photo\0\u{3}idea_photo_data\0\u{2}\u{18}vault\0\u{3}x_login\0\u{3}x_account\0\u{3}x_sync\0\u{3}x_posts\0\u{3}x_media_chunk\0\u{1}ask\0\u{1}asks\0\u{4}\u{8}machine_health\0\u{3}machine_restart\0\u{2}\u{4}tailnet\0\u{3}link_test\0\u{2}\u{4}access\0\u{4}\u{f}voice_agent\0\u{3}voice_providers\0\u{3}voice_preview\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0\u{1}agent\0\u{3}agent_status\0\u{1}models\0\u{3}check_needed\0\u{3}project_config\0\u{3}mcp_server\0\u{3}mcp_login\0\u{3}chat_tools\0\u{1}subagent\0\u{1}device\0\u{3}device_run_result\0\u{4}\u{d}pairing_offer\0\u{4}\u{a}move_preview\0\u{3}move_manifest\0\u{3}move_chunk\0\u{3}move_in_status\0\u{3}move_written\0\u{3}search_results\0\u{1}idea\0\u{1}ideas\0\u{3}feedback_list\0\u{1}feedback\0\u{3}voice_session\0\u{1}talks\0\u{1}talk\0\u{3}voice_settings\0\u{1}voices\0\u{3}chat_starts\0\u{3}agent_inventory\0\u{3}agent_sign_in\0\u{3}approval_modes\0\u{3}log_files\0\u{3}log_chunk\0\u{3}data_connections\0\u{3}data_schema\0\u{3}data_structure\0\u{3}data_result\0\u{3}idea_photo\0\u{3}idea_photo_data\0\u{2}\u{18}vault\0\u{3}x_login\0\u{3}x_account\0\u{3}x_sync\0\u{3}x_posts\0\u{3}x_media_chunk\0\u{1}ask\0\u{1}asks\0\u{4}\u{8}machine_health\0\u{3}machine_restart\0\u{2}\u{4}tailnet\0\u{3}link_test\0\u{2}\u{4}access\0\u{4}\u{f}voice_agent\0\u{3}voice_providers\0\u{3}voice_preview\0\u{4}\u{12}workspace_group\0")
 
   fileprivate class _StorageClass {
     var _commandID: String = String()
@@ -21886,6 +22202,19 @@ nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .voicePreview(v)
           }
         }()
+        case 170: try {
+          var v: BNWorkspaceGroup?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .workspaceGroup(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .workspaceGroup(v)
+          }
+        }()
         default: break
         }
       }
@@ -22221,6 +22550,10 @@ nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case .voicePreview?: try {
         guard case .voicePreview(let v)? = _storage._result else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 152)
+      }()
+      case .workspaceGroup?: try {
+        guard case .workspaceGroup(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 170)
       }()
       case nil: break
       }
@@ -23366,7 +23699,7 @@ nonisolated extension BNRemoveProject: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Workspace"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{3}project_id\0\u{1}name\0\u{1}branch\0\u{3}start_ref\0\u{1}state\0\u{1}step\0\u{1}error\0\u{3}port_base\0\u{3}setup_terminal_id\0\u{3}created_ms\0\u{3}archived_ms\0\u{3}moved_to_host_id\0\u{3}moved_ms\0\u{3}came_from_host_id\0\u{3}move_id\0\u{2}\u{3}title\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{3}project_id\0\u{1}name\0\u{1}branch\0\u{3}start_ref\0\u{1}state\0\u{1}step\0\u{1}error\0\u{3}port_base\0\u{3}setup_terminal_id\0\u{3}created_ms\0\u{3}archived_ms\0\u{3}moved_to_host_id\0\u{3}moved_ms\0\u{3}came_from_host_id\0\u{3}move_id\0\u{2}\u{3}title\0\u{3}group_id\0")
 
   fileprivate class _StorageClass {
     var _workspaceID: String = String()
@@ -23386,6 +23719,7 @@ nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
     var _cameFromHostID: String = String()
     var _moveID: String = String()
     var _title: String = String()
+    var _groupID: String = String()
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -23413,6 +23747,7 @@ nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
       _cameFromHostID = source._cameFromHostID
       _moveID = source._moveID
       _title = source._title
+      _groupID = source._groupID
     }
   }
 
@@ -23448,6 +23783,7 @@ nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
         case 15: try { try decoder.decodeSingularStringField(value: &_storage._cameFromHostID) }()
         case 16: try { try decoder.decodeSingularStringField(value: &_storage._moveID) }()
         case 19: try { try decoder.decodeSingularStringField(value: &_storage._title) }()
+        case 20: try { try decoder.decodeSingularStringField(value: &_storage._groupID) }()
         default: break
         }
       }
@@ -23511,6 +23847,9 @@ nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
       if !_storage._title.isEmpty {
         try visitor.visitSingularStringField(value: _storage._title, fieldNumber: 19)
       }
+      if !_storage._groupID.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._groupID, fieldNumber: 20)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -23537,6 +23876,7 @@ nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
         if _storage._cameFromHostID != rhs_storage._cameFromHostID {return false}
         if _storage._moveID != rhs_storage._moveID {return false}
         if _storage._title != rhs_storage._title {return false}
+        if _storage._groupID != rhs_storage._groupID {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -23548,7 +23888,7 @@ nonisolated extension BNWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension BNCreateWorkspace: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CreateWorkspace"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}project_id\0\u{1}branch\0\u{3}pull_request\0\u{3}workspace_id\0\u{3}existing_branch\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}project_id\0\u{1}branch\0\u{3}pull_request\0\u{3}workspace_id\0\u{3}existing_branch\0\u{3}group_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -23589,6 +23929,7 @@ nonisolated extension BNCreateWorkspace: SwiftProtobuf.Message, SwiftProtobuf._M
           self.start = .existingBranch(v)
         }
       }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.groupID) }()
       default: break
       }
     }
@@ -23621,12 +23962,16 @@ nonisolated extension BNCreateWorkspace: SwiftProtobuf.Message, SwiftProtobuf._M
     }()
     case nil: break
     }
+    if !self.groupID.isEmpty {
+      try visitor.visitSingularStringField(value: self.groupID, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: BNCreateWorkspace, rhs: BNCreateWorkspace) -> Bool {
     if lhs.projectID != rhs.projectID {return false}
     if lhs.start != rhs.start {return false}
+    if lhs.groupID != rhs.groupID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -27686,6 +28031,190 @@ nonisolated extension BNRenameWorkspace: SwiftProtobuf.Message, SwiftProtobuf._M
   public static func ==(lhs: BNRenameWorkspace, rhs: BNRenameWorkspace) -> Bool {
     if lhs.workspaceID != rhs.workspaceID {return false}
     if lhs.title != rhs.title {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNWorkspaceGroup: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".WorkspaceGroup"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}group_id\0\u{1}name\0\u{1}glyph\0\u{1}color\0\u{1}position\0\u{3}created_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.groupID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.glyph) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.color) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.position) }()
+      case 6: try { try decoder.decodeSingularUInt64Field(value: &self.createdMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.groupID.isEmpty {
+      try visitor.visitSingularStringField(value: self.groupID, fieldNumber: 1)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 2)
+    }
+    if !self.glyph.isEmpty {
+      try visitor.visitSingularStringField(value: self.glyph, fieldNumber: 3)
+    }
+    if !self.color.isEmpty {
+      try visitor.visitSingularStringField(value: self.color, fieldNumber: 4)
+    }
+    if self.position != 0 {
+      try visitor.visitSingularUInt32Field(value: self.position, fieldNumber: 5)
+    }
+    if self.createdMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.createdMs, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNWorkspaceGroup, rhs: BNWorkspaceGroup) -> Bool {
+    if lhs.groupID != rhs.groupID {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs.glyph != rhs.glyph {return false}
+    if lhs.color != rhs.color {return false}
+    if lhs.position != rhs.position {return false}
+    if lhs.createdMs != rhs.createdMs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNUpsertWorkspaceGroup: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UpsertWorkspaceGroup"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}group\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._group) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._group {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNUpsertWorkspaceGroup, rhs: BNUpsertWorkspaceGroup) -> Bool {
+    if lhs._group != rhs._group {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNRemoveWorkspaceGroup: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RemoveWorkspaceGroup"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}group_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.groupID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.groupID.isEmpty {
+      try visitor.visitSingularStringField(value: self.groupID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNRemoveWorkspaceGroup, rhs: BNRemoveWorkspaceGroup) -> Bool {
+    if lhs.groupID != rhs.groupID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNReorderWorkspaceGroups: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ReorderWorkspaceGroups"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}group_ids\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedStringField(value: &self.groupIds) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.groupIds.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.groupIds, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNReorderWorkspaceGroups, rhs: BNReorderWorkspaceGroups) -> Bool {
+    if lhs.groupIds != rhs.groupIds {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNSetWorkspaceGroup: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SetWorkspaceGroup"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{3}group_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.groupID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.groupID.isEmpty {
+      try visitor.visitSingularStringField(value: self.groupID, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNSetWorkspaceGroup, rhs: BNSetWorkspaceGroup) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.groupID != rhs.groupID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

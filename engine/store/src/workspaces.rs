@@ -30,7 +30,7 @@ pub struct IntentRow {
 /// `workspace_of`.
 const WORKSPACE_COLUMNS: &str = "workspace_id, project_id, name, branch, start_ref, state, step, \
      error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms, \
-     moved_to_host_id, moved_ms, came_from_host_id, move_id, title, owner_title";
+     moved_to_host_id, moved_ms, came_from_host_id, move_id, title, owner_title, group_id";
 
 fn u64_of(value: i64, column: &str) -> Result<u64> {
     u64::try_from(value).map_err(|_| StoreError::Corrupt(format!("{column} does not fit a u64: {value}")))
@@ -88,6 +88,7 @@ fn workspace_of(row: &rusqlite::Row<'_>) -> Result<pb::Workspace> {
         came_from_host_id: row.get("came_from_host_id")?,
         move_id: row.get("move_id")?,
         title,
+        group_id: row.get("group_id")?,
     })
 }
 
@@ -177,8 +178,8 @@ impl Store {
         let written = self.conn().execute(
             "INSERT INTO workspace (workspace_id, project_id, name, branch, start_ref, state, step, \
              error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms, \
-             moved_to_host_id, moved_ms, came_from_host_id, move_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             moved_to_host_id, moved_ms, came_from_host_id, move_id, group_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 workspace.workspace_id,
                 workspace.project_id,
@@ -197,6 +198,7 @@ impl Store {
                 i64_of(workspace.moved_ms, "moved_ms")?,
                 workspace.came_from_host_id,
                 workspace.move_id,
+                workspace.group_id,
             ],
         );
         match written {
@@ -241,9 +243,9 @@ impl Store {
         Ok(())
     }
 
-    /// Replaces every column except the ID, the project, `created_ms` and
-    /// the titles (CONTRACTS-2.md 6.7: their own calls write them, so an
-    /// older copy of the workspace never takes a title back).
+    /// Replaces every column except the ID, the project, `created_ms`, the
+    /// titles and the group (CONTRACTS-2.md 6.7 and 6.8: their own calls
+    /// write them, so an older copy of the workspace never takes one back).
     /// `NotFound` for no such workspace.
     pub fn update_workspace(&self, workspace: &pb::Workspace) -> Result<()> {
         let (error_code, error_message) = error_columns(workspace);

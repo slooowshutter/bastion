@@ -312,6 +312,10 @@ message HostSnapshot {
   // Part 17 (CONTRACTS-17.md 6.1, 7.6): the progress of every workspace that
   // is not archived. Empty on a connection of protocol 1.
   repeated WorkspaceProgress workspace_progress = 21;
+  // CONTRACTS-2.md 6.8 (5 Dec 2026): the owner's groups of workspaces, in
+  // the order of `position`. Empty on a connection of protocol 1. 22 to 29
+  // are held by parts of other workspaces.
+  repeated WorkspaceGroup workspace_groups = 30;
 }
 
 // One change of the `host` stream. `seq` grows by 1.
@@ -357,6 +361,11 @@ message HostEvent {
     // Part 17 (CONTRACTS-17.md 7.6): where a workspace is. Never sent on a
     // connection of protocol 1.
     WorkspaceProgress workspace_progress_upserted = 33;
+    // CONTRACTS-2.md 6.8 (5 Dec 2026): a group of workspaces was made or
+    // changed, or it was removed. Never sent on a connection of protocol 1.
+    // 34 to 39 are held by parts of other workspaces.
+    WorkspaceGroup workspace_group_upserted = 40;
+    Removed workspace_group_removed = 41;
   }
 }
 
@@ -608,6 +617,14 @@ message Command {
     // CONTRACTS-2.md 6.7 (2 Dec 2026): the owner's title of a workspace.
     // Protocol 2 only. Answers `workspace`.
     RenameWorkspace rename_workspace = 195;
+    // CONTRACTS-2.md 6.8 (5 Dec 2026): the owner's groups of workspaces.
+    // Protocol 2 only. `upsert_workspace_group` answers `workspace_group`;
+    // `remove_workspace_group` and `reorder_workspace_groups` answer `done`;
+    // `set_workspace_group` answers `workspace`.
+    UpsertWorkspaceGroup upsert_workspace_group = 196;
+    RemoveWorkspaceGroup remove_workspace_group = 197;
+    ReorderWorkspaceGroups reorder_workspace_groups = 198;
+    SetWorkspaceGroup set_workspace_group = 199;
     // Part 20 (CONTRACTS-8.md section 20): the speed between the host and
     // each device of its tailnet. Protocol 2 only. 200 to 204 are part 20's.
     // `read_tailnet` answers `tailnet`; `test_link` answers `link_test`.
@@ -643,7 +660,8 @@ message CommandResult {
     TerminalInfo terminal = 3;
     // For list_terminals.
     TerminalList terminals = 4;
-    // For close_terminal, remove_project and discard_workspace.
+    // For close_terminal, remove_project and discard_workspace, and from
+    // CONTRACTS-2.md 6.8 remove_workspace_group and reorder_workspace_groups.
     Done done = 5;
     // For list_folder.
     FolderList folder = 6;
@@ -651,7 +669,8 @@ message CommandResult {
     Project project = 7;
     // For list_repos.
     RepoList repos = 8;
-    // For create_workspace, retry_workspace, copy_again and rename_workspace.
+    // For create_workspace, retry_workspace, copy_again, rename_workspace and
+    // set_workspace_group.
     Workspace workspace = 9;
     // For create_organization and update_organization.
     Organization organization = 10;
@@ -786,6 +805,9 @@ message CommandResult {
     VoiceProviders voice_providers = 151;
     // For preview_voice.
     VoicePreview voice_preview = 152;
+    // CONTRACTS-2.md 6.8: for upsert_workspace_group. 160 to 169 are held by
+    // parts of other workspaces.
+    WorkspaceGroup workspace_group = 170;
   }
 }
 
@@ -1190,6 +1212,11 @@ message Workspace {
   // the branch and the folder. None is sent on a connection of protocol 1.
   // 17 and 18 are held by part 26.
   string title = 19;
+  // CONTRACTS-2.md 6.8 (5 Dec 2026): the owner's group of the workspace, a
+  // `WorkspaceGroup.group_id`. Empty: no group. A client shows a workspace
+  // whose group it does not know as in no group. Not sent on a connection
+  // of protocol 1.
+  string group_id = 20;
 }
 
 // Makes a workspace. The result comes at once, in the state CREATING. The
@@ -1208,6 +1235,9 @@ message CreateWorkspace {
     // (the move off Conductor, CONTRACTS-6.md section 13).
     string existing_branch = 5;
   }
+  // CONTRACTS-2.md 6.8 (5 Dec 2026): the workspace is made in this group.
+  // Empty: in no group.
+  string group_id = 6;
 }
 
 // Runs the steps again from the step that failed.
@@ -2150,6 +2180,52 @@ message RestoreWorkspace {
 message RenameWorkspace {
   string workspace_id = 1;
   string title = 2;
+}
+
+// CONTRACTS-2.md 6.8 (5 Dec 2026). A group of workspaces of the owner's, by
+// theme ("UI", "Voice", "Engine"), across every project and organization of
+// the host. A workspace is in one group or in none.
+message WorkspaceGroup {
+  // UUID v4, lower case, made by the client.
+  string group_id = 1;
+  // Trimmed, not empty, at most WORKSPACE_GROUP_NAME_MAX characters, no
+  // control character. Two groups may have the same name.
+  string name = 2;
+  // The client's name of its icon, for example the SF Symbol "cpu". Empty:
+  // the client's own. At most WORKSPACE_GROUP_NAME_MAX characters, no
+  // control character; the host keeps it as it is.
+  string glyph = 3;
+  // The client's name of its color, for example "#64B886". Empty: the
+  // client's own. The same rule as `glyph`.
+  string color = 4;
+  // Its place among the groups, from 0. The host sets it: a new group is
+  // last, and `reorder_workspace_groups` gives each its place.
+  uint32 position = 5;
+  uint64 created_ms = 6;
+}
+
+// Makes a group with the ID of the client, last, or changes the name, the
+// glyph and the color of the group with that ID. `position` and
+// `created_ms` of `group` are not read.
+message UpsertWorkspaceGroup {
+  WorkspaceGroup group = 1;
+}
+
+// Removes a group. Its workspaces are in no group from then on.
+message RemoveWorkspaceGroup {
+  string group_id = 1;
+}
+
+// The new order of the groups: every group of the host, each once.
+message ReorderWorkspaceGroups {
+  repeated string group_ids = 1;
+}
+
+// Puts a workspace in a group, or in none.
+message SetWorkspaceGroup {
+  string workspace_id = 1;
+  // Empty: no group.
+  string group_id = 2;
 }
 
 message DeleteWorkspace {

@@ -184,7 +184,7 @@ impl World {
         match self
             .run(Body::CreateWorkspace(pb::CreateWorkspace {
                 project_id: project_id.to_string(),
-                start: None,
+                ..Default::default()
             }))
             .await
         {
@@ -493,7 +493,7 @@ async fn e31_a_repeated_command_id_runs_one_time() {
     let body = || {
         Body::CreateWorkspace(pb::CreateWorkspace {
             project_id: project.project_id.clone(),
-            start: None,
+            ..Default::default()
         })
     };
     // Two at the same moment, and one later: all three are the same answer.
@@ -543,7 +543,7 @@ async fn e31_a_plain_folder_is_a_project_with_one_workspace_and_terminals() {
     assert_eq!(
         w.run(Body::CreateWorkspace(pb::CreateWorkspace {
             project_id: project.project_id.clone(),
-            start: None
+            ..Default::default()
         }))
         .await
         .expect_err("one only")

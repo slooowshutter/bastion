@@ -15,7 +15,7 @@ use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
 use bastion_protocol::pb::host_event::Event;
 use bastion_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
-use bastion_store::ProjectRow;
+use bastion_store::{ProjectRow, StoreError};
 use bastion_term::registry::OpenSpec;
 use bastion_term::session::{State, TerminalSession};
 use tokio::sync::Mutex as AsyncMutex;
@@ -284,9 +284,17 @@ impl Engine {
             state: WorkspaceState::Creating as i32,
             step: WorkspaceStep::Name as i32,
             created_ms: now_ms(),
+            group_id: create.group_id,
             ..Default::default()
         };
-        self.store(|s| s.insert_workspace(&workspace))?;
+        // CONTRACTS-2.md 6.8: the group is checked under the same lock as
+        // the write, so a removal of the group cannot pass in between.
+        self.store(|s| {
+            if !workspace.group_id.is_empty() && s.workspace_group(&workspace.group_id)?.is_none() {
+                return Err(StoreError::NotFound(format!("workspace group {}", workspace.group_id)));
+            }
+            s.insert_workspace(&workspace)
+        })?;
         self.begin(workspace.clone(), false)?;
         Ok(workspace)
     }
