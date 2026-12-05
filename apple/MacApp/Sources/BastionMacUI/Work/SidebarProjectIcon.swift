@@ -97,6 +97,9 @@ final class ProjectIconView: NSView {
     nonisolated static let point: CGFloat = 13.5
 
     let icon: ProjectIcon
+    /// Card A3202 (CONTRACTS-32.md section 8): the face it shows, the project's (`ProjectFaces`). nil: the project
+    /// is not known, and the view shows the page glyph in the soft text.
+    var face: ProjectFace? { notBuilt("A3202") }
     var state: AgentDot {
         didSet { if state != oldValue { showMark() } }
     }

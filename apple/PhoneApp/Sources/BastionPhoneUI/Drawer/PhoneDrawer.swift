@@ -85,6 +85,9 @@ struct PhoneDrawerRow: Identifiable, Equatable, Sendable {
     var projectID: String
     var stage: BNWorkspaceStage?
     var chats: [PhoneDrawerChat]
+    /// Card A3204 (CONTRACTS-32.md section 8): the face of its project (`ProjectFace.of`). nil: the host has not said
+    /// which project holds it.
+    var face: ProjectFace? = nil
 
     var id: String { PhoneStageChip.key(recordID: recordID, workspaceID: workspace.id) }
 
@@ -538,6 +541,19 @@ struct PhoneProjectBadge: View {
     var projectID: String
     var size: CGFloat
     var state: PhoneAgentState = .idle
+
+    init(projectID: String, size: CGFloat, state: PhoneAgentState = .idle) {
+        self.projectID = projectID
+        self.size = size
+        self.state = state
+    }
+
+    /// Card A3204 (CONTRACTS-32.md section 6): the project's face, `size` points square: its image fitted in a
+    /// rounded square, or its letter tile, with the state of its agent on the corner. nil: the page glyph in the
+    /// soft text, for a workspace whose project the host has not named.
+    init(face: ProjectFace?, size: CGFloat, state: PhoneAgentState = .idle) {
+        notBuilt("A3204")
+    }
 
     var body: some View {
         let icon = PhoneProjectBadge.icon(of: projectID)

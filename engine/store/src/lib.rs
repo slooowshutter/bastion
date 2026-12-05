@@ -43,6 +43,8 @@ pub mod orgs;
 // Part 26 (CONTRACTS-26.md section 5): Phone Bridge table.
 pub mod phones;
 pub mod projects;
+// Part 32 (CONTRACTS-32.md section 11): the icon of a project.
+pub mod project_icons;
 pub mod push;
 // To-do 13 (CONTRACTS-2.md 2.1): the record of the migrations, card E1902.
 mod schema_migrations;
@@ -131,6 +133,8 @@ const MIGRATIONS: [&str; 22] = [
     // decisions it took, the plans, the level of a workspace, the project
     // of its threads and the author of a prompt.
     include_str!("../../migrations/0033_part30.sql"),
+    // Part 32 (CONTRACTS-32.md section 11): the icon of a project.
+    include_str!("../../migrations/0035_project_icons.sql"),
 ];
 
 /// The file of each place of `MIGRATIONS`, in the same order: the row of
@@ -160,6 +164,7 @@ const MIGRATION_FILES: [&str; MIGRATIONS.len()] = [
     "0031_phone_bridge.sql",
     "0032_workspace_groups.sql",
     "0033_part30.sql",
+    "0035_project_icons.sql",
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md

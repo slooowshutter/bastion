@@ -1518,6 +1518,12 @@ public final class WorkController: ObservableObject {
         chip(ofHost: hostID)?.name ?? "The host"
     }
 
+    /// Card S3201 (CONTRACTS-32.md 5.1 and 8.1): a command of the project icons sent to a host, for the Mac's
+    /// look by itself (card A3202) and the Icon block of Settings → Projects (card A3203).
+    func runIcon(_ command: BNCommand.OneOf_Body, onHost hostID: String) async -> Result<BNCommandResult.OneOf_Result, CommandFailure> {
+        await run(command, onHost: hostID)
+    }
+
     /// Sends a command to a host and waits for its result.
     private func run(_ command: BNCommand.OneOf_Body, onHost hostID: String) async -> Result<BNCommandResult.OneOf_Result, CommandFailure> {
         await runWithID(command, onHost: hostID).result

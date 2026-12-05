@@ -878,6 +878,12 @@ impl Engine {
             },
             // Part 30 (CONTRACTS-30.md section 1).
             chief: row.chief,
+            // Part 32 (CONTRACTS-32.md section 5): the icon that the store
+            // keeps. Card E3201 adds the path that the project file names.
+            icon: Some(self.store(|s| s.project_icon(&row.project_id)).unwrap_or_else(|error| {
+                tracing::warn!(project = %row.project_id, %error, "the icon of the project could not be read");
+                pb::ProjectIcon::default()
+            })),
         }
     }
 
@@ -1213,6 +1219,10 @@ impl Engine {
                 }
             }
             Body::UpdateProject(update) => self.update_project(update).await.map(Outcome::Project),
+            // Part 32 (CONTRACTS-32.md): `project_icons.rs`.
+            Body::ListProjectIcons(list) => self.list_project_icons(list).await.map(Outcome::ProjectIcons),
+            Body::ReadProjectIconFile(read) => self.read_project_icon_file(read).await.map(Outcome::ProjectIconFile),
+            Body::SetProjectIcon(set) => self.set_project_icon(set).await.map(Outcome::Project),
             Body::RemoveProject(remove) => self.remove_project(&remove.project_id).await.map(|()| Outcome::Done(pb::Done {})),
             Body::CreateWorkspace(create) => self.create_workspace(create).await.map(Outcome::Workspace),
             Body::RetryWorkspace(retry) => self.retry_workspace(&retry.workspace_id).await.map(Outcome::Workspace),
