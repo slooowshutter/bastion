@@ -1,5 +1,5 @@
 -- CONTRACTS-2.md 6.8 (5 Dec 2026): the owner's groups of workspaces, across
--- every project. Additive. 0031 is held by a part of another workspace.
+-- every project. Additive. It runs after 0031 (part 26).
 CREATE TABLE workspace_group (
     group_id   TEXT PRIMARY KEY,
     name       TEXT NOT NULL,

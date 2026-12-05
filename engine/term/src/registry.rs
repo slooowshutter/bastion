@@ -163,6 +163,19 @@ pub trait Upper: Send + Sync + 'static {
             ))
         })
     }
+    /// A client subscribes to the `phone` stream (CONTRACTS-26.md section 4):
+    /// the live Phone Bridge requests for the phone of `caller`.
+    fn watch_phone(
+        &self,
+        _caller: &Caller,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<PhoneSubscription, EngineError>> + Send>> {
+        Box::pin(async move {
+            Err(EngineError::new(
+                pb::ErrorCode::FailedPrecondition,
+                "no phone stream on this engine",
+            ))
+        })
+    }
     /// The connection of `caller` ended. Called once, after its last command.
     fn connection_closed(&self, _caller: &Caller) {}
     /// A client subscribes to `talk:<talk_id>` (CONTRACTS-11.md 3.1): the
@@ -306,6 +319,15 @@ pub struct DeviceSubscription {
     /// tool is off for this device, or because the subscriber was too slow
     /// for its queue. A new `watch_device` tells which.
     pub events: tokio::sync::mpsc::Receiver<pb::device_event::Event>,
+}
+
+/// What a subscriber of the `phone` stream gets (CONTRACTS-26.md section 4).
+pub struct PhoneSubscription {
+    /// The requests for this phone that wait.
+    pub reset: pb::PhoneReset,
+    /// Each later event. `None`: this subscription ended, because Phone Bridge
+    /// was turned off for this phone or because the subscriber fell behind.
+    pub events: tokio::sync::mpsc::Receiver<pb::phone_event::Event>,
 }
 
 /// What a subscriber of a `session:` stream gets, taken in one step, so

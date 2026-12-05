@@ -21,7 +21,9 @@ use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_protocol::pb::host_event::Event;
 use bastion_store::{GitLoginRow, IntentRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
-use bastion_term::registry::{Caller, DeviceSubscription, OpenSpec, Registry, RestartPlace, TalkEvents, TalkInput, Upper};
+use bastion_term::registry::{
+    Caller, DeviceSubscription, OpenSpec, PhoneSubscription, Registry, RestartPlace, TalkEvents, TalkInput, Upper,
+};
 use bastion_term::session::State as SessionState;
 use prost::Message;
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -31,6 +33,7 @@ use crate::chats::hub_calls::HubCalls;
 use crate::device_tool::DeviceTools;
 use crate::folders::FolderTokens;
 use crate::mcp_servers::Servers;
+use crate::phone_tool::PhoneTools;
 use crate::secrets::SecretStore;
 use crate::tool_memory::ToolMemory;
 use crate::tools::Tools;
@@ -151,6 +154,8 @@ pub(crate) struct Inner {
     pub(crate) servers: Servers,
     /// Part 4: the devices of the device tool (section 14).
     pub(crate) devices: DeviceTools,
+    /// Part 26: paired phones registered for Phone Bridge (CONTRACTS-26.md).
+    pub(crate) phones: PhoneTools,
     /// Part 4: the workspaces where a nested run runs now (13.2 rule 4).
     pub(crate) run_locks: Mutex<HashSet<String>>,
     /// Part 7: what push keeps in memory (CONTRACTS-7.md 7.4, 12.3).
@@ -526,6 +531,7 @@ impl Engine {
                 questions: Default::default(),
                 servers: Servers::new(),
                 devices: DeviceTools::new(),
+                phones: PhoneTools::new(),
                 run_locks: Mutex::new(HashSet::new()),
                 push: crate::push_rows::PushState::default(),
                 apns: std::sync::OnceLock::new(),
@@ -587,6 +593,8 @@ impl Engine {
         // Part 4: a device whose token was revoked loses its row before the
         // snapshot is made (14.2 rule 4).
         engine.forget_revoked_devices().await;
+        // Part 26 (CONTRACTS-26.md section 5): revoked phones lose their Phone Bridge row.
+        engine.forget_revoked_phones().await;
         // Part 7 (CONTRACTS-7.md 12.2): the push rows of a device that is
         // revoked or gone. Card E707b writes it; until then it does nothing.
         engine.forget_push_of_revoked().await;
@@ -925,10 +933,12 @@ impl Engine {
         let mcp_servers = self.mcp_server_snapshot();
         let subagents = self.subagent_snapshot().await?;
         let devices = self.device_snapshot().await?;
+        let phones = self.phone_snapshot().await?;
         self.registry().publish(|snapshot| {
             snapshot.mcp_servers = mcp_servers;
             snapshot.subagents = subagents;
             snapshot.devices = devices;
+            snapshot.phones = phones;
             snapshot.chats = chats;
             snapshot.organizations = organizations;
             snapshot.git_logins = logins;
@@ -1041,6 +1051,10 @@ impl Engine {
             // A device is a Mac in front of the owner that reaches the host over the tailnet.
             Body::RegisterDevice(_) | Body::UnregisterDevice(_) | Body::AnswerDeviceRun(_) if caller.local || cli => {
                 refused("the device tool is only for a device over the tailnet")
+            }
+            // Part 26: Phone Bridge commands are only from a paired phone over the network.
+            Body::RegisterPhone(_) | Body::UnregisterPhone(_) | Body::AnswerPhoneQuery(_) if caller.local || cli => {
+                refused("Phone Bridge is only for a paired phone over the network")
             }
             // Only the app shows the card, and it speaks to its Local engine on the local socket.
             Body::RunDeviceCommand(_) if self.inner.role == EngineRole::Host || !caller.local || cli => {
@@ -1238,6 +1252,10 @@ impl Engine {
             Body::UnregisterDevice(_) => self.unregister_device(caller).await.map(done),
             Body::AnswerDeviceRun(answer) => self.answer_device_run(caller, answer).await.map(done),
             Body::RunDeviceCommand(run) => device_run::run(&run, &self.inner.options.home).await.map(Outcome::DeviceRunResult),
+            // Part 26 (CONTRACTS-26.md section 4): Phone Bridge.
+            Body::RegisterPhone(reg) => self.register_phone(caller, reg).await.map(Outcome::PhoneBridge),
+            Body::UnregisterPhone(_) => self.unregister_phone(caller).await.map(done),
+            Body::AnswerPhoneQuery(answer) => self.answer_phone_query(caller, answer).await.map(done),
             // Part 7 (CONTRACTS-7.md 8.1): the commands of push.
             Body::RegisterPush(_) | Body::RemovePush(_) | Body::SetPresence(_) | Body::SetPushKey(_) => {
                 self.push_command(body, caller).await.map(done)
@@ -1923,6 +1941,14 @@ impl Upper for Engine {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DeviceSubscription, EngineError>> + Send>> {
         let (engine, caller) = (self.clone(), caller.clone());
         Box::pin(async move { engine.watch_device(&caller).await })
+    }
+
+    fn watch_phone(
+        &self,
+        caller: &Caller,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<PhoneSubscription, EngineError>> + Send>> {
+        let (engine, caller) = (self.clone(), caller.clone());
+        Box::pin(async move { engine.watch_phone(&caller).await })
     }
 
     fn talk(&self, caller: &Caller, talk_id: String, input: TalkInput) -> TalkEvents {

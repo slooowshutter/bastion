@@ -134,6 +134,7 @@ impl HostNumbers {
             snapshot.pair_offer = None;
             snapshot.workspaces.iter_mut().for_each(old_workspace);
             snapshot.workspace_progress.clear();
+            snapshot.phones.clear();
             // CONTRACTS-2.md 6.8: the groups are of protocol 2.
             snapshot.workspace_groups.clear();
             snapshot.organizations.iter_mut().for_each(old_organization);
@@ -155,6 +156,8 @@ impl HostNumbers {
                 | Event::PairOfferEnded(_)
                 | Event::CommandSteps(_)
                 | Event::WorkspaceProgressUpserted(_)
+                | Event::PhoneUpserted(_)
+                | Event::PhoneRemoved(_)
                 | Event::WorkspaceGroupUpserted(_)
                 | Event::WorkspaceGroupRemoved(_)
         ) {

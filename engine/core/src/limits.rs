@@ -1554,3 +1554,33 @@ pub const UPDATE_DOWNLOAD_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A lock of `bastion update` older than this belongs to a run that died.
 pub const UPDATE_LOCK_STALE: Duration = Duration::from_secs(1800);
+
+// ------------------------- part 26, Phone Bridge (CONTRACTS-26.md section 3)
+
+/// The name of a phone in Phone Bridge, in characters.
+pub const PHONE_NAME_MAX: usize = 40;
+
+/// Registered phones per host.
+pub const PHONES_MAX: usize = 8;
+
+/// Enabled capability tags per phone.
+pub const PHONE_CAPABILITIES_MAX: usize = 32;
+
+/// In-flight queries waiting on one phone at once.
+pub const PHONE_PENDING_MAX: usize = 8;
+
+/// Maximum UTF-8 bytes of `params_json` in a `PhoneQueryRequest`.
+pub const PHONE_PARAMS_MAX_BYTES: usize = 16_384;
+
+/// Maximum UTF-8 bytes of `data_json` in a `PhoneQueryResult`.
+pub const PHONE_RESULT_MAX_BYTES: usize = 262_144;
+
+/// Maximum bytes of `image_jpeg` in a `PhoneQueryResult` (512 KiB; fits with
+/// `data_json` inside `MAX_MESSAGE_FRAME`).
+pub const PHONE_IMAGE_MAX_BYTES: usize = 524_288;
+
+/// Default time limit of a `phone` tool call.
+pub const PHONE_QUERY_DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Longest time limit of a `phone` tool call.
+pub const PHONE_QUERY_MAX_TIMEOUT: Duration = Duration::from_secs(120);

@@ -317,6 +317,10 @@ impl Body {
             // the owner's: it names his folders and what macOS lets the
             // engine do.
             Body::ReadAccess(_) => v2("read_access").beside().app_only(),
+            // Part 26 (CONTRACTS-26.md section 4): Phone Bridge.
+            Body::RegisterPhone(_) => v2("register_phone"),
+            Body::UnregisterPhone(_) => v2("unregister_phone"),
+            Body::AnswerPhoneQuery(_) => v2("answer_phone_query"),
         }
     }
 }

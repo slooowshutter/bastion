@@ -66,6 +66,8 @@ pub mod move_pack;
 pub mod move_package;
 pub mod moves;
 pub mod names;
+// Part 26 (CONTRACTS-26.md): Phone Bridge on the host.
+mod phone_tool;
 pub mod ports;
 pub mod progress;
 pub mod project_file;

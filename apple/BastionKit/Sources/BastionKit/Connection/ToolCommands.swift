@@ -155,4 +155,28 @@ extension Connection {
         guard case .deviceRunResult(let result) = try await result(of: .runDeviceCommand(run)) else { throw Self.otherKind }
         return result
     }
+
+    // MARK: - Phone Bridge (Part 26, CONTRACTS-26.md)
+
+    /// `register_phone`: turns Phone Bridge on for this host or updates its name/capabilities.
+    public func registerPhone(name: String, capabilities: [String]) async throws -> BNPhoneBridge {
+        var register = BNRegisterPhone()
+        register.name = name
+        register.capabilities = capabilities
+        guard case .phoneBridge(let phone) = try await result(of: .registerPhone(register)) else { throw Self.otherKind }
+        return phone
+    }
+
+    /// `unregister_phone`: turns Phone Bridge off for this host.
+    public func unregisterPhone() async throws {
+        guard case .done = try await result(of: .unregisterPhone(BNUnregisterPhone())) else { throw Self.otherKind }
+    }
+
+    /// `answer_phone_query`: returns the iPhone's result for one `PhoneQueryRequest`.
+    public func answerPhoneQuery(requestID: String, result phoneResult: BNPhoneQueryResult) async throws {
+        var answer = BNAnswerPhoneQuery()
+        answer.requestID = requestID
+        answer.result = phoneResult
+        guard case .done = try await self.result(of: .answerPhoneQuery(answer)) else { throw Self.otherKind }
+    }
 }

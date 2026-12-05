@@ -582,4 +582,23 @@ public enum Limits {
     /// changes, in seconds (`RetryLine.nextTick`), so the text it reads then
     /// is the new one. Client only.
     public static let retryTickSlack: TimeInterval = 0.01
+
+    // Part 26 (CONTRACTS-26.md section 3): Phone Bridge.
+
+    /// The name of a phone in Phone Bridge, in characters (`PHONE_NAME_MAX`).
+    public static let phoneNameMax = 40
+    /// Enabled capability tags per phone (`PHONE_CAPABILITIES_MAX`).
+    public static let phoneCapabilitiesMax = 32
+    /// In-flight queries waiting on one phone at once (`PHONE_PENDING_MAX`).
+    public static let phonePendingMax = 8
+    /// Maximum UTF-8 bytes of `params_json` (`PHONE_PARAMS_MAX_BYTES`).
+    public static let phoneParamsMaxBytes = 16_384
+    /// Maximum UTF-8 bytes of `data_json` (`PHONE_RESULT_MAX_BYTES`).
+    public static let phoneResultMaxBytes = 262_144
+    /// Maximum bytes of `image_jpeg` (`PHONE_IMAGE_MAX_BYTES`).
+    public static let phoneImageMaxBytes = 524_288
+    /// Default time limit of a phone query, in seconds (`PHONE_QUERY_DEFAULT_TIMEOUT`).
+    public static let phoneQueryDefaultTimeout: TimeInterval = 30
+    /// Longest time limit of a phone query, in seconds (`PHONE_QUERY_MAX_TIMEOUT`).
+    public static let phoneQueryMaxTimeout: TimeInterval = 120
 }

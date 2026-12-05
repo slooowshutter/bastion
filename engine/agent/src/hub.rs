@@ -74,6 +74,10 @@ const WORKSPACE_INFO_DESCRIPTION: &str =
 /// `workspace_info` in every chat.
 pub const SEND_FEEDBACK: &str = "send_feedback";
 
+/// The engine tool of part 26 (CONTRACTS-26.md section 6): live queries and
+/// control of paired iPhones registered with Phone Bridge.
+pub const PHONE_TOOL: &str = "phone";
+
 /// The description of `send_feedback` in `tools/list`.
 const SEND_FEEDBACK_DESCRIPTION: &str = "Send feedback to the owner of Bastion: a tool you needed and did not have, a screen, tool or flow that got in your way, or an error. Write what you tried, what happened and what you expected. Never paste a secret, a token or a password.";
 
@@ -264,6 +268,86 @@ pub fn handle(message: &str, ctx: &HubContext) -> Option<String> {
 /// 5.2), and section 3 allows it with no approval wherever `workspace_info`
 /// is. It writes only a row for the owner to read, never a file of the
 /// workspace or anything outside the engine.
+/// One registered iPhone as `phone_tool` describes it to agents (CONTRACTS-26.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneSummary {
+    pub name: String,
+    pub connected: bool,
+    pub capabilities: Vec<String>,
+}
+
+/// The `phone` hub tool (CONTRACTS-26.md section 6), added whenever at least
+/// one iPhone is registered with Phone Bridge on this host.
+pub fn phone_tool(phones: &[PhoneSummary]) -> HubTool {
+    let mut description = String::from(
+        "Query or control native apps on a paired iPhone (Bastion Phone Bridge). \
+         Use source=\"capabilities\" action=\"list\" to inspect phones and actions. \
+         Sources & actions: \
+         reminders (list_lists, list, create, complete, update, delete); \
+         calendar (list_calendars, list_events, create_event, update_event, delete_event); \
+         health (summary, workouts, sleep, samples, write_sample); \
+         photos (list_albums, search [from, to, near_lat, near_lon, radius_m, album, screenshots_only, favorites_only, media_type, text_query, limit], get_photo [id, max_dimension, ocr, classify], favorite, create_album); \
+         contacts (search, get, list, create); \
+         home (list, set_characteristic, run_scene); \
+         motion (pedometer, activity); \
+         location (current, visits); \
+         music (now_playing, search_library, playlists, control); \
+         focus (status). \
+         Phones: ",
+    );
+    let parts: Vec<String> = phones
+        .iter()
+        .map(|p| {
+            let status = if p.connected { "connected" } else { "offline" };
+            if p.capabilities.is_empty() {
+                format!("{} ({status}, no apps enabled)", p.name)
+            } else {
+                format!("{} ({status}: {})", p.name, p.capabilities.join(", "))
+            }
+        })
+        .collect();
+    description.push_str(&parts.join("; "));
+    description.push('.');
+    HubTool {
+        hub_name: PHONE_TOOL.to_string(),
+        description,
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "phone": {
+                    "type": "string",
+                    "description": "Name of the paired iPhone. Optional when only one phone is registered or connected."
+                },
+                "source": {
+                    "type": "string",
+                    "enum": ["capabilities", "reminders", "calendar", "health", "photos", "contacts", "home", "motion", "location", "music", "focus"],
+                    "description": "Which iPhone app or sensor to query/control."
+                },
+                "action": {
+                    "type": "string",
+                    "description": "Action to run on the source (e.g. list, create, search, get_photo, summary, workouts, sleep, current, status)."
+                },
+                "params": {
+                    "type": "object",
+                    "description": "Action-specific parameters as a JSON object."
+                },
+                "timeout_s": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 120,
+                    "description": "Optional timeout in seconds (default 30, max 120)."
+                }
+            },
+            "required": ["source", "action"]
+        }),
+        kind: HubToolKind::Phone,
+        offered: true,
+        why: String::new(),
+        asks: false,
+        read_only: false,
+    }
+}
+
 pub fn send_feedback_tool() -> HubTool {
     HubTool {
         hub_name: SEND_FEEDBACK.to_string(),

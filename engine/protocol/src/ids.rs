@@ -47,6 +47,9 @@ pub enum StreamName {
     /// "device": the requests of the device tool for the device of this
     /// connection (part 4, CONTRACTS-4.md section 2)
     Device,
+    /// "phone": the live requests of Phone Bridge for the phone of this
+    /// connection (part 26, CONTRACTS-26.md section 4)
+    Phone,
     /// "talk:<talk_id>": one part of a talk with the voice agent (part 11,
     /// CONTRACTS-11.md 3.1). The ID is a UUID in lower case, of any version.
     Talk(String),
@@ -61,6 +64,9 @@ impl StreamName {
         }
         if name == "device" {
             return Some(StreamName::Device);
+        }
+        if name == "phone" {
+            return Some(StreamName::Phone);
         }
         let (kind, id) = name.split_once(':')?;
         if kind == "talk" {
@@ -87,6 +93,7 @@ impl fmt::Display for StreamName {
             StreamName::Git(id) => write!(f, "git:{id}"),
             StreamName::Session(id) => write!(f, "session:{id}"),
             StreamName::Device => f.write_str("device"),
+            StreamName::Phone => f.write_str("phone"),
             StreamName::Talk(id) => write!(f, "talk:{id}"),
         }
     }

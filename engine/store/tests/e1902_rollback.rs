@@ -10,7 +10,7 @@ use bastion_store::{SCHEMA_VERSION, Store, StoreError};
 use rusqlite::Connection;
 
 /// The files of `MIGRATIONS`, in its order (the order of the merges).
-const FILES: [(&str, &str); 20] = [
+const FILES: [(&str, &str); 21] = [
     ("0001_part2.sql", include_str!("../../migrations/0001_part2.sql")),
     ("0002_part3.sql", include_str!("../../migrations/0002_part3.sql")),
     ("0003_part6.sql", include_str!("../../migrations/0003_part6.sql")),
@@ -36,6 +36,7 @@ const FILES: [(&str, &str); 20] = [
         include_str!("../../migrations/0029_workspace_title.sql"),
     ),
     ("0030_x_marks.sql", include_str!("../../migrations/0030_x_marks.sql")),
+    ("0031_phone_bridge.sql", include_str!("../../migrations/0031_phone_bridge.sql")),
     (
         "0032_workspace_groups.sql",
         include_str!("../../migrations/0032_workspace_groups.sql"),
