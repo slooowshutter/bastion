@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex as AsyncMutex;
 
-use super::{codex, kind_of_entry, read, title_within};
+use super::{Chat, codex, kind_of_entry, read, title_within};
 use crate::agent_check::{agent_env, engine_env};
 use crate::engine::Engine;
 use crate::helpers::{Group, lock};
@@ -275,12 +275,26 @@ impl Engine {
         Ok(workspace)
     }
 
-    /// The first message of a chat (rule 1): a workspace with no title yet
-    /// gets one, beside the caller, which never waits for it.
-    pub(super) fn title_workspace(&self, workspace_id: &str, agent_id: &str, account: &str, blocks: &[pb::PromptBlock]) {
+    /// The first message of a chat (rules 1 and 8): one small call names the
+    /// chat when `first_line` (its title until then), and its workspace when
+    /// `workspace` and it has no title yet, beside the caller, which never
+    /// waits for it.
+    pub(super) fn title_first_prompt(
+        &self,
+        chat: &Chat,
+        first_line: Option<String>,
+        workspace: bool,
+        agent_id: &str,
+        account: &str,
+        blocks: &[pb::PromptBlock],
+    ) {
         let (engine, text) = (self.clone(), text_of(blocks));
-        let (workspace_id, agent_id, account) = (workspace_id.to_string(), agent_id.to_string(), account.to_string());
-        tokio::spawn(async move { engine.make_title(&workspace_id, &agent_id, &account, &text).await });
+        let (workspace_id, chat_id) = (chat.workspace_id.clone(), chat.chat_id.clone());
+        let (agent_id, account) = (agent_id.to_string(), account.to_string());
+        tokio::spawn(async move {
+            let chat = first_line.as_deref().map(|line| (chat_id.as_str(), line));
+            engine.make_title(&workspace_id, workspace, chat, &agent_id, &account, &text).await
+        });
     }
 
     /// Rule 6, beside the start: each workspace with no title, of a git
@@ -302,7 +316,7 @@ impl Engine {
             for workspace in untitled {
                 let id = workspace.workspace_id;
                 match engine.first_message(&id).await {
-                    Ok(Some((agent_id, account, text))) => engine.make_title(&id, &agent_id, &account, &text).await,
+                    Ok(Some((agent_id, account, text))) => engine.make_title(&id, true, None, &agent_id, &account, &text).await,
                     Ok(None) => {}
                     Err(error) => {
                         tracing::warn!(%error, workspace = %id, "the first message of a workspace could not be read for its title")
@@ -334,32 +348,52 @@ impl Engine {
         Ok(Some((agent_id, account, text_of(&blocks))))
     }
 
-    /// Makes and stores the title of a workspace of a git project that has
-    /// none (rules 1 to 4). A title that is there when the call may start,
-    /// the owner's or one made before, stays: no call runs.
-    async fn make_title(&self, workspace_id: &str, agent_id: &str, account: &str, input: &str) {
+    /// Makes and stores, with one small call, the title of a workspace of a
+    /// git project that has none when `workspace` (rules 1 to 4), and of the
+    /// chat `chat` (its ID, and its title of now: rule 8). A workspace title
+    /// that is there when the call may start, the owner's or one made
+    /// before, stays: with no chat to name, no call runs.
+    async fn make_title(
+        &self,
+        workspace_id: &str,
+        workspace: bool,
+        chat: Option<(&str, &str)>,
+        agent_id: &str,
+        account: &str,
+        input: &str,
+    ) {
         let titles = &self.chats().titles;
-        let Some(_running) = Running::take(titles, workspace_id) else {
+        let Some(_running) = Running::take(titles, chat.map_or(workspace_id, |(chat_id, _)| chat_id)) else {
             return;
         };
         if input.is_empty() || self.chats_stopping() {
             return;
         }
         let _line = titles.line.lock().await;
-        match self.workspace(workspace_id) {
-            // A workspace of a project of kind FOLDER has no branch: its name
-            // is its folder's, which the owner chose, not a city.
-            Ok(workspace) if workspace.title.is_empty() && !workspace.branch.is_empty() => {}
-            Ok(_) => return,
-            Err(error) => return tracing::warn!(%error, workspace = %workspace_id, "a workspace to name is gone"),
+        let workspace = workspace
+            && match self.workspace(workspace_id) {
+                // A workspace of a project of kind FOLDER has no branch: its
+                // name is its folder's, which the owner chose, not a city.
+                Ok(workspace) => workspace.title.is_empty() && !workspace.branch.is_empty(),
+                Err(error) => {
+                    tracing::warn!(%error, workspace = %workspace_id, "a workspace to name is gone");
+                    false
+                }
+            };
+        if !workspace && chat.is_none() {
+            return;
         }
-        let title = match self.small_title(agent_id, account, input).await {
-            Ok(title) => title,
-            Err(cause) => {
-                tracing::warn!(workspace = %workspace_id, agent = %agent_id, %cause, "the title of a workspace is its first words: the small call failed");
-                first_words(input)
-            }
-        };
+        let made = self.small_title(agent_id, account, input).await;
+        if let Err(cause) = &made {
+            tracing::warn!(workspace = %workspace_id, agent = %agent_id, %cause, "a title is the first words of the message: the small call failed");
+        }
+        if let (Some((chat_id, first_line)), Ok(title)) = (chat, &made) {
+            self.name_chat(chat_id, first_line, title).await;
+        }
+        if !workspace {
+            return;
+        }
+        let title = made.unwrap_or_else(|_| first_words(input));
         if title.is_empty() {
             return;
         }
@@ -372,6 +406,23 @@ impl Engine {
             Ok(workspace) => self.publish_workspace(&workspace),
             Err(error) => tracing::error!(%error, workspace = %workspace_id, "a named workspace could not be read"),
         }
+    }
+
+    /// Rule 8: the title that a small call made goes on a chat whose title
+    /// is still `first_line`, the one of its first prompt. A title that the
+    /// owner put meanwhile (`update_chat`) stays.
+    async fn name_chat(&self, chat_id: &str, first_line: &str, title: &str) {
+        let chat = match self.chat(chat_id) {
+            Ok(chat) => chat,
+            Err(error) => return tracing::warn!(%error, chat = %chat_id, "a chat to name is gone"),
+        };
+        let mut st = chat.state.lock().await;
+        if st.row.title != first_line {
+            return;
+        }
+        st.row.title = title.to_string();
+        self.save_row(&st);
+        self.publish_chat(&mut st);
     }
 
     /// The MCP servers in the config of Codex for `agent` and `account`, each

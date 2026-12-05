@@ -146,10 +146,13 @@ async fn e19_the_first_message_names_the_workspace_once() {
     );
     assert_eq!(made[0]["stdin"], format!("<message>\n{FIRST}\n</message>"));
 
-    // Another chat's first message names nothing again.
-    first_message(&c, "and now the sign-up form").await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(calls(&c).len(), 1);
+    // Another chat's first message names that chat (rule 8), never the
+    // workspace again.
+    write(&c.bin.join("title"), "Fix The Sign-Up Form");
+    let other = first_message(&c, "and now the sign-up form").await;
+    c.wait_listed(&other.chat_id, "the second chat named", |chat| chat.title == "Fix The Sign-Up Form")
+        .await;
+    assert_eq!(calls(&c).len(), 2);
     assert_eq!(c.w.stored_workspace(&c.workspace.workspace_id).title, "Fix FitFight Safari Login");
 }
 
@@ -306,6 +309,49 @@ async fn e19_a_folder_project_keeps_its_name() {
     };
     c.send(&chat.chat_id, FIRST).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert!(calls(&c).is_empty(), "no small call for a folder");
+    assert_eq!(calls(&c).len(), 1, "one small call, for the chat only (rule 8)");
     assert_eq!(c.w.stored_workspace(&folder.workspace_id).title, "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e19_the_first_message_names_its_chat() {
+    let c = world().await;
+    write(&c.bin.join("title-mode"), "hold");
+    write(&c.bin.join("title"), "Fix FitFight Safari Login");
+    let chat = first_message(&c, FIRST).await;
+    // Until the answer, the title of the chat is the first line of its message.
+    assert_eq!(c.listed(&chat.chat_id).title, FIRST);
+    write(&c.bin.join("go"), "");
+    c.wait_listed(&chat.chat_id, "the made title", |chat| chat.title == "Fix FitFight Safari Login")
+        .await;
+    assert_eq!(titled(&c, "the workspace").await, "Fix FitFight Safari Login");
+    assert_eq!(calls(&c).len(), 1, "one small call names the chat and its workspace");
+
+    // The owner names the next chat while its small call runs: the owner's title stays.
+    std::fs::remove_file(c.bin.join("go")).expect("go");
+    let other = first_message(&c, "and now the sign-up form").await;
+    let deadline = Instant::now() + PATIENCE;
+    while calls(&c).len() < 2 {
+        assert!(Instant::now() < deadline, "no second small call");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let rename = Body::UpdateChat(pb::UpdateChat {
+        chat_id: other.chat_id.clone(),
+        title: Some("Sign-up".to_string()),
+        ..Default::default()
+    });
+    assert!(matches!(c.run(rename).await, Ok(Outcome::Chat(_))));
+    write(&c.bin.join("go"), "");
+    let ends = || {
+        std::fs::read_to_string(c.bin.join("title-ends"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    while ends() < 2 {
+        assert!(Instant::now() < deadline, "the second small call never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(c.listed(&other.chat_id).title, "Sign-up", "the made title never wins");
 }
