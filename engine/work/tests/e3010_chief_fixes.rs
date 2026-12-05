@@ -505,7 +505,6 @@ async fn e3010_the_command_line_steers_into_no_thread() {
     let steer = Body::SteerPrompt(pb::SteerPrompt {
         chat_id: w.thread.clone(),
         prompt_id: new_id(),
-        ..Default::default()
     });
     refused_with(w.cli(steer).await, ErrorCode::FailedPrecondition, USE_THE_APP, "steer_prompt");
     w.w().engine.stop_agents().await;
