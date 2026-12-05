@@ -122,7 +122,6 @@ struct IdeaEditor: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.surface.ignoresSafeArea())
-        .preferredColorScheme(.dark)
         .presentationDetents([.large])
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)

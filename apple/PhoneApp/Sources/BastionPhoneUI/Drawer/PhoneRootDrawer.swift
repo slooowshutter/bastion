@@ -1,0 +1,79 @@
+import BastionKit
+import SwiftUI
+
+// The drawer's values from the hosts, as `workspacesValues` makes the list's.
+
+extension PhoneRoot {
+    /// Every listed workspace of every host, in the order of the list (`before`), with its project, its stage and
+    /// its chats, newest first.
+    static func drawerRows(hosts: [PhoneHost], facts: [String: PhoneChatFacts], now: Date) -> [PhoneDrawerRow] {
+        let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
+        var rows: [PhoneDrawerRow] = []
+        for host in hosts {
+            let chats = Dictionary(grouping: host.work.chats, by: \.workspaceID)
+            for space in host.work.workspaces where isListed(space) {
+                let own = chats[space.workspaceID] ?? []
+                let progress = host.work.progress[space.workspaceID]
+                rows.append(
+                    PhoneDrawerRow(
+                        recordID: host.id,
+                        workspace: workspace(space, on: host, chats: own, facts: facts, now: now, progress: progress),
+                        projectID: space.projectID, stage: progress?.stage,
+                        chats: own.sorted { $0.activeMs > $1.activeMs }.map { chat in
+                            PhoneDrawerChat(
+                                id: chat.chatID, title: chat.title.isEmpty ? "New chat" : chat.title,
+                                state: PhoneAgentState(dot(of: chat, facts: facts)),
+                                age: PhoneFormat.age(seconds: Int((nowMs > chat.activeMs ? nowMs - chat.activeMs : 0) / 1000)))
+                        }))
+            }
+        }
+        rows.sort { before(($0.recordID, $0.workspace), ($1.recordID, $1.workspace)) }
+        return rows
+    }
+
+    /// The account line of the drawer's foot: the organization, and its first account.
+    static func drawerAccount(hosts: [PhoneHost]) -> (name: String, detail: String) {
+        let organization = hosts.first?.work.organizations.first
+        return (organization?.name ?? hosts.first?.record.name ?? "", organization?.accounts.first?.name ?? "")
+    }
+}
+
+// MARK: The sample (pictures and tests)
+
+enum PhoneDrawerSample {
+    /// The sample workspaces as the drawer lists them: a project for each, their stages, and the three chats of
+    /// the chat's workspace.
+    static var rows: [PhoneDrawerRow] {
+        PhoneSample.workspaces.sorted { $0.created > $1.created }.map { space in
+            let stage: BNWorkspaceStage =
+                switch space.group {
+                case .inProgress: .building
+                case .inReview: space.id == "ws-admin" ? .readyToMerge : .inReview
+                case .done: .merged
+                }
+            let chats =
+                space.id == PhoneSample.chatWorkspace.id
+                ? PhoneChatSample.tabs.enumerated().map { place, tab in
+                    PhoneDrawerChat(id: tab.id, title: tab.title, state: tab.state, age: ["now", "1m", "40m"][place % 3])
+                }
+                : [PhoneDrawerChat(id: space.id + "-chat", title: space.name, state: space.state, age: space.age)]
+            return PhoneDrawerRow(
+                recordID: "sample", workspace: space, projectID: space.branch.contains("ide") ? "p-ide" : "p-" + space.folder,
+                stage: stage, chats: chats)
+        }
+    }
+
+    static var values: PhoneDrawerValues {
+        let rows = rows
+        let chat = PhoneSample.chatWorkspace
+        return PhoneDrawerValues(
+            rows: rows, place: .workspace(recordID: "sample", workspaceID: chat.id, chatID: PhoneChatSample.tabs.first?.id),
+            needsYou: 2, ideasNotSent: 1, bookmarksUnread: 4, pinned: [PhoneStageChip.key(recordID: "sample", workspaceID: chat.id)],
+            accountName: PhoneSample.organization, accountDetail: "Claude account b · Max 20x", usage: 0.21,
+            machines: PhoneSample.machines)
+    }
+
+    static var home: PhoneHomeValues {
+        PhoneHomeValues.of(rows: rows, needsYou: 2, machines: PhoneSample.machines)
+    }
+}

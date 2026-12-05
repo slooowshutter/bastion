@@ -148,3 +148,11 @@ One tour of the live app: the real v11 window runs in a frame that stays on scre
 ## The Dashboard (`/dashboard`, and a tab of the dock)
 
 Every workspace, agent and Mac on one page, built from affectUI's blocks (`components/ui/`, copied unchanged by `scripts/aui-sync.mjs`) wearing the app's theme (`app/dashboard/aui-theme.tsx`). `app/dashboard/CONVENTIONS.md` says how a page is built. The theme "Affect" in the theme picker is affectUI's own dark palette, corners and face.
+
+## The phone (`/phone`)
+
+The iPhone app redesigned around the Drawer (Claude-style) design the owner picked on 28 Nov, in five takes, each in light and dark: D1 Claude (the reference), D2 Home (opens on Home with the usage), D3 Stages (the way to main organizes everything), D4 Rail (a rail of projects, as in Slack), D5 Command (one search that is also a command bar). No tab bar: Dashboard, Needs you, Ideas (Talks, Asks, Build it), Machines and Settings live in the drawer. Each design shows how a workspace becomes a pull request and is merged (`stage` in `data.ts`).
+
+- `/phone` shows one design in an iPhone with what it is about; ← → or the list switch, D or the switch flips light and dark. `?v=d3&mode=dark` opens one, `&bare` shows the phone alone. On a phone the design fills the screen, with a small switcher on top.
+- `app/phone/data.ts` the fake world (from `SamplePhoneData.swift` on develop), `state.tsx` what the owner does (archive, approve, send, create PR, merge, ideas, Build it), shared by all five, `kit.tsx` the phone frame, the swipe row and `useDark`. `variants/d1-…d5-…tsx` one design per file; `base-drawer.tsx.txt` the first Drawer, their common start.
+- `node scripts/phone-shot.mjs d2 [steps.json]` (`MODE=dark` for dark): screenshots in `shots/phone/` (needs the dev server; `PORT` if not 41150).

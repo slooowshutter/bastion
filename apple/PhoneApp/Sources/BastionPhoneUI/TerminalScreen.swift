@@ -45,6 +45,8 @@ struct TerminalScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
         .background { if live == nil { keyboardSink } }
+        // The terminal is dark in both modes: its bars resolve the dark colors.
+        .environment(\.colorScheme, .dark)
         .onChange(of: waiting) { if waiting { liveKeyboard = false } }
         .confirmationDialog(
             confirming?.url.absoluteString ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),

@@ -179,7 +179,9 @@ enum PhoneRun: Sendable, Equatable {
 enum PhoneBlock: Sendable, Equatable {
     case agentText([PhoneRun])
     case agentList([[PhoneRun]])
-    case tool(title: String, status: String)
+    /// Thoughts and tool calls that follow each other, as one pill (`PhoneStepGroup`): its title, "running",
+    /// "failed" or "done", and its steps.
+    case tool(title: String, status: String, steps: [PhoneStep] = [])
     case turnEnd([String])
     case owner(time: String, text: String)
     case approval(PhoneApproval)

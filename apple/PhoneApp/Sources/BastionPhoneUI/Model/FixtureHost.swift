@@ -1106,7 +1106,7 @@ enum FixtureContent {
             return found.block
         }
         guard case .agentText(let answer) = try entry("answer"), case .agentList(let list) = try entry("changes"),
-            case .tool(let toolTitle, _) = try entry("tests"), case .owner(_, let ownerText) = try entry("owner"),
+            case .tool(let toolTitle, _, _) = try entry("tests"), case .owner(_, let ownerText) = try entry("owner"),
             case .agentText(let ask) = try entry("ask"), case .approval(let approval) = try entry("approval")
         else { throw FixtureError(description: "a block of the sample chat has another kind") }
 

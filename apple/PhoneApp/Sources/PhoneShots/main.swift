@@ -1,12 +1,14 @@
 // PhoneShots <folder>: writes workspaces.png, chat.png and terminal.png, each
 // screen of the iPhone app with the sample data, drawn on the Mac with
 // `PhoneSnapshot`. For a builder in the sandbox, which has no Simulator.
+// PHONE_SHOTS_MODE=light draws them in Light mode; dark is the default.
 // Card A1502: and the card of the share extension, share-*.png.
 import Foundation
 import BastionPhoneUI
 
 #if os(macOS)
 let folder = CommandLine.arguments.dropFirst().first ?? "."
+PhoneSnapshot.colorScheme = ProcessInfo.processInfo.environment["PHONE_SHOTS_MODE"] == "light" ? .light : .dark
 do {
     try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
     for screen in PhoneScreen.allCases {

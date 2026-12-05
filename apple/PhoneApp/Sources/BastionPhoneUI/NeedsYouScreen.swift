@@ -498,6 +498,7 @@ private struct NeedsYouHead: View {
     var body: some View {
         let factor = PhoneTheme.factor(setting)
         HStack(spacing: 0) {
+            PhoneDrawerMenuButton(id: "needsYou.menu")
             RoundedRectangle(cornerRadius: W.orgRadius * factor, style: .continuous)
                 .fill(C.accent)
                 .frame(width: W.orgSquare * factor, height: W.orgSquare * factor)
@@ -1026,7 +1027,6 @@ private struct NeedsYouNoteSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.noteRadius)
-        .preferredColorScheme(.dark)
         .onAppear { focused = true }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.needsYouNote")

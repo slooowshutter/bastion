@@ -37,6 +37,8 @@ struct ChatScreen: View {
     @State private var makeFailure: String?
     /// One more each time "+" made a chat: the composer takes the keyboard.
     @State private var madeChats = 0
+    /// The sheet of the workspace's chats, from the title.
+    @State private var showingChats = false
     /// The chat was just made on the screen before (a workspace with no chat):
     /// the composer takes the keyboard when it opens.
     var focusOnOpen = false
@@ -46,21 +48,21 @@ struct ChatScreen: View {
     var retry: RetryRow? = nil
     var retryNow: @Sendable () -> Date = { Date() }
     var retryOpen = false
+    /// The pictures: the pills of steps that start open, and the steps shown in them.
+    var openSteps: Set<String> = []
+    /// A block of a step pushed full screen.
+    @State private var step: PhoneStepDetail?
 
     var body: some View {
         VStack(spacing: 0) {
-            ChatHead(workspace: workspace, onBack: onBack, onTerminal: onTerminal)
+            head
             if let row = live?.values.hostRow {
                 HostRowSlot { PairedHostRowView(row: row, actions: hostActions) }
             }
             if let banner = live?.values.newerHost {
                 HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
             }
-            ChatTabs(
-                tabs: tabs, select: selectTab, add: addChat, adding: making,
-                addOff: live.map { ChatScreen.isWaiting($0.values) } ?? false)
-            if let makeFailure { ChatMakeFailure(text: ChatScreen.newChatFailedLine(makeFailure)) }
-            ChatList(blocks: blocks, live: live)
+            ChatList(blocks: blocks, live: live, openSteps: openSteps)
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                 .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
@@ -76,6 +78,36 @@ struct ChatScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.chat")
         .onAppear { if focusOnOpen && madeChats == 0 { madeChats = 1 } }
+        .sheet(isPresented: $showingChats) { chatsSheet }
+        .environment(\.phoneOpenStep, { step = $0 })
+        .navigationDestination(item: $step) { PhoneStepDetailScreen(detail: $0).phoneHidesNavigationBar() }
+    }
+
+    /// The host is not current: no new chat.
+    private var addOff: Bool { live.map { ChatScreen.isWaiting($0.values) } ?? false }
+
+    private var head: ChatHead {
+        let open: @MainActor () -> Void = { showingChats = true }
+        return ChatHead(
+            workspace: workspace, tabs: tabs, onBack: onBack, onTerminal: onTerminal, onTitle: open, onCompose: addChat,
+            composeOff: making || addOff)
+    }
+
+    private var chatsSheet: ChatsSheet {
+        var select: (@MainActor (PhoneChatTab) -> Void)?
+        if let pick = selectTab {
+            select = { tab in
+                pick(tab)
+                showingChats = false
+            }
+        }
+        let terminal: @MainActor () -> Void = {
+            showingChats = false
+            onTerminal()
+        }
+        return ChatsSheet(
+            workspace: workspace, tabs: tabs, select: select, add: addChat, adding: making, addOff: addOff,
+            failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal)
     }
 
     /// The buttons of the row of a host do what they do on the list; the
@@ -100,6 +132,7 @@ struct ChatScreen: View {
             Task {
                 do {
                     try await live.actions.newChat()
+                    showingChats = false
                     madeChats += 1
                 } catch {
                     makeFailure = PhoneCreateError.of(error).message
@@ -455,158 +488,12 @@ extension ChatScreen {
 
 // MARK: Head and tabs
 
-struct ChatHead: View {
-    var workspace: PhoneWorkspace
-    var onBack: () -> Void
-    var onTerminal: () -> Void
-
-    var body: some View {
-        HStack(spacing: 0) {
-            PhoneBackButton(action: onBack)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(workspace.name)
-                    .phoneFont(H.titleSize, .semibold)
-                    .foregroundStyle(C.text)
-                    // One line at the standard size; it wraps when the text
-                    // is large.
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: H.gap) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .phoneFont(H.branchMark)
-                        .foregroundStyle(C.mute)
-                        .accessibilityHidden(true)
-                    Text(workspace.branch)
-                        .phoneFont(H.metaSize, mono: true)
-                        .foregroundStyle(C.mute)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            Spacer(minLength: H.gap)
-            PhoneMachineName(
-                machine: workspace.machine, size: H.hostSize, dot: PhoneTheme.Metric.hostDot, gap: H.hostGap,
-                color: C.soft)
-                .fixedSize()
-            Button(action: onTerminal) {
-                Image(systemName: "apple.terminal")
-                    .phoneFont(H.terminalIcon)
-                    .foregroundStyle(C.soft)
-                    .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Metric.tap)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PhonePlainStyle())
-            .accessibilityLabel("Terminal")
-            .accessibilityIdentifier("open-terminal")
-            .padding(.leading, H.hostToButton)
-        }
-        .frame(minHeight: H.height)
-    }
-}
-
-private struct ChatTabs: View {
-    var tabs: [PhoneChatTab]
-    /// Nil in the sample: a tab only shows.
-    var select: (@MainActor (PhoneChatTab) -> Void)?
-    /// "+" at the right end of the row, outside the part that scrolls, so it
-    /// is in reach however many chats there are (a new chat is the newest,
-    /// the first tab). Nil in the sample: it only shows.
-    var add: (@MainActor () -> Void)?
-    /// A chat is on its way: a spinner in place of "+".
-    var adding = false
-    /// The host is not current (catching up, or its row shows): "+" is off.
-    var addOff = false
-
-    var body: some View {
-        HStack(spacing: 0) {
-            tabsRow
-            addButton
-                .padding(.horizontal, K.plusSide)
-                .frame(minHeight: K.tabsHeight)
-                .overlay(alignment: .bottom) { PhoneHairline() }
-        }
-    }
-
-    private var tabsRow: some View {
-        PhoneTabsRow(minHeight: K.tabsHeight, vertical: K.tabsVertical) {
-            HStack(spacing: K.tabsGap) {
-                ForEach(tabs) { tab in
-                    if let select {
-                        Button { select(tab) } label: { label(tab).tapTarget(height: K.tabHeight) }
-                            .buttonStyle(PhonePlainStyle())
-                            .accessibilityIdentifier("chat.tab.\(tab.id)")
-                            .accessibilityLabel(Text(verbatim: tab.state.spoken + ", " + tab.title))
-                            .accessibilityAddTraits(tab.selected ? .isSelected : [])
-                    } else {
-                        label(tab)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(Text(verbatim: tab.state.spoken + ", " + tab.title))
-                            .accessibilityAddTraits(tab.selected ? .isSelected : [])
-                    }
-                }
-            }
-            .padding(.leading, K.tabsLeft)
-        }
-    }
-
-    private var addButton: some View {
-        Button { add?() } label: {
-            ZStack {
-                if adding {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(C.soft)
-                } else {
-                    Image(systemName: "plus")
-                        .phoneFont(K.plusIcon, .medium)
-                        .foregroundStyle(addOff ? C.faint : C.mute)
-                }
-            }
-            .frame(width: K.tabHeight, height: K.tabHeight)
-            .tapTarget(width: K.tabHeight, height: K.tabHeight)
-        }
-        .buttonStyle(PhonePlainStyle())
-        .disabled(add == nil || adding || addOff)
-        .accessibilityLabel(adding ? "Starting a new chat" : "New chat")
-        .accessibilityIdentifier("chat.new")
-    }
-
-    private func label(_ tab: PhoneChatTab) -> some View {
-        HStack(spacing: K.tabDotGap) {
-            Text(tab.title)
-                .phoneFont(K.tabSize)
-                .foregroundStyle(tab.selected ? C.text : C.mute)
-                .lineLimit(1)
-            if tab.state != .idle {
-                PhoneDot(color: tab.state.color, size: PhoneTheme.Metric.hostDotSmall, pulses: tab.state == .working)
-            }
-        }
-        .padding(.horizontal, K.tabSide)
-        .phoneMinHeight(K.tabHeight, text: K.tabSize)
-        .background(RoundedRectangle(cornerRadius: K.tabRadius, style: .continuous).fill(tab.selected ? C.raised : .clear))
-    }
-}
-
-/// Why "+" made no chat, under the tabs, until the next tap.
-private struct ChatMakeFailure: View {
-    var text: String
-
-    var body: some View {
-        Text(text)
-            .phoneFont(A.detailSize)
-            .foregroundStyle(C.del)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, PhoneTheme.Metric.side)
-            .padding(.vertical, K.failureVertical)
-            .accessibilityIdentifier("chat.new.error")
-    }
-}
-
 // MARK: The list
 
 private struct ChatList: View {
     var blocks: [PhoneChatEntry]
     var live: ChatLive?
+    var openSteps: Set<String> = []
 
     /// Where the owner is in the list (the rules are `ChatScroll`'s).
     @State private var scroll = ChatScroll()
@@ -673,8 +560,8 @@ private struct ChatList: View {
         }
         ForEach(Array(blocks.enumerated()), id: \.element.id) { index, entry in
             BlockRow(
-                block: entry.block, chatID: live?.values.chatID ?? "", waiting: live.map { ChatScreen.isWaiting($0.values) } ?? false,
-                answer: live?.actions.answer, live: live != nil
+                id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: live.map { ChatScreen.isWaiting($0.values) } ?? false,
+                answer: live?.actions.answer, live: live != nil, openSteps: openSteps
             )
             .equatable()
             .padding(.top, gap(before: index))
@@ -746,15 +633,18 @@ private struct OlderRow: View {
 /// One block of the list. It is redrawn only when its block, its chat or
 /// `waiting` changes: a text that streams redraws its own block.
 private struct BlockRow: View, Equatable {
+    var id: String
     var block: PhoneBlock
     var chatID: String
     /// The screen waits for the host: the buttons of an approval are off.
     var waiting: Bool
     var answer: (@MainActor @Sendable (String, String, BNApprovalOption, String) -> Void)?
     var live: Bool
+    var openSteps: Set<String> = []
 
     nonisolated static func == (left: BlockRow, right: BlockRow) -> Bool {
-        left.block == right.block && left.chatID == right.chatID && left.waiting == right.waiting && left.live == right.live
+        left.id == right.id && left.block == right.block && left.chatID == right.chatID && left.waiting == right.waiting && left.live == right.live
+            && left.openSteps == right.openSteps
     }
 
     var body: some View {
@@ -782,8 +672,9 @@ private struct BlockRow: View, Equatable {
                     }
                 }
             }
-        case .tool(let title, let status):
-            ToolLine(title: title, status: status)
+        case .tool(let title, let status, let steps):
+            PhoneStepsView(
+                title: title, status: status, steps: steps, open: openSteps.contains(id), shown: openSteps)
         case .turnEnd(let parts):
             TurnEnd(parts: parts)
         case .owner(let time, let text):
@@ -814,35 +705,6 @@ private struct CodeBlock: View {
             )
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: "Code: " + code))
-    }
-}
-
-private struct ToolLine: View {
-    var title: String
-    var status: String
-
-    var body: some View {
-        HStack(spacing: K.toolGap) {
-            Image(systemName: "chevron.right")
-                .phoneFont(K.toolChevron, .semibold)
-                .foregroundStyle(C.mute)
-            Text(title)
-                .phoneFont(K.toolSize)
-                .foregroundStyle(C.mute)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: K.toolGap)
-            HStack(spacing: K.toolStatusGap) {
-                Image(systemName: "checkmark")
-                    .phoneFont(K.toolStatus, .semibold)
-                Text(status)
-                    .phoneFont(K.toolStatus)
-            }
-            .foregroundStyle(C.add)
-            .fixedSize()
-        }
-        .frame(maxWidth: .infinity, minHeight: K.toolHeight)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: title + ", " + status))
     }
 }
 

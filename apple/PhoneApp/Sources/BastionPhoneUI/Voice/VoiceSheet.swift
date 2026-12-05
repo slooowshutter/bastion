@@ -92,7 +92,6 @@ struct VoiceSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)
-        .preferredColorScheme(.dark)
         // Asked when the sheet opens, and again when the host becomes ready while it shows.
         .task(id: values.ready) {
             guard values.ready else { return }
