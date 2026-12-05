@@ -4,7 +4,8 @@ import BastionKit
 // Part 22, card A2205 (CONTRACTS-22.md 5.1). The parts of the Sidebar, each a button of the web's
 // (v11-sidebar.tsx): the search, the rows Home, Needs you and New workspace, the heading of a group, a workspace's
 // row, an archived workspace's row, and the footer. Each draws its own hover, its press and its colors from the
-// theme in front; the list's one sliding background is `SidebarSlab`.
+// theme in front. A hover is a flat background and the text color, at once: nothing slides, fades or grows (the
+// owner's ask, 5 Dec 2026).
 
 private typealias M = SidebarMetrics
 
@@ -380,26 +381,14 @@ final class SidebarWorkspaceRow: SidebarButton {
     }
 
     override func changed(animated: Bool) {
-        let fill: NSColor? = selected ? (homeOn ? SidebarColors.tint : SidebarColors.press) : isPressed ? SidebarColors.press : nil
+        let fill: NSColor? = selected ? (homeOn ? SidebarColors.tint : SidebarColors.press) : isPressed ? SidebarColors.press : isHovered ? SidebarColors.tint : nil
         layer?.backgroundColor = fill?.cgColor
         layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
         nameField.textColor = readOnly ? SidebarColors.faint : selected || isHovered ? SidebarColors.text : SidebarColors.soft
         for button in actions {
             button.alphaValue = isHovered ? 1 : 0
         }
-        scale(animated: animated)
         needsLayout = true
-    }
-
-    /// The name toward its end and the icon about its middle, as the pointer and the press say.
-    private func scale(animated: Bool) {
-        let moves = Motion.moves
-        SidebarScale.set(
-            nameField, SidebarScale.name(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 1, y: 0.5), time: M.shrinkTime,
-            animated: animated && moves)
-        SidebarScale.set(
-            icon, SidebarScale.icon(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 0.5, y: 0.5), time: M.growTime,
-            animated: animated && moves)
     }
 
     override func layout() {
@@ -433,7 +422,6 @@ final class SidebarWorkspaceRow: SidebarButton {
             detailField.frame = NSRect(
                 x: left, y: nameField.frame.maxY + M.detailTop, width: max(0, bounds.width - M.rowPaddingX - left), height: size.height)
         }
-        scale(animated: false)
     }
 }
 
@@ -511,24 +499,13 @@ final class SidebarArchivedRow: SidebarButton {
     }
 
     override func changed(animated: Bool) {
-        layer?.backgroundColor = isPressed ? SidebarColors.press.cgColor : nil
+        layer?.backgroundColor = (isPressed ? SidebarColors.press : isHovered ? SidebarColors.tint : nil)?.cgColor
         layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
         nameField.textColor = isHovered ? SidebarColors.text : SidebarColors.soft
         for button in actions {
             button.alphaValue = isHovered ? 1 : 0
         }
-        scale(animated: animated)
         needsLayout = true
-    }
-
-    private func scale(animated: Bool) {
-        let moves = Motion.moves
-        SidebarScale.set(
-            nameField, SidebarScale.name(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 1, y: 0.5), time: M.shrinkTime,
-            animated: animated && moves)
-        SidebarScale.set(
-            icon, SidebarScale.icon(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 0.5, y: 0.5), time: M.growTime,
-            animated: animated && moves)
     }
 
     override func layout() {
@@ -560,7 +537,6 @@ final class SidebarArchivedRow: SidebarButton {
                 x: left, y: nameField.frame.maxY + M.detailTop, width: max(0, bounds.width - M.rowPaddingX - left),
                 height: fittedSize(metaField).height)
         }
-        scale(animated: false)
     }
 }
 
@@ -633,17 +609,6 @@ final class SidebarFooter: SidebarButton {
         initialField.textColor = SidebarColors.text
         nameField.textColor = isHovered ? SidebarColors.text : SidebarColors.soft
         usageField.textColor = SidebarColors.mute
-        scale(animated: animated)
-    }
-
-    private func scale(animated: Bool) {
-        let moves = Motion.moves
-        SidebarScale.set(
-            nameField, SidebarScale.name(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 1, y: 0.5), time: M.shrinkTime,
-            animated: animated && moves)
-        SidebarScale.set(
-            square, SidebarScale.icon(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 0.5, y: 0.5), time: M.growTime,
-            animated: animated && moves)
     }
 
     override func layout() {
@@ -663,6 +628,5 @@ final class SidebarFooter: SidebarButton {
         let left = square.frame.maxX + M.rowInnerGap
         let size = fittedSize(nameField)
         nameField.frame = NSRect(x: left, y: (middle - size.height / 2).rounded(), width: max(0, min(size.width, right - left)), height: size.height)
-        scale(animated: false)
     }
 }
