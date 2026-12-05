@@ -1290,12 +1290,20 @@ extension PhoneModel {
     }
 
     /// Send of the composer: `ChatModel.send` with one text block. Throws
-    /// what it throws: the composer keeps the text.
+    /// what it throws: the composer keeps the text. Card A318: it steers
+    /// while a turn runs and the chat has `steer` (CONTRACTS-3.md 18.8 rule 4).
     public func send(_ text: String) async throws {
         guard let chat else { throw NoChatOnScreen() }
         var block = BNPromptBlock()
         block.text = text
-        try await chat.send([block])
+        try await chat.send([block], steer: Self.steers(chat.state))
+    }
+
+    /// Card A318. A turn of the chat runs (as the stop button reads it) and
+    /// the chat has `steer`.
+    static func steers(_ state: ChatState) -> Bool {
+        let running: Set<BNSessionState> = [.starting, .running, .compacting]
+        return running.contains(state.sessionState) && ChatCapabilities(state.chat.capabilities).canSteer
     }
 
     /// Older events of the chat on screen (9.1): `ChatModel.loadOlder`

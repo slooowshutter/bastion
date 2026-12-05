@@ -22,5 +22,22 @@
   "not_run": [
     "A second version of Claude Code.",
     "The comparison of the usage with the same work in the terminal."
-  ]
+  ],
+  "steer": {
+    "recorded": "2026-12-05",
+    "claude_code_version": "2.1.335",
+    "command": "claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --model haiku --strict-mcp-config --setting-sources \"\" --permission-prompt-tool stdio --permission-mode acceptEdits",
+    "environment": "The environment of a chat process (CONTRACTS-3.md 6.2): no CLAUDECODE and no CLAUDE_CODE_* variable, except CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1 (section 18.6).",
+    "scenarios": {
+      "steer-tools": "A user line right after the first of three Write calls. The agent followed it in the same turn: one result, whose text ends with the word asked for. No frame says when it read the line.",
+      "steer-text": "A user line while a long answer streams, with no tool. The turn ended with its result, then the agent began a second turn by itself for the line (an init frame, no idle before it), then idle.",
+      "steer-two": "Two user lines while the answer streams. One second turn reads both: \"first\\nsecond\".",
+      "steer-interrupt": "A user line, then an interrupt before the agent read it. The turn ended as error_during_execution, then the agent began a turn by itself for the line.",
+      "steer-replay": "steer-tools with --replay-user-messages: the steered line came back with isReplay at the moment the agent read it, after a tool result. Not used by the engine (CONTRACTS-3.md decision 4)."
+    },
+    "facts": [
+      "With CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1, session_state_changed running comes first, and idle only after the last result, once the agent holds no line.",
+      "The five runs cost less than 0.02 USD of usage in total, by the total_cost_usd of their result frames."
+    ]
+  }
 }

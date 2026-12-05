@@ -104,8 +104,9 @@ private func a42Eventually(_ what: String, _ condition: @MainActor () -> Bool) a
         let words = shownText(find(content, ChatShellID.pane))
         #expect(words.contains("Reply with the single word pong"), "the list shows the prompt")
         #expect(words.contains("pong\n") || words.hasSuffix("pong") || words.contains("\npong"), "the list shows the answer of the recording: \(words)")
-        // The capabilities of a Codex chat after its handshake (CONTRACTS-5.md 3.6).
-        #expect(app.chat.model?.state.chat.capabilities == ["images", "model_list", "effort", "account", "limits"])
+        // The capabilities of a Codex chat after its handshake (CONTRACTS-5.md 3.6), and `steer`, which
+        // belongs to the kind (CONTRACTS-3.md 18.3).
+        #expect(app.chat.model?.state.chat.capabilities == ["images", "model_list", "effort", "account", "limits", "steer"])
     } catch {
         await app.stop()
         defaults.removePersistentDomain(forName: suite)

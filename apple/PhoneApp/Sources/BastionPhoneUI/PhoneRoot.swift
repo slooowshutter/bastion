@@ -1396,7 +1396,7 @@ extension PhoneRoot {
             catchingUp: model.chatCatchingUp, chatID: chat.chatID, running: state == .starting || state == .running || state == .compacting,
             hasOlder: drawn.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
             effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil,
-            retry: retryRow(of: drawn), connected: host.state == .ready)
+            retry: retryRow(of: drawn), steers: ChatCapabilities(source.capabilities).canSteer, connected: host.state == .ready)
     }
 
     /// The chat that the screen drew last, and the model of the watch it

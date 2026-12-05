@@ -7,18 +7,27 @@
 //! ElevenLabs keeps its key in its row of the Vault (`state/voice.json`), and
 //! Claude Code needs none.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use bastion_agent::codex::side::CodexModel;
+use bastion_agent::decode::AgentKind;
 use bastion_core::EngineError;
-use bastion_core::limits::{VOICE_AZURE_WAIT, VOICE_DEFAULT_AZURE_VOICE};
+use bastion_core::limits::{MODEL_LIST_FRESH, VOICE_AZURE_WAIT, VOICE_BRAIN_START_WAIT, VOICE_DEFAULT_AZURE_VOICE};
 use bastion_net::azure_speech::{self, SpeechKey, SpeechSite};
 use bastion_net::mcp_http::{self, HttpWaits};
+use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::engine::{Engine, now_ms};
+use crate::voice_agents::{AcpModel, opencode_owner_servers, probe_acp_models};
 use crate::voice_chat::ChatSetup;
 use crate::voice_out::{OPENROUTER, VoiceSetup};
 
@@ -26,6 +35,9 @@ pub(crate) const AZURE: &str = "azure";
 pub(crate) const OPENROUTER_ID: &str = "openrouter";
 pub(crate) const ELEVENLABS_ID: &str = "elevenlabs";
 pub(crate) const CLAUDE_ID: &str = "claude";
+pub(crate) const CODEX_ID: &str = "codex";
+pub(crate) const OPENCODE_ID: &str = "opencode";
+pub(crate) const ANTIGRAVITY_ID: &str = "antigravity";
 
 /// The name of the owner's Vault key of Azure Speech before the providers
 /// (30 Nov 2026): `<region>:<key>`. Read while no Azure provider is set.
@@ -151,6 +163,23 @@ pub(crate) struct Providers {
     pub azure: Option<AzureProvider>,
     pub openrouter: Option<String>,
     pub elevenlabs: Option<String>,
+}
+
+/// Models discovered from installed CLI agent brains (Codex, OpenCode, Antigravity).
+#[derive(Clone, Default)]
+pub(crate) struct AgentBrains {
+    pub codex: Vec<CodexModel>,
+    pub opencode: Vec<AcpModel>,
+    pub antigravity: Vec<AcpModel>,
+}
+
+/// Freshness cache for CLI agent model probes on the host.
+#[derive(Default)]
+pub(crate) struct AgentBrainCache {
+    codex: Mutex<Option<(Instant, Vec<CodexModel>)>>,
+    codex_lock: AsyncMutex<()>,
+    acp: Mutex<HashMap<String, (Instant, Vec<AcpModel>)>>,
+    acp_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
 }
 
 fn http_waits() -> HttpWaits {
@@ -417,11 +446,14 @@ impl Engine {
             help_url: "https://elevenlabs.io/app/developers/api-keys".to_string(),
             built_in: true,
         });
-        let paths = self.paths().clone();
-        let claude = tokio::task::spawn_blocking(move || crate::chats::claude_program(&paths))
-            .await
-            .map(|program| program.is_ok())
-            .unwrap_or(false);
+        let (claude, codex_ok, opencode_ok, antigravity_ok, claude_accts, codex_accts) = tokio::join!(
+            self.claude_installed(),
+            self.agent_installed(CODEX_ID),
+            self.agent_installed(OPENCODE_ID),
+            self.agent_installed(ANTIGRAVITY_ID),
+            self.host_accounts_async(AgentKind::Claude),
+            self.host_accounts_async(AgentKind::Codex),
+        );
         providers.push(pb::VoiceProvider {
             provider_id: CLAUDE_ID.to_string(),
             name: "Claude Code".to_string(),
@@ -429,7 +461,51 @@ impl Engine {
             needs_endpoint: false,
             endpoint: String::new(),
             masked: String::new(),
-            found: match claude {
+            found: match (claude, claude_accts.len()) {
+                (true, n) if n > 1 => format!("Installed on this server Mac ({n} accounts). No key needed."),
+                (true, _) => "Installed on this server Mac. No key needed.".to_string(),
+                (false, _) => "Not installed on this server Mac.".to_string(),
+            },
+            help_url: String::new(),
+            built_in: true,
+        });
+        providers.push(pb::VoiceProvider {
+            provider_id: CODEX_ID.to_string(),
+            name: "Codex".to_string(),
+            gives: "Brains, on your ChatGPT plan".to_string(),
+            needs_endpoint: false,
+            endpoint: String::new(),
+            masked: String::new(),
+            found: match (codex_ok, codex_accts.len()) {
+                (true, n) if n > 1 => format!("Installed on this server Mac ({n} accounts). No key needed."),
+                (true, _) => "Installed on this server Mac. No key needed.".to_string(),
+                (false, _) => "Not installed on this server Mac.".to_string(),
+            },
+            help_url: String::new(),
+            built_in: true,
+        });
+        providers.push(pb::VoiceProvider {
+            provider_id: OPENCODE_ID.to_string(),
+            name: "OpenCode".to_string(),
+            gives: "Brains, via your OpenCode providers".to_string(),
+            needs_endpoint: false,
+            endpoint: String::new(),
+            masked: String::new(),
+            found: match opencode_ok {
+                true => "Installed on this server Mac. No key needed.".to_string(),
+                false => "Not installed on this server Mac.".to_string(),
+            },
+            help_url: String::new(),
+            built_in: true,
+        });
+        providers.push(pb::VoiceProvider {
+            provider_id: ANTIGRAVITY_ID.to_string(),
+            name: "Antigravity".to_string(),
+            gives: "Brains, on your Google plan".to_string(),
+            needs_endpoint: false,
+            endpoint: String::new(),
+            masked: String::new(),
+            found: match antigravity_ok {
                 true => "Installed on this server Mac. No key needed.".to_string(),
                 false => "Not installed on this server Mac.".to_string(),
             },
@@ -437,6 +513,170 @@ impl Engine {
             built_in: true,
         });
         Ok(pb::VoiceProviders { providers })
+    }
+
+    async fn claude_installed(&self) -> bool {
+        let paths = self.paths().clone();
+        tokio::task::spawn_blocking(move || crate::chats::claude_program(&paths))
+            .await
+            .map(|program| program.is_ok())
+            .unwrap_or(false)
+    }
+
+    async fn agent_installed(&self, agent_id: &str) -> bool {
+        let id = agent_id.to_string();
+        let Ok(Some(entry)) = self.store_blocking(move |e| e.store(|s| s.agent(&id))).await else {
+            return false;
+        };
+        self.agent_program(&entry).await.ok().flatten().is_some()
+    }
+
+    async fn host_accounts_async(&self, kind: AgentKind) -> Vec<String> {
+        self.store_blocking(move |e| Ok(e.host_accounts(kind)))
+            .await
+            .unwrap_or_else(|_| vec!["a".to_string()])
+    }
+
+    /// Reads the last cached CLI agent brain lists synchronously without spawning.
+    pub(crate) fn cached_agent_brains(&self) -> AgentBrains {
+        let cache = &self.inner.voice_agents;
+        let codex = crate::helpers::lock(&cache.codex)
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < MODEL_LIST_FRESH)
+            .map(|(_, models)| models.clone())
+            .unwrap_or_default();
+        let acp = crate::helpers::lock(&cache.acp);
+        let opencode = acp
+            .get(OPENCODE_ID)
+            .filter(|(at, _)| at.elapsed() < MODEL_LIST_FRESH)
+            .map(|(_, models)| models.clone())
+            .unwrap_or_default();
+        let antigravity = acp
+            .get(ANTIGRAVITY_ID)
+            .filter(|(at, _)| at.elapsed() < MODEL_LIST_FRESH)
+            .map(|(_, models)| models.clone())
+            .unwrap_or_default();
+        AgentBrains {
+            codex,
+            opencode,
+            antigravity,
+        }
+    }
+
+    /// Discovers models from installed Codex, OpenCode and Antigravity binaries
+    /// in parallel, cached for `MODEL_LIST_FRESH`.
+    pub(crate) async fn agent_brains(&self) -> AgentBrains {
+        let entries = self
+            .store_blocking(|e| e.store(|s| Ok((s.agent(CODEX_ID)?, s.agent(OPENCODE_ID)?, s.agent(ANTIGRAVITY_ID)?))))
+            .await;
+        let Ok((codex_entry, opencode_entry, antigravity_entry)) = entries else {
+            return AgentBrains::default();
+        };
+        let (codex, opencode, antigravity) = tokio::join!(
+            self.codex_voice_models(codex_entry),
+            self.acp_voice_models(opencode_entry, "opencode"),
+            self.acp_voice_models(antigravity_entry, "antigravity"),
+        );
+        AgentBrains {
+            codex,
+            opencode,
+            antigravity,
+        }
+    }
+
+    async fn codex_voice_models(&self, entry: Option<pb::Agent>) -> Vec<CodexModel> {
+        let Some(agent) = entry else {
+            return Vec::new();
+        };
+        let cache = &self.inner.voice_agents;
+        if let Some((_, models)) = crate::helpers::lock(&cache.codex)
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < MODEL_LIST_FRESH)
+        {
+            return models.clone();
+        }
+        if self.agent_program(&agent).await.ok().flatten().is_none() {
+            return Vec::new();
+        }
+        let _guard = cache.codex_lock.lock().await;
+        if let Some((_, models)) = crate::helpers::lock(&cache.codex)
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < MODEL_LIST_FRESH)
+        {
+            return models.clone();
+        }
+        let accounts = self.host_accounts_async(AgentKind::Codex).await;
+        let account = accounts.first().map(String::as_str).unwrap_or("a");
+        match tokio::time::timeout(VOICE_BRAIN_START_WAIT, self.codex_models(&agent, account)).await {
+            Ok(Ok((models, _))) => {
+                *crate::helpers::lock(&cache.codex) = Some((Instant::now(), models.clone()));
+                models
+            }
+            Ok(Err(cause)) => {
+                tracing::debug!(%cause, "codex voice models could not be listed");
+                Vec::new()
+            }
+            Err(_) => {
+                tracing::debug!("codex voice models probe timed out");
+                Vec::new()
+            }
+        }
+    }
+
+    async fn acp_voice_models(&self, entry: Option<pb::Agent>, flavor: &str) -> Vec<AcpModel> {
+        let Some(agent) = entry else {
+            return Vec::new();
+        };
+        let cache = &self.inner.voice_agents;
+        if let Some((_, models)) = crate::helpers::lock(&cache.acp)
+            .get(&agent.agent_id)
+            .filter(|(at, _)| at.elapsed() < MODEL_LIST_FRESH)
+        {
+            return models.clone();
+        }
+        let Ok(Some(program)) = self.agent_program(&agent).await else {
+            return Vec::new();
+        };
+        let mutex = {
+            let mut locks = crate::helpers::lock(&cache.acp_locks);
+            locks
+                .entry(agent.agent_id.clone())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+                .clone()
+        };
+        let _guard = mutex.lock().await;
+        if let Some((_, models)) = crate::helpers::lock(&cache.acp)
+            .get(&agent.agent_id)
+            .filter(|(at, _)| at.elapsed() < MODEL_LIST_FRESH)
+        {
+            return models.clone();
+        }
+        let owner_servers = if flavor == "opencode" {
+            let home = self.inner.options.home.clone();
+            tokio::task::spawn_blocking(move || opencode_owner_servers(&home))
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let probe_dir = self.paths().state().join("probe").join(format!("voice-{flavor}-{}", new_id()));
+        let rest: Vec<String> = agent.command.iter().skip(1).cloned().collect();
+        let probed = probe_acp_models(&program, &rest, flavor, &probe_dir, &owner_servers, VOICE_BRAIN_START_WAIT).await;
+        let cleanup_dir = probe_dir.clone();
+        let _ = crate::helpers::blocking(move || {
+            crate::helpers::remove_any(&cleanup_dir).map_err(|error| EngineError::internal("removing ACP probe folder", error))
+        })
+        .await;
+        match probed {
+            Ok(models) => {
+                crate::helpers::lock(&cache.acp).insert(agent.agent_id.clone(), (Instant::now(), models.clone()));
+                models
+            }
+            Err(cause) => {
+                tracing::debug!(%cause, flavor, "ACP voice models could not be listed");
+                Vec::new()
+            }
+        }
     }
 
     /// `set_voice_provider` (1.2): the key is checked with the provider first.
@@ -463,6 +703,9 @@ impl Engine {
             }
             ELEVENLABS_ID => return Err(EngineError::invalid("The key of ElevenLabs is in its own row of the Vault.")),
             CLAUDE_ID => return Err(EngineError::invalid("Claude Code needs no key.")),
+            CODEX_ID => return Err(EngineError::invalid("Codex needs no key.")),
+            OPENCODE_ID => return Err(EngineError::invalid("OpenCode needs no key.")),
+            ANTIGRAVITY_ID => return Err(EngineError::invalid("Antigravity needs no key.")),
             other => return Err(EngineError::invalid(format!("There is no voice provider {other}."))),
         }
         self.list_voice_providers().await
@@ -628,7 +871,14 @@ fn azure_voices(listed: &[Value]) -> Vec<pb::Voice> {
 }
 
 /// The brains that the providers of now give, in the order of the menu.
+#[cfg(test)]
 pub(crate) fn brain_choices(now: &Providers) -> Vec<pb::VoiceChoice> {
+    brain_choices_with(now, &AgentBrains::default())
+}
+
+/// The brains of all providers and installed CLI agents (`Claude`, `Codex`,
+/// `OpenCode`, `Antigravity`, `OpenRouter`, `Azure`), in menu order.
+pub(crate) fn brain_choices_with(now: &Providers, agents: &AgentBrains) -> Vec<pb::VoiceChoice> {
     let choice = |id: String, label: &str, group: &str, note: &str| pb::VoiceChoice {
         id,
         label: label.to_string(),
@@ -639,6 +889,64 @@ pub(crate) fn brain_choices(now: &Providers) -> Vec<pb::VoiceChoice> {
         .iter()
         .map(|(id, label, note)| choice((*id).to_string(), label, "Claude Code, your plan", note))
         .collect();
+    choices.extend(agents.codex.iter().map(|model| {
+        let label = if model.name.is_empty() {
+            model.id.as_str()
+        } else {
+            model.name.as_str()
+        };
+        choice(
+            format!("{CODEX_ID}:{}", model.id),
+            label,
+            "Codex, your plan",
+            "on your ChatGPT plan",
+        )
+    }));
+    if !agents.opencode.is_empty() {
+        let providers: HashSet<&str> = agents
+            .opencode
+            .iter()
+            .filter_map(|model| model.id.split_once('/').map(|(p, _)| p))
+            .collect();
+        let multi = providers.len() > 1;
+        let mut opencode: Vec<(&str, &AcpModel, String, String)> = agents
+            .opencode
+            .iter()
+            .map(|model| {
+                let (provider, rest) = model.id.split_once('/').unwrap_or(("", model.id.as_str()));
+                let group = if multi && !provider.is_empty() {
+                    format!("OpenCode · {provider}")
+                } else {
+                    "OpenCode".to_string()
+                };
+                let label = if model.name.is_empty() {
+                    rest.to_string()
+                } else {
+                    model.name.clone()
+                };
+                (provider, model, group, label)
+            })
+            .collect();
+        opencode.sort_by_key(|(provider, _, _, _)| (*provider == "openrouter", *provider));
+        choices.extend(
+            opencode
+                .into_iter()
+                .map(|(_, model, group, label)| choice(format!("{OPENCODE_ID}:{}", model.id), &label, &group, "via OpenCode")),
+        );
+    }
+    choices.extend(agents.antigravity.iter().map(|model| {
+        let label = if model.name.is_empty() {
+            model.id.as_str()
+        } else {
+            model.name.as_str()
+        };
+        choice(
+            format!("{ANTIGRAVITY_ID}:{}", model.id),
+            label,
+            "Antigravity, your plan",
+            "on your Google plan",
+        )
+    }));
     if now.openrouter.is_some() {
         choices.extend(
             OPENROUTER_BRAINS
@@ -813,5 +1121,78 @@ mod tests {
         let names: Vec<&str> = voices.iter().map(|voice| voice.name.as_str()).collect();
         assert_eq!(names, ["Iris (English)", "Marc (French)", "Ava (English)"]);
         assert_eq!(voices[0].voice_id, "azure:en-US-Iris:MAI-Voice-2.1-Flash");
+    }
+
+    #[test]
+    fn e2309_brain_choices_with_orders_all_providers_and_groups_opencode() {
+        let now = Providers {
+            azure: Some(AzureProvider {
+                endpoint: "https://example.cognitiveservices.azure.com".into(),
+                key: "k".into(),
+                region: "eastus2".into(),
+                deployments: vec![Deployment {
+                    name: "az-dep".into(),
+                    model: "gpt-6-sol".into(),
+                }],
+                set_ms: 0,
+            }),
+            openrouter: Some("or-key".into()),
+            elevenlabs: None,
+        };
+        let agents = AgentBrains {
+            codex: vec![CodexModel {
+                id: "gpt-5.6-luna".into(),
+                name: "GPT-5.6-Luna".into(),
+                is_default: true,
+                efforts: vec!["low".into()],
+            }],
+            opencode: vec![
+                AcpModel {
+                    id: "openrouter/anthropic/claude-haiku-5.5".into(),
+                    name: "Claude Haiku".into(),
+                },
+                AcpModel {
+                    id: "openai/gpt-5.4-mini".into(),
+                    name: "GPT-5.4 Mini".into(),
+                },
+                AcpModel {
+                    id: "anthropic/claude-sonnet".into(),
+                    name: "Claude Sonnet".into(),
+                },
+            ],
+            antigravity: vec![AcpModel {
+                id: "gemini-4-neon".into(),
+                name: "Gemini 4 Neon".into(),
+            }],
+        };
+
+        let choices = brain_choices_with(&now, &agents);
+        let ids: Vec<&str> = choices.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "claude-haiku-5-5",
+                "claude-sonnet-5-5",
+                "claude-opus-5-5",
+                "codex:gpt-5.6-luna",
+                "opencode:anthropic/claude-sonnet",
+                "opencode:openai/gpt-5.4-mini",
+                "opencode:openrouter/anthropic/claude-haiku-5.5",
+                "antigravity:gemini-4-neon",
+                "openrouter:anthropic/claude-haiku-5.5",
+                "openrouter:anthropic/claude-sonnet-5.5",
+                "openrouter:openai/gpt-6-luna",
+                "openrouter:google/gemini-3.8-flash",
+                "openrouter:deepseek/deepseek-v4.1-flash",
+                "openrouter:moonshotai/kimi-k2.6",
+                "azure:az-dep",
+            ]
+        );
+        let oc_groups: Vec<&str> = choices
+            .iter()
+            .filter(|c| c.id.starts_with("opencode:"))
+            .map(|c| c.group.as_str())
+            .collect();
+        assert_eq!(oc_groups, ["OpenCode · anthropic", "OpenCode · openai", "OpenCode · openrouter"]);
     }
 }

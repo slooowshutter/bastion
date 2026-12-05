@@ -1,0 +1,6 @@
+{"t":0.243,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"bastion-recorder\",\"title\":\"Bastion recorder\",\"version\":\"0.1\"}}}"}
+{"t":0.392,"step":4,"p":1,"line":"{\"method\":\"initialized\"}"}
+{"t":0.393,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/private/tmp/pw-p5rec/steer-interrupt\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\"}}"}
+{"t":0.648,"step":7,"p":1,"line":"{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a245a0-e638-7d22-aec7-ecf2cb7aac94\",\"input\":[{\"type\":\"text\",\"text\":\"Run these three shell commands one at a time, each in its own tool call: `sleep 2; echo one`, `sleep 2; echo two`, `sleep 2; echo three`. Then reply with one short line.\"}],\"effort\":\"low\"}}"}
+{"t":5.363,"step":10,"p":1,"line":"{\"id\":10,\"method\":\"turn/steer\",\"params\":{\"threadId\":\"01a245a0-e638-7d22-aec7-ecf2cb7aac94\",\"expectedTurnId\":\"01a245a0-e729-76f2-b24f-7bc275e6ecb5\",\"input\":[{\"type\":\"text\",\"text\":\"Also: end your final line with the word banana.\"}]}}"}
+{"t":5.363,"step":12,"p":1,"line":"{\"id\":11,\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"01a245a0-e638-7d22-aec7-ecf2cb7aac94\",\"turnId\":\"01a245a0-e729-76f2-b24f-7bc275e6ecb5\"}}"}

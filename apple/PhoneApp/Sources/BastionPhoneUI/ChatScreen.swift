@@ -196,9 +196,16 @@ extension ChatScreen {
 
     /// True when Send is on for `text` (9.1, section 10): the text holds
     /// more than white space, the chat does not catch up, the row of a host
-    /// does not show, and the stop button does not show.
+    /// does not show, and the chat does not run. Card A318: a chat that runs
+    /// and has `steer` takes it too, into the turn that runs.
     static func canSend(_ text: String, values: ChatValues) -> Bool {
-        !isWaiting(values) && !values.running && !text.allSatisfy(\.isWhitespace)
+        !isWaiting(values) && (!values.running || values.steers) && !text.allSatisfy(\.isWhitespace)
+    }
+
+    /// The stop button shows in place of Send: the chat runs, and it cannot
+    /// steer or the box is empty (card A318, as the Mac's composer).
+    static func showsStop(_ text: String, values: ChatValues) -> Bool {
+        values.running && (!values.steers || text.allSatisfy(\.isWhitespace))
     }
 
     /// Send of the composer with `text`: when `canSend`, calls
@@ -1154,7 +1161,8 @@ private struct Composer: View {
         let spacing = PhoneTheme.lineSpacing(Z.textLine, size: Z.textSize, factor: factor)
         return ZStack(alignment: .topLeading) {
             if empty {
-                Text("Ask for a change")
+                // Card A318: while the agent works, a message steers it.
+                Text(live?.values.running == true && live?.values.steers == true ? "Steer the agent" : "Ask for a change")
                     .phoneFont(Z.textSize)
                     .foregroundStyle(C.placeholder)
                     .accessibilityHidden(true)
@@ -1198,7 +1206,7 @@ private struct Composer: View {
             .buttonStyle(PhonePlainStyle())
             .accessibilityLabel("Attach")
             Spacer(minLength: 0)
-            if live?.values.running == true {
+            if let live, ChatScreen.showsStop(text, values: live.values) {
                 stopButton(send)
             } else {
                 sendButton(send)

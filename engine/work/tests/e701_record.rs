@@ -638,6 +638,7 @@ async fn record() -> Recording {
     c.subscribe(SESSION, StreamName::Session(chat_id.clone()), None).await;
     c.wait("the reset of the chat", |got| reset_of(got, SESSION).map(|_| ())).await;
     let send = Body::SendPrompt(pb::SendPrompt {
+        steer: false,
         chat_id: chat_id.clone(),
         prompt_id: new_id(),
         blocks: vec![pb::PromptBlock {

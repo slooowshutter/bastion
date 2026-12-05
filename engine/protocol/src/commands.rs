@@ -287,6 +287,8 @@ impl Body {
             Body::ListAsks(_) => v2("list_asks").app_only(),
             // CONTRACTS-18.md 11.3: the owner's marks, from any of his devices.
             Body::MarkXPost(_) => v2("mark_x_post").app_only(),
+            // CONTRACTS-3.md section 18.
+            Body::SteerPrompt(_) => v2("steer_prompt"),
             // Part 19 (CONTRACTS-8.md 19.1): `sysctl`, `ps`, `pmset`,
             // `fdesetup` and `defaults`, each up to `MACHINE_READ_TIMEOUT`.
             // An agent on the host speaks as `cli`: it may read the health,

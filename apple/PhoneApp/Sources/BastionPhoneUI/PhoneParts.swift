@@ -471,6 +471,10 @@ struct ChatValues: Equatable, Sendable {
     /// Card A1901. The retry line above the composer while the agent retries
     /// a request and its newest try shows (`RetryLine.shows`), or nil.
     var retry: RetryRow? = nil
+    /// Card A318. The chat has `steer` (CONTRACTS-3.md 18.8 rule 4): while
+    /// it runs, Send shows in place of Stop once the box holds text, and the
+    /// prompt goes into the turn that runs.
+    var steers = false
     /// The connection to the host of this chat is ready. False: Stop sends
     /// nothing and says so. A stop that waited for the connection would end
     /// whatever turn runs when it comes back, maybe one started on the Mac.

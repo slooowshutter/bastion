@@ -1131,6 +1131,7 @@ async fn record() -> Recording {
         .await;
     recorder.settle().await;
     let send = Body::SendPrompt(pb::SendPrompt {
+        steer: false,
         chat_id: chat_id.clone(),
         prompt_id: new_id(),
         blocks: vec![pb::PromptBlock {

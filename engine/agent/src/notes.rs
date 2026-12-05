@@ -47,6 +47,17 @@ pub fn turn(turn_id: &str, prompt_id: &str, blocks: &[pb::PromptBlock]) -> Vec<u
     }))
 }
 
+/// A prompt goes into the turn that runs (CONTRACTS-3.md 18.5): just
+/// before its user frame, or when Codex accepted its `turn/steer`.
+pub fn steer(turn_id: &str, prompt_id: &str, blocks: &[pb::PromptBlock]) -> Vec<u8> {
+    bytes(json!({
+        "bastion": "steer",
+        "turn_id": turn_id,
+        "prompt_id": prompt_id,
+        "blocks": blocks_value(blocks),
+    }))
+}
+
 /// An agent process started.
 pub fn process(pid: u32, version: &str, resume: bool, account: &str) -> Vec<u8> {
     bytes(json!({ "bastion": "process", "pid": pid, "version": version, "resume": resume, "account": account }))

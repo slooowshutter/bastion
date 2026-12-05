@@ -31,6 +31,9 @@ public struct ChatCapabilities: Equatable, Sendable {
     /// `names` holds "images": a picture goes to the agent as a picture.
     /// Else as its path, and its chip says so.
     public var sendsPictures: Bool { names.contains("images") }
+    /// Card A318. `names` holds "steer": a message sent while a turn runs
+    /// can go into that turn (CONTRACTS-3.md section 18).
+    public var canSteer: Bool { names.contains("steer") }
 }
 
 /// What the model picker knows of the list of the engine.

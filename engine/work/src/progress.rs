@@ -814,6 +814,7 @@ impl Engine {
             }
         };
         let send = pb::SendPrompt {
+            steer: false,
             chat_id,
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {

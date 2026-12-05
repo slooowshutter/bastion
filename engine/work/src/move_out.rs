@@ -682,6 +682,7 @@ mod tests {
 
     fn send(chat_id: &str, text: &str) -> Body {
         Body::SendPrompt(pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {

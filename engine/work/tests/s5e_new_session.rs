@@ -193,6 +193,7 @@ impl World {
 
     async fn send(&self, chat_id: &str, text: &str) {
         let send = Body::SendPrompt(pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {
@@ -347,8 +348,10 @@ async fn s5e_a_new_session_stops_an_idle_process_and_the_next_start_has_no_resum
     let workspace_id = w.workspace().await;
     let chat = w.chat(&workspace_id).await;
     let chat_id = chat.chat_id.clone();
-    // A new chat of `claude` has the capabilities of 3.6.
-    assert_eq!(chat.capabilities, CLAUDE_CAPABILITIES.map(String::from));
+    // A new chat of `claude` has the capabilities of 3.6, and `steer` of
+    // its kind (CONTRACTS-3.md 18.3).
+    let capabilities: Vec<String> = CLAUDE_CAPABILITIES.iter().chain(&["steer"]).map(|name| name.to_string()).collect();
+    assert_eq!(chat.capabilities, capabilities);
     w.send(&chat_id, "one").await;
     w.turns(&chat_id, 1).await;
     assert_eq!(w.listed(&chat_id).native_session_id, SESSION);
@@ -364,7 +367,7 @@ async fn s5e_a_new_session_stops_an_idle_process_and_the_next_start_has_no_resum
     // A start of the engine reads the journal again and keeps it empty.
     w.restart().await;
     assert_eq!(w.stored_session(&chat_id), "");
-    assert_eq!(w.listed(&chat_id).capabilities, CLAUDE_CAPABILITIES.map(String::from));
+    assert_eq!(w.listed(&chat_id).capabilities, capabilities);
 
     // The next process starts a new session: no `--resume`.
     w.send(&chat_id, "two").await;

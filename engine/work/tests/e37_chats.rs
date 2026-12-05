@@ -312,6 +312,7 @@ impl World {
 
     async fn send_blocks(&self, chat_id: &str, prompt_id: &str, blocks: Vec<pb::PromptBlock>) -> Result<pb::PromptStatus, pb::Error> {
         let send = Body::SendPrompt(pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: prompt_id.to_string(),
             blocks,

@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 
 use bastion_core::EngineError;
 use bastion_core::limits::LIMIT_SAMPLE_FRESH;
-use bastion_store::LimitSampleRow;
 use bastion_store::usage_query::standard_window;
+use bastion_store::{LimitSampleRow, UsageRows};
 
 use bastion_agent::decode::AgentKind;
 
@@ -459,6 +459,93 @@ impl Engine {
                 tracing::error!(%error, account, "the limit samples of an account could not be read");
                 Vec::new()
             }
+        }
+    }
+
+    /// Accounts of `kind` across organizations on this host, existing folders
+    /// only, with qualifying (not full) accounts first in order, then full ones.
+    /// Falls back to `["a"]` when no organization names an existing account.
+    pub(crate) fn host_accounts(&self, kind: AgentKind) -> Vec<String> {
+        let organizations = match self.store(|s| s.organizations()) {
+            Ok(orgs) => orgs,
+            Err(error) => {
+                tracing::warn!(%error, kind = kind.name(), "the organizations for voice account selection could not be read");
+                return vec!["a".to_string()];
+            }
+        };
+        let mut seen = HashSet::new();
+        let mut ordered = Vec::new();
+        for organization in &organizations {
+            for account in kind_accounts(organization, kind.name()) {
+                if seen.insert(account.clone()) {
+                    ordered.push(account);
+                }
+            }
+        }
+        let existing: Vec<String> = ordered
+            .into_iter()
+            .filter(|account| {
+                account == "a" || account_folder(&self.inner.options.home, kind.name(), account).is_some_and(|folder| folder.is_dir())
+            })
+            .collect();
+        if existing.is_empty() {
+            return vec!["a".to_string()];
+        }
+        let (mut qualifying, full): (Vec<String>, Vec<String>) = existing.into_iter().partition(|account| self.can_take(kind, account));
+        qualifying.extend(full);
+        qualifying
+    }
+
+    /// `host_accounts(kind)` paired with each account's config folder (`None`
+    /// for `"a"`, meaning the default folder).
+    pub(crate) fn host_account_choices(&self, kind: AgentKind) -> Vec<(String, Option<PathBuf>)> {
+        self.host_accounts(kind)
+            .into_iter()
+            .map(|account| {
+                let dir = if account == "a" {
+                    None
+                } else {
+                    account_folder(&self.inner.options.home, kind.name(), &account)
+                };
+                (account, dir)
+            })
+            .collect()
+    }
+
+    /// Records a usage-limit hit seen during a voice talk, summary or search
+    /// so subsequent talks and chats skip the full account until reset.
+    pub(crate) fn record_voice_limit(&self, kind: AgentKind, account: &str, window: &str, resets_at_ms: Option<u64>) {
+        let window = if window.is_empty() {
+            match kind {
+                AgentKind::Codex => "codex:primary:300",
+                _ => "five_hour",
+            }
+        } else {
+            window
+        };
+        let status = match kind {
+            AgentKind::Codex => "limited",
+            _ => "rejected",
+        };
+        let row = LimitSampleRow {
+            ts_ms: now_ms(),
+            account: account.to_string(),
+            agent: kind.name().to_string(),
+            window: window.to_string(),
+            used_percent: Some(100.0),
+            resets_at_ms: resets_at_ms.filter(|ms| *ms > 0),
+            status: status.to_string(),
+            source: "event".to_string(),
+            trigger: "voice".to_string(),
+            chat_id: None,
+            turn_id: None,
+        };
+        let rows = UsageRows {
+            limits: vec![row],
+            ..UsageRows::default()
+        };
+        if let Err(error) = self.store(|s| s.insert_usage(&rows)) {
+            tracing::warn!(%error, kind = kind.name(), account, "a voice usage limit could not be recorded");
         }
     }
 }
@@ -967,5 +1054,128 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(kind_accounts(&organization, "codex"), ["a", "a", "b"]);
+    }
+
+    async fn test_engine() -> (tempfile::TempDir, Engine) {
+        let dir = tempfile::Builder::new().prefix("pw2309a").tempdir_in("/tmp").expect("temp dir");
+        let paths = bastion_core::Paths::new(dir.path().join("root"));
+        std::fs::create_dir_all(dir.path().join("root/state")).expect("state");
+        let store: bastion_store::SharedStore = std::sync::Arc::new(std::sync::Mutex::new(
+            bastion_store::Store::open(&paths.store(), 1_000).expect("store"),
+        ));
+        let mut options = bastion_term::registry::RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = bastion_term::registry::Registry::load(options).await.expect("the registry");
+        let engine = Engine::start(crate::engine::EngineOptions {
+            paths,
+            store,
+            registry,
+            tools: Err(EngineError::not_found("no tools")),
+            home: dir.path().join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine");
+        (dir, engine)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e2309_host_accounts_orders_qualifying_first_and_skips_missing_folders() {
+        let (dir, engine) = test_engine().await;
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join(".claude-b")).expect("claude-b");
+        engine
+            .store(|s| {
+                let mut org = s.first_organization()?;
+                org.accounts = vec![
+                    bastion_protocol::pb::AgentAccount {
+                        account_id: "1".into(),
+                        agent: "claude".into(),
+                        name: "a".into(),
+                    },
+                    bastion_protocol::pb::AgentAccount {
+                        account_id: "2".into(),
+                        agent: "claude".into(),
+                        name: "b".into(),
+                    },
+                    bastion_protocol::pb::AgentAccount {
+                        account_id: "3".into(),
+                        agent: "claude".into(),
+                        name: "c".into(),
+                    },
+                ];
+                s.update_organization(&org)?;
+                s.insert_usage(&UsageRows {
+                    limits: vec![LimitSampleRow {
+                        ts_ms: now_ms(),
+                        account: "a".into(),
+                        agent: "claude".into(),
+                        window: "five_hour".into(),
+                        used_percent: Some(100.0),
+                        resets_at_ms: Some(now_ms() + 60_000),
+                        status: "rejected".into(),
+                        source: "event".into(),
+                        trigger: "event".into(),
+                        chat_id: None,
+                        turn_id: None,
+                    }],
+                    ..UsageRows::default()
+                })
+            })
+            .expect("setup org");
+
+        assert_eq!(engine.host_accounts(AgentKind::Claude), ["b", "a"]);
+        assert_eq!(
+            engine.host_account_choices(AgentKind::Claude),
+            [("b".to_string(), Some(home.join(".claude-b"))), ("a".to_string(), None),]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e2309_record_voice_limit_marks_account_full_for_future_picks() {
+        let (dir, engine) = test_engine().await;
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join(".claude-b")).expect("claude-b");
+        std::fs::create_dir_all(home.join(".codex-b")).expect("codex-b");
+        engine
+            .store(|s| {
+                let mut org = s.first_organization()?;
+                org.accounts = vec![
+                    bastion_protocol::pb::AgentAccount {
+                        account_id: "1".into(),
+                        agent: "claude".into(),
+                        name: "a".into(),
+                    },
+                    bastion_protocol::pb::AgentAccount {
+                        account_id: "2".into(),
+                        agent: "claude".into(),
+                        name: "b".into(),
+                    },
+                    bastion_protocol::pb::AgentAccount {
+                        account_id: "3".into(),
+                        agent: "codex".into(),
+                        name: "a".into(),
+                    },
+                    bastion_protocol::pb::AgentAccount {
+                        account_id: "4".into(),
+                        agent: "codex".into(),
+                        name: "b".into(),
+                    },
+                ];
+                s.update_organization(&org)
+            })
+            .expect("orgs");
+
+        assert_eq!(engine.host_accounts(AgentKind::Claude), ["a", "b"]);
+        assert_eq!(engine.host_accounts(AgentKind::Codex), ["a", "b"]);
+
+        engine.record_voice_limit(AgentKind::Codex, "a", "codex:primary:300", Some(now_ms() + 60_000));
+        assert_eq!(engine.host_accounts(AgentKind::Codex), ["b", "a"]);
+        assert_eq!(engine.host_accounts(AgentKind::Claude), ["a", "b"]);
+
+        engine.record_voice_limit(AgentKind::Claude, "a", "five_hour", Some(now_ms() + 60_000));
+        assert_eq!(engine.host_accounts(AgentKind::Claude), ["b", "a"]);
     }
 }

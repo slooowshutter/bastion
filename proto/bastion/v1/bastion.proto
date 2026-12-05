@@ -650,6 +650,9 @@ message Command {
     // read or unread, or files it in a category. Protocol 2 only. 264 to 269
     // are left to parts of other workspaces. Answers `x_posts`.
     MarkXPost mark_x_post = 270;
+    // CONTRACTS-3.md section 18 (5 Dec 2026): a prompt of the queue goes
+    // into the turn that runs. Protocol 2 only. Answers `prompt`.
+    SteerPrompt steer_prompt = 271;
   }
 }
 
@@ -1841,6 +1844,17 @@ message SendPrompt {
   // UUID v4, made by the client.
   string prompt_id = 2;
   repeated PromptBlock blocks = 3;
+  // CONTRACTS-3.md section 18: when a turn runs and the agent can take a
+  // message in it, the prompt goes into that turn. Else it waits in the
+  // queue, as with false.
+  bool steer = 4;
+}
+
+// CONTRACTS-3.md section 18: an accepted prompt of the queue goes into the
+// turn that runs.
+message SteerPrompt {
+  string chat_id = 1;
+  string prompt_id = 2;
 }
 
 message CancelPrompt {
