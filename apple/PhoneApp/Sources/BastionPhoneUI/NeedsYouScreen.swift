@@ -1026,7 +1026,6 @@ private struct NeedsYouNoteSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.noteRadius)
-        .preferredColorScheme(.dark)
         .onAppear { focused = true }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.needsYouNote")

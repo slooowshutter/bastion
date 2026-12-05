@@ -233,7 +233,6 @@ struct ShareCard: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.surface.ignoresSafeArea())
-        .preferredColorScheme(.dark)
         .animation(.snappy(duration: 0.28), value: values.phase)
         .onChange(of: values.title) { _, suggested in
             if !titleTouched { title = suggested }

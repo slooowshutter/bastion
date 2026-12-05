@@ -118,7 +118,6 @@ struct MachinesSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)
-        .preferredColorScheme(.dark)
         .sheet(isPresented: $showingNetwork) {
             if let network = actions.network { NetworkSheet(machines: machines, network: network) }
         }

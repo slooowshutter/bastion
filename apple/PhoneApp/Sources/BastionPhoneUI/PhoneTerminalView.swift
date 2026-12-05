@@ -57,12 +57,12 @@ private final class PhoneTerminalCore {
     /// The colors, the cursor and the 16 colors of the theme: the sample and
     /// the live terminal look the same.
     static func style(_ terminal: TerminalView) {
-        let background = PhoneTheme.Color.bg
-        let foreground = PhoneTheme.Color.body
+        let background = PhoneTheme.Terminal.background
+        let foreground = PhoneTheme.Terminal.foreground
         #if canImport(UIKit)
         terminal.nativeBackgroundColor = UIColor(background)
         terminal.nativeForegroundColor = UIColor(foreground)
-        terminal.caretColor = UIColor(PhoneTheme.Color.text)
+        terminal.caretColor = UIColor(PhoneTheme.Terminal.foreground)
         terminal.backgroundColor = UIColor(background)
         terminal.showsVerticalScrollIndicator = false
         terminal.showsHorizontalScrollIndicator = false
@@ -70,7 +70,7 @@ private final class PhoneTerminalCore {
         #else
         terminal.nativeBackgroundColor = NSColor(background)
         terminal.nativeForegroundColor = NSColor(foreground)
-        terminal.caretColor = NSColor(PhoneTheme.Color.text)
+        terminal.caretColor = NSColor(PhoneTheme.Terminal.foreground)
         // SwiftTerm leaves the default background to the layer, and a bitmap
         // capture does not compose a layer. An opaque background a hair under
         // 1 makes it paint the background itself.
@@ -530,7 +530,7 @@ final class PhoneTerminalSurface: UIView, UIKeyInput, UIGestureRecognizerDelegat
         core = PhoneTerminalCore(bytes: bytes)
         live = nil
         super.init(frame: .zero)
-        backgroundColor = UIColor(PhoneTheme.Color.bg)
+        backgroundColor = UIColor(PhoneTheme.Terminal.background)
         if let core { addSubview(core.terminal) }
     }
 
@@ -539,7 +539,7 @@ final class PhoneTerminalSurface: UIView, UIKeyInput, UIGestureRecognizerDelegat
         core = nil
         self.live = nil
         super.init(frame: .zero)
-        backgroundColor = UIColor(PhoneTheme.Color.bg)
+        backgroundColor = UIColor(PhoneTheme.Terminal.background)
         clipsToBounds = true
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
         let double = UITapGestureRecognizer(target: self, action: #selector(doubleTapped))
@@ -893,7 +893,7 @@ final class PhoneTerminalSurface: NSView {
     // A bitmap capture composes no layer, so the surface paints the black
     // itself and the text of the terminal sits on it.
     override func draw(_ dirtyRect: NSRect) {
-        NSColor(PhoneTheme.Color.bg).setFill()
+        NSColor(PhoneTheme.Terminal.background).setFill()
         bounds.fill()
         super.draw(dirtyRect)
     }
