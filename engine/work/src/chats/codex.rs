@@ -1121,6 +1121,14 @@ impl Engine {
         Ok((models, cut))
     }
 
+    /// Names of the owner's configured Codex MCP servers via `config/read`.
+    pub(crate) async fn codex_mcp_names(&self, agent: &pb::Agent, account: &str) -> Vec<String> {
+        match self.side_ask(agent, account, Ask::McpNames).await {
+            Ok(result) => codex_side::parse_mcp_names(&result).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// One ask of a side process (5.9) for an entry and an account: one
     /// side process at a time for them, and a caller of an ask that runs
     /// now shares its answer. The error is for the log.

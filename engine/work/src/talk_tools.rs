@@ -22,6 +22,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bastion_agent::decode::AgentKind;
 use bastion_agent::hub;
 use bastion_core::limits::{
     IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, PROMPT_TEXT_MAX_BYTES, VOICE_WEB_SEARCH_ANSWER_MAX_BYTES, VOICE_WEB_SEARCH_TIMEOUT,
@@ -42,6 +43,7 @@ use crate::helpers::{Group, drain};
 use crate::push::{Dot, host_dot};
 use crate::talk_todo_pr::{self, NEED_YES, TodoChange};
 use crate::talk_todos::{self, Scratch, base_branch};
+use crate::voice_local::is_claude_limit_text;
 
 /// `find_ideas` gives the first this many characters of the summary or
 /// body of each idea (CONTRACTS-10.md 5.6).
@@ -183,25 +185,55 @@ impl Engine {
                 return ToolAnswer::error(SEARCH_FAILED);
             }
         };
-        let folder = match self.tmp_folder() {
-            Ok(tmp) => Scratch(tmp.join(format!("voice-search-{}", new_id()))),
-            Err(error) => {
-                tracing::error!(%error, "no folder for a web search");
-                return ToolAnswer::error(SEARCH_FAILED);
-            }
-        };
-        match search_web(Path::new(&program), query, &folder.0, VOICE_WEB_SEARCH_TIMEOUT).await {
-            Searched::Answer(answer) => ToolAnswer::text(answer),
-            Searched::Nothing => ToolAnswer::text("The web search found no answer."),
-            Searched::TimedOut => ToolAnswer::error(format!(
-                "The web search took more than {} seconds and was stopped.",
-                VOICE_WEB_SEARCH_TIMEOUT.as_secs()
-            )),
-            Searched::Failed(cause) => {
-                tracing::warn!(cause, "a web search of the voice agent failed");
-                ToolAnswer::error(SEARCH_FAILED)
+        let accounts = self
+            .store_blocking(|e| Ok(e.host_account_choices(AgentKind::Claude)))
+            .await
+            .unwrap_or_else(|_| vec![("a".to_string(), None)]);
+        for (index, (account, config_dir)) in accounts.iter().enumerate() {
+            let folder = match self.tmp_folder() {
+                Ok(tmp) => Scratch(tmp.join(format!("voice-search-{}", new_id()))),
+                Err(error) => {
+                    tracing::error!(%error, "no folder for a web search");
+                    return ToolAnswer::error(SEARCH_FAILED);
+                }
+            };
+            match search_web_account(
+                Path::new(&program),
+                query,
+                &folder.0,
+                VOICE_WEB_SEARCH_TIMEOUT,
+                config_dir.as_deref(),
+            )
+            .await
+            {
+                Searched::Answer(answer) => return ToolAnswer::text(answer),
+                Searched::Nothing => return ToolAnswer::text("The web search found no answer."),
+                Searched::TimedOut => {
+                    return ToolAnswer::error(format!(
+                        "The web search took more than {} seconds and was stopped.",
+                        VOICE_WEB_SEARCH_TIMEOUT.as_secs()
+                    ));
+                }
+                Searched::Failed(cause) => {
+                    if is_claude_limit_text(&cause, false) {
+                        let acct = account.clone();
+                        let _ = self
+                            .store_blocking(move |e| {
+                                e.record_voice_limit(AgentKind::Claude, &acct, "", None);
+                                Ok(())
+                            })
+                            .await;
+                        if index + 1 < accounts.len() {
+                            tracing::warn!(account = %account, "voice web search hit a usage limit; trying next account");
+                            continue;
+                        }
+                    }
+                    tracing::warn!(cause, "a web search of the voice agent failed");
+                    return ToolAnswer::error(SEARCH_FAILED);
+                }
             }
         }
+        ToolAnswer::error(SEARCH_FAILED)
     }
 
     /// `list_todos { project }` (card EV2): every section of the project's
@@ -507,7 +539,12 @@ fn taken(kept: &Kept) -> Vec<u8> {
 /// when the task of the run stops. As `tools::run`, its pipes get
 /// `TOOL_DRAIN` after it ends: what it left behind that holds them open is
 /// killed then, and does not hold up the answer.
+#[cfg_attr(not(test), allow(dead_code))]
 async fn search_web(program: &Path, query: &str, folder: &Path, wait: Duration) -> Searched {
+    search_web_account(program, query, folder, wait, None).await
+}
+
+async fn search_web_account(program: &Path, query: &str, folder: &Path, wait: Duration, config_dir: Option<&Path>) -> Searched {
     if let Err(error) = tokio::fs::create_dir_all(folder).await {
         return Searched::Failed(format!("its folder could not be made: {error}"));
     }
@@ -526,8 +563,15 @@ async fn search_web(program: &Path, query: &str, folder: &Path, wait: Duration) 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
-        .kill_on_drop(true)
-        .env_remove("CLAUDE_CONFIG_DIR");
+        .kill_on_drop(true);
+    match config_dir {
+        Some(dir) => {
+            command.env("CLAUDE_CONFIG_DIR", dir);
+        }
+        None => {
+            command.env_remove("CLAUDE_CONFIG_DIR");
+        }
+    }
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy();
         if text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_") {
@@ -566,7 +610,11 @@ async fn search_web(program: &Path, query: &str, folder: &Path, wait: Duration) 
         // The last line of stderr, else an error line of stdout: never the answer.
         let stderr = String::from_utf8_lossy(&told);
         let last = stderr.trim().lines().last().filter(|line| !line.is_empty());
-        let last = last.or_else(|| said.lines().last().filter(|line| line.starts_with("Error")));
+        let last = last.or_else(|| {
+            said.lines()
+                .last()
+                .filter(|line| line.starts_with("Error") || is_claude_limit_text(line, false))
+        });
         let last = last.unwrap_or("");
         return Searched::Failed(format!("claude ended with {status}: {}", &last[..last.floor_char_boundary(200)]));
     }
@@ -1396,5 +1444,48 @@ mod tests {
         );
         assert_eq!(rows[0].details, "its workspace lima failed to set up: git worktree add failed");
         assert!(rows[1].details.starts_with("its chat did not start: "), "{}", rows[1].details);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e2309_search_web_rotates_claude_account_on_usage_limit() {
+        let (dir, engine) = test_engine().await;
+        let dir_b = dir.path().join("home/.claude-b");
+        std::fs::create_dir_all(&dir_b).expect("claude-b");
+        let fake = script(
+            dir.path(),
+            "claude-search",
+            &format!(
+                "if [ \"$CLAUDE_CONFIG_DIR\" = \"{}\" ]; then echo 'Fresh account answer.'; exit 0; else echo \"You've hit your 5-hour limit\"; exit 1; fi",
+                dir_b.display()
+            ),
+        );
+        std::fs::write(
+            engine.paths().settings_file(),
+            serde_json::json!({"claude_path": fake.to_string_lossy()}).to_string(),
+        )
+        .expect("settings");
+        engine
+            .store(|s| {
+                let mut org = s.first_organization()?;
+                org.accounts = vec![
+                    pb::AgentAccount {
+                        account_id: "1".into(),
+                        agent: "claude".into(),
+                        name: "a".into(),
+                    },
+                    pb::AgentAccount {
+                        account_id: "2".into(),
+                        agent: "claude".into(),
+                        name: "b".into(),
+                    },
+                ];
+                s.update_organization(&org)
+            })
+            .expect("accounts");
+
+        let answer = engine.web_search(&arguments(serde_json::json!({"query": "weather"}))).await;
+        assert!(!answer.is_error, "{}", answer.text);
+        assert_eq!(answer.text, "Fresh account answer.");
+        assert_eq!(engine.host_accounts(AgentKind::Claude), ["b", "a"]);
     }
 }
