@@ -189,6 +189,16 @@ pub trait Upper: Send + Sync + 'static {
         phone.send(TalkOut::Refused(refused));
         events
     }
+    /// Part 28 (CONTRACTS-28.md 2): a client subscribes to
+    /// `dictate:<id>`. As `talk`: the dictation runs in a task of its own,
+    /// `input` is the mic, the answer its words. An upper engine with no
+    /// dictation refuses it.
+    fn dictate(&self, _caller: &Caller, _id: String, _input: TalkInput) -> TalkEvents {
+        let (phone, events) = talk_channel();
+        let refused = EngineError::new(pb::ErrorCode::FailedPrecondition, "no dictation on this engine");
+        phone.send(TalkOut::Refused(refused));
+        events
+    }
 }
 
 /// Why a connection lets go of its talk (CONTRACTS-11.md 3.5). A

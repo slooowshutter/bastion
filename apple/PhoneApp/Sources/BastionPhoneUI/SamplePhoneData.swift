@@ -649,7 +649,74 @@ enum PhoneVoicesSample {
     static var sheet: VoiceSheetValues {
         VoiceSheetValues(
             music: .more, voiceID: Limits.voiceDefaultID, voiceName: Limits.voiceDefaultName, voices: voices, list: .loaded, ready: true,
-            host: PhoneSample.host.name, failure: nil)
+            host: PhoneSample.host.name, failure: nil, dictation: PhoneDictationSample.setting, dictationList: .loaded)
+    }
+}
+
+/// Card A2803: the mic of a chat in the pictures, and the dictation choices
+/// of the pictures and of the fixture host (CONTRACTS-28.md 1).
+enum PhoneDictationSample {
+    /// The menu of a host with Azure and OpenRouter in its vault.
+    static let choices: [PhoneVoiceChoice] = [
+        PhoneVoiceChoice(
+            id: "azure", label: "Azure Speech", group: "Microsoft Azure", note: "words as you speak, English and French, about $1 an hour"),
+        PhoneVoiceChoice(
+            id: "openrouter:microsoft/mai-transcribe-2", label: "MAI-Transcribe 2", group: "OpenRouter",
+            note: "words when you stop, in about 0.7 s, $0.10 an hour"),
+        PhoneVoiceChoice(
+            id: "openrouter:openai/gpt-transcribe", label: "GPT Transcribe", group: "OpenRouter", note: "words when you stop, in about 1.1 s, $0.27 an hour"),
+        PhoneVoiceChoice(
+            id: "openrouter:mistralai/voxtral-small-transcribe-3-0", label: "Voxtral Small Transcribe 3", group: "OpenRouter",
+            note: "words when you stop, in about 1.2 s, $0.24 an hour"),
+        PhoneVoiceChoice(id: "openrouter:elevenlabs/scribe-v2", label: "Scribe v2", group: "OpenRouter", note: "words when you stop, in about 0.9 s, $0.22 an hour"),
+        PhoneVoiceChoice(
+            id: "openrouter:openai/gpt-4o-mini-transcribe", label: "GPT-4o mini Transcribe", group: "OpenRouter",
+            note: "words when you stop, in about 0.9 s, $0.11 an hour"),
+        PhoneVoiceChoice(
+            id: "openrouter:openai/whisper-large-v3-turbo", label: "Whisper Large v3 Turbo", group: "OpenRouter",
+            note: "words when you stop, in about 1.5 s, $0.05 an hour"),
+    ]
+
+    /// The setting of the pictures: MAI-Transcribe 2.
+    static let setting = PhoneDictationSetting(chosen: choices[1].id, choices: choices)
+
+    /// The voice agent of the fixture host, as `read_voice_agent` gives it:
+    /// only its dictation slot is filled.
+    static func agent(dictation: String) -> BNVoiceAgent {
+        var agent = BNVoiceAgent()
+        agent.dictation = choices.contains { $0.id == dictation } ? dictation : choices[0].id
+        agent.dictationChoices = choices.map { choice in
+            var item = BNVoiceChoice()
+            item.id = choice.id
+            item.label = choice.label
+            item.group = choice.group
+            item.note = choice.note
+            return item
+        }
+        return agent
+    }
+
+    /// What the owner said so far, as the field shows it.
+    static let said = "Keep head to head as the first tie-break, then goal difference"
+    static let whole = said + ". Add a test where three teams end on the same points."
+
+    /// A voice that speaks, pauses and speaks again: the levels of the last
+    /// few seconds, oldest first.
+    static let wave: [Float] = [
+        0.12, 0.1, 0.14, 0.31, 0.52, 0.68, 0.47, 0.36, 0.58, 0.74, 0.55, 0.29, 0.16, 0.12, 0.4, 0.63, 0.79, 0.6, 0.42, 0.57,
+        0.38, 0.24, 0.15, 0.12, 0.11, 0.14, 0.44, 0.69, 0.51, 0.73, 0.84, 0.62, 0.35, 0.49, 0.71, 0.46, 0.27, 0.19, 0.33, 0.61,
+        0.76, 0.5, 0.37, 0.66, 0.54, 0.3,
+    ]
+
+    /// The text of the field and the look of the dictation of `screen`.
+    static func picture(of screen: PhoneScreen) -> (text: String, look: DictationPicture)? {
+        switch screen {
+        case .chatDictating: (said, DictationPicture(phase: .listening, wave: wave, seconds: 12))
+        case .chatTranscribing: (whole, DictationPicture(phase: .finishing, seconds: 16))
+        case .chatDictateError:
+            (said, DictationPicture(phase: .idle, failure: "The connection to the host ended. The words until then are in the text."))
+        default: nil
+        }
     }
 }
 

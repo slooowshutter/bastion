@@ -359,6 +359,10 @@ public enum Limits {
     /// After a part ends, when the host asks for its title and summary, in
     /// seconds from the end (`TALK_SUMMARY_WAITS`).
     public static let talkSummaryWaits: [TimeInterval] = [30, 120, 600]
+    /// Part 28 (CONTRACTS-28.md 5): after ✓, how long the app waits for the
+    /// last words of a dictation, in seconds. More than the host's waits
+    /// (`DICTATION_DONE_WAIT`, `DICTATION_BATCH_WAIT`).
+    public static let dictationEndWait: TimeInterval = 70
     /// `voice_name` of the voice settings, in UTF-8 bytes (`VOICE_NAME_MAX_BYTES`).
     public static let voiceNameMaxBytes = 100
     /// Voices in one `voices` (`VOICES_MAX`).

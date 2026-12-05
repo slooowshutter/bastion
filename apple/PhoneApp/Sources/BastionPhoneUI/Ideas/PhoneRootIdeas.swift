@@ -51,7 +51,10 @@ extension PhoneRoot {
     /// shows a row), the notes of the lists, the talk and the voice settings.
     /// Card A1501: the first photo of each row, from `pictures` when given.
     /// Card A1803: the posts, the line of the sync, the asks and Build it.
-    static func ideasValues(ideas: IdeasStore, talk: VoiceTalk, hosts: [PhoneHost], now: Date, pictures: IdeaPhotoCache? = nil) -> IdeasValues {
+    /// Card A2803: Talk is dimmed while a dictation runs (`dictating`).
+    static func ideasValues(
+        ideas: IdeasStore, talk: VoiceTalk, hosts: [PhoneHost], now: Date, pictures: IdeaPhotoCache? = nil, dictating: Bool = false
+    ) -> IdeasValues {
         let first = hosts.first
         let ready = ideas.hostReady
         let settings = talk.settings.settings
@@ -66,7 +69,8 @@ extension PhoneRoot {
             note: IdeasScreen.note(list: ideas.list, hostReady: ready, hostName: ideas.hostName),
             talk: IdeasTalkValues(
                 phase: talk.phase, lines: talk.transcript, end: talk.end, title: talk.phase == .idle ? nil : talk.title,
-                resumable: talk.resumable && talk.talkID != nil, host: ideas.hostName, unavailable: talkUnavailable(first)),
+                resumable: talk.resumable && talk.talkID != nil, host: ideas.hostName,
+                unavailable: talkUnavailable(first) ?? (dictating ? talkWaitsForDictation : nil)),
             voice: IdeasVoiceValues(voiceName: settings.voiceName, music: settings.music),
             talks: TalksPage.sections(ideas.talks, now: now),
             talksNote: IdeasScreen.note(list: ideas.talksList, hostReady: ready, hostName: ideas.hostName),
@@ -99,6 +103,10 @@ extension PhoneRoot {
         }
         return "Talk needs \(name). \(reason)"
     }
+
+    /// The line under a dimmed Talk while a chat dictates (CONTRACTS-28.md
+    /// 4.3): the phone has one mic.
+    static let talkWaitsForDictation = "Talk is off while you dictate in a chat."
 
     /// The actions of the Ideas tab: Talk, Stop and Resume on the talk,
     /// Return in the field saves a typed idea, a row opens its idea or its
@@ -138,9 +146,11 @@ extension PhoneRoot {
         talk.resume(talkID: talkID, title: title)
     }
 
-    /// Whether Resume of a talk screen can run now.
-    static func talkResume(ideas: IdeasStore, talk: VoiceTalk) -> TalkResume {
+    /// Whether Resume of a talk screen can run now. Card A2803: not while a
+    /// dictation holds the mic.
+    static func talkResume(ideas: IdeasStore, talk: VoiceTalk, dictating: Bool = false) -> TalkResume {
         if talk.isRunning { return .talking }
+        if dictating { return .dictating }
         return ideas.hostReady ? .ready : .needsHost(ideas.hostName)
     }
 
@@ -149,13 +159,15 @@ extension PhoneRoot {
         let store = talk.settings
         return VoiceSheetValues(
             music: store.settings.music, voiceID: store.settings.voiceID, voiceName: store.settings.voiceName, voices: store.voices,
-            list: store.voicesList, ready: ideas.hostReady, host: ideas.hostName, failure: store.failure)
+            list: store.voicesList, ready: ideas.hostReady, host: ideas.hostName, failure: store.failure, dictation: store.dictation,
+            dictationList: store.dictationList)
     }
 
     static func voiceSheetActions(talk: VoiceTalk) -> VoiceSheetActions {
         let store = talk.settings
         return VoiceSheetActions(
-            music: { store.setMusic($0) }, choose: { store.choose($0) }, load: { await store.loadVoices() }, closed: { store.stopPreview() })
+            music: { store.setMusic($0) }, choose: { store.choose($0) }, load: { await store.loadVoices() }, closed: { store.stopPreview() },
+            loadDictation: { await store.loadDictation() }, chooseDictation: { store.chooseDictation($0) })
     }
 }
 

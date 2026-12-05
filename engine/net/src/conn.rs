@@ -673,8 +673,9 @@ async fn subscribe_to(
             }
         }
         // Part 11 (CONTRACTS-11.md 3.1): one part of a talk, from an app
-        // device on protocol 2. The upper engine runs it.
-        StreamName::Talk(talk_id) => {
+        // device on protocol 2. The upper engine runs it. Part 28: a
+        // dictation is the same to the connection.
+        StreamName::Talk(_) | StreamName::Dictate(_) => {
             // An agent on the host can speak as `cli` (CONTRACTS-10.md 2.2).
             if caller.device_id == CLI_DEVICE_ID {
                 return send(outbox, refuse(EngineError::new(ErrorCode::FailedPrecondition, "Use the app."))).await;
@@ -687,14 +688,21 @@ async fn subscribe_to(
             };
             let (mic, heard) = mpsc::channel(limits::TALK_AUDIO_QUEUE);
             let (let_go, letting_go) = oneshot::channel();
-            let events = upper.talk(
-                caller,
-                talk_id,
-                TalkInput {
-                    mic: heard,
-                    let_go: letting_go,
-                },
-            );
+            let input = TalkInput {
+                mic: heard,
+                let_go: letting_go,
+            };
+            let events = match stream {
+                StreamName::Dictate(id) => upper.dictate(caller, id, input),
+                StreamName::Talk(talk_id) => upper.talk(caller, talk_id, input),
+                _ => {
+                    return send(
+                        outbox,
+                        refuse(EngineError::internal("a stream of a talk", "another stream came here")),
+                    )
+                    .await;
+                }
+            };
             Subscription {
                 task: tokio::spawn(talk_stream(events, host.registry.epoch(), handle, outbox.clone())),
                 session: None,

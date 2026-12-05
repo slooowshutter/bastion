@@ -26,9 +26,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::dictate::{BatchSetup, DictationSetup};
 use crate::engine::{Engine, now_ms};
 use crate::voice_agents::{AcpModel, opencode_owner_servers, probe_acp_models};
 use crate::voice_chat::ChatSetup;
+use crate::voice_local::EarsSetup;
 use crate::voice_out::{OPENROUTER, VoiceSetup};
 
 pub(crate) const AZURE: &str = "azure";
@@ -985,6 +987,93 @@ pub(crate) fn ears_choices(now: &Providers) -> Vec<pb::VoiceChoice> {
     }
 }
 
+/// Part 28 (CONTRACTS-28.md 1): the models of OpenRouter that write the
+/// words of a dictation once he is done: its id, its name, its note. Each
+/// was measured on 2 Dec 2026 (`e2805`) with 9 s of English and French:
+/// the time is from done to the words.
+pub(crate) const OPENROUTER_DICTATION: [(&str, &str, &str); 6] = [
+    (
+        "microsoft/mai-transcribe-2",
+        "MAI-Transcribe 2",
+        "words when you stop, in about 0.7 s, $0.10 an hour",
+    ),
+    (
+        "openai/gpt-transcribe",
+        "GPT Transcribe",
+        "words when you stop, in about 1.1 s, $0.27 an hour",
+    ),
+    (
+        "mistralai/voxtral-small-transcribe-3-0",
+        "Voxtral Small Transcribe 3",
+        "words when you stop, in about 1.2 s, $0.24 an hour",
+    ),
+    (
+        "elevenlabs/scribe-v2",
+        "Scribe v2",
+        "words when you stop, in about 0.9 s, $0.22 an hour",
+    ),
+    (
+        "openai/gpt-4o-mini-transcribe",
+        "GPT-4o mini Transcribe",
+        "words when you stop, in about 0.9 s, $0.11 an hour",
+    ),
+    (
+        "openai/whisper-large-v3-turbo",
+        "Whisper Large v3 Turbo",
+        "words when you stop, in about 1.5 s, $0.05 an hour",
+    ),
+];
+
+/// The speech to text of a dictation that the providers of now give: Azure
+/// Speech first, so that the default is the voice agent's own ears.
+pub(crate) fn dictation_choices(now: &Providers) -> Vec<pb::VoiceChoice> {
+    let mut choices = Vec::new();
+    if now.azure.is_some() {
+        choices.push(pb::VoiceChoice {
+            id: AZURE.to_string(),
+            label: "Azure Speech".to_string(),
+            group: "Microsoft Azure".to_string(),
+            note: "words as you speak, English and French, about $1 an hour".to_string(),
+        });
+    }
+    if now.openrouter.is_some() {
+        choices.extend(OPENROUTER_DICTATION.iter().map(|(id, label, note)| pb::VoiceChoice {
+            id: format!("{OPENROUTER_ID}:{id}"),
+            label: (*label).to_string(),
+            group: "OpenRouter".to_string(),
+            note: (*note).to_string(),
+        }));
+    }
+    choices
+}
+
+/// How a dictation of `choice` runs with the providers of now; `None` for
+/// a choice that no provider gives.
+pub(crate) fn dictation_setup(choice: &str, now: &Providers, languages: &[&str]) -> Option<DictationSetup> {
+    if choice == AZURE {
+        let azure = now.azure.as_ref()?;
+        return Some(DictationSetup::Live(EarsSetup {
+            site: SpeechSite::azure(&azure.region),
+            key: SpeechKey {
+                key: azure.key.clone(),
+                region: azure.region.clone(),
+            },
+            languages: languages.iter().map(ToString::to_string).collect(),
+        }));
+    }
+    let model = choice.strip_prefix(&format!("{OPENROUTER_ID}:"))?;
+    let key = now.openrouter.as_ref()?;
+    OPENROUTER_DICTATION.iter().any(|(id, _, _)| *id == model).then(|| {
+        DictationSetup::Batch(BatchSetup {
+            url: format!("{OPENROUTER}/audio/transcriptions"),
+            auth: ("authorization".to_string(), format!("Bearer {key}")),
+            model: model.to_string(),
+            provider: "OpenRouter",
+            loopback: false,
+        })
+    })
+}
+
 /// How the brain of `brain` is asked, with the providers of now: `None` for
 /// Claude Code (the model is the ID) and for a brain no provider gives.
 pub(crate) fn chat_setup(brain: &str, now: &Providers) -> Option<ChatSetup> {
@@ -1048,6 +1137,61 @@ mod tests {
         let claims = URL_SAFE_NO_PAD.encode(br#"{"region":"eastus2","scope":["speechservices"]}"#);
         assert_eq!(token_region(&format!("head.{claims}.sign")).as_deref(), Some("eastus2"));
         assert_eq!(token_region("not a token"), None);
+    }
+
+    #[test]
+    fn e2801_dictation_offers_azure_first_then_the_models_of_openrouter() {
+        let none = Providers {
+            azure: None,
+            openrouter: None,
+            elevenlabs: Some("test-eleven".into()),
+        };
+        assert!(dictation_choices(&none).is_empty(), "ElevenLabs alone gives no dictation");
+        assert!(dictation_setup(AZURE, &none, &["en-US"]).is_none());
+        let azure = AzureProvider {
+            endpoint: String::new(),
+            key: "test-key".into(),
+            region: "eastus2".into(),
+            deployments: Vec::new(),
+            set_ms: 0,
+        };
+        let all = Providers {
+            azure: Some(azure),
+            openrouter: Some("test-openrouter".into()),
+            elevenlabs: None,
+        };
+        let choices = dictation_choices(&all);
+        assert_eq!(choices.len(), 1 + OPENROUTER_DICTATION.len());
+        assert_eq!((choices[0].id.as_str(), choices[0].group.as_str()), (AZURE, "Microsoft Azure"));
+        assert_eq!(choices[1].id, "openrouter:microsoft/mai-transcribe-2");
+        assert!(
+            choices[1..]
+                .iter()
+                .all(|choice| choice.group == "OpenRouter" && choice.note.starts_with("words when you stop"))
+        );
+        match dictation_setup(AZURE, &all, &["en-US", "fr-FR"]) {
+            Some(DictationSetup::Live(ears)) => {
+                assert_eq!(ears.languages, ["en-US", "fr-FR"]);
+                assert_eq!(ears.key.region, "eastus2");
+            }
+            _ => panic!("Azure is live"),
+        }
+        match dictation_setup("openrouter:openai/gpt-transcribe", &all, &[]) {
+            Some(DictationSetup::Batch(batch)) => {
+                assert_eq!(batch.url, "https://openrouter.ai/api/v1/audio/transcriptions");
+                assert_eq!(batch.auth, ("authorization".to_string(), "Bearer test-openrouter".to_string()));
+                assert_eq!(
+                    (batch.model.as_str(), batch.provider, batch.loopback),
+                    ("openai/gpt-transcribe", "OpenRouter", false)
+                );
+            }
+            _ => panic!("OpenRouter writes when done"),
+        }
+        // A model that is not offered, or a provider with no key, gives nothing.
+        assert!(dictation_setup("openrouter:deepgram/nova-3", &all, &[]).is_none());
+        let azure_only = Providers { openrouter: None, ..all };
+        assert!(dictation_setup("openrouter:openai/gpt-transcribe", &azure_only, &[]).is_none());
+        assert_eq!(dictation_choices(&azure_only).len(), 1);
     }
 
     #[test]

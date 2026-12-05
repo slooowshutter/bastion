@@ -28,6 +28,7 @@ pub mod create;
 pub mod data;
 pub mod device_run;
 mod device_tool;
+mod dictate;
 pub mod diff;
 pub mod engine;
 pub mod files;

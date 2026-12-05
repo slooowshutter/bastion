@@ -9,7 +9,9 @@
 # is signed once, from the inside out, and never with --deep (Apple: "Don't
 # pass the --deep option"). Every item gets the hardened runtime and a secure
 # timestamp, which notarization wants, so this needs the network. No
-# entitlement is kept from the build, so no get-task-allow can stay.
+# entitlement is kept from the build, so no get-task-allow can stay: the app
+# gets only those of Bastion.entitlements beside this script (part 28: the
+# microphone, which the hardened runtime refuses without it).
 #
 # <identity> "-" signs ad hoc, with no runtime and no timestamp: a build for
 # this Mac alone (3.5). Library validation would refuse Sparkle.framework in
@@ -23,6 +25,8 @@ fi
 app="$1"
 identity="$2"
 [ -d "$app/Contents/MacOS" ] || { echo "sign-app.sh: $app is not an app bundle" >&2; exit 1; }
+entitlements="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/Bastion.entitlements"
+[ -f "$entitlements" ] || { echo "sign-app.sh: no $entitlements" >&2; exit 1; }
 sparkle="$app/Contents/Frameworks/Sparkle.framework"
 
 # Sparkle's XPC services are for a sandboxed app. One that is not sandboxed
@@ -41,9 +45,15 @@ fi
 "${sign[@]}" "$sparkle/Versions/B/Autoupdate"
 "${sign[@]}" "$sparkle/Versions/B/Updater.app"
 "${sign[@]}" "$sparkle"
-"${sign[@]}" --identifier com.marclamy.bastion.mac "$app"
+"${sign[@]}" --identifier com.marclamy.bastion.mac --entitlements "$entitlements" "$app"
 
 codesign --verify --deep --strict "$app"
+# The app asks for the microphone at the first tap of a chat's mic: without
+# the entitlement, the hardened runtime would refuse it with no question.
+if ! codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q 'com.apple.security.device.audio-input'; then
+    echo "sign-app.sh: the signature of $app has no com.apple.security.device.audio-input" >&2
+    exit 1
+fi
 [ "$identity" = "-" ] && exit 0
 
 # Every Mach-O of the bundle carries the team of the app's signature and the

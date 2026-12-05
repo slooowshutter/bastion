@@ -95,6 +95,12 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     case network
     /// The Network sheet while the phone's test runs and the Mac mini's waits.
     case networkTesting = "network-testing"
+    /// Card A2803 (CONTRACTS-28.md 4.2): the chat while its mic listens.
+    case chatDictating = "chat-dictating"
+    /// The chat while the last words of a dictation come.
+    case chatTranscribing = "chat-transcribing"
+    /// The chat after a dictation that failed, with the words it kept.
+    case chatDictateError = "chat-dictate-error"
 
     /// The values of the Ideas tab that this screen shows, or nil for a
     /// screen that is not the Ideas tab.
@@ -109,8 +115,9 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .ideasX: PhoneXSample.list()
         case .asks: PhoneXSample.asksPage
         case .workspaces, .chat, .chatRetry, .chatSteps, .chatStepsOpen, .stepDetail, .terminal, .drawer, .home, .chats, .idea, .talk,
-            .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard, .addToIdea, .machines, .machinesSick, .machinesRestarting, .machinesBack, .xPostPhotos,
-            .xPostVideo, .xPostQuote, .buildIt, .network, .networkTesting:
+            .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard, .addToIdea, .machines, .machinesSick,
+            .machinesRestarting, .machinesBack, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt, .network, .networkTesting, .chatDictating,
+            .chatTranscribing, .chatDictateError:
             nil
         }
     }
@@ -165,6 +172,10 @@ extension PhoneScreen {
             ChatScreen(
                 tabs: PhoneChatSample.retryTabs, blocks: PhoneChatSample.retryBlocks, retry: PhoneChatSample.retry,
                 retryNow: { PhoneChatSample.retryNow })
+        case .chatDictating, .chatTranscribing, .chatDictateError:
+            if let picture = PhoneDictationSample.picture(of: self) {
+                ChatScreen(draft: (picture.text, false), dictationPicture: picture.look).environment(\.phoneDrawerMenu, {})
+            }
         case .terminal: TerminalScreen()
         case .ideas, .ideasEmpty, .ideasTalking, .ideasTalks, .ideasOffline, .ideasPhotos, .ideasX, .asks:
             IdeasScreen(values: ideasSample ?? PhoneIdeasSample.empty).phoneTabBar(.ideas, talking: self == .ideasTalking)
@@ -376,7 +387,7 @@ public struct PhoneRoot: View {
         let id = PhoneSample.chatWorkspace.id
         switch screen {
         case .workspaces, .home, .chatSteps, .chatStepsOpen, .stepDetail: return []
-        case .chat, .chatRetry, .drawer, .chats: return [.chat(id)]
+        case .chat, .chatRetry, .drawer, .chats, .chatDictating, .chatTranscribing, .chatDictateError: return [.chat(id)]
         case .terminal: return [.chat(id), .terminal(id)]
         // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
         case .ideas, .ideasEmpty, .ideasTalking, .idea, .ideasTalks, .ideasOffline, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
@@ -521,6 +532,8 @@ struct PhoneLiveRoot: View {
     /// The Ideas tab (card A1001): the ideas and the talk.
     let ideas: IdeasStore
     let talk: VoiceTalk
+    /// Card A2803: the mic of every chat composer.
+    let dictation: Dictation
     /// Card A1501: the editor, the viewer, the screenshot card and the
     /// pictures of the photos.
     @State private var ideaFlow: IdeaFlow
@@ -531,7 +544,10 @@ struct PhoneLiveRoot: View {
     /// Part 26: Phone Bridge manager for live Mac agent queries.
     @State private var phoneBridge: PhoneBridgeManager
 
-    init(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier, ideas: IdeasStore, talk: VoiceTalk) {
+    init(
+        model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier, ideas: IdeasStore, talk: VoiceTalk,
+        dictation: Dictation
+    ) {
         _machineHealth = State(initialValue: PhoneMachineHealth.live(model))
         _network = State(initialValue: PhoneNetwork.live(model))
         let bridge = PhoneBridgeManager(deviceName: { model.names.name })
@@ -543,7 +559,9 @@ struct PhoneLiveRoot: View {
         self.notifier = notifier
         self.ideas = ideas
         self.talk = talk
-        _ideaFlow = State(initialValue: IdeaFlow(ideas: ideas, talking: { talk.phase != .idle }))
+        self.dictation = dictation
+        // The card of a screenshot would cover the row of a dictation.
+        _ideaFlow = State(initialValue: IdeaFlow(ideas: ideas, talking: { talk.phase != .idle || dictation.isRunning }))
     }
 
     @Environment(\.scenePhase) private var scenePhase
@@ -593,7 +611,8 @@ struct PhoneLiveRoot: View {
             notifier.push?.begin()
             PhoneRoot.began(model: model, flow: flow)
             loaded = true
-            await AppLife(model: model, talk: talk).run()
+            // A talk or a dictation keeps the app and its connections alive (CONTRACTS-28.md 4.3).
+            await AppLife(model: model, talk: PhoneMicUses([talk, dictation])).run()
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             PhoneRoot.scenePhaseChanged(phase, life: life)
@@ -637,6 +656,8 @@ struct PhoneLiveRoot: View {
         .onChange(of: tab) { _, shown in
             // The lists of the Ideas tab are read again each time it comes forward (CONTRACTS-11.md 7.7).
             if shown == .ideas { Task { await ideas.refreshAll() } }
+            // The composer of a dictation went out of sight: done, the words go to its chat.
+            dictation.finish()
         }
         .onChange(of: PhoneRoot.pruned(path, hosts: model.hosts)) { _, kept in
             if kept != path { path = kept }
@@ -761,7 +782,7 @@ struct PhoneLiveRoot: View {
                 .phoneTab(shown: tab == .needsYou)
                 NavigationStack(path: $ideaPath) {
                     PhoneIdeasLive(
-                        model: model, ideas: ideas, talk: talk, flow: ideaFlow, open: { ideaPath.append(.idea($0)) },
+                        model: model, ideas: ideas, talk: talk, dictation: dictation, flow: ideaFlow, open: { ideaPath.append(.idea($0)) },
                         openTalk: { ideaPath.append(.talk($0)) }, filterRequest: ideasFilter, openPost: { ideaPath.append(.post($0)) },
                         openAsk: { [model, ideas] askID in
                             // A started ask opens its workspace (CONTRACTS-18.md 7).
@@ -923,7 +944,8 @@ struct PhoneLiveRoot: View {
             }
         case .talk(let talkID):
             PhoneTalkLive(
-                ideas: ideas, talk: talk, talkID: talkID, back: back, openIdea: { [$ideaPath] in $ideaPath.wrappedValue.append(.idea($0)) },
+                ideas: ideas, talk: talk, dictation: dictation, talkID: talkID, back: back,
+                openIdea: { [$ideaPath] in $ideaPath.wrappedValue.append(.idea($0)) },
                 resume: { [$ideaPath] title in
                     // Resume goes back to the Ideas tab and takes the talk up there (CONTRACTS-11.md 7.7).
                     $ideaPath.wrappedValue = []
@@ -969,7 +991,7 @@ struct PhoneLiveRoot: View {
         switch route {
         case .chat(let recordID, let id):
             PhoneChatLive(
-                model: model, recordID: recordID, workspaceID: id, back: back,
+                model: model, talk: talk, dictation: dictation, recordID: recordID, workspaceID: id, back: back,
                 openTerminal: { stack.wrappedValue.append(.terminal(recordID: recordID, workspaceID: id)) }, hostRow: actions,
                 startsChat: madeHere.contains(route))
         case .terminal(let recordID, let id):
@@ -1011,6 +1033,8 @@ private struct PhoneIdeasLive: View {
     let model: PhoneModel
     let ideas: IdeasStore
     let talk: VoiceTalk
+    /// Card A2803: Talk is dimmed while it runs.
+    let dictation: Dictation
     /// Card A1501: the editor, and the photos of the rows.
     let flow: IdeaFlow
     let open: @MainActor @Sendable (String) -> Void
@@ -1024,7 +1048,8 @@ private struct PhoneIdeasLive: View {
     @State private var voiceOpen = false
 
     private var values: IdeasValues {
-        var values = PhoneRoot.ideasValues(ideas: ideas, talk: talk, hosts: model.hosts, now: Date(), pictures: flow.pictures)
+        var values = PhoneRoot.ideasValues(
+            ideas: ideas, talk: talk, hosts: model.hosts, now: Date(), pictures: flow.pictures, dictating: dictation.isRunning)
         values.filterRequest = filterRequest
         return values
     }
@@ -1048,6 +1073,8 @@ private struct PhoneIdeasLive: View {
 private struct PhoneTalkLive: View {
     let ideas: IdeasStore
     let talk: VoiceTalk
+    /// Card A2803: Resume waits while it runs.
+    let dictation: Dictation
     let talkID: String
     let back: @MainActor @Sendable () -> Void
     let openIdea: @MainActor @Sendable (String) -> Void
@@ -1067,7 +1094,9 @@ private struct PhoneTalkLive: View {
         Group {
             if let shown = full ?? ideas.talks.first(where: { $0.talkID == talkID }) {
                 TalkScreen(
-                    values: TalkValues.of(shown, content: content, resume: PhoneRoot.talkResume(ideas: ideas, talk: talk), now: Date()),
+                    values: TalkValues.of(
+                        shown, content: content, resume: PhoneRoot.talkResume(ideas: ideas, talk: talk, dictating: dictation.isRunning),
+                        now: Date()),
                     back: back, retry: { attempt += 1 }, openIdea: openIdea, resume: { resume(shown.title) })
             } else if let failure {
                 PhoneNothingToShow(text: "This talk could not be loaded. \(failure)", back: back)
@@ -1182,6 +1211,9 @@ private struct PhoneIdeaLive: View {
 /// when this screen opens, unless a chat of it is watched already.
 private struct PhoneChatLive: View {
     let model: PhoneModel
+    /// Card A2803: the mic of the composer, off while the talk runs.
+    let talk: VoiceTalk
+    let dictation: Dictation
     let recordID: String
     let workspaceID: String
     let back: @MainActor @Sendable () -> Void
@@ -1225,7 +1257,8 @@ private struct PhoneChatLive: View {
 
     private var actions: ChatActions {
         PhoneRoot.chatActions(
-            of: model, recordID: recordID, workspaceID: workspaceID, back: back, openTerminal: openTerminal, hostRow: hostRow)
+            of: model, recordID: recordID, workspaceID: workspaceID, back: back, openTerminal: openTerminal, hostRow: hostRow,
+            dictation: dictation, talking: { [talk] in talk.isRunning })
     }
 }
 
@@ -1290,7 +1323,9 @@ private struct PhoneNothingToShow: View {
 
 /// What a start made: the live parts, or why there are none.
 enum PhoneLaunch {
-    case ready(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier, ideas: IdeasStore, talk: VoiceTalk)
+    case ready(
+        model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier, ideas: IdeasStore, talk: VoiceTalk,
+        dictation: Dictation)
     /// The model could not be made (no folder for the app, no fixture).
     case failed
 }
@@ -1337,8 +1372,8 @@ struct PhoneLaunchView: View {
 
     var body: some View {
         switch launcher.launch {
-        case .ready(let model, let life, let flow, let notifier, let ideas, let talk):
-            PhoneLiveRoot(model: model, life: life, flow: flow, notifier: notifier, ideas: ideas, talk: talk)
+        case .ready(let model, let life, let flow, let notifier, let ideas, let talk, let dictation):
+            PhoneLiveRoot(model: model, life: life, flow: flow, notifier: notifier, ideas: ideas, talk: talk, dictation: dictation)
         case .failed:
             PhoneStartFailed(retry: { launcher.retry() })
         }
@@ -1674,10 +1709,13 @@ extension PhoneRoot {
     /// given, on the record of the chat that is watched, else on the one
     /// record that lists the chat; never on a record by its place in the list.
     /// "+" (`newChat`) makes a chat in `workspaceID` on `recordID`; with
-    /// either one not given, in the workspace of the chat on screen.
+    /// either one not given, in the workspace of the chat on screen. Card
+    /// A2803: the mic dictates with `dictation` on the connection of that
+    /// same record; `talking` turns it off.
     static func chatActions(
         of model: PhoneModel, recordID: String? = nil, workspaceID: String? = nil, back: @escaping @MainActor @Sendable () -> Void,
-        openTerminal: @escaping @MainActor @Sendable () -> Void, hostRow: WorkspacesActions = .none
+        openTerminal: @escaping @MainActor @Sendable () -> Void, hostRow: WorkspacesActions = .none, dictation: Dictation? = nil,
+        talking: @escaping @MainActor @Sendable () -> Bool = { false }
     ) -> ChatActions {
         ChatActions(
             back: back, openTerminal: openTerminal,
@@ -1718,7 +1756,13 @@ extension PhoneRoot {
                 try await model.newChat(inWorkspace: workspace, on: record, choosing: choice)
             },
             defaultModel: { [model] in model.defaultNewChatModel },
-            saveDefaultModel: { [model] in model.saveDefaultModel($0) })
+            saveDefaultModel: { [model] in model.saveDefaultModel($0) },
+            dictation: dictation,
+            dictationHost: { [model] in
+                guard let record = recordID ?? model.chatRecordID else { return nil }
+                return model.connection(ofRecord: record)
+            },
+            talking: talking)
     }
 
     /// The actions of the terminal screen on `model`: `selectTerminal` to
@@ -1812,7 +1856,7 @@ extension PhoneRoot {
         guard start != .sample else { return }
         let made = launch(start)
         PhoneLauncher.atStart = (start, made)
-        if case .ready(let model, _, _, let notifier, _, _) = made {
+        if case .ready(let model, _, _, let notifier, _, _, _) = made {
             model.loadRecords()
             notifier.begin()
             notifier.push?.begin()
@@ -1975,9 +2019,11 @@ extension PhoneRoot {
             let xFetch = XStore.download
             #endif
             let (ideas, talk) = ideasParts(model: model, folder: folder, xFetch: xFetch)
+            // Card A2803: one mic for the app, beside the talk.
+            let dictation = Self.dictation(of: talk)
             return .ready(
                 model: model, life: life, flow: PairingFlow(phoneName: model.phoneName, actions: pairingActions(of: model, onPaired: { notifier.paired() })),
-                notifier: notifier, ideas: ideas, talk: talk)
+                notifier: notifier, ideas: ideas, talk: talk, dictation: dictation)
         } catch {
             rootLog.error("the app cannot start: \(String(describing: error), privacy: .public)")
             return .failed

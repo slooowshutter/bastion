@@ -337,6 +337,25 @@ enum PhoneTheme {
         static let attachIcon: CGFloat = 17
         static let send: CGFloat = 34
         static let sendIcon: CGFloat = 15
+        // Card A2803: the row while the mic dictates (CONTRACTS-28.md 4.2).
+        static let cancelIcon: CGFloat = 15
+        /// The bars of the level of the mic: the width of one, the space
+        /// between two, the height of silence and of a loud voice.
+        static let waveBar: CGFloat = 3
+        static let waveGap: CGFloat = 2.5
+        static let waveLow: CGFloat = 3
+        static let waveHigh: CGFloat = 22
+        /// The level of the mic (`Dictation.level`, 0 to 1) of a quiet room,
+        /// drawn as `waveLow`, and of a loud voice, drawn as `waveHigh`.
+        static let waveQuiet: Float = 0.18
+        static let waveLoud: Float = 0.8
+        /// As many bars as the widest row shows; a new one each step.
+        static let waveBars = 64
+        static let waveStep: Double = 0.1
+        /// The oldest bars fade into the composer over this width.
+        static let waveFade: CGFloat = 36
+        /// Between ✕ and the bars, the bars and the time, the time and ✓.
+        static let dictateGap: CGFloat = 10
     }
 
     enum Terminal {

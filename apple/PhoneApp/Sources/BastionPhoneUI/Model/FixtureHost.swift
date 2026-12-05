@@ -265,6 +265,8 @@ actor FixtureWorld {
     /// and its voice settings (none stored at first, as a new host).
     private var talks: [BNTalk] = []
     private var voiceSettings: BNVoiceSettings = FixtureContent.defaultVoiceSettings
+    /// Card A2803: the dictation slot of the voice agent; empty is the first choice.
+    private var dictation = ""
     /// Card A1803: the posts of X are dated from this moment, as the ideas;
     /// the account, the syncs so far, and the asks, newest first.
     private let xNow: Date
@@ -721,6 +723,18 @@ actor FixtureWorld {
 
     func readVoiceSettings() -> BNVoiceSettings { voiceSettings }
 
+    /// Card A2803: `read_voice_agent`, with only its dictation slot.
+    func readVoiceAgent() -> BNVoiceAgent { PhoneDictationSample.agent(dictation: dictation) }
+
+    /// `set_voice_agent`: a dictation of the menu is kept; nil for another.
+    func setVoiceAgent(_ set: BNSetVoiceAgent) -> BNVoiceAgent? {
+        if set.hasDictation {
+            guard set.dictation.isEmpty || PhoneDictationSample.choices.contains(where: { $0.id == set.dictation }) else { return nil }
+            dictation = set.dictation
+        }
+        return readVoiceAgent()
+    }
+
     /// `set_voice_settings` with the checks of CONTRACTS-11.md 5; nil when one fails.
     func setVoiceSettings(_ set: BNSetVoiceSettings) -> BNVoiceSettings? {
         let name = set.voiceName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -927,6 +941,8 @@ enum FixtureContent {
 
     /// What a host with no voice key says to a talk.
     static let voiceOff = "Voice is off on this host. Run: bastion voice key"
+    /// Card A2803: the line of a `dictate:` stream on the fixture host.
+    static let dictationOff = "The fixture host has no speech to text. Dictate on a Mac with Azure or OpenRouter in its Vault."
 
     /// The names of the workspaces that the fixture makes, in turn.
     static let madeNames = ["lisbon", "porto", "oslo", "kyoto"]
@@ -1458,6 +1474,15 @@ actor FixtureTransport: Transport {
         case .listVoices:
             reply.commandResult.voices.voices = FixtureContent.voices
             return [.message(reply)]
+        case .readVoiceAgent:
+            reply.commandResult.voiceAgent = await world.readVoiceAgent()
+            return [.message(reply)]
+        case .setVoiceAgent(let set):
+            guard let agent = await world.setVoiceAgent(set) else {
+                return failed(command, .invalidArgument, "The fixture host offers only the choices of its menu.")
+            }
+            reply.commandResult.voiceAgent = agent
+            return [.message(reply)]
         case .updateChat(let update):
             guard let change = await world.updateChat(update), let chat = change.chat else {
                 return failed(command, .notFound, "The fixture host holds no such chat.")
@@ -1725,6 +1750,10 @@ actor FixtureTransport: Transport {
         if stream.hasPrefix("talk:") {
             // As a host with no voice key (CONTRACTS-11.md 3.2): the fixture never calls ElevenLabs.
             return stop(subscribe, .notFound, FixtureContent.voiceOff)
+        }
+        if stream.hasPrefix("dictate:") {
+            // Card A2803: the fixture calls no speech to text either.
+            return stop(subscribe, .failedPrecondition, FixtureContent.dictationOff)
         }
         return stop(subscribe, .notFound, "The fixture host holds no such stream.")
     }
