@@ -118,6 +118,7 @@ The engine keeps a status for `AGENT_STATUS_FRESH` for each agent and account, s
 | `deny_message` | A deny can carry a text for the model | yes | no | no | no |
 | `account` | The account chip can change the account (CONTRACTS-6.md 9) | yes | yes, unless the entry has a model provider | no | no |
 | `limits` | The account has limit windows (section 12) | yes | yes, unless the entry has a model provider | no | no |
+| `steer` | A message sent while a turn runs can go into that turn (CONTRACTS-3.md section 18, 5 Dec 2026). It belongs to the kind: a handshake never takes it out, and a chat made before it has it too | yes | yes | no | no |
 
 Interrupt, the queue, checkpoints and attachments work for every kind and need no capability. `rewind` and `fork` are reported by no kind.
 
@@ -263,7 +264,7 @@ The order of one turn is the one of CONTRACTS-3.md 6.4. Step 3 writes the note `
 - No `sandboxPolicy`: the profile of the process is the sandbox of every turn (5.7).
 - The answer comes at once and holds the native turn (`turn.id`). An answer that is an error ends the turn (6.3). No answer in `AGENT_REQUEST_WAIT`: 5.2.
 
-Nothing is sent into a turn that runs: `turn/steer` is not used, and a prompt waits in the queue (CONTRACTS-3.md decision 5).
+A prompt that comes while a turn runs waits in the queue (CONTRACTS-3.md decision 5), unless the client steers it: then `turn/steer` with the native turn as `expectedTurnId` and the same `input` (CONTRACTS-3.md section 18.5).
 
 ### 5.4 Interrupt
 
@@ -683,7 +684,7 @@ The option `always` of OpenCode is offered because the agent sends it. No record
 |---|---|---|---|
 | The engine writes, after the note `turn` | A `user` line | `turn/start` (5.3) | `session/prompt` (7.3) |
 | `DELIVERED` | The note `turn` | The same | The same |
-| A prompt while a turn runs | Waits in the queue of the engine | The same (no `turn/steer`) | The same |
+| A prompt while a turn runs | Waits in the queue of the engine; a steered one is a `user` line into the turn (CONTRACTS-3.md 18.5) | Waits; a steered one is `turn/steer` | Waits: no steering |
 | The turn ends by | `result` | `turn/completed`, or an error answer to `turn/start` | The answer to `session/prompt` |
 | `COMPLETED` | `success` | `completed` | `end_turn` |
 | `INTERRUPTED` | `error_during_execution` after an interrupt | `interrupted` | `cancelled` |

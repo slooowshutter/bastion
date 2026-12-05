@@ -34,6 +34,17 @@ All ten ran to the end at the first try, except `commit-in-worktree`, which ran 
 | `commit-in-worktree` | Policy `on-request`, sandbox `workspaceWrite`, in a linked `git worktree`. A turn that writes a file and must run `git commit`. Every request for approval answered with `accept` | The agent asked once for approval of `git add ... && git commit ...` with the reason "May I access the linked Git worktree metadata to stage and commit note.txt?". After `accept` the commit exists (`git log` in the result file) |
 | `commit-in-worktree-unanswered` | The first run of the scenario above. It did not answer the request for approval, and its sandbox also had no temp folder | The agent tried the commit in the sandbox, got exit 128 (`index.lock`: Operation not permitted), tried three ways around it, and asked for approval after 86 s and 8 model requests. With no answer the turn waited, with the thread status `active` and the flag `waitingOnApproval`, until the recorder closed stdin 158 s later. The process then ended with status 0 and no `turn/completed` |
 
+### Steering (5 Dec 2026, CONTRACTS-3.md section 18)
+
+Recorded with the same command, codex-cli 0.153.4, scenarios in `tests/codex-stream/scenarios/steer-*.json`.
+
+| Scenario | What the host did | What happened |
+|---|---|---|
+| `steer-tools` | `turn/steer` with `expectedTurnId` right after `item/started` of the first of three commands | The answer `{"turnId":…}` came at once. After that command, `item/started` and `item/completed` of a `userMessage` with the text, then the agent followed it in the same turn ("Done banana") |
+| `steer-text` | `turn/steer` while a long answer streams, with no tool | The answer came at once. After the `agentMessage` completed, a `userMessage` with the text, a second `agentMessage`, and one `turn/completed` |
+| `steer-late` | `turn/steer` right after `turn/completed` | The error `{"code":-32600,"message":"no active turn to steer"}` |
+| `steer-interrupt` | `turn/steer` (answered), then `turn/interrupt` before the agent read it | `turn/completed` `interrupted`, and no `userMessage` for the line: Codex dropped it |
+
 The temp repository of each run is `/tmp/pw-p5rec/<name>` (`/private/tmp/...` in the frames). The two worktree scenarios pass `sandboxPolicy` with `excludeSlashTmp: true` in `turn/start`, because the default `workspaceWrite` policy makes `/tmp` writable and the temp repository is under `/tmp`. A real workspace is not under `/tmp`, so this is the realistic case.
 
 ## Facts for the contract

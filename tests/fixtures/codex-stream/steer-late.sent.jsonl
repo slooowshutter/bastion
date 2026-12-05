@@ -1,0 +1,5 @@
+{"t":0.255,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"bastion-recorder\",\"title\":\"Bastion recorder\",\"version\":\"0.1\"}}}"}
+{"t":0.422,"step":4,"p":1,"line":"{\"method\":\"initialized\"}"}
+{"t":0.422,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/private/tmp/pw-p5rec/steer-late\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\"}}"}
+{"t":0.774,"step":7,"p":1,"line":"{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a245a0-c964-7071-8408-7ec50b232d2b\",\"input\":[{\"type\":\"text\",\"text\":\"Reply with the single word pong\"}],\"effort\":\"low\"}}"}
+{"t":4.285,"step":10,"p":1,"line":"{\"id\":10,\"method\":\"turn/steer\",\"params\":{\"threadId\":\"01a245a0-c964-7071-8408-7ec50b232d2b\",\"expectedTurnId\":\"01a245a0-cabc-75d2-8314-257d0673d641\",\"input\":[{\"type\":\"text\",\"text\":\"Also say banana.\"}]}}"}
