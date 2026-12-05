@@ -472,10 +472,15 @@ struct PhoneLiveRoot: View {
     @State private var machineHealth: PhoneMachineHealth
     /// Part 20: the tailnet of each paired Mac, and its tests.
     @State private var network: PhoneNetwork
+    /// Part 26: Phone Bridge manager for live Mac agent queries.
+    @State private var phoneBridge: PhoneBridgeManager
 
     init(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier, ideas: IdeasStore, talk: VoiceTalk) {
         _machineHealth = State(initialValue: PhoneMachineHealth.live(model))
         _network = State(initialValue: PhoneNetwork.live(model))
+        let bridge = PhoneBridgeManager(deviceName: { model.names.name })
+        model.attachPhoneBridge(bridge)
+        _phoneBridge = State(initialValue: bridge)
         self.model = model
         self.life = life
         self.flow = flow
@@ -575,7 +580,10 @@ struct PhoneLiveRoot: View {
         }
         // Card A1501 (CONTRACTS-15.md 4.7): what the share extension left comes in each time the app comes to the front.
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { ideas.takeShared() }
+            if phase == .active {
+                ideas.takeShared()
+                phoneBridge.applyKeepAwake()
+            }
         }
         .overlay(alignment: .bottom) { screenshotCard }
         .animation(.spring(duration: 0.35), value: ideaFlow.screenshots.shown?.id)
@@ -767,7 +775,8 @@ struct PhoneLiveRoot: View {
             },
             closeNewer: { [model] in model.closeNewerBanner($0) },
             machineHealth: machineHealth,
-            network: network)
+            network: network,
+            phoneBridge: phoneBridge)
     }
 
     /// A screen of `stack`: the path of the Workspaces tab, or of Needs you.

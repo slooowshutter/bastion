@@ -398,6 +398,8 @@ pub enum HubToolKind {
     DeviceRun,
     /// Part 10 (CONTRACTS-10.md section 3): `hub::send_feedback_tool`.
     SendFeedback,
+    /// Part 26 (CONTRACTS-26.md section 6): `hub::phone_tool`.
+    Phone,
     /// A tool of an outside server: its server name, and the tool name as the server gave it.
     Outside {
         server: String,

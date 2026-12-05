@@ -400,6 +400,8 @@ public final class PhoneModel {
     @ObservationIgnored private var started = false
     /// The connection of each record that has one, by record ID.
     @ObservationIgnored private var links: [String: PhoneLink] = [:]
+    /// Part 26 (CONTRACTS-26.md): Phone Bridge manager attached to this model.
+    @ObservationIgnored public private(set) var phoneBridge: PhoneBridgeManager?
     @ObservationIgnored private var pairingSession: PairingSession?
     /// The record of a "Pair again" whose request lives: its connection is
     /// stopped, and nothing starts it, until the request ends (4.6).
@@ -600,6 +602,7 @@ extension PhoneModel {
         let connection = Connection(dialer: makeDialer(url), keyed: credentials, timing: timing)
         let link = PhoneLink(connection: connection, queue: ConnectionQueue(connection: connection))
         let recordID = record.id
+        let hostShortName = record.shortName
         link.readers = [
             Task { [weak self] in
                 for await event in connection.events {
@@ -616,10 +619,32 @@ extension PhoneModel {
                     self?.received(event, recordID: recordID, connection: connection)
                 }
             },
+            Task { [weak self] in
+                for await event in connection.phoneEvents {
+                    self?.phoneBridge?.receive(event, recordID: recordID, hostName: hostShortName, connection: connection)
+                }
+            },
         ]
         links[recordID] = link
+        phoneBridge?.apply(to: connection)
         hosts[index].catchingUp = start
         if start { link.then { await connection.start() } }
+    }
+
+    /// Part 26 (CONTRACTS-26.md): Attaches a `PhoneBridgeManager` so all active
+    /// and future Mac connections mirror its enabled state and capabilities.
+    public func attachPhoneBridge(_ bridge: PhoneBridgeManager) {
+        phoneBridge = bridge
+        bridge.onConfigChanged = { [weak self] config, name in
+            guard let self else { return }
+            for link in self.links.values {
+                let conn = link.connection
+                Task { await conn.setPhoneBridge(enabled: config.enabled, name: name, capabilities: config.capabilities) }
+            }
+        }
+        for link in links.values {
+            bridge.apply(to: link.connection)
+        }
     }
 
     /// Ends the link of a record: its queue is finished at once, its readers

@@ -614,6 +614,16 @@ async fn subscribe_to(
             session: None,
             talk: None,
         },
+        StreamName::Phone => {
+            if version < 2 {
+                return send(outbox, refuse(EngineError::invalid("This command needs protocol 2."))).await;
+            }
+            Subscription {
+                task: tokio::spawn(phone_stream(host.registry.clone(), caller.clone(), handle, outbox.clone())),
+                session: None,
+                talk: None,
+            }
+        }
         StreamName::Git(id) => Subscription {
             task: tokio::spawn(git_stream(host.registry.clone(), id, handle, version, outbox.clone())),
             session: None,
@@ -856,6 +866,57 @@ async fn device_stream(registry: Registry, caller: Caller, handle: u16, outbox: 
                 event: Some(event),
             };
             if send(&outbox, FromHost::DeviceEvent(event)).await.is_err() {
+                return;
+            }
+        }
+        again = true;
+    }
+}
+
+/// The `phone` stream of one paired phone (CONTRACTS-26.md section 4).
+async fn phone_stream(registry: Registry, caller: Caller, handle: u16, outbox: Outbox) {
+    let handle = u32::from(handle);
+    let ended = |error: EngineError| {
+        FromHost::StreamError(pb::StreamError {
+            handle,
+            error: Some(error.to_pb()),
+            ended: true,
+        })
+    };
+    let mut again = false;
+    loop {
+        let watched = match registry.upper() {
+            Some(upper) => upper.watch_phone(&caller).await,
+            None => Err(EngineError::new(ErrorCode::FailedPrecondition, "no phone stream on this engine")),
+        };
+        let mut subscription = match watched {
+            Ok(subscription) => subscription,
+            Err(error) if again && error.code == ErrorCode::FailedPrecondition => {
+                tracing::info!(%error, "a phone stream ends: Phone Bridge is off");
+                let off = EngineError::new(ErrorCode::FailedPrecondition, "Phone Bridge is off for this phone.");
+                let _ = send(&outbox, ended(off)).await;
+                return;
+            }
+            Err(error) => {
+                let _ = send(&outbox, ended(error)).await;
+                return;
+            }
+        };
+        let reset = pb::ResumeReset {
+            handle,
+            epoch: registry.epoch(),
+            reason: pb::ResetReason::SnapshotOnly as i32,
+            state: Some(pb::resume_reset::State::Phone(subscription.reset)),
+        };
+        if send(&outbox, FromHost::ResumeReset(reset)).await.is_err() {
+            return;
+        }
+        while let Some(event) = subscription.events.recv().await {
+            let event = pb::PhoneEvent {
+                handle,
+                event: Some(event),
+            };
+            if send(&outbox, FromHost::PhoneEvent(event)).await.is_err() {
                 return;
             }
         }

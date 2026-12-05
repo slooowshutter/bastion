@@ -10,7 +10,7 @@ use bastion_store::{SCHEMA_VERSION, Store, StoreError};
 use rusqlite::Connection;
 
 /// The files of `MIGRATIONS`, in its order (the order of the merges).
-const FILES: [(&str, &str); 19] = [
+const FILES: [(&str, &str); 20] = [
     ("0001_part2.sql", include_str!("../../migrations/0001_part2.sql")),
     ("0002_part3.sql", include_str!("../../migrations/0002_part3.sql")),
     ("0003_part6.sql", include_str!("../../migrations/0003_part6.sql")),
@@ -36,6 +36,7 @@ const FILES: [(&str, &str); 19] = [
         include_str!("../../migrations/0029_workspace_title.sql"),
     ),
     ("0030_x_marks.sql", include_str!("../../migrations/0030_x_marks.sql")),
+    ("0031_phone_bridge.sql", include_str!("../../migrations/0031_phone_bridge.sql")),
 ];
 
 /// `shasum -a 256 engine/migrations/0001_part2.sql`: the file is frozen.
@@ -194,13 +195,13 @@ fn e1902_a_migration_that_fails_leaves_no_row() {
     let path = dir.path().join("bastion.db");
     let last = FILES.len();
     old_database(&path, last - 1);
-    // The last file (read and categories on posts from X, CONTRACTS-18.md
-    // section 11) adds the column `x_post.read_ms` first: here it is there
-    // already, so the file fails in its transaction.
+    // The last file (Phone Bridge, CONTRACTS-26.md) creates the table
+    // `phone_bridge`: here it is there already, so the file fails in its
+    // transaction.
     Connection::open(&path)
         .expect("raw")
-        .execute_batch("ALTER TABLE x_post ADD COLUMN read_ms INTEGER;")
-        .expect("the column in the way");
+        .execute_batch("CREATE TABLE phone_bridge (device_id TEXT PRIMARY KEY);")
+        .expect("the table in the way");
 
     match Store::open(&path, 9_000) {
         Err(StoreError::Sql(_)) => {}

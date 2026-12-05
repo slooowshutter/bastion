@@ -390,6 +390,8 @@ struct WorkspacesActions: Sendable {
     /// Part 20. The tailnet of each paired Mac, and its tests: "Network speed" of the Machines sheet. Nil: no
     /// such row.
     var network: PhoneNetwork?
+    /// Part 26. Phone Bridge manager: lets Mac agents query enabled iPhone apps. Nil in picture fixtures.
+    var phoneBridge: PhoneBridgeManager?
 
     /// Actions that do nothing: the pictures.
     static let none = WorkspacesActions(open: { _ in }, tryAgain: { _ in }, pairAgain: { _ in }, openSettings: {})

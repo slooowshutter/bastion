@@ -134,6 +134,7 @@ impl HostNumbers {
             snapshot.pair_offer = None;
             snapshot.workspaces.iter_mut().for_each(old_workspace);
             snapshot.workspace_progress.clear();
+            snapshot.phones.clear();
             snapshot.organizations.iter_mut().for_each(old_organization);
             snapshot.chats.iter_mut().for_each(old_chat);
         }
@@ -149,7 +150,12 @@ impl HostNumbers {
         }
         if matches!(
             event,
-            Event::PairOfferUpserted(_) | Event::PairOfferEnded(_) | Event::CommandSteps(_) | Event::WorkspaceProgressUpserted(_)
+            Event::PairOfferUpserted(_)
+                | Event::PairOfferEnded(_)
+                | Event::CommandSteps(_)
+                | Event::WorkspaceProgressUpserted(_)
+                | Event::PhoneUpserted(_)
+                | Event::PhoneRemoved(_)
         ) {
             return None;
         }

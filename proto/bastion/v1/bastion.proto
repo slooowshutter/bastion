@@ -75,6 +75,9 @@ message HostMessage {
     // Part 20 (CONTRACTS-8.md 20.3). Protocol 2 only. Sent only to a client
     // whose `hello` set `echoes`.
     SpeedProbe speed_probe = 24;
+    // Part 26 (CONTRACTS-26.md): one request or cancel of the `phone` stream.
+    // Protocol 2 only.
+    PhoneEvent phone_event = 25;
   }
 }
 
@@ -259,6 +262,8 @@ message ResumeReset {
     // Part 11: for a `talk:<talk_id>` stream (CONTRACTS-11.md 3.2). Protocol 2
     // only.
     TalkReset talk = 9;
+    // Part 26 (CONTRACTS-26.md): for the `phone` stream. Protocol 2 only.
+    PhoneReset phone = 10;
   }
 }
 
@@ -312,6 +317,9 @@ message HostSnapshot {
   // Part 17 (CONTRACTS-17.md 6.1, 7.6): the progress of every workspace that
   // is not archived. Empty on a connection of protocol 1.
   repeated WorkspaceProgress workspace_progress = 21;
+  // Part 26 (CONTRACTS-26.md): paired phones that turned Phone Bridge on.
+  // Empty on a connection of protocol 1.
+  repeated PhoneBridge phones = 22;
 }
 
 // One change of the `host` stream. `seq` grows by 1.
@@ -357,6 +365,9 @@ message HostEvent {
     // Part 17 (CONTRACTS-17.md 7.6): where a workspace is. Never sent on a
     // connection of protocol 1.
     WorkspaceProgress workspace_progress_upserted = 33;
+    // Part 26 (CONTRACTS-26.md): Phone Bridge devices. Protocol 2 only.
+    PhoneBridge phone_upserted = 34;
+    Removed phone_removed = 35;
   }
 }
 
@@ -628,6 +639,13 @@ message Command {
     SetVoiceProvider set_voice_provider = 233;
     RemoveVoiceProvider remove_voice_provider = 234;
     PreviewVoice preview_voice = 235;
+    // Part 26 (CONTRACTS-26.md): Phone Bridge — live Mac agent access to
+    // iPhone apps. Protocol 2 only. 240 to 249 are part 26's.
+    // `register_phone` answers `phone_bridge`; `unregister_phone` and
+    // `answer_phone_query` answer `done`.
+    RegisterPhone register_phone = 240;
+    UnregisterPhone unregister_phone = 241;
+    AnswerPhoneQuery answer_phone_query = 242;
     // CONTRACTS-18.md section 11 (4 Dec 2026): the owner marks a post from X
     // read or unread, or files it in a category. Protocol 2 only. 264 to 269
     // are left to parts of other workspaces. Answers `x_posts`.
@@ -786,6 +804,9 @@ message CommandResult {
     VoiceProviders voice_providers = 151;
     // For preview_voice.
     VoicePreview voice_preview = 152;
+    // Part 26 (CONTRACTS-26.md): 160 to 169 are part 26's.
+    // For register_phone.
+    PhoneBridge phone_bridge = 160;
   }
 }
 
@@ -5119,4 +5140,84 @@ message AccessRow {
   // When macOS last changed a permission, ms since the Unix epoch. 0: not
   // known.
   uint64 changed_ms = 7;
+}
+
+// ====================================================================== part 26
+// Phone Bridge: live Mac agent access to iPhone apps (CONTRACTS-26.md).
+// Protocol 2 only.
+
+// A paired iPhone that lets agents of this host query/control enabled iOS apps.
+message PhoneBridge {
+  string device_id = 1;
+  // 1 to PHONE_NAME_MAX characters. Unique on the host, with no case.
+  string name = 2;
+  // True while the phone holds a subscription to its `phone` stream.
+  bool connected = 3;
+  // Enabled & authorized iOS source IDs (e.g. "reminders", "calendar", "health", "photos").
+  repeated string capabilities = 4;
+  uint64 paired_ms = 5;
+  // The last time it was connected. 0: never.
+  uint64 seen_ms = 6;
+}
+
+// The iPhone of this connection turns Phone Bridge on (or updates its name or
+// capabilities) for this host. The result is `phone_bridge`.
+message RegisterPhone {
+  string name = 1;
+  repeated string capabilities = 2;
+}
+
+// The iPhone of this connection turns Phone Bridge off for this host.
+// The result is `done`.
+message UnregisterPhone {}
+
+// One live query or action that a Mac agent asks the iPhone to execute.
+message PhoneQueryRequest {
+  // UUID v4, made by the host.
+  string request_id = 1;
+  // Source ID, e.g. "reminders", "calendar", "health", "photos", "contacts",
+  // "home", "motion", "location", "music", "focus".
+  string source = 2;
+  // Action name for that source, e.g. "list", "create", "search", "get_photo".
+  string action = 3;
+  // JSON object of action parameters (at most PHONE_PARAMS_MAX_BYTES).
+  string params_json = 4;
+  // 1 to PHONE_QUERY_MAX_TIMEOUT.
+  uint32 timeout_s = 5;
+  string chat_title = 6;
+  string workspace_name = 7;
+  string agent_name = 8;
+  // After this time (host clock) the host no longer waits for an answer.
+  uint64 expires_ms = 9;
+}
+
+message PhoneEvent {
+  uint32 handle = 1;
+  oneof event {
+    PhoneQueryRequest request = 2;
+    // The host no longer waits for this request.
+    string cancelled = 3;
+  }
+}
+
+// The answer to a subscribe of the `phone` stream: the requests that wait.
+message PhoneReset {
+  repeated PhoneQueryRequest pending = 1;
+}
+
+message PhoneQueryResult {
+  bool ok = 1;
+  // Structured JSON payload (at most PHONE_RESULT_MAX_BYTES).
+  string data_json = 2;
+  // Error text when ok is false.
+  string error = 3;
+  // Optional JPEG image attachment (at most PHONE_IMAGE_MAX_BYTES).
+  bytes image_jpeg = 4;
+  uint64 duration_ms = 5;
+}
+
+// The iPhone answers one request of its `phone` stream. The result is `done`.
+message AnswerPhoneQuery {
+  string request_id = 1;
+  PhoneQueryResult result = 2;
 }
