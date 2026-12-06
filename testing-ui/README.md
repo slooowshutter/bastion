@@ -116,6 +116,14 @@ npm run jarvis      # then http://localhost:4377/jarvis
 
 Graphite, the chosen look, where every panel is a tab that can be dragged anywhere, as in VS Code. The docking is the library Dockview (`dockview-react`); `app/variants/v11-graphite-dock.tsx` gives it the Graphite look and feeds it the panels. The layout is kept in localStorage under `testing-ui.v11.layout`. The gear after Changes, Files, Checks and Search is the Settings tab: the settings of the workspace's project, one per line in five tabs (General, Scripts, Agent, Environment, Icon), the same values as Settings → Projects (`v11-project-settings.tsx`, TODO 50.2). An icon picked there shows at once in the Sidebar and Home.
 
+## The Feed tab (v11)
+
+What happened in a workspace, in order: who started it and from where, each chat and its agent, model and account, what each turn did, each commit, each run of the checks on the Mac and on GitHub, the stage, the time and the usage, with what waits on the owner on top (notes/2026-12-05-owner-notes-workspace-feed.md). A tab beside Checks; a click on an event brings its chat, Checks or Changes forward. Six designs of the same feed, in the Designs tray as "Feed": Timeline, Log, Cards, By chat, Report, Lanes (`app/variants/feed/`: `data.ts` is the feed and its sums, `parts.tsx` the words and marks every design shares, `index.tsx` the picker, one file per design). The Standings tie-break feed is written by hand; every other workspace's is read from its chats. `node scripts/feed-shot.mjs <design> [--workspace admin-charts]` shoots it.
+
+```
+http://localhost:4318/?show=feed:feed-header                         the Feed tab, its header lit up
+```
+
 ## The status bar (v11)
 
 A bar along the whole bottom of the window, as in VS Code and Cursor. `app/variants/statusbar/`: `catalog.ts` lists its 22 items (each from a section of `docs/TODO.md` on main: the Mac, the branch, the checks, what runs in the workspace, who needs you, the model, the 5-hour window, an update…), the presets and the 20 looks; `items.tsx` makes the items from the shared state, so they follow the workspace (allow the dev server in the chat and the bar warns that web runs twice); `v01-classic.tsx` to `v20-well.tsx` are the looks; `index.tsx` holds the bar, its menus and its picker (the third floating picker, "Bar"). Settings (⌘,) → Status bar shows or hides it, picks its look, and turns each item on or off, with five sets in one click (Calm, Agents, Code, Usage, Everything) and the bar live on top. A right-click on the bar does the same, as in VS Code. The bar is off in the frame of the landing page.
