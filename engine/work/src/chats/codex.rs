@@ -410,13 +410,18 @@ impl Engine {
                 "retry",
             ),
         })?;
-        let args = with_profile(args, &profile).ok_or_else(|| {
+        let mut args = with_profile(args, &profile).ok_or_else(|| {
             tracing::error!(chat = %chat.chat_id, "the sandbox flags are not where the wire wrote them");
             Failed::new(
                 "The agent did not start: its command line could not be made. The log of the engine has the cause.",
                 "retry",
             )
         })?;
+        // CONTRACTS-30.md 4.3: a thread reads nothing of its folder. Its
+        // flags go before `app-server`, as flags of `codex` itself.
+        if let Some(thread) = self.thread_spec(&project, Some(bastion_agent::tools::Family::Codex)) {
+            args.splice(rest.len()..rest.len(), thread.args);
+        }
         let login = self.login_of(&project.organization_id).map_err(Failed::retry)?;
         let place = workspace_env(self.paths(), &project, &workspace, &login);
         let env = chat_env(&engine_env(), agent, &self.inner.options.home, account, &place, &[]);
@@ -647,7 +652,8 @@ impl Engine {
         let folder = workspace_folder(self.paths(), &project, &workspace);
         Ok((
             folder.to_string_lossy().into_owned(),
-            super::start_instruction(&project, &workspace),
+            // CONTRACTS-30.md 4.3 rule 1: Chief's prompt for a thread.
+            self.instruction_of(&project, &workspace, Some(bastion_agent::tools::Family::Codex)),
         ))
     }
 

@@ -645,6 +645,7 @@ async fn e708_curl_gone_token_removes_row() {
             device_id: device_id.clone(),
             local: false,
             connection: u64::from(n),
+            peer_pid: None,
         };
         let register = pb::RegisterPush {
             token: device_token(n),

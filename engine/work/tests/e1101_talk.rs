@@ -1466,6 +1466,7 @@ async fn ev2_a_to_do_change_through_the_wire_needs_the_owners_fresh_yes() {
         },
         branch_prefix: String::new(),
         created_ms: 1,
+        chief: false,
     };
     t.w.stored(|s| s.insert_project(&row));
 

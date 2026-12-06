@@ -64,6 +64,9 @@ pub struct ChatPromptRow {
     pub segment: u32,
     pub offset: u64,
     pub accepted_ms: u64,
+    /// Part 30 (CONTRACTS-30.md 2.1): who wrote the prompt. Empty: the
+    /// owner. `chief` or `bastion` else.
+    pub author: String,
 }
 
 /// One row of `checkpoint`.
@@ -102,7 +105,7 @@ pub(crate) fn list_of(text: &str, column: &str) -> Result<Vec<String>> {
 const CHAT_COLUMNS: &str = "chat_id, workspace_id, agent, account, title, model, effort, \
      native_session_id, last_seq, cuts, created_ms, active_ms";
 
-const PROMPT_COLUMNS: &str = "chat_id, prompt_id, state, segment, \"offset\", accepted_ms";
+const PROMPT_COLUMNS: &str = "chat_id, prompt_id, state, segment, \"offset\", accepted_ms, author";
 
 const TURN_COLUMNS: &str = "chat_id, turn_no, turn_id, first_seq, segment, \"offset\", decoder_version, decoder_state";
 
@@ -204,6 +207,7 @@ fn prompt_of(row: &rusqlite::Row<'_>) -> Result<ChatPromptRow> {
         segment: u32_of(segment, "segment")?,
         offset: u64_of(offset, "offset")?,
         accepted_ms: u64_of(accepted_ms, "accepted_ms")?,
+        author: row.get("author")?,
     })
 }
 
@@ -461,8 +465,8 @@ impl Store {
     pub fn insert_chat_prompt(&self, prompt: &ChatPromptRow) -> Result<()> {
         self.conn()
             .prepare_cached(
-                "INSERT INTO chat_prompt (chat_id, prompt_id, state, segment, \"offset\", accepted_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO chat_prompt (chat_id, prompt_id, state, segment, \"offset\", accepted_ms, author) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?
             .execute(params![
                 prompt.chat_id,
@@ -471,6 +475,7 @@ impl Store {
                 i64::from(prompt.segment),
                 i64_of(prompt.offset, "offset")?,
                 i64_of(prompt.accepted_ms, "accepted_ms")?,
+                prompt.author,
             ])
             .map_err(|error| {
                 write_error(
@@ -864,6 +869,7 @@ mod tests {
             segment,
             offset,
             accepted_ms: 7_000 + offset,
+            author: String::new(),
         }
     }
 

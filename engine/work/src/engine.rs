@@ -180,6 +180,9 @@ pub(crate) struct Inner {
     pub(crate) machine: crate::machine::Machine,
     /// Cached model lists for Codex / OpenCode / Antigravity voice brains.
     pub(crate) voice_agents: crate::voice_providers::AgentBrainCache,
+    /// Part 30: the events of Chief's cards, the lines that wait for each
+    /// thread, and what each card keeps (CONTRACTS-30.md, `chief/`).
+    pub(crate) chief: crate::chief::Chief,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -541,6 +544,7 @@ impl Engine {
                 progress: Default::default(),
                 machine: Default::default(),
                 voice_agents: Default::default(),
+                chief: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -635,6 +639,8 @@ impl Engine {
         crate::progress::start(&engine);
         // Part 19 (CONTRACTS-8.md 19.4), card E1903: "Keep this Mac awake" and the samples of the hot rule.
         crate::machine::start(&engine);
+        // Part 30 (CONTRACTS-30.md 5.2 step 7, sections 6 and 8.5), card S3001: the held actions, the wakes and the plans go on.
+        crate::chief::start(&engine);
         // The terminal of a login that lived through the restart, or got a
         // new shell: its end is still the sign to ask `gh` again.
         for row in engine.store(|s| s.terminals())? {
@@ -870,6 +876,8 @@ impl Engine {
                         .store(|s| s.approved_setup(&row.project_id))
                         .is_ok_and(|approved| approved == command)
             },
+            // Part 30 (CONTRACTS-30.md section 1).
+            chief: row.chief,
         }
     }
 
@@ -934,7 +942,13 @@ impl Engine {
         let subagents = self.subagent_snapshot().await?;
         let devices = self.device_snapshot().await?;
         let phones = self.phone_snapshot().await?;
+        // Part 30 (CONTRACTS-30.md 2.3): what is open of Chief's.
+        let chief = self.chief_snapshot()?;
         self.registry().publish(|snapshot| {
+            snapshot.chief = chief.home;
+            snapshot.chief_actions = chief.actions;
+            snapshot.chief_items = chief.items;
+            snapshot.plans = chief.plans;
             snapshot.mcp_servers = mcp_servers;
             snapshot.subagents = subagents;
             snapshot.devices = devices;
@@ -996,6 +1010,15 @@ impl Engine {
     /// commands change it, and a long task (the steps, an archive, a move)
     /// publishes a copy that it read before.
     pub(crate) fn publish_workspace_as(&self, workspace: &pb::Workspace, own_group: bool) {
+        // Part 30 (CONTRACTS-30.md section 3), card E3003: the read of the
+        // level and the publish are one step, in the line of the publishes
+        // of a workspace. Else a caller that read the level before
+        // `set_workspace_level` could publish it after, and the apps would
+        // show a level that the store no longer holds. The line is held for
+        // these two calls only, never across an await, and no caller holds
+        // the store or the registry when it comes here.
+        let line = self.inner.chief.act.publish_line();
+        let workspace = &self.with_stored_level(workspace);
         self.registry().publish(|snapshot| {
             let mut workspace = workspace.clone();
             if !own_group && let Some(old) = snapshot.workspaces.iter().find(|old| old.workspace_id == workspace.workspace_id) {
@@ -1010,8 +1033,31 @@ impl Engine {
             }
             Some(Event::WorkspaceUpserted(workspace))
         });
+        drop(line);
         // Part 17 (CONTRACTS-17.md 7.6): its `workspace_progress` follows.
         self.inner.progress.changed(&workspace.workspace_id);
+        // Part 30 (CONTRACTS-30.md section 6): Chief's cards hear of it.
+        self.chief_event(crate::chief::ChiefEvent::WorkspaceChanged {
+            workspace_id: workspace.workspace_id.clone(),
+        });
+    }
+
+    /// Part 30 (CONTRACTS-30.md section 3): a workspace as it is published,
+    /// with the level and the thread of Chief that the store holds now.
+    /// Only `set_workspace_level` and `set_chief_thread` change them, so a
+    /// step that read the workspace before the owner changed its level
+    /// never publishes the old one. A workspace with no row is as given.
+    fn with_stored_level(&self, workspace: &pb::Workspace) -> pb::Workspace {
+        let mut published = workspace.clone();
+        match self.store(|s| s.workspace(&workspace.workspace_id)) {
+            Ok(Some(stored)) => {
+                published.level = stored.level;
+                published.chief_thread_id = stored.chief_thread_id;
+            }
+            Ok(None) => {}
+            Err(error) => tracing::error!(%error, workspace = %workspace.workspace_id, "the level of a workspace could not be read"),
+        }
+        published
     }
 
     fn publish_organization(&self, organization: &pb::Organization) {
@@ -1048,6 +1094,10 @@ impl Engine {
             // An agent on the host speaks as `cli`.
             _ if cli && rule.app_only => refused("Use the app."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
+            // Part 30 (CONTRACTS-30.md section 3 rule 5 and 4.3): the command
+            // line is not the owner for Chief, so no agent of a workspace
+            // gives a thread an order, answers in it, stops it or makes one.
+            _ if cli && self.touches_chief(body)? => refused("Use the app."),
             // A device is a Mac in front of the owner that reaches the host over the tailnet.
             Body::RegisterDevice(_) | Body::UnregisterDevice(_) | Body::AnswerDeviceRun(_) if caller.local || cli => {
                 refused("the device tool is only for a device over the tailnet")
@@ -1110,6 +1160,8 @@ impl Engine {
             Body::OpenProject(open) => {
                 let folder = self.folder_of(&open.folder_token)?;
                 check_folder_access(&folder, &self.inner.options.home).await?;
+                // Part 30 (CONTRACTS-30.md 4.2): never Chief's own folder.
+                crate::chief::home::refuse_own_folder(self.paths(), &folder)?;
                 let context = self.add_context()?;
                 let env = organization_env(self.paths(), &self.organization_or_first(&open.organization_id)?, "");
                 let row = add_open::open_project(&context, &folder, &open.organization_id, &env).await?;
@@ -1185,7 +1237,15 @@ impl Engine {
             // Part 3 (CONTRACTS-3.md section 11.1).
             Body::CreateChat(create) => self.create_chat(create).await.map(Outcome::Chat),
             Body::UpdateChat(update) => self.update_chat(update).await.map(Outcome::Chat),
-            Body::SendPrompt(send) => self.send_prompt(send).await.map(Outcome::Prompt),
+            Body::SendPrompt(send) => {
+                // Part 30 (CONTRACTS-30.md 2.1): a prompt of the command
+                // line is stored as such, and is never the owner's word.
+                let author = match caller.device_id == CLI_DEVICE_ID {
+                    true => crate::chief::home::AUTHOR_CLI,
+                    false => "",
+                };
+                self.send_prompt_as(send, author).await.map(Outcome::Prompt)
+            }
             Body::CancelPrompt(cancel) => self.cancel_prompt(cancel).await.map(done),
             Body::SteerPrompt(steer) => self.steer_prompt(steer).await.map(Outcome::Prompt),
             Body::InterruptChat(interrupt) => self.interrupt_chat(interrupt).await.map(done),
@@ -1348,6 +1408,18 @@ impl Engine {
             Body::CancelRestart(_) => Ok(Outcome::MachineRestart(self.cancel_restart())),
             // Part 21 (CONTRACTS-8.md section 21): `machine/access.rs`.
             Body::ReadAccess(_) => self.read_access().await.map(Outcome::Access),
+            // Part 30 (CONTRACTS-30.md 2.3), card S3001: each command to the
+            // function of the card that owns it, in `chief/`: `home.rs`
+            // (E3001), `act.rs` (E3003), `wake.rs` (E3004), `plan.rs` (E3005).
+            Body::OpenChief(_) => self.open_chief().await.map(Outcome::Chief),
+            Body::SetWorkspaceLevel(set) => self.set_workspace_level(set).await.map(Outcome::Workspace),
+            Body::DecideChiefAction(decide) => self.decide_chief_action(decide).await.map(Outcome::ChiefAction),
+            Body::AnswerChiefItem(answer) => self.answer_chief_item(answer).await.map(Outcome::ChiefItem),
+            Body::ReadPlan(read) => self.read_plan(read).await.map(Outcome::Plan),
+            Body::ListPlans(_) => self.list_plans().await.map(Outcome::Plans),
+            Body::ChangePlan(change) => self.change_plan(change).await.map(Outcome::Plan),
+            Body::StartPlan(start) => self.start_plan(start).await.map(Outcome::Plan),
+            Body::StopPlan(stop) => self.stop_plan(stop).await.map(Outcome::Plan),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) | Body::ReadTailnet(_) | Body::TestLink(_) => {
                 Err(EngineError::internal(
@@ -1469,6 +1541,8 @@ impl Engine {
 
     async fn update_project(&self, update: pb::UpdateProject) -> Result<pb::Project, EngineError> {
         let mut row = self.project(&update.project_id)?;
+        // Part 30 (CONTRACTS-30.md 4.2): never for Chief's own project.
+        crate::chief::home::refuse_own(&row)?;
         row.name = check_name("a project", &update.name)?;
         check_branch_prefix(&update.branch_prefix)?;
         row.branch_prefix = update.branch_prefix;
@@ -1523,6 +1597,8 @@ impl Engine {
 
     async fn remove_project(&self, project_id: &str) -> Result<(), EngineError> {
         let row = self.project(project_id)?;
+        // Part 30 (CONTRACTS-30.md 4.2): never for Chief's own project.
+        crate::chief::home::refuse_own(&row)?;
         let workspaces = self.store(|s| s.workspaces_of(project_id))?;
         if row.kind == pb::ProjectKind::Git && !workspaces.is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, "this project still has workspaces"));
@@ -2712,6 +2788,7 @@ mod part7_tests {
             device_id: device_id.to_string(),
             local,
             connection,
+            peer_pid: None,
         };
         let tool = caller(CLI_DEVICE_ID, true, 1);
         let phone_on_local = caller(&phone, true, 2);
@@ -2972,6 +3049,7 @@ mod part7_tests {
             device_id: CLI_DEVICE_ID.into(),
             local: true,
             connection: 1,
+            peer_pid: None,
         };
         let listed = Upper::execute_from(
             &engine,
@@ -3010,6 +3088,7 @@ mod part7_tests {
             device_id: phone.clone(),
             local: false,
             connection: 7,
+            peer_pid: None,
         };
         let register = Body::RegisterPush(pb::RegisterPush {
             token: "ab".repeat(32),
@@ -3152,6 +3231,7 @@ mod part8_tests {
             device_id: device_id.to_string(),
             local,
             connection: 1,
+            peer_pid: None,
         }
     }
 

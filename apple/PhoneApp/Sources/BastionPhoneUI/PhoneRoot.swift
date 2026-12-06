@@ -101,6 +101,26 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     case chatTranscribing = "chat-transcribing"
     /// The chat after a dictation that failed, with the words it kept.
     case chatDictateError = "chat-dictate-error"
+    /// Card A3000 (CONTRACTS-30.md 11): the Chief tab. Card A3011 builds it.
+    case chief
+    /// A thread of Chief, over its tab (card A3011).
+    case chiefThread = "chief-thread"
+    /// A plan, over the Chief tab (card A3012).
+    case plan
+    /// Card A3011: the Chief tab of a host with no thread yet.
+    case chiefEmpty = "chief-empty"
+    /// Card A3011: a chat of a workspace at "Chief drafts", with the draft
+    /// that waits above its message box and prompts of Chief and of the
+    /// command line in its list.
+    case chiefDrafts = "chief-drafts"
+    /// Card A3011: the level sheet over a chat of a workspace that Chief steers.
+    case chiefLevel = "chief-level"
+    /// Card A3012: the plan that waits for Start.
+    case planProposed = "plan-proposed"
+    /// Card A3012: a running plan that Chief changed, which waits for "Yes, go on".
+    case planChanged = "plan-changed"
+    /// Card A3012: Chief's three items first on the Needs you tab.
+    case needsYouChief = "needs-you-chief"
 
     /// The values of the Ideas tab that this screen shows, or nil for a
     /// screen that is not the Ideas tab.
@@ -117,13 +137,20 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .workspaces, .chat, .chatRetry, .chatSteps, .chatStepsOpen, .stepDetail, .terminal, .drawer, .home, .chats, .idea, .talk,
             .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard, .addToIdea, .machines, .machinesSick,
             .machinesRestarting, .machinesBack, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt, .network, .networkTesting, .chatDictating,
-            .chatTranscribing, .chatDictateError:
+            .chatTranscribing, .chatDictateError, .chief, .chiefThread, .plan, .chiefEmpty, .chiefDrafts, .chiefLevel, .planProposed,
+            .planChanged, .needsYouChief:
             nil
         }
     }
 
     /// The pictures of the steps of a chat: drawn as they are, with no stack.
     static let stepsPictures: [PhoneScreen] = [.chatSteps, .chatStepsOpen, .stepDetail]
+    /// Card A3000: the pictures of Chief, which `--screen` opens with no tab stack.
+    static let chiefPictures: [PhoneScreen] = [.chief, .chiefThread, .plan]
+    /// Card A3011: the other pictures of Chief, drawn the same way.
+    static let chiefMorePictures: [PhoneScreen] = [.chiefEmpty, .chiefDrafts, .chiefLevel]
+    /// Card A3012: the plan in its other states, and Chief's items on Needs you, drawn the same way.
+    static let planPictures: [PhoneScreen] = [.planProposed, .planChanged, .needsYouChief]
 
     /// The pictures of the machines sheet (cards A3101 and A1903).
     static let machinesPictures: [PhoneScreen] = [.machines, .machinesSick, .machinesRestarting, .machinesBack, .network, .networkTesting]
@@ -257,6 +284,24 @@ extension PhoneScreen {
             } sheet: {
                 MachinesSheet(machines: [PhoneSample.charlotRow(kind)], actions: PhoneSample.healthActions(kind))
             }
+        // Card A3000: the screens of Chief. Card A3011: the tab, a thread, a chat with a draft, and the level sheet.
+        case .chief: ChiefTabScreen().phoneTabBar(.chief, chiefWorking: true)
+        case .chiefThread: ChiefThreadScreen()
+        case .plan: PlanScreen()
+        case .chiefEmpty: ChiefTabScreen(values: PhoneChiefSample.emptyTab).phoneTabBar(.chief)
+        case .chiefDrafts: ChatScreen(values: PhoneChiefSample.draftsChat, actions: .none, stripNow: { PhoneChiefSample.now })
+        case .chiefLevel:
+            PhoneSheetPicture {
+                ChatScreen(values: PhoneChiefSample.steeredChat, actions: .none)
+            } sheet: {
+                LevelSheet(values: PhoneChiefSample.levelSheet, pick: { _ in })
+            }
+        // Card A3012.
+        case .planProposed: PlanScreen(values: PlanSample.proposed)
+        case .planChanged: PlanScreen(values: PlanSample.changed)
+        case .needsYouChief:
+            let values = NeedsYouChiefSample.values()
+            NeedsYouScreen(values: values).phoneTabBar(.needsYou, needsYou: values.count)
         }
     }
 }
@@ -394,18 +439,24 @@ public struct PhoneRoot: View {
             .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea, .machines, .machinesSick, .machinesRestarting, .machinesBack,
             .ideasX, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt, .asks, .network, .networkTesting:
             return []
+        // Card A3000: the Chief tab has no workspace either.
+        case .chief, .chiefThread, .plan, .chiefEmpty, .chiefDrafts, .chiefLevel, .planProposed, .planChanged, .needsYouChief:
+            return []
         }
     }
 
     /// The screen of the Ideas tab that `--screen` asks for, or nil. Also
-    /// the machines sheet (card A3101) and the pictures of steps, which the
-    /// root draws the same way.
+    /// the machines sheet (card A3101), the pictures of steps and the
+    /// screens of Chief (card A3000), which the root draws the same way.
     static func ideasScreen(for arguments: [String]) -> PhoneScreen? {
         guard let flag = arguments.firstIndex(of: "--screen"), arguments.indices.contains(flag + 1),
             let screen = PhoneScreen(rawValue: arguments[flag + 1])
         else { return nil }
-        return PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil || PhoneScreen.machinesPictures.contains(screen)
-            || PhoneScreen.stepsPictures.contains(screen) ? screen : nil
+        let alone =
+            PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil || PhoneScreen.machinesPictures.contains(screen)
+            || PhoneScreen.stepsPictures.contains(screen) || PhoneScreen.chiefPictures.contains(screen)
+            || PhoneScreen.chiefMorePictures.contains(screen) || PhoneScreen.planPictures.contains(screen)
+        return alone ? screen : nil
     }
 
     public var body: some View {
@@ -590,6 +641,10 @@ struct PhoneLiveRoot: View {
     /// The chat on screen, kept so the app opens in it again (the Drawer design opens in the last chat).
     @AppStorage("phone.lastChat") private var lastChat = ""
     @State private var restoredLastChat = false
+    /// Card A3000. The thread or the plan opened over the Chief tab.
+    @State private var chiefPath: [PhoneChiefRoute] = []
+    /// Card A3011. The threads made on this phone in this run: their composer takes the keyboard when they open.
+    @State private var threadsMadeHere: Set<String> = []
 
     var body: some View {
         let screen = PhoneRoot.screen(hosts: model.hosts, pairingState: PhoneRoot.pairingState(of: model), flowOpen: flow.isOpen)
@@ -619,7 +674,15 @@ struct PhoneLiveRoot: View {
             notifier.sceneChanged(active: phase == .active)
         }
         .onChange(of: PhoneRoot.notificationRoute(notifier.opening, hosts: model.hosts), initial: true) { _, route in
-            PhoneRoot.openNotification(route, model: model, notifier: notifier) { path = $0 }
+            PhoneRoot.openNotification(route, model: model, notifier: notifier) { routes in
+                // Card A3011: a thread of Chief opens over the Chief tab, as its chat is shown there.
+                if let thread = PhoneRoot.chiefThreadRoute(of: routes, model: model) {
+                    chiefPath = [thread]
+                    tab = .chief
+                } else {
+                    path = routes
+                }
+            }
         }
         .onChange(of: PhoneRoot.progress(of: model), initial: true) { _, progress in flow.follow(progress) }
         .onChange(of: model.hosts.isEmpty, initial: true) { _, none in flow.hasRecords = !none }
@@ -636,7 +699,9 @@ struct PhoneLiveRoot: View {
             // Card A1713: a screen opened here closes those of the Needs you tab.
             let other = routes.isEmpty ? needsPath : []
             if !routes.isEmpty, !needsPath.isEmpty { needsPath = [] }
-            PhoneRoot.pathChanged(routes + other, model: model)
+            // Card A3011: and a thread of Chief, since the phone watches one chat at a time.
+            if !routes.isEmpty { chiefPath = PhoneRoot.withoutThreads(chiefPath) }
+            PhoneRoot.pathChanged(routes + other + PhoneRoot.chatRoutes(of: chiefPath), model: model)
             // A notification opens a chat: its tab comes forward.
             if !routes.isEmpty { tab = .workspaces }
             if case .chat(let recordID, let workspaceID)? = routes.first { lastChat = recordID + "\n" + workspaceID }
@@ -651,7 +716,17 @@ struct PhoneLiveRoot: View {
         .onChange(of: needsPath) { _, routes in
             let other = routes.isEmpty ? path : []
             if !routes.isEmpty, !path.isEmpty { path = [] }
-            PhoneRoot.pathChanged(routes + other, model: model)
+            if !routes.isEmpty { chiefPath = PhoneRoot.withoutThreads(chiefPath) }
+            PhoneRoot.pathChanged(routes + other + PhoneRoot.chatRoutes(of: chiefPath), model: model)
+        }
+        // Card A3011: a thread opened over the Chief tab closes the chats of the two other tabs.
+        .onChange(of: chiefPath) { _, routes in
+            let threads = PhoneRoot.chatRoutes(of: routes)
+            if !threads.isEmpty {
+                if !path.isEmpty { path = [] }
+                if !needsPath.isEmpty { needsPath = [] }
+            }
+            PhoneRoot.pathChanged(path + needsPath + threads, model: model)
         }
         .onChange(of: tab) { _, shown in
             // The lists of the Ideas tab are read again each time it comes forward (CONTRACTS-11.md 7.7).
@@ -736,15 +811,19 @@ struct PhoneLiveRoot: View {
         case .workspaces: path.count <= 1
         case .needsYou: needsPath.isEmpty
         case .ideas: ideaPath.isEmpty
+        case .chief: chiefPath.isEmpty
         }
     }
 
-    /// The three places under the drawer. All stay alive, so that each keeps its place and its stack while another
-    /// shows. The first route of the workspaces' path is its first screen, so a chat opens with ☰ and no back
-    /// button; with no route, the Dashboard.
+    /// The four places under the drawer: the workspaces (a chat, or the Dashboard), Chief, Needs you and Ideas. All
+    /// stay alive, so that each keeps its place and its stack while another shows. The first route of the
+    /// workspaces' path is its first screen, so a chat opens with ☰ and no back button; with no route, the
+    /// Dashboard.
     private var stack: some View {
         let needs = needsValues
         let rows = PhoneRoot.drawerRows(hosts: model.hosts, facts: model.chatFacts, now: Date())
+        // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
+        let working = PhoneRoot.chiefWorking(model.hosts)
         return PhoneDrawerShell(open: $drawerOpen, dragOpens: atRoot) {
             ZStack {
                 NavigationStack(path: Binding(get: { Array(path.dropFirst()) }, set: { path = Array(path.prefix(1)) + $0 })) {
@@ -770,6 +849,20 @@ struct PhoneLiveRoot: View {
                     }
                 }
                 .phoneTab(shown: tab == .workspaces)
+                // Card A3000 (CONTRACTS-30.md 11.1): Chief's place, the row of the drawer between the Dashboard and
+                // Needs you. Cards A3011 and A3012 build what it shows.
+                NavigationStack(path: $chiefPath) {
+                    PhoneChiefLive(
+                        model: model, open: { [$chiefPath] in $chiefPath.wrappedValue.append($0) }, shown: tab == .chief && loaded,
+                        hostRow: actions, made: { [$threadsMadeHere] in $threadsMadeHere.wrappedValue.insert($0) })
+                        .phoneHidesNavigationBar()
+                        .navigationDestination(for: PhoneChiefRoute.self) { route in
+                            chiefDestination(route)
+                                .environment(\.phoneDrawerMenu, nil)
+                                .phoneHidesNavigationBar()
+                        }
+                }
+                .phoneTab(shown: tab == .chief)
                 NavigationStack(path: $needsPath) {
                     NeedsYouScreen(values: needs, actions: needsActions)
                         .phoneHidesNavigationBar()
@@ -801,8 +894,10 @@ struct PhoneLiveRoot: View {
                 }
                 .phoneTab(shown: tab == .ideas)
             }
+            // Any screen of any place asks for Chief, a thread or a plan through this.
+            .environment(\.phoneChief, chiefActions)
         } drawer: {
-            PhoneDrawer(values: drawerValues(rows: rows, needs: needs.count), actions: drawerActions)
+            PhoneDrawer(values: drawerValues(rows: rows, needs: needs.count, chiefWorking: working), actions: drawerActions)
         }
         .sheet(item: $showing) { shown in
             switch shown {
@@ -821,10 +916,43 @@ struct PhoneLiveRoot: View {
         }
     }
 
+    /// Card A3000. What the screens ask of the root about Chief: its place comes forward, with a thread or a plan
+    /// over it. One that is on top already is not pushed again.
+    private var chiefActions: PhoneChiefActions {
+        let show: @MainActor @Sendable (PhoneChiefRoute?) -> Void = { [$tab, $chiefPath] route in
+            $tab.wrappedValue = .chief
+            if let route, $chiefPath.wrappedValue.last != route { $chiefPath.wrappedValue.append(route) }
+        }
+        return PhoneChiefActions(
+            showChief: { show(nil) }, showThread: { show(.thread(recordID: $0, chatID: $1)) }, showPlan: { show(.plan(recordID: $0, planID: $1)) })
+    }
+
+    /// Card A3000. A screen over Chief's place.
+    @ViewBuilder private func chiefDestination(_ route: PhoneChiefRoute) -> some View {
+        let back: @MainActor @Sendable () -> Void = { [$chiefPath] in
+            if !$chiefPath.wrappedValue.isEmpty { $chiefPath.wrappedValue.removeLast() }
+        }
+        switch route {
+        case .thread(let recordID, let chatID):
+            PhoneChiefThreadLive(
+                model: model, recordID: recordID, chatID: chatID, back: back, focusOnOpen: threadsMadeHere.contains(chatID), hostRow: actions)
+        case .plan(let recordID, let planID):
+            // Card A3012: a lane's workspace opens as the first screen of the workspaces' place, which comes forward.
+            PhonePlanLive(
+                model: model, recordID: recordID, planID: planID, back: back,
+                openWorkspace: { [model, $path, $tab] recordID, workspaceID in
+                    guard PhoneRoot.canOpen(workspaceID: workspaceID, recordID: recordID, in: model.hosts) else { return }
+                    $path.wrappedValue = [.chat(recordID: recordID, workspaceID: workspaceID)]
+                    $tab.wrappedValue = .workspaces
+                })
+        }
+    }
+
     /// What the drawer shows, with the place in front.
-    private func drawerValues(rows: [PhoneDrawerRow], needs: Int) -> PhoneDrawerValues {
+    private func drawerValues(rows: [PhoneDrawerRow], needs: Int, chiefWorking: Bool) -> PhoneDrawerValues {
         let place: PhoneDrawerPlace
         switch tab {
+        case .chief: place = .chief
         case .needsYou: place = .needsYou
         case .ideas: place = ideasFilter.filter == .x ? .bookmarks : .ideas
         case .workspaces:
@@ -836,7 +964,8 @@ struct PhoneLiveRoot: View {
         }
         let account = PhoneRoot.drawerAccount(hosts: model.hosts)
         return PhoneDrawerValues(
-            rows: rows, place: place, needsYou: needs, ideasNotSent: ideas.pending.count, talking: talk.phase != .idle,
+            rows: rows, place: place, needsYou: needs, chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
+            talking: talk.phase != .idle,
             bookmarksUnread: ideas.x.unread, pinned: pins.ids, accountName: account.name, accountDetail: account.detail, usage: nil,
             machines: values.machines)
     }
@@ -846,6 +975,10 @@ struct PhoneLiveRoot: View {
             openDashboard: {
                 tab = .workspaces
                 path = []
+                drawerOpen = false
+            },
+            openChief: {
+                tab = .chief
                 drawerOpen = false
             },
             openNeedsYou: {
@@ -910,16 +1043,28 @@ struct PhoneLiveRoot: View {
     /// goes to the item's Mac.
     private var needsActions: NeedsYouActions {
         NeedsYouActions(
-            openChat: { [model, $needsPath] ask in
+            openChat: { [model, $needsPath, $chiefPath, $tab] ask in
                 guard PhoneRoot.canOpen(workspaceID: ask.workspaceID, recordID: ask.recordID, in: model.hosts) else { return }
                 if model.chatRecordID != ask.recordID || model.chat?.chatID != ask.chatID { model.watchChat(ask.chatID, on: ask.recordID) }
-                $needsPath.wrappedValue = [.chat(recordID: ask.recordID, workspaceID: ask.workspaceID)]
+                // Card A3011: a Chief thread's approval opens over the Chief tab so it keeps thread chrome and its strip.
+                if model.hosts.first(where: { $0.id == ask.recordID })?.work.isChiefWorkspace(ask.workspaceID) == true {
+                    $chiefPath.wrappedValue = [.thread(recordID: ask.recordID, chatID: ask.chatID)]
+                    $tab.wrappedValue = .chief
+                } else {
+                    $needsPath.wrappedValue = [.chat(recordID: ask.recordID, workspaceID: ask.workspaceID)]
+                }
             },
             openSetup: { [model, $needsPath] setup in
                 guard PhoneRoot.canOpen(workspaceID: setup.workspaceID, recordID: setup.recordID, in: model.hosts) else { return }
                 $needsPath.wrappedValue = [.chat(recordID: setup.recordID, workspaceID: setup.workspaceID)]
             },
-            answer: { [model, answers] test, answer, note in answers.send(answer, note: note, for: test, model: model) })
+            answer: { [model, answers] test, answer, note in answers.send(answer, note: note, for: test, model: model) },
+            // Card A3012: an answer to an item of Chief goes to its Mac; the workspace it names opens over this tab.
+            answerChief: { [model, answers] chief, choiceID, note in answers.answerChief(chief, choiceID: choiceID, note: note, model: model) },
+            openWorkspace: { [model, $needsPath] recordID, workspaceID in
+                guard PhoneRoot.canOpen(workspaceID: workspaceID, recordID: recordID, in: model.hosts) else { return }
+                $needsPath.wrappedValue = [.chat(recordID: recordID, workspaceID: workspaceID)]
+            })
     }
 
     @ViewBuilder private func ideasDestination(_ route: IdeasRoute) -> some View {
@@ -1293,7 +1438,7 @@ private struct PhoneTerminalLive: View {
 
 /// A screen that has nothing to show, with the way back: a workspace that
 /// is gone, or one with no chat or terminal yet. Never a dead end.
-private struct PhoneNothingToShow: View {
+struct PhoneNothingToShow: View {
     let text: String
     let back: @MainActor @Sendable () -> Void
 
@@ -1450,6 +1595,8 @@ extension PhoneRoot {
             let fixture = try FixtureHost.folder(in: folder.url, away: away)
             // Card A725: `--newer-host` makes the fixture a host newer than this app.
             let newer = ProcessInfo.processInfo.arguments.contains("--newer-host")
+            // Card A3000: `--chief` makes the fixture a host that knows Chief, with the sample of `ChiefSamples`.
+            let chief = ProcessInfo.processInfo.arguments.contains("--chief")
             // Card A1713: the progress of the sample workspaces, and with
             // `--setup-failed` a workspace whose setup failed (`NeedsYouFixture`).
             let setupFailed = ProcessInfo.processInfo.arguments.contains("--setup-failed")
@@ -1458,7 +1605,8 @@ extension PhoneRoot {
             return PhoneModel(
                 records: fixture.records, pairing: fixture.pairing, keys: try FixtureHost.keys(), life: life, names: names,
                 colorFor: PhoneTheme.nextFreeColor, build: appBuild,
-                makeDialer: { NeedsYouFixture.dialer(FixtureHost.dialer($0, newer: newer), setupFailed: setupFailed) }, hasTailnet: { true },
+                makeDialer: { NeedsYouFixture.dialer(FixtureHost.dialer($0, newer: newer, chief: chief), setupFailed: setupFailed) },
+                hasTailnet: { true },
                 defaults: UserDefaults(suiteName: FixtureHost.defaultsSuite) ?? .standard)
             #else
             throw PhoneStartError.noFixture
@@ -1519,7 +1667,8 @@ extension PhoneRoot {
         var rows: [(recordID: String, workspace: PhoneWorkspace)] = []
         for host in hosts {
             let chats = Dictionary(grouping: host.work.chats, by: \.workspaceID)
-            for space in host.work.workspaces where isListed(space) {
+            // Card A3011 (CONTRACTS-30.md 11.1 rule 2): Chief's own workspace is the Chief tab, not a row.
+            for space in host.work.workspaces where isListed(space) && !host.work.isChiefWorkspace(space.workspaceID) {
                 rows.append(
                     (
                         host.id,
@@ -1561,7 +1710,8 @@ extension PhoneRoot {
     static func projects(of hosts: [PhoneHost]) -> [PhoneProject] {
         hosts.filter { $0.state == .ready && $0.row == nil }.flatMap { host in
             host.work.projects
-                .filter { $0.kind == .git }
+                // Card A3011: never Chief's project, in any picker (11.1 rule 2).
+                .filter { $0.kind == .git && !$0.chief }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 .map { PhoneProject(recordID: host.id, projectID: $0.projectID, name: $0.name, machine: machine(of: host.record)) }
         }
@@ -1618,15 +1768,16 @@ extension PhoneRoot {
         let record = drawn.chat.chatID == chat.chatID ? drawn.chat : (listed ?? drawn.chat)
         guard record.workspaceID.isEmpty || record.workspaceID == workspaceID else { return nil }
         let facts = model.chatFacts
+        let thread = host.work.isChiefWorkspace(workspaceID)
         let blocks = chatBlocks(
             of: ChatBlocksInput(
                 chatID: chat.chatID, state: drawn, machine: machine(of: host.record), answers: model.answersOnTheirWay,
-                failed: model.failedAnswers, timeZone: .current, locale: .current, agents: host.work.agents))
+                failed: model.failedAnswers, timeZone: .current, locale: .current, agents: host.work.agents, thread: thread))
         // The model and the effort come from the host's list first, as on the Mac (`record(of:)`): it takes
         // every `chat_upserted` in order, while the stream's copy misses one that lands before its first snapshot.
         let source = listed ?? record
         let state = record.state
-        return ChatValues(
+        var values = ChatValues(
             workspace: workspace(space, on: host, chats: chats, facts: facts, now: Date()),
             tabs: chats.map { tab in
                 PhoneChatTab(
@@ -1639,6 +1790,10 @@ extension PhoneRoot {
             hasOlder: drawn.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
             effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil,
             retry: retryRow(of: drawn), steers: ChatCapabilities(source.capabilities).canSteer, connected: host.state == .ready)
+        // Card A3011 (CONTRACTS-30.md 11.1 rules 3 and 5): the level chip of the head, and the drafts of Chief for this chat.
+        values.level = levelChip(of: space, in: host.work)
+        values.strip = ChiefStripRow.drafts(forChat: chat.chatID, in: host.work)
+        return values
     }
 
     /// The chat that the screen drew last, and the model of the watch it
@@ -1717,7 +1872,7 @@ extension PhoneRoot {
         openTerminal: @escaping @MainActor @Sendable () -> Void, hostRow: WorkspacesActions = .none, dictation: Dictation? = nil,
         talking: @escaping @MainActor @Sendable () -> Bool = { false }
     ) -> ChatActions {
-        ChatActions(
+        var actions = ChatActions(
             back: back, openTerminal: openTerminal,
             selectChat: { [model] chatID in
                 let listed = model.hosts.filter { host in host.work.chats.contains { $0.chatID == chatID } }
@@ -1763,6 +1918,20 @@ extension PhoneRoot {
                 return model.connection(ofRecord: record)
             },
             talking: talking)
+        // Card A3011: the strip and the level chip, on the record of the screen, else of the chat on screen.
+        actions.decide = { [model] actionID, decision, text in
+            guard let record = recordID ?? model.chatRecordID else { throw PhoneCreateError.notConnected }
+            try await model.decideChiefAction(actionID, decision, text: text, on: record)
+        }
+        actions.setLevel = { [model] level in
+            guard let record = recordID ?? model.chatRecordID,
+                let workspace = workspaceID ?? model.chat.flatMap({ current in
+                    model.hosts.first { $0.id == record }?.work.chats.first { $0.chatID == current.chatID }?.workspaceID
+                })
+            else { throw PhoneCreateError.notConnected }
+            try await model.setLevel(level, ofWorkspace: workspace, on: record)
+        }
+        return actions
     }
 
     /// The actions of the terminal screen on `model`: `selectTerminal` to
@@ -2141,7 +2310,7 @@ extension PhoneRoot {
         return PhoneWorkspace(
             id: space.workspaceID, name: space.label, branch: space.branch,
             folder: space.name, group: .inProgress, state: state, detail: detail, ageSeconds: ageSeconds, added: 0,
-            removed: 0, machine: machine(of: host.record), created: Int(clamping: space.createdMs))
+            removed: 0, machine: machine(of: host.record), created: Int(clamping: space.createdMs), level: WorkspaceLevels.level(space.level))
     }
 
     /// Card A1713. The stage chip of each listed workspace that has its
@@ -2149,7 +2318,7 @@ extension PhoneRoot {
     static func stages(of hosts: [PhoneHost], now: Date) -> [String: PhoneStageChip] {
         var chips: [String: PhoneStageChip] = [:]
         for host in hosts {
-            for space in host.work.workspaces where isListed(space) {
+            for space in host.work.workspaces where isListed(space) && !host.work.isChiefWorkspace(space.workspaceID) {
                 guard let progress = host.work.progress[space.workspaceID], let chip = PhoneStageChip.of(progress, now: now) else { continue }
                 chips[PhoneStageChip.key(recordID: host.id, workspaceID: space.workspaceID)] = chip
             }
@@ -2257,6 +2426,8 @@ extension PhoneRoot {
         var locale: Locale
         /// The registry of the host: "Starting Claude Code", "Starting Codex".
         var agents: [BNAgent] = []
+        /// Card A3011: the chat is a thread of Chief, where a prompt of Bastion is a wake.
+        var thread = false
     }
 
     /// The last blocks made, with what they were made of. One chat is on
@@ -2270,7 +2441,9 @@ extension PhoneRoot {
     static func chatBlocks(of input: ChatBlocksInput) -> [PhoneChatEntry] {
         if let last = lastChatBlocks, last.input == input { return last.blocks }
         let rows = ChatRows.make(input.state, nestedRuns: [], timeZone: input.timeZone, locale: input.locale, agents: input.agents)
-        let blocks = chatBlocks(rows, state: input.state, chatID: input.chatID, machine: input.machine, answers: input.answers, failed: input.failed)
+        let blocks = chatBlocks(
+            rows, state: input.state, chatID: input.chatID, machine: input.machine, answers: input.answers, failed: input.failed,
+            thread: input.thread)
         lastChatBlocks = (input, blocks)
         return blocks
     }
@@ -2282,9 +2455,12 @@ extension PhoneRoot {
     /// its way. The "Working" row draws nothing on the phone: the stop button
     /// says it. A message of the owner shows its text blocks as they are, one
     /// under the other.
+    /// Card A3011 (CONTRACTS-30.md 10.3 rule 4): a prompt of another author
+    /// than the owner is `.authored`, with its author over it and without the
+    /// engine's first line; in a `thread`, a prompt of Bastion is a wake.
     static func chatBlocks(
         _ rows: [ChatRow], state: ChatState, chatID: String, machine: PhoneMachine,
-        answers: [PhoneApprovalKey: PhoneApprovalAnswer], failed: Set<PhoneApprovalKey>
+        answers: [PhoneApprovalKey: PhoneApprovalAnswer], failed: Set<PhoneApprovalKey>, thread: Bool = false
     ) -> [PhoneChatEntry] {
         let owners = ownerTexts(of: rows, in: state)
         var blocks: [PhoneChatEntry] = []
@@ -2329,8 +2505,11 @@ extension PhoneRoot {
             }
             flushText()
             switch row {
-            case .user(let user):
+            case .user(let user) where user.author == .owner:
                 blocks.append(PhoneChatEntry(id: user.id, block: .owner(time: user.time, text: owners[user.id] ?? "")))
+            case .user(let user):
+                let prompt = PhoneAuthored.of(user.author, time: user.time, text: owners[user.id] ?? "", thread: thread)
+                blocks.append(PhoneChatEntry(id: user.id, block: .authored(prompt)))
             case .approval(let approval):
                 let key = PhoneApprovalKey(chatID: chatID, requestID: approval.requestID)
                 let request = approval.engineQuestion ?? state.approvals.first { $0.id == approval.requestID }?.request

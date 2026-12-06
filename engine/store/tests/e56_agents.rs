@@ -228,6 +228,7 @@ fn e56_an_entry_that_a_chat_names_cannot_be_removed() {
             settings: Default::default(),
             branch_prefix: String::new(),
             created_ms: 2,
+            chief: false,
         })
         .expect("a project");
     store

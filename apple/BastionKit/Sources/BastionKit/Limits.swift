@@ -605,4 +605,14 @@ public enum Limits {
     public static let phoneQueryDefaultTimeout: TimeInterval = 30
     /// Longest time limit of a phone query, in seconds (`PHONE_QUERY_MAX_TIMEOUT`).
     public static let phoneQueryMaxTimeout: TimeInterval = 120
+
+    // Part 30 (CONTRACTS-30.md 2.5): Chief.
+
+    /// A held action of Chief runs this long after it was asked, unless the
+    /// owner undoes it, in seconds (`CHIEF_UNDO_WAIT`).
+    public static let chiefUndoWait: TimeInterval = 5
+    /// The strip above the message box shows a failed action of Chief for
+    /// this long after it ended, in seconds ("of the last minute",
+    /// CONTRACTS-30.md 10.3 rule 1). Client only.
+    public static let chiefFailedShown: TimeInterval = 60
 }

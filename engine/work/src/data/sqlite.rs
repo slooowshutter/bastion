@@ -1061,6 +1061,7 @@ mod tests {
                     settings: pb::ProjectSettings::default(),
                     branch_prefix: String::new(),
                     created_ms: 1,
+                    chief: false,
                 },
                 folder,
                 _dir: dir,

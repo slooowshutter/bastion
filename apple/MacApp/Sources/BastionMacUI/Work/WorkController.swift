@@ -119,6 +119,16 @@ public final class WorkController: ObservableObject {
     /// The workspace that the window shows. `nil`: none, the window shows
     /// the terminals that belong to no workspace.
     public private(set) var selectedWorkspaceID: String?
+    /// Part 30, card A3001 (CONTRACTS-30.md 10.2). Chief's workspace while Chief's place is in front: the window
+    /// shows it as it shows a selected workspace (`selected`), and the list keeps the workspace that the owner picked,
+    /// drawn lighter. `nil`: the place is not in front.
+    public private(set) var chiefWorkspace: (hostID: String, workspaceID: String)?
+    /// Card A3001. Called when a workspace that the owner picked, or a host, took the place of Chief's workspace:
+    /// Chief's place goes. The window's place sets it.
+    var chiefReplaced: @MainActor () -> Void = {}
+    /// Card A3001. Asks the window for Chief's place: a thread shown from a notification, "Next Unread" or the usage
+    /// (`show(workspaceID:onHost:)` with Chief's workspace). The window sets it.
+    var chiefAsked: @MainActor () -> Void = {}
     /// The host that the owner picked in the panel.
     private var pickedHostID: String?
     /// The host of the last workspace picked: after a move the workspace is
@@ -211,9 +221,15 @@ public final class WorkController: ObservableObject {
     /// The selected workspace as its host has it now. `nil` when none is
     /// selected, and until the host names a workspace that was just made.
     public var selected: WorkSelection? {
+        let all = hosts()
+        // Card A3001: Chief's workspace in front, once its host lists it.
+        if let chief = chiefWorkspace, let host = all.first(where: { $0.chip.id == chief.hostID }),
+            let workspace = host.work.workspaces.first(where: { $0.workspaceID == chief.workspaceID })
+        {
+            return WorkSelection(hostID: host.chip.id, workspace: workspace, project: host.work.projects.first { $0.projectID == workspace.projectID })
+        }
         guard let id = selectedWorkspaceID else { return nil }
         // After a move the workspace is on two hosts: the host where it was picked comes first.
-        let all = hosts()
         for host in all.filter({ $0.chip.id == selectedHostID }) + all.filter({ $0.chip.id != selectedHostID }) {
             // An archived workspace has no folder: the window shows none.
             // It is in the group "Archived" of the list, and shows again
@@ -241,7 +257,19 @@ public final class WorkController: ObservableObject {
     public var sections: [OrganizationSection] {
         guard let state = work(of: currentHostID) else { return [] }
         // A row that moves or moved says where it is (card A806).
-        return WorkspaceMoveRows.apply(WorkspaceList.sections(Self.active(state)), workspaces: state.workspaces) { self.hostName($0) }
+        return WorkspaceMoveRows.apply(WorkspaceList.sections(Self.withoutChief(Self.active(state))), workspaces: state.workspaces) {
+            self.hostName($0)
+        }
+    }
+
+    /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 3). The work of a host without Chief's project and its
+    /// workspace: Chief's place shows them, and nothing else does (the list, New workspace, a picker of a project).
+    public static func withoutChief(_ state: WorkState) -> WorkState {
+        var state = state
+        let chief = Set(state.projects.filter { $0.chief }.map(\.projectID) + [state.chief.home?.projectID].compactMap { $0 })
+        state.projects.removeAll { chief.contains($0.projectID) }
+        state.workspaces.removeAll { chief.contains($0.projectID) || $0.workspaceID == state.chief.home?.workspaceID }
+        return state
     }
 
     /// True for a workspace of the group "Archived": archived, or being
@@ -357,6 +385,10 @@ public final class WorkController: ObservableObject {
         view.list.progress = progress
         view.sidebar.moveStates = moveStates
         view.sidebar.progress = progress
+        // Card A3001 (CONTRACTS-30.md 10.2 rule 4): the level of each workspace where Chief drafts or steers.
+        view.sidebar.levels = Dictionary(
+            workspaces.filter { WorkspaceLevels.showsMark($0.level) }.map { ($0.workspaceID, WorkspaceLevels.level($0.level)) },
+            uniquingKeysWith: { first, _ in first })
         let hostID = currentHostID ?? ""
         view.showArchived(archivedRows(hostID)) { [weak self] action in self?.archivedAction(action, hostID) }
         shell.setPanel(view, width: WorkMetric.panelWidth)
@@ -439,7 +471,34 @@ public final class WorkController: ObservableObject {
     /// A chip at the top of the list: the list and the rail show this host.
     public func selectHost(_ hostID: String) {
         pickedHostID = hostID
+        // Card A3001: Chief's place is of one host; the list of another one leaves it.
+        if chiefWorkspace?.hostID != hostID { replaceChief() }
         changed()
+    }
+
+    // MARK: - Chief's place (part 30, card A3001)
+
+    /// Chief's workspace comes in front of the selected one (CONTRACTS-30.md 10.2 rule 2): the window shows its
+    /// threads as the chats of a workspace. The list keeps the owner's pick. Only Chief's place calls it.
+    public func showChief(workspaceID: String, onHost hostID: String) {
+        chiefWorkspace = (hostID, workspaceID)
+        pickedHostID = hostID
+        isListOpen = false
+        changed()
+    }
+
+    /// Chief's workspace goes: the workspace that the owner picked shows again.
+    public func leaveChief() {
+        guard chiefWorkspace != nil else { return }
+        chiefWorkspace = nil
+        changed()
+    }
+
+    /// A workspace that the owner picked takes the place of Chief's: the place is told, the caller draws.
+    private func replaceChief() {
+        guard chiefWorkspace != nil else { return }
+        chiefWorkspace = nil
+        chiefReplaced()
     }
 
     /// A click on a dot of the rail. The dot of the selected workspace lets
@@ -456,6 +515,7 @@ public final class WorkController: ObservableObject {
             pickedHostID = hostID
             selectedHostID = hostID
         }
+        replaceChief()
         changed()
     }
 
@@ -463,6 +523,7 @@ public final class WorkController: ObservableObject {
         guard let hostID = currentHostID else { return }
         switch action {
         case .select(let workspaceID):
+            replaceChief()
             selectedWorkspaceID = workspaceID
             pickedHostID = hostID
             selectedHostID = hostID
@@ -490,7 +551,13 @@ public final class WorkController: ObservableObject {
     /// Unread" (card A35). A workspace that the host does not have changes
     /// nothing.
     public func show(workspaceID: String, onHost hostID: String) {
-        guard work(of: hostID)?.workspaces.contains(where: { $0.workspaceID == workspaceID }) == true else { return }
+        guard let state = work(of: hostID), state.workspaces.contains(where: { $0.workspaceID == workspaceID }) else { return }
+        // Card A3001: Chief's workspace shows only as Chief's place.
+        if state.isChiefWorkspace(workspaceID) {
+            pickedHostID = hostID
+            return chiefAsked()
+        }
+        replaceChief()
         selectedWorkspaceID = workspaceID
         pickedHostID = hostID
         selectedHostID = hostID
@@ -535,6 +602,7 @@ public final class WorkController: ObservableObject {
         create.projectID = projectID
         switch await run(.createWorkspace(create), onHost: hostID) {
         case .success(.workspace(let workspace)):
+            replaceChief()
             selectedWorkspaceID = workspace.workspaceID
             pickedHostID = hostID
             selectedHostID = hostID
@@ -749,7 +817,10 @@ public final class WorkController: ObservableObject {
             let result = await self.run(.listFolder(list), onHost: hostID)
             self.changeAdd(sheet: number) { model in
                 switch result {
-                case .success(.folder(let folder)):
+                case .success(.folder(var folder)):
+                    // Card A3001 (CONTRACTS-30.md 10.2 rule 3): Chief's folder is not offered as a project.
+                    let chief = Set((self.work(of: hostID)?.projects ?? []).filter(\.chief).map(\.folderName))
+                    folder.entries.removeAll { $0.isProject && chief.contains($0.name) }
                     model.picker.show(folder)
                 case .success:
                     model.picker.loading = false
@@ -1039,7 +1110,10 @@ public final class WorkController: ObservableObject {
     /// Every project of every host, the selected workspace's first, then each host's in the order it lists
     /// them: what the page's picker lists.
     public var settingsProjects: [ProjectSettingsRef] {
-        let all = hosts().flatMap { host in host.work.projects.map { ProjectSettingsRef(hostID: host.chip.id, projectID: $0.projectID) } }
+        // Card A3001: Chief's project is in no picker of a project (CONTRACTS-30.md 10.2 rule 3).
+        let all = hosts().flatMap { host in
+            Self.withoutChief(host.work).projects.map { ProjectSettingsRef(hostID: host.chip.id, projectID: $0.projectID) }
+        }
         guard let selected, let own = all.first(where: { $0.hostID == selected.hostID && $0.projectID == selected.workspace.projectID }) else {
             return all
         }

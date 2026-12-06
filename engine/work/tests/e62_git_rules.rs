@@ -141,6 +141,7 @@ impl World {
             },
             branch_prefix: String::new(),
             created_ms: 0,
+            chief: false,
         }
     }
 }
@@ -284,6 +285,7 @@ async fn e62_suite_host_sequence() {
         },
         branch_prefix: String::new(),
         created_ms: 0,
+        chief: false,
     };
     host_sequence(&tools_in(scratch.path()), &tree, &project, scratch.path(), Path::new(&marker)).await;
     println!("E62 SEQUENCE OK");

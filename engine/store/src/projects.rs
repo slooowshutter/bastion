@@ -24,6 +24,9 @@ pub struct ProjectRow {
     pub settings: pb::ProjectSettings,
     pub branch_prefix: String,
     pub created_ms: u64,
+    /// Part 30 (CONTRACTS-30.md section 1): the project of Chief's threads.
+    /// Set at the insert, and never changed after.
+    pub chief: bool,
 }
 
 /// A `SELECT` of the raw columns of `project`, with one literal tail. All
@@ -33,7 +36,7 @@ macro_rules! select_projects {
         concat!(
             "SELECT project_id, name, organization_id, kind, origin_url, main_path, \
              base_branch, copy_list, shared_folders, setup_command, rebuildable, \
-             branch_prefix, created_ms FROM project ",
+             branch_prefix, created_ms, chief FROM project ",
             $tail
         )
     };
@@ -54,6 +57,7 @@ struct RawProject {
     rebuildable: String,
     branch_prefix: String,
     created_ms: i64,
+    chief: bool,
 }
 
 impl Store {
@@ -77,6 +81,14 @@ impl Store {
         self.one_project(select_projects!("WHERE main_path = ?1"), main_path)
     }
 
+    /// Part 30 (CONTRACTS-30.md section 1): the project of Chief's threads,
+    /// the oldest one with `chief` set. `None` until `open_chief` made it.
+    pub fn chief_project(&self) -> Result<Option<ProjectRow>> {
+        let sql = select_projects!("WHERE chief = 1 ORDER BY created_ms, project_id LIMIT 1");
+        let raw = self.conn().query_row(sql, [], read_project).optional()?;
+        raw.map(raw_to_project).transpose()
+    }
+
     /// The project whose `origin_url` is exactly this text. An empty text
     /// finds nothing.
     pub fn project_by_origin(&self, origin_url: &str) -> Result<Option<ProjectRow>> {
@@ -98,8 +110,8 @@ impl Store {
             .execute(
                 "INSERT INTO project (project_id, name, organization_id, kind, origin_url, \
                  main_path, base_branch, copy_list, shared_folders, setup_command, rebuildable, \
-                 branch_prefix, created_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 branch_prefix, created_ms, chief) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 rusqlite::params![
                     &project.project_id,
                     &project.name,
@@ -114,6 +126,7 @@ impl Store {
                     rebuildable,
                     &project.branch_prefix,
                     created_ms,
+                    project.chief,
                 ],
             )
             .map_err(|error| classify(error, format!("organization {}", project.organization_id)))?;
@@ -121,7 +134,7 @@ impl Store {
     }
 
     /// Replaces the name, the organization, the origin, the settings and the
-    /// branch prefix. The kind, the main folder and `created_ms` stay.
+    /// branch prefix. The kind, the main folder, `created_ms` and `chief` stay.
     /// `NotFound`, or `Exists` for a name that another project has.
     pub fn update_project(&self, project: &ProjectRow) -> Result<()> {
         let copy_list = write_list("copy_list", &project.settings.copy_list)?;
@@ -217,6 +230,7 @@ fn read_project(row: &Row<'_>) -> rusqlite::Result<RawProject> {
         rebuildable: row.get(10)?,
         branch_prefix: row.get(11)?,
         created_ms: row.get(12)?,
+        chief: row.get(13)?,
     })
 }
 
@@ -249,6 +263,7 @@ fn raw_to_project(raw: RawProject) -> Result<ProjectRow> {
         },
         branch_prefix: raw.branch_prefix,
         created_ms,
+        chief: raw.chief,
     })
 }
 
@@ -322,6 +337,7 @@ mod tests {
             },
             branch_prefix: "marc/".into(),
             created_ms: 2_000,
+            chief: false,
         }
     }
 

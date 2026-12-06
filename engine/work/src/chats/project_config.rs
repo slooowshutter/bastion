@@ -3400,6 +3400,7 @@ mod tests {
             settings: pb::ProjectSettings::default(),
             branch_prefix: String::new(),
             created_ms: 0,
+            chief: false,
         };
         let folder = worktree_folder.join("sub");
         std::fs::create_dir_all(&folder).expect("folder");

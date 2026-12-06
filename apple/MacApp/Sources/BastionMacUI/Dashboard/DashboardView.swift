@@ -64,7 +64,7 @@ private struct DashboardHeader: View {
             // A tab too narrow for the eight words scrolls them sideways, as the web's list does.
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
-                    ForEach(DashboardPage.listed) { page in
+                    ForEach(DashboardPage.shown) { page in
                         PageWord(
                             title: page.title, count: page.id == .needsYou ? model.needsYouPageCount : 0, isOn: page.id == model.page, look: look,
                             radius: radius

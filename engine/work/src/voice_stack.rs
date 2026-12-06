@@ -647,6 +647,8 @@ mod tests {
             "web_search",
             "add_todo",
             "save_feedback",
+            // Card E3007: only Bastion's own agent serves it (`talk_tools.rs`).
+            "ask_chief",
             END_CALL,
         ] {
             assert!(names.iter().any(|served| served == name), "{name} in {names:?}");

@@ -29,6 +29,11 @@ public struct WorkState: Equatable, Sendable {
     /// CONTRACTS-2.md 6.8: the owner's groups of workspaces, in the order of
     /// `position`, then of `createdMs` and the ID.
     public var workspaceGroups: [BNWorkspaceGroup] = []
+    /// Part 30 (CONTRACTS-30.md 2.3): Chief's home, the actions that wait,
+    /// the open items and the proposed and running plans. The level and the
+    /// thread of a workspace, `chief` of a project and the author of a
+    /// prompt are fields of their own records.
+    public var chief = ChiefState()
 
     public init() {}
 
@@ -55,6 +60,13 @@ public enum WorkStore {
     ///   entry with the same ID or adds it, and the list is sorted again (the
     ///   agents keep the order of the host: a new one goes last). A
     ///   `*_removed` removes the entry. To remove what is not there is no error.
+    /// - Part 30: a `host` state also replaces `chief` by the four fields of
+    ///   the snapshot, and `chief_action_upserted`, `chief_item_upserted` and
+    ///   `plan_upserted` go to `ChiefState.fold`: an entry that left its open
+    ///   set is dropped. `chief.home` is the one of the snapshot; with none,
+    ///   it is Chief's project and its workspace as soon as the lists hold
+    ///   both (no event carries the home), and `nil` again when that project
+    ///   is removed.
     /// - Anything else changes nothing.
     ///
     /// The connection already checked the sequence number (card A4): this
@@ -75,6 +87,8 @@ public enum WorkStore {
                 state.progress = Dictionary(
                     snapshot.workspaceProgress.map { ($0.workspaceID, $0) }, uniquingKeysWith: { _, last in last })
                 state.workspaceGroups = sortedGroups(snapshot.workspaceGroups)
+                state.chief = ChiefState(snapshot: snapshot)
+                if state.chief.home == nil { state.chief.home = state.chiefHomeOfLists() }
             }
         case .hostEvent(let hostEvent)?:
             switch hostEvent.event {
@@ -87,11 +101,14 @@ public enum WorkStore {
             case .projectUpserted(let project)?:
                 upsert(&state.projects, project, id: \.projectID)
                 state.projects = sortedProjects(state.projects)
+                if state.chief.home == nil { state.chief.home = state.chiefHomeOfLists() }
             case .projectRemoved(let removed)?:
                 state.projects.removeAll { $0.projectID == removed.id }
+                if state.chief.home?.projectID == removed.id { state.chief.home = nil }
             case .workspaceUpserted(let workspace)?:
                 upsert(&state.workspaces, workspace, id: \.workspaceID)
                 state.workspaces = sortedWorkspaces(state.workspaces)
+                if state.chief.home == nil { state.chief.home = state.chiefHomeOfLists() }
                 // An archived or moved workspace has no progress (CONTRACTS-17.md 7.6): the host takes it out of its
                 // snapshot with this event, and sends none of its own.
                 switch workspace.state {
@@ -117,6 +134,12 @@ public enum WorkStore {
                 state.workspaceGroups = sortedGroups(state.workspaceGroups)
             case .workspaceGroupRemoved(let removed)?:
                 state.workspaceGroups.removeAll { $0.groupID == removed.id }
+            case .chiefActionUpserted(let action)?:
+                state.chief.fold(action)
+            case .chiefItemUpserted(let item)?:
+                state.chief.fold(item)
+            case .planUpserted(let plan)?:
+                state.chief.fold(plan)
             default:
                 break
             }

@@ -184,6 +184,20 @@ public final class ChatController {
     /// end did not come yet, by `prompt_id` (`ChatSignposts`).
     var signposts: [String: ChatSignposts.Prompt] = [:]
 
+    /// Card A3002. What the strips and the level chips of this controller
+    /// keep of the owner's clicks, his edits of Chief's drafts and the levels
+    /// on their way (`Chief/ChatChief.swift`).
+    let chief = ChatChiefState()
+    /// Card A3002. Sends one of the commands of part 30 to a host; `done`
+    /// gets its answer on the main actor. `nil`: the window's own way
+    /// (`DockWindowController.sendChief`, which the fixture's Chief answers),
+    /// else the host's connection. A test gives its own.
+    var sendChief: (@MainActor (_ command: BNCommand.OneOf_Body, _ hostID: String, _ done: @escaping @MainActor (DashboardCommands.Answer) -> Void) -> Void)?
+    /// Card A3002. The clock of a host minus the clock of this Mac, in
+    /// seconds: the ring of a held action counts on the host's clock
+    /// (`runs_at_ms`). 0 until the app gives the offset of the host's welcome.
+    var hostClockOffset: @MainActor (_ hostID: String) -> TimeInterval = { _ in 0 }
+
     let header = ChatHeaderView()
     /// Card A966. The chats that wait on the owner, followed with no pane (`ChatFollow`).
     let follows = ChatFollows()
@@ -307,6 +321,9 @@ public final class ChatController {
     public func follow() {
         let next = target()
         if next != shown {
+            // Card A3002 (10.3 rule 2): a change of chat, or of host, ends an edit of a draft of Chief: the draft
+            // stays, and the box of the chat where it began gets back what the owner had typed.
+            endChiefEdits(except: next)
             saveDrafts()
             // A tab that this brings in front opens beside the chat in front before.
             if bringNear == nil { bringNear = shown?.chatID }
@@ -540,6 +557,9 @@ public final class ChatController {
         adopt(slot)
         let shown = slot.chat
         let pane = slot.pane
+        // Card A3002: what the host dropped leaves the owner's clicks and edits first, so the box below shows
+        // the right draft.
+        pruneChief(onHost: shown.hostID)
         let state = state(in: shown)
         let record = record(of: shown) ?? state.chat
         let host = chip(ofHost: shown.hostID)
@@ -547,6 +567,9 @@ public final class ChatController {
         let list = pane.list
         if list.host != host { list.host = host }
         if list.chatID != shown.chatID { list.chatID = shown.chatID }
+        // Card A3002 (10.3 rule 4): in a thread of Chief, a wake is drawn folded to its first event.
+        let thread = workHost(shown.hostID)?.work.isChiefThread(shown.chatID) == true
+        if list.foldsWakes != thread { list.foldsWakes = thread }
         // Card A945b: in a workspace that moves or moved, the buttons of the
         // list that would send are off, with the reason.
         let moved = movedReason(of: shown)
@@ -630,8 +653,11 @@ public final class ChatController {
         // Card A1704b: the line of a machine that does not answer has its button while it is that line.
         pane.connectAgain = moved == nil ? slot.unanswered.flatMap { $0.text == slot.lastError ? unanswered[$0.hostID] : nil } : nil
         pane.limit = limitModel(of: shown, record: record, state: state, names: names)
-        // Card A1711: the line of the workspace's stage above the chat.
-        pane.progress = WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: workHost(shown.hostID)?.work)
+        // Card A1711: the line of the workspace's stage above the chat. Card A3002: none in Chief's own workspace.
+        let work = workHost(shown.hostID)?.work
+        pane.progress = work?.isChiefWorkspace(shown.workspaceID) == true ? nil : WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: work)
+        // Card A3002: the strip above the box, the level chip right of the stage, the wakes of a thread folded.
+        renderChief(slot, work: work)
     }
 
     /// Card A935. Why a chat takes nothing from the app: its workspace
@@ -1263,6 +1289,8 @@ public final class ChatController {
         guard isReturn || event.keyCode == 53 else { return false }
         guard event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty else { return false }
         guard let front = frontSlot, !hasSheet, !otherSheetIsOpen(), header.renamingID == nil else { return false }
+        // Card A3002: the keys of an open level menu are the menu's, never an answer to a card.
+        guard front.pane.levelMenu == nil else { return false }
         // Part 28: while the chat in front dictates, Escape is ✕ and no key
         // answers an approval (Return is ✓ in its composer).
         if dictationLook(of: front.chat.chatID) != nil { return dictationKey(event, in: front) }
@@ -1325,11 +1353,13 @@ public final class ChatController {
     /// Writes the drafts that changed. While the owner types, at most one
     /// time each second. The app calls it when it stops: the last words
     /// typed must not wait for a timer that never fires (review finding 19).
+    /// Card A3002: a box that holds a draft of Chief being edited keeps
+    /// what the owner had typed before it, never Chief's text.
     func saveDrafts() {
         draftSaver?.cancel()
         draftSaver = nil
         for chatID in unsavedDrafts {
-            let text = drafts[chatID] ?? ""
+            let text = chief.edits[chatID]?.before ?? drafts[chatID] ?? ""
             if text.isEmpty {
                 defaults?.removeObject(forKey: Self.draftKey(chatID))
             } else {
@@ -1377,7 +1407,13 @@ public final class ChatController {
         case .send(let text):
             // Part 28: Send while the mic listens is ✓.
             if dictates(shown) { return finishDictation(of: shown) }
-            sendPrompt(text, to: shown)
+            // Card A3002 (10.3 rule 2): the box holds a draft of Chief being edited: it goes as that draft, with this text.
+            // It goes once the box cleared itself, which it does right after this action.
+            if let edit = chief.edits[chatID] {
+                Task { @MainActor in self.sendEdit(edit, text: text, fromBox: true) }
+            } else {
+                sendPrompt(text, to: shown)
+            }
         case .steer(let text):
             sendPrompt(text, to: shown, steer: true)
         case .stop:

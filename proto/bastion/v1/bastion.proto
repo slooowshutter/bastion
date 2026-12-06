@@ -324,6 +324,12 @@ message HostSnapshot {
   // the order of `position`. Empty on a connection of protocol 1. 22 to 29
   // are held by parts of other workspaces.
   repeated WorkspaceGroup workspace_groups = 30;
+  // Part 30 (CONTRACTS-30.md 2.3): Chief's home once made, the held actions
+  // and the drafts, the open items, the proposed and the running plans.
+  ChiefHome chief = 26;
+  repeated ChiefAction chief_actions = 27;
+  repeated ChiefItem chief_items = 28;
+  repeated Plan plans = 29;
 }
 
 // One change of the `host` stream. `seq` grows by 1.
@@ -379,6 +385,11 @@ message HostEvent {
     // them.
     WorkspaceGroup workspace_group_upserted = 42;
     Removed workspace_group_removed = 43;
+    // Part 30 (CONTRACTS-30.md 2.3). One that left its open set comes once
+    // more, with its last state.
+    ChiefAction chief_action_upserted = 37;
+    ChiefItem chief_item_upserted = 38;
+    Plan plan_upserted = 39;
   }
 }
 
@@ -665,6 +676,16 @@ message Command {
     RegisterPhone register_phone = 240;
     UnregisterPhone unregister_phone = 241;
     AnswerPhoneQuery answer_phone_query = 242;
+    // Part 30: Chief (CONTRACTS-30.md 2.3). 300 to 319 are its.
+    OpenChief open_chief = 300;
+    SetWorkspaceLevel set_workspace_level = 301;
+    DecideChiefAction decide_chief_action = 302;
+    AnswerChiefItem answer_chief_item = 303;
+    ReadPlan read_plan = 304;
+    ListPlans list_plans = 305;
+    ChangePlan change_plan = 306;
+    StartPlan start_plan = 307;
+    StopPlan stop_plan = 308;
     // CONTRACTS-18.md section 11 (4 Dec 2026): the owner marks a post from X
     // read or unread, or files it in a category. Protocol 2 only. 264 to 269
     // are left to parts of other workspaces. Answers `x_posts`.
@@ -843,6 +864,12 @@ message CommandResult {
     // CONTRACTS-2.md 6.8: for upsert_workspace_group. 160 to 169 are held by
     // parts of other workspaces.
     WorkspaceGroup workspace_group = 170;
+    // Part 30: Chief (CONTRACTS-30.md 2.3). 180 to 189 are its.
+    ChiefHome chief = 180;
+    ChiefAction chief_action = 181;
+    ChiefItem chief_item = 182;
+    Plan plan = 183;
+    Plans plans = 184;
     // CONTRACTS-6.md 5.7. 190 to 194 are this section's; 180 to 189 are
     // held by parts of other workspaces.
     // For read_pull_request.
@@ -1103,6 +1130,8 @@ message Project {
   // when there is none. False: a new workspace types it into its Setup tab
   // and waits for the Return of the owner.
   bool setup_approved = 12;
+  // Part 30: the project of Chief's threads (CONTRACTS-30.md section 1).
+  bool chief = 13;
 }
 
 // Registers a folder of the host as a project.
@@ -1244,12 +1273,17 @@ message Workspace {
   string came_from_host_id = 15;
   // MOVING: the move that runs. Empty otherwise.
   string move_id = 16;
+  // Part 30 (CONTRACTS-30.md section 3).
+  WorkspaceLevel level = 17;
+  // The thread of Chief that follows this workspace and gets its wakes.
+  // Empty: none.
+  string chief_thread_id = 18;
   // CONTRACTS-2.md 6.7 (2 Dec 2026): what a client shows as the name of the
   // workspace. The owner's title (`rename_workspace`) when there is one,
   // else the one that a small model made from the first message of its
   // first chat. Empty: none yet, and a client shows `name`. `name` stays
   // the branch and the folder. None is sent on a connection of protocol 1.
-  // 17 and 18 are held by part 26.
+  // 17 and 18 are held by part 30.
   string title = 19;
   // CONTRACTS-2.md 6.8 (5 Dec 2026): the owner's group of the workspace, a
   // `WorkspaceGroup.group_id`. Empty: no group. A client shows a workspace
@@ -1589,6 +1623,10 @@ message PromptEvent {
   // For ACCEPTED: a preview, each text cut at PROMPT_PREVIEW_MAX_BYTES.
   repeated PromptBlock blocks = 3;
   bool cut = 4;
+  // Part 30: who wrote the prompt. Empty: the owner. "chief": Chief, with
+  // the tool `send` or as the first prompt of a chat it started. "bastion":
+  // the engine (a wake, or a prompt of a plan).
+  string author = 5;
 }
 
 message ItemStarted {
@@ -5404,4 +5442,354 @@ message PhoneQueryResult {
 message AnswerPhoneQuery {
   string request_id = 1;
   PhoneQueryResult result = 2;
+}
+
+// ==================================================================== part 30
+// Chief (CONTRACTS-30.md). Every message here exists in protocol 2 only.
+
+// How much Chief does in a workspace (CONTRACTS-30.md section 3).
+enum WorkspaceLevel {
+  // Read as WORKSPACE_LEVEL_YOU_STEER.
+  WORKSPACE_LEVEL_UNSPECIFIED = 0;
+  WORKSPACE_LEVEL_YOU_STEER = 1;
+  WORKSPACE_LEVEL_CHIEF_DRAFTS = 2;
+  WORKSPACE_LEVEL_CHIEF_STEERS = 3;
+}
+
+// Makes Chief's project and its workspace when they are not there, and
+// answers `chief`. Safe to repeat.
+message OpenChief {}
+
+message ChiefHome {
+  string project_id = 1;
+  string workspace_id = 2;
+}
+
+// App only. Answers `workspace`.
+message SetWorkspaceLevel {
+  string workspace_id = 1;
+  WorkspaceLevel level = 2;
+}
+
+enum ChiefActionKind {
+  CHIEF_ACTION_KIND_UNSPECIFIED = 0;
+  // A message to a chat.
+  CHIEF_ACTION_KIND_SEND = 1;
+  // A new workspace, and a chat in it with a first prompt.
+  CHIEF_ACTION_KIND_START_WORKSPACE = 2;
+  // A new chat in a workspace, with a first prompt.
+  CHIEF_ACTION_KIND_START_CHAT = 3;
+  // The turn of a chat is interrupted.
+  CHIEF_ACTION_KIND_STOP_CHAT = 4;
+}
+
+enum ChiefActionState {
+  CHIEF_ACTION_STATE_UNSPECIFIED = 0;
+  // It runs at `runs_at_ms` unless the owner undoes it.
+  CHIEF_ACTION_STATE_HELD = 1;
+  // It waits for the owner's Send.
+  CHIEF_ACTION_STATE_DRAFT = 2;
+  CHIEF_ACTION_STATE_DONE = 3;
+  CHIEF_ACTION_STATE_UNDONE = 4;
+  CHIEF_ACTION_STATE_DROPPED = 5;
+  CHIEF_ACTION_STATE_FAILED = 6;
+}
+
+message ChiefAction {
+  string action_id = 1;
+  // The thread of Chief that asked for it.
+  string thread_id = 2;
+  ChiefActionKind kind = 3;
+  ChiefActionState state = 4;
+  // Where it goes. `workspace_id` and `chat_id` are empty until a start made them.
+  string project_id = 5;
+  string workspace_id = 6;
+  string chat_id = 7;
+  // The names of when it was asked, for "→ project / workspace / chat".
+  string project_name = 8;
+  string workspace_name = 9;
+  string chat_title = 10;
+  // The message, or the first prompt. Empty for a stop.
+  string text = 11;
+  uint64 created_ms = 12;
+  // HELD: when it runs.
+  uint64 runs_at_ms = 13;
+  // FAILED: why, in one sentence for the owner.
+  string problem = 14;
+  // A start: as `CreateChat`. Empty takes its defaults.
+  string agent = 15;
+  string model = 16;
+  string effort = 17;
+  uint64 ended_ms = 18;
+}
+
+enum ChiefDecisionKind {
+  CHIEF_DECISION_KIND_UNSPECIFIED = 0;
+  // A HELD action does not run.
+  CHIEF_DECISION_KIND_UNDO = 1;
+  // A DRAFT runs now, with `text` in place of its text when `text` is set.
+  CHIEF_DECISION_KIND_SEND = 2;
+  // A DRAFT is dropped.
+  CHIEF_DECISION_KIND_DROP = 3;
+}
+
+// App only. Answers `chief_action`.
+message DecideChiefAction {
+  string action_id = 1;
+  ChiefDecisionKind decision = 2;
+  optional string text = 3;
+}
+
+enum ChiefItemKind {
+  CHIEF_ITEM_KIND_UNSPECIFIED = 0;
+  CHIEF_ITEM_KIND_QUESTION = 1;
+  CHIEF_ITEM_KIND_RESULT = 2;
+  // The owner tests the work of a lane of a plan.
+  CHIEF_ITEM_KIND_TEST = 3;
+}
+
+message ChiefChoice {
+  string choice_id = 1;
+  string label = 2;
+}
+
+// A question of an agent that Chief answered in the owner's place.
+message ChiefDecision {
+  string question = 1;
+  string answer = 2;
+  uint64 at_ms = 3;
+}
+
+message ChiefItem {
+  string item_id = 1;
+  string thread_id = 2;
+  ChiefItemKind kind = 3;
+  // The workspace it is about, or empty.
+  string workspace_id = 4;
+  string title = 5;
+  string body = 6;
+  // QUESTION: Chief's choices, may be empty (the owner then answers with `note`).
+  // RESULT: "right" and "wrong". TEST: "works" and "does_not_work".
+  repeated ChiefChoice choices = 7;
+  // RESULT and TEST: the PR of the workspace, or empty.
+  string pull_request_url = 8;
+  // RESULT: what Chief decided for the owner, oldest first.
+  repeated ChiefDecision decisions = 9;
+  // RESULT: one line, for example "14 turns in 1 h 12 min".
+  string cost = 10;
+  uint64 created_ms = 11;
+  // The owner's answer. `answered_ms` 0: open.
+  string choice_id = 12;
+  string note = 13;
+  uint64 answered_ms = 14;
+  // TEST: the plan and the lane.
+  string plan_id = 15;
+  string lane_id = 16;
+}
+
+// App only. Answers `chief_item`.
+message AnswerChiefItem {
+  string item_id = 1;
+  string choice_id = 2;
+  string note = 3;
+}
+
+enum PlanState {
+  PLAN_STATE_UNSPECIFIED = 0;
+  PLAN_STATE_PROPOSED = 1;
+  PLAN_STATE_RUNNING = 2;
+  PLAN_STATE_DONE = 3;
+  PLAN_STATE_STOPPED = 4;
+}
+
+enum PlanItemKind {
+  PLAN_ITEM_KIND_UNSPECIFIED = 0;
+  PLAN_ITEM_KIND_TASK = 1;
+  PLAN_ITEM_KIND_IDEA = 2;
+  PLAN_ITEM_KIND_QUESTION_FOR_OWNER = 3;
+  PLAN_ITEM_KIND_QUESTION_TO_CHIEF = 4;
+  PLAN_ITEM_KIND_NOT_PLACED = 5;
+}
+
+// One thing the owner said.
+message PlanItem {
+  uint32 number = 1;
+  // The owner's own words.
+  string said = 2;
+  PlanItemKind kind = 3;
+  // IDEA: empty. QUESTION_FOR_OWNER: the question. QUESTION_TO_CHIEF:
+  // Chief's answer. NOT_PLACED: why.
+  string note = 4;
+  // QUESTION_FOR_OWNER: the owner's answer. Empty: not answered.
+  string answer = 5;
+  // IDEA: the idea that the engine saved.
+  string idea_id = 6;
+}
+
+enum PlanTaskState {
+  PLAN_TASK_STATE_UNSPECIFIED = 0;
+  PLAN_TASK_STATE_WAITING = 1;
+  PLAN_TASK_STATE_RUNNING = 2;
+  PLAN_TASK_STATE_DONE = 3;
+  PLAN_TASK_STATE_FAILED = 4;
+  PLAN_TASK_STATE_DROPPED = 5;
+}
+
+message PlanTask {
+  string task_id = 1;
+  // The numbers of the items it comes from.
+  repeated uint32 items = 2;
+  string title = 3;
+  // "copy", "style", "bug", "feature", "test", "docs" or "research".
+  string kind = 4;
+  // "S", "M" or "L".
+  string size = 5;
+  bool high_risk = 6;
+  // What the agent is told.
+  string prompt = 7;
+  // The files it will likely touch.
+  repeated string files = 8;
+  // The number of a QUESTION_FOR_OWNER item that it waits for. 0: none.
+  uint32 waits_for_item = 9;
+  PlanTaskState state = 10;
+  string problem = 11;
+}
+
+enum PlanStepKind {
+  PLAN_STEP_KIND_UNSPECIFIED = 0;
+  // Another agent reads the diff of the lane.
+  PLAN_STEP_KIND_REVIEW = 1;
+  // The owner tests.
+  PLAN_STEP_KIND_OWNER_TEST = 2;
+}
+
+enum PlanStepState {
+  PLAN_STEP_STATE_UNSPECIFIED = 0;
+  PLAN_STEP_STATE_WAITING = 1;
+  PLAN_STEP_STATE_RUNNING = 2;
+  PLAN_STEP_STATE_DONE = 3;
+  PLAN_STEP_STATE_FAILED = 4;
+  // The owner removed it.
+  PLAN_STEP_STATE_OFF = 5;
+}
+
+message PlanStep {
+  PlanStepKind kind = 1;
+  PlanStepState state = 2;
+  // REVIEW: the agent that reviews. Empty: the engine picks (8.6).
+  string agent = 3;
+  // REVIEW: the points of the last verdict. OWNER_TEST: the owner's note.
+  string note = 4;
+  // REVIEW: the chat of the reviewer.
+  string chat_id = 5;
+  // OWNER_TEST: its item of "Needs you".
+  string item_id = 6;
+  // REVIEW: the rounds done.
+  uint32 rounds = 7;
+}
+
+enum PlanLaneState {
+  PLAN_LANE_STATE_UNSPECIFIED = 0;
+  PLAN_LANE_STATE_WAITING = 1;
+  // Its workspace is being made.
+  PLAN_LANE_STATE_STARTING = 2;
+  PLAN_LANE_STATE_RUNNING = 3;
+  PLAN_LANE_STATE_REVIEW = 4;
+  // The owner tests, or a task waits for his answer.
+  PLAN_LANE_STATE_NEEDS_YOU = 5;
+  // Its PR is open and waits for the merge.
+  PLAN_LANE_STATE_IN_REVIEW = 6;
+  PLAN_LANE_STATE_MERGED = 7;
+  PLAN_LANE_STATE_FAILED = 8;
+  PLAN_LANE_STATE_STOPPED = 9;
+  PLAN_LANE_STATE_DROPPED = 10;
+}
+
+message PlanLane {
+  string lane_id = 1;
+  string title = 2;
+  string project_id = 3;
+  // A queue of small tasks: drawn as one box.
+  bool queue = 4;
+  // In the order they run.
+  repeated PlanTask tasks = 5;
+  // After the last task, in this order.
+  repeated PlanStep steps = 6;
+  // It starts when this lane is merged. Empty: none.
+  string after_lane_id = 7;
+  // Why it is after, or in one lane: "5 after 4: both change the screen of one idea".
+  string why = 8;
+  // As `CreateChat`. Empty takes its defaults.
+  string agent = 9;
+  string model = 10;
+  string effort = 11;
+  PlanLaneState state = 12;
+  string workspace_id = 13;
+  string chat_id = 14;
+  string pull_request_url = 15;
+  string problem = 16;
+  // While it does not move: one line for the owner, for example "waits for your answer to 9".
+  string waits = 17;
+}
+
+message Plan {
+  string plan_id = 1;
+  string thread_id = 2;
+  string title = 3;
+  PlanState state = 4;
+  repeated PlanItem items = 5;
+  repeated PlanLane lanes = 6;
+  // The line under the graph (8.4).
+  string cost = 7;
+  uint64 created_ms = 8;
+  uint64 started_ms = 9;
+  uint64 ended_ms = 10;
+  // When Chief or the owner last changed it.
+  uint64 changed_ms = 11;
+}
+
+// Answers `plan`.
+message ReadPlan {
+  string plan_id = 1;
+}
+
+// Answers `plans`: every plan, newest first, at most PLANS_LIST_MAX.
+message ListPlans {}
+
+message Plans {
+  repeated Plan plans = 1;
+}
+
+message PlanStepSwitch {
+  string lane_id = 1;
+  PlanStepKind kind = 2;
+  bool on = 3;
+}
+
+message PlanAnswer {
+  uint32 number = 1;
+  string answer = 2;
+}
+
+// App only. A change by hand. Answers `plan`.
+message ChangePlan {
+  string plan_id = 1;
+  oneof change {
+    // A task that did not start is dropped.
+    string drop_task_id = 2;
+    PlanStepSwitch step = 3;
+    // The owner answers a QUESTION_FOR_OWNER item.
+    PlanAnswer answer = 4;
+  }
+}
+
+// App only. The owner's yes. Answers `plan`.
+message StartPlan {
+  string plan_id = 1;
+}
+
+// App only. Stops one lane, or with an empty `lane_id` the whole plan. Answers `plan`.
+message StopPlan {
+  string plan_id = 1;
+  string lane_id = 2;
 }

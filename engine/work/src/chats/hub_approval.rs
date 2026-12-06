@@ -20,6 +20,12 @@
 //! owner, the time limit, or an end of the call (5.3). The one that takes it writes the note
 //! `approval`, and only while the chat still holds the question as pending
 //! (the decoder already ended it at a turn end or a process end).
+//!
+//! Part 30 (CONTRACTS-30.md 5.2), card E3003: a tool of Chief that cannot be
+//! undone asks with `ask_once`, from its own call, in every approval mode
+//! and whatever the tool states say. Its question has a title and words of
+//! its own, and the options `ALLOW_ONCE` and `DENY` only: `ALLOW_ALWAYS` is
+//! not offered, an answer with it is refused, and no row `always` is written.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -71,7 +77,18 @@ struct Answered {
 struct Waiter {
     chat_id: String,
     hub_name: String,
+    /// Part 30: the question of `ask_once`. `ALLOW_ALWAYS` does not answer it.
+    once: bool,
     answer: oneshot::Sender<Answered>,
+}
+
+/// What one question says. `once`: it is the question of `ask_once`.
+struct Question<'a> {
+    hub_name: &'a str,
+    title: &'a str,
+    description: &'a str,
+    server: &'a str,
+    once: bool,
 }
 
 /// The questions of the engine that wait, by `request_id`. A field of the
@@ -143,11 +160,54 @@ fn not_asked() -> Asked {
 /// ended, or the owner stopped it, before the call came here): nothing is
 /// asked, and the call ends.
 pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, arguments: &Value, guard: &CallGuard) -> Asked {
-    let request_id = format!("hub-{}", new_id());
     let (title, server) = match &tool.kind {
         HubToolKind::Outside { server, tool } => (format!("{server}: {tool}"), server.clone()),
         _ => ("Run another agent".to_string(), "bastion".to_string()),
     };
+    let question = Question {
+        hub_name: &tool.hub_name,
+        title: &title,
+        description: &tool.description,
+        server: &server,
+        once: false,
+    };
+    ask_question(engine, chat_id, question, arguments, guard).await
+}
+
+/// Part 30 (CONTRACTS-30.md 5.2): the question of the tool `hub_name` of
+/// Chief, one that cannot be undone, in the thread `chat_id`. As `ask`, with
+/// its own `title` and with `words`, the whole of what will happen, as its
+/// description. It offers `ALLOW_ONCE` and `DENY` only. The caller asks at
+/// every call: nothing here reads the approval mode or a tool state.
+pub(crate) async fn ask_once(
+    engine: &Engine,
+    chat_id: &str,
+    hub_name: &str,
+    title: &str,
+    words: &str,
+    arguments: &Value,
+    guard: &CallGuard,
+) -> Asked {
+    let question = Question {
+        hub_name,
+        title,
+        description: words,
+        server: "bastion",
+        once: true,
+    };
+    ask_question(engine, chat_id, question, arguments, guard).await
+}
+
+/// `ask` and `ask_once`: writes the question and waits for its answer.
+async fn ask_question(engine: &Engine, chat_id: &str, question: Question<'_>, arguments: &Value, guard: &CallGuard) -> Asked {
+    let Question {
+        hub_name,
+        title,
+        description,
+        server,
+        once,
+    } = question;
+    let request_id = format!("hub-{}", new_id());
     let (sender, mut answer) = oneshot::channel();
     let questions = &engine.inner.questions;
     let _asking = Asking {
@@ -157,25 +217,23 @@ pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, argument
     };
     let waiter = Waiter {
         chat_id: chat_id.to_string(),
-        hub_name: tool.hub_name.clone(),
+        hub_name: hub_name.to_string(),
+        once,
         answer: sender,
     };
-    let note = notes::hub_approval(
-        &request_id,
-        &format!("{MCP_TOOL_PREFIX}{}", tool.hub_name),
-        &title,
-        &tool.description,
-        arguments,
-        &server,
-    );
+    let tool_name = format!("{MCP_TOOL_PREFIX}{hub_name}");
+    let note = match once {
+        true => notes::hub_approval_once(&request_id, &tool_name, title, description, arguments, server),
+        false => notes::hub_approval(&request_id, &tool_name, title, description, arguments, server),
+    };
     match write_question(engine, chat_id, &request_id, waiter, &note).await {
         Ok(true) => {}
         Ok(false) => {
-            tracing::info!(chat = chat_id, tool = %tool.hub_name, "an engine question came with no open turn: the call ends");
+            tracing::info!(chat = chat_id, tool = %hub_name, "an engine question came with no open turn: the call ends");
             return Asked::Ended;
         }
         Err(error) => {
-            tracing::error!(%error, chat = chat_id, tool = %tool.hub_name, "an engine question could not be asked");
+            tracing::error!(%error, chat = chat_id, tool = %hub_name, "an engine question could not be asked");
             return not_asked();
         }
     }
@@ -193,7 +251,7 @@ pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, argument
         _ = tokio::time::sleep(wait) => {
             if questions.take(&request_id) {
                 close(engine, chat_id, &request_id, pb::ApprovalOutcome::Expired, pb::ApprovalBy::TimeLimit).await;
-                tracing::info!(chat = chat_id, tool = %tool.hub_name, "an engine question expired");
+                tracing::info!(chat = chat_id, tool = %hub_name, "an engine question expired");
                 return Asked::Reply(CallOutcome::Text {
                     text: format!("Nobody answered in {} minutes. The tool did not run.", wait.as_secs() / 60),
                     is_error: true,
@@ -265,7 +323,9 @@ async fn close(engine: &Engine, chat_id: &str, request_id: &str, outcome: pb::Ap
 
 /// `answer_approval` of a request whose ID starts with `hub-` (9 rule 3).
 /// A request that does not wait: `done`, nothing changes. `ALLOW_SESSION`, or
-/// a `choice_id`: `INVALID_ARGUMENT`.
+/// a `choice_id`: `INVALID_ARGUMENT`. `ALLOW_ALWAYS` for a question of
+/// `ask_once` (part 30): `INVALID_ARGUMENT` too, nothing is written and the
+/// question still waits.
 ///
 /// Under the lock of the chat, the answer first checks that the question is
 /// still pending and takes its waiter; only then it writes "Always", the
@@ -295,6 +355,10 @@ pub(crate) async fn answer_engine_question(engine: &Engine, answer: &pb::AnswerA
     let waiter = {
         let mut waiting = engine.inner.questions.lock();
         match waiting.get(&answer.request_id) {
+            // Part 30: what cannot be undone is never allowed for always.
+            Some(waiter) if waiter.chat_id == answer.chat_id && waiter.once && outcome == pb::ApprovalOutcome::AllowAlways => {
+                return Err(EngineError::invalid("this question is answered with ALLOW_ONCE or DENY"));
+            }
             Some(waiter) if waiter.chat_id == answer.chat_id => waiting.remove(&answer.request_id),
             // Another device was first, or the question is over.
             _ => None,

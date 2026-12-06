@@ -148,7 +148,7 @@ impl GitWatch {
     }
 
     /// Wakes the loops of a project, to look at their git again now.
-    fn wake(&self, project_id: &str) {
+    pub(crate) fn wake(&self, project_id: &str) {
         self.wake_with(project_id, |wakes| &wakes.git);
     }
 
@@ -773,6 +773,35 @@ mod tests {
             // And no look starts it again.
             w.engine.watch_ready().await;
             assert_eq!((loops(&w.engine), w.engine.inner.git.latest(&id)), (0, None));
+            w.registry.shutdown().await;
+        }
+
+        /// Part 30, live test I3001: Chief read "+0 -0" ten seconds after a
+        /// turn wrote a file, because the next look was up to 30 s away. The
+        /// end of a turn looks again at once.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn i3001_unit_the_end_of_a_turn_reads_its_workspace_git_at_once() {
+            let w = EngineWorld::new("exit 1").await;
+            let project = w.project("alpha", "").await;
+            let workspace = w.workspace(&project.project_id).await;
+            let id = workspace.workspace_id.clone();
+            w.engine.watch_ready().await;
+            latest_where(&w.engine, &id, |latest| latest.is_some_and(|state| state.fetched_ms > 0)).await;
+
+            let folder = w.folder(&id);
+            write(&folder.join("README.md"), "Hello from Chief\n");
+            git(&folder, &["add", "README.md"]);
+            git(&folder, &["commit", "-q", "-m", "a turn"]);
+            // Well inside `GIT_STATE_INTERVAL`: only the end of the turn wakes the look.
+            w.engine.chief_turn_ended("chat", &id, Some(None));
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if w.engine.inner.git.latest(&id).is_some_and(|state| state.ahead == 1) {
+                    break;
+                }
+                assert!(tokio::time::Instant::now() < deadline, "the turn's commit is not seen at once");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             w.registry.shutdown().await;
         }
 

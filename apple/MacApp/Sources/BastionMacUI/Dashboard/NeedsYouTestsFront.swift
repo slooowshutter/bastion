@@ -16,6 +16,9 @@ import SwiftUI
 // view and uncovered, its place unchanged (`noteNeedsYouShown`, `Seen`,
 // `Place`); an answer shows "Sending…" and is pinned in front until the host
 // answers (NeedsYouTestsModel.swift).
+//
+// Card A3003. The parts of both cards are the page's: Chief's items are drawn
+// with them too (NeedsYouChiefFront.swift).
 
 /// The space of the page's scrolled content, where a card's buttons are placed: the name `NeedsYouScroll` gives its
 /// content (NeedsYouFront.swift, `NeedsYouPlace.space`).
@@ -432,7 +435,7 @@ private struct NeedsYouToDoCardView: View {
 
 extension View {
     /// A card in front: the card's fill, a hairline, the soft shadow (the chat card's, as the Permission Request).
-    fileprivate func needsYouOwnCard(_ look: DashboardLook) -> some View {
+    func needsYouOwnCard(_ look: DashboardLook) -> some View {
         background(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.cardRadius, style: .continuous).fill(look.card))
             .overlay(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.cardRadius, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
             .shadow(color: look.shade(0.4), radius: 1, y: 1)
@@ -440,13 +443,15 @@ extension View {
 }
 
 /// The workspace (or machine) of the item in front, as the web's header: its mark, its name as a link, where it is.
-private struct NeedsYouOwnHead: View {
+struct NeedsYouOwnHead: View {
     @ObservedObject var model: DashboardModel
     let markID: String
     /// A machine: a mark of its own, no link.
     let machine: Bool
     let name: String
     let place: String
+    /// Card A3003. An item of Chief: Chief's mark.
+    var chief = false
     let open: (() -> Void)?
     @State private var hovering = false
 
@@ -455,6 +460,8 @@ private struct NeedsYouOwnHead: View {
         HStack(alignment: .top, spacing: NeedsYouOwnMetrics.headGap) {
             if machine {
                 NeedsYouOwnIcon(look: look, symbol: "desktopcomputer").padding(.top, 2)
+            } else if chief {
+                NeedsYouChiefMark(look: look, size: NeedsYouOwnMetrics.icon).padding(.top, 2)
             } else {
                 DashboardAgentMark(id: markID, look: look, size: NeedsYouOwnMetrics.icon).padding(.top, 2)
             }
@@ -486,7 +493,7 @@ private struct NeedsYouOwnHead: View {
 }
 
 /// "● In review · 2 left · next: you test …": where the workspace is, as its line above the chat.
-private struct NeedsYouOwnLine: View {
+struct NeedsYouOwnLine: View {
     let look: DashboardLook
     let text: String
     let tone: Color
@@ -500,7 +507,7 @@ private struct NeedsYouOwnLine: View {
 }
 
 /// The head of a card: its icon, its title, and what kind of item it is.
-private struct NeedsYouOwnCardHead: View {
+struct NeedsYouOwnCardHead: View {
     let look: DashboardLook
     let symbol: String
     let title: String
@@ -522,7 +529,7 @@ private struct NeedsYouOwnCardHead: View {
 }
 
 /// A tile with a symbol, as the Approval Card's icon.
-private struct NeedsYouOwnIcon: View {
+struct NeedsYouOwnIcon: View {
     let look: DashboardLook
     let symbol: String
 
@@ -533,10 +540,12 @@ private struct NeedsYouOwnIcon: View {
             .frame(width: NeedsYouOwnMetrics.icon, height: NeedsYouOwnMetrics.icon)
             .background(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.iconRadius, style: .continuous).fill(look.wash))
             .overlay(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.iconRadius, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
+            // Card A3003: it draws the kind that the words under it say; read aloud, it would say the symbol's name.
+            .accessibilityHidden(true)
     }
 }
 
-private struct NeedsYouOwnLabel: View {
+struct NeedsYouOwnLabel: View {
     let look: DashboardLook
     let text: String
 
@@ -546,7 +555,7 @@ private struct NeedsYouOwnLabel: View {
 }
 
 /// In a tab too short to show the card with its buttons: the way out, in their place.
-private struct NeedsYouOwnTooShort: View {
+struct NeedsYouOwnTooShort: View {
     let look: DashboardLook
 
     var body: some View {
@@ -559,7 +568,7 @@ private struct NeedsYouOwnTooShort: View {
 
 /// One button: the light pill, a soft one, or a plain word on the card, 30 high (the web's `ui-apcc__btn`); `arrow`: a
 /// link out.
-private struct NeedsYouOwnButton: View {
+struct NeedsYouOwnButton: View {
     let title: String
     let look: DashboardLook
     let style: NeedsYouButton.Look
@@ -601,7 +610,7 @@ private struct NeedsYouOwnButton: View {
 
 /// Under a card: "Sending…" while its answer is on its way, the error of one the host did not take, or why a click
 /// sent nothing.
-private struct NeedsYouOwnStatus: View {
+struct NeedsYouOwnStatus: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     let key: String
@@ -629,7 +638,7 @@ private struct NeedsYouOwnStatus: View {
 }
 
 /// A small turning arc in a color of the theme (the system's spinner does not take the theme's colors).
-private struct NeedsYouOwnSpinner: View {
+struct NeedsYouOwnSpinner: View {
     let color: Color
     @Environment(\.accessibilityReduceMotion) private var still
 
@@ -647,7 +656,7 @@ private struct NeedsYouOwnSpinner: View {
 
 /// Why a card's buttons take no click yet ("Ready in a moment.", "Scroll so all of the request shows."), quiet under
 /// them; its line stays in the layout, so arming never moves the card.
-private struct NeedsYouOwnWait: View {
+struct NeedsYouOwnWait: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     let key: String
@@ -666,7 +675,7 @@ private struct NeedsYouOwnWait: View {
 
 /// A card drawn in front, with a token of its own (card A959d): drawn anew, it waits its delay; gone, it clears only
 /// its own entry.
-private struct NeedsYouOwnDrawn<Content: View>: View {
+struct NeedsYouOwnDrawn<Content: View>: View {
     let model: DashboardModel
     let key: String
     let card: NeedsYouCard
@@ -684,7 +693,7 @@ private struct NeedsYouOwnDrawn<Content: View>: View {
 /// Where a card's buttons are in the page's scrolled content (card A959d): a card that moves waits its delay again.
 /// `registered`: the card is in the model's list of cards shown; a place told before that was dropped, so it is told
 /// again then (a child appears before its card registers, and a part that never moves would never be told).
-private struct NeedsYouOwnPlace: View {
+struct NeedsYouOwnPlace: View {
     let model: DashboardModel
     let key: String
     let token: UUID
@@ -705,7 +714,7 @@ private struct NeedsYouOwnPlace: View {
 
 /// Where a part of a card is in the visible part of its scroll view (card A959g): it takes a click only while its head
 /// and its buttons are wholly in view.
-private struct NeedsYouOwnSeen: View {
+struct NeedsYouOwnSeen: View {
     let model: DashboardModel
     let key: String
     let token: UUID

@@ -751,6 +751,7 @@ mod tests {
             device_id: device_id.into(),
             local: false,
             connection,
+            peer_pid: None,
         }
     }
 
@@ -1336,6 +1337,7 @@ mod tests {
             device_id: CLI_DEVICE_ID.into(),
             local: true,
             connection: 3,
+            peer_pid: None,
         };
         set_presence(&world.state, &mac_app, &presence(true, "c"));
         assert!(

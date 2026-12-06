@@ -120,7 +120,12 @@ fn e37_a_chat_from_the_command_line_with_the_real_engine() {
     // A prompt, and the answer of the fixture on the stream.
     let prompt = ok(top, &["chat", "send", &chat[..8], "Say ready"]).trim().to_string();
     let followed = ok(top, &["chat", "read", &chat, "--follow"]);
-    assert!(followed.contains(&format!("accepted  {prompt}  Say ready")), "{followed}");
+    assert!(
+        followed.contains(&format!(
+            "accepted  {prompt}  From the bastion command line, not from the app:  Say ready"
+        )),
+        "{followed}"
+    );
     assert!(followed.contains("item_completed      assistant_text  ready"), "{followed}");
     let last = followed.lines().last().expect("lines");
     assert!(

@@ -179,7 +179,7 @@ fn find_within(folder: &Path, project: &ProjectRow, caps: Caps) -> Found {
 
 /// 2.1 rule 1: `.env`, or a name that starts with `.env.`, but not one that
 /// ends in `.example`, `.sample`, `.template` or `.dist`.
-fn is_env_file(name: &str) -> bool {
+pub(crate) fn is_env_file(name: &str) -> bool {
     (name == ".env" || name.starts_with(".env.")) && ![".example", ".sample", ".template", ".dist"].iter().any(|end| name.ends_with(end))
 }
 
@@ -485,6 +485,7 @@ mod tests {
             settings: pb::ProjectSettings::default(),
             branch_prefix: String::new(),
             created_ms: 1,
+            chief: false,
         }
     }
 

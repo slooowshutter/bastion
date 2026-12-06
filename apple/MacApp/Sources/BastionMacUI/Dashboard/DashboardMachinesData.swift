@@ -78,7 +78,7 @@ struct DashboardMachine: Equatable, Identifiable {
     static func workspaces(_ work: WorkState, agents: [DashboardAgent]) -> [Workspace] {
         let moved = Set(work.workspaces.filter { $0.state == .moved }.map(\.workspaceID))
         let branches = Dictionary(work.workspaces.map { ($0.workspaceID, $0.branch) }, uniquingKeysWith: { first, _ in first })
-        let rows = WorkspaceList.sections(WorkController.active(work)).flatMap(\.projects).flatMap(\.rows)
+        let rows = WorkspaceList.sections(WorkController.withoutChief(WorkController.active(work))).flatMap(\.projects).flatMap(\.rows)
         return rows.filter { !moved.contains($0.id) }.map { row in
             let own = agents.filter { $0.workspaceID == row.id }
             return Workspace(

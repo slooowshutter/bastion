@@ -188,6 +188,7 @@ fn note_prompt(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<
             state: pb::PromptState::Accepted as i32,
             blocks: preview,
             cut,
+            author: notes::author_of(obj).to_string(),
         }),
     )]
 }
@@ -225,6 +226,9 @@ fn note_turn(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Optio
                 state: pb::PromptState::Delivered as i32,
                 blocks: Vec::new(),
                 cut: false,
+                // Part 30: with the item of the prompt, so a reader that
+                // starts at this turn knows who wrote it.
+                author: notes::author_of(obj).to_string(),
             }),
         ),
         item_completed(ts_ms, &turn_id, raw_ref, item),
@@ -257,6 +261,8 @@ fn note_steer(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<p
                 state: pb::PromptState::Delivered as i32,
                 blocks: Vec::new(),
                 cut: false,
+                // Part 30: a steered prompt names its author as a turn's does.
+                author: notes::author_of(obj).to_string(),
             }),
         ),
         item_completed(ts_ms, &turn_id, raw_ref, item),
@@ -275,6 +281,7 @@ fn note_cancel(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<
             state: pb::PromptState::Cancelled as i32,
             blocks: Vec::new(),
             cut: false,
+            author: String::new(),
         }),
     )]
 }
@@ -315,11 +322,20 @@ fn note_limit_wait(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref:
 /// An engine question (CONTRACTS-4.md 9 rule 2): no item, and the chat
 /// waits for the owner. The engine asks only in an open turn; a note with no
 /// open turn changes no session state, so an idle chat never shows as
-/// waiting.
+/// waiting. A note with `"once":true` is the question of a tool of Chief
+/// that cannot be undone (CONTRACTS-30.md 5.2): it has no `ALLOW_ALWAYS`.
 fn note_hub_approval(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
     let turn_id = state.turn_id();
     let request_id = get_str(obj, "request_id").to_string();
     let (input_json, input_cut) = input_json_of(obj.get("input").unwrap_or(&Value::Null));
+    let options = match obj.get("once").and_then(Value::as_bool) {
+        Some(true) => vec![pb::ApprovalOption::AllowOnce as i32, pb::ApprovalOption::Deny as i32],
+        _ => vec![
+            pb::ApprovalOption::AllowOnce as i32,
+            pb::ApprovalOption::AllowAlways as i32,
+            pb::ApprovalOption::Deny as i32,
+        ],
+    };
     let mut events = vec![make(
         ts_ms,
         &turn_id,
@@ -332,11 +348,7 @@ fn note_hub_approval(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_re
             description: get_str(obj, "description").to_string(),
             input_json,
             input_cut,
-            options: vec![
-                pb::ApprovalOption::AllowOnce as i32,
-                pb::ApprovalOption::AllowAlways as i32,
-                pb::ApprovalOption::Deny as i32,
-            ],
+            options,
             server: get_str(obj, "server").to_string(),
             ..Default::default()
         }),
@@ -616,6 +628,7 @@ pub fn bound(event: &mut pb::AgentEvent) {
         Some(Body::TurnStarted(started)) => bound_name(&mut started.prompt_id),
         Some(Body::Prompt(prompt)) => {
             bound_name(&mut prompt.prompt_id);
+            bound_name(&mut prompt.author);
             prompt.cut |= bound_blocks(&mut prompt.blocks);
         }
         Some(Body::ItemStarted(pb::ItemStarted { item: Some(item) }))

@@ -134,6 +134,7 @@ fn ws(device_id: &str, connection: u64) -> Caller {
         device_id: device_id.into(),
         local: false,
         connection,
+        peer_pid: None,
     }
 }
 
@@ -240,11 +241,13 @@ fn e707b_register_needs_keyed_device() {
         device_id: CLI_DEVICE_ID.into(),
         local: true,
         connection: 1,
+        peer_pid: None,
     };
     let local_phone = Caller {
         device_id: phone.clone(),
         local: true,
         connection: 2,
+        peer_pid: None,
     };
     for (who, caller) in [
         ("the tool", &local),

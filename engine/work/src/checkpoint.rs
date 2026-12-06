@@ -367,7 +367,18 @@ pub struct WorktreeTree {
 /// that fails: `TOOL_FAILED`, with what git printed (the caller hides it
 /// from a client).
 pub async fn worktree_tree(tools: &Tools, worktree: &Path, env: &Env) -> Result<WorktreeTree, EngineError> {
-    let now = tree_now(tools, worktree, env, false).await?;
+    let now = tree_now(tools, worktree, env, Unmark::None).await?;
+    Ok(WorktreeTree {
+        tree_id: now.tree,
+        skipped: now.skipped,
+    })
+}
+
+/// Like `worktree_tree`, clearing `--skip-worktree` and `--assume-unchanged`
+/// on every marked index entry (including paths deleted on disk) in the
+/// temporary index so tracked edits and deletions cannot be hidden.
+pub async fn worktree_tree_unmarked(tools: &Tools, worktree: &Path, env: &Env) -> Result<WorktreeTree, EngineError> {
+    let now = tree_now(tools, worktree, env, Unmark::All).await?;
     Ok(WorktreeTree {
         tree_id: now.tree,
         skipped: now.skipped,
@@ -381,7 +392,7 @@ pub async fn worktree_tree(tools: &Tools, worktree: &Path, env: &Env) -> Result<
 /// archive needs them all (CONTRACTS-6.md 7.3). The caller holds the line
 /// of the workspace, as for `worktree_tree`.
 pub async fn worktree_tree_all(tools: &Tools, worktree: &Path, env: &Env) -> Result<(String, Vec<Vec<u8>>), EngineError> {
-    let now = tree_now(tools, worktree, env, true).await?;
+    let now = tree_now(tools, worktree, env, Unmark::Present).await?;
     Ok((now.tree, now.left_out))
 }
 
@@ -486,13 +497,23 @@ struct TreeNow {
     left_out: Vec<Vec<u8>>,
 }
 
+/// How `tree_now` clears `--skip-worktree` and `--assume-unchanged` in its
+/// temporary index before `git add -u`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unmark {
+    /// Leave index marks as-is (`worktree_tree`).
+    None,
+    /// Clear marks only on paths present on disk (`worktree_tree_all`,
+    /// preserving sparse-checkout archives).
+    Present,
+    /// Clear marks on every marked path, including deleted ones
+    /// (`worktree_tree_unmarked`, for reviewer change checks).
+    All,
+}
+
 /// The tree of the worktree as it is now, written with an index of its
 /// own. `take_all` and `worktree_tree` share it.
-///
-/// `whole`: for an archive, whose worktree goes after it. A file that the
-/// owner marked `--skip-worktree` or `--assume-unchanged` is then read as
-/// every other file: the mark is cleared in the index of this tree only.
-async fn tree_now(tools: &Tools, worktree: &Path, env: &Env, whole: bool) -> Result<TreeNow, EngineError> {
+async fn tree_now(tools: &Tools, worktree: &Path, env: &Env, unmark_mode: Unmark) -> Result<TreeNow, EngineError> {
     let head_id = commit_of(tools, worktree, env, "HEAD")
         .await?
         .ok_or_else(|| failed(ErrorCode::FailedPrecondition, "the workspace has no commit yet"))?;
@@ -519,8 +540,8 @@ async fn tree_now(tools: &Tools, worktree: &Path, env: &Env, whole: bool) -> Res
             git(tools, worktree, &own, &["read-tree", "HEAD"]).await?;
         }
     }
-    if whole {
-        unmark(tools, worktree, &own, &scratch.list).await?;
+    if unmark_mode != Unmark::None {
+        unmark(tools, worktree, &own, &scratch.list, unmark_mode == Unmark::All).await?;
     }
     add_tracked(tools, worktree, &own, &scratch).await?;
     run_to_file(
@@ -640,7 +661,7 @@ async fn add_tracked(tools: &Tools, worktree: &Path, own: &Env, scratch: &Scratc
 /// Clears `--skip-worktree` and `--assume-unchanged` in the index that
 /// `own` names (never the owner's), for each marked path that is on the
 /// disk: `add -u` then reads the file. `list` is a scratch file.
-async fn unmark(tools: &Tools, worktree: &Path, own: &Env, list: &Path) -> Result<(), EngineError> {
+async fn unmark(tools: &Tools, worktree: &Path, own: &Env, list: &Path, include_missing: bool) -> Result<(), EngineError> {
     run_to_file(&tools.git, &["ls-files", "-v", "-z"], worktree, own, TOOL_TIMEOUT, list)
         .await?
         .ok("git ls-files -v")?;
@@ -652,7 +673,7 @@ async fn unmark(tools: &Tools, worktree: &Path, own: &Env, list: &Path) -> Resul
         .split(|byte| *byte == 0)
         .filter(|record| record.len() > 2 && (record[0] == b'S' || record[0].is_ascii_lowercase()))
         .map(|record| &record[2..])
-        .filter(|path| std::fs::symlink_metadata(worktree.join(OsStr::from_bytes(path))).is_ok())
+        .filter(|path| include_missing || std::fs::symlink_metadata(worktree.join(OsStr::from_bytes(path))).is_ok())
         .collect();
     clear_marks(tools, worktree, own, &marked).await
 }
@@ -783,10 +804,14 @@ async fn take_all(
         worktree,
         env,
         // A move carries the work as an archive keeps it (CONTRACTS-8.md 7.3 step 3).
-        matches!(
+        if matches!(
             kind,
             pb::CheckpointKind::BeforeArchive | pb::CheckpointKind::BeforeMove | pb::CheckpointKind::BeforeMoveIn
-        ),
+        ) {
+            Unmark::Present
+        } else {
+            Unmark::None
+        },
     )
     .await?;
     let branch = run(&tools.git, &["symbolic-ref", "--short", "-q", "HEAD"], worktree, env, TOOL_TIMEOUT)

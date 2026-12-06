@@ -644,7 +644,11 @@ async fn open_listed(place: Place<'_>) -> Result<Option<pb::PullRequest>, Engine
 ///    holds `did not end`): `TOOL_FAILED` with `PUSH_TOO_LONG`. Any other
 ///    error of `run`: `TOOL_FAILED` with `PUSH_FAILED`.
 pub async fn push(place: Place<'_>, force: bool) -> Result<(), EngineError> {
-    let args = push_args(place.branch, force);
+    run_push(place, &push_args(place.branch, force)).await
+}
+
+/// Steps 1 to 4 of `push`, with the arguments of `git` given.
+async fn run_push(place: Place<'_>, args: &[String]) -> Result<(), EngineError> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let outcome = run(&place.tools.git, &args, place.worktree, place.env, PUSH_TIMEOUT).await;
     match outcome {
@@ -672,6 +676,34 @@ fn push_args(branch: &str, force: bool) -> Vec<String> {
     args.push("origin".to_string());
     args.push(format!("{branch}:{branch}"));
     args
+}
+
+/// The arguments of the push of one commit to the branch (CONTRACTS-30.md
+/// 5.2, card E3010). Pure. `<commit>:refs/heads/<branch>`: what is sent
+/// is that commit, whatever the branch points at by then. No force, no
+/// `-u` (a commit is no branch to follow), never `--no-verify`.
+fn commit_push_args(commit: &str, branch: &str) -> Vec<String> {
+    ["push", "--porcelain", "origin"]
+        .iter()
+        .map(|arg| arg.to_string())
+        .chain([format!("{commit}:refs/heads/{branch}")])
+        .collect()
+}
+
+/// The push of one commit (CONTRACTS-30.md 5.2, "What the yes is for"):
+/// `commit` (a whole SHA) to the branch of `place` at origin, with no
+/// force, then `open_pull_request(place)`, as `push_branch`. The errors
+/// of `push`: origin's branch that has commits this one does not have is
+/// `ORIGIN_MOVED`. For Chief's `push_branch`, after the owner's yes.
+pub async fn push_commit(place: Place<'_>, commit: &str) -> Result<Option<pb::PullRequest>, EngineError> {
+    run_push(place, &commit_push_args(commit, place.branch)).await?;
+    match open_pull_request(place).await {
+        Ok(found) => Ok(found),
+        Err(error) => {
+            tracing::warn!(%error, "the pull requests could not be read after a push");
+            Ok(None)
+        }
+    }
 }
 
 /// `push_branch` (5.2): `push(place, force)`, whose error is returned, and
@@ -737,14 +769,40 @@ pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::Pul
 ///    on GitHub all the same, and the next round of the `git:` stream shows
 ///    it; an error would make the owner make a second one.
 pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draft: bool) -> Result<pb::PullRequest, EngineError> {
+    create(place, None, title, body, draft).await
+}
+
+/// `create_pull_request` of one commit (CONTRACTS-30.md 5.2, "What the yes
+/// is for", card E3010): the count of step 2 is of `<base>..<commit>`, and
+/// step 3 is the push of that commit (`push_commit`'s), not of the branch
+/// as it is by then. For Chief's `open_pull_request`, after the owner's yes.
+pub async fn create_pull_request_at(
+    place: Place<'_>,
+    commit: &str,
+    title: &str,
+    body: &str,
+    draft: bool,
+) -> Result<pb::PullRequest, EngineError> {
+    create(place, Some(commit), title, body, draft).await
+}
+
+/// `create_pull_request`, of `commit` when one is given, else of the branch.
+async fn create(place: Place<'_>, commit: Option<&str>, title: &str, body: &str, draft: bool) -> Result<pb::PullRequest, EngineError> {
     check_title(title)?;
     check_body(body)?;
 
-    if commit_count(place).await? == 0 {
+    let tip = match commit {
+        Some(commit) => commit.to_string(),
+        None => format!("refs/heads/{}", place.branch),
+    };
+    if commit_count(place, &tip).await? == 0 {
         return Err(refused(NO_COMMIT));
     }
 
-    push(place, false).await?;
+    match commit {
+        Some(commit) => run_push(place, &commit_push_args(commit, place.branch)).await?,
+        None => push(place, false).await?,
+    }
 
     if let Some(found) = open_pull_request(place).await? {
         return Ok(pb::PullRequest { existed: true, ..found });
@@ -816,16 +874,17 @@ pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draf
     }
 }
 
-/// The commits of `refs/heads/<branch>` that the base does not have (5.3
-/// rule 1, decision 18). The range is `<base>..refs/heads/<branch>`, where
-/// `<base>` is `origin/<base_branch>` and the local `<base_branch>` when
-/// origin has no such ref. A count of 0, no base at all, and an output that
-/// is no number are `FAILED_PRECONDITION` with `NO_COMMIT`; a run that did
-/// not start or did not end is `TOOL_FAILED` with `PUSH_FAILED`.
-async fn commit_count(place: Place<'_>) -> Result<u64, EngineError> {
+/// The commits of `tip` (`refs/heads/<branch>`, or the commit of a yes)
+/// that the base does not have (5.3 rule 1, decision 18). The range is
+/// `<base>..<tip>`, where `<base>` is `origin/<base_branch>` and the local
+/// `<base_branch>` when origin has no such ref. A count of 0, no base at
+/// all, and an output that is no number are `FAILED_PRECONDITION` with
+/// `NO_COMMIT`; a run that did not start or did not end is `TOOL_FAILED`
+/// with `PUSH_FAILED`.
+async fn commit_count(place: Place<'_>, tip: &str) -> Result<u64, EngineError> {
     let ranges = [
-        format!("origin/{}..refs/heads/{}", place.base_branch, place.branch),
-        format!("{}..refs/heads/{}", place.base_branch, place.branch),
+        format!("origin/{}..{tip}", place.base_branch),
+        format!("{}..{tip}", place.base_branch),
     ];
     for range in &ranges {
         let outcome = run(
@@ -1435,6 +1494,20 @@ mod tests {
             !forced
                 .windows(2)
                 .any(|pair| pair[0].starts_with("--force-with-lease=") && pair[1] == "caracas")
+        );
+    }
+
+    /// Card E3010 (CONTRACTS-30.md 5.2): the push of one commit names the
+    /// commit and the whole ref of the branch, and nothing that forces.
+    #[test]
+    fn e3010_the_push_of_one_commit_is_that_commit_to_the_branch() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let args = commit_push_args(sha, "marc/caracas");
+        assert_eq!(args, ["push", "--porcelain", "origin", &format!("{sha}:refs/heads/marc/caracas")]);
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.starts_with("--force") || arg == "--no-verify" || arg == "-u")
         );
     }
 

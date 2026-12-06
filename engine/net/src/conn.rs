@@ -384,11 +384,29 @@ async fn run<R: CarrierRx>(
             "the client has another build"
         );
     }
-    tracing::info!(peer, device = device_id, session = hello.session_id, version, "connection ready");
+    // CONTRACTS-30.md 4.3: a caller of the local socket names the process at
+    // its other end. One with none would look like a caller that the engine
+    // makes itself, which the tool hub trusts: it is not served.
+    let peer_pid = match via {
+        Via::Local => match rx.peer() {
+            Some(peer) => Some(peer),
+            None => return Ok("the process at the other end of the local socket is not known"),
+        },
+        Via::Tailnet => None,
+    };
+    tracing::info!(
+        peer,
+        device = device_id,
+        session = hello.session_id,
+        version,
+        ?peer_pid,
+        "connection ready"
+    );
     let caller = Caller {
         device_id,
         local: via == Via::Local,
         connection: NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed),
+        peer_pid,
     };
     // The command loop ends at once when it is gone, and then nothing waits.
     let _ = caller_tx.send((caller.clone(), version));

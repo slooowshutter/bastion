@@ -2,9 +2,10 @@
 //! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14, of
 //! CONTRACTS-5.md section 20, of CONTRACTS-4.md section 16, of
 //! CONTRACTS-7.md section 14, of CONTRACTS-8.md section 12, of
-//! CONTRACTS-9.md section 5, of CONTRACTS-10.md section 1 and of
-//! CONTRACTS-13.md section 1. Code never writes one of these numbers a
-//! second time. The Swift copy is `Limits.swift` in BastionKit.
+//! CONTRACTS-9.md section 5, of CONTRACTS-10.md section 1, of
+//! CONTRACTS-13.md section 1 and of CONTRACTS-30.md 2.5. Code never writes
+//! one of these numbers a second time. The Swift copy is `Limits.swift` in
+//! BastionKit.
 
 use std::time::Duration;
 
@@ -1604,3 +1605,102 @@ pub const PHONE_QUERY_DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Longest time limit of a `phone` tool call.
 pub const PHONE_QUERY_MAX_TIMEOUT: Duration = Duration::from_secs(120);
+
+// ------------------------- part 30, Chief (CONTRACTS-30.md 2.5)
+
+/// A held action of Chief runs this long after Chief asked for it, unless
+/// the owner undoes it (5.2 step 2). The Swift copy is `chiefUndoWait`.
+pub const CHIEF_UNDO_WAIT: Duration = Duration::from_secs(5);
+
+/// The most bytes of the text of an action: a message, or a first prompt.
+pub const CHIEF_TEXT_MAX_BYTES: usize = 32_768;
+
+/// The most bytes of the answer of a tool of Chief, cut at a character
+/// border with "… cut" on its own last line (section 5).
+pub const CHIEF_READ_MAX_BYTES: usize = 49_152;
+
+/// The turns that `read_chat` answers when Chief names no count (5.1).
+pub const CHIEF_READ_TURNS: usize = 10;
+
+/// The most turns that `read_chat` answers.
+pub const CHIEF_READ_TURNS_MAX: usize = 50;
+
+/// The most items of Chief that wait for the owner (section 7 rule 4).
+pub const CHIEF_ITEMS_OPEN_MAX: usize = 100;
+
+/// The most drafts that wait for the owner's Send (5.2 step 8).
+pub const CHIEF_DRAFTS_MAX: usize = 50;
+
+/// Lines of a wake that come this close to each other go in one wake
+/// (section 6).
+pub const CHIEF_WAKE_QUIET: Duration = Duration::from_secs(3);
+
+/// The most bytes of the last answer of a chat in a wake and in
+/// `read_workspace`.
+pub const CHIEF_WAKE_ANSWER_BYTES: usize = 4_000;
+
+/// The most lines that wait for one thread: the oldest are dropped, with a
+/// first line that counts them (section 6).
+pub const CHIEF_WAKE_LINES_MAX: usize = 50;
+
+/// After this many messages of Chief that ran in one workspace with no
+/// prompt of the owner there, `send` is refused (section 3 rule 7).
+pub const CHIEF_STEER_SENDS_MAX: usize = 30;
+
+/// The most choices of one `ask_owner` (section 7).
+pub const CHIEF_CHOICES_MAX: usize = 6;
+
+/// The voice agent's `ask_chief` waits this long for the end of the turn
+/// (section 9).
+pub const CHIEF_ASK_WAIT: Duration = Duration::from_secs(60);
+
+/// A question of an agent that Chief may answer and that still waits this
+/// long after it was asked notifies the phone as any question does: Chief
+/// is stuck, at a limit, or gone (section 7 rule 6).
+pub const CHIEF_QUESTION_WAIT: Duration = Duration::from_secs(600);
+
+/// The most bytes of Chief's answer that `ask_chief` gives the voice agent.
+pub const CHIEF_ASK_ANSWER_BYTES: usize = 1_500;
+
+/// The most bytes of the owner's own lines of a talk that a message of
+/// `ask_chief` holds, the newest kept (2.1, section 9).
+pub const CHIEF_VOICE_WORDS_BYTES: usize = 4_000;
+
+/// The most lanes of a plan (8.3 rule 1).
+pub const PLAN_LANES_MAX: usize = 12;
+
+/// The most tasks of a plan.
+pub const PLAN_TASKS_MAX: usize = 40;
+
+/// The most tasks of a lane that is a queue.
+pub const PLAN_QUEUE_TASKS_MAX: usize = 8;
+
+/// The lanes of all plans of the host that run at once (8.5).
+pub const PLAN_LANES_AT_ONCE: usize = 3;
+
+/// The rounds of a review step with no "merge" before its lane fails (8.6).
+pub const PLAN_REVIEW_ROUNDS: u32 = 3;
+
+/// A lane waits while its account is at or past this much of its week, in
+/// percent (8.5).
+pub const PLAN_WEEK_FULL_PERCENT: u32 = 97;
+
+/// The most plans that `list_plans` answers, newest first.
+pub const PLANS_LIST_MAX: usize = 50;
+
+/// A lane that waits for the weekly limit of its account is stepped again
+/// after this, even with no event (8.5).
+pub const PLAN_RECHECK: Duration = Duration::from_secs(10 * 60);
+
+/// The most entries that one read of the check of a review takes outside a
+/// checkpoint: the untracked files above `CHECKPOINT_FILE_MAX_BYTES`, and
+/// the files and folders under the folders that git does not go into (8.6
+/// rule 6). Past it, the lane fails closed.
+pub const PLAN_REVIEW_UNSEEN_MAX: usize = 20_000;
+
+/// The most bytes that one read of the check of a review hashes outside a
+/// checkpoint (2 GiB, 8.6 rule 6). Past it, the lane fails closed.
+pub const PLAN_REVIEW_UNSEEN_BYTES_MAX: u64 = 2 * 1024 * 1024 * 1024;
+
+/// The most bytes of an encoded plan (256 KiB).
+pub const PLAN_BYTES_MAX: usize = 262_144;

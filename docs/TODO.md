@@ -33,6 +33,8 @@ Ranked by the planning chat on 21 Nov and again on 24 Nov, with 54 to 68 added. 
 | 2 | 18 small settings that Conductor has, for example auto-archive: the owner archived 1,210 of his 1,262 workspaces by hand | Small each |
 | 13 | The database has had 7 migrations since 13.4 was written, and none can be undone. Its rules apply from the next migration on | Small now, larger with each migration |
 
+**Built on 2 to 5 Dec (part 30, `CONTRACTS-30.md`, the owner's go in note cb-1).** 5 (Chief: the threads on the Mac and the iPhone, its read and act tools, the hold of 5 s and the drafts, the four yeses, the wakes, "Needs you" items), 97 (the three levels, enforced by the engine) and 93 (plans: the split, the check, the graph, one yes for each version, the engine runs it). Not in part 30: the board, the live page, proof of work, point and tell, hidden scenarios and the factory numbers of 5.2 and 5.3, and the workspace agent of 99. Branch `buffalo/echief-implementation`, not merged.
+
 **Built on 25 Nov (part 17, `CONTRACTS-17.md`, the owner's go in notes du-1 to du-5).** 34 (the Setup terminal shows each step), 35 (the stage, who it waits on, what is left before merge, engine only), 30 ("Needs you" with To test and To do, engine only, no Chief), and the parts of 18 that the owner named: the machine's own GitHub login, the machine inside "Add a project", "Create first workspace", "New workspace" in an empty project, "Connect again". 23 is built in another workspace (`tashkent`). 20 (the Conductor import) is dropped by the owner; auto-archive of 2 is dropped ("I wanna archive myself").
 
 **Sections that say the same thing.** Each group could become one section: 36, 37 and 67 · 30, 35 and 44 · 5 and 68 · 29, 38, 43 and 63 · 17, 42 and 48 · 47, 49 and 52 · 45, 59 and 60 · 15.12, 54 and 55 · 40 and 65 · 56 and 62.
@@ -9900,7 +9902,7 @@ Shapes the owner uses often can later be kept by name: "Small fixes" (one queue,
 
 ### 93.13 Status
 
-Idea only. Not started. Not in PLAN.md. It needs Chief (5), which is not built. 93 points at 5, 5.2, 5.3, 5.5, 7.2, 7.4, 19, 19.4, 30, 30.4, 35, 36, 37, 73, 74.3 and 82.2, at 88 and 89 (PR #111, not merged yet), and at CONTRACTS-11.md. One sentence in 19.4 and one in 74.3 point at 93.
+Built on 2 to 5 Dec in part 30 (`CONTRACTS-30.md` section 8), on the branch `buffalo/echief-implementation`, not merged. Left out: dragging tasks between lanes by hand, a "Tests" step of the engine, plans kept by name (93.9). Before part 30 this read: idea only. It needs Chief (5), which is not built. 93 points at 5, 5.2, 5.3, 5.5, 7.2, 7.4, 19, 19.4, 30, 30.4, 35, 36, 37, 73, 74.3 and 82.2, at 88 and 89 (PR #111, not merged yet), and at CONTRACTS-11.md. One sentence in 19.4 and one in 74.3 point at 93.
 
 Sources: [Claude Code docs: agent teams](https://code.claude.com/docs/en/agent-teams); [Claude Code `/batch`, a third-party guide](https://readysolutions.ai/blog/2026-05-04-claude-code-batch-when-to-use/); [Cognition: Devin can now manage Devins](https://cognition.ai/blog/devin-can-now-manage-devins); [Cursor docs: subagents](https://cursor.com/docs/agent/subagents); [Cursor Projects review: the coordinator agent](https://www.eesel.ai/blog/cursor-projects-review); [Cursor forum: the next batch waits for the whole previous batch](https://forum.cursor.com/t/parallel-subagents-next-batch-waits-for-entire-previous-batch-to-finish/152681); [GitHub: how to orchestrate agents using mission control](https://github.blog/ai-and-ml/github-copilot/how-to-orchestrate-agents-using-mission-control/); [GitHub: introducing Agent HQ](https://github.blog/news-insights/company-news/welcome-home-agents/).
 
@@ -10188,7 +10190,7 @@ None of these is decided.
 
 ### 97.8 Status
 
-Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), so nothing here can be built before it.
+Built on 2 to 5 Dec in part 30 (`CONTRACTS-30.md` section 3), with all three levels, on the branch `buffalo/echief-implementation`, not merged. Left out: a default level for each project (97.7 question 2) and a budget in money or tokens (question 4); the budget is a count of 30 messages with no word of the owner.
 
 ## 99. Three levels of agent: the agent of a chat, the agent of a workspace, and Chief over everything, and talking to just one workspace (23 Nov)
 
@@ -10286,7 +10288,7 @@ None of these is decided.
 
 ### 99.8 Status
 
-Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), so nothing here can be built before it.
+Idea only. Not started. Not in PLAN.md. Chief is built (part 30, 5 Dec, not merged); the workspace agent is not part of it.
 
 ## 100. See how the app works, at your own level: the stack and the architecture explained in pictures and animations, not in a chat, in a file the owner comments on (21 Nov, hyper important)
 

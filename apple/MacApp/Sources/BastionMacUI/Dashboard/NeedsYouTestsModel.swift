@@ -15,6 +15,13 @@ import BastionKit
 // the host already took it from its list; then it goes to "Done today" and
 // the next one comes in front. An error puts the card back, with the error,
 // waiting its delay again. Everything is keyed by host, workspace and item.
+//
+// Card A3003 (CONTRACTS-30.md 10.4). Chief's open items come first, and their
+// answers (`answer_chief_item`) keep the same rules, keyed by host and item:
+// armed after the delay, sent once, pinned with "Sending…" until the host
+// answers. An item that the host answered elsewhere (the phone) leaves the
+// list at once; an answer of ours that was on its way to it is dropped, with
+// no error: the host refused it only because it was answered already.
 
 /// What the page reads of the app, and what its buttons do there: the app's (`app`), the fixture's
 /// (A1712Fixture.swift), or a test's.
@@ -35,6 +42,8 @@ struct NeedsYouWorkSource {
     var startDevServer: @MainActor (_ hostID: String, _ workspaceID: String) async -> String? = { _, _ in nil }
     /// Shows a workspace that has no chat, as a click in the list of workspaces does.
     var openWorkspace: @MainActor (_ hostID: String, _ workspaceID: String) -> Void = { _, _ in }
+    /// Card A3003. Shows a plan of a host on the Dashboard's page "Plans" (`ChiefActions.showPlan`).
+    var openPlan: @MainActor (_ hostID: String, _ planID: String) -> Void = { _, _ in }
     /// "Update…" of a machine: "Add a machine", which updates Bastion there (CONTRACTS-17.md 2.4).
     var update: @MainActor (_ hostID: String) -> Void = { _ in }
     /// Calls `changed` after each change of the app from now on.
@@ -83,13 +92,15 @@ extension NeedsYouWorkSource {
             follow: { [weak app] changed in app?.followChanges(changed) })
     }
 
-    /// A command on a connection: nil once the host answered `done`; else its error, or the connection's.
+    /// A command on a connection: nil once the host answered `done` (card A3003: `answer_chief_item` answers with the
+    /// item); else its error, or the connection's.
     @MainActor
     static func run(_ command: BNCommand.OneOf_Body, on connection: Connection?) async -> String? {
         guard let connection else { return "no connection to this host" }
         do {
             switch try await connection.run(command).result {
             case .done?: return nil
+            case .chiefItem? where Self.isChief(command): return nil
             case .error(let error)?: return error.message
             default: return "the host answered with a result of another kind"
             }
@@ -127,6 +138,12 @@ extension NeedsYouWorkSource {
         }
     }
 
+    /// Card A3003. True for the answer to an item of Chief.
+    static func isChief(_ command: BNCommand.OneOf_Body) -> Bool {
+        if case .answerChiefItem = command { return true }
+        return false
+    }
+
     /// "http://localhost:<port><path>", the path's spaces and other such characters escaped.
     static func address(port: UInt16, path: String) -> URL? {
         let base = "http://localhost:\(port)"
@@ -134,17 +151,20 @@ extension NeedsYouWorkSource {
     }
 }
 
-/// One line of the list: an agent stopped on the owner (card A959), a test item, or a to-do.
+/// One line of the list: an item of Chief (card A3003), an agent stopped on the owner (card A959), a test item, or a
+/// to-do.
 enum NeedsYouEntry: Equatable, Identifiable {
     case agent(NeedsYouItem)
     case test(NeedsYouTest)
     case todo(NeedsYouToDo)
+    case chief(NeedsYouChief)
 
     var id: String {
         switch self {
         case .agent(let item): item.id
         case .test(let test): test.id
         case .todo(let todo): todo.id
+        case .chief(let item): item.id
         }
     }
 
@@ -153,14 +173,17 @@ enum NeedsYouEntry: Equatable, Identifiable {
         case .agent(let item): item.title
         case .test(let test): test.title
         case .todo(let todo): todo.title
+        case .chief(let item): item.title
         }
     }
 
-    /// Every line, in the owner's order (the web's): what stops an agent (those that ask, then those that failed,
-    /// each the longest wait first), then To test (the oldest first), then To do.
+    /// Every line, in the owner's order: Chief's items first, the oldest first (card A3003); then, as the web's, what
+    /// stops an agent (those that ask, then those that failed, each the longest wait first), then To test (the oldest
+    /// first), then To do.
     @MainActor
     static func all(model: DashboardModel, work: NeedsYouWork) -> [NeedsYouEntry] {
-        model.needsYouItems.map(NeedsYouEntry.agent) + work.tests.map(NeedsYouEntry.test) + work.todos.map(NeedsYouEntry.todo)
+        work.chief.map(NeedsYouEntry.chief) + model.needsYouItems.map(NeedsYouEntry.agent) + work.tests.map(NeedsYouEntry.test)
+            + work.todos.map(NeedsYouEntry.todo)
     }
 
     /// The line after `id`, else the one before: what comes in front once `id` leaves.
@@ -208,6 +231,10 @@ final class NeedsYouWork: ObservableObject {
     /// The note of each test whose "Does not work" is open, by key: kept here, so a card drawn anew (the tab crossed
     /// 820 wide) keeps what the owner typed.
     @Published var notes: [String: String] = [:]
+    /// Card A3003. Chief's items answered from here and taken by the host: they stay out of the list, also while the
+    /// host still lists them (its event may come after its answer), until it does not list them any more. An item is
+    /// answered once (CONTRACTS-30.md 7 rule 1), so it never comes back.
+    private var answeredChief: Set<String> = []
     /// A test answered and taken by the host, with its workspace and the `updated_ms` of that workspace's progress
     /// then: it stays out of the list until a newer progress of that workspace says what became of it (the host may
     /// answer `done` before its new progress comes, CONTRACTS-17.md 6.2 `PROGRESS_EVERY`).
@@ -235,6 +262,20 @@ final class NeedsYouWork: ObservableObject {
         }
         return tests
     }
+
+    /// Card A3003. Chief's items the list shows: the hosts' open ones, the oldest first, and an answer on its way kept
+    /// in its place, also once the host took it from its list.
+    var chief: [NeedsYouChief] {
+        var items = state.chief
+        for sent in sending.values.sorted(by: { $0.place < $1.place }) {
+            guard case .chief(let item) = sent.entry, !items.contains(where: { $0.id == item.id }) else { continue }
+            items.insert(item, at: min(sent.place, items.count))
+        }
+        return items
+    }
+
+    /// Card A3003. What the list holds beyond the agents: Chief's items, the tests and the to-dos.
+    var count: Int { chief.count + tests.count + todos.count }
 
     /// The to-dos the list shows, with one on its way kept in its place as well.
     var todos: [NeedsYouToDo] {
@@ -277,6 +318,8 @@ final class NeedsYouWork: ObservableObject {
         var next = NeedsYouWorkState.make(hosts: source.hosts(), machines: source.machines(), ports: source.ports)
         answered = answered.filter { _, mark in next.progress[mark.workspace]?.updatedMs == mark.updatedMs }
         next.tests.removeAll { answered[$0.id] != nil }
+        answeredChief = answeredChief.filter { key in next.chief.contains { $0.id == key } }
+        next.chief.removeAll { answeredChief.contains($0.id) }
         let now = model.map { UInt64(max(0, $0.clock().timeIntervalSince1970 * 1000)) } ?? 0
         let open = Set(next.tests.map(\.id))
         firstSeen = firstSeen.filter { open.contains($0.key) || sending[$0.key] != nil }
@@ -317,6 +360,37 @@ final class NeedsYouWork: ObservableObject {
         command.answer = answer
         if answer == .doesNotWork { command.note = Self.cut(words, toBytes: Limits.testNoteMaxBytes) }
         send(.test(live), how: Self.how(answer, note: words), to: live.hostID, .answerTestItem(command))
+        return true
+    }
+
+    /// Card A3003. An answer to the item of Chief drawn in front as `drawn`: `choiceID` (empty: the note alone) and
+    /// `note`. It goes only once the card has been in front for the delay, in view and uncovered, with the note that
+    /// its answer needs, and only if the host, read again now, lists that very item, open, with the same words. True:
+    /// it was sent.
+    @discardableResult
+    func answer(_ drawn: NeedsYouChief, choiceID: String, note: String = "") -> Bool {
+        let key = drawn.id
+        guard let model, sending[key] == nil else { return false }
+        guard model.needsYouArmed(key, card: .chief(drawn.card)) else {
+            refuse(key, Self.notYet)
+            return false
+        }
+        let words = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if NeedsYouChiefWords.needsNote(drawn.item, choiceID: choiceID), words.isEmpty {
+            refuse(key, NeedsYouChiefWords.noNote(drawn.item))
+            return false
+        }
+        read()
+        guard let live = state.chief.first(where: { $0.id == key }), live.card == drawn.card else {
+            refuse(key, Self.changed)
+            model.objectWillChange.send()
+            return false
+        }
+        var command = BNAnswerChiefItem()
+        command.itemID = live.item.itemID
+        command.choiceID = choiceID
+        command.note = words
+        send(.chief(live), how: NeedsYouChiefWords.how(live.item, choiceID: choiceID, note: words), to: live.hostID, .answerChiefItem(command))
         return true
     }
 
@@ -377,18 +451,30 @@ final class NeedsYouWork: ObservableObject {
     /// an error puts its card back with the error, waiting its delay again. The reply of an older send is dropped.
     private func finish(_ key: String, tag: Int, error: String?) {
         guard let sent = sending[key], sent.tag == tag, let model else { return }
+        let next = NeedsYouEntry.next(after: key, in: NeedsYouEntry.all(model: model, work: self))
         if let error {
             sending[key] = nil
+            // Card A3003: an item of Chief that the host no longer lists was answered elsewhere: the host refused this
+            // answer for that alone. It is dropped, and the item is gone.
+            if case .chief = sent.entry {
+                read()
+                if !state.chief.contains(where: { $0.id == key }) {
+                    notes[key] = nil
+                    if model.needsYou.picked == key { model.needsYou.picked = next }
+                    model.objectWillChange.send()
+                    return
+                }
+            }
             failed[key] = error
             model.restartNeedsYouDelays()
         } else {
-            let next = NeedsYouEntry.next(after: key, in: NeedsYouEntry.all(model: model, work: self))
             sending[key] = nil
             notes[key] = nil
             if case .test(let test) = sent.entry {
                 let workspace = NeedsYouStageRow.key(test.hostID, test.workspaceID)
                 answered[key] = (workspace, state.progress[workspace]?.updatedMs ?? 0)
             }
+            if case .chief = sent.entry { answeredChief.insert(key) }
             // One line for each answer: an item answered twice today ("Does not work", then "Works") has two.
             done.insert(NeedsYouDone(id: "\(key)#\(sent.tag)", title: sent.entry.title, how: sent.how, at: sent.at), at: 0)
             if model.needsYou.picked == key { model.needsYou.picked = next }
@@ -410,6 +496,7 @@ final class NeedsYouWork: ObservableObject {
         switch entry {
         case .test(let test): tests.firstIndex { $0.id == test.id } ?? tests.count
         case .todo(let todo): todos.firstIndex { $0.id == todo.id } ?? todos.count
+        case .chief(let item): chief.firstIndex { $0.id == item.id } ?? chief.count
         case .agent: 0
         }
     }
@@ -475,11 +562,25 @@ final class NeedsYouWork: ObservableObject {
         }
     }
 
+    /// Card A3003. Opens the PR of an item of Chief in the browser. Card A3012: only an address that
+    /// `ChiefLinks` takes (https, a host, no user); any other opens nothing.
+    func openAddress(_ address: String) {
+        guard let link = ChiefLinks.pullRequest(address) else { return }
+        source.openAddress(link.url)
+    }
+
+    /// Card A3003. Shows the plan of a test of Chief on the page "Plans".
+    func openPlan(_ chief: NeedsYouChief) {
+        guard !chief.item.planID.isEmpty else { return }
+        source.openPlan(chief.hostID, chief.item.planID)
+    }
+
     /// Opens a workspace: its first chat, as a click on its agent does; else the workspace alone.
     func openWorkspace(_ hostID: String, _ workspaceID: String) {
         if let model, let lead = model.state.leads.first(where: { $0.hostID == hostID && $0.workspaceID == workspaceID }) {
             model.openChat(lead)
         } else {
+            model?.leaveHome()
             source.openWorkspace(hostID, workspaceID)
         }
     }
@@ -510,11 +611,18 @@ final class NeedsYouWork: ObservableObject {
         let owner = NSApplication.shared.windows.lazy.compactMap { $0.windowController as? DockWindowController }.first { $0.dashboard?.model === model }
         guard let work = owner?.work else { return nil }
         let store: NeedsYouWork
+        // Card A3003. A plan opens through the window, as `ChiefActions.showPlan` asks it.
+        let openPlan: @MainActor (String, String) -> Void = { [weak owner] _, planID in owner?.showPlan(ChiefPlanSender(planID: planID)) }
         if let app = model.registeredApp(), app.work === work {
-            store = NeedsYouWork(model: model, source: .app(app))
-        } else if model.isFixture {
-            store = NeedsYouWork(model: model, source: A1712Fixture.source(work: work))
+            var source = NeedsYouWorkSource.app(app)
+            source.openPlan = openPlan
+            store = NeedsYouWork(model: model, source: source)
+        } else if model.isFixture, let owner {
+            var source = NeedsYouChiefSample.source(A1712Fixture.source(work: work), window: owner)
+            source.openPlan = openPlan
+            store = NeedsYouWork(model: model, source: source)
             A1712Fixture.show(A1712Fixture.choice(), in: store, model: model)
+            NeedsYouChiefSample.show(A1712Fixture.choice(), in: store, model: model)
         } else {
             return nil
         }
@@ -525,10 +633,9 @@ final class NeedsYouWork: ObservableObject {
 
 extension DashboardModel {
     /// Card A1712. The count of the "Needs you" page (CONTRACTS-17.md 10.4): the agents that need you, as the status
-    /// bar counts them, with the test items and the to-dos.
+    /// bar counts them, with the test items and the to-dos; card A3003: and Chief's items.
     var needsYouPageCount: Int {
-        let work = NeedsYouWork.of(self)
-        return waitingCount + (work?.tests.count ?? 0) + (work?.todos.count ?? 0)
+        waitingCount + (NeedsYouWork.of(self)?.count ?? 0)
     }
 
     /// Card A1712. The line in front: the one pinned there (picked, or drawn in front first), else the first.

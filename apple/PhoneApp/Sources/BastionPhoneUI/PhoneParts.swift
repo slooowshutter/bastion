@@ -479,6 +479,15 @@ struct ChatValues: Equatable, Sendable {
     /// nothing and says so. A stop that waited for the connection would end
     /// whatever turn runs when it comes back, maybe one started on the Mac.
     var connected = true
+    /// Part 30 (CONTRACTS-30.md 11.1 rule 1). The chat is a thread of Chief:
+    /// the head says "Chief" with its mark, with no branch, no terminal
+    /// button and no level chip, and a prompt of Bastion is a wake.
+    var thread = false
+    /// Part 30 (11.1 rule 5). The level of the workspace, for the chip of the
+    /// head; nil: no chip (Chief's own workspace, a plain folder).
+    var level: BNWorkspaceLevel? = nil
+    /// Part 30 (11.1 rule 3). The strip above the message box.
+    var strip: [ChiefStripRow] = []
 
     /// The sample of card A701, as the pictures show it.
     static let sample = ChatValues(
@@ -531,6 +540,14 @@ struct ChatActions: Sendable {
     var dictationHost: @MainActor @Sendable () -> Connection? = { nil }
     /// A talk runs: the mic of the composer is off (one mic, 4.3).
     var talking: @MainActor @Sendable () -> Bool = { false }
+    /// Part 30. Undo, Send or Drop of a row of the strip
+    /// (`decide_chief_action`); `text`, for Send: the owner's text in place
+    /// of Chief's. Throws a `PhoneCreateError`: the row says why.
+    var decide: @MainActor @Sendable (_ actionID: String, _ decision: BNChiefDecisionKind, _ text: String?) async throws -> Void = { _, _, _ in }
+    /// Part 30. A pick of the level sheet (`set_workspace_level`). Throws a `PhoneCreateError`.
+    var setLevel: @MainActor @Sendable (BNWorkspaceLevel) async throws -> Void = { _ in }
+    /// Part 30. Open of a plan's row: the plan over the Chief tab (11.2).
+    var openPlan: @MainActor @Sendable (_ planID: String) -> Void = { _ in }
 
     /// Actions that do nothing: the pictures.
     static let none = ChatActions(

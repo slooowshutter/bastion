@@ -14,6 +14,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 
+use bastion_term::procinfo;
+use bastion_term::pty::ProcessIdentity;
+
 use crate::carrier::{CarrierError, CarrierRx, CarrierTx};
 
 /// The receiving half of a local socket.
@@ -22,6 +25,10 @@ pub struct LocalRx {
     /// Bytes read from the socket but not yet taken as a whole record. It
     /// lives across `recv` calls, so a dropped `recv` loses nothing.
     buf: BytesMut,
+    /// The process at the other end, for a connection that `accept` took
+    /// (CONTRACTS-30.md 4.3). `None` on the side that connected, and when
+    /// the system did not tell.
+    peer: Option<ProcessIdentity>,
 }
 
 /// The sending half of a local socket.
@@ -38,12 +45,42 @@ pub fn split(stream: UnixStream) -> (LocalRx, LocalTx) {
         LocalRx {
             stream: read,
             buf: BytesMut::new(),
+            peer: None,
         },
         LocalTx {
             stream: write,
             closed: false,
         },
     )
+}
+
+/// The process at the other end of `stream`, as the system knows it from
+/// the `connect`: `LOCAL_PEEREPID` on macOS, `SO_PEERCRED` on Linux, both
+/// through tokio (`UnixStream::peer_cred`), with its start time read now,
+/// while it still connects: a pid that a later process takes is then not
+/// it. `None`, with the cause in the log, when the system does not tell
+/// (the peer already closed, on macOS) or the process is gone.
+fn peer_of(stream: &UnixStream) -> Option<ProcessIdentity> {
+    match stream.peer_cred() {
+        Ok(credentials) => match credentials.pid().and_then(|pid| u32::try_from(pid).ok()) {
+            // A read of the kernel's table of processes, no disk.
+            Some(pid) => match procinfo::start_time(pid) {
+                Ok(start_time) => Some(ProcessIdentity { pid, start_time }),
+                Err(error) => {
+                    tracing::warn!(%error, pid, "the process at the other end of a connection of the local socket is gone");
+                    None
+                }
+            },
+            None => {
+                tracing::warn!("the system gave no process for a connection of the local socket");
+                None
+            }
+        },
+        Err(error) => {
+            tracing::warn!(%error, "the process at the other end of a connection of the local socket is not known");
+            None
+        }
+    }
 }
 
 impl CarrierRx for LocalRx {
@@ -77,6 +114,11 @@ impl CarrierRx for LocalRx {
                 )));
             }
         }
+    }
+
+    /// The process at the other end of a connection that `accept` took.
+    fn peer(&self) -> Option<ProcessIdentity> {
+        self.peer
     }
 }
 
@@ -174,10 +216,14 @@ impl LocalListener {
         })
     }
 
-    /// Waits for the next connection.
+    /// Waits for the next connection. Its receiving half knows the process
+    /// at the other end (`CarrierRx::peer_pid`), read here, before any frame.
     pub async fn accept(&self) -> io::Result<(LocalRx, LocalTx)> {
         let (stream, _address) = self.listener.accept().await?;
-        Ok(split(stream))
+        let peer = peer_of(&stream);
+        let (mut rx, tx) = split(stream);
+        rx.peer = peer;
+        Ok((rx, tx))
     }
 }
 

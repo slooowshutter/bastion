@@ -518,6 +518,9 @@ impl Drop for StartGuard {
 struct Again {
     prompt_id: String,
     blocks: Vec<pb::PromptBlock>,
+    /// Who wrote the prompt of the turn that ended at the limit, when its
+    /// blocks are sent again (CONTRACTS-30.md 2.1). `bastion` for `Continue.`.
+    author: String,
 }
 
 struct Queued {
@@ -1390,6 +1393,15 @@ impl Engine {
             .collect()
     }
 
+    /// The agent process that the engine started last for the chat, while
+    /// it has its slot: its pid and its start time as read at its start
+    /// (CONTRACTS-30.md 4.3). It may have ended since: the caller compares
+    /// the start time.
+    pub(crate) fn agent_process(&self, chat_id: &str) -> Option<ProcessIdentity> {
+        let processes = self.chats().processes.lock().ok()?;
+        processes.get(chat_id).map(|(_, agent)| *agent)
+    }
+
     fn free_slot(&self, chat_id: &str) {
         if let Ok(mut slots) = self.chats().slots.lock() {
             slots.remove(chat_id);
@@ -1509,6 +1521,7 @@ impl Engine {
         let mut builtins = None;
         let mut approval = false;
         let mut listed = false;
+        let mut questions = Vec::new();
         let mut stored = Vec::new();
         for mut event in events {
             st.follow_retry(&event);
@@ -1536,6 +1549,12 @@ impl Engine {
                 }
                 Some(EventBody::ApprovalRequested(requested)) => {
                     approval = true;
+                    // Part 30 (CONTRACTS-30.md section 6): a question of
+                    // the agent, never a permission. Its event goes out
+                    // below, once the question is kept.
+                    if crate::chief::is_question(st.decoder.kind(), &requested.tool_name) {
+                        questions.push(requested.request_id.clone());
+                    }
                     // The answer of Codex and of ACP needs the JSON `id` of
                     // the request of the agent (CONTRACTS-5.md 4.4 rule 4).
                     let request = match source {
@@ -1595,6 +1614,16 @@ impl Engine {
             // Outside a turn the rows of a record are written at once: a
             // limit frame can come after the `result`.
             self.store_usage(st, &st.agent_version, &stored);
+        }
+        // After the loop: `pending` holds each question, and its event is
+        // on the stream of the chat and among the events of the turn, so a
+        // listener finds it there the moment the event of Chief arrives.
+        for request_id in questions {
+            self.chief_event(crate::chief::ChiefEvent::QuestionAsked {
+                chat_id: chat.chat_id.clone(),
+                workspace_id: chat.workspace_id.clone(),
+                request_id,
+            });
         }
         Ok(Recorded {
             at,
@@ -1685,6 +1714,11 @@ impl Engine {
         ));
         // CONTRACTS-3.md 18.6 rule 1: Claude says when it holds no line.
         env.push(("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS".to_string(), "1".to_string()));
+        // Part 30 (CONTRACTS-30.md 4.3): a thread reads nothing of its folder.
+        let thread_flags = self
+            .thread_spec(&project, Some(Family::Claude))
+            .map(|thread| thread.args)
+            .unwrap_or_default();
         Ok(Spec {
             program: vec![program],
             cwd: workspace_folder(self.paths(), &project, &workspace),
@@ -1692,9 +1726,11 @@ impl Engine {
             config_dir: config_dir(&self.inner.options.home, &st.row.account),
             model: st.row.model.clone(),
             effort: st.row.effort.clone(),
-            system_append: start_instruction(&project, &workspace),
+            // Part 30 (CONTRACTS-30.md 4.3 rule 1): Chief's prompt for a thread.
+            system_append: self.instruction_of(&project, &workspace, Some(Family::Claude)),
             mcp_config: hub::mcp_config(&hub_tool(), self.paths().root(), &st.row.chat_id),
             allowed_tools: hub::allowed_tools(),
+            thread_flags,
             resume: st.row.native_session_id.clone(),
             disallowed_tools: tools.disallowed.clone(),
             agents_json: tools.agents_json.clone(),
@@ -2381,6 +2417,8 @@ impl Engine {
             AgentKind::Codex => self.codex_frame(chat, &mut st, &recorded).await,
             AgentKind::Acp => self.acp_frame(chat, &mut st, &recorded).await,
         }
+        // Part 30: how a turn ended, for `ChiefEvent::TurnEnded`.
+        let mut ended = None;
         if recorded.turn_completed {
             // The first turn after a change of account at a limit.
             let came_from = st.came_from.take();
@@ -2390,7 +2428,7 @@ impl Engine {
                 }
                 _ => false,
             });
-            self.end_turn(chat, &mut st, true).await;
+            ended = self.end_turn(chat, &mut st, true).await;
             match kind {
                 AgentKind::Claude => {}
                 AgentKind::Codex => self.codex_turn_ended(chat, &mut st, recorded.failed).await,
@@ -2410,7 +2448,14 @@ impl Engine {
                         run.after = Some(after);
                     }
                 }
-                false => self.queue_after_turn(chat, &mut st, after).await,
+                // Part 30: a chat that went back to the account it came
+                // from waits at that account's limit: for Chief's cards
+                // this turn is the one that ended there.
+                false => {
+                    if self.queue_after_turn(chat, &mut st, after).await {
+                        ended = None;
+                    }
+                }
             }
         }
         // A partial frame changes nothing that the `host` stream holds,
@@ -2418,6 +2463,9 @@ impl Engine {
         if recorded.at.is_some() || st.published.as_ref().is_some_and(|chat| chat.retry != st.retry) {
             self.publish_chat(&mut st);
         }
+        // Part 30 (CONTRACTS-30.md section 6): after the chat is published,
+        // so a card that hears of it reads the state of now.
+        self.chief_turn_ended(&chat.chat_id, &chat.workspace_id, ended);
     }
 
     /// What follows the end of a turn on a process that holds no steered
@@ -2426,7 +2474,10 @@ impl Engine {
     /// process is being stopped: the owner, or the engine, ended this
     /// process. The limit rule is for `claude` and for `codex` with no
     /// model provider: never for `acp` and a model provider (12.4).
-    pub(super) async fn queue_after_turn(&self, chat: &Arc<Chat>, st: &mut State, after: AfterTurn) {
+    /// True when the chat went back to the account that it came from (part
+    /// 30: Chief's cards hear of no end of this turn).
+    pub(super) async fn queue_after_turn(&self, chat: &Arc<Chat>, st: &mut State, after: AfterTurn) -> bool {
+        let mut gone_back = false;
         if after.limit && self.limit_rule(st) {
             self.at_limit(chat, st);
         } else if let Some(old) = after
@@ -2442,6 +2493,7 @@ impl Engine {
             st.next_account = Some((old, "limit"));
             st.gone_back = Some(failed);
             self.begin_stop(chat, st, "stopped");
+            gone_back = true;
         } else if st.next_account.is_some() {
             // The change of account takes effect at the end of the turn
             // (CONTRACTS-6.md 9.1): the end of this process makes it.
@@ -2464,6 +2516,7 @@ impl Engine {
         if st.process.is_some() && st.run.as_ref().is_some_and(|run| run.config_refused) {
             self.begin_stop(chat, st, "stopped");
         }
+        gone_back
     }
 
     /// The Claude conversation of one frame (CONTRACTS-3.md 6.2): the
@@ -2536,6 +2589,16 @@ impl Engine {
         let Some((generation, auto)) = st.run.as_ref().map(|run| (run.generation, run.mode == pb::ApprovalMode::Auto)) else {
             return false;
         };
+        // Part 30 (CONTRACTS-30.md 4.3): a thread loads no server of its
+        // agent's own config (`--strict-mcp-config`), so there is none to
+        // turn off or on, and Claude answers each toggle "Server not found".
+        match self.thread_by_id(&chat.chat_id) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(chat = %chat.chat_id, %error, "whether a chat is a thread could not be read: its server choices are sent")
+            }
+        }
         let choices = match self.server_choices(&st.row.agent) {
             Ok(choices) => choices,
             Err(error) => {
@@ -2735,7 +2798,7 @@ impl Engine {
             st.open.clear();
             st.retry = None;
         }
-        self.end_turn(chat, &mut st, false).await;
+        let ended = self.end_turn(chat, &mut st, false).await;
         match kind {
             AgentKind::Claude => {}
             AgentKind::Codex => self.codex_exited(chat, &mut st, reason.is_some(), ready).await,
@@ -2758,6 +2821,9 @@ impl Engine {
             self.park_again(chat, &mut st);
         }
         self.publish_chat(&mut st);
+        // Part 30 (CONTRACTS-30.md section 6): a turn that the end of its
+        // process ended, after the chat is published.
+        self.chief_turn_ended(&chat.chat_id, &chat.workspace_id, ended);
     }
 
     /// True when the owner set the model of the chat back to the default
@@ -3127,9 +3193,18 @@ impl Engine {
 
     /// Accepts a prompt: the note, `sync`, the row, the queue (section 7.3
     /// rule 2). `first`: at the head of the queue, for the prompt that the
-    /// engine makes after a limit.
-    fn accept(&self, chat: &Chat, st: &mut State, prompt_id: &str, blocks: &[pb::PromptBlock], first: bool) -> Result<(), EngineError> {
-        let recorded = self.record(chat, st, Source::Engine, &notes::prompt(prompt_id, blocks))?;
+    /// engine makes after a limit. `author`: who wrote it (CONTRACTS-30.md
+    /// 2.1), empty for the owner; the note and the row keep it.
+    fn accept(
+        &self,
+        chat: &Chat,
+        st: &mut State,
+        prompt_id: &str,
+        blocks: &[pb::PromptBlock],
+        first: bool,
+        author: &str,
+    ) -> Result<(), EngineError> {
+        let recorded = self.record(chat, st, Source::Engine, &notes::prompt_by(prompt_id, blocks, author))?;
         let at = recorded
             .at
             .ok_or_else(|| EngineError::internal("the prompt", "its note has no place"))?;
@@ -3142,6 +3217,7 @@ impl Engine {
             segment: at.segment,
             offset: at.offset,
             accepted_ms: st.row.active_ms,
+            author: author.to_string(),
         };
         self.store(|s| s.insert_chat_prompt(&row))?;
         let queued = Queued {
@@ -3161,7 +3237,7 @@ impl Engine {
         // delivered at once, so that it never waits in a queue that a
         // restart of the engine would put in another order.
         if let Some(again) = st.again.take() {
-            if let Err(error) = self.accept(chat, st, &again.prompt_id, &again.blocks, true) {
+            if let Err(error) = self.accept(chat, st, &again.prompt_id, &again.blocks, true, &again.author) {
                 st.again = Some(again);
                 return Err(error);
             }
@@ -3194,7 +3270,8 @@ impl Engine {
         // The row of the turn holds the state before its note (section 9 rule 1).
         let decoder_state = st.decoder.state();
         let first_seq = st.row.last_seq + 1;
-        let recorded = self.record(chat, st, Source::Engine, &notes::turn(&turn_id, &head.prompt_id, &blocks))?;
+        let note = notes::turn_by(&turn_id, &head.prompt_id, &blocks, &head.author);
+        let recorded = self.record(chat, st, Source::Engine, &note)?;
         let at = recorded
             .at
             .ok_or_else(|| EngineError::internal("the turn", "its note has no place"))?;
@@ -3234,7 +3311,10 @@ impl Engine {
 
     /// A turn ended: by the `result` of the agent, or by the end of its
     /// process (section 6.4, step 5). Does nothing when none was open.
-    async fn end_turn(&self, chat: &Arc<Chat>, st: &mut State, by_result: bool) {
+    /// The answer is for `ChiefEvent::TurnEnded` (CONTRACTS-30.md section
+    /// 6): how the turn ended (`chief::turn_end`) when no prompt of the
+    /// chat waits, else `None`.
+    async fn end_turn(&self, chat: &Arc<Chat>, st: &mut State, by_result: bool) -> Option<Option<String>> {
         // The end of a turn and the end of a process end every call of the
         // chat that waits (CONTRACTS-4.md 5.3); the decoder already ended
         // its questions, so the calls write no second note.
@@ -3254,12 +3334,16 @@ impl Engine {
             tracing::error!(%error, chat = %chat.chat_id, "the journal of a chat could not be synced");
         }
         self.save_row(st);
-        let Some(turn) = st.turn.take() else { return };
+        let turn = st.turn.take()?;
         let events = std::mem::take(&mut st.turn_events);
         self.store_usage(st, &turn.version, &events);
         chat.in_turn.store(false, Ordering::SeqCst);
         if st.process.is_some() {
             self.set_slot(&chat.chat_id, Some(Instant::now()));
+        }
+        match st.queue.is_empty() {
+            true => crate::chief::turn_end(&events, self.limit_rule(st)),
+            false => None,
         }
     }
 
@@ -3287,6 +3371,9 @@ impl Engine {
             .store(|s| s.agent(agent_id))?
             .ok_or_else(|| EngineError::not_found(format!("no agent {agent_id}")))?;
         let kind = kind_of_entry(&agent).ok_or_else(|| EngineError::internal("the registry", "an entry has no kind"))?;
+        // Part 30 (CONTRACTS-30.md 4.3 rule 2): a thread of Chief runs only
+        // on an agent whose built-in tools the engine can turn off.
+        self.refuse_thread_agent(&workspace, &agent)?;
         let account = self.account_of_new_chat(&workspace.workspace_id, &agent, kind, &create.account)?;
         // 17.2: the model of a chat of a model provider is one of its
         // models; empty, the first.
@@ -3559,6 +3646,26 @@ impl Engine {
     }
 
     pub(crate) async fn send_prompt(&self, send: pb::SendPrompt) -> Result<pb::PromptStatus, EngineError> {
+        self.send_prompt_as(send, "").await
+    }
+
+    /// `send_prompt`, with who wrote the prompt (CONTRACTS-30.md 2.1 and
+    /// 5.2): empty for the owner, `chief` for Chief, `bastion` for the
+    /// engine (a wake, a prompt of a plan), `cli` for the command line,
+    /// `agent` for an agent that starts a chat with `run_agent`; any other
+    /// author is `INVALID_ARGUMENT`. The author is kept in the row of the
+    /// prompt, in its `prompt` note and its `turn` note, and in
+    /// `PromptEvent.author`. For `chief`, `bastion` and `cli` the first line
+    /// of 5.2 and an empty line come before the first text block: the line
+    /// is part of the text that the agent gets. Where a prompt came from is
+    /// said by that line of the engine, never guessed from the text, and no
+    /// prompt is refused for its words. `agent` has no line: its prompt
+    /// reaches only the chat that `run_agent` made. The title that a first
+    /// prompt gives its chat is made from the text without that line. A
+    /// prompt of the owner is the prompt of before part 30, and only it
+    /// sends `ChiefEvent::OwnerPrompt`.
+    pub(crate) async fn send_prompt_as(&self, mut send: pb::SendPrompt, author: &str) -> Result<pb::PromptStatus, EngineError> {
+        let line = crate::chief::first_line(author)?;
         let chat = self.chat(&send.chat_id)?;
         self.not_archived(&self.workspace(&chat.workspace_id)?)?;
         if !is_valid_id(&send.prompt_id) {
@@ -3567,6 +3674,13 @@ impl Engine {
         let mut st = chat.state.lock().await;
         // A repeat changes nothing and answers with the state of now (7.3 rule 1).
         if let Some(row) = self.store(|s| s.chat_prompt(&chat.chat_id, &send.prompt_id))? {
+            // Part 30: a prompt of another author is not a repeat. The IDs of
+            // the prompts of Chief's actions and of a plan are known to the
+            // command line, which must not take one first and so make the
+            // engine's prompt pass as sent (CONTRACTS-30.md 2.1).
+            if row.author != author {
+                return Err(failed(ErrorCode::FailedPrecondition, "another prompt has this ID"));
+            }
             let turn_id = match row.state {
                 pb::PromptState::Delivered => tokio::task::block_in_place(|| self.turn_of_prompt(&chat, &st, &send.prompt_id))?,
                 _ => String::new(),
@@ -3576,6 +3690,13 @@ impl Engine {
                 state: row.state as i32,
                 turn_id,
             });
+        }
+        // The title of a first prompt, and what a small model titles (2.md
+        // 6.7), before the line of its author.
+        let title = title_of(&send.blocks);
+        let titled = line.is_some().then(|| send.blocks.clone());
+        if let Some(line) = line {
+            send.blocks = crate::chief::with_first_line(send.blocks, line);
         }
         self.check_blocks(&chat.workspace_id, &send.blocks)?;
         // CONTRACTS-3.md 18.5 rule 1: the pictures of a prompt to steer are
@@ -3601,10 +3722,10 @@ impl Engine {
                 format!("at most {PROMPT_QUEUE_MAX} prompts of a chat wait"),
             ));
         }
-        self.accept(&chat, &mut st, &send.prompt_id, &send.blocks, false)?;
+        self.accept(&chat, &mut st, &send.prompt_id, &send.blocks, false, author)?;
         let name_chat = st.row.title.is_empty() && st.turn_no == 0 && st.queue.len() == 1;
         if name_chat {
-            st.row.title = title_of(&send.blocks);
+            st.row.title = title;
         }
         // CONTRACTS-2.md 6.7: the first message of a chat names the chat, and
         // a workspace that has no title yet, beside the chat (never before
@@ -3612,7 +3733,8 @@ impl Engine {
         let name_workspace = st.turn_no == 0 && st.queue.len() == 1 && st.parent_chat_id.is_empty();
         if name_chat || name_workspace {
             let first_line = name_chat.then(|| st.row.title.clone());
-            self.title_first_prompt(&chat, first_line, name_workspace, &st.row.agent, &st.row.account, &send.blocks);
+            let words = titled.as_deref().unwrap_or(&send.blocks);
+            self.title_first_prompt(&chat, first_line, name_workspace, &st.row.agent, &st.row.account, words);
         }
         let status = match send.steer {
             true => self.steer_sent(&chat, &mut st, &send.prompt_id, &pictures).await,
@@ -3624,6 +3746,14 @@ impl Engine {
         };
         self.save_row(&st);
         self.publish_chat(&mut st);
+        // Part 30 (CONTRACTS-30.md section 3 rule 7, section 6): Chief's
+        // cards hear that the owner wrote, after the chat is published.
+        if author.is_empty() {
+            self.chief_event(crate::chief::ChiefEvent::OwnerPrompt {
+                chat_id: chat.chat_id.clone(),
+                workspace_id: chat.workspace_id.clone(),
+            });
+        }
         self.probe_limits(&st.row.agent, &st.row.account, "turn_start", &chat.chat_id, "");
         drop(st);
         // The answer does not wait for the start: what happens after is
@@ -3749,10 +3879,17 @@ impl Engine {
     /// longer lives then (the check stopped it), it is `done`, and nothing
     /// is written.
     pub(crate) async fn answer_approval(&self, answer: pb::AnswerApproval) -> Result<(), EngineError> {
+        self.answer_approval_if_pending(answer).await.map(|_| ())
+    }
+
+    /// Like `answer_approval`, returning `Ok(true)` when a pending request was
+    /// answered and `Ok(false)` when it had already resolved or the process
+    /// ended while waiting on `frame_check`.
+    pub(crate) async fn answer_approval_if_pending(&self, answer: pb::AnswerApproval) -> Result<bool, EngineError> {
         // A question of the engine writes no line to the agent: it is told
         // apart before anything is written (CONTRACTS-4.md 9 rule 3).
         if answer.request_id.starts_with("hub-") {
-            return hub_approval::answer_engine_question(self, &answer).await;
+            return hub_approval::answer_engine_question(self, &answer).await.map(|()| true);
         }
         let chat = self.chat(&answer.chat_id)?;
         let decision = pb::ApprovalOption::try_from(answer.decision).unwrap_or(pb::ApprovalOption::Unspecified);
@@ -3780,12 +3917,12 @@ impl Engine {
                 st = chat.state.lock().await;
             }
             if waited && live(&st) != process {
-                return Ok(());
+                return Ok(false);
             }
         }
         // Not pending: another device was first, or the request is over.
         let Some(index) = st.pending.iter().position(|pending| pending.request_id == answer.request_id) else {
-            return Ok(());
+            return Ok(false);
         };
         let (input, request) = (st.pending[index].input.clone(), st.pending[index].request.clone());
         let message = match st.capabilities.iter().any(|name| name == capability::DENY_MESSAGE) {
@@ -3836,7 +3973,7 @@ impl Engine {
             }
         }
         self.publish_chat(&mut st);
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) async fn stop_chat(&self, chat_id: &str) -> Result<(), EngineError> {
@@ -4003,36 +4140,45 @@ impl Engine {
     /// the prompt of that turn when the turn made no item of the agent,
     /// else the text `Continue.` (CONTRACTS-6.md 9.2).
     fn again_of(&self, chat: &Chat, st: &State) -> Again {
-        let blocks = match st.decoder.limit_turn() {
+        // The blocks of the `turn` note, with the author of its prompt
+        // (CONTRACTS-30.md 2.1): its first line is in the blocks already.
+        let (blocks, author) = match st.decoder.limit_turn() {
             Some(limit) if !limit.worked => tokio::task::block_in_place(|| {
                 let turn = self
                     .store(|s| s.newest_chat_turn(&chat.chat_id))?
                     .filter(|turn| turn.turn_id == limit.turn_id);
                 match turn {
-                    Some(turn) => read::blocks_at(
-                        &chat.dir,
-                        RecordRef {
+                    Some(turn) => {
+                        let at = RecordRef {
                             segment: turn.segment,
                             offset: turn.offset,
-                        },
-                    ),
-                    None => Ok(Vec::new()),
+                        };
+                        let note = read::note_at(&chat.dir, at)?;
+                        Ok((notes::blocks_of(&note["blocks"]), notes::author_of(&note).to_string()))
+                    }
+                    None => Ok((Vec::new(), String::new())),
                 }
             })
-            .unwrap_or_else(|error| {
+            .unwrap_or_else(|error: EngineError| {
                 tracing::error!(%error, chat = %chat.chat_id, "the prompt of the turn that ended at a limit could not be read");
-                Vec::new()
+                (Vec::new(), String::new())
             }),
-            _ => Vec::new(),
+            _ => (Vec::new(), String::new()),
         };
-        Again {
-            prompt_id: new_id(),
-            // With no block to send again, the transcript has the prompt.
-            blocks: match blocks.is_empty() {
-                true => vec![pb::PromptBlock {
+        // With no block to send again, the transcript has the prompt.
+        // Engine-generated `Continue.` is never the owner's word (2.1, 8.1).
+        match blocks.is_empty() {
+            true => Again {
+                prompt_id: new_id(),
+                blocks: vec![pb::PromptBlock {
                     block: Some(Block::Text(CONTINUE.to_string())),
                 }],
-                false => blocks,
+                author: crate::chief::AUTHOR_BASTION.to_string(),
+            },
+            false => Again {
+                prompt_id: new_id(),
+                blocks,
+                author,
             },
         }
     }
@@ -4699,6 +4845,7 @@ mod tests {
             },
             branch_prefix: String::new(),
             created_ms: 1,
+            chief: false,
         }
     }
 

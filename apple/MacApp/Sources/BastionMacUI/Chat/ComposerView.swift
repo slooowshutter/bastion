@@ -2611,11 +2611,16 @@ private final class QueueRowView: NSView {
     let cancelButton: NSButton
     /// Card A318. Only while the box can steer, and not while `sending`.
     let steerButton: NSButton?
+    /// Card A3002 (CONTRACTS-30.md 10.3 rule 4): a prompt that the owner did
+    /// not write names its author before why it waits: "Chief · Sends when
+    /// this turn ends". Its text is without the engine's first line.
+    private let author: PromptAuthor
 
     /// `stateText`: "Sending", or why the prompt waits (card A1701).
     /// `steers`: the box can steer (card A318).
     init(entry: ChatQueueRow, state stateText: String, steers: Bool) {
-        state = NSTextField(labelWithString: stateText)
+        author = entry.author
+        state = NSTextField(labelWithString: Self.words(stateText, author: entry.author))
         state.font = Theme.Font.ui(Look.queueLabelSize)
         state.textColor = Theme.Color.mute
         state.isEditable = false
@@ -2685,9 +2690,14 @@ private final class QueueRowView: NSView {
     /// Card A1701. The words before the prompt change in place: the count
     /// of a wait grows each second.
     func setState(_ text: String) {
-        guard state.stringValue != text else { return }
-        state.stringValue = text
+        let words = Self.words(text, author: author)
+        guard state.stringValue != words else { return }
+        state.stringValue = words
         needsLayout = true
+    }
+
+    private static func words(_ state: String, author: PromptAuthor) -> String {
+        author == .owner ? state : "\(author.name) · \(state)"
     }
 
     override func layout() {
