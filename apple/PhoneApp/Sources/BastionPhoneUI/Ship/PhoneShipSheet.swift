@@ -2,40 +2,40 @@ import BastionKit
 import os
 import SwiftUI
 
-// The Ship sheet: a workspace's pull request on the phone (CONTRACTS-6.md 5.2 to 5.7), in the Drawer design's
-// `PRSheet` (d1-claude.tsx). Its state and checks from the `git:` stream, its words from `read_pull_request`, asked
-// again each time the app comes to the front; Push, Create pull request, and Merge with a confirmation.
+// The Ship sheet: a workspace's pull request on the phone (CONTRACTS-6.md 5.2 to 5.7), grounded in GitHub iOS,
+// Claude iOS, and Linear iOS Mobbin references: compact header with circular close + GitHub link, full PR title hero
+// with state & branch pills, single collapsible Status group (passing checks collapsed, failing/running expanded),
+// Markdown description, vertical-rail Activity timeline, and a pinned Merge bar paired with a Merge Options sheet.
 
 private typealias C = PhoneTheme.Color
 private typealias S = PhoneTheme.Ship
 
 extension PhoneTheme {
     enum Ship {
-        static let side: CGFloat = 20
-        static let headHeight: CGFloat = 56
-        static let titleSize: CGFloat = 17
-        static let nameSize: CGFloat = 18
-        static let branchSize: CGFloat = 12.5
-        static let badge: CGFloat = 40
+        static let side: CGFloat = 16
+        static let headHeight: CGFloat = 52
+        static let headButton: CGFloat = 32
+        static let titleSize: CGFloat = 16
+        static let heroSize: CGFloat = 21
+        static let eyebrowSize: CGFloat = 13.5
+        static let branchSize: CGFloat = 12
         static let chipSize: CGFloat = 12.5
         static let chipHeight: CGFloat = 24
-        static let cardRadius: CGFloat = 16
-        static let rowHeight: CGFloat = 48
+        static let cardRadius: CGFloat = 14
+        static let rowHeight: CGFloat = 46
         static let rowSize: CGFloat = 15
-        static let detailSize: CGFloat = 13
-        static let sectionSize: CGFloat = 15
-        static let sectionTop: CGFloat = 24
+        static let detailSize: CGFloat = 13.5
+        static let captionSize: CGFloat = 12.5
+        static let sectionSize: CGFloat = 13
+        static let sectionTop: CGFloat = 22
         static let gap: CGFloat = 12
-        static let icon: CGFloat = 17
-        static let trackDot: CGFloat = 22
-        static let trackLabel: CGFloat = 11.5
+        static let icon: CGFloat = 16
         static let buttonHeight: CGFloat = 50
-        static let buttonRadius: CGFloat = 16
+        static let buttonRadius: CGFloat = 14
         static let buttonSize: CGFloat = 16
-        static let smallButtonHeight: CGFloat = 32
-        static let avatar: CGFloat = 28
-        static let mergedCircle: CGFloat = 64
-        static let radius: CGFloat = 24
+        static let smallButtonHeight: CGFloat = 30
+        static let avatar: CGFloat = 24
+        static let radius: CGFloat = 28
     }
 }
 
@@ -53,7 +53,9 @@ struct PhoneShipSheet: View {
     @State private var read: BNPullRequestDetails?
     @State private var reading = false
     @State private var readFailure: String?
+    @State private var checksExpanded: Bool?
     @State private var method: BNMergeMethod = .squash
+    @State private var showingMethods = false
     @State private var confirmingMerge = false
     @State private var merging = false
     @State private var mergeFailure: String?
@@ -87,6 +89,11 @@ struct PhoneShipSheet: View {
     private var git: BNGitState? { values.git }
     private var busy: Bool { merging || pushing }
 
+    /// Passing checks start collapsed; failed or running checks start expanded inline (GitHub iOS).
+    private func isChecksOpen(_ pullRequest: BNPullRequest) -> Bool {
+        checksExpanded ?? PhoneShip.checksOpenByDefault(pullRequest)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if formOpen {
@@ -102,7 +109,8 @@ struct PhoneShipSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) { content }
                         .padding(.horizontal, S.side)
-                        .padding(.bottom, S.sectionTop)
+                        .padding(.top, 8)
+                        .padding(.bottom, S.sectionTop + 8)
                 }
                 .scrollIndicators(.hidden)
                 .refreshable { await reload() }
@@ -126,6 +134,12 @@ struct PhoneShipSheet: View {
         .onChange(of: values.connected) { _, connected in
             if connected, details == nil { Task { await reload() } }
         }
+        .sheet(isPresented: $showingMethods) {
+            PhoneShipMethodsSheet(selected: method, base: values.base) { picked in
+                method = picked
+                showingMethods = false
+            }
+        }
         .confirmationDialog(
             pullRequest.map { PhoneShip.mergeQuestion(method, number: $0.number, base: values.base) } ?? "",
             isPresented: $confirmingMerge, titleVisibility: .visible
@@ -145,53 +159,63 @@ struct PhoneShipSheet: View {
         }
     }
 
-    // MARK: The head
+    // MARK: The head (Claude iOS circular close, centered title, trailing GitHub action)
 
     private var head: some View {
-        HStack(spacing: S.gap) {
-            Text(pullRequest.map { "Pull request #\($0.number)" } ?? "Pull request")
-                .phoneFont(S.titleSize, .semibold)
-                .foregroundStyle(C.text)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("ship.title")
-            Spacer(minLength: 0)
-            if reading {
-                ProgressView().controlSize(.small).tint(C.soft).accessibilityLabel("Reading the pull request")
+        let url = pullRequest?.url ?? ""
+        let showsGitHub = values.gitHub && url.hasPrefix("https://")
+        return ZStack {
+            HStack(spacing: 6) {
+                Text(pullRequest.map { "Pull request #\($0.number)" } ?? "Pull request")
+                    .phoneFont(S.titleSize, .semibold)
+                    .foregroundStyle(C.text)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("ship.title")
+                if reading {
+                    ProgressView().controlSize(.mini).tint(C.soft).accessibilityLabel("Reading the pull request")
+                }
             }
-            Button { dismiss() } label: {
-                Image(systemName: "xmark")
-                    .phoneFont(14, .bold)
-                    .foregroundStyle(C.soft)
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(C.hover))
-                    .tapTarget(width: 30, height: 30)
+            .padding(.horizontal, 52)
+            HStack {
+                circleButton("xmark", label: "Close", id: "ship.close", color: C.soft) { dismiss() }
+                Spacer(minLength: 0)
+                if showsGitHub {
+                    circleButton("arrow.up.right", label: "Open on GitHub", id: "ship.github", color: C.text) { open(url) }
+                }
             }
-            .buttonStyle(PhonePlainStyle())
-            .accessibilityLabel("Close")
-            .accessibilityIdentifier("ship.close")
         }
-        .padding(.horizontal, S.side)
+        .padding(.horizontal, S.side - 6)
         .padding(.top, 8)
         .frame(minHeight: S.headHeight)
     }
 
-    // MARK: The content
+    private func circleButton(_ icon: String, label: String, id: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .phoneFont(13, .bold)
+                .foregroundStyle(color)
+                .frame(width: S.headButton, height: S.headButton)
+                .background(Circle().fill(C.hover))
+                .tapTarget(width: S.headButton, height: S.headButton)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
+    }
+
+    // MARK: The content (GitHub iOS PR detail order: Identity → Status → Description → Activity)
 
     @ViewBuilder private var content: some View {
-        identity
+        hero
         if !values.gitHub {
             note("Pull requests need a GitHub origin for this project, and a GitHub login for its organization. Add them on your Mac, in the project's settings.")
                 .accessibilityIdentifier("ship.noGitHub")
         } else {
-            if step == .merged, let pullRequest {
-                merged(pullRequest)
-            } else {
-                PhoneShipTrack(at: PhoneShip.track(step)).padding(.top, S.gap + 4)
-            }
-            status
-            if case .merge(let off) = step, let pullRequest { mergeChoice(pullRequest, off: off) }
+            if step == .merged, let pullRequest { mergedBanner(pullRequest) }
+            if hasStatusRows { statusCard }
             if case .nothingYet = step, git != nil {
-                note("No commit to propose yet. When the agent commits its work, Create pull request shows here.")
+                note("No commits to propose yet. Once the agent commits on this branch, Create pull request appears here.")
             }
             if !values.connected {
                 note("Waiting for \(PhoneCreateError.hostName(values.workspace.machine.name)) to connect.")
@@ -205,26 +229,61 @@ struct PhoneShipSheet: View {
         }
     }
 
-    private var identity: some View {
-        HStack(spacing: S.gap) {
-            PhoneProjectBadge(projectID: values.projectID, size: S.badge)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(values.workspace.name).phoneFont(S.nameSize, .semibold).foregroundStyle(C.text).lineLimit(1)
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
-                    Text(values.workspace.branch).lineLimit(1).truncationMode(.middle)
-                    Text("→").font(.system(size: S.branchSize))
-                    Text(values.base).lineLimit(1).fixedSize()
+    /// Eyebrow (workspace + diff counts), full PR title in hero size, state pill + branch direction pill.
+    private var hero: some View {
+        let prTitle = (shown?.title.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text(values.workspace.name)
+                    .phoneFont(S.eyebrowSize, .medium)
+                    .foregroundStyle(C.soft)
+                    .lineLimit(1)
+                if let pullRequest {
+                    Text("#\(pullRequest.number)")
+                        .phoneFont(S.eyebrowSize)
+                        .monospacedDigit()
+                        .foregroundStyle(C.faint)
                 }
-                .phoneFont(S.branchSize, mono: true)
-                .foregroundStyle(C.soft)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(values.workspace.branch) into \(values.base)")
+                Spacer(minLength: 0)
+                if values.workspace.added > 0 || values.workspace.removed > 0 {
+                    HStack(spacing: 5) {
+                        Text("+\(PhoneFormat.count(values.workspace.added))").foregroundStyle(C.add)
+                        Text("−\(PhoneFormat.count(values.workspace.removed))").foregroundStyle(C.del)
+                    }
+                    .phoneFont(S.branchSize, .medium, mono: true)
+                }
             }
-            Spacer(minLength: 0)
-            if let pullRequest { stateChip(pullRequest.state) }
+            Text(verbatim: prTitle ?? values.workspace.name)
+                .phoneFont(S.heroSize, .bold)
+                .foregroundStyle(C.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(prTitle != nil ? "ship.prTitle" : "ship.heroTitle")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    if let pullRequest { stateChip(pullRequest.state) }
+                    branchPill
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    if let pullRequest { stateChip(pullRequest.state) }
+                    branchPill
+                }
+            }
         }
-        .padding(.top, 4)
+    }
+
+    private var branchPill: some View {
+        HStack(spacing: 4) {
+            Text(values.workspace.branch).lineLimit(1).truncationMode(.middle)
+            Text("→").foregroundStyle(C.faint)
+            Text(values.base).lineLimit(1).fixedSize()
+        }
+        .phoneFont(S.branchSize, mono: true)
+        .foregroundStyle(C.soft)
+        .padding(.horizontal, 8)
+        .frame(minHeight: S.chipHeight)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(C.hover))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(values.workspace.branch) into \(values.base)")
     }
 
     private func stateChip(_ state: BNPullRequestState) -> some View {
@@ -250,109 +309,180 @@ struct PhoneShipSheet: View {
         .accessibilityIdentifier("ship.state")
     }
 
-    private func merged(_ pullRequest: BNPullRequest) -> some View {
-        VStack(spacing: 6) {
+    private func mergedBanner(_ pullRequest: BNPullRequest) -> some View {
+        HStack(spacing: S.gap) {
             Image(systemName: "arrow.triangle.merge")
-                .font(.system(size: 28, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: S.mergedCircle, height: S.mergedCircle)
+                .frame(width: 30, height: 30)
                 .background(Circle().fill(C.merged))
                 .accessibilityHidden(true)
-            Text("Merged into \(values.base)").phoneFont(22, .semibold).foregroundStyle(C.text).padding(.top, 8)
-            Text("The workspace stays until you archive it on your Mac.")
-                .phoneFont(S.detailSize)
-                .foregroundStyle(C.soft)
-                .multilineTextAlignment(.center)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Merged into \(values.base)")
+                    .phoneFont(S.rowSize, .semibold)
+                    .foregroundStyle(C.text)
+                Text("The workspace stays until you archive it on your Mac.")
+                    .phoneFont(S.captionSize)
+                    .foregroundStyle(C.soft)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, S.sectionTop)
+        .padding(.horizontal, S.gap + 2)
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.merged.opacity(0.11)))
+        .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.merged.opacity(0.24)))
+        .padding(.top, 16)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("ship.merged")
     }
 
-    // MARK: Changes, pushes and checks
+    // MARK: Status card (Reviews, collapsible Checks, branch state)
 
-    private var status: some View {
-        VStack(spacing: 0) {
-            row(icon: "plus.forwardslash.minus", title: "Changes") {
-                HStack(spacing: 8) {
-                    if let git, git.ahead > 0 { detail(git.ahead == 1 ? "1 commit" : "\(git.ahead) commits") }
-                    // A host that has not counted the lines yet sends none: no "+0 −0".
-                    if values.workspace.added > 0 || values.workspace.removed > 0 {
-                        HStack(spacing: 6) {
-                            Text("+\(PhoneFormat.count(values.workspace.added))").foregroundStyle(C.add)
-                            Text("−\(PhoneFormat.count(values.workspace.removed))").foregroundStyle(C.del)
-                        }
-                        .phoneFont(S.detailSize, mono: true)
-                    } else if (git?.ahead ?? 0) == 0 {
-                        detail(step == .merged ? "In \(values.base)" : "None yet")
-                    }
-                }
+    private var hasStatusRows: Bool {
+        if let pullRequest, PhoneShip.isOpen(pullRequest) || pullRequest.state == .closed {
+            if PhoneShip.checksSummary(pullRequest) != nil || PhoneShip.reviewWord(pullRequest.reviewDecision) != nil || pullRequest.conflicts {
+                return true
             }
-            if let git, git.uncommitted > 0 {
-                line
-                row(icon: "pencil.line", title: "Not committed") {
-                    detail(git.uncommitted == 1 ? "1 file" : "\(git.uncommitted) files")
-                }
-                .accessibilityIdentifier("ship.uncommitted")
-            }
-            if let git, git.unpushed > 0, step != .merged {
-                line
-                row(icon: "arrow.up.circle", title: "Not pushed") {
-                    HStack(spacing: 8) {
-                        detail(git.unpushed == 1 ? "1 commit" : "\(git.unpushed) commits")
-                        smallButton(pushing ? "Pushing…" : canForce ? "Push with force…" : "Push", id: "ship.push", off: busy || !values.connected) {
-                            if canForce { confirmingForce = true } else { push(force: false) }
-                        }
-                    }
-                }
-            }
-            if let git, git.behind > 0, step != .merged {
-                line
-                row(icon: "arrow.down.circle", title: "Behind \(values.base)") {
-                    detail(git.behind == 1 ? "1 commit" : "\(git.behind) commits")
-                }
-            }
-            if let pullRequest, PhoneShip.isOpen(pullRequest) || pullRequest.state == .closed {
-                if let review = PhoneShip.reviewWord(pullRequest.reviewDecision) {
-                    line
-                    row(icon: "person.crop.circle.badge.checkmark", title: "Review") {
-                        Text(review)
-                            .phoneFont(S.detailSize, .medium)
-                            .foregroundStyle(pullRequest.reviewDecision == "APPROVED" ? C.add : pullRequest.reviewDecision == "CHANGES_REQUESTED" ? C.del : C.amber)
-                    }
-                    .accessibilityIdentifier("ship.review")
-                }
-                if pullRequest.conflicts {
-                    line
-                    row(icon: "exclamationmark.triangle", title: "Conflicts") { detail("with \(values.base)") }
-                }
-                checks(pullRequest)
+        }
+        guard let git else { return false }
+        return (pullRequest == nil && step != .merged) || git.uncommitted > 0 || (git.unpushed > 0 && step != .merged) || (git.behind > 0 && step != .merged)
+    }
+
+    private var statusCard: some View {
+        let rows = statusItems
+        return VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
+                if index > 0 { hairline }
+                item
             }
         }
         .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.surface))
         .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.line))
-        .padding(.top, S.sectionTop)
+        .padding(.top, 16)
     }
 
-    @ViewBuilder private func checks(_ pullRequest: BNPullRequest) -> some View {
-        if let summary = PhoneShip.checksLine(pullRequest) {
-            line
-            row(icon: "checklist", title: "Checks") { detail(summary) }
-            ForEach(Array(pullRequest.checks.enumerated()), id: \.offset) { _, check in
-                PhoneShipCheckRow(check: check) { open(check.url) }
+    private var statusItems: [AnyView] {
+        var items: [AnyView] = []
+        if let pullRequest, PhoneShip.isOpen(pullRequest) || pullRequest.state == .closed {
+            if let summary = PhoneShip.checksSummary(pullRequest) {
+                items.append(AnyView(checksGroup(pullRequest, summary: summary)))
+            }
+            if let review = PhoneShip.reviewWord(pullRequest.reviewDecision) {
+                let color: Color = pullRequest.reviewDecision == "APPROVED" ? C.add : pullRequest.reviewDecision == "CHANGES_REQUESTED" ? C.del : C.amber
+                let icon = pullRequest.reviewDecision == "APPROVED" ? "checkmark.seal.fill" : pullRequest.reviewDecision == "CHANGES_REQUESTED" ? "exclamationmark.bubble.fill" : "eye"
+                items.append(
+                    AnyView(
+                        row(icon: icon, iconColor: color, title: "Review") {
+                            Text(review).phoneFont(S.detailSize, .medium).foregroundStyle(color)
+                        }
+                        .accessibilityIdentifier("ship.review")))
+            }
+            if pullRequest.conflicts {
+                items.append(
+                    AnyView(
+                        row(icon: "exclamationmark.triangle.fill", iconColor: C.del, title: "Conflicts") {
+                            Text("with \(values.base)").phoneFont(S.detailSize, .medium).foregroundStyle(C.del)
+                        }))
+            }
+        }
+        if let git {
+            if pullRequest == nil && step != .merged {
+                items.append(
+                    AnyView(
+                        row(icon: "point.3.connected.trianglepath.dotted", iconColor: C.soft, title: "Commits") {
+                            detail(git.ahead == 0 ? "None yet" : git.ahead == 1 ? "1 commit ahead" : "\(git.ahead) commits ahead")
+                        }))
+            }
+            if git.uncommitted > 0 {
+                items.append(
+                    AnyView(
+                        row(icon: "pencil.line", iconColor: C.amber, title: "Not committed") {
+                            detail(git.uncommitted == 1 ? "1 file" : "\(git.uncommitted) files")
+                        }
+                        .accessibilityIdentifier("ship.uncommitted")))
+            }
+            if git.unpushed > 0 && step != .merged {
+                items.append(
+                    AnyView(
+                        row(icon: "arrow.up.circle", iconColor: C.soft, title: "Not pushed") {
+                            HStack(spacing: 8) {
+                                detail(git.unpushed == 1 ? "1 commit" : "\(git.unpushed) commits")
+                                smallButton(pushing ? "Pushing…" : canForce ? "Push with force…" : "Push", id: "ship.push", off: busy || !values.connected) {
+                                    if canForce { confirmingForce = true } else { push(force: false) }
+                                }
+                            }
+                        }))
+            }
+            if git.behind > 0 && step != .merged {
+                items.append(
+                    AnyView(
+                        row(icon: "arrow.down.circle", iconColor: C.soft, title: "Behind \(values.base)") {
+                            detail(git.behind == 1 ? "1 commit" : "\(git.behind) commits")
+                        }))
+            }
+        }
+        return items
+    }
+
+    @ViewBuilder private func checksGroup(_ pullRequest: BNPullRequest, summary: String) -> some View {
+        let open = isChecksOpen(pullRequest)
+        let tone: (icon: String, color: Color) =
+            if pullRequest.checksFailed > 0 { ("xmark.circle.fill", C.del) }
+            else if pullRequest.checksPending > 0 { ("clock.fill", C.amber) }
+            else if pullRequest.checksPassed > 0 { ("checkmark.circle.fill", C.add) }
+            else { ("minus.circle", C.soft) }
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { checksExpanded = !open }
+            } label: {
+                HStack(spacing: S.gap) {
+                    Image(systemName: tone.icon)
+                        .font(.system(size: S.icon))
+                        .foregroundStyle(tone.color)
+                        .frame(width: S.icon + 4)
+                        .accessibilityHidden(true)
+                    Text("Checks").phoneFont(S.rowSize, .medium).foregroundStyle(C.text).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(summary)
+                        .phoneFont(S.detailSize, .medium)
+                        .foregroundStyle(pullRequest.checksFailed > 0 ? C.del : pullRequest.checksPending > 0 ? C.amber : C.soft)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    if !pullRequest.checks.isEmpty {
+                        Image(systemName: open ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(C.faint)
+                    }
+                }
+                .padding(.horizontal, S.gap + 2)
+                .frame(minHeight: S.rowHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .disabled(pullRequest.checks.isEmpty)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Checks, \(summary)")
+            .accessibilityHint(pullRequest.checks.isEmpty ? "" : open ? "Collapses checks" : "Shows all checks")
+            .accessibilityIdentifier("ship.checks.toggle")
+
+            if open && !pullRequest.checks.isEmpty {
+                ForEach(Array(pullRequest.checks.enumerated()), id: \.offset) { _, check in
+                    hairline
+                    PhoneShipCheckRow(check: check) { openURLIfSafe(check.url) }
+                }
             }
         }
     }
 
-    private func row<Trailing: View>(icon: String, title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
+    private func row<Trailing: View>(icon: String, iconColor: Color, title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: S.gap) {
             Image(systemName: icon)
-                .font(.system(size: S.icon - 1))
-                .foregroundStyle(C.soft)
+                .font(.system(size: S.icon))
+                .foregroundStyle(iconColor)
                 .frame(width: S.icon + 4)
                 .accessibilityHidden(true)
-            Text(title).phoneFont(S.rowSize).foregroundStyle(C.text).lineLimit(1)
+            Text(title).phoneFont(S.rowSize, .medium).foregroundStyle(C.text).lineLimit(1)
             Spacer(minLength: 0)
             trailing()
         }
@@ -365,16 +495,16 @@ struct PhoneShipSheet: View {
         Text(text).phoneFont(S.detailSize).foregroundStyle(C.soft).monospacedDigit().lineLimit(1)
     }
 
-    private var line: some View {
+    private var hairline: some View {
         Rectangle().fill(C.line).frame(height: 1).padding(.leading, S.gap * 2 + S.icon + 6)
     }
 
     private func smallButton(_ title: String, id: String, off: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .phoneFont(13.5, .semibold)
+                .phoneFont(13, .semibold)
                 .foregroundStyle(C.text)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 11)
                 .frame(minHeight: S.smallButtonHeight)
                 .background(Capsule().fill(C.hover))
                 .tapTarget(height: S.smallButtonHeight)
@@ -385,35 +515,7 @@ struct PhoneShipSheet: View {
         .accessibilityIdentifier(id)
     }
 
-    // MARK: The merge
-
-    private func mergeChoice(_ pullRequest: BNPullRequest, off: String?) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            heading("Merge")
-            HStack(spacing: 6) {
-                ForEach(PhoneShip.methods, id: \.self) { way in
-                    Button { method = way } label: {
-                        Text(PhoneShip.methodName(way))
-                            .phoneFont(14, method == way ? .semibold : .regular)
-                            .foregroundStyle(method == way ? C.onText : C.text)
-                            .frame(maxWidth: .infinity, minHeight: 36)
-                            .background(Capsule().fill(method == way ? C.text : C.hover))
-                    }
-                    .buttonStyle(PhonePlainStyle())
-                    .accessibilityAddTraits(method == way ? .isSelected : [])
-                    .accessibilityIdentifier("ship.method.\(PhoneShip.methodName(way).lowercased())")
-                }
-            }
-            .disabled(merging)
-            Text(off ?? PhoneShip.methodDetail(method, base: values.base))
-                .phoneFont(S.detailSize, lineHeight: 18)
-                .foregroundStyle(off == nil ? C.soft : C.amber)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier(off == nil ? "ship.method.detail" : "ship.mergeOff")
-        }
-    }
-
-    // MARK: The words of GitHub
+    // MARK: Description and Activity timeline (GitHub iOS + Linear iOS)
 
     @ViewBuilder private var words: some View {
         if let readFailure {
@@ -427,14 +529,7 @@ struct PhoneShipSheet: View {
         }
         if let shown, shown.hasPullRequest {
             heading("Description")
-            VStack(alignment: .leading, spacing: 10) {
-                if !shown.title.isEmpty {
-                    Text(verbatim: shown.title)
-                        .phoneFont(16, .semibold)
-                        .foregroundStyle(C.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("ship.prTitle")
-                }
+            Group {
                 if shown.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text("No description.").phoneFont(S.detailSize).foregroundStyle(C.faint)
                 } else {
@@ -443,19 +538,22 @@ struct PhoneShipSheet: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("ship.body")
+
             let thread = PhoneShip.thread(shown)
             heading(thread.isEmpty ? "Activity" : "Activity · \(thread.count)")
             if shown.cut {
                 Text("Older comments and reviews are on GitHub.")
-                    .phoneFont(S.detailSize)
+                    .phoneFont(S.captionSize)
                     .foregroundStyle(C.faint)
                     .padding(.bottom, 10)
             }
             if thread.isEmpty {
-                Text("No comment or review yet.").phoneFont(S.detailSize).foregroundStyle(C.faint)
+                Text("No comments or reviews yet.").phoneFont(S.detailSize).foregroundStyle(C.faint)
             } else {
-                VStack(alignment: .leading, spacing: 18) {
-                    ForEach(thread) { entry in PhoneShipEntryView(entry: entry, now: now ?? Date()) }
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(thread.enumerated()), id: \.element.id) { index, entry in
+                        PhoneShipEntryView(entry: entry, now: now ?? Date(), isLast: index == thread.count - 1)
+                    }
                 }
             }
         }
@@ -464,7 +562,9 @@ struct PhoneShipSheet: View {
     private func heading(_ title: String) -> some View {
         Text(title)
             .phoneFont(S.sectionSize, .semibold)
-            .foregroundStyle(C.text)
+            .foregroundStyle(C.soft)
+            .textCase(.uppercase)
+            .tracking(0.4)
             .padding(.top, S.sectionTop)
             .padding(.bottom, 10)
             .accessibilityAddTraits(.isHeader)
@@ -475,7 +575,7 @@ struct PhoneShipSheet: View {
             .phoneFont(14, lineHeight: 20)
             .foregroundStyle(C.soft)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, S.gap + 4)
+            .padding(.top, S.gap + 2)
     }
 
     private func failureLine(_ text: String, id: String) -> some View {
@@ -487,57 +587,65 @@ struct PhoneShipSheet: View {
             .accessibilityIdentifier(id)
     }
 
-    // MARK: The foot
+    // MARK: Pinned bottom action bar (GitHub iOS merge button + quiet options trigger)
 
     @ViewBuilder private var foot: some View {
-        let url = pullRequest?.url ?? ""
-        let showsGitHub = url.hasPrefix("https://")
-        let main = mainButton
-        if values.gitHub && (showsGitHub || main != nil) {
-            HStack(spacing: 8) {
-                if showsGitHub {
-                    Button { open(url) } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: "arrow.up.right").foregroundStyle(C.text)
-                            Text("GitHub")
-                        }
-                        .phoneFont(15.5, .medium)
-                        .foregroundStyle(C.text)
-                        .padding(.horizontal, 16)
-                        .frame(maxWidth: main == nil ? .infinity : nil, minHeight: S.buttonHeight)
-                        .background(RoundedRectangle(cornerRadius: S.buttonRadius, style: .continuous).fill(C.hover))
+        if values.gitHub {
+            switch step {
+            case .create:
+                footerBar {
+                    bigButton("Create pull request", icon: "arrow.triangle.pull", fill: C.text, ink: C.onText, id: "ship.create", off: !values.connected || busy) {
+                        openForm()
                     }
-                    .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel("Open on GitHub")
-                    .accessibilityIdentifier("ship.github")
                 }
-                if let main { main }
+            case .merge(let off):
+                footerBar {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let off {
+                            Text(off)
+                                .phoneFont(S.captionSize, .medium, lineHeight: 17)
+                                .foregroundStyle(C.amber)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("ship.mergeOff")
+                        }
+                        HStack(spacing: 8) {
+                            bigButton(
+                                merging ? "Merging…" : PhoneShip.mergeLabel(method), icon: "arrow.triangle.merge", fill: C.add, ink: .white,
+                                id: "ship.merge", off: off != nil || !values.connected || busy, busy: merging
+                            ) {
+                                mergeFailure = nil
+                                confirmingMerge = true
+                            }
+                            Button { showingMethods = true } label: {
+                                Image(systemName: "slider.horizontal.3")
+                                    .phoneFont(16, .medium)
+                                    .foregroundStyle(C.text)
+                                    .frame(width: S.buttonHeight, height: S.buttonHeight)
+                                    .background(RoundedRectangle(cornerRadius: S.buttonRadius, style: .continuous).fill(C.surface))
+                                    .overlay(RoundedRectangle(cornerRadius: S.buttonRadius, style: .continuous).stroke(C.lineStrong))
+                            }
+                            .buttonStyle(PhonePlainStyle())
+                            .disabled(merging)
+                            .opacity(merging ? 0.5 : 1)
+                            .accessibilityLabel("Merge options")
+                            .accessibilityHint("Choose Squash, Merge or Rebase")
+                            .accessibilityIdentifier("ship.method.options")
+                        }
+                    }
+                }
+            case .merged, .nothingYet:
+                EmptyView()
             }
+        }
+    }
+
+    private func footerBar<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
             .padding(.horizontal, S.side)
             .padding(.top, 10)
             .padding(.bottom, 8)
             .background(C.bg)
             .overlay(alignment: .top) { Rectangle().fill(C.line).frame(height: 1) }
-        }
-    }
-
-    private var mainButton: AnyView? {
-        switch step {
-        case .create:
-            return AnyView(
-                bigButton("Create pull request", icon: "arrow.triangle.pull", fill: C.text, ink: C.onText, id: "ship.create", off: !values.connected || busy) {
-                    openForm()
-                })
-        case .merge(let off):
-            let label = merging ? "Merging…" : PhoneShip.mergeLabel(method)
-            return AnyView(
-                bigButton(label, icon: "arrow.triangle.merge", fill: C.add, ink: .white, id: "ship.merge", off: off != nil || !values.connected || busy, busy: merging) {
-                    mergeFailure = nil
-                    confirmingMerge = true
-                })
-        case .merged, .nothingYet:
-            return nil
-        }
     }
 
     private func bigButton(
@@ -624,46 +732,93 @@ struct PhoneShipSheet: View {
         formOpen = true
     }
 
+    private func open(_ url: String) { openURLIfSafe(url) }
+
     /// Only an `https://` link of GitHub opens (5.4 rule 6), and through the link rule of the chat.
-    private func open(_ url: String) {
+    private func openURLIfSafe(_ url: String) {
         guard url.hasPrefix("https://"), let target = URL(string: url).flatMap(SafeLink.init) else { return }
         openURL(target.url)
     }
 }
 
-// MARK: The track
+// MARK: Merge options sheet (GitHub iOS Merge Options + Claude iOS picker sheet)
 
-/// Build, PR, Review, Merge: where the work is, from a branch to its base.
-private struct PhoneShipTrack: View {
-    var at: Int
+private struct PhoneShipMethodsSheet: View {
+    var selected: BNMergeMethod
+    var base: String
+    var pick: (BNMergeMethod) -> Void
+
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            ForEach(Array(PhoneShip.trackLabels.enumerated()), id: \.offset) { index, label in
-                let done = at > index
-                let now = at == index
-                VStack(spacing: 6) {
-                    ZStack {
-                        Circle().fill(done ? C.add : now ? C.text : C.hover)
-                        if done {
-                            Image(systemName: "checkmark").font(.system(size: 11, weight: .heavy)).foregroundStyle(.white)
-                        } else {
-                            Circle().fill(now ? C.onText : C.faint).frame(width: 6, height: 6)
-                        }
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                Text("Merge options")
+                    .phoneFont(S.titleSize, .semibold)
+                    .foregroundStyle(C.text)
+                    .accessibilityAddTraits(.isHeader)
+                HStack {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .phoneFont(13, .bold)
+                            .foregroundStyle(C.soft)
+                            .frame(width: S.headButton, height: S.headButton)
+                            .background(Circle().fill(C.hover))
+                            .tapTarget(width: S.headButton, height: S.headButton)
                     }
-                    .frame(width: S.trackDot, height: S.trackDot)
-                    Text(label).phoneFont(S.trackLabel, .medium).foregroundStyle(now ? C.text : C.soft)
-                }
-                .frame(width: 52)
-                if index < PhoneShip.trackLabels.count - 1 {
-                    Capsule().fill(done ? C.add : C.lineStrong).frame(height: 2).padding(.top, S.trackDot / 2 - 1).padding(.horizontal, -8)
+                    .buttonStyle(PhonePlainStyle())
+                    .accessibilityLabel("Close")
+                    Spacer(minLength: 0)
                 }
             }
+            .padding(.horizontal, S.side - 6)
+            .padding(.top, 8)
+            .frame(minHeight: S.headHeight)
+
+            VStack(spacing: 0) {
+                ForEach(Array(PhoneShip.methods.enumerated()), id: \.element) { index, way in
+                    if index > 0 { Rectangle().fill(C.line).frame(height: 1).padding(.leading, S.gap + 4) }
+                    Button { pick(way) } label: {
+                        HStack(spacing: S.gap) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(PhoneShip.mergeLabel(way))
+                                    .phoneFont(S.rowSize, .semibold)
+                                    .foregroundStyle(C.text)
+                                Text(PhoneShip.methodDetail(way, base: base))
+                                    .phoneFont(S.captionSize)
+                                    .foregroundStyle(C.soft)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                            if way == selected {
+                                Image(systemName: "checkmark")
+                                    .phoneFont(14, .semibold)
+                                    .foregroundStyle(C.accent)
+                            }
+                        }
+                        .padding(.horizontal, S.gap + 4)
+                        .padding(.vertical, 13)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .accessibilityAddTraits(way == selected ? .isSelected : [])
+                    .accessibilityIdentifier("ship.method.\(PhoneShip.methodName(way).lowercased())")
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.surface))
+            .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.line))
+            .padding(.horizontal, S.side)
+            .padding(.top, 8)
+            Spacer(minLength: 0)
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            at >= PhoneShip.trackLabels.count ? "Merged" : "Step \(at + 1) of \(PhoneShip.trackLabels.count): \(PhoneShip.trackLabels[at])")
-        .accessibilityIdentifier("ship.track")
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(C.bg.ignoresSafeArea())
+        .presentationDetents([.height(310), .medium])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(S.radius)
+        .presentationBackground(C.bg)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sheet.ship.methods")
     }
 }
 
@@ -689,11 +844,22 @@ private struct PhoneShipCheckRow: View {
         let opens = check.url.hasPrefix("https://")
         Button(action: open) {
             HStack(spacing: S.gap) {
-                Image(systemName: look.icon).font(.system(size: 15)).foregroundStyle(look.color).frame(width: S.icon + 4)
-                Text(verbatim: check.name).phoneFont(14).foregroundStyle(C.body).lineLimit(1).truncationMode(.middle)
+                Image(systemName: look.icon)
+                    .font(.system(size: 14))
+                    .foregroundStyle(look.color)
+                    .frame(width: S.icon + 4)
+                Text(verbatim: check.name)
+                    .phoneFont(14)
+                    .foregroundStyle(C.body)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 Spacer(minLength: 0)
-                Text(look.word).phoneFont(12.5).foregroundStyle(look.color)
-                if opens { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(C.faint) }
+                Text(look.word).phoneFont(S.captionSize).foregroundStyle(look.color)
+                if opens {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(C.faint)
+                }
             }
             .padding(.horizontal, S.gap + 2)
             .frame(minHeight: 40)
@@ -708,11 +874,12 @@ private struct PhoneShipCheckRow: View {
     }
 }
 
-// MARK: A comment or a review
+// MARK: Activity timeline entry (GitHub iOS + Linear iOS vertical connector rail)
 
 private struct PhoneShipEntryView: View {
     var entry: PhoneShip.Entry
     var now: Date
+    var isLast: Bool
 
     private var tint: Color {
         switch entry.review {
@@ -722,39 +889,69 @@ private struct PhoneShipEntryView: View {
         }
     }
 
+    private var hasBody: Bool {
+        !entry.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Text(verbatim: entry.author.first.map { String($0).uppercased() } ?? "?")
-                .phoneFont(13, .semibold)
-                .foregroundStyle(C.text)
-                .frame(width: S.avatar, height: S.avatar)
-                .background(Circle().fill(C.hover))
-                .overlay(alignment: .bottomTrailing) {
-                    if entry.review != nil {
-                        Image(systemName: entry.review == "APPROVED" ? "checkmark" : entry.review == "CHANGES_REQUESTED" ? "exclamationmark" : "eye")
-                            .font(.system(size: 7.5, weight: .heavy))
-                            .foregroundStyle(.white)
-                            .frame(width: 13, height: 13)
-                            .background(Circle().fill(tint))
-                            .offset(x: 3, y: 3)
-                    }
-                }
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
-                    Text(verbatim: entry.author.isEmpty ? "ghost" : entry.author).phoneFont(14, .semibold).foregroundStyle(C.text)
-                    Text(entry.verb).phoneFont(14).foregroundStyle(entry.review == nil ? C.soft : tint)
-                    Spacer(minLength: 0)
-                    Text(PhoneShip.age(entry.time, now: now)).phoneFont(12.5).monospacedDigit().foregroundStyle(C.faint)
-                }
-                .lineLimit(1)
-                if !entry.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    PhoneShipText(text: entry.body)
+            VStack(spacing: 0) {
+                badge
+                if !isLast {
+                    Rectangle()
+                        .fill(C.lineStrong)
+                        .frame(width: 1.5)
+                        .frame(minHeight: 14, maxHeight: .infinity)
+                        .padding(.top, 4)
                 }
             }
+            .frame(width: S.avatar)
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
+                    Text(verbatim: entry.author.isEmpty ? "ghost" : entry.author)
+                        .phoneFont(14, .semibold)
+                        .foregroundStyle(C.text)
+                    Text(entry.verb)
+                        .phoneFont(13.5, entry.review == nil ? .regular : .medium)
+                        .foregroundStyle(entry.review == nil ? C.soft : tint)
+                    Spacer(minLength: 0)
+                    Text(PhoneShip.age(entry.time, now: now))
+                        .phoneFont(S.captionSize)
+                        .monospacedDigit()
+                        .foregroundStyle(C.faint)
+                }
+                .lineLimit(1)
+                if hasBody {
+                    PhoneShipText(text: entry.body)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(C.surface))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(C.line))
+                }
+            }
+            .padding(.bottom, isLast ? 0 : 14)
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("ship.entry")
+    }
+
+    @ViewBuilder private var badge: some View {
+        if let review = entry.review {
+            Image(systemName: review == "APPROVED" ? "checkmark" : review == "CHANGES_REQUESTED" ? "exclamationmark" : "eye")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: S.avatar, height: S.avatar)
+                .background(Circle().fill(tint))
+        } else {
+            Text(verbatim: entry.author.first.map { String($0).uppercased() } ?? "?")
+                .phoneFont(12, .semibold)
+                .foregroundStyle(C.text)
+                .frame(width: S.avatar, height: S.avatar)
+                .background(Circle().fill(C.hover))
+        }
     }
 }
 
@@ -789,7 +986,7 @@ private struct PhoneShipText: View {
     }
 }
 
-// MARK: A new pull request (5.3)
+// MARK: A new pull request (GitHub iOS PR Composer — Close/Title/Create in header above keyboard)
 
 struct PhoneShipDraft: Equatable, Sendable {
     var title: String
@@ -809,57 +1006,103 @@ private struct PhoneShipForm: View {
     @State private var failure: String?
 
     private var off: String? { PhoneShip.createOff(title: draft.title, body: draft.body) }
+    private var createDisabled: Bool { off != nil || creating || !values.connected }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                PhoneBackButton(action: back).disabled(creating).accessibilityIdentifier("ship.form.back")
-                Text("New pull request").phoneFont(S.titleSize, .semibold).foregroundStyle(C.text).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
+            ZStack {
+                Text("New pull request")
+                    .phoneFont(S.titleSize, .semibold)
+                    .foregroundStyle(C.text)
+                    .accessibilityAddTraits(.isHeader)
+                HStack {
+                    Button(action: back) {
+                        Image(systemName: "chevron.left")
+                            .phoneFont(14, .bold)
+                            .foregroundStyle(C.soft)
+                            .frame(width: S.headButton, height: S.headButton)
+                            .background(Circle().fill(C.hover))
+                            .tapTarget(width: S.headButton, height: S.headButton)
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .disabled(creating)
+                    .accessibilityLabel("Back")
+                    .accessibilityIdentifier("ship.form.back")
+                    Spacer(minLength: 0)
+                    Button(action: submit) {
+                        HStack(spacing: 5) {
+                            if creating { ProgressView().controlSize(.mini).tint(C.onText) }
+                            Text(creating ? "Creating" : "Create")
+                        }
+                        .phoneFont(14, .semibold)
+                        .foregroundStyle(C.onText)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: S.headButton)
+                        .background(Capsule().fill(C.text.opacity(createDisabled ? 0.35 : 1)))
+                        .tapTarget(height: S.headButton)
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .disabled(createDisabled)
+                    .accessibilityHint(off ?? "")
+                    .accessibilityIdentifier("ship.form.create")
+                }
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, S.side - 6)
             .padding(.top, 8)
             .frame(minHeight: S.headHeight)
+
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
                         Text(values.workspace.branch).lineLimit(1).truncationMode(.middle)
-                        Text("→")
+                        Text("→").foregroundStyle(C.faint)
                         Text(values.base).fixedSize()
                     }
                     .phoneFont(S.branchSize, mono: true)
                     .foregroundStyle(C.soft)
-                    label("Title")
-                    TextField("Title", text: $draft.title, axis: .vertical)
-                        .phoneFont(16)
-                        .foregroundStyle(C.text)
-                        .lineLimit(1...3)
-                        .textFieldStyle(.plain)
-                        .padding(12)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(C.surface))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(C.lineStrong))
-                        .accessibilityIdentifier("ship.form.title")
-                    label("Description")
-                    TextEditor(text: $draft.body)
-                        .phoneFont(15)
-                        .foregroundStyle(C.text)
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 160)
-                        .padding(8)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(C.surface))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(C.lineStrong))
-                        .accessibilityIdentifier("ship.form.body")
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: S.chipHeight)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(C.hover))
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        TextField("Title", text: $draft.title, axis: .vertical)
+                            .phoneFont(16, .semibold)
+                            .foregroundStyle(C.text)
+                            .lineLimit(1...3)
+                            .textFieldStyle(.plain)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .accessibilityIdentifier("ship.form.title")
+                        Rectangle().fill(C.line).frame(height: 1).padding(.leading, 14)
+                        TextEditor(text: $draft.body)
+                            .phoneFont(15)
+                            .foregroundStyle(C.text)
+                            .scrollContentBackground(.hidden)
+                            .frame(minHeight: 168)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .accessibilityIdentifier("ship.form.body")
+                    }
+                    .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.surface))
+                    .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.line))
+
                     Toggle(isOn: $draft.draft) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Draft").phoneFont(15, .medium).foregroundStyle(C.text)
-                            Text("GitHub does not merge a draft until it is marked ready.").phoneFont(S.detailSize).foregroundStyle(C.soft)
+                            Text("Create as draft").phoneFont(S.rowSize, .medium).foregroundStyle(C.text)
+                            Text("Cannot be merged until marked ready on GitHub.").phoneFont(S.captionSize).foregroundStyle(C.soft)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .toggleStyle(.switch)
                     .tint(C.accent)
-                    .padding(.top, 8)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.surface))
+                    .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.line))
                     .accessibilityIdentifier("ship.form.draft")
+
                     if let git = values.git, git.uncommitted > 0 {
                         Label(
                             git.uncommitted == 1
@@ -870,14 +1113,12 @@ private struct PhoneShipForm: View {
                         .phoneFont(S.detailSize, lineHeight: 18)
                         .foregroundStyle(C.amber)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 8)
                         .accessibilityIdentifier("ship.form.uncommitted")
                     }
                     Text("Bastion pushes \(values.workspace.branch) first, then opens the pull request on GitHub.")
-                        .phoneFont(S.detailSize, lineHeight: 18)
+                        .phoneFont(S.captionSize, lineHeight: 18)
                         .foregroundStyle(C.soft)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 4)
                     if let failure {
                         Text(failure)
                             .phoneFont(S.detailSize, lineHeight: 18)
@@ -887,34 +1128,13 @@ private struct PhoneShipForm: View {
                     }
                 }
                 .padding(.horizontal, S.side)
+                .padding(.top, 8)
                 .padding(.bottom, S.sectionTop)
             }
             .scrollDismissesKeyboard(.interactively)
-            Button(action: submit) {
-                HStack(spacing: 8) {
-                    if creating { ProgressView().controlSize(.small).tint(C.onText) } else { Image(systemName: "arrow.triangle.pull") }
-                    Text(creating ? "Creating…" : draft.draft ? "Create draft pull request" : "Create pull request")
-                }
-                .phoneFont(S.buttonSize, .semibold)
-                .foregroundStyle(C.onText)
-                .frame(maxWidth: .infinity, minHeight: S.buttonHeight)
-                .background(
-                    RoundedRectangle(cornerRadius: S.buttonRadius, style: .continuous)
-                        .fill(C.text.opacity(off != nil || !values.connected ? 0.4 : 1)))
-            }
-            .buttonStyle(PhonePlainStyle())
-            .disabled(off != nil || creating || !values.connected)
-            .padding(.horizontal, S.side)
-            .padding(.vertical, 10)
-            .accessibilityHint(off ?? "")
-            .accessibilityIdentifier("ship.form.create")
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ship.form")
-    }
-
-    private func label(_ text: String) -> some View {
-        Text(text).phoneFont(S.detailSize, .semibold).foregroundStyle(C.soft).padding(.top, 10)
     }
 
     private func submit() {

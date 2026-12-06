@@ -274,11 +274,23 @@ private func pullRequest(
     #expect(PhoneShip.methodDetail(.rebase, base: "develop").contains("one by one"))
     #expect(PhoneShip.methodDetail(.squash, base: "develop").contains("one commit"))
 
-    // Checks line with skipped-only and no checks.
+    // Checks line with skipped-only and no checks, plus GitHub iOS smart disclosure rules.
     let skipped = PhoneShipSample.pullRequest(9, checks: [PhoneShipSample.check("CI / optional", .skipped)])
     #expect(PhoneShip.checksLine(skipped) == "1 skipped")
+    #expect(PhoneShip.checksSummary(skipped) == "1 skipped")
+    #expect(!PhoneShip.checksOpenByDefault(skipped))
     let none = PhoneShipSample.pullRequest(10, checks: [])
     #expect(PhoneShip.checksLine(none) == nil)
+    #expect(PhoneShip.checksSummary(none) == nil)
+    let allPassed = PhoneShipSample.pullRequest(11)
+    #expect(PhoneShip.checksSummary(allPassed) == "All 3 passed")
+    #expect(!PhoneShip.checksOpenByDefault(allPassed), "passing checks start collapsed")
+    let oneRunning = PhoneShipSample.pullRequest(12, checks: [PhoneShipSample.check("CI / build", .passed), PhoneShipSample.check("CI / test", .pending)])
+    #expect(PhoneShip.checksSummary(oneRunning) == "1 passed · 1 running")
+    #expect(PhoneShip.checksOpenByDefault(oneRunning), "running checks open inline")
+    let oneFailed = PhoneShipSample.pullRequest(13, checks: [PhoneShipSample.check("CI / build", .failed)])
+    #expect(PhoneShip.checksSummary(oneFailed) == "1 failed")
+    #expect(PhoneShip.checksOpenByDefault(oneFailed), "failed checks open inline")
 
     // Summary for draft, closed, conflicts, and stages.
     let draftGit = PhoneShipSample.git(ahead: 1, pullRequest: pullRequest(state: .draft))

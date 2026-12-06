@@ -93,6 +93,19 @@ enum PhoneShip {
         return parts.joined(separator: " · ")
     }
 
+    /// Concise summary for the collapsible Checks row: "All 3 passed" when clean, else `checksLine`.
+    static func checksSummary(_ pullRequest: BNPullRequest) -> String? {
+        if pullRequest.checksFailed == 0 && pullRequest.checksPending == 0 && pullRequest.checksPassed > 0 {
+            return pullRequest.checksPassed == 1 ? "1 check passed" : "All \(pullRequest.checksPassed) passed"
+        }
+        return checksLine(pullRequest)
+    }
+
+    /// Mobbin GitHub iOS pattern: passing checks start collapsed; failed or running checks open inline at once.
+    static func checksOpenByDefault(_ pullRequest: BNPullRequest) -> Bool {
+        pullRequest.checksFailed > 0 || pullRequest.checksPending > 0
+    }
+
     // MARK: The merge
 
     /// Why "Merge" is off now, in the order the host checks (5.7.1 rules 4 and 5); nil when it takes a tap. The

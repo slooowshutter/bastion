@@ -237,6 +237,7 @@ struct ChatsSheet: View {
             .padding(.horizontal, S.gap + 2)
             .frame(minHeight: S.rowHeight + 8)
             .background(RoundedRectangle(cornerRadius: S.actionRadius, style: .continuous).fill(C.surface))
+            .overlay(RoundedRectangle(cornerRadius: S.actionRadius, style: .continuous).stroke(C.line))
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())

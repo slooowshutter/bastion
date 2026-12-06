@@ -41,15 +41,27 @@ final class ShipSimTests: XCTestCase {
         Sim.until(10, "the sheet names the PR") { Sim.element(app, "ship.title").label == "Pull request #205" }
         Sim.wait(app, "ship.prTitle", 10, "(the words of read_pull_request)")
         XCTAssertTrue(Sim.element(app, "ship.prTitle").label.hasPrefix("Police Nationale glossary"))
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "ship.check").count, 3, "the three checks")
+        // Passing checks start collapsed (GitHub iOS pattern); a tap expands all 3 checks.
+        let checksToggle = Sim.wait(app, "ship.checks.toggle", 10)
+        XCTAssertTrue(checksToggle.label.contains("All 3 passed"))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "ship.check").count, 0, "passing checks start collapsed")
         XCTAssertTrue(Sim.element(app, "ship.review").label.contains("Approved"))
         Sim.shot("ship-ready")
 
-        // Rebase, then back to Squash: the button says which.
-        Sim.wait(app, "ship.method.rebase").tap()
-        Sim.until(3, "the button says Rebase and merge") { Sim.element(app, "ship.merge").label.contains("Rebase and merge") }
-        Sim.element(app, "ship.method.squash").tap()
-        Sim.until(3, "the button says Squash and merge") { Sim.element(app, "ship.merge").label.contains("Squash and merge") }
+        checksToggle.tap()
+        Sim.until(5, "the three checks expand") { app.descendants(matching: .any).matching(identifier: "ship.check").count == 3 }
+        checksToggle.tap()
+        Sim.until(5, "the three checks collapse again") { app.descendants(matching: .any).matching(identifier: "ship.check").count == 0 }
+
+        // Merge options sheet: pick Rebase, then back to Squash.
+        Sim.wait(app, "ship.method.options", 10).tap()
+        Sim.wait(app, "sheet.ship.methods", 10)
+        Sim.shot("ship-methods")
+        Sim.wait(app, "ship.method.rebase", 5).tap()
+        Sim.until(5, "the button says Rebase and merge") { Sim.element(app, "ship.merge").label.contains("Rebase and merge") }
+        Sim.wait(app, "ship.method.options", 5).tap()
+        Sim.wait(app, "ship.method.squash", 5).tap()
+        Sim.until(5, "the button says Squash and merge") { Sim.element(app, "ship.merge").label.contains("Squash and merge") }
 
         // A tap asks first; Cancel merges nothing.
         Sim.element(app, "ship.merge").tap()
