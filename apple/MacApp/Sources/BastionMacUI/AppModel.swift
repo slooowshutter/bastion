@@ -285,6 +285,7 @@ public final class AppModel {
             _ = await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
         }
         // Card A28c: "Archive" of the action button opens what the menu's "Archive Workspace…" opens.
+        work.archiveSelected = { [weak self] in self?.archive.open() }
         review.archiveWorkspace = { [weak self] in self?.archive.open() }
         review.forwardProblem = { [weak self] hostID in self?.forwardProblem(hostID) }
         review.retryWorkspace = { [weak self] workspaceID in self?.work.send(WorkspaceBarAction.retry(workspaceID: workspaceID)) }

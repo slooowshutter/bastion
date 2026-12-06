@@ -208,6 +208,11 @@ extension BNWorkspace {
 }
 
 public struct WorkspaceRow: Equatable, Sendable, Identifiable {
+    /// `createdMs` is left out: it is for sorting and never changes, and fixtures compare rows without it.
+    public static func == (a: Self, b: Self) -> Bool {
+        (a.id, a.name, a.branch, a.status, a.detail, a.portBase) == (b.id, b.name, b.branch, b.status, b.detail, b.portBase)
+    }
+
     public var id: String
     /// `BNWorkspace.label`: its title, else its city name, else "New workspace".
     public var name: String
@@ -218,8 +223,11 @@ public struct WorkspaceRow: Equatable, Sendable, Identifiable {
     public var detail: String
     /// 0: no port block yet.
     public var portBase: Int
+    /// `BNWorkspace.createdMs`, for the sidebar's sort. 0: unknown.
+    public var createdMs: UInt64
 
-    public init(id: String, name: String, branch: String, status: WorkspaceStatus, detail: String, portBase: Int) {
+    public init(id: String, name: String, branch: String, status: WorkspaceStatus, detail: String, portBase: Int, createdMs: UInt64 = 0) {
+        self.createdMs = createdMs
         self.id = id
         self.name = name
         self.branch = branch
@@ -322,7 +330,8 @@ public enum WorkspaceList {
             branch: workspace.branch,
             status: status,
             detail: detail,
-            portBase: Int(workspace.portBase)
+            portBase: Int(workspace.portBase),
+            createdMs: workspace.createdMs
         )
     }
 

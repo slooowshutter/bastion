@@ -290,7 +290,38 @@ final class SidebarView: FlippedView {
         settings.identifier = NSUserInterfaceItemIdentifier(SidebarID.projectSettingsItem)
         settings.isEnabled = true
         menu.addItem(settings)
+        let archive = NSMenuItem(title: "Archive Workspace…", action: #selector(archiveWorkspace(_:)), keyEquivalent: "")
+        archive.target = self
+        archive.representedObject = item.row.id
+        menu.addItem(archive)
         return menu
+    }
+
+    /// Right click on a group heading: how the rows are ordered. One choice for every group.
+    private func sortMenu() -> NSMenu {
+        let menu = NSMenu()
+        let header = NSMenuItem(title: "Sort by", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        for sort in SidebarSort.allCases {
+            let item = NSMenuItem(title: sort.title, action: #selector(chooseSort(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = sort.rawValue
+            item.state = sort == SidebarFolds.current.sort ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func chooseSort(_ item: NSMenuItem) {
+        guard let sort = (item.representedObject as? String).flatMap(SidebarSort.init) else { return }
+        SidebarFolds.current.sort = sort
+        invalidate()
+    }
+
+    @objc private func archiveWorkspace(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String else { return }
+        onAction?(.archive(workspaceID: id))
     }
 
     @objc private func projectSettings(_ item: NSMenuItem) {
@@ -314,6 +345,7 @@ final class SidebarView: FlippedView {
             let open = !folds.isFolded(group)
             let heading = SidebarHeading(group: group, count: count, open: open)
             heading.onClick = { [weak self] in self?.fold(group) }
+            heading.contextMenu = { [weak self] in self?.sortMenu() }
             add(heading, key: "g:" + group.rawValue, height: M.headingHeight, gap: blocks.isEmpty ? 0 : M.groupGap)
             guard open else { continue }
             if group == .archived {
@@ -325,7 +357,7 @@ final class SidebarView: FlippedView {
                 }
                 continue
             }
-            for item in groups[group] ?? [] {
+            for item in folds.sort.apply(groups[group] ?? []) {
                 let id = item.row.id
                 let moving = moveStates[id]
                 let view = SidebarWorkspaceRow(

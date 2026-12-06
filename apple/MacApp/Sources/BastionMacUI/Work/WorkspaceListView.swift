@@ -12,6 +12,7 @@ public enum WorkspaceListAction: Equatable, Sendable {
     case addProject
     case retry(workspaceID: String)
     case discard(workspaceID: String)
+    case archive(workspaceID: String)
     case projectSettings(projectID: String)
     case organizationSettings(organizationID: String)
 }

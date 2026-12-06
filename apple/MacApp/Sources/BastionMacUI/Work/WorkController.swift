@@ -106,6 +106,7 @@ public final class WorkController: ObservableObject {
     /// Card A926. The menu of a machine at the top of the list (its right
     /// click), and of a row of the list: part 8's items. `nil`: none.
     var hostMenu: @MainActor (_ hostID: String) -> NSMenu? = { _ in nil }
+    var archiveSelected: @MainActor () -> Void = {}
     var rowMenu: @MainActor (_ workspaceID: String, _ hostID: String) -> NSMenu? = { _, _ in nil }
     /// Card A1703. True for a machine that is connected now: the machine field of "Add a project" lists those, and
     /// the machine it was opened on. The app gives its connection states; with none given, every machine is.
@@ -537,6 +538,10 @@ public final class WorkController: ObservableObject {
             Task { await self.retry(workspaceID, onHost: hostID) }
         case .discard(let workspaceID):
             open(.discard(workspaceID: workspaceID), onHost: hostID)
+        case .archive(let workspaceID):
+            // Archive works on the selected workspace: select the row first.
+            send(.select(workspaceID: workspaceID))
+            archiveSelected()
         case .projectSettings(let projectID):
             // Card A927. The Settings window at Projects, with this project.
             guard work(of: hostID)?.projects.contains(where: { $0.projectID == projectID }) == true else { return }

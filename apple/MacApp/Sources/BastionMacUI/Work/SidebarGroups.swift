@@ -42,7 +42,7 @@ enum SidebarGroup: String, CaseIterable, Sendable {
             for project in organization.projects {
                 for row in project.rows {
                     let stage = progress[row.id]?.stage
-                    groups[of(stage), default: []].append(SidebarRow(row: row, projectID: project.id, progress: progress[row.id]))
+                    groups[of(stage), default: []].append(SidebarRow(row: row, projectID: project.id, projectName: project.name, progress: progress[row.id]))
                 }
             }
         }
@@ -50,10 +50,44 @@ enum SidebarGroup: String, CaseIterable, Sendable {
     }
 }
 
+/// How the rows of each group are ordered. `listed` is the order the engine gives (project, then newest first).
+enum SidebarSort: String, CaseIterable, Sendable {
+    case listed, updated, created, name, project
+
+    var title: String {
+        switch self {
+        case .listed: "Default"
+        case .updated: "Last updated"
+        case .created: "Date created"
+        case .name: "Name"
+        case .project: "Project"
+        }
+    }
+
+    /// Stable: equal rows keep their listed order. Newest first for the dates, A to Z for the names.
+    func apply(_ rows: [SidebarRow]) -> [SidebarRow] {
+        func updated(_ row: SidebarRow) -> UInt64 { max(row.progress?.updatedMs ?? 0, row.row.createdMs) }
+        func by<T: Comparable>(_ key: (SidebarRow) -> T, _ less: (T, T) -> Bool) -> [SidebarRow] {
+            rows.enumerated().sorted { a, b in
+                let (x, y) = (key(a.element), key(b.element))
+                return x == y ? a.offset < b.offset : less(x, y)
+            }.map(\.element)
+        }
+        switch self {
+        case .listed: return rows
+        case .updated: return by(updated, >)
+        case .created: return by({ $0.row.createdMs }, >)
+        case .name: return by({ $0.row.name.lowercased() }, <)
+        case .project: return by({ $0.projectName.lowercased() }, <)
+        }
+    }
+}
+
 /// One workspace of the list, with its project and its progress.
 struct SidebarRow: Equatable {
     let row: WorkspaceRow
     let projectID: String
+    var projectName = ""
     let progress: BNWorkspaceProgress?
 
     static func == (left: SidebarRow, right: SidebarRow) -> Bool {
@@ -74,6 +108,12 @@ final class SidebarFolds {
     init(defaults: UserDefaults) {
         self.defaults = defaults
     }
+
+    var sort: SidebarSort {
+        get { (defaults.object(forKey: Self.sortKey) as? String).flatMap(SidebarSort.init) ?? .listed }
+        set { defaults.set(newValue.rawValue, forKey: Self.sortKey) }
+    }
+    static let sortKey = "bastion.sidebar.sort"
 
     func isFolded(_ group: SidebarGroup) -> Bool {
         (saved[group.rawValue] as? Bool) ?? group.foldedAtFirst
