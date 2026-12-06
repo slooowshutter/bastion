@@ -36,6 +36,8 @@ extension PhoneTheme {
         static let smallButtonHeight: CGFloat = 30
         static let avatar: CGFloat = 24
         static let radius: CGFloat = 28
+        /// Sequoia pine: a calm earthy forest green that sits naturally beside warm stone and terracotta.
+        static let pine = PhoneTheme.pair(0x3B7A57, 0x6FA883)
     }
 }
 
@@ -247,7 +249,7 @@ struct PhoneShipSheet: View {
                 Spacer(minLength: 0)
                 if values.workspace.added > 0 || values.workspace.removed > 0 {
                     HStack(spacing: 5) {
-                        Text("+\(PhoneFormat.count(values.workspace.added))").foregroundStyle(C.add)
+                        Text("+\(PhoneFormat.count(values.workspace.added))").foregroundStyle(S.pine)
                         Text("−\(PhoneFormat.count(values.workspace.removed))").foregroundStyle(C.del)
                     }
                     .phoneFont(S.branchSize, .medium, mono: true)
@@ -281,7 +283,8 @@ struct PhoneShipSheet: View {
         .foregroundStyle(C.soft)
         .padding(.horizontal, 8)
         .frame(minHeight: S.chipHeight)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(C.hover))
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(C.sunk))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(C.line))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(values.workspace.branch) into \(values.base)")
     }
@@ -289,8 +292,8 @@ struct PhoneShipSheet: View {
     private func stateChip(_ state: BNPullRequestState) -> some View {
         let color: Color =
             switch state {
-            case .open: C.add
-            case .merged: C.merged
+            case .open: S.pine
+            case .merged: C.accent
             case .draft: C.soft
             default: C.mute
             }
@@ -315,7 +318,7 @@ struct PhoneShipSheet: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
-                .background(Circle().fill(C.merged))
+                .background(Circle().fill(C.accent))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Merged into \(values.base)")
@@ -330,8 +333,8 @@ struct PhoneShipSheet: View {
         }
         .padding(.horizontal, S.gap + 2)
         .padding(.vertical, 12)
-        .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.merged.opacity(0.11)))
-        .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.merged.opacity(0.24)))
+        .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.accentSoft))
+        .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.accent.opacity(0.28)))
         .padding(.top, 16)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("ship.merged")
@@ -369,7 +372,7 @@ struct PhoneShipSheet: View {
                 items.append(AnyView(checksGroup(pullRequest, summary: summary)))
             }
             if let review = PhoneShip.reviewWord(pullRequest.reviewDecision) {
-                let color: Color = pullRequest.reviewDecision == "APPROVED" ? C.add : pullRequest.reviewDecision == "CHANGES_REQUESTED" ? C.del : C.amber
+                let color: Color = pullRequest.reviewDecision == "APPROVED" ? S.pine : pullRequest.reviewDecision == "CHANGES_REQUESTED" ? C.del : C.amber
                 let icon = pullRequest.reviewDecision == "APPROVED" ? "checkmark.seal.fill" : pullRequest.reviewDecision == "CHANGES_REQUESTED" ? "exclamationmark.bubble.fill" : "eye"
                 items.append(
                     AnyView(
@@ -430,7 +433,7 @@ struct PhoneShipSheet: View {
         let tone: (icon: String, color: Color) =
             if pullRequest.checksFailed > 0 { ("xmark.circle.fill", C.del) }
             else if pullRequest.checksPending > 0 { ("clock.fill", C.amber) }
-            else if pullRequest.checksPassed > 0 { ("checkmark.circle.fill", C.add) }
+            else if pullRequest.checksPassed > 0 { ("checkmark.circle.fill", S.pine) }
             else { ("minus.circle", C.soft) }
         VStack(spacing: 0) {
             Button {
@@ -610,7 +613,7 @@ struct PhoneShipSheet: View {
                         }
                         HStack(spacing: 8) {
                             bigButton(
-                                merging ? "Merging…" : PhoneShip.mergeLabel(method), icon: "arrow.triangle.merge", fill: C.add, ink: .white,
+                                merging ? "Merging…" : PhoneShip.mergeLabel(method), icon: "arrow.triangle.merge", fill: C.accent, ink: .white,
                                 id: "ship.merge", off: off != nil || !values.connected || busy, busy: merging
                             ) {
                                 mergeFailure = nil
@@ -830,7 +833,7 @@ private struct PhoneShipCheckRow: View {
 
     private var look: (icon: String, color: Color, word: String) {
         switch check.state {
-        case .passed: ("checkmark.circle.fill", C.add, "Passed")
+        case .passed: ("checkmark.circle.fill", S.pine, "Passed")
         case .failed: ("xmark.circle.fill", C.del, "Failed")
         case .pending: ("clock.fill", C.amber, "Running")
         case .skipped: ("minus.circle", C.faint, "Skipped")
@@ -883,7 +886,7 @@ private struct PhoneShipEntryView: View {
 
     private var tint: Color {
         switch entry.review {
-        case "APPROVED"?: C.add
+        case "APPROVED"?: S.pine
         case "CHANGES_REQUESTED"?: C.del
         default: C.soft
         }
@@ -1063,7 +1066,8 @@ private struct PhoneShipForm: View {
                     .foregroundStyle(C.soft)
                     .padding(.horizontal, 9)
                     .frame(minHeight: S.chipHeight)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(C.hover))
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(C.sunk))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(C.line))
 
                     VStack(alignment: .leading, spacing: 0) {
                         TextField("Title", text: $draft.title, axis: .vertical)

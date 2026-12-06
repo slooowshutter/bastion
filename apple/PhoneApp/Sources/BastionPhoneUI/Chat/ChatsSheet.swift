@@ -215,9 +215,9 @@ struct ChatsSheet: View {
         let tint: Color =
             switch summary.tone {
             case .plain: C.soft
-            case .ready: C.add
+            case .ready: C.accent
             case .working: C.amber
-            case .merged: C.merged
+            case .merged: C.accent
             case .failed: C.del
             }
         return Button { showingShip = true } label: {

@@ -211,7 +211,7 @@ struct PhoneHomeScreen: View {
                                     Text(row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text).lineLimit(1)
                                     Text(row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail)
                                         .phoneFont(H.detailSize)
-                                        .foregroundStyle(row.stage == .readyToMerge ? C.add : C.soft)
+                                        .foregroundStyle(row.stage == .readyToMerge ? C.accent : C.soft)
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
@@ -258,7 +258,7 @@ struct PhoneHomeScreen: View {
                     .foregroundStyle(merge ? Color.white : C.text)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 32)
-                    .background(Capsule().fill(merge ? C.add : C.hover))
+                    .background(Capsule().fill(merge ? C.accent : C.hover))
                     .tapTarget(height: 32)
             }
             .buttonStyle(PhonePlainStyle())
