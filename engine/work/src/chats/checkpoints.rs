@@ -162,6 +162,19 @@ impl Engine {
         checkpoint::worktree_tree(self.tools()?, &folder, &self.project_env(project)?).await
     }
 
+    /// Like `worktree_tree`, clearing `--skip-worktree` and `--assume-unchanged`
+    /// on the temporary index so a reviewer cannot hide tracked file changes.
+    pub(crate) async fn worktree_tree_unmarked(
+        &self,
+        workspace: &pb::Workspace,
+        project: &ProjectRow,
+    ) -> Result<WorktreeTree, EngineError> {
+        let line = self.checkpoint_line(&workspace.workspace_id);
+        let _one_at_a_time = line.lock().await;
+        let folder = workspace_folder(self.paths(), project, workspace);
+        checkpoint::worktree_tree_unmarked(self.tools()?, &folder, &self.project_env(project)?).await
+    }
+
     /// The checkpoint of a turn and its note in the chat (section 6.4,
     /// steps 2 and 5). A workspace of a plain folder has none, and gets no
     /// note. One that fails is a notice: the turn goes on.

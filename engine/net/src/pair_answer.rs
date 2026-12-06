@@ -351,6 +351,7 @@ mod tests {
             device_id: crate::devices::CLI_DEVICE_ID.into(),
             local: true,
             connection: 1,
+            peer_pid: None,
         }
     }
 
@@ -427,6 +428,7 @@ mod tests {
             device_id: String::new(),
             local: false,
             connection: 2,
+            peer_pid: None,
         };
         let result = run(&f, &caller, Some(Body::BeginPairing(pb::BeginPairing {}))).await;
         assert_eq!(code_of(&result), Some(pb::ErrorCode::FailedPrecondition));
@@ -508,6 +510,7 @@ mod tests {
             device_id: id.into(),
             local: false,
             connection: 3,
+            peer_pid: None,
         };
         let refused = run(&f, &caller, begin_body()).await;
         assert_eq!(code_of(&refused), Some(pb::ErrorCode::FailedPrecondition));

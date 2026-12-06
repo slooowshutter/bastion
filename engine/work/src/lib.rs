@@ -19,6 +19,10 @@ pub mod attachments;
 mod builds;
 pub mod chats;
 pub mod checkpoint;
+// Part 30 (CONTRACTS-30.md), card S3001: Chief. `chief/mod.rs` is the
+// lead's; `home.rs` is card E3001, `read.rs` E3002, `act.rs` E3003,
+// `wake.rs` E3004, `plan.rs` E3005 and `run.rs` E3006.
+mod chief;
 pub mod codex_profile;
 pub mod config_digest;
 pub mod copy;

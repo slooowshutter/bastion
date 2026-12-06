@@ -385,7 +385,8 @@ public final class DockAppHost: AppHost {
     private func standardLayout() -> DockLayout {
         let chats = chatHost.views.map { DockChatHost.panelID($0.chatID) }
         let files = dock.panels.map(\.id).filter { $0.hasPrefix("file:") && dock.model.group(holding: $0) != nil }
-        let tools = DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]
+        // Card A3001: only the tools the dock has now (Chief's place sets them aside).
+        let tools = (DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]).filter { dock.panel($0) != nil }
         let terms = shown.tabs.filter { !closing.contains($0.id) }.map { Self.terminalPanelID($0.id) }.filter { dock.panel($0) != nil }
         // Card A940. The tab "Get started" is the first of the chats' group, in its own layout.
         let work = (hasGetStarted ? [GetStartedController.panelID] : []) + chats + files

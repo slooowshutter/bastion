@@ -18,6 +18,11 @@ import os
 //
 // The red count of the tab is group 1 alone: the items that stop an agent
 // (`docs/TODO.md` 30.7 and 30.12, question 5).
+//
+// Card A3012 (CONTRACTS-30.md 11.2 rule 1): Chief's open items come first,
+// under "From Chief", and count in the red count of the tab as on the Mac
+// (10.4 rule 1). Their values and answers are in NeedsYouChief.swift, their
+// cards in NeedsYouChiefCard.swift.
 
 private typealias C = PhoneTheme.Color
 private typealias W = PhoneTheme.Workspaces
@@ -105,6 +110,29 @@ extension PhoneTheme {
         static let noteHintTop: CGFloat = 10
         static let noteHintSize: CGFloat = 13
         static let noteHintLine: CGFloat = 18
+        // Card A3012: Chief's items.
+        /// Chief's mark in the head of their group.
+        static let chiefMark: CGFloat = 11
+        static let chiefMarkGap: CGFloat = 7
+        static let bodyTop: CGFloat = 8
+        /// A choice of a question: as wide as the card.
+        static let optionsTop: CGFloat = 16
+        static let optionGap: CGFloat = 8
+        static let optionHeight: CGFloat = 46
+        static let optionSide: CGFloat = 14
+        static let optionVertical: CGFloat = 11
+        static let optionRadius: CGFloat = 12
+        static let optionSize: CGFloat = 15
+        static let optionLine: CGFloat = 20
+        static let optionIcon: CGFloat = 12
+        static let ownWordsIcon: CGFloat = 13
+        static let decisionsGap: CGFloat = 12
+        static let decisionGap: CGFloat = 2
+        static let countSide: CGFloat = 6
+        static let countHeight: CGFloat = 18
+        static let countRadius: CGFloat = 5
+        static let countSize: CGFloat = 11
+        static let costIcon: CGFloat = 11.5
     }
 }
 
@@ -206,6 +234,20 @@ struct NeedsYouSetup: Identifiable, Equatable, Sendable {
     var id: String { recordID + "/" + workspaceID }
 }
 
+/// One part of the line under the title, and how it is colored.
+struct NeedsYouSummaryPart: Equatable, Sendable {
+    enum Tone: Equatable, Sendable {
+        /// Chief's items: in the accent, Chief's color.
+        case chief
+        /// The agents stopped on the owner: in orange.
+        case stopped
+        case quiet
+    }
+
+    var text: String
+    var tone: Tone
+}
+
 /// What the tab shows.
 struct NeedsYouValues: Equatable, Sendable {
     /// The machine of the pill, as on the other tabs.
@@ -215,26 +257,40 @@ struct NeedsYouValues: Equatable, Sendable {
     var stale = false
     /// The items come from more than one Mac: each names its Mac.
     var manyMachines = false
+    /// Card A3012: Chief's open items, the oldest first. They come first.
+    var chief: [NeedsYouChief] = []
     var asks: [NeedsYouAsk] = []
     var tests: [NeedsYouTest] = []
     var setups: [NeedsYouSetup] = []
 
-    /// The red count of the tab: the items that stop an agent.
-    var count: Int { asks.count }
-    var isEmpty: Bool { asks.isEmpty && tests.isEmpty && setups.isEmpty }
+    /// The red count of the tab: Chief's items (CONTRACTS-30.md 10.4 rule
+    /// 1) and the items that stop an agent.
+    var count: Int { chief.count + asks.count }
+    var isEmpty: Bool { chief.isEmpty && asks.isEmpty && tests.isEmpty && setups.isEmpty }
 
-    /// The line under the title: "1 agent is stopped on you · 3 more things can wait".
-    var summary: String { summaryParts.rest.isEmpty ? summaryParts.stopped : summaryParts.stopped + " · " + summaryParts.rest }
+    /// The line under the title: "2 things from Chief · 1 agent is stopped
+    /// on you · 3 more things can wait".
+    var summary: String { summaryParts.map(\.text).joined(separator: " · ") }
 
-    /// The two parts of `summary`: the agents stopped, and what can wait.
-    var summaryParts: (stopped: String, rest: String) {
-        if isEmpty { return ("Nothing waits on you", "") }
+    /// The parts of `summary`, in order: Chief's items, the agents stopped,
+    /// and what can wait.
+    var summaryParts: [NeedsYouSummaryPart] {
+        if isEmpty { return [NeedsYouSummaryPart(text: "Nothing waits on you", tone: .quiet)] }
+        var parts: [NeedsYouSummaryPart] = []
+        if !chief.isEmpty {
+            parts.append(NeedsYouSummaryPart(text: chief.count == 1 ? "1 thing from Chief" : "\(chief.count) things from Chief", tone: .chief))
+        }
+        if !asks.isEmpty {
+            let stopped = asks.count == 1 ? "1 agent is stopped on you" : "\(asks.count) agents are stopped on you"
+            parts.append(NeedsYouSummaryPart(text: stopped, tone: .stopped))
+        } else if chief.isEmpty {
+            parts.append(NeedsYouSummaryPart(text: "No agent is stopped on you", tone: .quiet))
+        }
         let rest = tests.count + setups.count
-        let stopped =
-            asks.isEmpty ? "No agent is stopped on you" : asks.count == 1 ? "1 agent is stopped on you" : "\(asks.count) agents are stopped on you"
-        guard rest > 0 else { return (stopped, "") }
-        let more = asks.isEmpty ? "" : " more"
-        return (stopped, rest == 1 ? "1\(more) thing can wait" : "\(rest)\(more) things can wait")
+        guard rest > 0 else { return parts }
+        let more = parts.first?.tone == .quiet ? "" : " more"
+        parts.append(NeedsYouSummaryPart(text: rest == 1 ? "1\(more) thing can wait" : "\(rest)\(more) things can wait", tone: .quiet))
+        return parts
     }
 
     static let notUpToDate = "Not up to date"
@@ -289,11 +345,12 @@ struct NeedsYouValues: Equatable, Sendable {
         tests.sort { ($0.created, $0.test.recordID, $0.test.workspaceID, $0.place) < ($1.created, $1.test.recordID, $1.test.workspaceID, $1.place) }
         setups.sort { ($0.created, $0.setup.id) < ($1.created, $1.setup.id) }
         let first = hosts.first
-        let machines = Set(asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID))
+        let chief = Self.chief(of: hosts, answers: answers, nowMs: nowMs)
+        let machines = Set(chief.map(\.recordID) + asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID))
         return NeedsYouValues(
             host: first.map { PhoneRoot.machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: C.mute),
             hostMuted: first?.row != nil, stale: hosts.contains { $0.row != nil || $0.catchingUp }, manyMachines: machines.count > 1,
-            asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup))
+            chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup))
     }
 
     /// The agent of `chat` waits on the owner: the "needs you" of its dot
@@ -339,6 +396,13 @@ struct NeedsYouAnswerState: Equatable, Sendable {
     /// `PROGRESS_EVERY` later; until a newer progress comes, the item stays
     /// hidden, so that it never comes back for a moment.
     var answered: [NeedsYouAnswerKey: UInt64] = [:]
+    /// Card A3012. Chief's items: the answer on its way, with the item as
+    /// its card showed it; why the last answer was not taken; and the items
+    /// whose answer the Mac took, which never come back (an item is
+    /// answered once, CONTRACTS-30.md 7 rule 1).
+    var chiefSending: [NeedsYouChiefKey: NeedsYouChiefSent] = [:]
+    var chiefFailed: [NeedsYouChiefKey: String] = [:]
+    var chiefAnswered: Set<NeedsYouChiefKey> = []
 
     func hides(_ key: NeedsYouAnswerKey, progressMs: UInt64) -> Bool {
         answered[key].map { progressMs <= $0 } ?? false
@@ -350,7 +414,8 @@ struct NeedsYouAnswerState: Equatable, Sendable {
 @MainActor
 @Observable
 final class NeedsYouAnswers {
-    private(set) var state = NeedsYouAnswerState()
+    /// Set here, and by Chief's answers (NeedsYouChief.swift).
+    var state = NeedsYouAnswerState()
 
     /// What the item says when the answer did not reach its Mac.
     static func notSent(_ machine: String) -> String { "Your answer did not reach \(machine). Try again." }
@@ -408,19 +473,39 @@ struct NeedsYouActions: Sendable {
     var openSetup: @MainActor @Sendable (NeedsYouSetup) -> Void
     /// The answer, and the note of "Does not work".
     var answer: @MainActor @Sendable (NeedsYouTest, BNTestAnswer, String) -> Void
+    /// Card A3012. An answer to an item of Chief: its choice (empty: the
+    /// owner's words alone), and his words.
+    var answerChief: @MainActor @Sendable (NeedsYouChief, String, String) -> Void = { _, _, _ in }
+    /// Card A3012. Opens the workspace that an item of Chief names, on its
+    /// Mac. Nil: the item names it, and nothing opens.
+    var openWorkspace: (@MainActor @Sendable (_ recordID: String, _ workspaceID: String) -> Void)?
 
     static let none = NeedsYouActions(openChat: { _ in }, openSetup: { _ in }, answer: { _, _, _ in })
 }
 
 // MARK: The screen
 
+/// The item whose note is being written: a test's "Does not work", or an
+/// answer of Chief's item that needs the owner's words.
+private enum NeedsYouNoting: Identifiable {
+    case test(NeedsYouTest)
+    case chief(NeedsYouChief, choiceID: String)
+
+    var id: String {
+        switch self {
+        case .test(let test): "test/" + test.id
+        case .chief(let chief, let choiceID): "chief/" + chief.id + "/" + choiceID
+        }
+    }
+}
+
 struct NeedsYouScreen: View {
     var values: NeedsYouValues
     var actions = NeedsYouActions.none
 
     @State private var moved = false
-    /// The item whose note is being written.
-    @State private var noting: NeedsYouTest?
+    @State private var noting: NeedsYouNoting?
+    @Environment(\.phoneChief) private var phoneChief
 
     private static let space = "needs-you.list"
 
@@ -433,6 +518,7 @@ struct NeedsYouScreen: View {
                     if values.isEmpty { NothingWaits() }
                     groups
                 }
+                .animation(.snappy, value: values.chief.map(\.id))
                 .animation(.snappy, value: values.tests.map(\.id))
                 .animation(.snappy, value: values.asks.map(\.id))
                 .background(
@@ -447,8 +533,15 @@ struct NeedsYouScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
-        .sheet(item: $noting) { test in
-            NeedsYouNoteSheet(test: test) { note in actions.answer(test, .doesNotWork, note) }
+        .sheet(item: $noting) { noting in
+            switch noting {
+            case .test(let test):
+                NeedsYouNoteSheet(words: .doesNotWork(test)) { note in actions.answer(test, .doesNotWork, note) }
+            case .chief(let chief, let choiceID):
+                NeedsYouNoteSheet(words: NeedsYouChiefWords.note(chief, choiceID: choiceID)) { note in
+                    actions.answerChief(chief, choiceID, note)
+                }
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.needsYou")
@@ -456,8 +549,23 @@ struct NeedsYouScreen: View {
 
     @ViewBuilder private var groups: some View {
         let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty]
+        let chief = !values.chief.isEmpty
+        if chief {
+            NeedsYouChiefHead(count: values.chief.count)
+            VStack(spacing: N.cardGap) {
+                ForEach(values.chief) { item in
+                    NeedsYouChiefCard(
+                        chief: item, manyMachines: values.manyMachines, answer: { actions.answerChief(item, $0, "") },
+                        note: { noting = .chief(item, choiceID: $0) },
+                        openWorkspace: opener(item),
+                        openPlan: { phoneChief.showPlan(item.recordID, item.item.planID) }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .leading)))
+                }
+            }
+        }
         if heads[0] {
-            WorkspaceGroupHead(title: "Stops an agent", count: values.asks.count, first: true)
+            WorkspaceGroupHead(title: "Stops an agent", count: values.asks.count, first: !chief)
             ForEach(Array(values.asks.enumerated()), id: \.element.id) { place, ask in
                 Button { actions.openChat(ask) } label: { NeedsYouAskRow(ask: ask, manyMachines: values.manyMachines) }
                     .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap))
@@ -467,16 +575,16 @@ struct NeedsYouScreen: View {
             }
         }
         if heads[1] {
-            WorkspaceGroupHead(title: "To test", count: values.tests.count, first: !heads[0])
+            WorkspaceGroupHead(title: "To test", count: values.tests.count, first: !chief && !heads[0])
             VStack(spacing: N.cardGap) {
                 ForEach(values.tests) { test in
-                    TestCard(test: test, manyMachines: values.manyMachines, answer: { actions.answer(test, $0, "") }, note: { noting = test })
+                    TestCard(test: test, manyMachines: values.manyMachines, answer: { actions.answer(test, $0, "") }, note: { noting = .test(test) })
                         .transition(.opacity.combined(with: .move(edge: .leading)))
                 }
             }
         }
         if heads[2] {
-            WorkspaceGroupHead(title: "To do", count: values.setups.count, first: !heads[0] && !heads[1])
+            WorkspaceGroupHead(title: "To do", count: values.setups.count, first: !chief && !heads[0] && !heads[1])
             ForEach(Array(values.setups.enumerated()), id: \.element.id) { place, setup in
                 Button { actions.openSetup(setup) } label: { SetupRow(setup: setup, manyMachines: values.manyMachines) }
                     .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == values.setups.count - 1, inset: W.rowDot + W.rowDotGap))
@@ -485,6 +593,14 @@ struct NeedsYouScreen: View {
                     .accessibilityIdentifier("needsYou.setup.\(setup.recordID).\(setup.workspaceID)")
             }
         }
+    }
+}
+
+extension NeedsYouScreen {
+    /// Card A3012. Opens the workspace that `item` names, when the root can.
+    fileprivate func opener(_ item: NeedsYouChief) -> (@MainActor () -> Void)? {
+        guard let open = actions.openWorkspace else { return nil }
+        return { open(item.recordID, item.item.workspaceID) }
     }
 }
 
@@ -528,30 +644,43 @@ private struct NeedsYouHead: View {
         .frame(minHeight: W.headHeight)
     }
 
-    /// The agents stopped in orange while there are some, what can wait in
-    /// the muted text, and "Not up to date" in amber while a Mac is away: on
-    /// one line when it fits, else broken at the dot, never inside a part.
+    /// Chief's items in the accent, the agents stopped in orange, what can
+    /// wait in the muted text, and "Not up to date" in amber while a Mac is
+    /// away: on one line when it fits, else broken at the dots, never inside
+    /// a part.
     private var summary: some View {
-        let (stopped, rest) = parts
+        let lines = parts
         let dot = Text(" · ").foregroundColor(C.faint)
         return ViewThatFits(in: .horizontal) {
-            (rest.map { stopped + dot + $0 } ?? stopped)
+            lines.dropFirst().reduce(lines[0]) { $0 + dot + $1 }
                 .lineLimit(1)
                 .fixedSize()
             VStack(alignment: .leading, spacing: 0) {
-                stopped.fixedSize(horizontal: false, vertical: true)
-                if let rest { rest.fixedSize(horizontal: false, vertical: true) }
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    line.fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
 
-    private var parts: (stopped: Text, rest: Text?) {
-        let words = values.summaryParts
-        let stopped = Text(words.stopped).foregroundColor(values.count > 0 ? C.orange : C.mute)
-        let rest = words.rest.isEmpty ? nil : Text(words.rest).foregroundColor(C.mute)
-        guard values.stale else { return (stopped, rest) }
+    /// The parts, never empty: "Not up to date" goes after the last part of
+    /// what can wait, or alone.
+    private var parts: [Text] {
+        var texts = values.summaryParts.map { part in
+            switch part.tone {
+            case .chief: Text(part.text).foregroundColor(C.accent)
+            case .stopped: Text(part.text).foregroundColor(C.orange)
+            case .quiet: Text(part.text).foregroundColor(C.mute)
+            }
+        }
+        guard values.stale else { return texts }
         let away = Text(NeedsYouValues.notUpToDate).foregroundColor(C.amber)
-        return (stopped, rest.map { $0 + Text(" · ").foregroundColor(C.faint) + away } ?? away)
+        if let last = values.summaryParts.last, last.tone == .quiet, texts.count > 1 {
+            texts[texts.count - 1] = texts[texts.count - 1] + Text(" · ").foregroundColor(C.faint) + away
+        } else {
+            texts.append(away)
+        }
+        return texts
     }
 }
 
@@ -803,11 +932,13 @@ private struct TestCard: View {
 
 /// The address of a test item: the path first, in the code font, the site
 /// under it, and an arrow when a tap opens it.
-private struct LinkBox: View {
+struct LinkBox: View {
     var icon: String
     var path: String
     var place: String
     var opens: Bool
+    /// The path in the code font; card A3012: a PR's name is not code.
+    var mono = true
 
     var body: some View {
         HStack(alignment: .center, spacing: N.linkGap) {
@@ -818,7 +949,7 @@ private struct LinkBox: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: N.placeTop) {
                 Text(path)
-                    .phoneFont(N.linkSize, .medium, mono: true)
+                    .phoneFont(N.linkSize, .medium, mono: mono)
                     .foregroundStyle(opens ? C.text : C.soft)
                     .lineLimit(2)
                     .truncationMode(.middle)
@@ -847,7 +978,7 @@ private struct LinkBox: View {
 /// "Works" (filled) or "Does not work": a capsule as the buttons of an
 /// approval card. While an answer of the item is on its way, the one sent
 /// says "Sending…" and every button of the item is off.
-private struct AnswerButton: View {
+struct AnswerButton: View {
     var title: String
     var filled: Bool
     var sending: Bool
@@ -928,6 +1059,7 @@ private struct LaterButton: View {
 
 private struct NothingWaits: View {
     static let kinds: [(symbol: String, text: String)] = [
+        ("questionmark.bubble", "A question or a result from Chief, or a lane of one of its plans to test."),
         ("hand.raised", "An agent that asks for your answer, or waits for a usage limit."),
         ("checklist", "Work that an agent finished for you to test, with its link, its steps and what to expect."),
         ("exclamationmark.triangle", "A workspace whose setup failed."),
@@ -974,11 +1106,32 @@ private struct NothingWaits: View {
 
 // MARK: The note of "Does not work"
 
+/// The words of the sheet of a note.
+struct NeedsYouNoteWords: Equatable, Sendable {
+    /// The title in the middle of its head.
+    var title: String
+    /// Over the field: what the owner answers.
+    var ask: String
+    var placeholder: String
+    /// Under the field: where the words go.
+    var hint: String
+    /// What VoiceOver calls the field.
+    var field: String
+
+    /// A test item's "Does not work".
+    static func doesNotWork(_ test: NeedsYouTest) -> NeedsYouNoteWords {
+        NeedsYouNoteWords(
+            title: "Does not work", ask: "What goes wrong in “\(test.title)”?", placeholder: "The second chart stays empty when…",
+            hint: "Your note goes to the agent of \(test.workspace), and it starts on a fix at once.", field: "What goes wrong")
+    }
+}
+
 /// The owner says what is wrong; Send answers DOES_NOT_WORK with the note,
 /// which the engine hands to the workspace's chat, and the agent starts again
-/// (CONTRACTS-17.md 7.4.4).
-private struct NeedsYouNoteSheet: View {
-    var test: NeedsYouTest
+/// (CONTRACTS-17.md 7.4.4). Card A3012: also the owner's words to Chief, and
+/// his answer to a question of a plan, with their own `words`.
+struct NeedsYouNoteSheet: View {
+    var words: NeedsYouNoteWords
     var send: @MainActor (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -992,11 +1145,11 @@ private struct NeedsYouNoteSheet: View {
             head
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("What goes wrong in “\(test.title)”?")
+                    Text(words.ask)
                         .phoneFont(N.noteAskSize, .medium, lineHeight: N.noteAskLine)
                         .foregroundStyle(C.body)
                         .fixedSize(horizontal: false, vertical: true)
-                    TextField("The second chart stays empty when…", text: $note, axis: .vertical)
+                    TextField(words.placeholder, text: $note, axis: .vertical)
                         .phoneFont(N.noteFieldSize, lineHeight: N.noteFieldLine)
                         .foregroundStyle(C.text)
                         .tint(C.accent)
@@ -1009,9 +1162,9 @@ private struct NeedsYouNoteSheet: View {
                                 .strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline)
                         )
                         .padding(.top, N.noteFieldTop)
-                        .accessibilityLabel("What goes wrong")
+                        .accessibilityLabel(words.field)
                         .accessibilityIdentifier("needsYou.note.field")
-                    Text("Your note goes to the agent of \(test.workspace), and it starts on a fix at once.")
+                    Text(words.hint)
                         .phoneFont(N.noteHintSize, lineHeight: N.noteHintLine)
                         .foregroundStyle(C.mute)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1041,10 +1194,12 @@ private struct NeedsYouNoteSheet: View {
                 .buttonStyle(PhonePlainStyle())
                 .accessibilityIdentifier("needsYou.note.cancel")
             Spacer(minLength: 0)
-            Text("Does not work")
+            // A long title wraps at a large text size, between Cancel and Send.
+            Text(words.title)
                 .phoneFont(N.noteTitleSize, .semibold)
                 .foregroundStyle(C.text)
-                .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             Button {
@@ -1102,6 +1257,8 @@ enum NeedsYouFixture {
         let listed = Set(snapshot.workspaces.map(\.workspaceID))
         let known = Set(snapshot.workspaceProgress.map(\.workspaceID))
         snapshot.workspaceProgress += progress(nowMs: nowMs).filter { listed.contains($0.workspaceID) && !known.contains($0.workspaceID) }
+        // Card A3012: with `--chief`, the workspaces that Chief's items name.
+        addChiefPlaces(to: &snapshot, nowMs: nowMs)
         guard setupFailed, !listed.contains(failedID) else { return }
         var space = BNWorkspace()
         space.workspaceID = failedID

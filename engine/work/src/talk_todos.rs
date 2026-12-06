@@ -531,6 +531,7 @@ mod tests {
             settings: pb::ProjectSettings::default(),
             branch_prefix: String::new(),
             created_ms: 0,
+            chief: false,
         }
     }
 

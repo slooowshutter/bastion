@@ -22,6 +22,9 @@ impl Engine {
     /// error of the command, with nothing published.
     pub(crate) async fn upsert_agent(&self, upsert: pb::UpsertAgent) -> Result<pb::Agent, EngineError> {
         let agent = upsert.agent.ok_or_else(|| EngineError::invalid("upsert_agent needs an agent"))?;
+        // Part 30 (CONTRACTS-30.md 4.3): an entry that a thread of Chief
+        // runs on keeps a family, so its built-in tools stay off.
+        self.refuse_thread_entry(&agent)?;
         let stored = self.store(|s| s.upsert_agent(&agent, now_ms()))?;
         self.tool_agents_changed().await;
         self.registry().publish(|snapshot| {

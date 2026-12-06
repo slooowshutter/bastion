@@ -316,6 +316,8 @@ enum Work {
         name: String,
         parameters: Map<String, Value>,
     },
+    /// Barrier so `ask_chief` reads `talk_lines` only after prior lines were stored.
+    Flush(oneshot::Sender<()>),
 }
 
 impl Engine {
@@ -590,9 +592,18 @@ impl Engine {
                             continue;
                         }
                         let (engine, sender, talk_id) = (self.clone(), agent.sender(), part.talk_id.clone());
+                        // Flush prior transcripts before `ask_chief` reads `talk_lines`.
+                        let flushed = (name == talk_tools::ASK_CHIEF).then(|| {
+                            let (tx, rx) = oneshot::channel();
+                            let _ = work.send(Work::Flush(tx));
+                            rx
+                        });
                         // Free again when the search ends, also by a panic.
                         let searching = search.map(Searching);
                         apart.spawn(async move {
+                            if let Some(rx) = flushed {
+                                let _ = rx.await;
+                            }
                             let answer = engine.talk_tool_apart(&name, &parameters, &talk_id, reply.as_deref()).await;
                             // Free before the answer: the agent's next search may come at once.
                             drop(searching);
@@ -679,6 +690,9 @@ impl Engine {
                     if let Some(idea) = answer.saved {
                         phone.send(TalkOut::Event(TalkEvent::IdeaSaved(idea)));
                     }
+                }
+                Work::Flush(done) => {
+                    let _ = done.send(());
                 }
             }
         }

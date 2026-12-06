@@ -466,6 +466,9 @@ fn change_arm(event: Option<&HostChange>) -> &'static str {
         Some(HostChange::PhoneRemoved(_)) => "phoneRemoved",
         Some(HostChange::WorkspaceGroupUpserted(_)) => "workspaceGroupUpserted",
         Some(HostChange::WorkspaceGroupRemoved(_)) => "workspaceGroupRemoved",
+        Some(HostChange::ChiefActionUpserted(_)) => "chiefActionUpserted",
+        Some(HostChange::ChiefItemUpserted(_)) => "chiefItemUpserted",
+        Some(HostChange::PlanUpserted(_)) => "planUpserted",
         None => "",
     }
 }

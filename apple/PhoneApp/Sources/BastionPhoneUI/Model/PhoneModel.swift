@@ -391,6 +391,20 @@ public final class PhoneModel {
     /// this card calls `sendPresence(on:)` for that connection: a presence
     /// ends with its socket, so each new socket is told again.
     @ObservationIgnored var presence = PhonePresence(active: false, chatID: nil)
+    /// Host clock minus phone clock in seconds from each host's `.welcome`, for Chief hold rings and failed expiry.
+    @ObservationIgnored private var clockOffsets: [String: TimeInterval] = [:]
+
+    /// Host clock minus local clock in seconds; ignores missing timestamps or skew > 1 day so ring math never traps.
+    nonisolated static func hostClockOffset(hostTimeMs: UInt64, now: Date) -> TimeInterval {
+        guard hostTimeMs > 0 else { return 0 }
+        let offset = Double(hostTimeMs) / 1000 - now.timeIntervalSince1970
+        return offset.isFinite && abs(offset) <= 86_400 ? offset : 0
+    }
+
+    /// `date` shifted onto `recordID`'s clock using the offset from its last welcome.
+    func hostNow(of recordID: String, at date: Date = Date()) -> Date {
+        date.addingTimeInterval(clockOffsets[recordID] ?? 0)
+    }
 
     @ObservationIgnored let records: HostRecordFile
     @ObservationIgnored let pairingFile: PairingFile
@@ -968,8 +982,8 @@ extension PhoneModel {
         switch event {
         case .state:
             break
-        case .welcome:
-            break
+        case .welcome(let welcome):
+            clockOffsets[recordID] = Self.hostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
         case .host(let message):
             noticeNewer(message, recordID: recordID)
             folded(message, recordID: recordID)

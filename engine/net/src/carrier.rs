@@ -23,6 +23,18 @@ pub trait CarrierRx: Send + 'static {
     /// A frame over `MAX_MESSAGE_FRAME` is `BadFrame`, and it is refused
     /// before its bytes are read into memory.
     fn recv(&mut self) -> impl Future<Output = Result<Option<Bytes>, CarrierError>> + Send;
+
+    /// The process at the other end, with its start time, when the carrier
+    /// knows it: a connection of the local socket (CONTRACTS-30.md 4.3).
+    /// `None` else.
+    fn peer(&self) -> Option<bastion_term::pty::ProcessIdentity> {
+        None
+    }
+
+    /// The pid of `peer`.
+    fn peer_pid(&self) -> Option<u32> {
+        self.peer().map(|peer| peer.pid)
+    }
 }
 
 /// The sending half of a carrier.

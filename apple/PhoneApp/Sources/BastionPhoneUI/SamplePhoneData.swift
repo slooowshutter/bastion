@@ -71,6 +71,10 @@ struct PhoneWorkspace: Identifiable, Sendable, Equatable {
     var machine: PhoneMachine
     /// Larger is newer.
     var created: Int
+    /// Part 30 (CONTRACTS-30.md section 3): how much Chief does there, as
+    /// `WorkspaceLevels.level` reads it. The row shows Chief's mark at
+    /// "Chief drafts" (outlined) and "Chief steers" (11.1 rule 5).
+    var level: BNWorkspaceLevel = .youSteer
 
     /// The age as "now", "2m", "1h" or "3d".
     var age: String { PhoneFormat.age(seconds: ageSeconds) }
@@ -137,7 +141,7 @@ enum PhoneSample {
             id: "ws-voice", name: "Voice agent call architecture", branch: "bern/voice-agent-call-architecture", folder: "voice-agent-call-architecture",
             group: .inProgress, state: .unread,
             detail: "I compared three ways to route the call audio.",
-            ageSeconds: 14 * 60, added: 0, removed: 0, machine: .work, created: 7),
+            ageSeconds: 14 * 60, added: 0, removed: 0, machine: .work, created: 7, level: .chiefDrafts),
         PhoneWorkspace(
             id: "ws-strava", name: "Strava TOS workaround", branch: "bern/strava-tos", folder: "strava-tos", group: .inProgress, state: .working,
             detail: "Reading the terms for the sync",
@@ -145,7 +149,7 @@ enum PhoneSample {
         PhoneWorkspace(
             id: "ws-ide", name: "IDE rebuild", branch: "bern/ide-rebuild", folder: "ide-rebuild", group: .inProgress, state: .working,
             detail: "Running the scoring tests",
-            ageSeconds: 2 * 60, added: 418, removed: 96, machine: .home, created: 9),
+            ageSeconds: 2 * 60, added: 418, removed: 96, machine: .home, created: 9, level: .chiefSteers),
         PhoneWorkspace(
             id: "ws-scaleway", name: "Scaleway auto scaling database", branch: "bern/scaleway-autoscale", folder: "scaleway-autoscale",
             group: .inProgress, state: .failed,
@@ -185,6 +189,57 @@ enum PhoneBlock: Sendable, Equatable {
     case turnEnd([String])
     case owner(time: String, text: String)
     case approval(PhoneApproval)
+    /// Part 30: a prompt that the owner did not write (10.3 rule 4).
+    case authored(PhoneAuthored)
+}
+
+/// Part 30 (CONTRACTS-30.md 10.3 rule 4, 11.1 rule 4). A prompt of Chief,
+/// of Bastion, of the command line, of an agent or of the voice agent: its
+/// author's name over its bubble, and its text without the engine's first
+/// line (5.2). A voice message keeps the engine's lines, dimmed as heads of
+/// its two parts: the owner's words, then the voice agent's reading of them
+/// (2.1). A wake in a thread is folded to its first event, with the count of
+/// the others.
+struct PhoneAuthored: Sendable, Equatable {
+    /// A part of the text, under a dimmed line of the engine or none.
+    struct Part: Sendable, Equatable {
+        var head: String?
+        var text: String
+    }
+
+    var author: PromptAuthor
+    var time: String
+    var parts: [Part]
+    /// A wake in a thread: one event a line, oldest first. Empty for any other prompt.
+    var events: [String] = []
+
+    /// The whole text as drawn, for VoiceOver and the tests.
+    var text: String { parts.flatMap { [$0.head, $0.text].compactMap { $0 } }.joined(separator: "\n") }
+
+    /// The line between the two parts of a voice message (2.1).
+    static let voiceReading = "The voice agent's message (its reading of them, not his words):"
+
+    /// The prompt as the chat draws it, from its whole text: `thread` says
+    /// that the chat is a thread of Chief, where a prompt of Bastion is a wake.
+    static func of(_ author: PromptAuthor, time: String, text whole: String, thread: Bool) -> PhoneAuthored {
+        if let (head, rest) = author.head(of: whole) {
+            // The fences of the two blocks only keep one text from closing the other: every word stays.
+            let lines = rest.components(separatedBy: "\n").filter { line in
+                let mark = line.trimmingCharacters(in: .whitespaces)
+                return !(mark.count >= 3 && mark.allSatisfy { $0 == "`" })
+            }
+            let trimmed: (ArraySlice<String>) -> String = { $0.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard let split = lines.firstIndex(of: voiceReading) else {
+                return PhoneAuthored(author: author, time: time, parts: [Part(head: head, text: trimmed(lines[...]))])
+            }
+            return PhoneAuthored(
+                author: author, time: time,
+                parts: [Part(head: head, text: trimmed(lines[..<split])), Part(head: voiceReading, text: trimmed(lines[(split + 1)...]))])
+        }
+        let text = author.text(whole)
+        let events = thread && author == .bastion ? text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.allSatisfy(\.isWhitespace) } : []
+        return PhoneAuthored(author: author, time: time, parts: [Part(head: nil, text: text)], events: events.count > 1 ? events : [])
+    }
 }
 
 /// A block of the chat with the identity that the list keeps it by.

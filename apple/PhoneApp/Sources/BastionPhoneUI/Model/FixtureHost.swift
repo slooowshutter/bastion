@@ -93,10 +93,11 @@ enum FixtureHost {
     static let awayEndpoint = URL(string: "ws://100.101.102.103:\(Limits.portStable)\(Limits.socketPath)")
 
     /// The dialer of an endpoint in fixture mode: the away Mac never
-    /// answers, every other endpoint is the fixture host.
-    static func dialer(_ url: URL, newer: Bool = false) -> any TransportDialer {
+    /// answers, every other endpoint is the fixture host. `chief` (card
+    /// A3000, `--fixture --chief`): the host knows Chief.
+    static func dialer(_ url: URL, newer: Bool = false, chief: Bool = false) -> any TransportDialer {
         if url == awayEndpoint { return FixtureAwayDialer() }
-        return FixtureDialer(world: FixtureWorld(newer: newer))
+        return FixtureDialer(world: FixtureWorld(newer: newer, chief: chief))
     }
 
     /// Where the app keeps the folder of fixture mode: a temporary folder,
@@ -144,6 +145,16 @@ enum FixtureHost {
 ///   before `before_seq` (none when there are none). Every other command of the
 ///   phone (`interrupt_chat`, `set_presence`) `done`. Input of a terminal comes
 ///   back as its output, as a shell echoes it.
+/// - Card A3000, part 30. A world made with `chief` (`--fixture --chief`) is a
+///   host that knows Chief: its snapshot holds the sample of `ChiefSamples`
+///   (the held action and the draft, the three items, the three plans; no home
+///   yet), the failed action follows it as one event the first time, and the
+///   nine commands of CONTRACTS-30.md 2.3 are answered at once by
+///   `ChiefSampleHost`, each with its `host` events. `open_chief` makes
+///   Chief's project, its workspace and its two threads, which then take a
+///   `create_chat` and a `session:` stream as any chat. Without `chief` the
+///   host is older than part 30: its snapshot says nothing of Chief and each
+///   of the nine is refused with `INVALID_ARGUMENT`.
 /// - `host`: a reset whose snapshot holds the organization
 ///   `PhoneSample.organization`, one project, and one ready workspace for
 ///   each of `PhoneSample.workspaces` with its `id`, `name` and `branch`,
@@ -284,14 +295,20 @@ actor FixtureWorld {
     private var pullWords: [String: BNPullRequestDetails] = [:]
     private var pullsMade: UInt32 = 0
     private var gitSeq: UInt64 = 0
+    /// Card A3000: the host of Chief's sample. `nil`: a host older than part 30.
+    private var chief: ChiefSampleHost?
+    /// The failed action of the sample was told, after the first snapshot.
+    private var chiefFailedTold = false
     private let terminalSample: Result<Data, any Error>
     /// Set when the sample cannot be built: the dial fails with it.
     let failure: FixtureError?
 
     /// `newer` (card A725, `--fixture --newer-host`): a host of a newer
     /// schema. Its snapshot holds a state, and its approval an option, that
-    /// this build does not know (CONTRACTS-7.md 2.6).
-    init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false) {
+    /// this build does not know (CONTRACTS-7.md 2.6). `chief` (card A3000,
+    /// `--fixture --chief`): a host that knows Chief, with the sample of
+    /// `ChiefSamples` dated from `now`.
+    init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false, chief: Bool = false) {
         self.terminalSample = terminalSample
         xNow = now
         xAccount = PhoneXSample.account(now: now)
@@ -328,6 +345,10 @@ actor FixtureWorld {
             ideas = FixtureContent.ideas(now: now)
             photos = FixtureContent.photos()
             talks = FixtureContent.talks(now: now)
+            if chief {
+                self.chief = ChiefSampleHost(
+                    nowMs: Self.ms(now), organizationID: base.organizations.first?.organizationID ?? "", workspaces: base.workspaces)
+            }
             failure = nil
         } catch {
             base = BNHostSnapshot()
@@ -343,7 +364,67 @@ actor FixtureWorld {
         var snapshot = base
         snapshot.chats = chats
         snapshot.terminals = terminals
+        // Card A3000: the four fields of part 30. The level of a workspace is in its own record (`told`).
+        chief?.fill(&snapshot)
         return (snapshot, hostSeq)
+    }
+
+    // MARK: Chief (card A3000)
+
+    private static func ms(_ date: Date) -> UInt64 {
+        UInt64(max(0, date.timeIntervalSince1970) * 1000)
+    }
+
+    /// A `host` event of Chief with its number.
+    typealias ChiefEvent = (seq: UInt64, event: BNHostEvent.OneOf_Event)
+
+    /// One of the nine commands of part 30: its result, and the `host` events
+    /// that tell what it changed. `nil` for a command of another part. A
+    /// world with no Chief refuses each of the nine, as a host older than
+    /// part 30 does not know them.
+    func chiefCommand(_ command: BNCommand.OneOf_Body, now: Date) -> (result: BNCommandResult.OneOf_Result, events: [ChiefEvent])? {
+        guard ChiefSampleHost.isCommand(command) else { return nil }
+        guard let answer = chief?.answer(command, nowMs: Self.ms(now)) else {
+            var error = BNError()
+            error.code = .invalidArgument
+            error.message = "This fixture host knows no Chief. Start the app with --fixture --chief."
+            return (.error(error), [])
+        }
+        return (answer.result, answer.events.map(told))
+    }
+
+    /// The events that follow the first snapshot of a host with Chief: the
+    /// action that failed, which no snapshot holds. Empty after that, and
+    /// for a host with no Chief.
+    func chiefAfterSnapshot() -> [ChiefEvent] {
+        guard let chief, !chiefFailedTold else { return [] }
+        chiefFailedTold = true
+        return chief.afterSnapshot.map(told)
+    }
+
+    /// Gives an event its number, and keeps what it made: Chief's project,
+    /// its workspace and its threads are then in the lists of the host, so
+    /// that a thread takes a `session:` stream and its workspace a chat.
+    private func told(_ event: BNHostEvent.OneOf_Event) -> ChiefEvent {
+        switch event {
+        case .projectUpserted(let project):
+            base.projects.removeAll { $0.projectID == project.projectID }
+            base.projects.append(project)
+        case .workspaceUpserted(let workspace):
+            if let index = base.workspaces.firstIndex(where: { $0.workspaceID == workspace.workspaceID }) {
+                base.workspaces[index] = workspace
+            } else {
+                base.workspaces.append(workspace)
+            }
+        case .chatUpserted(let chat):
+            chats.removeAll { $0.chatID == chat.chatID }
+            chats.append(chat)
+            if stored[chat.chatID] == nil { stored[chat.chatID] = [] }
+        default:
+            break
+        }
+        hostSeq += 1
+        return (hostSeq, event)
     }
 
     func events(chat id: String) -> [BNAgentEvent]? { stored[id] }
@@ -433,6 +514,8 @@ actor FixtureWorld {
         space.step = .worktree
         space.createdMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         base.workspaces.append(space)
+        // Card A3000: its level can change, as that of a sample workspace.
+        chief?.track(space)
         hostSeq += 1
         return FixtureChange(workspace: space, hostSeq: hostSeq)
     }
@@ -448,6 +531,7 @@ actor FixtureWorld {
             base.workspaces[index].state = .ready
             base.workspaces[index].step = .unspecified
         }
+        chief?.track(base.workspaces[index])
         hostSeq += 1
         return (FixtureChange(workspace: base.workspaces[index], hostSeq: hostSeq), base.workspaces[index].state == .ready)
     }
@@ -1496,6 +1580,11 @@ actor FixtureTransport: Transport {
 
     private func run(_ command: BNCommand) async -> [HostFrame] {
         var reply = result(command)
+        // Card A3000: the nine commands of part 30, with the `host` events of each.
+        if let body = command.body, let answer = await world.chiefCommand(body, now: Date()) {
+            reply.commandResult.result = answer.result
+            return [.message(reply)] + hostEvents(answer.events)
+        }
         switch command.body {
         case .sendPrompt(let send):
             guard let change = await world.prompt(chat: send.chatID, promptID: send.promptID, blocks: send.blocks, now: Date()) else {
@@ -1748,6 +1837,18 @@ actor FixtureTransport: Transport {
         streams.first { $0.value == stream }?.key
     }
 
+    /// Card A3000. The events of Chief as frames of the `host` stream that this connection follows.
+    private func hostEvents(_ events: [FixtureWorld.ChiefEvent]) -> [HostFrame] {
+        guard let handle = handle(of: "host") else { return [] }
+        return events.map { told in
+            var message = BNHostMessage()
+            message.hostEvent.handle = handle
+            message.hostEvent.seq = told.seq
+            message.hostEvent.event = told.event
+            return .message(message)
+        }
+    }
+
     /// Typed bytes come back as the output of the terminal, as a shell echoes them.
     private func input(_ header: TerminalHeader, _ payload: Data) async throws {
         guard let stream = streams[UInt32(header.stream)], stream.hasPrefix("term:") else { return }
@@ -1805,7 +1906,8 @@ actor FixtureTransport: Transport {
             reply.resumeReset.reason = .snapshotOnly
             reply.resumeReset.host.seq = held.seq
             reply.resumeReset.host.snapshot = held.snapshot
-            return [.message(reply)]
+            // Card A3000: the failed action of Chief's sample is in no snapshot; its event follows the first one.
+            return [.message(reply)] + hostEvents(await world.chiefAfterSnapshot())
         }
         if stream.hasPrefix("session:") {
             let id = String(stream.dropFirst("session:".count))

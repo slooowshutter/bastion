@@ -350,6 +350,7 @@ async fn e808a_no_tools_lack() {
         device_id: mac,
         local: true,
         connection: 1,
+        peer_pid: None,
     };
     let command = pb::Command {
         command_id: new_id(),

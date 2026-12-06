@@ -46,6 +46,11 @@ public struct ChatEntry: Equatable, Sendable, Identifiable {
     /// True for an item that is known only from transient events: its text
     /// still streams, and it is dropped when the turn ends without it.
     public var isStreaming = false
+    /// Part 30 (CONTRACTS-30.md 2.1): who wrote the prompt, for the row of a
+    /// message (`prompt-<prompt_id>`), from the stored `prompt` events of
+    /// that prompt. `owner` for every other row, and for a message whose
+    /// `prompt` events said no author. Never read from the text.
+    public var author = PromptAuthor.owner
     /// The bytes of each channel that the transient events gave so far.
     var held: [BNDeltaChannel: UInt64] = [:]
 
@@ -73,12 +78,20 @@ public struct ChatQueuedPrompt: Equatable, Sendable, Identifiable {
     /// A text of the preview was cut.
     public var cut: Bool
     public var state: State
+    /// Part 30: who wrote it, from its `prompt` event. The queue of a reset
+    /// has no author field (CONTRACTS-30.md 14): its prompts are read from
+    /// their first line (`PromptAuthor(firstLineOf:)`). The blocks of a
+    /// prompt of Chief, Bastion or the command line start with the first
+    /// line of 5.2: `author.blocks(blocks)` is what a view draws, with
+    /// `author.name` above it. A voice message keeps its line.
+    public var author: PromptAuthor
 
-    public init(id: String, blocks: [BNPromptBlock], cut: Bool, state: State) {
+    public init(id: String, blocks: [BNPromptBlock], cut: Bool, state: State, author: PromptAuthor = .owner) {
         self.id = id
         self.blocks = blocks
         self.cut = cut
         self.state = state
+        self.author = author
     }
 }
 
@@ -143,6 +156,10 @@ public struct ChatState: Equatable, Sendable {
     /// stored `api_retry` events since the last frame of the model
     /// (CONTRACTS-3.md 5.11). `nil`: it retries nothing.
     public var retry: ChatRetry?
+    /// Part 30. The author of each prompt that Chief or Bastion wrote, by
+    /// `prompt_id`, from its stored `prompt` events. The message of a prompt
+    /// comes with its turn, after them: its row takes its author from here.
+    var promptAuthors: [String: PromptAuthor] = [:]
     /// The last stored event that was applied.
     public var lastSeq: UInt64 = 0
     /// The oldest stored event that `entries` holds: `before_seq` of the
@@ -167,7 +184,11 @@ public enum ChatStore {
         state.chat = reset.chat
         state.lastSeq = reset.seq
         state.oldestSeq = reset.seq + 1
-        state.queue = reset.queue.map { ChatQueuedPrompt(id: $0.promptID, blocks: $0.blocks, cut: $0.cut, state: .accepted) }
+        // Part 30. A prompt of the queue of a reset says no author: its first line does. Only the queue reads it so,
+        // never the row of a message, which its `prompt` events name.
+        state.queue = reset.queue.map {
+            ChatQueuedPrompt(id: $0.promptID, blocks: $0.blocks, cut: $0.cut, state: .accepted, author: PromptAuthor(firstLineOf: $0.blocks))
+        }
         state.queue += sending.filter { prompt in !reset.queue.contains { $0.promptID == prompt.id } }
         for event in reset.pendingApprovals { fold(&state, event) }
     }
@@ -184,7 +205,9 @@ public enum ChatStore {
     /// - `turn_completed` drops every item that is known only from transient
     ///   events, and adds the row of the turn with its status and its usage.
     /// - `prompt`: `ACCEPTED` puts the prompt in the queue, `DELIVERED` and
-    ///   `CANCELLED` take it out.
+    ///   `CANCELLED` take it out. Part 30: an `author` that is not the
+    ///   owner's is kept for the prompt (`ChatQueuedPrompt.author`), and is
+    ///   the `author` of the row of its message, whichever comes first.
     /// - `approval_requested` adds a waiting approval. `approval_resolved`
     ///   removes it, whatever the outcome. `session_exited` removes all.
     /// - Card A38. `item_delta` of the channel `OUTPUT` (the output of a tool
@@ -243,6 +266,14 @@ public enum ChatStore {
             }
         }
         state.entries = entries
+        // Part 30. A prompt whose `prompt` event is in the page and whose
+        // message was held already: the row learns its author now. The held
+        // author of a prompt wins, as the newer event does in `apply`.
+        state.promptAuthors.merge(older.promptAuthors) { held, _ in held }
+        for index in state.entries.indices where state.entries[index].author == .owner {
+            guard let promptID = promptID(ofMessage: state.entries[index].id), let author = state.promptAuthors[promptID] else { continue }
+            state.entries[index].author = author
+        }
         for event in state.nestedRuns { keepNestedRun(&older, event) }
         state.nestedRuns = older.nestedRuns
         // Of the values that only the newest event counts for, the held one wins.
@@ -317,17 +348,27 @@ public enum ChatStore {
         case .sessionState(let changed)? where stored:
             state.chat.state = changed.state
         case .prompt(let prompt)? where stored:
+            // Part 30. An event that names no author changes none: only the
+            // first event of a prompt has to say who wrote it.
+            let said = PromptAuthor(prompt.author)
+            if said != .owner {
+                state.promptAuthors[prompt.promptID] = said
+                if let row = index(state, Self.messageID(ofPrompt: prompt.promptID)) { state.entries[row].author = said }
+            }
+            let author = state.promptAuthors[prompt.promptID] ?? .owner
             let index = state.queue.firstIndex { $0.id == prompt.promptID }
             switch (prompt.state, index) {
             case (.accepted, let index?):
-                state.queue[index] = ChatQueuedPrompt(id: prompt.promptID, blocks: prompt.blocks, cut: prompt.cut, state: .accepted)
+                state.queue[index] = ChatQueuedPrompt(id: prompt.promptID, blocks: prompt.blocks, cut: prompt.cut, state: .accepted, author: author)
             case (.accepted, nil):
-                state.queue.append(ChatQueuedPrompt(id: prompt.promptID, blocks: prompt.blocks, cut: prompt.cut, state: .accepted))
+                state.queue.append(ChatQueuedPrompt(id: prompt.promptID, blocks: prompt.blocks, cut: prompt.cut, state: .accepted, author: author))
             case (.delivered, let index?), (.cancelled, let index?):
                 state.queue.remove(at: index)
             default:
                 break
             }
+            // A cancelled prompt gets no message.
+            if prompt.state == .cancelled { state.promptAuthors[prompt.promptID] = nil }
         // Also for a waiting approval of a reset, which is such an event.
         case .approvalRequested(let request)?:
             let approval = ChatApproval(itemID: event.itemID, request: request)
@@ -404,6 +445,9 @@ public enum ChatStore {
     private static func put(_ state: inout ChatState, _ item: BNItem, _ event: BNAgentEvent) {
         var entry = ChatEntry(id: item.itemID, turnID: event.turnID, tsMs: event.tsMs, body: .item(item))
         entry.isStreaming = event.seq == 0
+        if item.kind == .userMessage, let promptID = Self.promptID(ofMessage: item.itemID) {
+            entry.author = state.promptAuthors[promptID] ?? .owner
+        }
         guard let index = index(state, entry.id) else {
             state.entries.append(entry)
             return
@@ -441,6 +485,17 @@ public enum ChatStore {
             entry.tsMs = old.tsMs
             state.entries[index] = entry
         }
+    }
+
+    /// The ID of the message of a prompt: `prompt-<prompt_id>`
+    /// (CONTRACTS-3.md 5.5).
+    private static func messageID(ofPrompt promptID: String) -> String {
+        "prompt-" + promptID
+    }
+
+    /// The `prompt_id` of a message. `nil` for an ID of another form.
+    private static func promptID(ofMessage itemID: String) -> String? {
+        itemID.hasPrefix("prompt-") ? String(itemID.dropFirst("prompt-".count)) : nil
     }
 
     private static func isCompleted(_ event: BNAgentEvent) -> Bool {

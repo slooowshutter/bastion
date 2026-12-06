@@ -627,6 +627,7 @@ mod tests {
             device_id: device.to_string(),
             local: true,
             connection: 1,
+            peer_pid: None,
         };
         let command = pb::Command {
             command_id: bastion_protocol::ids::new_id(),

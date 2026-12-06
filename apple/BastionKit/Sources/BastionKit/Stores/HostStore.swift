@@ -218,6 +218,10 @@ public enum HostStore {
         case .mcpServerUpserted, .mcpServerRemoved, .subagentUpserted, .subagentRemoved, .deviceUpserted, .deviceRemoved,
             .phoneUpserted, .phoneRemoved, .toolsChanged:
             break
+        // Part 30: Chief's actions, items and plans belong to `WorkStore`
+        // (card A3000, `WorkState.chief`). They change no terminal.
+        case .chiefActionUpserted, .chiefItemUpserted, .planUpserted:
+            break
         }
     }
 }

@@ -328,6 +328,19 @@ impl Body {
             Body::RegisterPhone(_) => v2("register_phone"),
             Body::UnregisterPhone(_) => v2("unregister_phone"),
             Body::AnswerPhoneQuery(_) => v2("answer_phone_query"),
+            // Part 30 (CONTRACTS-30.md 2.3): an agent of a workspace can run
+            // the `bastion` command line, and must not raise a level, send a
+            // draft, answer an item or start a plan. Nor make Chief's
+            // project (4.3, card E3010): `open_chief` is the app's.
+            Body::OpenChief(_) => v2("open_chief").app_only(),
+            Body::SetWorkspaceLevel(_) => v2("set_workspace_level").app_only(),
+            Body::DecideChiefAction(_) => v2("decide_chief_action").app_only(),
+            Body::AnswerChiefItem(_) => v2("answer_chief_item").app_only(),
+            Body::ReadPlan(_) => v2("read_plan"),
+            Body::ListPlans(_) => v2("list_plans"),
+            Body::ChangePlan(_) => v2("change_plan").app_only(),
+            Body::StartPlan(_) => v2("start_plan").app_only(),
+            Body::StopPlan(_) => v2("stop_plan").app_only(),
         }
     }
 }
@@ -387,6 +400,39 @@ mod tests {
             assert_eq!(row.name, name, "arm {number}");
             let protocol = if old.contains(name) { 1 } else { 2 };
             assert_eq!(row.protocol, protocol, "{name}");
+        }
+    }
+
+    /// CONTRACTS-30.md 2.3: the nine commands of Chief, each with its arm,
+    /// its name and its rule. Protocol 2, answered by the engine; app only
+    /// where an agent of a workspace must not send it from the command line
+    /// (`open_chief` too since 4.3 of commit a55ad0ed, card E3010).
+    #[test]
+    fn s3001_the_rules_of_the_nine_commands() {
+        let table = [
+            (300, "open_chief", true),
+            (301, "set_workspace_level", true),
+            (302, "decide_chief_action", true),
+            (303, "answer_chief_item", true),
+            (304, "read_plan", false),
+            (305, "list_plans", false),
+            (306, "change_plan", true),
+            (307, "start_plan", true),
+            (308, "stop_plan", true),
+        ];
+        let arms = command_arms("../../proto/bastion/v1/bastion.proto");
+        let of_part_30: Vec<(String, u32)> = arms.into_iter().filter(|(_, number)| (300..=319).contains(number)).collect();
+        let expected: Vec<(String, u32)> = table.iter().map(|(number, name, _)| (name.to_string(), *number)).collect();
+        assert_eq!(of_part_30, expected, "the arms 300 to 319 of the schema");
+        for (number, name, app_only) in table {
+            let row = body_of(number).rule();
+            let rule = CommandRule { app_only, ..v2(name) };
+            assert_eq!(row, rule, "{name}");
+            assert_eq!(
+                (row.protocol, row.answerer, row.stored, row.beside, row.needs_approver),
+                (2, Answerer::Engine, false, false, false),
+                "{name}"
+            );
         }
     }
 

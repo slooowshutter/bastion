@@ -19,6 +19,8 @@ public enum DashboardPageID: String, CaseIterable, Sendable {
     /// Card A1802 (CONTRACTS-18.md 6.4): every Build it, from a post of X or an idea, and what it became. Last, after
     /// Feedback.
     case asks
+    /// Card A3000 (CONTRACTS-30.md 10.5): the plans of Chief, built by card A3004. After every other page.
+    case plans
 }
 
 /// One page: its title in the page list and the command bar, and what it draws.
@@ -58,10 +60,17 @@ struct DashboardPage: Identifiable, Sendable {
     /// Card A1802: Asks last (CONTRACTS-18.md 6.4).
     static let more: [DashboardPage] = [.ideas, .talks, .feedback, .asks]
 
-    /// Every page that the page list and the command bar show: the web's, then the others.
+    /// The web's pages, then the others: every page before part 30.
     static let listed: [DashboardPage] = all + more
 
+    /// Card A3000. The pages of Chief (CONTRACTS-30.md 10.5), after every other page. A list of their own: two tests
+    /// of parts 10 and 11 hold `more` and `listed` to the pages that were there before part 30.
+    static let chief: [DashboardPage] = [.plans]
+
+    /// Every page that the page list and the command bar show: `listed`, then Chief's.
+    static let shown: [DashboardPage] = listed + chief
+
     static func of(_ id: DashboardPageID) -> DashboardPage {
-        listed.first { $0.id == id } ?? .overview
+        shown.first { $0.id == id } ?? .overview
     }
 }

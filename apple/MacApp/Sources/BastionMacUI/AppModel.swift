@@ -139,6 +139,9 @@ public final class AppModel {
         /// connection, for the Machines page: kept, never sent anywhere.
         var welcomeBuild = ""
         var welcomeOS = ""
+        /// Part 30, card A3001. How far the host's clock is ahead of this Mac's, in seconds, from `Welcome.host_time_ms`
+        /// of the last connection (`hostClockOffset`): the ring of a held action of Chief counts on the host's clock.
+        var clockOffset: TimeInterval = 0
         /// Card A976. The token that `connect` read for this connection: a
         /// forward to the host carries it (CONTRACTS-6.md 11.2), and the
         /// Keychain is not asked again on the main thread.
@@ -256,6 +259,8 @@ public final class AppModel {
         }
         archive.showWorkspace = { [weak self] workspaceID, hostID in self?.work.show(workspaceID: workspaceID, onHost: hostID) }
         chat.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
+        // Part 30, card A3001: each host's clock, as its last welcome gave it, for the ring of a held action (A3002).
+        chat.hostClockOffset = { [weak self] hostID in self?.hosts[hostID]?.clockOffset ?? 0 }
         // Card A948: the agents of a host are the Settings window's Agents page.
         chat.part5.openAgentsPage = { [weak self] _ in self?.openSettings(.agents) }
         // Card A1201: "MCP servers…" of a slow start, as the one of the host's menu.
@@ -481,6 +486,15 @@ public final class AppModel {
         guard let menu = fullHostChipMenu() else { return }
         chipMenu = menu
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: chip.bounds.maxY + 6), in: chip)
+    }
+
+    /// Part 30, card A3001. The host's clock minus this Mac's, in seconds, from the `host_time_ms` of a welcome
+    /// received at `now`. 0 for a host that sends no time (an engine before the field), or one more than a day
+    /// off: this Mac's clock then. A host's number never makes the ring's arithmetic trap.
+    nonisolated static func hostClockOffset(hostTimeMs: UInt64, now: Date) -> TimeInterval {
+        guard hostTimeMs > 0 else { return 0 }
+        let offset = Double(hostTimeMs) / 1000 - now.timeIntervalSince1970
+        return offset.isFinite && abs(offset) <= 86_400 ? offset : 0
     }
 
     /// The usage sheet (card A32b) and the archive of a workspace (cards
@@ -1032,6 +1046,7 @@ public final class AppModel {
             host.welcomeHostID = welcome.hostID
             host.welcomeBuild = welcome.build
             host.welcomeOS = welcome.os
+            host.clockOffset = Self.hostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
             hosts[hostID] = host
             connections[hostID, default: 0] += 1
             presence.hostReady(hostID, version: welcome.protocol)
@@ -2406,7 +2421,9 @@ extension AppModel {
             let record = host.record
             let ready = host.connectionState == .ready
             let workspaces = host.state.epoch == nil
-                ? nil : host.work.workspaces.filter { !WorkController.isArchived($0) && $0.state != .moved }.count
+                ? nil : host.work.workspaces.filter {
+                    !WorkController.isArchived($0) && $0.state != .moved && !host.work.isChiefWorkspace($0.workspaceID)
+                }.count
             return MachineFacts(
                 id: id, name: record.name, isLocal: record.isLocal, connection: host.connectionState, reason: TerminalTabs.reason(for: input),
                 failed: host.failure != nil, build: host.welcomeBuild, os: host.welcomeOS, workspaces: workspaces,

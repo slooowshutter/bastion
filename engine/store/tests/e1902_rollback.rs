@@ -10,7 +10,7 @@ use bastion_store::{SCHEMA_VERSION, Store, StoreError};
 use rusqlite::Connection;
 
 /// The files of `MIGRATIONS`, in its order (the order of the merges).
-const FILES: [(&str, &str); 21] = [
+const FILES: [(&str, &str); 22] = [
     ("0001_part2.sql", include_str!("../../migrations/0001_part2.sql")),
     ("0002_part3.sql", include_str!("../../migrations/0002_part3.sql")),
     ("0003_part6.sql", include_str!("../../migrations/0003_part6.sql")),
@@ -41,6 +41,7 @@ const FILES: [(&str, &str); 21] = [
         "0032_workspace_groups.sql",
         include_str!("../../migrations/0032_workspace_groups.sql"),
     ),
+    ("0033_part30.sql", include_str!("../../migrations/0033_part30.sql")),
 ];
 
 /// `shasum -a 256 engine/migrations/0001_part2.sql`: the file is frozen.
@@ -199,13 +200,13 @@ fn e1902_a_migration_that_fails_leaves_no_row() {
     let path = dir.path().join("bastion.db");
     let last = FILES.len();
     old_database(&path, last - 1);
-    // The last file (the groups of workspaces, CONTRACTS-2.md 6.8) makes
-    // the table `workspace_group` first: here it is there already, so the
-    // file fails in its transaction.
+    // The last file (part 30, merged after the groups of workspaces) adds the column
+    // `project.chief`: here it is there already, so the file fails in its
+    // transaction.
     Connection::open(&path)
         .expect("raw")
-        .execute_batch("CREATE TABLE workspace_group (group_id TEXT);")
-        .expect("the table in the way");
+        .execute_batch("ALTER TABLE project ADD COLUMN chief INTEGER;")
+        .expect("the column in the way");
 
     match Store::open(&path, 9_000) {
         Err(StoreError::Sql(_)) => {}

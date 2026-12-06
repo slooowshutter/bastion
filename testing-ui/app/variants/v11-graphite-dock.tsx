@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { ArrowLeft, ArrowUp, Braces, Check, ChevronDown, ChevronRight, CircleMinus, Database, FileCode, FileDiff, FileText, FolderTree, GitBranch, GitPullRequest, House, LayoutDashboard, ListChecks, PanelLeft, Mic, Paperclip, Plus, RotateCcw, Search, Settings, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, Braces, Check, ChevronDown, ChevronRight, CircleMinus, Database, FileCode, FileDiff, FileText, FolderTree, GitBranch, GitPullRequest, History, House, LayoutDashboard, ListChecks, PanelLeft, Mic, Paperclip, Plus, RotateCcw, Search, Settings, X } from "lucide-react";
 import { DockviewReact, themeAbyssSpaced, type DockviewApi, type DockviewReadyEvent, type DockviewTheme, type IDockviewHeaderActionsProps, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type IWatermarkPanelProps } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
 import {
@@ -44,6 +44,8 @@ import { NotionChecksPanel, NotionFilesPanel, NotionSearchPanel, NotionTerminalP
 import { Avatar } from "@/components/ui/avatar";
 import { StatusBar } from "./statusbar";
 import { EnvModeSwitch, EnvView, useEnvMode } from "./v11-env";
+import { WorkspaceFeed } from "./feed";
+import type { OpenTarget } from "./feed/parts";
 import { isEnvFile } from "../shared/env-file";
 
 // Graphite, with every panel a tab that can be dragged anywhere, as in VS Code.
@@ -195,7 +197,7 @@ const dockCss = `
 .dv-graphite.dv-lines .dv-drop-target-selection { border-radius: 0; }
 `;
 
-type Kind = "workspaces" | "chat" | "file" | "changes" | "files" | "checks" | "search" | "settings" | "terminal" | "data" | "dashboard";
+type Kind = "workspaces" | "chat" | "file" | "changes" | "files" | "checks" | "feed" | "search" | "settings" | "terminal" | "data" | "dashboard";
 type PanelParams = { kind: Kind; id?: string };
 
 // ponytail: one module-level note of which group asked for a new chat. A field in the shared state if two docks ever live at once.
@@ -205,13 +207,14 @@ type PanelDef = { id: string; component: Kind; title: string; params: PanelParam
 
 /** Every panel that can exist, apart from files. A panel with no tab is a closed one, and the "+" menu offers it. */
 function allPanels(chats: Chat[], terminals: Terminal[]): PanelDef[] {
-    const fixed = (id: "workspaces" | "changes" | "files" | "checks" | "search" | "settings", title: string): PanelDef => ({ id, component: id, title, params: { kind: id } });
+    const fixed = (id: "workspaces" | "changes" | "files" | "checks" | "feed" | "search" | "settings", title: string): PanelDef => ({ id, component: id, title, params: { kind: id } });
     return [
         fixed("workspaces", "Sidebar"),
         ...chats.map((chat): PanelDef => ({ id: `chat:${chat.id}`, component: "chat", title: chat.title, params: { kind: "chat", id: chat.id } })),
         fixed("changes", "Changes"),
         fixed("files", "Files"),
         fixed("checks", "Checks"),
+        fixed("feed", "Feed"),
         fixed("search", "Search"),
         fixed("settings", "Settings"),
         ...terminals.map((terminal): PanelDef => ({ id: `term:${terminal.id}`, component: "terminal", title: terminal.title, params: { kind: "terminal", id: terminal.id } })),
@@ -229,33 +232,36 @@ function buildDefault(dock: DockviewApi, chats: Chat[], terminals: Terminal[]) {
     chats.forEach((chat, index) => add(`chat:${chat.id}`, index === 0 ? {} : { position: { referencePanel: first }, inactive: true }));
     add("workspaces", { position: { referencePanel: first, direction: "left" }, initialWidth: 272 });
     add("changes", { position: { referencePanel: first, direction: "right" }, initialWidth: TOOLS_WIDTH });
-    for (const id of ["files", "checks", "search", "settings"]) add(id, { position: { referencePanel: "changes" }, inactive: true });
+    for (const id of ["files", "checks", "feed", "search", "settings"]) add(id, { position: { referencePanel: "changes" }, inactive: true });
     const firstTerminal = `term:${terminals[0]?.id}`;
     terminals.forEach((terminal, index) => add(`term:${terminal.id}`, index === 0 ? { position: { referencePanel: "changes", direction: "below" }, initialHeight: 250 } : { position: { referencePanel: firstTerminal }, inactive: true }));
     dock.getPanel(first)?.api.setActive();
 }
 
-/** The tools' width: Changes, Files, Checks, Search and the Settings gear fit on one row in every theme. */
-const TOOLS_WIDTH = 500;
+/** The tools' width: Changes, Files, Checks, Feed, Search and the Settings gear fit on one row in every theme. */
+const TOOLS_WIDTH = 580;
 
-/** Brings the Settings tab forward, or adds it to the tools' group (Changes, Files…). `inactive` adds it behind them. */
-function openSettingsTab(dock: DockviewApi, inactive = false) {
-    const open = dock.getPanel("settings");
+/** Brings a tool tab forward (Settings, Feed), or adds it to the tools' group (Changes, Files…). `inactive` adds it behind them. */
+function openToolTab(dock: DockviewApi, id: "settings" | "feed", inactive = false) {
+    const open = dock.getPanel(id);
     if (open) {
         if (!inactive) open.api.setActive();
         return;
     }
-    const tools = ["search", "checks", "files", "changes"].map((id) => dock.getPanel(id)).find(Boolean);
-    dock.addPanel<PanelParams>({ id: "settings", component: "settings", title: "Settings", params: { kind: "settings" }, position: tools ? { referenceGroup: tools.group.id } : undefined, inactive });
+    const tools = ["search", "checks", "files", "changes"].map((tool) => dock.getPanel(tool)).find(Boolean);
+    dock.addPanel<PanelParams>({ id, component: id, title: id === "feed" ? "Feed" : "Settings", params: { kind: id }, position: tools ? { referenceGroup: tools.group.id } : undefined, inactive });
     if (tools && tools.group.width < TOOLS_WIDTH) tools.group.api.setSize({ width: TOOLS_WIDTH });
 }
+const openSettingsTab = (dock: DockviewApi, inactive = false) => openToolTab(dock, "settings", inactive);
 
-/** The Settings tab came after layouts were saved: it joins the tools of a saved layout once, so one closed later stays closed. */
+/** The Settings and Feed tabs came after layouts were saved: each joins the tools of a saved layout once, so one closed later stays closed. */
 function addSettingsOnce(dock: DockviewApi, workspaceId: string) {
-    const key = `${LAYOUT_KEY}.settings.${workspaceId}`;
-    if (localStorage.getItem(key)) return;
-    localStorage.setItem(key, "1");
-    if (dock.getPanel("changes") || dock.getPanel("files")) openSettingsTab(dock, true);
+    for (const id of ["settings", "feed"] as const) {
+        const key = `${LAYOUT_KEY}.${id}.${workspaceId}`;
+        if (localStorage.getItem(key)) continue;
+        localStorage.setItem(key, "1");
+        if (dock.getPanel("changes") || dock.getPanel("files")) openToolTab(dock, id, true);
+    }
 }
 
 /** Opens a Data page as a tab (12.2): the one already open comes forward, else a new tab joins the group asked, or the chats. */
@@ -1075,6 +1081,20 @@ function ChecksPanel() {
     );
 }
 
+/** The feed of the workspace (app/variants/feed): a click on an event brings its chat, or the Checks or Changes tab, forward. */
+function FeedPanel({ containerApi }: IDockviewPanelProps<PanelParams>) {
+    const { selectChat } = useIde();
+    const open = (target: OpenTarget) => {
+        if ("chat" in target) {
+            selectChat(target.chat);
+            containerApi.getPanel(`chat:${target.chat}`)?.api.setActive();
+            return;
+        }
+        containerApi.getPanel(target.tool)?.api.setActive();
+    };
+    return <WorkspaceFeed open={open} />;
+}
+
 function SearchPanel() {
     const { query, setQuery, results, resultCount, openFile } = useIde();
     const inputRef = useSearchInputFocus();
@@ -1261,7 +1281,7 @@ function PopItem({ onClick, children }: { onClick: () => void; children: React.R
     );
 }
 
-const toolIcon = { workspaces: PanelLeft, changes: FileDiff, files: FolderTree, checks: ListChecks, search: Search, settings: Settings } as const;
+const toolIcon = { workspaces: PanelLeft, changes: FileDiff, files: FolderTree, checks: ListChecks, feed: History, search: Search, settings: Settings } as const;
 
 /** After the tabs of every group: a "+" that starts a new chat here, opens any tool (or brings it forward), or opens a closed chat or terminal again. */
 function GroupActions({ containerApi, group }: IDockviewHeaderActionsProps) {
@@ -1430,6 +1450,7 @@ const components = {
     changes: tagged(byLayout(ChangesPanel, NotionChangesPanel)),
     files: tagged(byLayout(FilesPanel, NotionFilesPanel)),
     checks: tagged(byLayout(ChecksPanel, NotionChecksPanel)),
+    feed: tagged(FeedPanel),
     search: tagged(byLayout(SearchPanel, NotionSearchPanel)),
     terminal: tagged(byLayout(TerminalPanel, NotionTerminalPanel)),
     settings: tagged(ProjectSettingsPanel),
@@ -1654,7 +1675,7 @@ export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean
     // A handle for the landing page, which shows this window in a frame and drives it: see app/landing.
     useEffect(() => {
         const host = window as unknown as { __dock?: unknown };
-        host.__dock = dock ? { api: dock, reset, openData: (page: string) => openDataTab(dock, page), openDashboard: (page?: DashboardPageId) => openDashboardTab(dock, page), openProjectSettings: () => openSettingsTab(dock) } : undefined;
+        host.__dock = dock ? { api: dock, reset, openData: (page: string) => openDataTab(dock, page), openDashboard: (page?: DashboardPageId) => openDashboardTab(dock, page), openProjectSettings: () => openSettingsTab(dock), openFeed: () => openToolTab(dock, "feed") } : undefined;
         return () => {
             host.__dock = undefined;
         };

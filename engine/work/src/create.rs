@@ -248,6 +248,8 @@ impl Engine {
 
     pub(crate) async fn create_workspace(&self, create: pb::CreateWorkspace) -> Result<pb::Workspace, EngineError> {
         let project = self.project(&create.project_id)?;
+        // Part 30 (CONTRACTS-30.md 4.2): never for Chief's own project.
+        crate::chief::home::refuse_own(&project)?;
         if project.kind != pb::ProjectKind::Git {
             return Err(failed(
                 ErrorCode::FailedPrecondition,
@@ -783,6 +785,8 @@ impl Engine {
 
     pub(crate) async fn discard_workspace(&self, workspace_id: &str) -> Result<(), EngineError> {
         let workspace = self.workspace(workspace_id)?;
+        // Part 30 (CONTRACTS-30.md 4.2): never for Chief's own project.
+        crate::chief::home::refuse_own(&self.project(&workspace.project_id)?)?;
         if workspace.state != WorkspaceState::Failed as i32 {
             return Err(failed(
                 ErrorCode::FailedPrecondition,

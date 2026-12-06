@@ -15,6 +15,10 @@ import SwiftUI
 // - "Sending…" shows until the host answers, and the row answered stays in the list meanwhile;
 // - a request is shown whole (its box, its body, its detail line), never its first line; one the row cannot show
 //   whole has no "allow" here: the row offers "Open", which shows it on the page "Needs you".
+//
+// Card A3003 (CONTRACTS-30.md 10.4). Chief's items come first, as on the page. A row cannot hold an item whole (its
+// body, what Chief decided, its note), so it offers "Open", which shows it in front on "Needs you", where it is
+// answered.
 
 private typealias M = HomeOverviewMetrics
 
@@ -74,6 +78,7 @@ struct HomeNeeds: View {
         case .agent(let item): item.frontKey.map { model.needsYouAnswer($0).sending } ?? false
         case .test(let test): work.sending[test.id] != nil
         case .todo(let todo): work.sending[todo.id] != nil
+        case .chief(let item): work.sending[item.id] != nil
         }
     }
 }
@@ -133,6 +138,8 @@ private struct HomeNeedRow: View {
                     HomeToDoRow(model: model, work: work, todo: todo, token: token)
                 }
                 .id(todo.id)
+            case .chief(let item):
+                HomeChiefRow(model: model, work: work, chief: item)
             }
         }
         .accessibilityElement(children: .contain)
@@ -359,6 +366,43 @@ private struct HomeToDoRow: View {
     }
 }
 
+/// Card A3003. An item of Chief: Chief's mark, its title and kind, where it is, and "Open", which shows it whole in
+/// front on "Needs you".
+private struct HomeChiefRow: View {
+    @ObservedObject var model: DashboardModel
+    @ObservedObject var work: NeedsYouWork
+    let chief: NeedsYouChief
+
+    var body: some View {
+        let kind = HomeNeedKind(.chief(chief))
+        HomeNeedFrame(tone: kind.tone, symbol: "", problems: problems, chief: true) {
+            HomeNeedWords(title: chief.title, kind: kind, place: place, request: nil, notes: [])
+        } actions: {
+            if work.sending[chief.id] != nil {
+                HomeSending()
+            } else {
+                NotionButton("Open", kind: .primary, small: true) {
+                    model.pickNeedsYou(chief.id)
+                    model.page = .needsYou
+                }
+                .help("Show it whole on Needs you, and answer it there")
+                .accessibilityIdentifier(HomeOverviewID.button("\(chief.id).open"))
+            }
+        }
+    }
+
+    /// "From Chief · tokyo", "From Chief · Ten things from the walk".
+    private var place: String {
+        let at = chief.item.kind == .test && !chief.plan.isEmpty ? chief.plan : chief.workspace
+        return at.isEmpty ? "From Chief" : "From Chief · \(at)"
+    }
+
+    private var problems: [HomeProblem] {
+        guard let error = work.failed[chief.id] else { return [] }
+        return [HomeProblem(text: "The answer was not sent: \(error)", tone: .red)]
+    }
+}
+
 // MARK: - The parts of a row
 
 /// A line under a row's words: quiet, or in a tone (red for an error, orange for a click that sent nothing).
@@ -374,6 +418,8 @@ private struct HomeNeedFrame<Words: View, Actions: View>: View {
     let tone: NotionTone
     let symbol: String
     let problems: [HomeProblem]
+    /// Card A3003. An item of Chief: Chief's mark in the place of the kind's icon.
+    var chief = false
     @ViewBuilder let words: Words
     @ViewBuilder let actions: Actions
     @Environment(\.notionTokens) private var tokens
@@ -381,12 +427,16 @@ private struct HomeNeedFrame<Words: View, Actions: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: M.sublineTop) {
             HStack(alignment: .center, spacing: M.rowGap) {
-                Image(systemName: symbol)
-                    .font(.system(size: M.glyph, weight: .regular))
-                    .foregroundStyle(tone.dot.color)
-                    .frame(width: M.icon, height: M.icon)
-                    .background(RoundedRectangle(cornerRadius: M.iconRadius).fill(tone.wash.color))
-                    .accessibilityHidden(true)
+                Group {
+                    if chief {
+                        ChiefMark(color: tone.dot.color, size: NeedsYouChiefMetrics.mark(onTile: M.icon))
+                    } else {
+                        Image(systemName: symbol).font(.system(size: M.glyph, weight: .regular)).foregroundStyle(tone.dot.color)
+                    }
+                }
+                .frame(width: M.icon, height: M.icon)
+                .background(RoundedRectangle(cornerRadius: M.iconRadius).fill(tone.wash.color))
+                .accessibilityHidden(true)
                 HomeNeedLayout {
                     words
                     actions

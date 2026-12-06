@@ -1,3 +1,4 @@
+import BastionKit
 import SwiftUI
 
 // The head of a chat and the sheet of its workspace's chats, as the Drawer design has them (1 Dec 2026,
@@ -44,6 +45,12 @@ struct ChatHead: View {
     /// Nil: no compose button.
     var onCompose: (@MainActor () -> Void)? = nil
     var composeOff = false
+    /// Part 30 (CONTRACTS-30.md 11.1 rule 1): a thread of Chief. Chief's mark and "Chief" in the middle, the thread
+    /// under it; no terminal and no new chat (a new thread comes from Chief's list).
+    var thread = false
+    /// Part 30 (11.1 rule 5): the level chip of the workspace, before the button on the right. Nil: none.
+    var level: BNWorkspaceLevel? = nil
+    var openLevel: @MainActor () -> Void = {}
 
     @Environment(\.phoneDrawerMenu) private var menu
 
@@ -68,10 +75,18 @@ struct ChatHead: View {
     }
 
     @ViewBuilder private var trailing: some View {
-        if let onCompose {
-            iconButton("square.and.pencil", label: "New chat", id: "chat.compose", off: composeOff) { onCompose() }
+        if thread {
+            // As wide as the button on the left, so that "Chief" stays in the middle.
+            Color.clear.frame(width: PhoneTheme.Metric.tap, height: 0)
         } else {
-            iconButton("apple.terminal", label: "Terminal", id: "open-terminal") { onTerminal() }
+            HStack(spacing: 2) {
+                if let level { LevelChip(level: level, open: openLevel) }
+                if let onCompose {
+                    iconButton("square.and.pencil", label: "New chat", id: "chat.compose", off: composeOff) { onCompose() }
+                } else {
+                    iconButton("apple.terminal", label: "Terminal", id: "open-terminal") { onTerminal() }
+                }
+            }
         }
     }
 
@@ -80,10 +95,20 @@ struct ChatHead: View {
     private var title: some View {
         Button { onTitle?() } label: {
             VStack(spacing: 2) {
-                Text(workspace.name)
-                    .phoneFont(S.titleSize, .semibold)
-                    .foregroundStyle(C.text)
-                    .lineLimit(1)
+                if thread {
+                    HStack(spacing: PhoneTheme.ChiefTab.threadMarkGap) {
+                        PhoneChiefMark(size: PhoneTheme.ChiefTab.threadMark)
+                        Text("Chief")
+                            .phoneFont(S.titleSize, .semibold)
+                            .foregroundStyle(C.text)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text(workspace.name)
+                        .phoneFont(S.titleSize, .semibold)
+                        .foregroundStyle(C.text)
+                        .lineLimit(1)
+                }
                 HStack(spacing: 5) {
                     if let selected {
                         if selected.state != .idle {
@@ -108,7 +133,7 @@ struct ChatHead: View {
         }
         .buttonStyle(PhonePlainStyle())
         .disabled(onTitle == nil)
-        .accessibilityLabel(selected.map { "\(workspace.name), \($0.title), \($0.state.spoken)" } ?? workspace.name)
+        .accessibilityLabel(selected.map { "\(thread ? "Chief" : workspace.name), \($0.title), \($0.state.spoken)" } ?? (thread ? "Chief" : workspace.name))
         .accessibilityHint(onTitle == nil ? "" : "Shows the chats of this workspace")
         .accessibilityIdentifier("chat.title")
     }

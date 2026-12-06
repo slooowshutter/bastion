@@ -7,7 +7,9 @@ import BastionKit
 // agent's state on the icon's corner (no count of lines: the owner's ask, 5 Dec 2026), and the footer with the organization and the
 // 5-hour window. It changes nothing itself: a row sends the old list's `WorkspaceListAction`s, Home and Needs you
 // ask the window through the responder chain (`HomeActions`), and the window says when Home is on
-// (`HomeEvents.didChange`).
+// (`HomeEvents.didChange`). Part 30, card A3001: the row "Chief" between Home and Needs you asks for Chief's place
+// the same way (`ChiefActions`, `ChiefEvents.didChange`), and a workspace where Chief drafts or steers ends its row
+// with Chief's mark.
 
 /// The identifiers of the Sidebar's views, for tests.
 enum SidebarID {
@@ -81,6 +83,23 @@ final class SidebarView: FlippedView {
     var needsYouCount = 0 {
         didSet { needsYouRow.count = needsYouCount }
     }
+    /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 1). The count of Chief's row: the open items and the drafts of
+    /// Chief on the host of the list (`ChiefState.count`); 0 shows no pill.
+    var chiefCount = 0 {
+        didSet { chiefRow.count = chiefCount }
+    }
+    /// Card A3001. A thread of Chief works: the mark of its row twinkles.
+    var chiefWorking = false {
+        didSet {
+            chiefMark.working = chiefWorking
+            chiefRow.spokenState = chiefWorking ? "working" : nil
+        }
+    }
+    /// Card A3001 (10.2 rule 4). The level of each workspace where Chief drafts or steers: the mark at the end of
+    /// its row.
+    var levels: [String: BNWorkspaceLevel] = [:] {
+        didSet { if levels != oldValue { invalidate() } }
+    }
     /// The 5-hour window of the account in front, as the status bar's item says it. `nil`: unknown.
     var usage: SidebarUsage? {
         didSet { if usage != oldValue { footer.usage = usage } }
@@ -95,9 +114,14 @@ final class SidebarView: FlippedView {
 
     /// True while the window shows Home (`HomeEvents.didChange`).
     private(set) var isHomeOn = false
+    /// Part 30, card A3001. True while the window shows Chief's place (`ChiefEvents.didChange`).
+    private(set) var isChiefOn = false
 
     let searchRow = SidebarSearchRow()
     let homeRow = SidebarNavRow(symbol: "house", title: "Home", id: SidebarID.home)
+    /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 1): "Chief" with its mark, between Home and Needs you.
+    let chiefMark: ChiefMarkView
+    let chiefRow: SidebarNavRow
     let needsYouRow = SidebarNavRow(symbol: "tray", title: "Needs you", id: SidebarID.needsYou, countID: SidebarID.needsYouCount)
     let newRow = SidebarNavRow(symbol: "plus", title: "New workspace", id: SidebarID.newWorkspace)
     let footer = SidebarFooter()
@@ -112,6 +136,10 @@ final class SidebarView: FlippedView {
     private var shownMenu: NSMenu?
 
     init() {
+        let mark = ChiefMarkView(side: ChiefMetrics.rowGlyph)
+        mark.identifier = NSUserInterfaceItemIdentifier(ChiefID.rowGlyph)
+        chiefMark = mark
+        chiefRow = SidebarNavRow(glyph: mark, title: ChiefText.title, id: ChiefID.row, countID: ChiefID.rowCount)
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(SidebarID.view)
         wantsLayer = true
@@ -121,6 +149,8 @@ final class SidebarView: FlippedView {
 
         searchRow.onClick = { [weak self] in self?.search() }
         homeRow.onClick = { [weak self] in self?.ask(#selector(HomeActions.showHome(_:))) }
+        chiefRow.onClick = { [weak self] in self?.ask(#selector(ChiefActions.showChief(_:))) }
+        chiefRow.toolTip = ChiefText.rowTip
         needsYouRow.onClick = { [weak self] in self?.ask(#selector(HomeActions.showNeedsYou(_:))) }
         newRow.onClick = { [weak self] in self?.showNewWorkspaceMenu() }
         newRow.toolTip = "New workspace in a project"
@@ -134,7 +164,7 @@ final class SidebarView: FlippedView {
         content.identifier = NSUserInterfaceItemIdentifier(SidebarID.list)
         content.setAccessibilityLabel("Workspaces")
         content.onLeave = { [weak self] in self?.hover(nil) }
-        [searchRow, homeRow, needsYouRow, newRow, scroll, footer].forEach(addSubview)
+        [searchRow, homeRow, chiefRow, needsYouRow, newRow, scroll, footer].forEach(addSubview)
         applyColors()
     }
 
@@ -161,7 +191,7 @@ final class SidebarView: FlippedView {
     /// The colors of the theme in front, after the window changed it.
     func applyColors() {
         layer?.backgroundColor = SidebarColors.frame.cgColor
-        for part in [searchRow, homeRow, needsYouRow, newRow, footer] as [SidebarButton] {
+        for part in [searchRow, homeRow, chiefRow, needsYouRow, newRow, footer] as [SidebarButton] {
             part.changed(animated: false)
         }
         invalidate()
@@ -172,8 +202,10 @@ final class SidebarView: FlippedView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self, name: HomeEvents.didChange, object: nil)
+        NotificationCenter.default.removeObserver(self, name: ChiefEvents.didChange, object: nil)
         guard let window else { return }
         NotificationCenter.default.addObserver(self, selector: #selector(homeChanged(_:)), name: HomeEvents.didChange, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(chiefChanged(_:)), name: ChiefEvents.didChange, object: window)
     }
 
     /// Home on lights its row, and draws the selected workspace lighter: its tabs are still the ones open.
@@ -181,6 +213,15 @@ final class SidebarView: FlippedView {
         guard let on = note.userInfo?[HomeEvents.onKey] as? Bool, on != isHomeOn else { return }
         isHomeOn = on
         homeRow.isActive = on
+        invalidate()
+    }
+
+    /// Part 30, card A3001. Chief's place lights its row as Home does, and draws the selected workspace lighter:
+    /// Chief's workspace is in front of it, and it comes back when the place goes.
+    @objc private func chiefChanged(_ note: Notification) {
+        guard let on = note.userInfo?[ChiefEvents.onKey] as? Bool, on != isChiefOn else { return }
+        isChiefOn = on
+        chiefRow.isActive = on
         invalidate()
     }
 
@@ -288,9 +329,9 @@ final class SidebarView: FlippedView {
                 let id = item.row.id
                 let moving = moveStates[id]
                 let view = SidebarWorkspaceRow(
-                    item: item, selected: id == selectedWorkspaceID, homeOn: isHomeOn,
+                    item: item, selected: id == selectedWorkspaceID, homeOn: isHomeOn || isChiefOn,
                     mark: WorkspaceListView.mark(of: item.row, dot: agentDots[id], moving: moving == .moving), readOnly: moving != nil,
-                    retrying: retrying.contains(id))
+                    retrying: retrying.contains(id), level: levels[id])
                 view.onClick = { [weak self] in self?.pick(id) }
                 view.onRetry = { [weak self] in self?.onAction?(.retry(workspaceID: id)) }
                 view.onDiscard = { [weak self] in self?.onAction?(.discard(workspaceID: id)) }
@@ -350,7 +391,7 @@ final class SidebarView: FlippedView {
         var y = M.top
         searchRow.frame = NSRect(x: M.inset, y: y, width: inner, height: M.searchHeight)
         y += M.searchHeight + M.navTop
-        for row in [homeRow, needsYouRow, newRow] {
+        for row in [homeRow, chiefRow, needsYouRow, newRow] {
             row.frame = NSRect(x: M.inset, y: y, width: inner, height: M.rowHeight)
             y += M.rowHeight + M.rowGap
         }

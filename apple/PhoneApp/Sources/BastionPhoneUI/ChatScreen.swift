@@ -55,6 +55,21 @@ struct ChatScreen: View {
     /// The pull request of the workspace, in the Chats sheet: a host's chat only.
     var ship: PhoneShipEntry? = nil
 
+    /// Part 30 (CONTRACTS-30.md 11.1): a thread of Chief, the level of the
+    /// workspace for the chip of the head, and the strip over the composer,
+    /// with its clock. A chat of a host takes them from its values.
+    var thread = false
+    var level: BNWorkspaceLevel? = nil
+    var strip: [ChiefStripRow] = []
+    var stripNow: @Sendable () -> Date = { Date() }
+    /// A picture of a draft of the strip in the field.
+    var editing: ChiefStripRow? = nil
+
+    /// The level sheet is open.
+    @State private var showingLevel = false
+    /// The height of the screen above the keyboard: the strip takes a share of it at most.
+    @State private var height: CGFloat = 0
+
     var body: some View {
         VStack(spacing: 0) {
             head
@@ -72,13 +87,27 @@ struct ChatScreen: View {
                 RetryLineBar(retry: retry, now: retryNow, open: retryOpen)
             }
             if live?.values.catchingUp == true { CatchingUpBar() }
-            Composer(model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats, picture: dictationPicture)
+            Composer(
+                model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats, picture: dictationPicture,
+                strip: live?.values.strip ?? strip, stripNow: stripNow, height: height, editing: editing)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { height = proxy.size.height }
+                    .onChange(of: proxy.size.height) { height = proxy.size.height }
+            }
+        )
         .background(C.bg.ignoresSafeArea())
         .phoneKeepsSwipeBack()
+        .sheet(isPresented: $showingLevel) {
+            LevelSheet(
+                values: LevelSheetValues(workspace: workspace.name, level: level ?? .youSteer),
+                pick: { [actions = live?.actions] level in try await actions?.setLevel(level) })
+        }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("screen.chat")
+        .accessibilityIdentifier(thread ? ChiefPhoneID.thread : "screen.chat")
         .onAppear { if focusOnOpen && madeChats == 0 { madeChats = 1 } }
         .sheet(isPresented: $showingChats) { chatsSheet }
         .environment(\.phoneOpenStep, { step = $0 })
@@ -90,9 +119,11 @@ struct ChatScreen: View {
 
     private var head: ChatHead {
         let open: @MainActor () -> Void = { showingChats = true }
+        // A thread of Chief: its title only shows, and it has no new chat (Chief's list makes threads).
         return ChatHead(
-            workspace: workspace, tabs: tabs, onBack: onBack, onTerminal: onTerminal, onTitle: open, onCompose: addChat,
-            composeOff: making || addOff)
+            workspace: workspace, tabs: tabs, onBack: onBack, onTerminal: onTerminal, onTitle: thread ? nil : open,
+            onCompose: thread ? nil : addChat, composeOff: making || addOff, thread: thread, level: thread ? nil : level,
+            openLevel: { showingLevel = true })
     }
 
     private var chatsSheet: ChatsSheet {
@@ -211,8 +242,15 @@ extension ChatScreen {
     /// What only a tap shows is in the Simulator tests of card A718:
     /// `a718_simSendButtonSends`, `a718_simStopButtonStops`,
     /// `a718_simChatTabSwitches`, `a718_simOlderEventsLoad`.
-    init(values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, ship: PhoneShipEntry? = nil) {
+    /// Part 30: `stripNow` is the clock of the strip (a picture pins it), and
+    /// `editing` a draft of the strip in the field, for a picture.
+    init(
+        values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
+        editing: ChiefStripRow? = nil, ship: PhoneShipEntry? = nil
+    ) {
         self.focusOnOpen = focusOnOpen
+        self.stripNow = stripNow
+        self.editing = editing
         self.ship = ship
         workspace = values.workspace
         tabs = values.tabs
@@ -223,6 +261,9 @@ extension ChatScreen {
         onBack = { MainActor.assumeIsolated { actions.back() } }
         onTerminal = { MainActor.assumeIsolated { actions.openTerminal() } }
         live = ChatLive(values: values, actions: actions)
+        thread = values.thread
+        level = values.level
+        strip = values.strip
     }
 
     /// True while the screen waits for the host (section 10): the chat
@@ -404,6 +445,102 @@ struct ChatComposer {
     mutating func connected(chat: String) {
         stopFailed.remove(chat)
     }
+
+    // MARK: The strip of Chief (card A3011, CONTRACTS-30.md 10.3 rules 2 and 3)
+
+    /// A draft of Chief in the field of a chat, and its text as Chief wrote it.
+    struct DraftEdit: Equatable, Sendable {
+        var actionID: String
+        var original: String
+    }
+
+    private var edits: [String: DraftEdit] = [:]
+    private var decisions: [String: ChiefStripRowState] = [:]
+
+    /// The draft whose text is in the field of `chat`, if any.
+    func editingDraft(chat: String) -> DraftEdit? { edits[chat] }
+
+    /// Edit: the draft's text takes the field of `chat`, which is now bound
+    /// to that draft until it is sent, the edit is closed, or the chat changes.
+    mutating func beginEdit(_ row: ChiefStripRow, chat: String) {
+        edits[chat] = DraftEdit(actionID: row.id, original: row.text)
+        drafts[chat] = row.text.isEmpty ? nil : row.text
+        failed.remove(chat)
+    }
+
+    /// The edit of `chat` ends. `clear`: its text leaves the field too (it
+    /// was sent, the owner closed the edit, or he went to another chat);
+    /// else it stays, as his own.
+    mutating func endEdit(chat: String, clear: Bool) {
+        guard edits.removeValue(forKey: chat) != nil else { return }
+        if clear { drafts[chat] = nil }
+    }
+
+    /// Ends an edit after `decide_chief_action(SEND)` succeeded, clearing the
+    /// composer text if it still matches what was sent even if an earlier
+    /// `chief_action_upserted(DONE)` already removed `edits[chat]`.
+    mutating func finishEditSend(chat: String, sentText: String) {
+        edits.removeValue(forKey: chat)
+        if drafts[chat] == sentText {
+            drafts[chat] = nil
+        }
+    }
+
+    /// Send of the draft in the field of `chat`: its action, and the text to
+    /// send in place of Chief's, nil when the owner did not change it (the
+    /// prompt is then Chief's, 5.2 step 5). Nil when no draft is in the
+    /// field, or the field holds only white space.
+    func draftSend(chat: String) -> (actionID: String, text: String?)? {
+        guard let edit = edits[chat] else { return nil }
+        let text = text(of: chat)
+        guard !text.allSatisfy(\.isWhitespace) else { return nil }
+        return (edit.actionID, text == edit.original ? nil : text)
+    }
+
+    /// Where the decision of a row is.
+    func stripState(_ id: String) -> ChiefStripRowState { decisions[id] ?? .idle }
+
+    /// A row in this state takes a decision: none is on its way, and none was taken.
+    static func isFree(_ state: ChiefStripRowState) -> Bool {
+        switch state {
+        case .idle, .failed: true
+        case .sending, .done: false
+        }
+    }
+
+    /// The state of each row of `rows`.
+    func stripStates(_ rows: [ChiefStripRow]) -> [String: ChiefStripRowState] {
+        Dictionary(uniqueKeysWithValues: rows.map { ($0.id, stripState($0.id)) })
+    }
+
+    /// A tap on Undo, Send or Drop: true when the decision may go, and the
+    /// row says "Sending…"; false while a decision of the row is on its way
+    /// or was taken, so a double tap sends once.
+    mutating func beginDecision(_ id: String, _ decision: BNChiefDecisionKind) -> Bool {
+        switch decisions[id] {
+        case .sending?, .done?: return false
+        default:
+            decisions[id] = .sending(decision)
+            return true
+        }
+    }
+
+    /// The host answered: the row says what was done until it leaves the
+    /// strip; or it refused, and the row says why with its buttons on again.
+    mutating func endDecision(_ id: String, _ decision: BNChiefDecisionKind, failure: String?) {
+        decisions[id] = failure.map { .failed(decision, $0) } ?? .done(decision)
+    }
+
+    /// The rows of the strip are now `ids`: what is kept of the rows that
+    /// left goes (except decisions still in flight so tab switches cannot
+    /// permit a double send), and an edit whose draft left ends with its text kept.
+    mutating func stripChanged(_ ids: Set<String>) {
+        decisions = decisions.filter { id, state in
+            if case .sending = state { return true }
+            return ids.contains(id)
+        }
+        for (chat, edit) in edits where !ids.contains(edit.actionID) { edits[chat] = nil }
+    }
 }
 
 /// Where the owner is in the list, and the three rules of the list: the
@@ -574,12 +711,19 @@ private struct ChatList: View {
     }
 
     /// 28 above a message of the owner and above the answer after it, 14
-    /// between the blocks of one answer.
+    /// between the blocks of one answer. Part 30: a prompt of another author
+    /// opens a turn as the owner's does.
     private func gap(before index: Int) -> CGFloat {
         guard index > 0 else { return 0 }
-        if case .owner = blocks[index].block { return K.turnGap }
-        if case .owner = blocks[index - 1].block { return K.turnGap }
+        if Self.isPrompt(blocks[index].block) || Self.isPrompt(blocks[index - 1].block) { return K.turnGap }
         return K.blockGap
+    }
+
+    private static func isPrompt(_ block: PhoneBlock) -> Bool {
+        switch block {
+        case .owner, .authored: true
+        default: false
+        }
     }
 }
 
@@ -682,6 +826,8 @@ private struct BlockRow: View, Equatable {
             TurnEnd(parts: parts)
         case .owner(let time, let text):
             OwnerMessage(time: time, text: text)
+        case .authored(let prompt):
+            AuthoredMessage(prompt: prompt)
         case .approval(let approval):
             ApprovalCard(approval: approval, chatID: chatID, catchingUp: waiting, answer: answer)
         }
@@ -930,23 +1076,45 @@ private struct Composer: View {
     @State private var preferredModel: NewChatModel?
     @Environment(\.dynamicTypeSize) private var setting
     private typealias Z = PhoneTheme.Composer
+    private typealias S = PhoneTheme.ChiefStrip
+
+    /// Part 30. The strip of Chief over the composer, its clock, and the
+    /// height of the screen, of which it takes a share at most.
+    var strip: [ChiefStripRow] = []
+    var stripNow: @Sendable () -> Date = { Date() }
+    var height: CGFloat = 0
 
     init(
         model: String, effort: String, live: ChatLive?, draft: (text: String, failed: Bool), focusRequests: Int = 0,
-        picture: DictationPicture? = nil
+        picture: DictationPicture? = nil, strip: [ChiefStripRow] = [], stripNow: @escaping @Sendable () -> Date = { Date() },
+        height: CGFloat = 0, editing: ChiefStripRow? = nil
     ) {
         self.model = model
         self.effort = effort
         self.live = live
         self.focusRequests = focusRequests
         self.picture = picture
-        _composer = State(initialValue: ChatComposer(chat: live?.values.chatID ?? "", text: draft.text, failed: draft.failed))
+        self.strip = strip
+        self.stripNow = stripNow
+        self.height = height
+        var composer = ChatComposer(chat: live?.values.chatID ?? "", text: draft.text, failed: draft.failed)
+        // A picture of a draft in the field.
+        if let editing { composer.beginEdit(editing, chat: live?.values.chatID ?? "") }
+        _composer = State(initialValue: composer)
     }
 
     private var chat: String { live?.values.chatID ?? "" }
     private var text: String { composer.text(of: chat) }
     private var empty: Bool { text.isEmpty }
+    /// The draft of Chief in the field: Send sends it, with this text.
+    private var editing: ChatComposer.DraftEdit? { composer.editingDraft(chat: chat) }
     private var canSend: Bool {
+        if let editing {
+            guard let live else { return !empty }
+            // A draft goes whether the agent of this chat works or not: it is not a prompt of this chat's turn.
+            return !ChatScreen.isWaiting(live.values) && composer.draftSend(chat: chat) != nil
+                && ChatComposer.isFree(composer.stripState(editing.actionID))
+        }
         guard let live else { return false }
         return !startingChat && composer.canSend(chat: chat, values: live.values)
     }
@@ -984,7 +1152,59 @@ private struct Composer: View {
         Binding(get: { composer.text(of: chat) }, set: { composer.edit($0, chat: chat) })
     }
 
+    // MARK: The strip (card A3011)
+
+    /// A tap on a button of the strip (10.3 rules 2 and 3).
+    private func tap(_ row: ChiefStripRow, _ button: ChiefStripButton) {
+        switch button {
+        case .open:
+            live?.actions.openPlan(row.id)
+        case .edit:
+            composer.beginEdit(row, chat: chat)
+            focused = true
+        case .send where editing?.actionID == row.id:
+            sendDraft()
+        case .undo, .send, .drop:
+            if let decision = button.decision { decide(row.id, decision, text: nil) }
+        }
+    }
+
+    /// Send of the draft in the field, from the composer or from its row:
+    /// with the field's text, and the field empties once the host took it.
+    private func sendDraft() {
+        guard let send = composer.draftSend(chat: chat) else { return }
+        decide(send.actionID, .send, text: send.text, endsEdit: true)
+    }
+
+    /// One decision of a row: once, until the host answers (10.3 rule 3). A
+    /// command of the host: it needs no stream of the chat, so it goes also
+    /// while the chat catches up, and a hold is undone in time.
+    private func decide(_ id: String, _ decision: BNChiefDecisionKind, text: String?, endsEdit: Bool = false) {
+        guard let live, composer.beginDecision(id, decision) else { return }
+        let chatID = chat
+        let sentText = endsEdit ? composer.text(of: chatID) : nil
+        Task {
+            do {
+                try await live.actions.decide(id, decision, text)
+                composer.endDecision(id, decision, failure: nil)
+                if let sentText { composer.finishEditSend(chat: chatID, sentText: sentText) }
+            } catch {
+                let ended = error as? ChiefActionFailed
+                composer.endDecision(id, decision, failure: ended?.message ?? PhoneCreateError.of(error).message)
+                // The action ran and failed: its row goes, and its edit with
+                // it. The field keeps the owner's words, and says so.
+                if let sentText, ended != nil {
+                    composer.finish(chat: chatID, sent: sentText, delivered: false)
+                }
+            }
+        }
+    }
+
     private func submit() {
+        if editing != nil {
+            sendDraft()
+            return
+        }
         guard let live, let sent = composer.begin(chat: chat, values: live.values) else { return }
         let chatID = chat
         Task {
@@ -1000,9 +1220,84 @@ private struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if !strip.isEmpty {
+                ChiefStripView(
+                    rows: strip, editing: editing?.actionID, states: composer.stripStates(strip), now: stripNow, height: height,
+                    tap: { tap($0, $1) })
+            }
+            box
+        }
+        // Stop may ask again when the state of the chat changes.
+        .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
+        .onChange(of: live?.values.connected) { if live?.values.connected == true { composer.connected(chat: chat) } }
+        .onChange(of: focusRequests) { focused = true }
+        // The host's efforts are those of the model the chat has now: asked again when it changes.
+        .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }
+        // A draft is bound to the chat where its edit began: another chat ends the edit, and the draft stays (10.3 rule 2).
+        .onChange(of: chat) { old, _ in
+            pickFailure = nil
+            composer.endEdit(chat: old, clear: true)
+            // Another chat on screen: done, and the words go to the chat of the tap.
+            if dictation?.key == old { dictation?.finish() }
+        }
+        // A dictation that failed says why under the text of its chat.
+        .onChange(of: dictation?.phase) { _, phase in
+            if phase == .idle, let failure = dictation?.failure { composer.dictationFailed(chat: failure.key, failure.text) }
+        }
+        // The composer gone (the terminal over it, or the way back): done.
+        .onDisappear { if dictation?.key == chat { dictation?.finish() } }
+        .onChange(of: strip.map(\.id)) { _, ids in composer.stripChanged(Set(ids)) }
+        .sheet(isPresented: $showingSettings) {
+            PhoneChatSettings(choices: choices?.newChatModels ?? [], selected: $preferredModel,
+                              save: { live?.actions.saveDefaultModel($0) }, done: { showingSettings = false })
+        }
+    }
+
+    /// Part 30. "Draft → Bastion / tokyo / Billing page" over the field while
+    /// a draft of Chief is in it, and the cross that ends the edit.
+    @ViewBuilder private var editLine: some View {
+        if let editing {
+            let place = strip.first { $0.id == editing.actionID }
+            // The slot asks the line for its height at the width of the box: a line that wraps never asks for a column of letters.
+            HostRowSlot {
+                editLineRow(place)
+            }
+            .padding(.horizontal, Z.textSide)
+            .padding(.top, S.editTop)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(ChiefPhoneID.editing)
+        }
+    }
+
+    private func editLineRow(_ place: ChiefStripRow?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: S.editGap) {
+            Image(systemName: "square.and.pencil")
+                .phoneFont(S.editIcon, .semibold)
+                .foregroundStyle(C.orange)
+                .accessibilityHidden(true)
+            Text(place.map { "Editing: " + $0.shortPlace } ?? "Editing Chief's draft")
+                .phoneFont(S.editSize, .medium)
+                .foregroundStyle(C.soft)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { composer.endEdit(chat: chat, clear: true) } label: {
+                Image(systemName: "xmark")
+                    .phoneFont(S.editClose, .bold)
+                    .foregroundStyle(C.mute)
+                    .tapTarget(width: S.editClose, height: S.editClose)
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityLabel("Stop editing the draft")
+            .accessibilityIdentifier(ChiefPhoneID.stopEditing)
+        }
+    }
+
+    private var box: some View {
+        VStack(spacing: 0) {
+            editLine
             field
                 .padding(.horizontal, Z.textSide)
-                .padding(.top, Z.textTop)
+                .padding(.top, editing == nil ? Z.textTop : S.editGap)
             if composer.showsError(chat: chat) {
                 Text(ChatScreen.sendFailedLine(host: live?.values.workspace.machine.name ?? ""))
                     .phoneFont(A.detailSize)
@@ -1047,27 +1342,6 @@ private struct Composer: View {
         .overlay(RoundedRectangle(cornerRadius: Z.radius, style: .continuous).strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
         .padding(.horizontal, Z.side)
         .padding(.bottom, Z.bottom)
-        // Stop may ask again when the state of the chat changes.
-        .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
-        .onChange(of: live?.values.connected) { if live?.values.connected == true { composer.connected(chat: chat) } }
-        .onChange(of: focusRequests) { focused = true }
-        // The host's efforts are those of the model the chat has now: asked again when it changes.
-        .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }
-        .onChange(of: chat) { old, _ in
-            pickFailure = nil
-            // Another chat on screen: done, and the words go to the chat of the tap.
-            if dictation?.key == old { dictation?.finish() }
-        }
-        // A dictation that failed says why under the text of its chat.
-        .onChange(of: dictation?.phase) { _, phase in
-            if phase == .idle, let failure = dictation?.failure { composer.dictationFailed(chat: failure.key, failure.text) }
-        }
-        // The composer gone (the terminal over it, or the way back): done.
-        .onDisappear { if dictation?.key == chat { dictation?.finish() } }
-        .sheet(isPresented: $showingSettings) {
-            PhoneChatSettings(choices: choices?.newChatModels ?? [], selected: $preferredModel,
-                              save: { live?.actions.saveDefaultModel($0) }, done: { showingSettings = false })
-        }
     }
 
     private func loadChoices() async {
@@ -1188,7 +1462,8 @@ private struct Composer: View {
             .accessibilityLabel("Attach")
             Spacer(minLength: 0)
             micButton
-            if let live, ChatScreen.showsStop(text, values: live.values) {
+            // A draft of Chief in the field goes with Send, also while this chat's agent works.
+            if let live, editing == nil, ChatScreen.showsStop(text, values: live.values) {
                 stopButton(send)
             } else {
                 sendButton(send)
@@ -1228,7 +1503,7 @@ private struct Composer: View {
         }
         .buttonStyle(PhonePlainStyle())
         .disabled(live != nil && !canSend)
-        .accessibilityLabel("Send")
+        .accessibilityLabel(editing == nil ? "Send" : "Send the draft")
         .accessibilityIdentifier("composer.send")
     }
 

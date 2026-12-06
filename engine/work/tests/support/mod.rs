@@ -53,6 +53,7 @@ pub fn app() -> Caller {
         device_id: new_id(),
         local: false,
         connection: connection(),
+        peer_pid: None,
     }
 }
 
@@ -62,6 +63,7 @@ pub fn local_app() -> Caller {
         device_id: new_id(),
         local: true,
         connection: connection(),
+        peer_pid: None,
     }
 }
 
@@ -71,6 +73,7 @@ pub fn device(device_id: &str) -> Caller {
         device_id: device_id.to_string(),
         local: false,
         connection: connection(),
+        peer_pid: None,
     }
 }
 
@@ -80,6 +83,7 @@ pub fn cli() -> Caller {
         device_id: CLI_DEVICE_ID.to_string(),
         local: true,
         connection: connection(),
+        peer_pid: None,
     }
 }
 

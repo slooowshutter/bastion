@@ -780,6 +780,7 @@ mod tests {
             device_id: device_id.to_string(),
             local,
             connection: 1,
+            peer_pid: None,
         }
     }
 

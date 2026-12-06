@@ -170,6 +170,8 @@ impl Engine {
     /// answer, not a conflict with its own write (3.4 rule 7).
     pub(crate) async fn write_file(&self, write: pb::WriteFile) -> Result<pb::FileContent, EngineError> {
         let ready = self.ready(&write.workspace_id)?;
+        // Part 30 (CONTRACTS-30.md 4.2): nothing is written where Chief reads.
+        crate::chief::home::refuse_own(&ready.project)?;
         if ready.project.kind == pb::ProjectKind::Git {
             self.exclude_write_files(&ready.project).await;
         }
@@ -463,6 +465,7 @@ mod tests {
             settings: pb::ProjectSettings::default(),
             branch_prefix: String::new(),
             created_ms: 1,
+            chief: false,
         };
         let fallback = PathBuf::from("/Users/ana/Documents/Code/demo/.git");
         // No `.git`, and a `.git` folder: the main folder's.

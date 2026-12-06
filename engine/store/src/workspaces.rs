@@ -30,7 +30,7 @@ pub struct IntentRow {
 /// `workspace_of`.
 const WORKSPACE_COLUMNS: &str = "workspace_id, project_id, name, branch, start_ref, state, step, \
      error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms, \
-     moved_to_host_id, moved_ms, came_from_host_id, move_id, title, owner_title, group_id";
+     moved_to_host_id, moved_ms, came_from_host_id, move_id, title, owner_title, group_id, level, chief_thread_id";
 
 fn u64_of(value: i64, column: &str) -> Result<u64> {
     u64::try_from(value).map_err(|_| StoreError::Corrupt(format!("{column} does not fit a u64: {value}")))
@@ -57,6 +57,7 @@ fn workspace_of(row: &rusqlite::Row<'_>) -> Result<pb::Workspace> {
     let port_base: i64 = row.get("port_base")?;
     let created_ms: i64 = row.get("created_ms")?;
     let moved_ms: i64 = row.get("moved_ms")?;
+    let level: i64 = row.get("level")?;
     // NULL: the workspace is not archived.
     let archived_ms: Option<i64> = row.get("archived_ms")?;
     let code = i32_of(error_code, "error_code")?;
@@ -89,6 +90,11 @@ fn workspace_of(row: &rusqlite::Row<'_>) -> Result<pb::Workspace> {
         move_id: row.get("move_id")?,
         title,
         group_id: row.get("group_id")?,
+        // Part 30 (CONTRACTS-30.md 2.4): the columns of 0033_part30.sql, as
+        // they are stored. A stored 0 means "You steer": the engine reads it
+        // so where it makes the message (`chief::level_of`).
+        level: i32_of(level, "level")?,
+        chief_thread_id: row.get("chief_thread_id")?,
     })
 }
 
@@ -178,8 +184,8 @@ impl Store {
         let written = self.conn().execute(
             "INSERT INTO workspace (workspace_id, project_id, name, branch, start_ref, state, step, \
              error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms, \
-             moved_to_host_id, moved_ms, came_from_host_id, move_id, group_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+             moved_to_host_id, moved_ms, came_from_host_id, move_id, group_id, level, chief_thread_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 workspace.workspace_id,
                 workspace.project_id,
@@ -199,6 +205,8 @@ impl Store {
                 workspace.came_from_host_id,
                 workspace.move_id,
                 workspace.group_id,
+                workspace.level,
+                workspace.chief_thread_id,
             ],
         );
         match written {
@@ -245,8 +253,12 @@ impl Store {
 
     /// Replaces every column except the ID, the project, `created_ms`, the
     /// titles and the group (CONTRACTS-2.md 6.7 and 6.8: their own calls
-    /// write them, so an older copy of the workspace never takes one back).
-    /// `NotFound` for no such workspace.
+    /// write them, so an older copy of the workspace never takes one back),
+    /// and the two of part 30, `level` and `chief_thread_id`: a workspace
+    /// that a long step read before the owner changed its level must not
+    /// write the old level back. Only `set_workspace_level` and
+    /// `set_chief_thread` change them (`chief.rs`). `NotFound` for no such
+    /// workspace.
     pub fn update_workspace(&self, workspace: &pb::Workspace) -> Result<()> {
         let (error_code, error_message) = error_columns(workspace);
         let changed = self.conn().execute(

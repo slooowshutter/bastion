@@ -37,6 +37,12 @@ public enum WorkspaceHeader {
         model.title = title(workspace)
         model.subtitle = subtitle(workspace, project: project)
         model.headerHostID = hostID
+        // Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 2): Chief's workspace is "Chief", with no project, branch or
+        // port beside it; the title bar adds the mark and the host (`DockRootView.chiefHost`).
+        if project?.chief == true {
+            model.title = ChiefText.title
+            model.subtitle = ""
+        }
         return model
     }
 

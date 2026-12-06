@@ -142,19 +142,31 @@ final class SidebarNavRow: SidebarButton {
     }
 
     private let words: String
-    private let glyph = NSImageView()
+    /// Part 30, card A3001. Said after the count: "Chief, 3, working". `nil`: nothing.
+    var spokenState: String? {
+        didSet { if spokenState != oldValue { updateLabel() } }
+    }
+    /// An SF Symbol in the soft text, or Chief's mark in the accent (card A3001).
+    private let glyph: NSView
     private let label: NSTextField
     private let pill = FlippedView()
     private let pillField = shellLabel("", font: SidebarColors.digits(M.pillSize, .semibold), color: SidebarColors.onApricot)
 
-    init(symbol: String, title: String, id: String, countID: String? = nil) {
+    convenience init(symbol: String, title: String, id: String, countID: String? = nil) {
+        let image = NSImageView()
+        image.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: ProjectIconView.point, weight: .regular))
+        image.imageScaling = .scaleNone
+        self.init(glyph: image, title: title, id: id, countID: countID)
+    }
+
+    /// Part 30, card A3001: a row whose glyph is `glyph` (Chief's mark).
+    init(glyph: NSView, title: String, id: String, countID: String? = nil) {
         words = title
+        self.glyph = glyph
         label = shellLabel(title, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
         super.init()
         identifier = NSUserInterfaceItemIdentifier(id)
-        glyph.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: ProjectIconView.point, weight: .regular))
-        glyph.imageScaling = .scaleNone
         pill.wantsLayer = true
         pill.isHidden = true
         pillField.alignment = .center
@@ -171,7 +183,7 @@ final class SidebarNavRow: SidebarButton {
     }
 
     private func updateLabel() {
-        setAccessibilityLabel(count == 0 ? words : "\(words), \(count)")
+        setAccessibilityLabel([words, count == 0 ? nil : "\(count)", spokenState].compactMap { $0 }.joined(separator: ", "))
     }
 
     override func changed(animated: Bool) {
@@ -180,7 +192,9 @@ final class SidebarNavRow: SidebarButton {
         layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
         let color = isActive ? SidebarColors.text : SidebarColors.soft
         label.textColor = color
-        glyph.contentTintColor = color
+        (glyph as? NSImageView)?.contentTintColor = color
+        // Chief's mark keeps the accent; a new theme draws it again.
+        glyph.needsDisplay = true
         pill.layer?.backgroundColor = SidebarColors.apricot.cgColor
         pill.layer?.cornerRadius = M.pillHeight / 2
         pillField.textColor = SidebarColors.onApricot
@@ -317,13 +331,27 @@ final class SidebarWorkspaceRow: SidebarButton {
     private let retryChip: NSView?
     private let retryField: NSTextField?
     private var actions: [SidebarQuietButton] = []
+    /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 4). Chief's mark at the end of the row: filled at "Chief
+    /// steers", outlined at "Chief drafts"; none at "You steer".
+    let chiefMark: ChiefMarkView?
 
-    init(item: SidebarRow, selected: Bool, homeOn: Bool, mark: AgentDot, readOnly: Bool, retrying: Bool) {
+    /// `homeOn`: a place (Home, Chief's) is in front of the selected workspace, which is drawn lighter. `level`: the
+    /// workspace's level when Chief drafts or steers there.
+    init(item: SidebarRow, selected: Bool, homeOn: Bool, mark: AgentDot, readOnly: Bool, retrying: Bool, level: BNWorkspaceLevel? = nil) {
         self.item = item
         self.selected = selected
         self.homeOn = homeOn
         self.readOnly = readOnly
         let row = item.row
+        if let level, WorkspaceLevels.showsMark(level) {
+            let view = ChiefMarkView(side: ChiefMetrics.rowMark)
+            view.outlined = WorkspaceLevels.level(level) == .chiefDrafts
+            view.identifier = NSUserInterfaceItemIdentifier(ChiefID.rowMark(row.id))
+            view.toolTip = WorkspaceLevels.name(level)
+            chiefMark = view
+        } else {
+            chiefMark = nil
+        }
         icon = ProjectIconView(projectID: item.projectID, state: mark)
         icon.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowIcon(row.id))
         nameField = shellLabel(row.name, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
@@ -349,11 +377,11 @@ final class SidebarWorkspaceRow: SidebarButton {
         super.init()
         identifier = NSUserInterfaceItemIdentifier(SidebarID.row(row.id))
         toolTip = row.branch.isEmpty ? row.name : "\(row.name), \(row.branch)"
-        let spoken = [row.name, mark == .idle ? "" : mark.label.lowercased(), retrying ? "retrying" : "", row.detail]
+        let spoken = [row.name, mark == .idle ? "" : mark.label.lowercased(), retrying ? "retrying" : "", row.detail, chiefMark?.toolTip ?? ""]
         setAccessibilityLabel(spoken.filter { !$0.isEmpty }.joined(separator: ", "))
         if selected { setAccessibilitySelected(true) }
         [icon, nameField].forEach(addSubview)
-        for view in [detailField, retryChip] as [NSView?] {
+        for view in [detailField, retryChip, chiefMark] as [NSView?] {
             if let view { addSubview(view) }
         }
         if row.status == .failed {
@@ -396,7 +424,13 @@ final class SidebarWorkspaceRow: SidebarButton {
         let middle = M.rowHeight / 2
         icon.frame = NSRect(x: M.rowPaddingX, y: middle - M.iconBox / 2, width: M.iconBox, height: M.iconBox)
         let left = icon.frame.maxX + M.rowInnerGap
-        var right = bounds.width - M.rowPaddingX
+        // Card A3001: Chief's mark ends the row; the rest sits left of it.
+        var end = bounds.width - M.rowPaddingX
+        if let chiefMark {
+            chiefMark.frame = NSRect(x: end - ChiefMetrics.rowMark, y: middle - ChiefMetrics.rowMark / 2, width: ChiefMetrics.rowMark, height: ChiefMetrics.rowMark)
+            end = chiefMark.frame.minX - ChiefMetrics.rowMarkGap
+        }
+        var right = end
         let showsActions = isHovered && !actions.isEmpty
         for button in actions.reversed() {
             let width = button.measuredWidth
@@ -404,7 +438,7 @@ final class SidebarWorkspaceRow: SidebarButton {
                 x: right - width, y: (middle - Theme.List.buttonHeight / 2).rounded(), width: width, height: Theme.List.buttonHeight)
             right -= width + Theme.List.buttonGap
         }
-        right = showsActions ? right + Theme.List.buttonGap - M.rowInnerGap : bounds.width - M.rowPaddingX
+        right = showsActions ? right + Theme.List.buttonGap - M.rowInnerGap : end
         retryChip?.isHidden = showsActions
         if let retryChip, let retryField, !showsActions {
             let size = fittedSize(retryField)

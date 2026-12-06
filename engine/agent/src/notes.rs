@@ -34,28 +34,59 @@ pub fn kind(note: &Value) -> Option<&str> {
 
 /// `send_prompt` was accepted.
 pub fn prompt(prompt_id: &str, blocks: &[pb::PromptBlock]) -> Vec<u8> {
-    bytes(json!({ "bastion": "prompt", "prompt_id": prompt_id, "blocks": blocks_value(blocks) }))
+    prompt_by(prompt_id, blocks, "")
+}
+
+/// `prompt`, with who wrote it (CONTRACTS-30.md 2.1): `chief` or `bastion`
+/// in the key `author`. A prompt of the owner (an empty author) has no such
+/// key: its note is the note of before part 30, byte for byte.
+pub fn prompt_by(prompt_id: &str, blocks: &[pb::PromptBlock], author: &str) -> Vec<u8> {
+    let mut note = json!({ "bastion": "prompt", "prompt_id": prompt_id, "blocks": blocks_value(blocks) });
+    if !author.is_empty() {
+        note["author"] = json!(author);
+    }
+    bytes(note)
 }
 
 /// Written just before the engine writes the user frame of that prompt.
 pub fn turn(turn_id: &str, prompt_id: &str, blocks: &[pb::PromptBlock]) -> Vec<u8> {
-    bytes(json!({
+    turn_by(turn_id, prompt_id, blocks, "")
+}
+
+/// `turn`, with who wrote its prompt, by the rule of `prompt_by`.
+pub fn turn_by(turn_id: &str, prompt_id: &str, blocks: &[pb::PromptBlock], author: &str) -> Vec<u8> {
+    let mut note = json!({
         "bastion": "turn",
         "turn_id": turn_id,
         "prompt_id": prompt_id,
         "blocks": blocks_value(blocks),
-    }))
+    });
+    if !author.is_empty() {
+        note["author"] = json!(author);
+    }
+    bytes(note)
+}
+
+/// Who wrote the prompt of a `prompt` or a `turn` note: its key `author`.
+/// Empty for the owner, and for every note of before part 30.
+pub fn author_of(note: &Value) -> &str {
+    note.get("author").and_then(Value::as_str).unwrap_or("")
 }
 
 /// A prompt goes into the turn that runs (CONTRACTS-3.md 18.5): just
-/// before its user frame, or when Codex accepted its `turn/steer`.
-pub fn steer(turn_id: &str, prompt_id: &str, blocks: &[pb::PromptBlock]) -> Vec<u8> {
-    bytes(json!({
+/// before its user frame, or when Codex accepted its `turn/steer`. With
+/// who wrote it, by the rule of `prompt_by` (CONTRACTS-30.md 2.1).
+pub fn steer(turn_id: &str, prompt_id: &str, blocks: &[pb::PromptBlock], author: &str) -> Vec<u8> {
+    let mut note = json!({
         "bastion": "steer",
         "turn_id": turn_id,
         "prompt_id": prompt_id,
         "blocks": blocks_value(blocks),
-    }))
+    });
+    if !author.is_empty() {
+        note["author"] = json!(author);
+    }
+    bytes(note)
 }
 
 /// An agent process started.
@@ -159,6 +190,25 @@ pub fn hub_approval(request_id: &str, tool_name: &str, title: &str, description:
         "description": description,
         "input": input,
         "server": server,
+    }))
+}
+
+/// Part 30 (CONTRACTS-30.md 5.2): the engine asks the owner before a tool of
+/// Chief that cannot be undone runs (`open_pull_request`, `push_branch`,
+/// `merge_pull_request`, `archive_workspace`). The note of `hub_approval`,
+/// with `"once":true`: the decoder then offers `ALLOW_ONCE` and `DENY`
+/// only, never `ALLOW_ALWAYS`. `title` names the tool for the owner and
+/// `description` says the whole of what will happen.
+pub fn hub_approval_once(request_id: &str, tool_name: &str, title: &str, description: &str, input: &Value, server: &str) -> Vec<u8> {
+    bytes(json!({
+        "bastion": "hub_approval",
+        "request_id": request_id,
+        "tool_name": tool_name,
+        "title": title,
+        "description": description,
+        "input": input,
+        "server": server,
+        "once": true,
     }))
 }
 
@@ -585,6 +635,109 @@ mod tests {
         assert_eq!(outcome_of("ALLOW_ONCE"), ApprovalOutcome::Unspecified);
         assert_eq!(by_of(""), ApprovalBy::Unspecified);
         assert_eq!(kind_of("other"), CheckpointKind::Unspecified);
+    }
+
+    /// Part 30 (CONTRACTS-30.md 5.2): the question of a tool of Chief is
+    /// the note of an engine question with `once`, and the note of every
+    /// other engine question is as it was.
+    #[test]
+    fn e3003_the_question_of_a_tool_of_chief_is_marked_once() {
+        let input = json!({ "workspace": "w1" });
+        let plain = parsed(hub_approval(
+            "hub-1",
+            "mcp__bastion__run_agent",
+            "Run another agent",
+            "Runs one.",
+            &input,
+            "bastion",
+        ));
+        assert_eq!(
+            plain,
+            json!({
+                "bastion": "hub_approval",
+                "request_id": "hub-1",
+                "tool_name": "mcp__bastion__run_agent",
+                "title": "Run another agent",
+                "description": "Runs one.",
+                "input": { "workspace": "w1" },
+                "server": "bastion",
+            })
+        );
+        let once = parsed(hub_approval_once(
+            "hub-2",
+            "mcp__bastion__merge_pull_request",
+            "Merge a pull request",
+            "Merge PR #42.",
+            &input,
+            "bastion",
+        ));
+        assert_eq!(
+            once,
+            json!({
+                "bastion": "hub_approval",
+                "request_id": "hub-2",
+                "tool_name": "mcp__bastion__merge_pull_request",
+                "title": "Merge a pull request",
+                "description": "Merge PR #42.",
+                "input": { "workspace": "w1" },
+                "server": "bastion",
+                "once": true,
+            })
+        );
+        assert_eq!(kind(&once), Some("hub_approval"));
+    }
+
+    /// Part 30 (CONTRACTS-30.md 5.2): the decoder of each kind of agent that
+    /// a thread runs on gives the question marked `once` the options Allow
+    /// once and Deny only, and every other engine question the three of
+    /// before.
+    #[test]
+    fn e3003_each_decoder_offers_no_always_for_a_question_marked_once() {
+        use crate::journal::Source;
+        use pb::ApprovalOption::{AllowAlways, AllowOnce, Deny};
+        use pb::agent_event::Body;
+
+        /// The options of the question that `note` asks in a turn that is open.
+        fn options(mut push: impl FnMut(&[u8]) -> Vec<pb::AgentEvent>, note: &[u8]) -> Vec<i32> {
+            let (prompt_id, turn_id) = ("00000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000001");
+            let blocks = [pb::PromptBlock {
+                block: Some(Block::Text("Go".into())),
+            }];
+            for start in [
+                process(4242, "1.0.0", false, "a"),
+                prompt(prompt_id, &blocks),
+                turn(turn_id, prompt_id, &blocks),
+            ] {
+                push(&start);
+            }
+            let asked = push(note).into_iter().find_map(|event| match event.body {
+                Some(Body::ApprovalRequested(asked)) => Some(asked),
+                _ => None,
+            });
+            asked.expect("a question").options
+        }
+
+        let input = json!({ "workspace": "w1" });
+        let plain = hub_approval(
+            "hub-1",
+            "mcp__bastion__run_agent",
+            "Run another agent",
+            "Runs one.",
+            &input,
+            "bastion",
+        );
+        let once = hub_approval_once("hub-2", "mcp__bastion__push_branch", "Push a branch", "Push it.", &input, "bastion");
+        for (note, wanted) in [
+            (&plain, vec![AllowOnce as i32, AllowAlways as i32, Deny as i32]),
+            (&once, vec![AllowOnce as i32, Deny as i32]),
+        ] {
+            let mut claude = crate::claude::decode::Decoder::new();
+            let mut codex = crate::codex::decode::Decoder::new();
+            let mut acp = crate::acp::decode::Decoder::new();
+            assert_eq!(options(|n| claude.push(Source::Engine, 1, n, None), note), wanted, "claude");
+            assert_eq!(options(|n| codex.push(Source::Engine, 1, n, None), note), wanted, "codex");
+            assert_eq!(options(|n| acp.push(Source::Engine, 1, n, None), note), wanted, "acp");
+        }
     }
 
     #[test]

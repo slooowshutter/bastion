@@ -92,6 +92,7 @@ async fn e2601_register_watch_and_query_reminders() {
     let local_err = w
         .exec(
             &Caller {
+                peer_pid: None,
                 device_id: String::new(),
                 local: true,
                 connection: 1,

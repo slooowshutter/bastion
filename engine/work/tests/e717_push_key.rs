@@ -42,6 +42,7 @@ fn local() -> Caller {
         device_id: "00000000-0000-4000-8000-00000000c11d".into(),
         local: true,
         connection: 1,
+        peer_pid: None,
     }
 }
 
@@ -94,6 +95,7 @@ fn e717_set_push_key_local_only() {
         device_id: "11111111-2222-4333-8444-555555555555".into(),
         local: false,
         connection: 2,
+        peer_pid: None,
     };
     let message = refused(
         set_push_key(&paths, &device, &set(&key, KEY_ID, TEAM_ID)),

@@ -274,6 +274,9 @@ impl Engine {
     pub(crate) async fn archivable(&self, workspace_id: &str) -> Result<(pb::Workspace, ProjectRow), EngineError> {
         let workspace = self.workspace(workspace_id)?;
         let project = self.project(&workspace.project_id)?;
+        // Part 30 (CONTRACTS-30.md 4.2): no archive and no move of Chief's
+        // own workspace.
+        crate::chief::home::refuse_own(&project)?;
         if project.kind != pb::ProjectKind::Git {
             return Err(failed(
                 ErrorCode::FailedPrecondition,
@@ -1263,6 +1266,8 @@ impl Engine {
         let line = self.archive_line(&ask.workspace_id);
         let _one = line.lock().await;
         let workspace = self.workspace(&ask.workspace_id)?;
+        // Part 30 (CONTRACTS-30.md 4.2): never for Chief's own project.
+        crate::chief::home::refuse_own(&self.project(&workspace.project_id)?)?;
         let kind = DeleteKind::of(&workspace)?;
         if ask.name != workspace.name {
             return Err(EngineError::invalid("the name does not match"));

@@ -1,13 +1,44 @@
-//! The start time of a process. A process is its ID plus its start time
-//! (ARCHITECTURE.md section 4.1), because the system uses an ID again.
+//! The start time of a process, and its parent. A process is its ID plus
+//! its start time (ARCHITECTURE.md section 4.1), because the system uses an
+//! ID again.
 
 use std::io;
 
 /// The start time of the process `pid`, as a number that only has a meaning
 /// when two of them are compared. An error when no such process exists.
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
 pub fn start_time(pid: u32) -> io::Result<u64> {
+    let info = bsd_info(pid)?;
+    Ok(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+/// The start time of the process `pid`, as a number that only has a meaning
+/// when two of them are compared. An error when no such process exists.
+#[cfg(target_os = "linux")]
+pub fn start_time(pid: u32) -> io::Result<u64> {
+    // Field 22 of the line is the start time.
+    stat_field(pid, 22, "start time")
+}
+
+/// The parent of the process `pid` (CONTRACTS-30.md 4.3). An error when no
+/// such process exists.
+#[cfg(target_os = "macos")]
+pub fn parent_pid(pid: u32) -> io::Result<u32> {
+    Ok(bsd_info(pid)?.pbi_ppid)
+}
+
+/// The parent of the process `pid` (CONTRACTS-30.md 4.3). An error when no
+/// such process exists.
+#[cfg(target_os = "linux")]
+pub fn parent_pid(pid: u32) -> io::Result<u32> {
+    // Field 4 of the line is the parent.
+    stat_field(pid, 4, "parent")
+}
+
+/// What the kernel of macOS tells of the process `pid`.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn bsd_info(pid: u32) -> io::Result<libc::proc_bsdinfo> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: `info` is a valid buffer of `size` bytes, and the call writes at most `size` bytes.
@@ -16,28 +47,42 @@ pub fn start_time(pid: u32) -> io::Result<u64> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the call filled the whole struct.
-    let info = unsafe { info.assume_init() };
-    Ok(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+    Ok(unsafe { info.assume_init() })
 }
 
-/// The start time of the process `pid`, as a number that only has a meaning
-/// when two of them are compared. An error when no such process exists.
+/// The field `number` (from 1, as `man 5 proc` counts) of `/proc/<pid>/stat`.
+/// `what` names it in the error.
 #[cfg(target_os = "linux")]
-pub fn start_time(pid: u32) -> io::Result<u64> {
+fn stat_field<T: std::str::FromStr>(pid: u32, number: usize, what: &str) -> io::Result<T> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-    // The process name can hold spaces and brackets. The fields after the last ")" are plain.
+    // The process name can hold spaces and brackets. The fields after the last ")" are plain:
+    // the first of them is field 3.
     let after_name = stat.rsplit_once(')').map(|(_, rest)| rest).unwrap_or("");
-    // Field 22 of the line is the start time. It is the 20th field after the name.
     after_name
         .split_whitespace()
-        .nth(19)
+        .nth(number - 3)
         .and_then(|field| field.parse().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("no start time in /proc/{pid}/stat")))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("no {what} in /proc/{pid}/stat")))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::start_time;
+    use super::{parent_pid, start_time};
+
+    #[test]
+    fn e3008_the_parent_of_a_child_is_this_process() {
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().expect("a child");
+        let parent = parent_pid(child.id());
+        // Ended before the asserts, so that a failure leaves no process.
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(parent.expect("the parent of a child"), std::process::id());
+        assert_eq!(
+            parent_pid(std::process::id()).expect("own parent"),
+            std::os::unix::process::parent_id()
+        );
+        assert!(parent_pid(0x7fff_fff0).is_err());
+    }
 
     #[test]
     fn own_start_time_is_stable_and_a_missing_process_fails() {

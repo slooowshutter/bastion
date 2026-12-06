@@ -47,21 +47,42 @@ final class DockRootView: NSView {
             guard isHome != oldValue else { return }
             homeButton.isOn = isHome
             homeButton.say(HomeText.button(homeOn: isHome, workspace: title))
-            window?.title = isHome ? HomeText.title : title
-            if isHome {
-                headerRightHidByHome = headerRight.map { !$0.isHidden } ?? false
-                headerRight?.isHidden = true
-            } else if headerRightHidByHome {
-                headerRight?.isHidden = false
-                headerRightHidByHome = false
-            }
-            hostChip.isHidden = isHome || hostChip.host == nil
-            needsLayout = true
-            needsDisplay = true
+            placeChanged()
         }
     }
-    /// The review's state was on the screen when Home came: it shows again when Home goes.
+    /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 2). While Chief's place is on, the title bar says "Chief" with
+    /// its mark, and then the name of the host, in place of the workspace's name, branch and project; what belongs to
+    /// a workspace (the review's state, the host chip) hides as for Home. `nil`: the place is off. "": no host.
+    var chiefHost: String? {
+        didSet {
+            guard chiefHost != oldValue else { return }
+            placeChanged()
+        }
+    }
+    /// True while Home or Chief's place covers the workspace in the title bar.
+    private var isPlace: Bool { isHome || chiefHost != nil }
+    /// The review's state was on the screen when a place came: it shows again when the place goes.
     private var headerRightHidByHome = false
+
+    /// Home or Chief's place came or went: the title bar's parts of the workspace hide or come back.
+    private func placeChanged() {
+        window?.title = windowTitle
+        if isPlace, !headerRightHidByHome {
+            headerRightHidByHome = headerRight.map { !$0.isHidden } ?? false
+            headerRight?.isHidden = true
+        } else if !isPlace, headerRightHidByHome {
+            headerRight?.isHidden = false
+            headerRightHidByHome = false
+        }
+        hostChip.isHidden = isPlace || hostChip.host == nil
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    /// The window's own title: Home's, Chief's, or the workspace's name.
+    private var windowTitle: String {
+        isHome ? HomeText.title : chiefHost != nil ? ChiefText.title : title
+    }
     /// Called after each layout, when the window may have changed its size.
     var onLayout: (() -> Void)?
     /// Card A922. A key with Command, before the views under it see it: the
@@ -104,7 +125,7 @@ final class DockRootView: NSView {
         self.branch = branch
         self.isBranch = isBranch
         self.detail = detail
-        window?.title = isHome ? HomeText.title : title
+        window?.title = windowTitle
         homeButton.say(HomeText.button(homeOn: isHome, workspace: title))
         needsDisplay = true
     }
@@ -125,7 +146,7 @@ final class DockRootView: NSView {
     func setHost(_ host: HostChip?) {
         guard host != hostChip.host else { return }
         hostChip.host = host
-        hostChip.isHidden = host == nil || isHome
+        hostChip.isHidden = host == nil || isPlace
         needsLayout = true
     }
 
@@ -140,8 +161,8 @@ final class DockRootView: NSView {
             headerRight = view
             // Under the dock's sheets, which go on top of every view.
             if let view { addSubview(view, positioned: .above, relativeTo: dock) }
-            // Card A2206: one that comes while Home is on waits for Home to go.
-            if isHome, let view {
+            // Card A2206: one that comes while Home is on waits for Home to go (card A3001: or Chief's place).
+            if isPlace, let view {
                 headerRightHidByHome = !view.isHidden
                 view.isHidden = true
             }
@@ -235,7 +256,7 @@ final class DockRootView: NSView {
             let height = min(max(headerRight.fittingSize.height, DockMetrics.headerButton), DockMetrics.titleBar)
             headerRight.frame = CGRect(
                 x: bounds.width - DockMetrics.titleTrail - width, y: ((DockMetrics.titleBar - height) / 2).rounded(), width: width, height: height)
-            if width > 0, !isHome { right = headerRight.frame.minX - DockMetrics.hostGap }
+            if width > 0, !isPlace { right = headerRight.frame.minX - DockMetrics.hostGap }
         }
         if !hostChip.isHidden {
             let size = hostChip.intrinsicContentSize
@@ -281,6 +302,10 @@ final class DockRootView: NSView {
             drawHome(tokens)
             return
         }
+        if let host = chiefHost {
+            drawChief(tokens, host: host)
+            return
+        }
         let name = nameText(tokens)
         let nameSize = name.size()
         name.draw(at: CGPoint(x: DockMetrics.titleLead, y: ((DockMetrics.titleBar - nameSize.height) / 2).rounded()))
@@ -321,6 +346,21 @@ final class DockRootView: NSView {
         name.draw(at: CGPoint(x: glyph.maxX + HomeMetrics.titleGap, y: ((DockMetrics.titleBar - name.size().height) / 2).rounded()))
     }
 
+    /// Part 30, card A3001. The title of Chief's place: Chief's mark in the accent, "Chief" as a workspace's name is
+    /// drawn, and the host's name where the branch goes, in `soft` with no branch glyph.
+    private func drawChief(_ tokens: StyleTokens, host: String) {
+        let side = ChiefMetrics.titleMark
+        let mark = CGRect(x: DockMetrics.titleLead, y: ((DockMetrics.titleBar - side) / 2).rounded(), width: side, height: side)
+        ChiefMarkView.draw(in: mark, color: tokens.accent.color())
+        let name = nameText(tokens, ChiefText.title)
+        let nameSize = name.size()
+        name.draw(at: CGPoint(x: mark.maxX + HomeMetrics.titleGap, y: ((DockMetrics.titleBar - nameSize.height) / 2).rounded()))
+        guard !host.isEmpty else { return }
+        let text = NSAttributedString(string: host, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
+        let x = mark.maxX + HomeMetrics.titleGap + ceil(nameSize.width) + DockMetrics.titleSpacing
+        text.draw(at: CGPoint(x: x, y: ((DockMetrics.titleBar - text.size().height) / 2).rounded()))
+    }
+
     private func branchText(_ tokens: StyleTokens) -> NSAttributedString {
         NSAttributedString(string: branch, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
     }
@@ -330,7 +370,7 @@ final class DockRootView: NSView {
     /// spaces its parts, and no further than `titleSpacing` before the
     /// chips at the right. `nil` with no detail, or no room for it.
     var detailRect: CGRect? {
-        guard !detail.isEmpty, !isHome else { return nil }
+        guard !detail.isEmpty, !isPlace else { return nil }
         let tokens = style.tokens
         var x = DockMetrics.titleLead + ceil(nameText(tokens).size().width) + DockMetrics.titleSpacing
         if !branch.isEmpty {
@@ -470,8 +510,11 @@ public final class DockWindowController: NSWindowController {
         }
     }
     /// The work whose list is the tab Workspaces (card A910). The window
-    /// keeps it; its shell gets the colors of each new theme.
-    public internal(set) var work: WorkController?
+    /// keeps it; its shell gets the colors of each new theme. Card A3001:
+    /// a thread shown by its workspace shows Chief's place.
+    public internal(set) var work: WorkController? {
+        didSet { work?.chiefAsked = { [weak self] in self?.chief.show() } }
+    }
     var workShell: DockWorkShell?
     /// Card A922. The command bar of this window (⌘P, ⇧⌘P).
     public internal(set) lazy var palette = PaletteController(owner: self, style: style)
@@ -487,6 +530,13 @@ public final class DockWindowController: NSWindowController {
     /// Part 22, card A2206. Home, the place right of the Sidebar
     /// (CONTRACTS-22.md 6): this window answers `HomeActions`.
     private(set) lazy var home = HomePlace(owner: self, style: style)
+    /// Part 30, card A3000. Chief's place (CONTRACTS-30.md 10.2): this window
+    /// answers `ChiefActions`. Card A3001: Chief's workspace in front, with a
+    /// title of its own (`Chief/ChiefPlace.swift`).
+    private(set) lazy var chief = ChiefPlace(owner: self, style: style)
+    /// Card A3000. The fixture's Chief (`Fixture/ChiefFixture.swift`): `nil`
+    /// in the app, whose hosts say what they hold of Chief.
+    var chiefSample: ChiefFixture?
     /// Card A932. What the status bar along the bottom shows. `nil` (the
     /// app until its model feeds one): no bar, and the dock to the bottom.
     var statusBar: (any StatusBarSource)? {
@@ -521,8 +571,11 @@ public final class DockWindowController: NSWindowController {
             guard let self else { return false }
             return self.palette.keyEquivalent(event) || self.searchKey(event) || self.home.key(event)
         }
-        // Card A2206. Home follows the Sidebar when the groups move.
-        dock.onPlace.append { [weak self] in self?.home.placed() }
+        // Card A2206. Home follows the Sidebar when the groups move; card A3001: so does Chief's place.
+        dock.onPlace.append { [weak self] in
+            self?.home.placed()
+            self?.chief.placed()
+        }
         root.layoutSubtreeIfNeeded()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
@@ -593,8 +646,9 @@ public final class DockWindowController: NSWindowController {
     public func showSearch() {
         guard let search, !root.hasSheet else { return }
         if palette.isOpen { palette.close() }
-        // Card A2206: the search is the workspace's, behind Home.
+        // Card A2206: the search is the workspace's, behind Home; card A3001: and not Chief's.
         home.leave()
+        chief.leave()
         search.show()
     }
 
@@ -655,14 +709,37 @@ public final class DockWindowController: NSWindowController {
 /// views ask about Home, through the responder chain.
 extension DockWindowController: HomeActions {
     @objc func showHome(_ sender: Any?) {
+        // Card A3000. Home and Chief's place share their room.
+        chief.leave()
         home.show(page: .overview)
     }
 
     @objc func showNeedsYou(_ sender: Any?) {
+        chief.leave()
         home.show(page: .needsYou)
     }
 
     @objc func leaveHome(_ sender: Any?) {
         home.leave()
+        // Card A3000. The owner picked a workspace or the search: Chief's place goes too.
+        chief.leave()
+    }
+}
+
+/// Part 30, card A3000 (CONTRACTS-30.md 10.1 point 4). The window answers
+/// what its views ask about Chief, through the responder chain. Card A3001
+/// builds the place and card A3004 the page: these answers stay.
+extension DockWindowController: ChiefActions {
+    /// The Sidebar's row "Chief" and the command bar's "Chief": the place shows, or comes forward (card A3001).
+    @objc func showChief(_ sender: Any?) {
+        chief.show()
+    }
+
+    @objc func showPlan(_ sender: Any?) {
+        guard let dashboard, !root.hasSheet else { return }
+        chief.leave()
+        // The page shows where the Dashboard shows now: in Home while it is on, else in its tab.
+        if home.isOn { home.show(page: .plans) } else { openDashboard(page: .plans) }
+        if let planID = ChiefAsk.planID(of: sender) { DashboardPlansFront.show(planID, in: dashboard.model) }
     }
 }

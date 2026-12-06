@@ -333,6 +333,7 @@ impl XWorld {
                 device_id: mac_id,
                 local: false,
                 connection: support::connection(),
+                peer_pid: None,
             },
         };
         world.setup(Duration::from_secs(600), Duration::from_secs(60));

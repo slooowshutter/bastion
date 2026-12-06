@@ -12,6 +12,7 @@
 //   /?show=chat:chat-artifact                    the chat in front, its block with that data-demo lit up
 //   /?show=sidebar:group-ui                      the Sidebar (layout notion), its block with that data-demo lit up
 //   /?show=artifact:model-race                   that artifact open in its viewer, from the chat in front or Dashboard, Artifacts
+//   /?show=feed:feed-header                      the Feed tab of the workspace, its block with that data-demo lit up
 // &layout=notion or &layout=classic first picks how the pages are built.
 
 import { useEffect } from "react";
@@ -21,7 +22,7 @@ import { openSettings } from "../variants/v11-palette";
 import { sections, settingById } from "../variants/v11-settings";
 import { isProjectTab, projectTabOf, setProjectTab } from "../variants/v11-project-settings";
 
-type Dock = { openDashboard: (page?: DashboardPageId) => void; openData: (page: string) => void; openProjectSettings: () => void };
+type Dock = { openDashboard: (page?: DashboardPageId) => void; openData: (page: string) => void; openProjectSettings: () => void; openFeed: () => void };
 
 /** Waits a frame at a time, up to 8 seconds, for something to exist. */
 async function until<T>(find: () => T | null | undefined, ms = 8000): Promise<T | null> {
@@ -108,6 +109,14 @@ export async function show(link: string) {
         open.click();
         return;
     }
+    if (place === "feed") {
+        dock.openFeed();
+        const target = await until(() => document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(rest || "feed")}"]`));
+        if (!target) throw new Error(`no block "${rest}" in the Feed tab`);
+        target.scrollIntoView({ block: "nearest" });
+        window.setTimeout(() => lightUp(target, Boolean(rest)), 450);
+        return;
+    }
     if (place === "chat") {
         const target = await until(() => document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(rest || "chat-artifact")}"]`));
         if (!target) throw new Error(`no block "${rest}" in the chat in front`);
@@ -118,7 +127,7 @@ export async function show(link: string) {
     const [page, block] = rest.split("/");
     if (place === "dashboard") dock.openDashboard((page || undefined) as DashboardPageId | undefined);
     else if (place === "data") dock.openData(page);
-    else throw new Error(`no place is called "${place}": use settings, project, chat, sidebar, artifact, dashboard or data`);
+    else throw new Error(`no place is called "${place}": use settings, project, chat, sidebar, artifact, feed, dashboard or data`);
     if (!block) return;
     const target = await until(() => document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(block)}"]`));
     if (!target) throw new Error(`no block "${block}" on ${place} ${page}`);
