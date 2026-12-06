@@ -1,5 +1,6 @@
 //! Card E22. The project file `bastion.json` and the rules of a settings
-//! path (CONTRACTS-2.md sections 4 and 3.1). Only the disk.
+//! path (CONTRACTS-2.md sections 4 and 3.1), and its key `"icon"` (card
+//! E3201, CONTRACTS-32.md section 5). Only the disk.
 
 use std::path::Path;
 
@@ -13,6 +14,11 @@ pub const PROJECT_FILE: &str = "bastion.json";
 /// The six keys the engine writes, in the order of the contract (section 4).
 /// Every other key of an old file is kept.
 const KNOWN_KEYS: [&str; 6] = ["version", "baseBranch", "copyList", "sharedFolders", "setupCommand", "rebuildable"];
+
+/// The path of the owner's pick of an icon (CONTRACTS-32.md section 5). It
+/// comes after the six settings and before the keys that the engine does not
+/// know, and only a pick of a path writes it.
+const ICON_KEY: &str = "icon";
 
 /// The copy of a project that has no file yet (section 3.2).
 const DEFAULT_COPY_LIST: &str = ".env*";
@@ -85,73 +91,124 @@ pub fn check_branch_name(name: &str) -> Result<(), EngineError> {
 /// Reads `<main>/bastion.json`. Never an error: a file that cannot be read
 /// is `Broken` (section 4 lists the cases, and `check_settings` is one).
 pub fn read(main: &Path) -> FileState {
+    read_with_icon(main).0
+}
+
+/// `read`, and the path that the key `"icon"` names (CONTRACTS-32.md section
+/// 5): empty when the file is not `Good`, has no such key, or names a path
+/// that breaks the rule of a found icon. A wrong `"icon"` does not make the
+/// file `Broken`: it is not one of the settings.
+pub fn read_with_icon(main: &Path) -> (FileState, String) {
+    let object = match read_object(main) {
+        Ok(Some(object)) => object,
+        Ok(None) => return (FileState::Missing, String::new()),
+        Err(reason) => return (FileState::Broken(reason), String::new()),
+    };
+    match settings_of(&object) {
+        Ok(settings) => {
+            let icon = match object.get(ICON_KEY) {
+                Some(serde_json::Value::String(path)) if crate::project_icons::path_is_valid(path) => path.clone(),
+                _ => String::new(),
+            };
+            (FileState::Good(settings), icon)
+        }
+        Err(reason) => (FileState::Broken(reason), String::new()),
+    }
+}
+
+/// The object of the file. `Ok(None)`: no file. `Err`: one line that says
+/// why it cannot be read.
+fn read_object(main: &Path) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
     let path = main.join(PROJECT_FILE);
     let metadata = match std::fs::metadata(&path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return FileState::Missing,
-        Err(error) => return FileState::Broken(one_line(&format!("the project file cannot be read: {error}"))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(one_line(&format!("the project file cannot be read: {error}"))),
     };
     // The size of the file is checked before the whole file is read.
     if metadata.len() > PROJECT_FILE_MAX_BYTES {
-        return FileState::Broken(format!("the project file is larger than {PROJECT_FILE_MAX_BYTES} bytes"));
+        return Err(format!("the project file is larger than {PROJECT_FILE_MAX_BYTES} bytes"));
     }
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) => return FileState::Broken(one_line(&format!("the project file cannot be read: {error}"))),
+    let text = std::fs::read_to_string(&path).map_err(|error| one_line(&format!("the project file cannot be read: {error}")))?;
+    // A byte order mark is not JSON: serde_json refuses it, so the file is
+    // `Broken`. That matches "not JSON" of section 4.
+    parse_object(&text).map(Some)
+}
+
+/// The object of a file that `read` calls `Good`, or `None` when there is no
+/// file. A `Broken` file is `FAILED_PRECONDITION` with its reason: it is never
+/// written over.
+fn good_object(main: &Path) -> Result<Option<serde_json::Map<String, serde_json::Value>>, EngineError> {
+    let broken = |reason| EngineError::new(ErrorCode::FailedPrecondition, reason);
+    let Some(object) = read_object(main).map_err(broken)? else {
+        return Ok(None);
     };
-    match settings_from_text(&text) {
-        Ok(settings) => FileState::Good(settings),
-        Err(reason) => FileState::Broken(reason),
-    }
+    settings_of(&object).map_err(broken)?;
+    Ok(Some(object))
 }
 
 /// Writes the five settings into `<main>/bastion.json`: `version` 1, the
 /// keys in the order of the contract, 2 spaces of indent, a line end at the
-/// end. A key of the old file that the engine does not know stays, after the
-/// known ones, in the order of the names. An old file that `read` calls `Broken` is
-/// never replaced: the answer is `FAILED_PRECONDITION` with its reason, and the
-/// file stays as it is. A new file beside it, then a rename.
+/// end. The `"icon"` of the old file stays, after them; a key of the old file
+/// that the engine does not know stays too, after the known ones, in the order
+/// of the names. An old file that `read` calls `Broken` is never replaced: the
+/// answer is `FAILED_PRECONDITION` with its reason, and the file stays as it
+/// is. A new file beside it, then a rename.
 pub fn write(main: &Path, settings: &pb::ProjectSettings) -> Result<(), EngineError> {
-    let state = read(main);
-    let unknown = match state {
-        FileState::Broken(reason) => return Err(EngineError::new(ErrorCode::FailedPrecondition, reason)),
-        FileState::Missing => Vec::new(),
-        FileState::Good(_) => unknown_keys(main)?,
-    };
-
-    let known = [
-        ("version", serde_json::json!(1)),
-        ("baseBranch", serde_json::Value::String(settings.base_branch.clone())),
-        ("copyList", serde_json::json!(settings.copy_list)),
-        ("sharedFolders", serde_json::json!(settings.shared_folders)),
-        ("setupCommand", serde_json::Value::String(settings.setup_command.clone())),
-        ("rebuildable", serde_json::json!(settings.rebuildable)),
+    let old = good_object(main)?.unwrap_or_default();
+    let mut entries = vec![
+        ("version".to_string(), serde_json::json!(1)),
+        ("baseBranch".to_string(), serde_json::Value::String(settings.base_branch.clone())),
+        ("copyList".to_string(), serde_json::json!(settings.copy_list)),
+        ("sharedFolders".to_string(), serde_json::json!(settings.shared_folders)),
+        (
+            "setupCommand".to_string(),
+            serde_json::Value::String(settings.setup_command.clone()),
+        ),
+        ("rebuildable".to_string(), serde_json::json!(settings.rebuildable)),
     ];
-    let mut entries: Vec<String> = known.iter().map(|(key, value)| entry(key, value)).collect();
-    for (key, value) in &unknown {
-        entries.push(entry(key, value));
-    }
-    let mut text = String::from("{\n");
-    text.push_str(&entries.join(",\n"));
-    text.push_str("\n}\n");
-    write_atomically(main, &text)
+    entries.extend(after_settings(old));
+    write_atomically(main, &render(&entries))
 }
 
-/// The unknown keys of the old file, in the order of their names. The file is
-/// known to be `Good`, so its text parses.
-fn unknown_keys(main: &Path) -> Result<Vec<(String, serde_json::Value)>, EngineError> {
-    let path = main.join(PROJECT_FILE);
-    let text = std::fs::read_to_string(&path).map_err(|error| EngineError::internal("the project file cannot be read", error))?;
-    let object = parse_object(&text).map_err(|reason| EngineError::new(ErrorCode::FailedPrecondition, reason))?;
-    Ok(object.into_iter().filter(|(key, _)| !KNOWN_KEYS.contains(&key.as_str())).collect())
+/// Writes `"icon": "<path>"` into `<main>/bastion.json` (CONTRACTS-32.md
+/// section 5): the pick of a file of the project. Every other key stays with
+/// its value, in the order of `write`; a setting that the file does not
+/// have is not added. No file: nothing is written, a file is never made for
+/// an icon. A `Broken` file: `FAILED_PRECONDITION`, and it stays as it is.
+pub fn write_icon(main: &Path, path: &str) -> Result<(), EngineError> {
+    let Some(mut old) = good_object(main)? else {
+        return Ok(());
+    };
+    old.insert(ICON_KEY.to_string(), serde_json::Value::String(path.to_string()));
+    let mut entries: Vec<(String, serde_json::Value)> = KNOWN_KEYS
+        .iter()
+        .filter_map(|key| old.remove(*key).map(|value| (key.to_string(), value)))
+        .collect();
+    entries.extend(after_settings(old));
+    write_atomically(main, &render(&entries))
 }
 
-/// Reads the settings out of the text of a file. `Err` is one line that says
-/// why the file cannot be read.
-fn settings_from_text(text: &str) -> Result<pb::ProjectSettings, String> {
-    // A byte order mark is not JSON: serde_json refuses it, so the file is
-    // `Broken`. That matches "not JSON" of section 4.
-    let object = parse_object(text)?;
+/// The keys of an old file that come after the settings: `"icon"` first,
+/// then the keys that the engine does not know, in the order of their names
+/// (a `serde_json::Map` is sorted).
+fn after_settings(mut old: serde_json::Map<String, serde_json::Value>) -> Vec<(String, serde_json::Value)> {
+    let icon = old.remove(ICON_KEY).map(|value| (ICON_KEY.to_string(), value));
+    icon.into_iter()
+        .chain(old.into_iter().filter(|(key, _)| !KNOWN_KEYS.contains(&key.as_str())))
+        .collect()
+}
+
+/// The text of the file: one entry per line, 2 spaces of indent, a line end
+/// at the end.
+fn render(entries: &[(String, serde_json::Value)]) -> String {
+    let lines: Vec<String> = entries.iter().map(|(key, value)| entry(key, value)).collect();
+    format!("{{\n{}\n}}\n", lines.join(",\n"))
+}
+
+/// Reads the settings out of the object of a file. `Err` is one line that
+/// says why the file cannot be read.
+fn settings_of(object: &serde_json::Map<String, serde_json::Value>) -> Result<pb::ProjectSettings, String> {
     if let Some(version) = object.get("version") {
         match version.as_u64() {
             Some(1) => {}
@@ -160,11 +217,11 @@ fn settings_from_text(text: &str) -> Result<pb::ProjectSettings, String> {
         }
     }
     let settings = pb::ProjectSettings {
-        base_branch: text_value(&object, "baseBranch")?.unwrap_or_default(),
-        copy_list: text_list(&object, "copyList")?.unwrap_or_else(|| vec![DEFAULT_COPY_LIST.to_string()]),
-        shared_folders: text_list(&object, "sharedFolders")?.unwrap_or_default(),
-        setup_command: text_value(&object, "setupCommand")?.unwrap_or_default(),
-        rebuildable: text_list(&object, "rebuildable")?.unwrap_or_default(),
+        base_branch: text_value(object, "baseBranch")?.unwrap_or_default(),
+        copy_list: text_list(object, "copyList")?.unwrap_or_else(|| vec![DEFAULT_COPY_LIST.to_string()]),
+        shared_folders: text_list(object, "sharedFolders")?.unwrap_or_default(),
+        setup_command: text_value(object, "setupCommand")?.unwrap_or_default(),
+        rebuildable: text_list(object, "rebuildable")?.unwrap_or_default(),
     };
     check_settings(&settings).map_err(|error| one_line(&error.message))?;
     Ok(settings)
@@ -321,5 +378,65 @@ mod tests {
         let before: serde_json::Value = serde_json::from_str(old).expect("JSON");
         assert_eq!(value["team"], before["team"]);
         assert_eq!(value["baseBranch"], "develop");
+    }
+
+    fn text_of(main: &Path) -> String {
+        std::fs::read_to_string(main.join(PROJECT_FILE)).expect("read")
+    }
+
+    #[test]
+    fn e3201_the_icon_key_is_read_when_it_keeps_the_path_rule() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert_eq!(read_with_icon(dir.path()), (FileState::Missing, String::new()));
+        write_raw(dir.path(), r#"{"version": 1, "icon": "brand/mark.svg"}"#);
+        assert_eq!(read_with_icon(dir.path()), (FileState::Good(defaults("")), "brand/mark.svg".into()));
+        // A wrong icon is no icon, and the settings still count.
+        for wrong in [r#""../x.png""#, r#""notes.txt""#, "5", "null", r#"["a.png"]"#] {
+            write_raw(dir.path(), &format!(r#"{{"version": 1, "icon": {wrong}}}"#));
+            assert_eq!(
+                read_with_icon(dir.path()),
+                (FileState::Good(defaults("")), String::new()),
+                "{wrong}"
+            );
+        }
+        // A broken file names no icon.
+        write_raw(dir.path(), r#"{"version": 2, "icon": "logo.svg"}"#);
+        assert!(matches!(read_with_icon(dir.path()), (FileState::Broken(_), icon) if icon.is_empty()));
+    }
+
+    #[test]
+    fn e3201_write_icon_keeps_every_key_and_adds_no_setting() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        write_icon(dir.path(), "logo.svg").expect("no file");
+        assert!(!dir.path().join(PROJECT_FILE).exists(), "never made for an icon");
+
+        write_raw(
+            dir.path(),
+            r#"{"zeta": [1], "baseBranch": "main", "icon": "old.png", "alpha": {"a": true}, "version": 1}"#,
+        );
+        write_icon(dir.path(), "public/favicon.svg").expect("written");
+        let expected = "{\n  \"version\": 1,\n  \"baseBranch\": \"main\",\n  \"icon\": \"public/favicon.svg\",\n  \"alpha\": {\n    \"a\": true\n  },\n  \"zeta\": [\n    1\n  ]\n}\n";
+        assert_eq!(text_of(dir.path()), expected);
+        assert_eq!(read_with_icon(dir.path()).1, "public/favicon.svg");
+
+        // A write of the settings keeps the icon, after them.
+        write(dir.path(), &defaults("main")).expect("settings");
+        let text = text_of(dir.path());
+        let (rebuildable, icon, alpha) = (text.find("rebuildable"), text.find("\"icon\""), text.find("alpha"));
+        assert!(rebuildable < icon && icon < alpha, "{text}");
+        assert_eq!(
+            read_with_icon(dir.path()),
+            (FileState::Good(defaults("main")), "public/favicon.svg".into())
+        );
+    }
+
+    #[test]
+    fn e3201_write_icon_never_writes_over_a_broken_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let broken = "<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> other\n";
+        write_raw(dir.path(), broken);
+        let error = write_icon(dir.path(), "logo.svg").expect_err("a broken file");
+        assert_eq!(error.code, ErrorCode::FailedPrecondition);
+        assert_eq!(text_of(dir.path()), broken);
     }
 }
