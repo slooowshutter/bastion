@@ -157,6 +157,11 @@ public final class WorkController: ObservableObject {
     private var moveBarView: MoveBarView?
     private var panel: WorkPanelView?
     private var overlay: SheetOverlay?
+    /// Card A3202 (CONTRACTS-32.md 5.1). The Mac's look by itself for the projects that need it.
+    private lazy var iconMaker = ProjectIconMaker { [weak self] command, hostID in
+        guard let self else { return .failure(CommandFailure(message: "no connection to this host")) }
+        return await self.runIcon(command, onHost: hostID)
+    }
 
     /// Card A927. Opens the Settings window at a page. A test gives its own, so that no window comes on the screen.
     var openSettings: @MainActor (SettingsPageID) -> Void = { SettingsWindowController.open(page: $0) }
@@ -298,11 +303,15 @@ public final class WorkController: ObservableObject {
     /// Puts the bar, the panel and the sheet into the shell, as the state
     /// says now. A view that is there already is kept and gets the new data.
     public func render() {
+        // Card A3202. The faces of the projects of now, before a row, Home or a menu draws one.
+        let all = hosts()
+        ProjectFaces.update(all)
         // Card A927. The Settings window's Projects page reads the hosts again.
         objectWillChange.send()
         renderBar()
         renderPanel()
         renderSheet()
+        iconMaker.check(all, isConnected: isConnected)
     }
 
     private func renderBar() {

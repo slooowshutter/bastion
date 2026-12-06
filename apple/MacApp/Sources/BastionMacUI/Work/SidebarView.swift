@@ -49,9 +49,11 @@ private typealias M = SidebarMetrics
 /// layout, and only while it shows.
 @MainActor
 final class SidebarView: FlippedView {
-    /// The workspaces of the host picked, as the old list has them, and the one selected.
+    /// The workspaces of the host picked, as the old list has them, and the one selected. Set at each render, which
+    /// is also when the faces of the projects change (`ProjectFaces`, card A3202): an image that came changes no
+    /// section, so the rows are made again when their faces are not the ones of now.
     var sections: [OrganizationSection] = [] {
-        didSet { if sections != oldValue { invalidate() } }
+        didSet { if sections != oldValue || faces != shownFaces { invalidate() } }
     }
     var selectedWorkspaceID: String? {
         didSet { if selectedWorkspaceID != oldValue { invalidate() } }
@@ -130,6 +132,8 @@ final class SidebarView: FlippedView {
     /// The views of the list from the top, with their key (to keep the hover across a build), height and gap above.
     private var blocks: [(view: SidebarButton, key: String, height: CGFloat, gap: CGFloat)] = []
     private var needsRebuild = true
+    /// The faces of the projects as the rows were made.
+    private var shownFaces: [String: ProjectFace] = [:]
     /// The key of the row under the pointer, so a row made again under it keeps its hover.
     private(set) var hoveredKey: String?
     /// The menu of New workspace while it is open: a menu keeps its targets weakly.
@@ -180,6 +184,15 @@ final class SidebarView: FlippedView {
     var organization: OrganizationSection? {
         sections.first { section in section.projects.contains { project in project.rows.contains { $0.id == selectedWorkspaceID } } }
             ?? sections.first { !$0.projects.isEmpty } ?? sections.first
+    }
+
+    /// The faces of the projects of the list and of the archived rows, now.
+    private var faces: [String: ProjectFace] {
+        var faces: [String: ProjectFace] = [:]
+        for id in sections.flatMap(\.projects).map(\.id) + archivedProjects.values {
+            faces[id] = ProjectFaces.face(of: id)
+        }
+        return faces
     }
 
     /// The views are made again at the next layout.
@@ -243,7 +256,7 @@ final class SidebarView: FlippedView {
 
     // MARK: New workspace
 
-    /// The menu of New workspace: the git projects of `organization`, each with its icon, then "Add a project…".
+    /// The menu of New workspace: the git projects of `organization`, each with its face, then "Add a project…".
     /// A pick sends what the old list's "+" and "Add a project" send.
     func newWorkspaceMenu() -> NSMenu {
         let menu = NSMenu()
@@ -251,7 +264,7 @@ final class SidebarView: FlippedView {
             let item = NSMenuItem(title: project.name, action: #selector(pickProject(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = project.id
-            item.image = ProjectIcon.of(projectID: project.id).image()
+            item.image = ProjectIconRender.image(of: ProjectFaces.face(of: project.id) ?? ProjectFace.letter(of: project.name), side: M.glyph)
             item.identifier = NSUserInterfaceItemIdentifier(SidebarID.newWorkspaceItem(project.id))
             menu.addItem(item)
         }
@@ -302,6 +315,7 @@ final class SidebarView: FlippedView {
 
     /// The list made again: the groups that have a row, each under its heading, its rows unless it is folded.
     private func rebuild() {
+        shownFaces = faces
         for block in blocks {
             block.view.removeFromSuperview()
         }

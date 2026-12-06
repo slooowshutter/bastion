@@ -117,17 +117,43 @@ private struct HomeWorkspaceRow: View {
     }
 }
 
-/// A project's icon with its agents' mark: the Sidebar's (`ProjectIconView`, card A2205).
+/// A project's icon with its agents' mark: the Sidebar's (`ProjectIconView`, card A2205), with its project's face
+/// (card A3202). The row is kept while its workspace shows, so its box takes a new icon when the face is another one
+/// (an image came, the project was renamed).
 private struct HomeProjectIcon: NSViewRepresentable {
     let projectID: String?
     let state: AgentDot
+    /// The face of now, read as the row draws.
+    private let face: ProjectFace?
 
-    func makeNSView(context: Context) -> ProjectIconView {
-        ProjectIconView(projectID: projectID, state: state)
+    init(projectID: String?, state: AgentDot) {
+        self.projectID = projectID
+        self.state = state
+        face = ProjectFaces.face(of: projectID)
     }
 
-    func updateNSView(_ view: ProjectIconView, context: Context) {
-        view.state = state
+    func makeNSView(context: Context) -> Box {
+        let box = Box(frame: NSRect(x: 0, y: 0, width: SidebarMetrics.iconBox, height: SidebarMetrics.iconBox))
+        show(in: box)
+        return box
+    }
+
+    func updateNSView(_ box: Box, context: Context) {
+        guard let icon = box.subviews.first as? ProjectIconView, icon.face == face else { return show(in: box) }
+        icon.state = state
+    }
+
+    private func show(in box: Box) {
+        box.subviews.forEach { $0.removeFromSuperview() }
+        let icon = ProjectIconView(projectID: projectID, state: state)
+        icon.frame = box.bounds
+        icon.autoresizingMask = [.width, .height]
+        box.addSubview(icon)
+    }
+
+    /// As the icon, it never takes a click: the row does.
+    final class Box: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 
