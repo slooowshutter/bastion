@@ -206,7 +206,7 @@ struct PhoneHomeScreen: View {
                     HStack(spacing: 0) {
                         Button { actions.open(row) } label: {
                             HStack(spacing: H.gap) {
-                                PhoneProjectBadge(projectID: row.projectID, size: H.project, state: row.workspace.state)
+                                PhoneProjectBadge(face: row.face, size: H.project, state: row.workspace.state)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text).lineLimit(1)
                                     Text(row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail)
