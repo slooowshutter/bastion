@@ -389,6 +389,11 @@ private struct ProjectsBody: View {
                 ProjectsEmpty(tokens: tokens)
             } else {
                 ProjectsPicker(content: content, source: source, tokens: tokens)
+                // Card A3203: the Icon block of the project shown, a new model for each project.
+                if let ref = content.ref, let project = content.project {
+                    ProjectIconSlot(ref: ref, project: project, connected: content.connected, tokens: tokens, run: source.work.runIcon(_:onHost:))
+                        .id(ref)
+                }
                 ProjectsRowList(model: model, content: content, source: source, rows: ProjectsRow.allCases, headings: true, dirty: $dirty)
             }
         }
