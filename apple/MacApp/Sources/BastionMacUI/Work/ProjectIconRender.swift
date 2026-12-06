@@ -33,7 +33,7 @@ enum ProjectIconRender {
                 return true
             }
         case .letter(let letter, let hex):
-            let color = NSColor(srgbHex: hex)
+            let color = SidebarMetrics.iconColor(hex)
             let font = Theme.style.font(side * ProjectFace.letterRatio, .semibold)
             return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
                 color.withAlphaComponent(ProjectFace.tintAlpha).setFill()

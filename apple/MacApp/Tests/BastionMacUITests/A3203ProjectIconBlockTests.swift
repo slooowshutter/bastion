@@ -225,6 +225,9 @@ private final class A3203Window {
 
     init(source: ProjectsSource, theme: String, custom: ThemeCustom? = nil) throws {
         _ = NSApplication.shared
+        let savedAppearance = AppearanceSettings.current
+        AppearanceSettings.current = AppearanceSettings(defaults: MemoryDefaults())
+        defer { AppearanceSettings.current = savedAppearance }
         style = StyleModel(defaults: try #require(UserDefaults(suiteName: suite)))
         style.select(theme)
         if let custom { style.setCustom(custom, for: theme) }

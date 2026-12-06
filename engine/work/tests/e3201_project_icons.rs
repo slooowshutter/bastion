@@ -384,6 +384,7 @@ async fn e3201_the_images_of_a_host_stay_below_their_total() {
                     settings: pb::ProjectSettings::default(),
                     branch_prefix: String::new(),
                     created_ms: 1,
+                    chief: false,
                 })
                 .expect("a project");
             let icon = pb::ProjectIcon {

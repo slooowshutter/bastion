@@ -19,6 +19,7 @@ fn project(store: &Store, id: &str) {
             settings: pb::ProjectSettings::default(),
             branch_prefix: String::new(),
             created_ms: 1,
+            chief: false,
         })
         .expect("a project");
 }
