@@ -1,0 +1,85 @@
+import BastionKit
+import SwiftUI
+
+// The Ship sheet on the hosts: its values from the model, its actions on the model, and the sheet that follows the
+// `git:` stream of its workspace while it shows.
+
+extension PhoneRoot {
+    /// The values of the Ship sheet of a workspace; nil when the host does not hold it (any more).
+    static func shipValues(of model: PhoneModel, _ key: PhoneGitKey, now: Date = Date()) -> PhoneShipValues? {
+        guard let host = model.hosts.first(where: { $0.id == key.recordID }),
+            let space = host.work.workspaces.first(where: { $0.workspaceID == key.workspaceID })
+        else { return nil }
+        let project = host.work.projects.first { $0.projectID == space.projectID }
+        let chats = host.work.chats(ofWorkspace: key.workspaceID)
+        let git = model.gits[key]
+        let base = project?.settings.baseBranch ?? ""
+        return PhoneShipValues(
+            workspace: workspace(space, on: host, chats: chats, facts: model.chatFacts, now: now, progress: host.work.progress[key.workspaceID]),
+            projectID: space.projectID, base: base.isEmpty ? "main" : base, git: git?.state, gitEnded: git?.ended,
+            gitHub: hasGitHub(project, in: host.work), connected: host.state == .ready,
+            chatTitles: chats.sorted { $0.createdMs > $1.createdMs }.map(\.title))
+    }
+
+    /// CONTRACTS-6.md 5.1: a git project with a GitHub origin, whose organization has a GitHub login.
+    static func hasGitHub(_ project: BNProject?, in work: WorkState) -> Bool {
+        guard let project, project.kind == .git,
+            ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].contains(where: { project.originURL.hasPrefix($0) })
+        else { return false }
+        let organization = work.organizations.first { $0.organizationID == project.organizationID }
+        return !(organization?.gitLoginID ?? "").isEmpty
+    }
+
+    static func shipActions(of model: PhoneModel, _ key: PhoneGitKey) -> PhoneShipActions {
+        PhoneShipActions(
+            read: { try await model.readPullRequest(key) },
+            refresh: { try await model.refreshPullRequest(key) },
+            merge: { try await model.mergePullRequest(key, method: $0) },
+            push: { try await model.pushBranch(key, force: $0) },
+            create: { try await model.createPullRequest(key, title: $0, body: $1, draft: $2) })
+    }
+
+    /// The row of the Chats sheet; nil when the workspace cannot have a pull request (no GitHub, a plain folder).
+    static func shipEntry(of model: PhoneModel, _ key: PhoneGitKey) -> PhoneShipEntry? {
+        guard let host = model.hosts.first(where: { $0.id == key.recordID }),
+            let space = host.work.workspaces.first(where: { $0.workspaceID == key.workspaceID }),
+            hasGitHub(host.work.projects.first { $0.projectID == space.projectID }, in: host.work)
+        else { return nil }
+        let summary = PhoneShip.summary(git: model.gits[key]?.state, stage: host.work.progress[key.workspaceID]?.stage)
+        return PhoneShipEntry(
+            summary: summary, sheet: { AnyView(PhoneShipLive(model: model, key: key)) },
+            watch: { $0 ? model.watchGit(key) : model.unwatchGit(key) })
+    }
+}
+
+/// The row of the Chats sheet, and the Ship sheet it opens over it.
+struct PhoneShipEntry {
+    var summary: PhoneShip.Summary
+    var sheet: @MainActor () -> AnyView
+    /// The Chats sheet shows (true) or leaves (false): the row follows the `git:` stream meanwhile.
+    var watch: @MainActor (Bool) -> Void = { _ in }
+}
+
+/// The Ship sheet of a workspace of a host: it watches the workspace's `git:` stream while it shows.
+struct PhoneShipLive: View {
+    let model: PhoneModel
+    let key: PhoneGitKey
+
+    var body: some View {
+        Group {
+            if let values = PhoneRoot.shipValues(of: model, key) {
+                PhoneShipSheet(values: values, actions: PhoneRoot.shipActions(of: model, key))
+            } else {
+                Text("This workspace is not on \(PhoneRoot.hostName(of: model, recordID: key.recordID)) any more.")
+                    .phoneFont(15)
+                    .foregroundStyle(PhoneTheme.Color.soft)
+                    .padding(PhoneTheme.Ship.side)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(PhoneTheme.Color.bg.ignoresSafeArea())
+                    .accessibilityIdentifier("sheet.ship")
+            }
+        }
+        .onAppear { model.watchGit(key) }
+        .onDisappear { model.unwatchGit(key) }
+    }
+}

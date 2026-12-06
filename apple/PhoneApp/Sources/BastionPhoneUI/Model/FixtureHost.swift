@@ -278,6 +278,12 @@ actor FixtureWorld {
     private var xMarks: [String: FixtureXMarks]
     private var chatsMade = 0
     private var workspacesMade = 0
+    /// The Ship sheet: the branch of each workspace and the words of its pull request, as the host and GitHub keep
+    /// them (`PhoneShipSample`), and the pull requests made here.
+    private var gits: [String: BNGitState] = [:]
+    private var pullWords: [String: BNPullRequestDetails] = [:]
+    private var pullsMade: UInt32 = 0
+    private var gitSeq: UInt64 = 0
     private let terminalSample: Result<Data, any Error>
     /// Set when the sample cannot be built: the dial fails with it.
     let failure: FixtureError?
@@ -312,6 +318,12 @@ actor FixtureWorld {
                         return newer
                     }
                 }
+            }
+            for space in base.workspaces {
+                var git = PhoneShipSample.git(of: space.workspaceID)
+                git.branch = space.branch
+                gits[space.workspaceID] = git
+                pullWords[space.workspaceID] = PhoneShipSample.details(of: space.workspaceID, now: now)
             }
             ideas = FixtureContent.ideas(now: now)
             photos = FixtureContent.photos()
@@ -700,6 +712,78 @@ actor FixtureWorld {
         return .success(ask)
     }
 
+    // MARK: Pull requests (CONTRACTS-6.md 5.2, 5.3, 5.7), with the host's refusals
+
+    /// The state of the `git:` stream of a workspace, with the number of its event; nil for a workspace the host does
+    /// not hold.
+    func git(_ workspaceID: String) -> (state: BNGitState, seq: UInt64)? {
+        gits[workspaceID].map { ($0, gitSeq) }
+    }
+
+    /// `read_pull_request` (5.7.2): the open PR of the branch, else the newest; empty for none.
+    func readPull(_ workspaceID: String) -> BNPullRequestDetails? {
+        guard let git = gits[workspaceID] else { return nil }
+        guard git.hasPullRequest else { return BNPullRequestDetails() }
+        var details = pullWords[workspaceID] ?? BNPullRequestDetails()
+        details.pullRequest = git.pullRequest
+        return details
+    }
+
+    /// `merge_pull_request` with the checks of 5.7.1 rules 1 to 5, in their order and words.
+    func merge(_ workspaceID: String, method: BNMergeMethod) -> Result<BNPullRequest, FixtureRefusal> {
+        guard [.merge, .squash, .rebase].contains(method) else { return .failure(FixtureRefusal(code: .invalidArgument, message: "the merge method is not known")) }
+        guard var git = gits[workspaceID], git.hasPullRequest, git.pullRequest.state == .open || git.pullRequest.state == .draft else {
+            return .failure(FixtureRefusal(code: .failedPrecondition, message: "this branch has no open pull request"))
+        }
+        let pullRequest = git.pullRequest
+        let refusal: String? =
+            if pullRequest.state == .draft { "a draft pull request cannot be merged" }
+            else if pullRequest.conflicts || pullRequest.mergeState == "DIRTY" { "the pull request has conflicts with its base branch" }
+            else if pullRequest.checksFailed > 0 || pullRequest.checksPending > 0 { "a check of the pull request failed or still runs" }
+            else if !["CLEAN", "HAS_HOOKS", "UNSTABLE"].contains(pullRequest.mergeState) { "GitHub does not allow this merge yet" }
+            else if git.unpushed > 0 { "the pull request does not end at the last commit of this branch" }
+            else { nil }
+        if let refusal { return .failure(FixtureRefusal(code: .failedPrecondition, message: refusal)) }
+        git.pullRequest.state = .merged
+        git.pullRequest.mergeState = ""
+        git.ahead = 0
+        gits[workspaceID] = git
+        gitSeq += 1
+        return .success(git.pullRequest)
+    }
+
+    /// `push_branch` (5.2): origin gets every commit. The open PR of the branch, or nil.
+    func push(_ workspaceID: String) -> Result<BNPullRequest?, FixtureRefusal> {
+        guard var git = gits[workspaceID] else { return .failure(FixtureRefusal(code: .notFound, message: "The fixture host holds no such workspace.")) }
+        git.unpushed = 0
+        gits[workspaceID] = git
+        gitSeq += 1
+        let open = git.hasPullRequest && (git.pullRequest.state == .open || git.pullRequest.state == .draft)
+        return .success(open ? git.pullRequest : nil)
+    }
+
+    /// `create_pull_request` (5.3): pushed, then made with its checks passed at once (the fixture runs no CI).
+    func createPull(_ create: BNCreatePullRequest) -> Result<BNPullRequest, FixtureRefusal> {
+        guard var git = gits[create.workspaceID] else { return .failure(FixtureRefusal(code: .notFound, message: "The fixture host holds no such workspace.")) }
+        if let off = PhoneShip.createOff(title: create.title, body: create.body) { return .failure(FixtureRefusal(code: .invalidArgument, message: off)) }
+        if git.hasPullRequest, git.pullRequest.state == .open || git.pullRequest.state == .draft {
+            var existed = git.pullRequest
+            existed.existed = true
+            return .success(existed)
+        }
+        guard git.ahead > 0 else { return .failure(FixtureRefusal(code: .failedPrecondition, message: "the branch has no commit to propose")) }
+        pullsMade += 1
+        git.unpushed = 0
+        git.pullRequest = PhoneShipSample.pullRequest(220 + pullsMade, state: create.draft ? .draft : .open, mergeState: create.draft ? "DRAFT" : "CLEAN")
+        gits[create.workspaceID] = git
+        var words = BNPullRequestDetails()
+        words.title = create.title
+        words.body = create.body
+        pullWords[create.workspaceID] = words
+        gitSeq += 1
+        return .success(git.pullRequest)
+    }
+
     /// The workspace of an ask is made: it started there.
     func asked(_ askID: String, startedIn workspaceID: String) {
         guard let index = asks.firstIndex(where: { $0.askID == askID }) else { return }
@@ -965,12 +1049,15 @@ enum FixtureContent {
         account.agent = "claude"
         account.name = "Claude account b"
         organization.accounts = [account]
+        // The Ship sheet: a GitHub login, and a GitHub origin for the project (CONTRACTS-6.md 5.1).
+        organization.gitLoginID = "login-fixture"
         snapshot.organizations = [organization]
         var project = BNProject()
         project.projectID = "proj-fixture"
         project.name = "bastion"
         project.organizationID = organization.organizationID
         project.kind = .git
+        project.originURL = PhoneShipSample.repository + ".git"
         // A second project, so "New workspace" offers a choice.
         var other = BNProject()
         other.projectID = "proj-fitfight"
@@ -1567,6 +1654,33 @@ actor FixtureTransport: Transport {
             case .failure(let refusal):
                 return failed(command, refusal.code, refusal.message)
             }
+        case .readPullRequest(let read):
+            guard let details = await world.readPull(read.workspaceID) else { return failed(command, .notFound, "The fixture host holds no such workspace.") }
+            reply.commandResult.pullRequestDetails = details
+            return [.message(reply)]
+        case .refreshPullRequest(let refresh):
+            guard let git = await world.git(refresh.workspaceID) else { return failed(command, .notFound, "The fixture host holds no such workspace.") }
+            if git.state.hasPullRequest { reply.commandResult.pullRequest = git.state.pullRequest } else { reply.commandResult.done = BNDone() }
+            return [.message(reply)] + (await gitTold(refresh.workspaceID))
+        case .mergePullRequest(let merge):
+            switch await world.merge(merge.workspaceID, method: merge.method) {
+            case .success(let pullRequest): reply.commandResult.pullRequest = pullRequest
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
+            return [.message(reply)] + (await gitTold(merge.workspaceID))
+        case .pushBranch(let push):
+            switch await world.push(push.workspaceID) {
+            case .success(let pullRequest?): reply.commandResult.pullRequest = pullRequest
+            case .success(nil): reply.commandResult.done = BNDone()
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
+            return [.message(reply)] + (await gitTold(push.workspaceID))
+        case .createPullRequest(let create):
+            switch await world.createPull(create) {
+            case .success(let pullRequest): reply.commandResult.pullRequest = pullRequest
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
+            return [.message(reply)] + (await gitTold(create.workspaceID))
         case .readEvents(let read):
             guard let events = await world.events(chat: read.chatID) else { return failed(command, .notFound, "The fixture host holds no such chat.") }
             let page = events.filter { $0.seq < read.beforeSeq }
@@ -1618,6 +1732,16 @@ actor FixtureTransport: Transport {
             frames.append(.message(message))
         }
         return frames
+    }
+
+    /// The new state of a workspace's branch, to the `git:` stream that watches it, as a host tells it at once.
+    private func gitTold(_ workspaceID: String) async -> [HostFrame] {
+        guard let handle = handle(of: "git:\(workspaceID)"), let git = await world.git(workspaceID) else { return [] }
+        var message = BNHostMessage()
+        message.gitEvent.handle = handle
+        message.gitEvent.seq = git.seq
+        message.gitEvent.state = git.state
+        return [.message(message)]
     }
 
     private func handle(of stream: String) -> UInt32? {
@@ -1746,6 +1870,14 @@ actor FixtureTransport: Transport {
             reply.resumeReset.terminal.rows = held.info.rows
             reply.resumeReset.terminal.snapshotBytes = total
             return [.message(reply)] + output(bytes, stream: handle, from: 0, snapshot: true)
+        }
+        if stream.hasPrefix("git:") {
+            let id = String(stream.dropFirst("git:".count))
+            guard let git = await world.git(id) else { return stop(subscribe, .notFound, "The fixture host holds no such workspace.") }
+            streams[subscribe.handle] = stream
+            reply.resumeReset.git.seq = git.seq
+            reply.resumeReset.git.state = git.state
+            return [.message(reply)]
         }
         if stream.hasPrefix("talk:") {
             // As a host with no voice key (CONTRACTS-11.md 3.2): the fixture never calls ElevenLabs.

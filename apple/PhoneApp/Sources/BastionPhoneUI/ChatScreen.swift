@@ -52,6 +52,8 @@ struct ChatScreen: View {
     var openSteps: Set<String> = []
     /// A block of a step pushed full screen.
     @State private var step: PhoneStepDetail?
+    /// The pull request of the workspace, in the Chats sheet: a host's chat only.
+    var ship: PhoneShipEntry? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -107,7 +109,7 @@ struct ChatScreen: View {
         }
         return ChatsSheet(
             workspace: workspace, tabs: tabs, select: select, add: addChat, adding: making, addOff: addOff,
-            failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal)
+            failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship)
     }
 
     /// The buttons of the row of a host do what they do on the list; the
@@ -209,8 +211,9 @@ extension ChatScreen {
     /// What only a tap shows is in the Simulator tests of card A718:
     /// `a718_simSendButtonSends`, `a718_simStopButtonStops`,
     /// `a718_simChatTabSwitches`, `a718_simOlderEventsLoad`.
-    init(values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false) {
+    init(values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, ship: PhoneShipEntry? = nil) {
         self.focusOnOpen = focusOnOpen
+        self.ship = ship
         workspace = values.workspace
         tabs = values.tabs
         blocks = values.blocks
@@ -688,7 +691,7 @@ private struct BlockRow: View, Equatable {
 /// A block of code of the agent: its own lines, on the wash of the command
 /// box of the approval. A long line wraps; a long block scrolls inside the
 /// list with the list.
-private struct CodeBlock: View {
+struct CodeBlock: View {
     var code: String
 
     var body: some View {
