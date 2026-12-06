@@ -93,7 +93,6 @@ struct BuildItSheet: View {
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)
         .interactiveDismissDisabled(sending)
-        .preferredColorScheme(.dark)
         .onChange(of: choices) { _, offered in
             project = Self.kept(project, in: offered.projects, else: offered.project)
             agent = Self.kept(agent, in: offered.agents, else: offered.agent)

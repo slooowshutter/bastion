@@ -11,6 +11,7 @@ import { say } from "../../data-area/kit";
 import { Button, Page as NotionPage, Status, n } from "../../notion-layout/notion";
 import { workspaceById } from "../data";
 import { AgentMark } from "../kit";
+import { ProjectName, projectOfWorkspace, useProjects } from "../../shared/project-tools";
 
 type Bookmark = {
     id: string;
@@ -138,9 +139,11 @@ function Count({ icon: Icon, value, label }: { icon: LucideIcon; value: string; 
 
 export function Page() {
     const [trying, setTrying] = useState<Set<string>>(new Set());
+    const projects = useProjects();
     const tryIt = (post: Bookmark) => {
         setTrying(new Set(trying).add(post.id));
-        say(`Chief starts a try in ${workspaceById.get(post.idea?.workspace ?? "")?.title}, on Home Mac.`);
+        const project = projectOfWorkspace(projects, post.idea?.workspace);
+        say(`Chief starts a try in ${workspaceById.get(post.idea?.workspace ?? "")?.title}${project ? `, with ${project.name}'s tools` : ""}.`);
     };
     return (
         <div className="h-full" data-dashboard-page="bookmarks" data-layout="notion">
@@ -191,6 +194,11 @@ export function Page() {
                                         {post.idea ? (
                                             <div className="mt-3 flex items-center gap-2.5 rounded-[8px] py-1.5 pl-2.5 pr-1.5" style={{ background: n.tint }}>
                                                 <AgentMark agent={{ id: "chief", name: "Chief", status: "idle" }} size={20} />
+                                                {(() => {
+                                                    // The idea is for a workspace; its project says whose repositories and tools the try uses.
+                                                    const project = projectOfWorkspace(projects, post.idea.workspace);
+                                                    return project ? <ProjectName project={project} size={14} className="shrink-0 text-[13.5px] font-medium text-[var(--theme-text)]" /> : null;
+                                                })()}
                                                 <p className="min-w-0 flex-1 text-[13.5px]" style={{ color: n.soft }}>
                                                     {post.idea.text}
                                                 </p>

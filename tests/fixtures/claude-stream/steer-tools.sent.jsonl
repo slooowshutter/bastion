@@ -1,0 +1,3 @@
+{"t":0.024,"step":1,"line":"{\"type\":\"control_request\",\"request_id\":\"req-init\",\"request\":{\"subtype\":\"initialize\"}}"}
+{"t":0.611,"step":3,"line":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Use the Write tool three times, one call per message, to create a.txt, b.txt and c.txt, each holding its own letter. After the three writes, reply with one short line.\"}]}}"}
+{"t":1.852,"step":5,"line":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Also: end your final line with the word banana.\"}]}}"}

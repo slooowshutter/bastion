@@ -160,11 +160,12 @@ public final class GetStartedController {
         var facts = GetStartedFacts()
         facts.machines = machines
         facts.loaded = source.loaded()
-        facts.workspaceCount = machines.reduce(0) { $0 + (source.work($1.id)?.workspaces.count ?? 0) }
+        facts.workspaceCount = machines.reduce(0) { $0 + (source.work($1.id).map(WorkController.withoutChief)?.workspaces.count ?? 0) }
         let chosen = probe.chosen
         if let chosen {
             let work = source.work(chosen.id)
-            facts.projects = (work?.projects ?? []).sorted { ($0.createdMs, $0.projectID) < ($1.createdMs, $1.projectID) }.map {
+            // Part 30, card A3001: Chief's project is not the owner's first project.
+            facts.projects = (work.map(WorkController.withoutChief)?.projects ?? []).sorted { ($0.createdMs, $0.projectID) < ($1.createdMs, $1.projectID) }.map {
                 GetStartedFacts.Project(name: $0.name, folder: $0.folderName, origin: Self.origin($0.originURL))
             }
             for tool in GetStartedToolID.allCases {

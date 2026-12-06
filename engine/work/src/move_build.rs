@@ -1050,6 +1050,7 @@ mod tests {
                     segment: 0,
                     offset: 40,
                     accepted_ms: 1_200,
+                    author: String::new(),
                 })
                 .expect("a prompt");
             store.insert_checkpoint(&step_6).expect("the row of step 6");

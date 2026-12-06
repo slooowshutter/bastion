@@ -390,6 +390,8 @@ struct WorkspacesActions: Sendable {
     /// Part 20. The tailnet of each paired Mac, and its tests: "Network speed" of the Machines sheet. Nil: no
     /// such row.
     var network: PhoneNetwork?
+    /// Part 26. Phone Bridge manager: lets Mac agents query enabled iPhone apps. Nil in picture fixtures.
+    var phoneBridge: PhoneBridgeManager?
 
     /// Actions that do nothing: the pictures.
     static let none = WorkspacesActions(open: { _ in }, tryAgain: { _ in }, pairAgain: { _ in }, openSettings: {})
@@ -469,10 +471,23 @@ struct ChatValues: Equatable, Sendable {
     /// Card A1901. The retry line above the composer while the agent retries
     /// a request and its newest try shows (`RetryLine.shows`), or nil.
     var retry: RetryRow? = nil
+    /// Card A318. The chat has `steer` (CONTRACTS-3.md 18.8 rule 4): while
+    /// it runs, Send shows in place of Stop once the box holds text, and the
+    /// prompt goes into the turn that runs.
+    var steers = false
     /// The connection to the host of this chat is ready. False: Stop sends
     /// nothing and says so. A stop that waited for the connection would end
     /// whatever turn runs when it comes back, maybe one started on the Mac.
     var connected = true
+    /// Part 30 (CONTRACTS-30.md 11.1 rule 1). The chat is a thread of Chief:
+    /// the head says "Chief" with its mark, with no branch, no terminal
+    /// button and no level chip, and a prompt of Bastion is a wake.
+    var thread = false
+    /// Part 30 (11.1 rule 5). The level of the workspace, for the chip of the
+    /// head; nil: no chip (Chief's own workspace, a plain folder).
+    var level: BNWorkspaceLevel? = nil
+    /// Part 30 (11.1 rule 3). The strip above the message box.
+    var strip: [ChiefStripRow] = []
 
     /// The sample of card A701, as the pictures show it.
     static let sample = ChatValues(
@@ -517,6 +532,22 @@ struct ChatActions: Sendable {
     var startModelChat: @MainActor @Sendable (NewChatModel) async throws -> Void = { _ in }
     var defaultModel: @MainActor @Sendable () -> NewChatModel? = { nil }
     var saveDefaultModel: @MainActor @Sendable (NewChatModel) -> Void = { _ in }
+    /// Card A2803 (CONTRACTS-28.md 4.1): the one dictation of the app, which
+    /// the mic of the composer starts. Nil: the mic only shows.
+    var dictation: Dictation? = nil
+    /// The connection of the host of the chat on screen, which hears the
+    /// words; nil when it has none.
+    var dictationHost: @MainActor @Sendable () -> Connection? = { nil }
+    /// A talk runs: the mic of the composer is off (one mic, 4.3).
+    var talking: @MainActor @Sendable () -> Bool = { false }
+    /// Part 30. Undo, Send or Drop of a row of the strip
+    /// (`decide_chief_action`); `text`, for Send: the owner's text in place
+    /// of Chief's. Throws a `PhoneCreateError`: the row says why.
+    var decide: @MainActor @Sendable (_ actionID: String, _ decision: BNChiefDecisionKind, _ text: String?) async throws -> Void = { _, _, _ in }
+    /// Part 30. A pick of the level sheet (`set_workspace_level`). Throws a `PhoneCreateError`.
+    var setLevel: @MainActor @Sendable (BNWorkspaceLevel) async throws -> Void = { _ in }
+    /// Part 30. Open of a plan's row: the plan over the Chief tab (11.2).
+    var openPlan: @MainActor @Sendable (_ planID: String) -> Void = { _ in }
 
     /// Actions that do nothing: the pictures.
     static let none = ChatActions(

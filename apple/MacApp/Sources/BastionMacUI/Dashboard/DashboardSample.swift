@@ -21,7 +21,8 @@ extension DockWindowController {
         // Card A1002: the ideas and feedback of a host in memory, read at once, so the first picture shows them.
         // Card A1102: its talks too.
         let sample = DashboardTalksSampleHost.fixture()
-        DashboardCommands.register(.sample(sample, hosts: { [weak work = self.work] in work?.hosts() ?? [] }), for: model)
+        // Card A3000: the nine commands of Chief, by the fixture's Chief once `--chief` turned its sample on.
+        DashboardCommands.register(.sample(sample, chief: chiefSample, hosts: { [weak work = self.work] in work?.hosts() ?? [] }), for: model)
         let ideas = DashboardIdeas.of(model)
         ideas.refresh()
         if let front = ideas.front { ideas.read(front.id) }

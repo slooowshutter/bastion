@@ -90,6 +90,7 @@ final class DockWorkShell: WorkShell {
         let window = dock?.window?.windowController as? DockWindowController
         panel.sidebar.needsYouCount = Self.needsYouCount(window)
         panel.sidebar.usage = Self.usage(window)
+        showChief(on: panel.sidebar)
         panel.followNotices()
         guard !countsLater else { return }
         countsLater = true
@@ -100,18 +101,34 @@ final class DockWorkShell: WorkShell {
             let window = self.dock?.window?.windowController as? DockWindowController
             panel.sidebar.needsYouCount = Self.needsYouCount(window)
             panel.sidebar.usage = Self.usage(window)
+            self.showChief(on: panel.sidebar)
             panel.followNotices()
         }
     }
 
+    /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 1). Chief's row of the Sidebar, from the host of the list: its
+    /// count is the open items and the drafts of Chief there, and its mark twinkles while one of its threads works.
+    private func showChief(on sidebar: SidebarView) {
+        guard let work, let hostID = work.currentHostID, let state = work.work(ofHost: hostID) else {
+            sidebar.chiefCount = 0
+            sidebar.chiefWorking = false
+            return
+        }
+        sidebar.chiefCount = state.chief.count
+        let chat = (dock?.window?.windowController as? DockWindowController)?.chat
+        let threads = state.chief.home.map { chat?.chats(ofWorkspace: $0.workspaceID, onHost: hostID) ?? [] } ?? []
+        sidebar.chiefWorking = threads.contains { chat?.dot(of: $0) == .working }
+    }
+
     /// The count of the page "Needs you" (CONTRACTS-17.md 10.4, `needsYouPageCount`): the agents that wait for
-    /// the owner as the status bar counts them, with the page's test items and to-dos. The agents are read from the
-    /// chats now, not from the Dashboard's last read, which waits while its tab is behind.
+    /// the owner as the status bar counts them, with the page's test items and to-dos, and Chief's open items (card
+    /// A3003, CONTRACTS-30.md 10.4 rule 1: `NeedsYouWork.count`). The agents are read from the chats now, not from the
+    /// Dashboard's last read, which waits while its tab is behind.
     static func needsYouCount(_ window: DockWindowController?) -> Int {
         guard let window, let chat = window.chat else { return 0 }
         let waiting = chat.railDots().filter { $0.dot == .needsYou }.count
         let page = window.dashboard.flatMap { NeedsYouWork.of($0.model) }
-        return waiting + (page?.tests.count ?? 0) + (page?.todos.count ?? 0)
+        return waiting + (page?.count ?? 0)
     }
 
     /// The status bar's 5-hour item, as it reads it: its words ("21%") and its tooltip. `nil` while it is unknown.

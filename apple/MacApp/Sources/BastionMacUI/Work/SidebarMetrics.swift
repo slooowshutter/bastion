@@ -63,7 +63,6 @@ enum SidebarMetrics {
     static let iconBox: CGFloat = 20
     static let glyph: CGFloat = 16
     static let linesSize: CGFloat = 11.5
-    static let linesGap: CGFloat = 6
     /// Ours: the step of a workspace that sets up or failed, as the old list has it (`Theme.List.detailSize`), on a
     /// second line under the name: the row 16 higher.
     static let detailSize: CGFloat = 12
@@ -93,21 +92,4 @@ enum SidebarMetrics {
     static let initialRadius: CGFloat = 6
     static let initialSize: CGFloat = 11.5
     static let usageSize: CGFloat = 12
-
-    // MARK: The hover (67-73, 207-262)
-
-    /// The one background that slides from row to row: a `div` `rounded-lg`, so 8 in every theme.
-    static let slabRadius: CGFloat = 8
-    /// The name shrinks toward its end (95 percent while pressed), in 150 ms; the icon grows (96 percent while
-    /// pressed), in 200 ms; both `ease-out`.
-    static let shrink: CGFloat = 0.97
-    static let shrinkPressed: CGFloat = 0.95
-    static let grow: CGFloat = 1.04
-    static let growPressed: CGFloat = 0.96
-    static let shrinkTime: CFTimeInterval = 0.15
-    static let growTime: CFTimeInterval = 0.2
-    /// The background slides as a spring with no bounce in 0.25 s, and fades in or out in 0.15 s on
-    /// `[0.2, 0, 0, 1]`.
-    static let slideTime: CFTimeInterval = 0.25
-    static let fadeTime: CFTimeInterval = 0.15
 }

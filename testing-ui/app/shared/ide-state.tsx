@@ -31,6 +31,8 @@ export type Ide = {
     // Workspaces
     workspace: Workspace;
     selectWorkspace: (id: string) => void;
+    /** A new workspace of a project, as the host makes one: a city name, a branch from the base branch, its Setup terminal, an empty chat. It opens. Its ID. */
+    createWorkspace: (repo: string) => string;
     /** Puts a workspace back as it was on load: its chats, its approval, its open files. For the landing page's tour, which replays. */
     resetWorkspace: (id: string) => void;
     /** The state of a workspace's agents, from its chats: it changes as the owner answers and agents reply. */
@@ -113,6 +115,10 @@ type Space = {
     /** Files written in this session (the env view's new variables), over the branch's own. */
     edits: Record<string, string>;
 };
+
+// The city names a new workspace takes, as the host gives them (PLAN.md section 3).
+const cities = ["lisbon", "oslo", "quito", "hanoi", "dakar", "perth", "kyoto", "tunis", "lima", "riga", "sofia", "accra"];
+const baseBranches: Record<string, string> = { fitfight: "develop" };
 
 function projectOf(workspaceId: string): Project {
     const project = projects[workspaceId];
@@ -289,6 +295,41 @@ export function IdeProvider({ children }: { children: React.ReactNode }) {
             if (!spaces[id]) return;
             setWorkspaceId(id);
             read(id, spaces[id].chatId);
+        },
+        createWorkspace: (repo) => {
+            const from = workspaces.find((item) => item.repo === repo);
+            if (!from) throw new Error(`No project is called "${repo}"`);
+            const taken = new Set(workspaces.map((item) => item.id));
+            const city = cities.find((name) => !taken.has(name)) ?? `${cities[0]}-${workspaces.length}`;
+            const base = projectOf(from.id);
+            const branch = `bern/${city}`;
+            // ponytail: the made-up lists of data.ts take the new workspace in place, so every part of the window sees it until a reload.
+            projects[city] = {
+                chats: [{ id: `${city}-chat`, title: "New chat", model: model.name, state: "idle", messages: [] }],
+                changes: [],
+                checks: [],
+                terminals: [
+                    {
+                        id: `${city}-setup`,
+                        title: "Setup",
+                        host: "home",
+                        lines: [
+                            { kind: "head", text: "Setup" },
+                            { kind: "ok", text: `${branch} from origin/${baseBranches[repo] ?? "main"}` },
+                            { kind: "ok", text: "Copied .env, .env.local" },
+                            { kind: "ok", text: "Ports 4380 to 4389" },
+                        ],
+                    },
+                ],
+                cwd: city,
+                files: base.files,
+                folders: base.folders,
+            };
+            workspaces.push({ id: city, title: city[0].toUpperCase() + city.slice(1), repo, branch, status: "in-progress", agent: "idle", added: 0, removed: 0, host: "home", org: workspace.org, updated: "now", preview: "" });
+            setSpaces((all) => ({ ...all, [city]: freshSpace(projects[city]) }));
+            setWorkspaceId(city);
+            setCenter("chat");
+            return city;
         },
         resetWorkspace: (id) => {
             if (spaces[id]) patch(id, () => freshSpace(projectOf(id)));

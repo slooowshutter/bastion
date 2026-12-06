@@ -274,7 +274,7 @@ async fn e1702_a_step_that_fails_writes_its_cause_and_a_retry_goes_on_in_the_sam
         &w,
         Body::CreateWorkspace(pb::CreateWorkspace {
             project_id: project.project_id.clone(),
-            start: None,
+            ..Default::default()
         }),
     )
     .await;
@@ -347,7 +347,7 @@ async fn e1702_a_retry_runs_the_setup_command_with_the_port_that_it_took() {
         &w,
         Body::CreateWorkspace(pb::CreateWorkspace {
             project_id: project.project_id.clone(),
-            start: None,
+            ..Default::default()
         }),
     )
     .await;

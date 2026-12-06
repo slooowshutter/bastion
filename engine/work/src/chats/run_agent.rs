@@ -194,11 +194,12 @@ impl Engine {
         }
         let mut events = nested_chat.events.subscribe();
         let send = pb::SendPrompt {
+            steer: false,
             chat_id: nested.chat_id.clone(),
             prompt_id: new_id(),
             blocks,
         };
-        if let Err(failed) = self.send_prompt(send).await {
+        if let Err(failed) = self.send_prompt_as(send, crate::chief::home::AUTHOR_AGENT).await {
             return error(format!("The agent's turn ended: failed. {}", failed.message));
         }
         // 7 and 8. The wait for the first turn, or its end.

@@ -68,6 +68,8 @@ public final class ChatController {
 
     /// What the controller keeps for part 5 (`ChatAgents.swift`).
     var part5 = AgentWiring()
+    /// Part 28. The mic of the composers (`ChatDictation.swift`).
+    var mic = ChatMic()
     /// Where "Copy the install command" puts its text. A test gives its own.
     public var pasteboard: NSPasteboard = .general
     /// Opens a menu under a view: the agent menu, and the model picker of
@@ -181,6 +183,20 @@ public final class ChatController {
     /// Card A1201. The intervals of the prompts that this app sent and whose
     /// end did not come yet, by `prompt_id` (`ChatSignposts`).
     var signposts: [String: ChatSignposts.Prompt] = [:]
+
+    /// Card A3002. What the strips and the level chips of this controller
+    /// keep of the owner's clicks, his edits of Chief's drafts and the levels
+    /// on their way (`Chief/ChatChief.swift`).
+    let chief = ChatChiefState()
+    /// Card A3002. Sends one of the commands of part 30 to a host; `done`
+    /// gets its answer on the main actor. `nil`: the window's own way
+    /// (`DockWindowController.sendChief`, which the fixture's Chief answers),
+    /// else the host's connection. A test gives its own.
+    var sendChief: (@MainActor (_ command: BNCommand.OneOf_Body, _ hostID: String, _ done: @escaping @MainActor (DashboardCommands.Answer) -> Void) -> Void)?
+    /// Card A3002. The clock of a host minus the clock of this Mac, in
+    /// seconds: the ring of a held action counts on the host's clock
+    /// (`runs_at_ms`). 0 until the app gives the offset of the host's welcome.
+    var hostClockOffset: @MainActor (_ hostID: String) -> TimeInterval = { _ in 0 }
 
     let header = ChatHeaderView()
     /// Card A966. The chats that wait on the owner, followed with no pane (`ChatFollow`).
@@ -305,6 +321,9 @@ public final class ChatController {
     public func follow() {
         let next = target()
         if next != shown {
+            // Card A3002 (10.3 rule 2): a change of chat, or of host, ends an edit of a draft of Chief: the draft
+            // stays, and the box of the chat where it began gets back what the owner had typed.
+            endChiefEdits(except: next)
             saveDrafts()
             // A tab that this brings in front opens beside the chat in front before.
             if bringNear == nil { bringNear = shown?.chatID }
@@ -487,6 +506,8 @@ public final class ChatController {
     /// state says now.
     public func render() {
         installHooks()
+        // Part 28: another chat in front, or the pane gone, ends a dictation as ✓ does.
+        defer { finishDictationOutOfFront() }
         syncModelCatalog()
         guard let selection = selection() else {
             shell.setHeaderCenter(nil, width: 0)
@@ -536,6 +557,9 @@ public final class ChatController {
         adopt(slot)
         let shown = slot.chat
         let pane = slot.pane
+        // Card A3002: what the host dropped leaves the owner's clicks and edits first, so the box below shows
+        // the right draft.
+        pruneChief(onHost: shown.hostID)
         let state = state(in: shown)
         let record = record(of: shown) ?? state.chat
         let host = chip(ofHost: shown.hostID)
@@ -543,6 +567,9 @@ public final class ChatController {
         let list = pane.list
         if list.host != host { list.host = host }
         if list.chatID != shown.chatID { list.chatID = shown.chatID }
+        // Card A3002 (10.3 rule 4): in a thread of Chief, a wake is drawn folded to its first event.
+        let thread = workHost(shown.hostID)?.work.isChiefThread(shown.chatID) == true
+        if list.foldsWakes != thread { list.foldsWakes = thread }
         // Card A945b: in a workspace that moves or moved, the buttons of the
         // list that would send are off, with the reason.
         let moved = movedReason(of: shown)
@@ -612,6 +639,9 @@ public final class ChatController {
         // moved (CONTRACTS-8.md 7.12); the composer says why.
         composer.isEnabled = isReady(shown.hostID) && moved == nil
         if let moved { composer.placeholder = moved }
+        // Part 28: the dictation bar while the mic writes into this chat, and why the last one ended early.
+        composer.dictation = dictationLook(of: shown.chatID)
+        composer.dictationError = mic.errors[shown.chatID]
         if pane.composer.model != composer {
             pane.composer.model = composer
             pane.routeDropsToThePane()
@@ -623,8 +653,11 @@ public final class ChatController {
         // Card A1704b: the line of a machine that does not answer has its button while it is that line.
         pane.connectAgain = moved == nil ? slot.unanswered.flatMap { $0.text == slot.lastError ? unanswered[$0.hostID] : nil } : nil
         pane.limit = limitModel(of: shown, record: record, state: state, names: names)
-        // Card A1711: the line of the workspace's stage above the chat.
-        pane.progress = WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: workHost(shown.hostID)?.work)
+        // Card A1711: the line of the workspace's stage above the chat. Card A3002: none in Chief's own workspace.
+        let work = workHost(shown.hostID)?.work
+        pane.progress = work?.isChiefWorkspace(shown.workspaceID) == true ? nil : WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: work)
+        // Card A3002: the strip above the box, the level chip right of the stage, the wakes of a thread folded.
+        renderChief(slot, work: work)
     }
 
     /// Card A935. Why a chat takes nothing from the app: its workspace
@@ -1256,6 +1289,11 @@ public final class ChatController {
         guard isReturn || event.keyCode == 53 else { return false }
         guard event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty else { return false }
         guard let front = frontSlot, !hasSheet, !otherSheetIsOpen(), header.renamingID == nil else { return false }
+        // Card A3002: the keys of an open level menu are the menu's, never an answer to a card.
+        guard front.pane.levelMenu == nil else { return false }
+        // Part 28: while the chat in front dictates, Escape is ✕ and no key
+        // answers an approval (Return is ✓ in its composer).
+        if dictationLook(of: front.chat.chatID) != nil { return dictationKey(event, in: front) }
         guard movedReason(of: front.chat) == nil else { return false }
         guard let approval = state.approvals.first else { return false }
         let text = front.pane.composerText
@@ -1305,7 +1343,7 @@ public final class ChatController {
 
     // MARK: - The composer
 
-    private func draft(of chatID: String) -> String {
+    func draft(of chatID: String) -> String {
         if let known = drafts[chatID] { return known }
         let stored = defaults?.string(forKey: Self.draftKey(chatID)) ?? ""
         drafts[chatID] = stored
@@ -1315,11 +1353,13 @@ public final class ChatController {
     /// Writes the drafts that changed. While the owner types, at most one
     /// time each second. The app calls it when it stops: the last words
     /// typed must not wait for a timer that never fires (review finding 19).
+    /// Card A3002: a box that holds a draft of Chief being edited keeps
+    /// what the owner had typed before it, never Chief's text.
     func saveDrafts() {
         draftSaver?.cancel()
         draftSaver = nil
         for chatID in unsavedDrafts {
-            let text = drafts[chatID] ?? ""
+            let text = chief.edits[chatID]?.before ?? drafts[chatID] ?? ""
             if text.isEmpty {
                 defaults?.removeObject(forKey: Self.draftKey(chatID))
             } else {
@@ -1329,7 +1369,7 @@ public final class ChatController {
         unsavedDrafts = []
     }
 
-    private func setDraft(_ text: String, of chatID: String) {
+    func setDraft(_ text: String, of chatID: String) {
         drafts[chatID] = text
         unsavedDrafts.insert(chatID)
         guard draftSaver == nil else { return }
@@ -1359,10 +1399,23 @@ public final class ChatController {
             // The box grows with its text.
             var composer = slot.pane.composer.model
             composer.draft = text
+            // Part 28: an edit ends the line of a dictation that ended early.
+            mic.errors[chatID] = nil
+            composer.dictationError = nil
             slot.pane.composer.model = composer
             slot.pane.needsLayout = true
         case .send(let text):
-            sendPrompt(text, to: shown)
+            // Part 28: Send while the mic listens is ✓.
+            if dictates(shown) { return finishDictation(of: shown) }
+            // Card A3002 (10.3 rule 2): the box holds a draft of Chief being edited: it goes as that draft, with this text.
+            // It goes once the box cleared itself, which it does right after this action.
+            if let edit = chief.edits[chatID] {
+                Task { @MainActor in self.sendEdit(edit, text: text, fromBox: true) }
+            } else {
+                sendPrompt(text, to: shown)
+            }
+        case .steer(let text):
+            sendPrompt(text, to: shown, steer: true)
         case .stop:
             command("The turn was not stopped", onHost: shown.hostID, in: shown) { try await $0.interruptChat(chatID, cancelQueued: false) }
         case .pickModel(let id):
@@ -1407,10 +1460,18 @@ public final class ChatController {
             renderPane(slot)
         case .cancelQueued(let promptID):
             command("The prompt was not taken back", onHost: shown.hostID, in: shown) { try await $0.cancelPrompt(promptID, in: chatID) }
+        case .steerQueued(let promptID):
+            steerQueued(promptID, in: slot)
         case .dictate:
-            // The text of this composer takes the keyboard: its chat is the chat in front then.
+            // The text of this composer takes the keyboard: its chat is the
+            // chat in front then, and the owner can type while he speaks.
             if !hasSheet, !otherSheetIsOpen(), let text = slot.pane.composerText, text.window != nil { text.window?.makeFirstResponder(text) }
-            NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
+            // Part 28: Bastion's dictation, on the host of this chat (no more the dictation of macOS).
+            startDictation(in: slot)
+        case .dictateDone:
+            finishDictation(of: shown)
+        case .dictateCancel:
+            cancelDictation(of: shown)
         }
     }
 
@@ -1566,8 +1627,8 @@ public final class ChatController {
     /// the host refuses, they come back: the text into the box, above what
     /// the owner wrote since, with a blank line between them. A text above
     /// `PROMPT_TEXT_MAX_BYTES` (CONTRACTS-3.md 7.2) is not sent, and the
-    /// draft stays as it is.
-    private func sendPrompt(_ text: String, to chat: ShownChat) {
+    /// draft stays as it is. Card A318: `steer`, as `send_prompt` takes it.
+    private func sendPrompt(_ text: String, to chat: ShownChat, steer: Bool = false) {
         // Before the draft is cleared: the composer keeps a text this large
         // in its box (review finding 6).
         guard text.utf8.count <= Limits.promptTextMaxBytes else {
@@ -1614,7 +1675,7 @@ public final class ChatController {
         let promptID = BastionID.make()
         signposts[promptID] = ChatSignposts.begin(chatID: chat.chatID)
         // It shows as "Sending" once it leaves, before the host answers.
-        let sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID, promptID: promptID)
+        let sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID, promptID: promptID, steer: steer)
         Task {
             do {
                 try await sent.value
@@ -1783,19 +1844,49 @@ public final class ChatController {
     /// model waits for the connection, at the same priority (the actor runs
     /// the jobs of one priority in the order they came).
     func enqueue(
-        _ blocks: [BNPromptBlock], through model: ChatModel, on connection: Connection, ofHost hostID: String, promptID: String = BastionID.make()
+        _ blocks: [BNPromptBlock], through model: ChatModel, on connection: Connection, ofHost hostID: String, promptID: String = BastionID.make(),
+        steer: Bool = false
+    ) -> Task<Void, any Error> {
+        enqueue(through: model, on: connection, ofHost: hostID) { try await $0.send(blocks, promptID: promptID, steer: steer) }
+    }
+
+    /// A call of a chat model (`call`, which makes its own call on the
+    /// connection at once) at its place in the queue of `hostID`, as above.
+    private func enqueue(
+        through model: ChatModel, on connection: Connection, ofHost hostID: String, _ call: @escaping @MainActor (ChatModel) async throws -> Void
     ) -> Task<Void, any Error> {
         let (before, sent) = takePlace(ofHost: hostID)
         return Task(priority: Self.callPriority) {
             if let before { for await _ in before {} }
             // Its first step runs on the main actor after this one, which
-            // goes into `model.send` up to the connection.
+            // goes into the call of the model up to the connection.
             Task { @MainActor in
-                // The prompt shows as "Sending" now, before the host answers.
+                // A prompt shows as "Sending" now, before the host answers.
                 if let slot = self.slots[model.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
                 await Self.mark(on: connection, sent: sent)
             }
-            try await model.send(blocks, promptID: promptID)
+            try await call(model)
+        }
+    }
+
+    /// Card A318. The Steer button of a prompt of the queue: `steer_prompt`
+    /// through the model of the chat, which takes the prompt out of its
+    /// queue when the host gave it to the agent. An error shows above the
+    /// composer, as the errors of the other buttons of the queue do.
+    private func steerQueued(_ promptID: String, in slot: ChatPaneSlot) {
+        let chat = slot.chat
+        guard let model = slot.model, model.chatID == chat.chatID, let connection = connection(chat.hostID) else {
+            fail("The prompt was not steered", "no connection to this host", in: chat)
+            return
+        }
+        let steered = enqueue(through: model, on: connection, ofHost: chat.hostID) { try await $0.steer(promptID: promptID) }
+        Task {
+            do {
+                try await steered.value
+            } catch {
+                self.fail("The prompt was not steered", error, in: chat)
+            }
+            if let slot = self.slots[chat.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
         }
     }
 

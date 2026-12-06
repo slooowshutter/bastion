@@ -4,7 +4,8 @@ import Foundation
 // host, as the app keeps them, and the list that the app shows. Pure
 // functions. CONTRACTS-2.md sections 3 and 5 (the events of the `host` stream).
 // Card A17 added the chats (CONTRACTS-3.md section 3.1). Skeleton S5a added
-// the agents (CONTRACTS-5.md 3.1).
+// the agents (CONTRACTS-5.md 3.1). To-do 116 added the owner's groups of
+// workspaces (CONTRACTS-2.md 6.8).
 
 /// What one host said about its projects and workspaces.
 public struct WorkState: Equatable, Sendable {
@@ -25,8 +26,22 @@ public struct WorkState: Equatable, Sendable {
     /// `workspaceID`. Removed with its workspace, and when it is archived or
     /// moved (7.6).
     public var progress: [String: BNWorkspaceProgress] = [:]
+    /// CONTRACTS-2.md 6.8: the owner's groups of workspaces, in the order of
+    /// `position`, then of `createdMs` and the ID.
+    public var workspaceGroups: [BNWorkspaceGroup] = []
+    /// Part 30 (CONTRACTS-30.md 2.3): Chief's home, the actions that wait,
+    /// the open items and the proposed and running plans. The level and the
+    /// thread of a workspace, `chief` of a project and the author of a
+    /// prompt are fields of their own records.
+    public var chief = ChiefState()
 
     public init() {}
+
+    /// The group of a workspace. `nil`: in no group, also for a group that
+    /// this state does not know (CONTRACTS-2.md 6.8).
+    public func group(of workspace: BNWorkspace) -> BNWorkspaceGroup? {
+        workspace.groupID.isEmpty ? nil : workspaceGroups.first { $0.groupID == workspace.groupID }
+    }
 
     /// The chats of one workspace, in the order of `chats`. Each has its
     /// title, its state and the counts of what waits (`queued`,
@@ -45,6 +60,13 @@ public enum WorkStore {
     ///   entry with the same ID or adds it, and the list is sorted again (the
     ///   agents keep the order of the host: a new one goes last). A
     ///   `*_removed` removes the entry. To remove what is not there is no error.
+    /// - Part 30: a `host` state also replaces `chief` by the four fields of
+    ///   the snapshot, and `chief_action_upserted`, `chief_item_upserted` and
+    ///   `plan_upserted` go to `ChiefState.fold`: an entry that left its open
+    ///   set is dropped. `chief.home` is the one of the snapshot; with none,
+    ///   it is Chief's project and its workspace as soon as the lists hold
+    ///   both (no event carries the home), and `nil` again when that project
+    ///   is removed.
     /// - Anything else changes nothing.
     ///
     /// The connection already checked the sequence number (card A4): this
@@ -64,6 +86,9 @@ public enum WorkStore {
                 state.agents = snapshot.agents
                 state.progress = Dictionary(
                     snapshot.workspaceProgress.map { ($0.workspaceID, $0) }, uniquingKeysWith: { _, last in last })
+                state.workspaceGroups = sortedGroups(snapshot.workspaceGroups)
+                state.chief = ChiefState(snapshot: snapshot)
+                if state.chief.home == nil { state.chief.home = state.chiefHomeOfLists() }
             }
         case .hostEvent(let hostEvent)?:
             switch hostEvent.event {
@@ -76,11 +101,14 @@ public enum WorkStore {
             case .projectUpserted(let project)?:
                 upsert(&state.projects, project, id: \.projectID)
                 state.projects = sortedProjects(state.projects)
+                if state.chief.home == nil { state.chief.home = state.chiefHomeOfLists() }
             case .projectRemoved(let removed)?:
                 state.projects.removeAll { $0.projectID == removed.id }
+                if state.chief.home?.projectID == removed.id { state.chief.home = nil }
             case .workspaceUpserted(let workspace)?:
                 upsert(&state.workspaces, workspace, id: \.workspaceID)
                 state.workspaces = sortedWorkspaces(state.workspaces)
+                if state.chief.home == nil { state.chief.home = state.chiefHomeOfLists() }
                 // An archived or moved workspace has no progress (CONTRACTS-17.md 7.6): the host takes it out of its
                 // snapshot with this event, and sends none of its own.
                 switch workspace.state {
@@ -101,6 +129,17 @@ public enum WorkStore {
                 upsert(&state.agents, agent, id: \.agentID)
             case .agentRemoved(let removed)?:
                 state.agents.removeAll { $0.agentID == removed.id }
+            case .workspaceGroupUpserted(let group)?:
+                upsert(&state.workspaceGroups, group, id: \.groupID)
+                state.workspaceGroups = sortedGroups(state.workspaceGroups)
+            case .workspaceGroupRemoved(let removed)?:
+                state.workspaceGroups.removeAll { $0.groupID == removed.id }
+            case .chiefActionUpserted(let action)?:
+                state.chief.fold(action)
+            case .chiefItemUpserted(let item)?:
+                state.chief.fold(item)
+            case .planUpserted(let plan)?:
+                state.chief.fold(plan)
             default:
                 break
             }
@@ -138,6 +177,10 @@ public enum WorkStore {
     private static func sortedWorkspaces(_ list: [BNWorkspace]) -> [BNWorkspace] {
         list.sorted { ($0.createdMs, $0.workspaceID) < ($1.createdMs, $1.workspaceID) }
     }
+
+    private static func sortedGroups(_ list: [BNWorkspaceGroup]) -> [BNWorkspaceGroup] {
+        list.sorted { ($0.position, $0.createdMs, $0.groupID) < ($1.position, $1.createdMs, $1.groupID) }
+    }
 }
 
 /// How the app names the state of a workspace in part 2.
@@ -153,9 +196,20 @@ public enum WorkspaceStatus: String, Equatable, Sendable, CaseIterable {
 }
 
 /// One workspace in the list.
+extension BNWorkspace {
+    /// What a person reads as the name of the workspace (CONTRACTS-2.md
+    /// 6.7): its title, from the first message of its first chat or the
+    /// owner's, else its city name, else "New workspace" while it has none.
+    /// The city stays its branch and its folder.
+    public var label: String {
+        if !title.isEmpty { return title }
+        return name.isEmpty ? "New workspace" : name
+    }
+}
+
 public struct WorkspaceRow: Equatable, Sendable, Identifiable {
     public var id: String
-    /// The name of the workspace. "New workspace" while it has none.
+    /// `BNWorkspace.label`: its title, else its city name, else "New workspace".
     public var name: String
     public var branch: String
     public var status: WorkspaceStatus
@@ -264,7 +318,7 @@ public enum WorkspaceList {
         }
         return WorkspaceRow(
             id: workspace.workspaceID,
-            name: workspace.name.isEmpty ? "New workspace" : workspace.name,
+            name: workspace.label,
             branch: workspace.branch,
             status: status,
             detail: detail,

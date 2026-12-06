@@ -170,6 +170,7 @@ pub async fn open_project(
         settings,
         branch_prefix: String::new(),
         created_ms: context.now_ms,
+        chief: false,
     };
     {
         let guard = lock(&context.store)?;

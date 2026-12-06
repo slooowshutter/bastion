@@ -30,6 +30,11 @@
 //! And the continue at a reset of to-do 23 (CONTRACTS-6.md 9.4):
 //! `Organization.continue_at_reset`, `Chat.continues_at_ms` and
 //! `Chat.continue_at_reset` are not sent.
+//! And part 30, Chief (CONTRACTS-30.md section 2): commands 300 to 308,
+//! results 180 to 184, the events `chief_action_upserted`,
+//! `chief_item_upserted` and `plan_upserted` and the four fields of the
+//! snapshot; `Project.chief`, `Workspace.level`, `Workspace.chief_thread_id`
+//! and `PromptEvent.author` are not sent.
 //!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
 //! `prost` drops an unknown field (CONTRACTS.md 13, decision 3), and keeps an
@@ -134,8 +139,17 @@ impl HostNumbers {
             snapshot.pair_offer = None;
             snapshot.workspaces.iter_mut().for_each(old_workspace);
             snapshot.workspace_progress.clear();
+            snapshot.phones.clear();
+            // CONTRACTS-2.md 6.8: the groups are of protocol 2.
+            snapshot.workspace_groups.clear();
             snapshot.organizations.iter_mut().for_each(old_organization);
             snapshot.chats.iter_mut().for_each(old_chat);
+            // Part 30 (CONTRACTS-30.md 2.3): version 1 knows no Chief.
+            snapshot.projects.iter_mut().for_each(old_project);
+            snapshot.chief = None;
+            snapshot.chief_actions.clear();
+            snapshot.chief_items.clear();
+            snapshot.plans.clear();
         }
         HostNumbers { version, last: seq }
     }
@@ -149,7 +163,17 @@ impl HostNumbers {
         }
         if matches!(
             event,
-            Event::PairOfferUpserted(_) | Event::PairOfferEnded(_) | Event::CommandSteps(_) | Event::WorkspaceProgressUpserted(_)
+            Event::PairOfferUpserted(_)
+                | Event::PairOfferEnded(_)
+                | Event::CommandSteps(_)
+                | Event::WorkspaceProgressUpserted(_)
+                | Event::PhoneUpserted(_)
+                | Event::PhoneRemoved(_)
+                | Event::WorkspaceGroupUpserted(_)
+                | Event::WorkspaceGroupRemoved(_)
+                | Event::ChiefActionUpserted(_)
+                | Event::ChiefItemUpserted(_)
+                | Event::PlanUpserted(_)
         ) {
             return None;
         }
@@ -168,6 +192,7 @@ pub fn rewrite_host_event(version: u32, event: &mut Event) {
         Event::WorkspaceUpserted(workspace) => old_workspace(workspace),
         Event::OrganizationUpserted(organization) => old_organization(organization),
         Event::ChatUpserted(chat) => old_chat(chat),
+        Event::ProjectUpserted(project) => old_project(project),
         _ => {}
     }
 }
@@ -213,6 +238,7 @@ pub fn rewrite_result(version: u32, result: &mut pb::CommandResult) {
     }
     match &mut result.result {
         Some(Outcome::Workspace(workspace)) => old_workspace(workspace),
+        Some(Outcome::Project(project)) => old_project(project),
         Some(Outcome::Organization(organization)) => old_organization(organization),
         Some(Outcome::Chat(chat)) => old_chat(chat),
         Some(Outcome::Checkpoint(checkpoint)) => old_checkpoint(checkpoint),
@@ -238,6 +264,8 @@ pub fn rewrite_agent_event(version: u32, event: &mut pb::AgentEvent) -> bool {
     }
     match &mut event.body {
         Some(Event::Checkpoint(checkpoint)) => checkpoint.kind = old_kind(checkpoint.kind),
+        // Part 30 (CONTRACTS-30.md 2.1): version 1 knows no author.
+        Some(Event::Prompt(prompt)) => prompt.author.clear(),
         Some(Event::StartSteps(_)) if event.seq == 0 => return false,
         Some(Event::StartSteps(_)) => {
             event.body = Some(Event::Raw(pb::RawEvent {
@@ -270,6 +298,19 @@ fn old_workspace(workspace: &mut pb::Workspace) {
     workspace.moved_ms = 0;
     workspace.came_from_host_id.clear();
     workspace.move_id.clear();
+    // CONTRACTS-2.md 6.7: the title is of protocol 2.
+    workspace.title.clear();
+    // CONTRACTS-2.md 6.8: so is the group.
+    workspace.group_id.clear();
+    // Part 30 (CONTRACTS-30.md 2.1): version 1 knows no level.
+    workspace.level = 0;
+    workspace.chief_thread_id.clear();
+}
+
+/// Part 30 (CONTRACTS-30.md 2.1): version 1 does not know Chief's project
+/// from another plain folder.
+fn old_project(project: &mut pb::Project) {
+    project.chief = false;
 }
 
 /// To-do 23 (CONTRACTS-6.md 9.4): version 1 knows no continue at a reset.
@@ -336,6 +377,123 @@ mod tests {
             HostNumbers::start(version, 0, &mut snapshot);
             assert_eq!(snapshot.organizations[0].continue_at_reset.is_empty(), !kept);
             assert_eq!(snapshot.chats[0].continues_at_ms == 7, kept);
+        }
+    }
+
+    /// CONTRACTS-30.md section 2: every message of part 30 exists in
+    /// protocol 2 only.
+    #[test]
+    fn s3001_version_1_gets_nothing_of_chief() {
+        let project = pb::Project {
+            project_id: "p".into(),
+            chief: true,
+            ..Default::default()
+        };
+        let workspace = pb::Workspace {
+            workspace_id: "w".into(),
+            level: pb::WorkspaceLevel::ChiefSteers as i32,
+            chief_thread_id: "thread".into(),
+            ..Default::default()
+        };
+        let prompt = pb::AgentEvent {
+            seq: 3,
+            body: Some(pb::agent_event::Body::Prompt(pb::PromptEvent {
+                prompt_id: "p1".into(),
+                author: "chief".into(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let filled = || pb::HostSnapshot {
+            projects: vec![project.clone()],
+            workspaces: vec![workspace.clone()],
+            chief: Some(pb::ChiefHome::default()),
+            chief_actions: vec![pb::ChiefAction::default()],
+            chief_items: vec![pb::ChiefItem::default()],
+            plans: vec![pb::Plan::default()],
+            ..Default::default()
+        };
+        for (version, kept) in [(1, false), (2, true)] {
+            let mut snapshot = filled();
+            let mut numbers = HostNumbers::start(version, 7, &mut snapshot);
+            assert_eq!(snapshot == filled(), kept, "{version}");
+            if !kept {
+                assert_eq!(snapshot.projects[0].project_id, "p", "the project stays, as a plain folder");
+                assert!(!snapshot.projects[0].chief);
+                assert_eq!(
+                    (snapshot.workspaces[0].level, snapshot.workspaces[0].chief_thread_id.as_str()),
+                    (0, "")
+                );
+                assert!(snapshot.chief.is_none() && snapshot.chief_actions.is_empty());
+                assert!(snapshot.chief_items.is_empty() && snapshot.plans.is_empty());
+            }
+            // The three events of part 30 are not sent, and the numbers of
+            // version 1 have no gap.
+            let events = [
+                Event::ChiefActionUpserted(pb::ChiefAction::default()),
+                Event::ChiefItemUpserted(pb::ChiefItem::default()),
+                Event::PlanUpserted(pb::Plan::default()),
+            ];
+            for (offset, event) in events.iter().enumerate() {
+                let seq = 8 + offset as u64;
+                assert_eq!(numbers.number(seq, event), kept.then_some(seq), "{version}");
+            }
+            let next = Event::TerminalRemoved(pb::TerminalRemoved::default());
+            assert_eq!(numbers.number(11, &next), Some(if kept { 11 } else { 8 }));
+
+            let mut event = Event::ProjectUpserted(project.clone());
+            rewrite_host_event(version, &mut event);
+            assert_eq!(event == Event::ProjectUpserted(project.clone()), kept, "{version}");
+            let mut event = Event::WorkspaceUpserted(workspace.clone());
+            rewrite_host_event(version, &mut event);
+            assert_eq!(event == Event::WorkspaceUpserted(workspace.clone()), kept, "{version}");
+            for outcome in [Outcome::Project(project.clone()), Outcome::Workspace(workspace.clone())] {
+                let mut result = pb::CommandResult {
+                    result: Some(outcome.clone()),
+                    ..Default::default()
+                };
+                rewrite_result(version, &mut result);
+                assert_eq!(result.result == Some(outcome), kept, "{version}");
+            }
+            // The author of a prompt, in a `session:` stream and in `read_events`.
+            let mut event = prompt.clone();
+            assert!(rewrite_agent_event(version, &mut event));
+            assert_eq!(event == prompt, kept, "{version}");
+            let mut result = pb::CommandResult {
+                result: Some(Outcome::Events(pb::EventList {
+                    events: vec![prompt.clone()],
+                    first_seq: 3,
+                })),
+                ..Default::default()
+            };
+            rewrite_result(version, &mut result);
+            let Some(Outcome::Events(list)) = result.result else {
+                panic!("events");
+            };
+            assert_eq!(list.events == [prompt.clone()], kept, "{version}");
+        }
+        // The nine commands need protocol 2.
+        for body in [
+            Body::OpenChief(pb::OpenChief {}),
+            Body::SetWorkspaceLevel(pb::SetWorkspaceLevel::default()),
+            Body::DecideChiefAction(pb::DecideChiefAction::default()),
+            Body::AnswerChiefItem(pb::AnswerChiefItem::default()),
+            Body::ReadPlan(pb::ReadPlan::default()),
+            Body::ListPlans(pb::ListPlans {}),
+            Body::ChangePlan(pb::ChangePlan::default()),
+            Body::StartPlan(pb::StartPlan::default()),
+            Body::StopPlan(pb::StopPlan::default()),
+        ] {
+            let command = pb::Command {
+                command_id: String::new(),
+                body: Some(body),
+            };
+            let error = check_command(1, &command).expect_err("refused on version 1");
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (pb::ErrorCode::InvalidArgument, "This command needs protocol 2.")
+            );
+            assert!(check_command(2, &command).is_ok());
         }
     }
 

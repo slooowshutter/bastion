@@ -408,6 +408,20 @@ public final class ChatListView: NSView {
         }
     }
 
+    /// Card A3002 (CONTRACTS-30.md 10.3 rule 4). The list is a thread of
+    /// Chief: a wake (a prompt of Bastion with an event on each line) is
+    /// drawn folded to its first event, with the count of the others, and
+    /// opens on a click (`expanded` holds the ID of its row). A new value
+    /// draws every row again at the next `applyPending`.
+    var foldsWakes = false {
+        didSet {
+            guard foldsWakes != oldValue else { return }
+            lookDirty = true
+            heightCache.removeAll()
+            scheduleFrame()
+        }
+    }
+
     /// The history of the chat replays, or its stream has not answered yet:
     /// with no row, the list shows nothing rather than the words of an
     /// empty chat.
@@ -1147,6 +1161,9 @@ public final class ChatListView: NSView {
                 ids.append(tools.id)
             case .reasoning(let reasoning) where reasoning.id == key:
                 ids.append(reasoning.id)
+            // Card A3002: a wake of a thread, folded or open.
+            case .user(let user) where user.id == key:
+                ids.append(user.id)
             // Card A1201: the steps of a start: its folded line, and the
             // row of the start that runs (`start-<start_id>#mcp.<status>`).
             // Card A1901: the tries of a retry (`working#<ts_ms>`).
@@ -1393,48 +1410,136 @@ public final class ChatListView: NSView {
     private struct BubbleLayout {
         /// The width of the text inside the bubble.
         var inner: CGFloat = 0
+        /// Card A3002. The blocks that the bubble draws: the row's, or the events of a wake in a thread.
+        var shown: [ChatTextBlock] = []
         /// The top of each block inside the bubble, and its height.
         var blocks: [(top: CGFloat, height: CGFloat)] = []
         var chipsTop: CGFloat = 0
+        /// Card A3002. The line of the author above the bubble: its height with its gap, 0 for the owner.
+        var authorTop: CGFloat = 0
+        /// Card A3002. The line that opens or closes a wake, at this top inside the bubble. `nil`: none.
+        var foldTop: CGFloat?
         var bubble = NSSize.zero
         var height: CGFloat = 0
     }
 
-    private func bubbleLayout(_ user: UserRow, width: CGFloat) -> BubbleLayout {
+    /// Card A3002. A wake that the list folds: a prompt of Bastion with more than one event, in a thread.
+    private func folds(_ user: UserRow) -> Bool {
+        foldsWakes && user.author == .bastion && user.events.count > 1
+    }
+
+    /// Card A3002. The blocks that a bubble draws: a folded wake its first event, an open one each event on its
+    /// own line; any other prompt its blocks.
+    private func shownBlocks(_ user: UserRow, rowID: String) -> [ChatTextBlock] {
+        guard folds(user) else { return user.blocks }
+        return currentExpanded.contains(rowID) ? user.events.flatMap { $0 } : user.events[0]
+    }
+
+    /// Card A3002. The head of a voice message: its first blocks, smaller and quiet.
+    private var voiceHeadSpec: TextSpec {
+        let size = scaled(Theme.ChiefChat.voiceHeadSize)
+        return TextSpec(baseFont: Theme.Font.ui(size), baseSize: size, textColor: Theme.Color.soft, codeSize: size, lineHeight: (size * 1.5).rounded())
+    }
+
+    /// Card A3002. A fenced block of a voice message is speech, not code: the owner's words as the ears heard
+    /// them, then the voice agent's reading of them (CONTRACTS-30.md 2.1). Each is drawn as a quoted passage in
+    /// the text of the bubble, with an accent bar at its left and no header; the owner's own words, the first
+    /// block, a little stronger than the agent's. `nil`: any other block, of any other prompt, as it is.
+    private func voicePassage(_ user: UserRow, at index: Int) -> NSAttributedString? {
+        guard user.author == .voice, user.blocks.indices.contains(index), case .code(_, let code) = user.blocks[index] else { return nil }
+        var words = code
+        while words.last?.isNewline == true { words.removeLast() }
+        let color = isOwnersWords(user, at: index) ? Theme.Color.text : Theme.Color.soft
+        return NSAttributedString(
+            string: words, attributes: [.font: userSpec.baseFont, .foregroundColor: color, .paragraphStyle: paragraphStyle(lineHeight: userSpec.lineHeight)])
+    }
+
+    /// The first fenced block of a voice message: the owner's own words.
+    private func isOwnersWords(_ user: UserRow, at index: Int) -> Bool {
+        !user.blocks.prefix(index).contains { if case .code = $0 { true } else { false } }
+    }
+
+    private func makeVoicePassage(_ attr: NSAttributedString, strong: Bool, height: CGFloat, width: CGFloat) -> NSView {
+        let textWidth = max(1, width - Theme.Chat.quoteIndent)
+        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let bar = ChatFlipView(frame: NSRect(x: 0, y: 0, width: Theme.Chat.quoteBarWidth, height: height))
+        bar.wantsLayer = true
+        bar.layer?.cornerRadius = Theme.Chat.quoteBarWidth / 2
+        bar.layer?.backgroundColor = ChiefChatColors.accent.withAlphaComponent(strong ? 1 : Theme.ChiefChat.voiceReadingBar).cgColor
+        container.addSubview(bar)
+        let view = makeTextView(attr, width: textWidth, height: height, wrap: true)
+        view.frame.origin = NSPoint(x: Theme.Chat.quoteIndent, y: 0)
+        container.addSubview(view)
+        return container
+    }
+
+    private func spec(of user: UserRow, block index: Int) -> TextSpec {
+        index < user.headBlocks ? voiceHeadSpec : userSpec
+    }
+
+    private func bubbleLayout(_ user: UserRow, width: CGFloat, rowID: String? = nil) -> BubbleLayout {
         let padX = Theme.Chat.bubblePaddingX
         let padY = Theme.Chat.bubblePaddingY
         let widest = max(1, floor(width * Theme.Chat.bubbleMaxShare) - 2 * padX)
+        let shown = shownBlocks(user, rowID: rowID ?? user.id)
+        let folding = folds(user)
         // The bubble hugs its longest line: the text is laid out at the
         // widest width, and then at the width it used, which wraps it the same.
         var used: CGFloat = 0
-        for block in user.blocks {
-            used = max(used, blockUsedWidth(block, spec: userSpec, width: widest))
+        for (index, block) in shown.enumerated() {
+            if let passage = voicePassage(user, at: index) {
+                used = max(used, Theme.Chat.quoteIndent + measuredUsedWidth(passage, width: max(1, widest - Theme.Chat.quoteIndent)))
+                continue
+            }
+            used = max(used, blockUsedWidth(block, spec: folding ? userSpec : spec(of: user, block: index), width: widest))
         }
         if !user.attachments.isEmpty {
             let row = user.attachments.reduce(-Theme.Chat.chipGap) { $0 + chipWidth($1, maxWidth: widest) + Theme.Chat.chipGap }
             used = max(used, row)
         }
+        if folding { used = max(used, foldWidth(user, open: currentExpanded.contains(rowID ?? user.id))) }
         var layout = BubbleLayout()
+        layout.shown = shown
         layout.inner = min(widest, ceil(used) + 1)
         var y = padY
         var previousListItem = false
-        for (index, block) in user.blocks.enumerated() {
+        for (index, block) in shown.enumerated() {
             if index > 0 {
-                y += (isListItem(block) && previousListItem) ? Theme.Chat.gapListItem : Theme.Chat.gapParagraph
+                y += (isListItem(block) && previousListItem) || (folding && !isListItem(block)) ? Theme.Chat.gapListItem : Theme.Chat.gapParagraph
             }
-            let height = textBlockHeight(block, spec: userSpec, width: layout.inner)
+            let height =
+                voicePassage(user, at: index).map { measuredTextHeight($0, width: max(1, layout.inner - Theme.Chat.quoteIndent)) }
+                ?? textBlockHeight(block, spec: folding ? userSpec : spec(of: user, block: index), width: layout.inner)
             layout.blocks.append((y, height))
             y += height
             previousListItem = isListItem(block)
         }
+        if folding {
+            y += Theme.ChiefChat.foldTop
+            layout.foldTop = y
+            y += Theme.ChiefChat.foldLine
+        }
         if !user.attachments.isEmpty {
-            if !user.blocks.isEmpty { y += Theme.Chat.chipsSpace }
+            if !shown.isEmpty { y += Theme.Chat.chipsSpace }
             layout.chipsTop = y
             y += chipsHeight(user.attachments, width: layout.inner)
         }
+        layout.authorTop = user.author == .owner ? 0 : Theme.ChiefChat.authorLine + Theme.ChiefChat.authorGap
         layout.bubble = NSSize(width: layout.inner + 2 * padX, height: y + padY)
-        layout.height = layout.bubble.height + (hasTimeLine(user) ? Theme.Chat.userTimeTop + scaled(Theme.Chat.userTimeLineHeight) : 0)
+        layout.height =
+            layout.authorTop + layout.bubble.height + (hasTimeLine(user) ? Theme.Chat.userTimeTop + scaled(Theme.Chat.userTimeLineHeight) : 0)
         return layout
+    }
+
+    /// Card A3002. The words of the line that opens a folded wake, or closes an open one.
+    private func foldTitle(_ user: UserRow, open: Bool) -> String {
+        let more = user.events.count - 1
+        return open ? "Show less" : (more == 1 ? "1 more event" : "\(more) more events")
+    }
+
+    private func foldWidth(_ user: UserRow, open: Bool) -> CGFloat {
+        let look = Theme.ChiefChat.self
+        return labelFittingWidth(foldTitle(user, open: open), font: Theme.Font.ui(look.foldSize, .medium)) + 6 + look.foldChevron
     }
 
     /// Card A939. The line under the bubble holds the time, and "Restore to
@@ -1461,19 +1566,33 @@ public final class ChatListView: NSView {
     /// right, in `mute`. "Restore to here" sits before the time, shown while
     /// the pointer is over the row.
     private func makeUserBubble(_ user: UserRow, width: CGFloat, rowID: String) -> NSView {
-        let layout = bubbleLayout(user, width: width)
+        let layout = bubbleLayout(user, width: width, rowID: rowID)
         let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: layout.height))
         container.identifier = NSUserInterfaceItemIdentifier(ChatListID.row(rowID))
 
-        let bubble = ChatFlipView(frame: NSRect(x: width - layout.bubble.width, y: 0, width: layout.bubble.width, height: layout.bubble.height))
+        if user.author != .owner { container.addSubview(makeAuthorLine(user.author, width: width, rowID: rowID)) }
+        let bubble = ChatFlipView(
+            frame: NSRect(x: width - layout.bubble.width, y: layout.authorTop, width: layout.bubble.width, height: layout.bubble.height))
         bubble.wantsLayer = true
-        bubble.layer?.backgroundColor = Theme.Color.raised.cgColor
         bubble.layer?.cornerRadius = Theme.Chat.bubbleRadius
+        paintBubble(bubble, author: user.author)
         container.addSubview(bubble)
-        for (block, place) in zip(user.blocks, layout.blocks) {
-            let view = makeTextBlock(block, spec: userSpec, width: layout.inner)
+        let folding = folds(user)
+        for (index, (block, place)) in zip(layout.shown, layout.blocks).enumerated() {
+            let view =
+                voicePassage(user, at: index).map { makeVoicePassage($0, strong: isOwnersWords(user, at: index), height: place.height, width: layout.inner) }
+                ?? makeTextBlock(block, spec: folding ? userSpec : spec(of: user, block: index), width: layout.inner)
+            if voicePassage(user, at: index) != nil {
+                view.identifier = NSUserInterfaceItemIdentifier(ChiefStripID.voicePassage(rowID, isOwnersWords(user, at: index) ? 0 : 1))
+            }
             view.frame.origin = NSPoint(x: Theme.Chat.bubblePaddingX, y: place.top)
+            if index < user.headBlocks, !folding {
+                view.identifier = NSUserInterfaceItemIdentifier(ChiefStripID.voiceHead(rowID))
+            }
             bubble.addSubview(view)
+        }
+        if let foldTop = layout.foldTop {
+            bubble.addSubview(makeFoldLine(user, rowID: rowID, origin: NSPoint(x: Theme.Chat.bubblePaddingX, y: foldTop), width: layout.inner))
         }
         if !user.attachments.isEmpty {
             let chips = ChatFlipView(frame: NSRect(x: Theme.Chat.bubblePaddingX, y: 0, width: layout.inner, height: layout.bubble.height))
@@ -1481,7 +1600,7 @@ public final class ChatListView: NSView {
             bubble.addSubview(chips)
         }
 
-        let lineTop = layout.bubble.height + Theme.Chat.userTimeTop
+        let lineTop = layout.authorTop + layout.bubble.height + Theme.Chat.userTimeTop
         let lineHeight = scaled(Theme.Chat.userTimeLineHeight)
         // Card A939: with no times, "Restore to here" takes the time's place at the right.
         var restoreRight = width - Theme.Chat.userTimeRight
@@ -1509,6 +1628,82 @@ public final class ChatListView: NSView {
 
     private func makeUserContent(_ user: UserRow, width: CGFloat, rowID: String) -> NSView {
         makeUserBubble(user, width: width, rowID: rowID)
+    }
+
+    // MARK: - Who wrote a prompt (card A3002)
+
+    /// The sign of an author that is not Chief, before its name. Chief has its mark.
+    static func authorSymbol(_ author: PromptAuthor) -> String {
+        switch author {
+        case .bastion: "gearshape"
+        case .cli: "terminal"
+        case .agent: "cpu"
+        case .voice: "waveform"
+        case .owner, .chief, .other: "questionmark.circle"
+        }
+    }
+
+    /// The line above a bubble that the owner did not write (CONTRACTS-30.md 10.3 rule 4): Chief's mark and
+    /// "Chief" in the accent, or a sign and the author's name ("Bastion" with a gear), at the bubble's right.
+    private func makeAuthorLine(_ author: PromptAuthor, width: CGFloat, rowID: String) -> NSView {
+        let look = Theme.ChiefChat.self
+        let chief = author == .chief
+        let name = oneLineLabel(
+            author.name, font: Theme.Font.ui(scaled(look.authorSize), .medium), color: chief ? ChiefChatColors.accent : Theme.Color.soft)
+        let icon: NSView =
+            chief
+            ? ChiefMarkGlyph(side: look.authorIcon)
+            : symbolView(Self.authorSymbol(author), size: look.authorIcon, color: Theme.Color.soft)
+        let nameWidth = min(ceil(name.fittingSize.width) + 2, max(0, width - look.authorIcon - look.authorIconGap))
+        let total = look.authorIcon + look.authorIconGap + nameWidth
+        let line = ChatFlipView(frame: NSRect(x: width - Theme.Chat.userTimeRight - total, y: 0, width: total, height: look.authorLine))
+        line.identifier = NSUserInterfaceItemIdentifier(ChiefStripID.author(rowID))
+        line.setAccessibilityElement(true)
+        line.setAccessibilityRole(.staticText)
+        line.setAccessibilityLabel("From \(author.name)")
+        icon.frame.origin = NSPoint(x: 0, y: ((look.authorLine - look.authorIcon) / 2).rounded())
+        name.frame = NSRect(x: look.authorIcon + look.authorIconGap, y: ((look.authorLine - name.frame.height) / 2).rounded(), width: nameWidth, height: name.frame.height)
+        line.addSubview(icon)
+        line.addSubview(name)
+        return line
+    }
+
+    /// The owner's bubble is `raised`. Chief's sits on a wash of the accent with a ring of it, and any other
+    /// author's on `surface` with a ring of `line`: no prompt of another looks like the owner's own.
+    private func paintBubble(_ bubble: NSView, author: PromptAuthor) {
+        let look = Theme.ChiefChat.self
+        switch author {
+        case .owner:
+            bubble.layer?.backgroundColor = Theme.Color.raised.cgColor
+        case .chief:
+            let accent = ChiefChatColors.accent
+            bubble.layer?.backgroundColor = Theme.mix(accent, Theme.Color.bg, look.chiefFill).cgColor
+            bubble.layer?.borderWidth = 1
+            bubble.layer?.borderColor = accent.withAlphaComponent(look.chiefRing).cgColor
+        default:
+            bubble.layer?.backgroundColor = Theme.Color.surface.cgColor
+            bubble.layer?.borderWidth = 1
+            bubble.layer?.borderColor = Theme.Color.line.cgColor
+        }
+    }
+
+    /// The line under a wake that opens it ("3 more events") or closes it ("Show less"), with its chevron.
+    private func makeFoldLine(_ user: UserRow, rowID: String, origin: NSPoint, width: CGFloat) -> NSView {
+        let look = Theme.ChiefChat.self
+        let open = currentExpanded.contains(rowID)
+        let title = foldTitle(user, open: open)
+        let button = ListButton(id: ChiefStripID.fold(rowID))
+        let font = Theme.Font.ui(look.foldSize, .medium)
+        button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: Theme.Color.soft])
+        button.image = NSImage(systemSymbolName: open ? "chevron.up" : "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: look.foldChevron, weight: .semibold))
+        button.imagePosition = .imageTrailing
+        button.contentTintColor = Theme.Color.soft
+        button.alignment = .left
+        button.setAccessibilityLabel(open ? "Show the first event only" : "Show every event of this wake")
+        button.frame = NSRect(x: origin.x, y: origin.y, width: min(width, foldWidth(user, open: open) + 4), height: look.foldLine)
+        button.onClick = { [weak self] in self?.send(.toggle(rowID)) }
+        return button
     }
 
     private func makeChips(_ attachments: [AttachmentChip], width: CGFloat, into container: NSView, at top: CGFloat) {

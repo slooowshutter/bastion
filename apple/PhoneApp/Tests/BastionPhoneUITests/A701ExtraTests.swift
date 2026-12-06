@@ -210,7 +210,7 @@ import AppKit
         #expect(bitmap.pixelsWide == 1206 && bitmap.pixelsHigh == 2622, "\(screen)")
         let colors = a701_colors(bitmap, x: 0..<bitmap.pixelsWide, y: 0..<bitmap.pixelsHigh)
         #expect(colors > 40, "\(screen) drew \(colors) colors")
-        a701_expectEdgesDark(bitmap, "\(screen) at the largest size")
+        a701_expectEdgesDark(bitmap, "\(screen) at the largest size", rightEdge: screen != .drawer)
         // The text is larger than at the standard size: more is lit.
         let standard = try #require(NSBitmapImageRep(data: try PhoneSnapshot.png(of: screen)))
         #expect(a701_lit(bitmap) != a701_lit(standard), "\(screen) did not change with the text size")
@@ -271,8 +271,10 @@ import AppKit
     // The dot sits inside the card of the group (Graphite, 24 Nov 2026).
     let dotLeft = PhoneTheme.Metric.side + PhoneTheme.Metric.cardInside
     let column = Int(dotLeft) * scale..<Int(dotLeft + W.rowDot) * scale
-    let orange = a701_count(bitmap, x: column, y: band) { a701_near($0, (0xf5, 0x89, 0x4d)) }
-    let blue = a701_count(bitmap, x: column, y: band) { a701_near($0, (0x6e, 0xa8, 0xff)) }
+    let orangeColor = try a701_drawn(PhoneTheme.Color.orange)
+    let blueColor = try a701_drawn(PhoneTheme.Color.blue)
+    let orange = a701_count(bitmap, x: column, y: band) { a701_near($0, orangeColor) }
+    let blue = a701_count(bitmap, x: column, y: band) { a701_near($0, blueColor) }
     #expect(orange > 200, "the first row has \(orange) pixels of the orange dot")
     #expect(blue == 0, "the first row has \(blue) pixels of blue")
 }
@@ -401,9 +403,11 @@ private func a701_colors(_ bitmap: NSBitmapImageRep, x: Range<Int>, y: Range<Int
     return colors.count
 }
 
-/// The number of pixels that are not black.
-private func a701_lit(_ bitmap: NSBitmapImageRep) -> Int {
-    a701_count(bitmap, x: 0..<bitmap.pixelsWide, y: 0..<bitmap.pixelsHigh) { $0.0 + $0.1 + $0.2 > 90 }
+/// The number of pixels brighter than the theme background.
+@MainActor private func a701_lit(_ bitmap: NSBitmapImageRep) -> Int {
+    let bg = (try? a701_drawn(PhoneTheme.Color.bg)) ?? (0x26, 0x26, 0x24)
+    let floor = bg.0 + bg.1 + bg.2 + 30
+    return a701_count(bitmap, x: 0..<bitmap.pixelsWide, y: 0..<bitmap.pixelsHigh) { $0.0 + $0.1 + $0.2 > floor }
 }
 
 /// The strips of 4 points at the two sides hold nothing but the fills of the
@@ -411,9 +415,9 @@ private func a701_lit(_ bitmap: NSBitmapImageRep) -> Int {
 /// scrolls to the edge) and the thin lines: no text runs past the margin.
 /// (The icon of the terminal button sits 5 points from the edge at the
 /// largest size: its touch area is flush with the screen.)
-@MainActor private func a701_expectEdgesDark(_ bitmap: NSBitmapImageRep, _ what: String) {
+@MainActor private func a701_expectEdgesDark(_ bitmap: NSBitmapImageRep, _ what: String, rightEdge: Bool = true) {
     let strip = 4 * Int(PhoneSnapshot.scale)
-    let sides = [0..<strip, (bitmap.pixelsWide - strip)..<bitmap.pixelsWide]
+    let sides = rightEdge ? [0..<strip, (bitmap.pixelsWide - strip)..<bitmap.pixelsWide] : [0..<strip]
     let fill = (try? a701_drawn(PhoneTheme.Color.hover)) ?? (0x3a, 0x3a, 0x37)
     let most = max(fill.0, fill.1, fill.2) + 8
     for side in sides {

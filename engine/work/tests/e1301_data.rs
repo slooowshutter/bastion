@@ -61,6 +61,7 @@ impl Folder {
                 },
                 branch_prefix: String::new(),
                 created_ms: 1,
+                chief: false,
             },
             _dir: dir,
             outside,
@@ -773,6 +774,7 @@ async fn e1301_the_cli_is_refused_with_use_the_app() {
         device_id: CLI_DEVICE_ID.to_string(),
         local: true,
         connection: 1,
+        peer_pid: None,
     };
     for body in every_body(&id) {
         let what = format!("{body:?}");

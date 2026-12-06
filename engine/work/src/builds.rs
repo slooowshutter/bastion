@@ -136,6 +136,8 @@ impl Engine {
         };
         // As `create_workspace` checks the project.
         let project = self.project(&start.project_id)?;
+        // Part 30 (CONTRACTS-30.md 4.2): never for Chief's own project.
+        crate::chief::home::refuse_own(&project)?;
         if project.kind != pb::ProjectKind::Git {
             return Err(failed(
                 ErrorCode::FailedPrecondition,
@@ -318,7 +320,7 @@ impl Engine {
         let events = self.registry().subscribe_host().events;
         let create = pb::CreateWorkspace {
             project_id: ask.project_id.clone(),
-            start: None,
+            ..Default::default()
         };
         let workspace = self
             .create_workspace(create)
@@ -346,6 +348,7 @@ impl Engine {
         };
         self.update_chat(title).await.map_err(not_started)?;
         let send = pb::SendPrompt {
+            steer: false,
             chat_id,
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {
@@ -1272,6 +1275,7 @@ mod tests {
             settings: crate::project_file::defaults("main"),
             branch_prefix: String::new(),
             created_ms: 1_000,
+            chief: false,
         };
         engine.store(|s| s.insert_project(&project)).expect("the project");
         let idea = idea(false);

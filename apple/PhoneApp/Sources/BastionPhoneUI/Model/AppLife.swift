@@ -128,13 +128,16 @@ private final class SystemBackgroundTask {
 /// task and no wait; both start when the talk ends, so the connections stop
 /// `keep` seconds after its end. The audio of the talk keeps the app running
 /// meanwhile, and the presence and the notifications go on as in the keep.
+///
+/// Card A2803 (CONTRACTS-28.md 4.3): a dictation holds the app the same way.
+/// `talk` is then the talk and the dictation as one (`PhoneMicUses`).
 @MainActor
 public final class AppLife {
     let model: PhoneModel
     let keep: TimeInterval
     let wait: @MainActor @Sendable (TimeInterval) async throws -> Void
-    /// The talk of the Ideas tab, or nil.
-    let talk: VoiceTalk?
+    /// The talk of the Ideas tab, with the dictation of the chats, or nil.
+    let talk: (any PhoneMicUse)?
 
     /// The life is the one that `model` was made with (`PhoneModel.life`).
     /// `keep` is `Limits.phoneBackgroundKeep` in the app. `wait` is the clock
@@ -147,11 +150,12 @@ public final class AppLife {
         self.init(model: model, keep: keep, wait: wait, talk: nil)
     }
 
-    /// As the public one, with the talk that holds the app awake.
+    /// As the public one, with the talk (and the dictation) that holds the
+    /// app awake.
     init(
         model: PhoneModel, keep: TimeInterval = Limits.phoneBackgroundKeep,
         wait: @escaping @MainActor @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
-        talk: VoiceTalk?
+        talk: (any PhoneMicUse)?
     ) {
         self.model = model
         self.keep = keep
@@ -218,14 +222,15 @@ public final class AppLife {
 ///
 /// Card A1101: with a talk that runs, the wait begins when the talk ends. iOS
 /// ending the task during the talk ends only the task: the sound of the talk
-/// holds the app. The keep then takes a new task for its wait.
+/// holds the app. The keep then takes a new task for its wait. Card A2803:
+/// the same with a dictation that runs.
 @MainActor
 private final class BackgroundTrip {
     private let model: PhoneModel
     private let life: any PhoneLife
     private let keep: TimeInterval
     private let wait: @MainActor @Sendable (TimeInterval) async throws -> Void
-    private let talk: VoiceTalk?
+    private let talk: (any PhoneMicUse)?
     private var end: (@MainActor @Sendable () -> Void)?
     private var timer: Task<Void, Never>?
     private var stopping: Task<Void, Never>?
@@ -237,7 +242,7 @@ private final class BackgroundTrip {
 
     init(
         model: PhoneModel, life: any PhoneLife, keep: TimeInterval, wait: @escaping @MainActor @Sendable (TimeInterval) async throws -> Void,
-        talk: VoiceTalk?
+        talk: (any PhoneMicUse)?
     ) {
         self.model = model
         self.life = life

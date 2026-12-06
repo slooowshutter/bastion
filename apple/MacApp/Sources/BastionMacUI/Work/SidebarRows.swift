@@ -4,7 +4,8 @@ import BastionKit
 // Part 22, card A2205 (CONTRACTS-22.md 5.1). The parts of the Sidebar, each a button of the web's
 // (v11-sidebar.tsx): the search, the rows Home, Needs you and New workspace, the heading of a group, a workspace's
 // row, an archived workspace's row, and the footer. Each draws its own hover, its press and its colors from the
-// theme in front; the list's one sliding background is `SidebarSlab`.
+// theme in front. A hover is a flat background and the text color, at once: nothing slides, fades or grows (the
+// owner's ask, 5 Dec 2026).
 
 private typealias M = SidebarMetrics
 
@@ -141,19 +142,31 @@ final class SidebarNavRow: SidebarButton {
     }
 
     private let words: String
-    private let glyph = NSImageView()
+    /// Part 30, card A3001. Said after the count: "Chief, 3, working". `nil`: nothing.
+    var spokenState: String? {
+        didSet { if spokenState != oldValue { updateLabel() } }
+    }
+    /// An SF Symbol in the soft text, or Chief's mark in the accent (card A3001).
+    private let glyph: NSView
     private let label: NSTextField
     private let pill = FlippedView()
     private let pillField = shellLabel("", font: SidebarColors.digits(M.pillSize, .semibold), color: SidebarColors.onApricot)
 
-    init(symbol: String, title: String, id: String, countID: String? = nil) {
+    convenience init(symbol: String, title: String, id: String, countID: String? = nil) {
+        let image = NSImageView()
+        image.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: ProjectIconView.point, weight: .regular))
+        image.imageScaling = .scaleNone
+        self.init(glyph: image, title: title, id: id, countID: countID)
+    }
+
+    /// Part 30, card A3001: a row whose glyph is `glyph` (Chief's mark).
+    init(glyph: NSView, title: String, id: String, countID: String? = nil) {
         words = title
-        label = shellLabel(title, font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+        self.glyph = glyph
+        label = shellLabel(title, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
         super.init()
         identifier = NSUserInterfaceItemIdentifier(id)
-        glyph.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: ProjectIconView.point, weight: .regular))
-        glyph.imageScaling = .scaleNone
         pill.wantsLayer = true
         pill.isHidden = true
         pillField.alignment = .center
@@ -170,7 +183,7 @@ final class SidebarNavRow: SidebarButton {
     }
 
     private func updateLabel() {
-        setAccessibilityLabel(count == 0 ? words : "\(words), \(count)")
+        setAccessibilityLabel([words, count == 0 ? nil : "\(count)", spokenState].compactMap { $0 }.joined(separator: ", "))
     }
 
     override func changed(animated: Bool) {
@@ -179,7 +192,9 @@ final class SidebarNavRow: SidebarButton {
         layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
         let color = isActive ? SidebarColors.text : SidebarColors.soft
         label.textColor = color
-        glyph.contentTintColor = color
+        (glyph as? NSImageView)?.contentTintColor = color
+        // Chief's mark keeps the accent; a new theme draws it again.
+        glyph.needsDisplay = true
         pill.layer?.backgroundColor = SidebarColors.apricot.cgColor
         pill.layer?.cornerRadius = M.pillHeight / 2
         pillField.textColor = SidebarColors.onApricot
@@ -313,34 +328,37 @@ final class SidebarWorkspaceRow: SidebarButton {
     private let homeOn: Bool
     private let readOnly: Bool
     private let detailField: NSTextField?
-    private let addedField: NSTextField?
-    private let removedField: NSTextField?
     private let retryChip: NSView?
     private let retryField: NSTextField?
     private var actions: [SidebarQuietButton] = []
+    /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 4). Chief's mark at the end of the row: filled at "Chief
+    /// steers", outlined at "Chief drafts"; none at "You steer".
+    let chiefMark: ChiefMarkView?
 
-    init(item: SidebarRow, selected: Bool, homeOn: Bool, mark: AgentDot, readOnly: Bool, retrying: Bool) {
+    /// `homeOn`: a place (Home, Chief's) is in front of the selected workspace, which is drawn lighter. `level`: the
+    /// workspace's level when Chief drafts or steers there.
+    init(item: SidebarRow, selected: Bool, homeOn: Bool, mark: AgentDot, readOnly: Bool, retrying: Bool, level: BNWorkspaceLevel? = nil) {
         self.item = item
         self.selected = selected
         self.homeOn = homeOn
         self.readOnly = readOnly
         let row = item.row
+        if let level, WorkspaceLevels.showsMark(level) {
+            let view = ChiefMarkView(side: ChiefMetrics.rowMark)
+            view.outlined = WorkspaceLevels.level(level) == .chiefDrafts
+            view.identifier = NSUserInterfaceItemIdentifier(ChiefID.rowMark(row.id))
+            view.toolTip = WorkspaceLevels.name(level)
+            chiefMark = view
+        } else {
+            chiefMark = nil
+        }
         icon = ProjectIconView(projectID: item.projectID, state: mark)
         icon.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowIcon(row.id))
-        nameField = shellLabel(row.name, font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+        nameField = shellLabel(row.name, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
         nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowName(row.id))
         nameField.wantsLayer = true
         detailField = row.detail.isEmpty ? nil : shellLabel(row.detail, font: SidebarColors.font(M.detailSize), color: SidebarColors.faint)
         detailField?.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowDetail(row.id))
-        if let lines = item.lines {
-            addedField = shellLabel(lines.added, font: SidebarColors.digits(M.linesSize), color: SidebarColors.added)
-            removedField = shellLabel(lines.removed, font: SidebarColors.digits(M.linesSize), color: SidebarColors.removed)
-            addedField?.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowAdded(row.id))
-            removedField?.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowRemoved(row.id))
-        } else {
-            addedField = nil
-            removedField = nil
-        }
         if retrying {
             let field = shellLabel("retrying", font: SidebarColors.font(Theme.List.chipSize), color: Theme.Color.amber)
             field.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowRetrying(row.id))
@@ -359,12 +377,11 @@ final class SidebarWorkspaceRow: SidebarButton {
         super.init()
         identifier = NSUserInterfaceItemIdentifier(SidebarID.row(row.id))
         toolTip = row.branch.isEmpty ? row.name : "\(row.name), \(row.branch)"
-        let lineWords = item.lines.map { "\($0.added) lines, \($0.removed)" } ?? ""
-        let spoken = [row.name, mark == .idle ? "" : mark.label.lowercased(), retrying ? "retrying" : "", row.detail, lineWords]
+        let spoken = [row.name, mark == .idle ? "" : mark.label.lowercased(), retrying ? "retrying" : "", row.detail, chiefMark?.toolTip ?? ""]
         setAccessibilityLabel(spoken.filter { !$0.isEmpty }.joined(separator: ", "))
         if selected { setAccessibilitySelected(true) }
         [icon, nameField].forEach(addSubview)
-        for view in [detailField, addedField, removedField, retryChip] as [NSView?] {
+        for view in [detailField, retryChip, chiefMark] as [NSView?] {
             if let view { addSubview(view) }
         }
         if row.status == .failed {
@@ -392,26 +409,14 @@ final class SidebarWorkspaceRow: SidebarButton {
     }
 
     override func changed(animated: Bool) {
-        let fill: NSColor? = selected ? (homeOn ? SidebarColors.tint : SidebarColors.press) : isPressed ? SidebarColors.press : nil
+        let fill: NSColor? = selected ? (homeOn ? SidebarColors.tint : SidebarColors.press) : isPressed ? SidebarColors.press : isHovered ? SidebarColors.tint : nil
         layer?.backgroundColor = fill?.cgColor
         layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
         nameField.textColor = readOnly ? SidebarColors.faint : selected || isHovered ? SidebarColors.text : SidebarColors.soft
         for button in actions {
             button.alphaValue = isHovered ? 1 : 0
         }
-        scale(animated: animated)
         needsLayout = true
-    }
-
-    /// The name toward its end and the icon about its middle, as the pointer and the press say.
-    private func scale(animated: Bool) {
-        let moves = Motion.moves
-        SidebarScale.set(
-            nameField, SidebarScale.name(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 1, y: 0.5), time: M.shrinkTime,
-            animated: animated && moves)
-        SidebarScale.set(
-            icon, SidebarScale.icon(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 0.5, y: 0.5), time: M.growTime,
-            animated: animated && moves)
     }
 
     override func layout() {
@@ -419,7 +424,13 @@ final class SidebarWorkspaceRow: SidebarButton {
         let middle = M.rowHeight / 2
         icon.frame = NSRect(x: M.rowPaddingX, y: middle - M.iconBox / 2, width: M.iconBox, height: M.iconBox)
         let left = icon.frame.maxX + M.rowInnerGap
-        var right = bounds.width - M.rowPaddingX
+        // Card A3001: Chief's mark ends the row; the rest sits left of it.
+        var end = bounds.width - M.rowPaddingX
+        if let chiefMark {
+            chiefMark.frame = NSRect(x: end - ChiefMetrics.rowMark, y: middle - ChiefMetrics.rowMark / 2, width: ChiefMetrics.rowMark, height: ChiefMetrics.rowMark)
+            end = chiefMark.frame.minX - ChiefMetrics.rowMarkGap
+        }
+        var right = end
         let showsActions = isHovered && !actions.isEmpty
         for button in actions.reversed() {
             let width = button.measuredWidth
@@ -427,19 +438,8 @@ final class SidebarWorkspaceRow: SidebarButton {
                 x: right - width, y: (middle - Theme.List.buttonHeight / 2).rounded(), width: width, height: Theme.List.buttonHeight)
             right -= width + Theme.List.buttonGap
         }
-        right = showsActions ? right + Theme.List.buttonGap - M.rowInnerGap : bounds.width - M.rowPaddingX
-        for field in [addedField, removedField] {
-            field?.isHidden = showsActions
-        }
+        right = showsActions ? right + Theme.List.buttonGap - M.rowInnerGap : end
         retryChip?.isHidden = showsActions
-        if let addedField, let removedField, !showsActions {
-            let removed = fittedSize(removedField)
-            removedField.frame = NSRect(x: right - removed.width, y: (middle - removed.height / 2).rounded(), width: removed.width, height: removed.height)
-            let added = fittedSize(addedField)
-            addedField.frame = NSRect(
-                x: removedField.frame.minX - M.linesGap - added.width, y: (middle - added.height / 2).rounded(), width: added.width, height: added.height)
-            right = addedField.frame.minX - M.rowInnerGap
-        }
         if let retryChip, let retryField, !showsActions {
             let size = fittedSize(retryField)
             let width = size.width + 2 * Theme.List.chipPaddingX
@@ -456,7 +456,6 @@ final class SidebarWorkspaceRow: SidebarButton {
             detailField.frame = NSRect(
                 x: left, y: nameField.frame.maxY + M.detailTop, width: max(0, bounds.width - M.rowPaddingX - left), height: size.height)
         }
-        scale(animated: false)
     }
 }
 
@@ -482,7 +481,7 @@ final class SidebarArchivedRow: SidebarButton {
 
     init(row: ArchivedRow, projectID: String?) {
         icon = ProjectIconView(projectID: projectID)
-        nameField = shellLabel(row.name.isEmpty ? "New workspace" : row.name, font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+        nameField = shellLabel(row.name.isEmpty ? "New workspace" : row.name, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
         nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.archivedName(row.id))
         nameField.wantsLayer = true
         let meta: String
@@ -534,24 +533,13 @@ final class SidebarArchivedRow: SidebarButton {
     }
 
     override func changed(animated: Bool) {
-        layer?.backgroundColor = isPressed ? SidebarColors.press.cgColor : nil
+        layer?.backgroundColor = (isPressed ? SidebarColors.press : isHovered ? SidebarColors.tint : nil)?.cgColor
         layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
         nameField.textColor = isHovered ? SidebarColors.text : SidebarColors.soft
         for button in actions {
             button.alphaValue = isHovered ? 1 : 0
         }
-        scale(animated: animated)
         needsLayout = true
-    }
-
-    private func scale(animated: Bool) {
-        let moves = Motion.moves
-        SidebarScale.set(
-            nameField, SidebarScale.name(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 1, y: 0.5), time: M.shrinkTime,
-            animated: animated && moves)
-        SidebarScale.set(
-            icon, SidebarScale.icon(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 0.5, y: 0.5), time: M.growTime,
-            animated: animated && moves)
     }
 
     override func layout() {
@@ -583,7 +571,6 @@ final class SidebarArchivedRow: SidebarButton {
                 x: left, y: nameField.frame.maxY + M.detailTop, width: max(0, bounds.width - M.rowPaddingX - left),
                 height: fittedSize(metaField).height)
         }
-        scale(animated: false)
     }
 }
 
@@ -620,7 +607,7 @@ final class SidebarFooter: SidebarButton {
 
     private let square = FlippedView()
     private let initialField = shellLabel("", font: SidebarColors.font(M.initialSize, .semibold), color: SidebarColors.text)
-    let nameField = shellLabel("", font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+    let nameField = shellLabel("", font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
     private let usageField = shellLabel("", font: SidebarColors.digits(M.usageSize), color: SidebarColors.mute)
 
     override init() {
@@ -656,17 +643,6 @@ final class SidebarFooter: SidebarButton {
         initialField.textColor = SidebarColors.text
         nameField.textColor = isHovered ? SidebarColors.text : SidebarColors.soft
         usageField.textColor = SidebarColors.mute
-        scale(animated: animated)
-    }
-
-    private func scale(animated: Bool) {
-        let moves = Motion.moves
-        SidebarScale.set(
-            nameField, SidebarScale.name(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 1, y: 0.5), time: M.shrinkTime,
-            animated: animated && moves)
-        SidebarScale.set(
-            square, SidebarScale.icon(hovered: isHovered, pressed: isPressed, moves: moves), anchor: CGPoint(x: 0.5, y: 0.5), time: M.growTime,
-            animated: animated && moves)
     }
 
     override func layout() {
@@ -686,6 +662,5 @@ final class SidebarFooter: SidebarButton {
         let left = square.frame.maxX + M.rowInnerGap
         let size = fittedSize(nameField)
         nameField.frame = NSRect(x: left, y: (middle - size.height / 2).rounded(), width: max(0, min(size.width, right - left)), height: size.height)
-        scale(animated: false)
     }
 }

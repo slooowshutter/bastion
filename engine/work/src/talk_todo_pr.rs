@@ -166,7 +166,7 @@ impl Engine {
         let events = self.registry().subscribe_host().events;
         let create = pb::CreateWorkspace {
             project_id: project.project_id.clone(),
-            start: None,
+            ..Default::default()
         };
         let workspace = match self.create_workspace(create).await {
             Ok(workspace) => workspace,
@@ -310,6 +310,7 @@ impl Engine {
         };
         let chat = self.create_chat(create).await?;
         let send = pb::SendPrompt {
+            steer: false,
             chat_id: chat.chat_id.clone(),
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {
@@ -395,7 +396,8 @@ fn one_line(text: &str) -> String {
 
 /// `text` between two fences of backticks longer than any run of
 /// backticks in it (at least three), so nothing in it can end the quote.
-fn fenced(text: &str) -> String {
+/// `ask_chief` fences the owner's lines and the voice agent's message too.
+pub(crate) fn fenced(text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
     format!("{fence}text\n{text}\n{fence}")

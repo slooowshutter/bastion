@@ -2,9 +2,10 @@
 //! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14, of
 //! CONTRACTS-5.md section 20, of CONTRACTS-4.md section 16, of
 //! CONTRACTS-7.md section 14, of CONTRACTS-8.md section 12, of
-//! CONTRACTS-9.md section 5, of CONTRACTS-10.md section 1 and of
-//! CONTRACTS-13.md section 1. Code never writes one of these numbers a
-//! second time. The Swift copy is `Limits.swift` in BastionKit.
+//! CONTRACTS-9.md section 5, of CONTRACTS-10.md section 1, of
+//! CONTRACTS-13.md section 1 and of CONTRACTS-30.md 2.5. Code never writes
+//! one of these numbers a second time. The Swift copy is `Limits.swift` in
+//! BastionKit.
 
 use std::time::Duration;
 
@@ -134,6 +135,22 @@ pub const NAME_TRIES: usize = 50;
 /// The highest number after a name: `caracas-99` for a workspace, `alpha 99`
 /// for a project.
 pub const NAME_SUFFIX_MAX: u32 = 99;
+
+/// The title of a workspace, in characters: the one that a small model
+/// made and the one that the owner set (CONTRACTS-2.md 6.7).
+pub const WORKSPACE_TITLE_MAX: usize = 60;
+
+/// What of the first message the small model reads for a workspace title,
+/// in characters (CONTRACTS-2.md 6.7).
+pub const WORKSPACE_TITLE_INPUT_MAX: usize = 2_000;
+
+/// One small call for a workspace title: then its process group is killed
+/// and the title comes from the first words (CONTRACTS-2.md 6.7).
+pub const WORKSPACE_TITLE_WAIT: Duration = Duration::from_secs(30);
+
+/// The name of a group of workspaces, in characters, and also its glyph and
+/// its color (CONTRACTS-2.md 6.8).
+pub const WORKSPACE_GROUP_NAME_MAX: usize = 40;
 
 /// Workspaces of one host in the state CREATING at one time.
 pub const WORKSPACES_CREATING_MAX: u32 = 16;
@@ -409,6 +426,15 @@ pub const PR_LIST_MAX: usize = 200;
 
 /// Checks of one pull request in the `git:` stream.
 pub const CHECKS_MAX: usize = 100;
+
+/// Comments, and reviews, of one `read_pull_request`: the newest of each
+/// (CONTRACTS-6.md 5.7.2).
+pub const PR_COMMENTS_MAX: usize = 50;
+
+/// The body of one comment or review of `read_pull_request` (4 KiB). With
+/// the body of the pull request and its checks, a whole answer stays far
+/// below `MAX_MESSAGE_FRAME`.
+pub const PR_COMMENT_MAX_BYTES: usize = 4_096;
 
 /// Entries of `lost` of one `preview_archive`.
 pub const LOST_LIST_MAX: usize = 1_000;
@@ -1039,6 +1065,10 @@ pub const VOICE_PIECE_BYTES: usize = 3_200;
 /// The wait for Azure Speech to open the ears or to start a sentence.
 pub const VOICE_AZURE_WAIT: Duration = Duration::from_secs(10);
 
+/// How long a voice brain process (Codex or ACP) may take to finish its
+/// handshake at talk start, or for an ACP model list probe.
+pub const VOICE_BRAIN_START_WAIT: Duration = Duration::from_secs(15);
+
 /// The ears are opened again this many times in a part before it is lost.
 pub const VOICE_EARS_REOPENS: u32 = 20;
 
@@ -1068,6 +1098,17 @@ pub const VOICE_DEFAULT_NAME: &str = "Emma";
 
 /// The music step when none is stored, as `MusicDuck.standard` of version 1.
 pub const VOICE_DEFAULT_MUSIC: &str = "more";
+
+/// Part 28 (CONTRACTS-28.md 3.3): the audio of one dictation, in bytes, ten
+/// minutes of 16 kHz 16-bit mono. Then it ends as done does.
+pub const DICTATION_MAX_BYTES: usize = 19_200_000;
+
+/// After done, how long the host waits for the last words of Azure Speech
+/// (`turn.end`).
+pub const DICTATION_DONE_WAIT: Duration = Duration::from_secs(5);
+
+/// The request of a speech to text that writes the words when done.
+pub const DICTATION_BATCH_WAIT: Duration = Duration::from_secs(60);
 
 /// Credits left below which a refusal of ElevenLabs (close 3000) is said to
 /// be credits that ran out (CONTRACTS-11.md 3.2): about one minute of talk,
@@ -1379,6 +1420,9 @@ pub const X_POST_JSON_MAX_BYTES: usize = 262_144;
 /// The posts of one `list_x_posts` answer, their JSON counted.
 pub const X_POST_LIST_BYTES: usize = 786_432;
 
+/// The owner's category of a post from X, in UTF-8 bytes (CONTRACTS-18.md 11.3).
+pub const X_CATEGORY_MAX_BYTES: usize = 64;
+
 /// One downloaded photo or video (512 MiB); a larger one is `too_large`.
 pub const X_MEDIA_MAX_BYTES: u64 = 536_870_912;
 
@@ -1531,3 +1575,132 @@ pub const UPDATE_DOWNLOAD_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A lock of `bastion update` older than this belongs to a run that died.
 pub const UPDATE_LOCK_STALE: Duration = Duration::from_secs(1800);
+
+// ------------------------- part 26, Phone Bridge (CONTRACTS-26.md section 3)
+
+/// The name of a phone in Phone Bridge, in characters.
+pub const PHONE_NAME_MAX: usize = 40;
+
+/// Registered phones per host.
+pub const PHONES_MAX: usize = 8;
+
+/// Enabled capability tags per phone.
+pub const PHONE_CAPABILITIES_MAX: usize = 32;
+
+/// In-flight queries waiting on one phone at once.
+pub const PHONE_PENDING_MAX: usize = 8;
+
+/// Maximum UTF-8 bytes of `params_json` in a `PhoneQueryRequest`.
+pub const PHONE_PARAMS_MAX_BYTES: usize = 16_384;
+
+/// Maximum UTF-8 bytes of `data_json` in a `PhoneQueryResult`.
+pub const PHONE_RESULT_MAX_BYTES: usize = 262_144;
+
+/// Maximum bytes of `image_jpeg` in a `PhoneQueryResult` (512 KiB; fits with
+/// `data_json` inside `MAX_MESSAGE_FRAME`).
+pub const PHONE_IMAGE_MAX_BYTES: usize = 524_288;
+
+/// Default time limit of a `phone` tool call.
+pub const PHONE_QUERY_DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Longest time limit of a `phone` tool call.
+pub const PHONE_QUERY_MAX_TIMEOUT: Duration = Duration::from_secs(120);
+
+// ------------------------- part 30, Chief (CONTRACTS-30.md 2.5)
+
+/// A held action of Chief runs this long after Chief asked for it, unless
+/// the owner undoes it (5.2 step 2). The Swift copy is `chiefUndoWait`.
+pub const CHIEF_UNDO_WAIT: Duration = Duration::from_secs(5);
+
+/// The most bytes of the text of an action: a message, or a first prompt.
+pub const CHIEF_TEXT_MAX_BYTES: usize = 32_768;
+
+/// The most bytes of the answer of a tool of Chief, cut at a character
+/// border with "… cut" on its own last line (section 5).
+pub const CHIEF_READ_MAX_BYTES: usize = 49_152;
+
+/// The turns that `read_chat` answers when Chief names no count (5.1).
+pub const CHIEF_READ_TURNS: usize = 10;
+
+/// The most turns that `read_chat` answers.
+pub const CHIEF_READ_TURNS_MAX: usize = 50;
+
+/// The most items of Chief that wait for the owner (section 7 rule 4).
+pub const CHIEF_ITEMS_OPEN_MAX: usize = 100;
+
+/// The most drafts that wait for the owner's Send (5.2 step 8).
+pub const CHIEF_DRAFTS_MAX: usize = 50;
+
+/// Lines of a wake that come this close to each other go in one wake
+/// (section 6).
+pub const CHIEF_WAKE_QUIET: Duration = Duration::from_secs(3);
+
+/// The most bytes of the last answer of a chat in a wake and in
+/// `read_workspace`.
+pub const CHIEF_WAKE_ANSWER_BYTES: usize = 4_000;
+
+/// The most lines that wait for one thread: the oldest are dropped, with a
+/// first line that counts them (section 6).
+pub const CHIEF_WAKE_LINES_MAX: usize = 50;
+
+/// After this many messages of Chief that ran in one workspace with no
+/// prompt of the owner there, `send` is refused (section 3 rule 7).
+pub const CHIEF_STEER_SENDS_MAX: usize = 30;
+
+/// The most choices of one `ask_owner` (section 7).
+pub const CHIEF_CHOICES_MAX: usize = 6;
+
+/// The voice agent's `ask_chief` waits this long for the end of the turn
+/// (section 9).
+pub const CHIEF_ASK_WAIT: Duration = Duration::from_secs(60);
+
+/// A question of an agent that Chief may answer and that still waits this
+/// long after it was asked notifies the phone as any question does: Chief
+/// is stuck, at a limit, or gone (section 7 rule 6).
+pub const CHIEF_QUESTION_WAIT: Duration = Duration::from_secs(600);
+
+/// The most bytes of Chief's answer that `ask_chief` gives the voice agent.
+pub const CHIEF_ASK_ANSWER_BYTES: usize = 1_500;
+
+/// The most bytes of the owner's own lines of a talk that a message of
+/// `ask_chief` holds, the newest kept (2.1, section 9).
+pub const CHIEF_VOICE_WORDS_BYTES: usize = 4_000;
+
+/// The most lanes of a plan (8.3 rule 1).
+pub const PLAN_LANES_MAX: usize = 12;
+
+/// The most tasks of a plan.
+pub const PLAN_TASKS_MAX: usize = 40;
+
+/// The most tasks of a lane that is a queue.
+pub const PLAN_QUEUE_TASKS_MAX: usize = 8;
+
+/// The lanes of all plans of the host that run at once (8.5).
+pub const PLAN_LANES_AT_ONCE: usize = 3;
+
+/// The rounds of a review step with no "merge" before its lane fails (8.6).
+pub const PLAN_REVIEW_ROUNDS: u32 = 3;
+
+/// A lane waits while its account is at or past this much of its week, in
+/// percent (8.5).
+pub const PLAN_WEEK_FULL_PERCENT: u32 = 97;
+
+/// The most plans that `list_plans` answers, newest first.
+pub const PLANS_LIST_MAX: usize = 50;
+
+/// A lane that waits for the weekly limit of its account is stepped again
+/// after this, even with no event (8.5).
+pub const PLAN_RECHECK: Duration = Duration::from_secs(10 * 60);
+
+/// The most entries that one read of the check of a review takes outside a
+/// checkpoint: the untracked files above `CHECKPOINT_FILE_MAX_BYTES`, and
+/// the files and folders under the folders that git does not go into (8.6
+/// rule 6). Past it, the lane fails closed.
+pub const PLAN_REVIEW_UNSEEN_MAX: usize = 20_000;
+
+/// The most bytes that one read of the check of a review hashes outside a
+/// checkpoint (2 GiB, 8.6 rule 6). Past it, the lane fails closed.
+pub const PLAN_REVIEW_UNSEEN_BYTES_MAX: u64 = 2 * 1024 * 1024 * 1024;
+
+/// The most bytes of an encoded plan (256 KiB).
+pub const PLAN_BYTES_MAX: usize = 262_144;

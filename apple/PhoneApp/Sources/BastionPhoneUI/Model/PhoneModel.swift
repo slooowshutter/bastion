@@ -118,6 +118,9 @@ enum ConnectionCall: Equatable, Sendable {
     case unwatchChat(String)
     case watchTerminal(String)
     case unwatchTerminal(String)
+    /// The `git:` stream of a workspace, for the Ship sheet.
+    case watchGit(String)
+    case unwatchGit(String)
     /// "Fit to this phone": one `resize_terminal` (11.3), run as a command.
     case resize(terminalID: String, cols: Int, rows: Int)
 }
@@ -180,6 +183,8 @@ final class ConnectionQueue {
         case .unwatchChat(let chatID): await connection.unwatchChat(chatID)
         case .watchTerminal(let terminalID): await connection.watchTerminal(terminalID)
         case .unwatchTerminal(let terminalID): await connection.unwatchTerminal(terminalID)
+        case .watchGit(let workspaceID): await connection.watchGit(workspaceID)
+        case .unwatchGit(let workspaceID): await connection.unwatchGit(workspaceID)
         case .resize(let terminalID, let cols, let rows):
             var resize = BNResizeTerminal()
             resize.terminalID = terminalID
@@ -286,6 +291,11 @@ public final class PhoneModel {
     /// `start()`. Empty before.
     public private(set) var hosts: [PhoneHost] = []
 
+    /// The Ship sheet: the last state of each watched `git:` stream
+    /// (`PhoneShipModel.swift`), and how many screens watch each.
+    var gits: [PhoneGitKey: PhoneGit] = [:]
+    @ObservationIgnored var gitWatchers: [PhoneGitKey: Int] = [:]
+
     /// The state of the pairing request that runs, or nil when none does
     /// (4.6). Card A709 shows its screen; on `.paired(record)` the pairing
     /// screen calls `add(record)` (4.7 step 4, cards A709 and A707).
@@ -381,6 +391,20 @@ public final class PhoneModel {
     /// this card calls `sendPresence(on:)` for that connection: a presence
     /// ends with its socket, so each new socket is told again.
     @ObservationIgnored var presence = PhonePresence(active: false, chatID: nil)
+    /// Host clock minus phone clock in seconds from each host's `.welcome`, for Chief hold rings and failed expiry.
+    @ObservationIgnored private var clockOffsets: [String: TimeInterval] = [:]
+
+    /// Host clock minus local clock in seconds; ignores missing timestamps or skew > 1 day so ring math never traps.
+    nonisolated static func hostClockOffset(hostTimeMs: UInt64, now: Date) -> TimeInterval {
+        guard hostTimeMs > 0 else { return 0 }
+        let offset = Double(hostTimeMs) / 1000 - now.timeIntervalSince1970
+        return offset.isFinite && abs(offset) <= 86_400 ? offset : 0
+    }
+
+    /// `date` shifted onto `recordID`'s clock using the offset from its last welcome.
+    func hostNow(of recordID: String, at date: Date = Date()) -> Date {
+        date.addingTimeInterval(clockOffsets[recordID] ?? 0)
+    }
 
     @ObservationIgnored let records: HostRecordFile
     @ObservationIgnored let pairingFile: PairingFile
@@ -400,6 +424,8 @@ public final class PhoneModel {
     @ObservationIgnored private var started = false
     /// The connection of each record that has one, by record ID.
     @ObservationIgnored private var links: [String: PhoneLink] = [:]
+    /// Part 26 (CONTRACTS-26.md): Phone Bridge manager attached to this model.
+    @ObservationIgnored public private(set) var phoneBridge: PhoneBridgeManager?
     @ObservationIgnored private var pairingSession: PairingSession?
     /// The record of a "Pair again" whose request lives: its connection is
     /// stopped, and nothing starts it, until the request ends (4.6).
@@ -600,6 +626,7 @@ extension PhoneModel {
         let connection = Connection(dialer: makeDialer(url), keyed: credentials, timing: timing)
         let link = PhoneLink(connection: connection, queue: ConnectionQueue(connection: connection))
         let recordID = record.id
+        let hostShortName = record.shortName
         link.readers = [
             Task { [weak self] in
                 for await event in connection.events {
@@ -616,10 +643,39 @@ extension PhoneModel {
                     self?.received(event, recordID: recordID, connection: connection)
                 }
             },
+            Task { [weak self] in
+                for await event in connection.phoneEvents {
+                    self?.phoneBridge?.receive(event, recordID: recordID, hostName: hostShortName, connection: connection)
+                }
+            },
+            Task { [weak self] in
+                for await event in connection.gitEvents {
+                    self?.received(event, recordID: recordID)
+                }
+            },
         ]
         links[recordID] = link
+        // A Ship sheet open over a connection that was replaced follows its workspace on the new one.
+        for workspaceID in watchedGits(of: recordID) { link.queue.send(.watchGit(workspaceID)) }
+        phoneBridge?.apply(to: connection)
         hosts[index].catchingUp = start
         if start { link.then { await connection.start() } }
+    }
+
+    /// Part 26 (CONTRACTS-26.md): Attaches a `PhoneBridgeManager` so all active
+    /// and future Mac connections mirror its enabled state and capabilities.
+    public func attachPhoneBridge(_ bridge: PhoneBridgeManager) {
+        phoneBridge = bridge
+        bridge.onConfigChanged = { [weak self] config, name in
+            guard let self else { return }
+            for link in self.links.values {
+                let conn = link.connection
+                Task { await conn.setPhoneBridge(enabled: config.enabled, name: name, capabilities: config.capabilities) }
+            }
+        }
+        for link in links.values {
+            bridge.apply(to: link.connection)
+        }
     }
 
     /// Ends the link of a record: its queue is finished at once, its readers
@@ -926,8 +982,8 @@ extension PhoneModel {
         switch event {
         case .state:
             break
-        case .welcome:
-            break
+        case .welcome(let welcome):
+            clockOffsets[recordID] = Self.hostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
         case .host(let message):
             noticeNewer(message, recordID: recordID)
             folded(message, recordID: recordID)
@@ -1265,12 +1321,20 @@ extension PhoneModel {
     }
 
     /// Send of the composer: `ChatModel.send` with one text block. Throws
-    /// what it throws: the composer keeps the text.
+    /// what it throws: the composer keeps the text. Card A318: it steers
+    /// while a turn runs and the chat has `steer` (CONTRACTS-3.md 18.8 rule 4).
     public func send(_ text: String) async throws {
         guard let chat else { throw NoChatOnScreen() }
         var block = BNPromptBlock()
         block.text = text
-        try await chat.send([block])
+        try await chat.send([block], steer: Self.steers(chat.state))
+    }
+
+    /// Card A318. A turn of the chat runs (as the stop button reads it) and
+    /// the chat has `steer`.
+    static func steers(_ state: ChatState) -> Bool {
+        let running: Set<BNSessionState> = [.starting, .running, .compacting]
+        return running.contains(state.sessionState) && ChatCapabilities(state.chat.capabilities).canSteer
     }
 
     /// Older events of the chat on screen (9.1): `ChatModel.loadOlder`

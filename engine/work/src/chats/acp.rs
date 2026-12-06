@@ -62,7 +62,7 @@ use bastion_store::ProjectRow;
 use serde_json::Value;
 
 use super::start::{AGENTS_TOO_LARGE, ToolStart};
-use super::{Chat, Failed, IMAGE_TYPES, Picture, Program, Recorded, State, approval_note, hub_tool, start_instruction};
+use super::{Chat, Failed, IMAGE_TYPES, Picture, Program, Recorded, State, approval_note, hub_tool};
 use crate::agent_check::{chat_env, engine_env};
 use crate::engine::{Engine, workspace_env, workspace_folder};
 
@@ -356,14 +356,22 @@ impl Engine {
         // variables (`agent_check::chat_env`; ACP has the account `a`), with
         // or without the variable of OpenCode.
         let engine = engine_env();
+        // CONTRACTS-30.md 4.3: a thread reads nothing of its folder, its
+        // side commands neither.
+        let thread_env = self
+            .thread_spec(&project, super::family_of(agent))
+            .map(|thread| thread.env)
+            .unwrap_or_default();
         let env_of = |content: Option<&str>| {
             let extra: Vec<(String, String)> = content
                 .map(|content| (wire::CONFIG_VARIABLE.to_string(), content.to_string()))
                 .into_iter()
+                .chain(thread_env.iter().cloned())
                 .collect();
             chat_env(&engine, agent, &home, "a", &place, &extra)
         };
-        let instruction = start_instruction(&project, &workspace);
+        // CONTRACTS-30.md 4.3 rule 1: Chief's prompt for a thread.
+        let instruction = self.instruction_of(&project, &workspace, super::family_of(agent));
         // CONTRACTS-4.md 10.5 and 10.6: the built-in tools that are off for
         // the chat (OpenCode), and the digest of what the tools give it.
         let facts = self

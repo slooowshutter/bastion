@@ -284,6 +284,7 @@ impl World {
     /// Sends a prompt of one text.
     async fn send(&self, chat_id: &str, prompt: &str) {
         let send = Body::SendPrompt(pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {
@@ -1730,5 +1731,63 @@ async fn t23_the_switch_of_the_limit_line_wins_over_the_organization() {
     assert_eq!((listed.continues_at_ms, listed.continue_at_reset.as_str()), (reset + 100, "on"));
     w.unflag("limit-a");
     assert_eq!(limits(&w.turns(&chat, 2).await), [true, false]);
+    w.stop().await;
+}
+
+/// A wait with no reset to wait for (1 Dec 2026: a chat on the 14 waited
+/// 9 days on an account with room). The owner moves the waiting chat to
+/// an account with room and does not press Retry: it goes on by itself
+/// after the grace.
+#[tokio::test(flavor = "multi_thread")]
+async fn t23_a_wait_on_an_account_with_room_goes_on_by_itself() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b"], "manual").await;
+    w.logged_in(&["b"]);
+    let chat = w.chat(&workspace, "a").await;
+    w.reset_in(3_600, Duration::from_millis(300));
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    w.listed_when(&chat, "the chat waits", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    w.account(&chat, "b").await.expect("the change");
+    // The idle process of a ends first: the change comes at its end.
+    let listed = w.listed_when(&chat, "on account b", |chat| chat.account == "b").await;
+    assert_eq!(listed.resets_at_ms, 0, "b has no full window");
+    assert_eq!(limits(&w.turns(&chat, 2).await), [true, false]);
+    assert_eq!(w.prompts(), ["a: Fix the login", "b: Fix the login"]);
+    w.stop().await;
+}
+
+/// The owner's "Continue on account b" fails at the start (b lost the
+/// transcript, as a start that does not answer in time). The wait arms
+/// again: the engine tries once more after the grace, then waits for the
+/// owner and says so. Never a third start by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn t23_a_start_that_fails_in_a_wait_tries_once_more_by_itself() {
+    let w = World::new().await;
+    let (workspace, folder) = w.workspace(&["a", "b"], "manual").await;
+    w.logged_in(&["b"]);
+    let chat = w.chat(&workspace, "a").await;
+    w.reset_in(3_600, Duration::from_millis(300));
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    w.listed_when(&chat, "the chat waits", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    let session = w.listed(&chat).native_session_id;
+    w.account(&chat, "b").await.expect("the change");
+    w.listed_when(&chat, "on account b", |chat| chat.account == "b").await;
+    std::fs::remove_file(w.transcripts("b", &folder).join(format!("{session}.jsonl"))).expect("the copy");
+    w.retry(&chat).await;
+    let stopped = "The chat did not go on after the reset, so it waits for you. Continue by hand.";
+    let deadline = Instant::now() + PATIENCE;
+    while !notices(&w.events(&chat).await).iter().any(|text| text == stopped) {
+        assert!(Instant::now() < deadline, "no second try: {:?}", w.started_on());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(w.started_on(), ["a", "b", "b"]);
+    let listed = w.listed(&chat);
+    assert_eq!((listed.state(), listed.continues_at_ms), (SessionState::LimitWait, 0));
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(w.started_on(), ["a", "b", "b"], "no third start by itself");
     w.stop().await;
 }

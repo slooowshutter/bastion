@@ -333,6 +333,7 @@ impl XWorld {
                 device_id: mac_id,
                 local: false,
                 connection: support::connection(),
+                peer_pid: None,
             },
         };
         world.setup(Duration::from_secs(600), Duration::from_secs(60));
@@ -416,6 +417,7 @@ impl XWorld {
         let list = Body::ListXPosts(pb::ListXPosts {
             before_seq,
             folder_id: folder_id.into(),
+            ..Default::default()
         });
         match self.exec(&app(), list).await {
             Ok(Outcome::XPosts(posts)) => posts,
@@ -1767,4 +1769,187 @@ async fn e1801_no_token_code_or_verifier_reaches_the_log() {
     for secret in ["access-1", "refresh-1", "access-2", "refresh-2", "test-code", verifier.as_str()] {
         assert!(!log.contains(secret), "{secret} is in the log");
     }
+}
+
+// ------------------------------------------------------------ read and categories (E1804)
+
+/// `mark_x_post` (CONTRACTS-18.md 11.3) from `caller`.
+async fn mark(t: &XWorld, caller: &Caller, post_id: &str, mark: Option<pb::mark_x_post::Mark>) -> Result<pb::XPosts, pb::Error> {
+    let body = Body::MarkXPost(pb::MarkXPost {
+        post_id: post_id.into(),
+        mark,
+    });
+    t.exec(caller, body).await.map(|outcome| match outcome {
+        Outcome::XPosts(posts) => posts,
+        other => panic!("x_posts: {other:?}"),
+    })
+}
+
+fn read(read: bool) -> Option<pb::mark_x_post::Mark> {
+    Some(pb::mark_x_post::Mark::Read(read))
+}
+
+fn category(name: &str) -> Option<pb::mark_x_post::Mark> {
+    Some(pb::mark_x_post::Mark::Category(name.into()))
+}
+
+/// `(name, count, unread)` of each category of an answer.
+fn categories(posts: &pb::XPosts) -> Vec<(String, u32, u32)> {
+    posts.categories.iter().map(|c| (c.name.clone(), c.count, c.unread)).collect()
+}
+
+/// A world with the posts 503 (newest) to 501, synced from the fake X.
+async fn three_posts() -> XWorld {
+    let t = XWorld::new().await;
+    t.sign_in().await;
+    t.fake().bookmarks = ["503", "502", "501"].iter().map(|id| bookmark(id)).collect();
+    assert_eq!(t.sync().await.new_posts, 3);
+    t
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1804_a_post_is_marked_read_and_unread_and_keeps_its_first_read_time() {
+    let t = three_posts().await;
+    let first = t.list(0, "").await;
+    assert_eq!(first.unread, 3);
+    assert!(first.posts.iter().all(|post| post.read_ms == 0 && post.category.is_empty()));
+
+    let before = bastion_now_ms();
+    let answer = mark(&t, &app(), "502", read(true)).await.expect("marked");
+    assert_eq!(answer.posts.len(), 1);
+    let post = &answer.posts[0];
+    assert_eq!(post.post_id, "502");
+    assert!(post.read_ms >= before && post.read_ms <= bastion_now_ms(), "{}", post.read_ms);
+    assert_eq!(post.json, first.posts[1].json, "the post as X sent it is the same");
+    assert_eq!((answer.unread, answer.more), (2, false));
+    assert!(answer.account.is_some_and(|account| account.signed_in));
+
+    // Read again: the first time stays.
+    let again = mark(&t, &app(), "502", read(true)).await.expect("again");
+    assert_eq!(again.posts[0].read_ms, post.read_ms);
+
+    let unread = mark(&t, &app(), "502", read(false)).await.expect("unread");
+    assert_eq!((unread.posts[0].read_ms, unread.unread), (0, 3));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1804_a_category_is_trimmed_takes_the_spelling_in_use_and_is_cleared_by_empty() {
+    let t = three_posts().await;
+    let answer = mark(&t, &app(), "503", category("  Rust tools \n")).await.expect("filed");
+    assert_eq!(answer.posts[0].category, "Rust tools");
+    assert_eq!(categories(&answer), [("Rust tools".to_string(), 1, 1)]);
+
+    let answer = mark(&t, &app(), "501", category("rust TOOLS")).await.expect("filed");
+    assert_eq!(answer.posts[0].category, "Rust tools", "the spelling in use");
+    mark(&t, &app(), "501", read(true)).await.expect("read");
+    let answer = mark(&t, &app(), "502", category("design")).await.expect("filed");
+    assert_eq!(
+        categories(&answer),
+        [("design".to_string(), 1, 1), ("Rust tools".to_string(), 2, 1)],
+        "by name, its case ignored"
+    );
+
+    // A post alone in its category may change its spelling.
+    let answer = mark(&t, &app(), "502", category("Design")).await.expect("renamed");
+    assert_eq!(answer.posts[0].category, "Design");
+
+    let answer = mark(&t, &app(), "502", category("  ")).await.expect("cleared");
+    assert_eq!(answer.posts[0].category, "");
+    assert_eq!(categories(&answer), [("Rust tools".to_string(), 2, 1)]);
+
+    // Exactly the limit is kept.
+    let longest = "é".repeat(bastion_core::limits::X_CATEGORY_MAX_BYTES / 2);
+    assert_eq!(
+        mark(&t, &app(), "502", category(&longest)).await.expect("kept").posts[0].category,
+        longest
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1804_a_wrong_mark_is_refused_and_changes_nothing() {
+    let t = three_posts().await;
+    let invalid = |message: &str| (ErrorCode::InvalidArgument, message.to_string());
+    assert_eq!(refused(mark(&t, &app(), "503", None).await), invalid("Say what to mark."));
+    assert_eq!(
+        refused(mark(&t, &app(), "503", category("two\nlines with a tab\t")).await),
+        invalid("A category is one line of text.")
+    );
+    let too_long = "a".repeat(bastion_core::limits::X_CATEGORY_MAX_BYTES + 1);
+    assert_eq!(
+        refused(mark(&t, &app(), "503", category(&too_long)).await),
+        invalid("This category is too long.")
+    );
+    assert_eq!(
+        refused(mark(&t, &app(), "999", read(true)).await),
+        (ErrorCode::NotFound, "This post is not on this Mac.".to_string())
+    );
+    assert_eq!(
+        refused(mark(&t, &app(), "999", category("x")).await),
+        (ErrorCode::NotFound, "This post is not on this Mac.".to_string())
+    );
+    assert_eq!(
+        refused(mark(&t, &cli(), "503", read(true)).await),
+        (ErrorCode::FailedPrecondition, "Use the app.".to_string())
+    );
+    let list = t.list(0, "").await;
+    assert_eq!(list.unread, 3);
+    assert!(list.categories.is_empty());
+    assert!(list.posts.iter().all(|post| post.read_ms == 0 && post.category.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1804_the_filters_and_a_sync_after_a_mark_keep_the_marks() {
+    let t = three_posts().await;
+    mark(&t, &app(), "503", read(true)).await.expect("read");
+    mark(&t, &app(), "503", category("Ideas")).await.expect("filed");
+    mark(&t, &app(), "501", category("ideas")).await.expect("filed");
+    let filtered = async |category: &str, unread: bool| -> Vec<String> {
+        let list = Body::ListXPosts(pb::ListXPosts {
+            category: category.into(),
+            unread,
+            ..Default::default()
+        });
+        match t.exec(&app(), list).await {
+            Ok(Outcome::XPosts(posts)) => posts.posts.into_iter().map(|post| post.post_id).collect(),
+            other => panic!("x_posts: {other:?}"),
+        }
+    };
+    assert_eq!(filtered("", true).await, ["502", "501"]);
+    assert_eq!(filtered("IDEAS", false).await, ["503", "501"]);
+    assert_eq!(filtered("ideas", true).await, ["501"]);
+    assert!(filtered("none", false).await.is_empty());
+
+    // A new bookmark comes unread, with no category; the marks stay.
+    t.fake().bookmarks.insert(0, bookmark("504"));
+    assert_eq!(t.sync().await.new_posts, 1);
+    let list = t.list(0, "").await;
+    let marks: Vec<(&str, bool, &str)> = list
+        .posts
+        .iter()
+        .map(|post| (post.post_id.as_str(), post.read_ms > 0, post.category.as_str()))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            ("504", false, ""),
+            ("503", true, "Ideas"),
+            ("502", false, ""),
+            ("501", false, "Ideas")
+        ]
+    );
+    assert_eq!((list.unread, categories(&list)), (3, vec![("Ideas".to_string(), 2, 1)]));
+}
+
+#[test]
+fn e1804_mark_x_post_needs_protocol_2() {
+    let command = pb::Command {
+        command_id: new_id(),
+        body: Some(Body::MarkXPost(pb::MarkXPost::default())),
+    };
+    let error = bastion_net::version::check_command(1, &command).expect_err("version 1");
+    assert_eq!(
+        (error.code, error.message.as_str()),
+        (ErrorCode::InvalidArgument, "This command needs protocol 2.")
+    );
+    assert!(bastion_net::version::check_command(2, &command).is_ok());
 }

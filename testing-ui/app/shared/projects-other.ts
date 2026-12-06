@@ -334,8 +334,10 @@ const voiceChats: Chat[] = [
                     { type: "thinking", text: "The files are big and a caller waits on the line. A question must never read a whole file.", seconds: 9 },
                     {
                         type: "tools",
-                        summary: "6 tool calls",
+                        summary: "8 tool calls",
                         calls: [
+                            { kind: "app", tool: "jira", verb: "Read", target: "VOX-209 Pick the call architecture", result: "3 comments" },
+                            { kind: "app", tool: "notion", verb: "Read", target: "Call flow v3", result: "in Engineering" },
                             { kind: "bash", command: "npm run scan -- data/*.grib2", result: "1,204 messages", ok: true, seconds: 38.2 },
                             { kind: "read", path: "src/weather/grib-index.ts", lines: `1-${count(gribIndex)}` },
                             { kind: "read", path: "src/telephony/media-stream.ts", lines: `1-${count(mediaStream) - mediaStreamAdded + mediaStreamRemoved}` },
@@ -360,6 +362,11 @@ const voiceChats: Chat[] = [
                         type: "tools",
                         summary: "Ran the weather tests",
                         calls: [{ kind: "bash", command: "npm test -- src/weather src/calls", result: "11 passed", ok: true, seconds: 2.4 }],
+                    },
+                    {
+                        type: "tools",
+                        summary: "Moved VOX-209 to In review",
+                        calls: [{ kind: "app", tool: "jira", verb: "Moved", target: "VOX-209 to In review", result: "with a link to this branch" }],
                     },
                     { type: "text", text: "One question for you: near the French coast, should a call prefer AROME? It is sharper, but it stops at 42 hours." },
                 ],

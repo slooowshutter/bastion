@@ -77,6 +77,7 @@ fn store_with_chats(chat_ids: &[&str]) -> Store {
             },
             branch_prefix: String::new(),
             created_ms: 1,
+            chief: false,
         })
         .expect("a project");
     store

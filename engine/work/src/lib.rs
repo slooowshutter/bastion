@@ -19,6 +19,10 @@ pub mod attachments;
 mod builds;
 pub mod chats;
 pub mod checkpoint;
+// Part 30 (CONTRACTS-30.md), card S3001: Chief. `chief/mod.rs` is the
+// lead's; `home.rs` is card E3001, `read.rs` E3002, `act.rs` E3003,
+// `wake.rs` E3004, `plan.rs` E3005 and `run.rs` E3006.
+mod chief;
 pub mod codex_profile;
 pub mod config_digest;
 pub mod copy;
@@ -28,12 +32,14 @@ pub mod create;
 pub mod data;
 pub mod device_run;
 mod device_tool;
+mod dictate;
 pub mod diff;
 pub mod engine;
 pub mod files;
 pub mod folders;
 pub mod git;
 mod git_stream;
+mod groups;
 // Fix wave "work": helpers that several files had each written again.
 mod helpers;
 // Part 10 (CONTRACTS-10.md sections 2 to 4), card E1001: the ideas and the
@@ -65,6 +71,8 @@ pub mod move_pack;
 pub mod move_package;
 pub mod moves;
 pub mod names;
+// Part 26 (CONTRACTS-26.md): Phone Bridge on the host.
+mod phone_tool;
 pub mod ports;
 pub mod progress;
 pub mod project_file;
@@ -92,6 +100,7 @@ pub mod tools;
 // Part 18, card E1803 (CONTRACTS-18.md section 2): the Vault.
 mod vault;
 pub mod voice;
+mod voice_agents;
 mod voice_chat;
 #[cfg(test)]
 mod voice_live_test;

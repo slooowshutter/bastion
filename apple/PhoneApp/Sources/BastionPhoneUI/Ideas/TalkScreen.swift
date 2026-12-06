@@ -28,6 +28,8 @@ enum TalkResume: Equatable, Sendable {
     case needsHost(String)
     /// A talk runs now (this one or another).
     case talking
+    /// Card A2803: a dictation holds the mic (one mic).
+    case dictating
 }
 
 /// What a talk shows.
@@ -319,6 +321,7 @@ private struct ResumeBar: View {
         case .ready: nil
         case .needsHost(let host): "Resume needs \(host.isEmpty ? "your Mac" : host)."
         case .talking: "A talk runs now. Stop it on the Ideas tab to resume this one."
+        case .dictating: "A dictation runs in a chat. Resume when it ends."
         }
     }
 

@@ -158,7 +158,8 @@ use crate::tools::{CODEX_APPLY_PATCH, CODEX_SHELL};
 /// 22.6; card E417), read by `notes_events`.
 /// 3: an `error` notification with `willRetry` true also gives `api_retry`
 /// (CONTRACTS-3.md 5.11).
-pub const DECODER_VERSION: u32 = 3;
+/// 4: the note `steer` (CONTRACTS-3.md 18.5).
+pub const DECODER_VERSION: u32 = 4;
 
 /// What the decoder keeps of one tool call of the open turn with no result
 /// yet. No output, no full input: only what a later approval or the end of
@@ -488,7 +489,9 @@ impl Decoder {
                 };
                 self.end_turn(ts_ms, raw_ref, completed)
             }
-            "turn/interrupt" => Vec::new(),
+            // CONTRACTS-3.md 18.5 rule 2: the prompt waits in the queue,
+            // nothing is lost, so the chat says nothing.
+            "turn/interrupt" | "turn/steer" => Vec::new(),
             _ => vec![notice(
                 ts_ms,
                 &self.state.turn_id(),

@@ -28,6 +28,7 @@ import { ago, fmt, hosts, workspaceById, type DashAgent } from "../data";
 import { setDashboardPage } from "../index";
 import { AgentMark, ToolMark, column } from "../kit";
 import { clockNow, selectAgent, useClock, useDashboard, type Dashboard } from "../state";
+import { ProjectMark, ProjectPicker, projectOfWorkspace, useProjects, useScope } from "../../shared/project-tools";
 import { clearedToday, defaults, failureOf, happens, projectOf, riviera, tasks, tests, tiedFight, type Cleared, type Decide, type Do, type Item, type Kind, type Link, type Option, type Picture, type Test } from "./needs-you.data";
 import "./needs-you.css";
 import { useLayout } from "../../notion-layout/store";
@@ -66,6 +67,10 @@ function ClassicPage() {
     const now = useClock(15_000);
     const reduced = useReducedMotion();
     const [kind, setKind] = useState<"all" | Kind>("all");
+    // The project in front (the Sidebar's switcher): only its workspaces' items. An item about the owner's Macs belongs to no project.
+    const projects = useProjects();
+    const scope = useScope();
+    const inScope = (entry: Entry) => !scope || projectOfWorkspace(projects, entry.workspace)?.id === scope.id;
     const [picked, setPicked] = useState<string | null>(null);
     /** Items of the data file that are cleared. */
     const [gone, setGone] = useState<string[]>([riviera.id]);
@@ -99,11 +104,13 @@ function ClassicPage() {
                 live: agent,
             };
         })
-        .sort((a, b) => Number(b.live?.status === "waiting") - Number(a.live?.status === "waiting") || a.since - b.since);
+        .sort((a, b) => Number(b.live?.status === "waiting") - Number(a.live?.status === "waiting") || a.since - b.since)
+        .filter(inScope);
     const own: Entry[] = everything
         .filter((item) => !gone.includes(item.id) && (item.id !== tiedFight.id || tieRuns))
         .map((item): Entry => ({ id: item.id, group: groupOf(item), kind: item.kind, title: item.title, workspace: item.workspace, project: item.project, since: item.id === tiedFight.id ? (tieSince.current ?? now) : ago(item.waited), cost: item.cost, item }))
-        .sort((a, b) => (a.group === "test" && b.group === "test" ? a.since - b.since : 0));
+        .sort((a, b) => (a.group === "test" && b.group === "test" ? a.since - b.since : 0))
+        .filter(inScope);
     const after = (id: string) => later.indexOf(id);
     const all = [...stops, ...own].sort((a, b) => groups.findIndex((group) => group.id === a.group) - groups.findIndex((group) => group.id === b.group) || after(a.id) - after(b.id));
     const shown = all.filter((entry) => kind === "all" || entry.kind === kind);
@@ -181,7 +188,7 @@ function ClassicPage() {
                                 <span className="block text-[12.5px] text-[var(--at-soft)]">{rest ? `${word(rest)} ${stops.length ? "more " : ""}${rest === 1 ? "thing" : "things"} can wait.` : all.length ? "Nothing else waits." : "Chief adds what comes up."}</span>
                             </p>
                         </div>
-                        <div className="mt-3">
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
                             <SegmentedControl
                                 aria-label="Kind of item"
                                 size="sm"
@@ -195,6 +202,9 @@ function ClassicPage() {
                                     { value: "do", label: "Do", count: count("do") },
                                 ]}
                             />
+                            <span className="ml-auto">
+                                <ProjectPicker />
+                            </span>
                         </div>
                     </header>
                     <div
@@ -304,6 +314,7 @@ const doneWords = (item: Done) => (item.by === "you" ? `${item.how}, by you at $
 
 function Row({ entry, agent, on, later, now, onPick }: { entry: Entry; agent: DashAgent | undefined; on: boolean; later: boolean; now: number; onPick: () => void }) {
     const workspace = workspaceById.get(entry.workspace ?? "");
+    const project = projectOfWorkspace(useProjects(), entry.workspace);
     const stops = entry.group === "stops";
     return (
         <button type="button" data-item={entry.id} aria-current={on || undefined} onClick={onPick} className={`flex w-full items-start gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition-colors duration-100 ${on ? "bg-[var(--at-press)]" : "hover:bg-[var(--at-tint)]"} ${focus}`}>
@@ -314,7 +325,10 @@ function Row({ entry, agent, on, later, now, onPick }: { entry: Entry; agent: Da
             ) : null}
             <span className="min-w-0 flex-1">
                 <span className={`line-clamp-2 text-[13px] leading-[1.4] ${later ? "text-[var(--at-soft)]" : "text-[var(--at-text)]"}`}>{entry.title}</span>
-                <span className="mt-0.5 block truncate text-[12px] text-[var(--at-soft)]">{[workspace?.title, entry.project].filter(Boolean).join(", ")}</span>
+                <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] text-[var(--at-soft)]">
+                    {project ? <ProjectMark project={project} size={12} /> : null}
+                    <span className="truncate">{[project?.name, workspace?.title ?? entry.project].filter(Boolean).join(", ")}</span>
+                </span>
             </span>
             <span className="shrink-0 pt-0.5 text-[12px] tabular-nums" style={{ color: stops && !later ? "var(--at-amber)" : "var(--at-soft)" }}>
                 {later ? "Later" : fmt.span(now - entry.since)}

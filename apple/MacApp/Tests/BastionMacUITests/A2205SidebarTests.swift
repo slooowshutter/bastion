@@ -207,7 +207,7 @@ private func notionColors(_ scene: A905Scene) {
     }
 }
 
-@MainActor @Test func a2205_aRowHasItsIconItsMarkAndItsLines() throws {
+@MainActor @Test func a2205_aRowHasItsIconAndItsMark() throws {
     try withLayout(.notion) { _ in
         let tab = try SidebarTab()
         defer { tab.scene.finish() }
@@ -219,53 +219,15 @@ private func notionColors(_ scene: A905Scene) {
         #expect(try tab.row("ws-voice-calls").icon.mark?.accessibilityLabel() == "Unread")
         #expect(try tab.row("ws-scaleway").icon.mark?.accessibilityLabel() == "Error")
         #expect(try tab.row("ws-f1").icon.mark == nil)
-        // The lines in the web's short form, in the colors of the diff, at the right of the row.
-        #expect(text(tab.sidebar, SidebarID.rowAdded(Fixture.chatWorkspaceID)) == "+26")
-        #expect(text(tab.sidebar, SidebarID.rowRemoved(Fixture.chatWorkspaceID)) == "\u{2212}2")
-        #expect(text(tab.sidebar, SidebarID.rowAdded("ws-f1")) == "+5.6k")
-        #expect(text(tab.sidebar, SidebarID.rowRemoved("ws-f1")) == "\u{2212}0")
-        let added = try #require(find(tab.sidebar, SidebarID.rowAdded(Fixture.chatWorkspaceID)) as? NSTextField)
-        let removed = try #require(find(tab.sidebar, SidebarID.rowRemoved(Fixture.chatWorkspaceID)) as? NSTextField)
-        #expect(close(added.textColor, Theme.Color.add))
-        #expect(close(removed.textColor, Theme.Color.del))
-        #expect(abs(removed.frame.maxX - (standings.bounds.width - SidebarMetrics.rowPaddingX)) < 1)
-        // The name in the text color when selected, in the soft text else; 13.5 medium.
+        // No count of lines on a row: the owner's ask (5 Dec 2026), the room goes to the title.
+        let texts = standings.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+        #expect(!texts.contains("+26") && !texts.contains("\u{2212}2"), "\(texts)")
+        #expect(standings.accessibilityLabel()?.contains("lines") == false)
+        // The name in the text color when selected, in the soft text else; 13.5 regular, never bold (5 Dec 2026).
         #expect(close(standings.nameField.textColor, Theme.Color.text))
         #expect(close(try tab.row("ws-f1").nameField.textColor, Theme.Color.soft))
-        #expect(standings.nameField.font == Theme.style.font(13.5, .medium))
+        #expect(standings.nameField.font == Theme.style.font(13.5, .regular))
         #expect(standings.toolTip == "Standings tie-break, bern/standings-tie-break")
-    }
-}
-
-@Test func a2205_theLinesAreInTheWebsShortForm() {
-    let cases: [(UInt32, String)] = [
-        (0, "0"), (26, "26"), (999, "999"), (1000, "1k"), (4028, "4k"), (4087, "4.1k"), (4209, "4.2k"), (5630, "5.6k"), (9999, "10k"),
-        (32938, "33k"), (8268, "8.3k"),
-    ]
-    for (count, short) in cases {
-        #expect(SidebarLines.short(count) == short, "\(count)")
-    }
-}
-
-@MainActor @Test func a2205_aRowShowsNoLinesWhileTheyAreUnset() throws {
-    try withLayout(.notion) { _ in
-        // The stages without the lines: the engine has not counted them.
-        let tab = try SidebarTab(sample: false)
-        defer { tab.scene.finish() }
-        tab.scene.controller.showStageSample("building")
-        tab.layout()
-        #expect(tab.count(.inReview) == "3")
-        #expect(findAll(tab.sidebar, prefix: "sidebar.rowAdded.").isEmpty)
-        #expect(findAll(tab.sidebar, prefix: "sidebar.rowRemoved.").isEmpty)
-        // One counted at 0 and 0 says so.
-        var progress = BNWorkspaceProgress()
-        progress.linesAdded = 0
-        progress.linesRemoved = 0
-        let zero = try #require(SidebarRow(row: try tab.row("ws-f1").item.row, projectID: "p", progress: progress).lines)
-        #expect(zero.added == "+0")
-        #expect(zero.removed == "\u{2212}0")
-        progress.clearLinesRemoved()
-        #expect(SidebarRow(row: try tab.row("ws-f1").item.row, projectID: "p", progress: progress).lines == nil)
     }
 }
 
@@ -476,12 +438,13 @@ private func notionColors(_ scene: A905Scene) {
         }
         let row = try tab.row("ws-f1")
         let menu = try #require(row.contextMenu?())
-        #expect(menu.items.map(\.title) == ["Move to This Mac…", "", "Project settings…"])
-        menu.performActionForItem(at: 2)
+        // CONTRACTS-2.md 6.7 (2 Dec 2026): "Rename…" comes first.
+        #expect(menu.items.map(\.title) == ["Rename…", "", "Move to This Mac…", "", "Project settings…"])
+        menu.performActionForItem(at: 4)
         #expect(opened == [.projects])
         #expect(tab.work.settingsProject == ProjectSettingsRef(hostID: Fixture.workHostID, projectID: "p-pitlane"))
         // A row with no item of part 8 has the settings alone.
-        #expect(try tab.row("ws-admin").contextMenu?()?.items.map(\.title) == ["Project settings…"])
+        #expect(try tab.row("ws-admin").contextMenu?()?.items.map(\.title) == ["Rename…", "", "Project settings…"])
     }
 }
 
@@ -580,52 +543,29 @@ private func notionColors(_ scene: A905Scene) {
     }
 }
 
-@MainActor @Test func a2205_oneBackgroundSlidesFromRowToRow() throws {
+@MainActor @Test func a2205_aHoverIsAFlatBackgroundAndTheTextColorAtOnce() throws {
+    // The owner's ask (5 Dec 2026): no slide, no fade, no grow; a plain background and the text color.
     try withLayout(.notion) { _ in
         let tab = try SidebarTab()
         defer { tab.scene.finish() }
-        let slab = tab.sidebar.slab
-        #expect(findAll(tab.sidebar, prefix: SidebarID.hover).count == 1)
-        #expect(!slab.isOn)
-        // The first row: it stands there at once and fades in.
+        // `close` takes opaque colors only; the tint is translucent, so the layer holds exactly its color.
+        let fill = { (row: SidebarWorkspaceRow) in row.layer?.backgroundColor }
         let first = try tab.row("ws-ide-rebuild")
+        #expect(fill(first) == nil)
         try tab.hover(first)
-        #expect(slab.isOn)
-        #expect(slab.target == first.frame)
-        #expect(slab.running == ["opacity"])
-        // The name shrinks toward its end, the icon grows.
-        #expect(abs((first.nameField.layer?.transform.m11 ?? 1) - SidebarMetrics.shrink) < 0.001)
-        #expect(abs((first.icon.layer?.transform.m11 ?? 1) - SidebarMetrics.grow) < 0.001)
-        let end = first.nameField.layer.map { $0.frame.maxX } ?? 0
-        #expect(abs(end - first.nameField.frame.maxX) < 0.5, "the name keeps its end in place")
+        #expect(fill(first) == SidebarColors.tint.cgColor)
+        #expect(close(first.nameField.textColor, Theme.Color.text))
+        #expect(first.nameField.layer?.transform.m11 ?? 1 == 1)
+        #expect(first.icon.layer?.transform.m11 ?? 1 == 1)
+        #expect((first.layer?.animationKeys() ?? []).isEmpty)
+        #expect(findAll(tab.sidebar, prefix: "sidebar.hover").isEmpty, "no shared background")
         try tab.shot("a2205-hover.png")
-        // The next row: it slides there.
+        // The next row takes it; the first lets it go, even with no exit from AppKit.
         let second = try tab.row("ws-voice-calls")
         try tab.hover(second)
-        #expect(slab.target == second.frame)
-        #expect(Set(slab.running).isSuperset(of: ["position", "bounds"]))
-        // A heading takes it away.
-        let heading = try #require(find(tab.sidebar, SidebarID.group(SidebarGroup.inReview.rawValue)))
-        try tab.hover(heading)
-        #expect(!slab.isOn)
-    }
-}
-
-@MainActor @Test func a2205_withLessMotionTheBackgroundJumpsAndNothingGrows() throws {
-    try withLayout(.notion, motion: .less) { _ in
-        let tab = try SidebarTab()
-        defer { tab.scene.finish() }
-        let slab = tab.sidebar.slab
-        let first = try tab.row("ws-ide-rebuild")
-        try tab.hover(first)
-        let second = try tab.row("ws-voice-calls")
-        try tab.hover(second)
-        #expect(slab.target == second.frame)
-        #expect(slab.running.isEmpty)
-        #expect(second.nameField.layer?.transform.m11 ?? 0 == 1)
-        #expect(second.icon.layer?.transform.m11 ?? 0 == 1)
-        // The name still lights up.
-        #expect(close(second.nameField.textColor, Theme.Color.text))
+        #expect(fill(second) == SidebarColors.tint.cgColor)
+        #expect(fill(first) == nil)
+        #expect(close(first.nameField.textColor, Theme.Color.soft))
     }
 }
 

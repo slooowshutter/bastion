@@ -44,6 +44,7 @@ fn mac(w: &P4World) -> Caller {
         device_id,
         local: false,
         connection: connection(),
+        peer_pid: None,
     }
 }
 
@@ -66,6 +67,7 @@ fn phone(w: &P4World) -> Caller {
         device_id,
         local: false,
         connection: connection(),
+        peer_pid: None,
     }
 }
 

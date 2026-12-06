@@ -69,10 +69,10 @@ enum DashboardXSetup {
         return feed
     }
 
-    /// The X tab offers the sign-in in place of its empty list: no post, no search, no folder, and signing in is what X
+    /// The X tab offers the sign-in in place of its empty list: no post, no search, no filter, and signing in is what X
     /// waits for.
     static func shows(_ ideas: DashboardIdeas, _ x: DashboardX) -> Bool {
-        ideas.kind == .x && x.folderID.isEmpty && DashboardIdeas.folded(ideas.query).isEmpty && x.line?.wantsSignIn == true && ideas.items.isEmpty
+        ideas.kind == .x && !x.filter.isOn && DashboardIdeas.folded(ideas.query).isEmpty && x.line?.wantsSignIn == true && ideas.items.isEmpty
     }
 }
 

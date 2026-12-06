@@ -140,7 +140,8 @@ final class DashboardAsks: ObservableObject {
     func draft(for item: DashboardIdeasItem) -> DashboardBuildDraft {
         let source = DashboardBuildSource(item)
         let work = commands?.hosts().first { $0.chip.id == source.hostID }?.work ?? WorkState()
-        let projects = work.projects
+        // Part 30, card A3001: Chief's project is in no picker of a project.
+        let projects = WorkController.withoutChief(work).projects
         let preferred = dashboard?.registeredApp()?.chat.chatSettings.newChatAgent
         let agents = Self.agents(work.agents, preferred: preferred)
         let lastProject = defaults.string(forKey: Self.projectKey(source.hostID))
@@ -249,7 +250,7 @@ final class DashboardAsks: ObservableObject {
         let work = commands?.hosts().first { $0.chip.id == row.id.hostID }?.work
         guard let workspace = work?.workspaces.first(where: { $0.workspaceID == row.ask.workspaceID }) else { return .gone }
         let chat = dashboard?.state.all.first { $0.id == row.ask.chatID && $0.hostID == row.id.hostID }
-        return .workspace(name: PairSheetModel.shown(workspace.name), stage: Self.stage(workspace, chat: chat), chat: chat)
+        return .workspace(name: PairSheetModel.shown(workspace.label), stage: Self.stage(workspace, chat: chat), chat: chat)
     }
 
     /// Where a workspace is: its setup, its archive or its move; ready, what its agent does.

@@ -71,6 +71,10 @@ struct PhoneWorkspace: Identifiable, Sendable, Equatable {
     var machine: PhoneMachine
     /// Larger is newer.
     var created: Int
+    /// Part 30 (CONTRACTS-30.md section 3): how much Chief does there, as
+    /// `WorkspaceLevels.level` reads it. The row shows Chief's mark at
+    /// "Chief drafts" (outlined) and "Chief steers" (11.1 rule 5).
+    var level: BNWorkspaceLevel = .youSteer
 
     /// The age as "now", "2m", "1h" or "3d".
     var age: String { PhoneFormat.age(seconds: ageSeconds) }
@@ -137,7 +141,7 @@ enum PhoneSample {
             id: "ws-voice", name: "Voice agent call architecture", branch: "bern/voice-agent-call-architecture", folder: "voice-agent-call-architecture",
             group: .inProgress, state: .unread,
             detail: "I compared three ways to route the call audio.",
-            ageSeconds: 14 * 60, added: 0, removed: 0, machine: .work, created: 7),
+            ageSeconds: 14 * 60, added: 0, removed: 0, machine: .work, created: 7, level: .chiefDrafts),
         PhoneWorkspace(
             id: "ws-strava", name: "Strava TOS workaround", branch: "bern/strava-tos", folder: "strava-tos", group: .inProgress, state: .working,
             detail: "Reading the terms for the sync",
@@ -145,7 +149,7 @@ enum PhoneSample {
         PhoneWorkspace(
             id: "ws-ide", name: "IDE rebuild", branch: "bern/ide-rebuild", folder: "ide-rebuild", group: .inProgress, state: .working,
             detail: "Running the scoring tests",
-            ageSeconds: 2 * 60, added: 418, removed: 96, machine: .home, created: 9),
+            ageSeconds: 2 * 60, added: 418, removed: 96, machine: .home, created: 9, level: .chiefSteers),
         PhoneWorkspace(
             id: "ws-scaleway", name: "Scaleway auto scaling database", branch: "bern/scaleway-autoscale", folder: "scaleway-autoscale",
             group: .inProgress, state: .failed,
@@ -179,10 +183,63 @@ enum PhoneRun: Sendable, Equatable {
 enum PhoneBlock: Sendable, Equatable {
     case agentText([PhoneRun])
     case agentList([[PhoneRun]])
-    case tool(title: String, status: String)
+    /// Thoughts and tool calls that follow each other, as one pill (`PhoneStepGroup`): its title, "running",
+    /// "failed" or "done", and its steps.
+    case tool(title: String, status: String, steps: [PhoneStep] = [])
     case turnEnd([String])
     case owner(time: String, text: String)
     case approval(PhoneApproval)
+    /// Part 30: a prompt that the owner did not write (10.3 rule 4).
+    case authored(PhoneAuthored)
+}
+
+/// Part 30 (CONTRACTS-30.md 10.3 rule 4, 11.1 rule 4). A prompt of Chief,
+/// of Bastion, of the command line, of an agent or of the voice agent: its
+/// author's name over its bubble, and its text without the engine's first
+/// line (5.2). A voice message keeps the engine's lines, dimmed as heads of
+/// its two parts: the owner's words, then the voice agent's reading of them
+/// (2.1). A wake in a thread is folded to its first event, with the count of
+/// the others.
+struct PhoneAuthored: Sendable, Equatable {
+    /// A part of the text, under a dimmed line of the engine or none.
+    struct Part: Sendable, Equatable {
+        var head: String?
+        var text: String
+    }
+
+    var author: PromptAuthor
+    var time: String
+    var parts: [Part]
+    /// A wake in a thread: one event a line, oldest first. Empty for any other prompt.
+    var events: [String] = []
+
+    /// The whole text as drawn, for VoiceOver and the tests.
+    var text: String { parts.flatMap { [$0.head, $0.text].compactMap { $0 } }.joined(separator: "\n") }
+
+    /// The line between the two parts of a voice message (2.1).
+    static let voiceReading = "The voice agent's message (its reading of them, not his words):"
+
+    /// The prompt as the chat draws it, from its whole text: `thread` says
+    /// that the chat is a thread of Chief, where a prompt of Bastion is a wake.
+    static func of(_ author: PromptAuthor, time: String, text whole: String, thread: Bool) -> PhoneAuthored {
+        if let (head, rest) = author.head(of: whole) {
+            // The fences of the two blocks only keep one text from closing the other: every word stays.
+            let lines = rest.components(separatedBy: "\n").filter { line in
+                let mark = line.trimmingCharacters(in: .whitespaces)
+                return !(mark.count >= 3 && mark.allSatisfy { $0 == "`" })
+            }
+            let trimmed: (ArraySlice<String>) -> String = { $0.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard let split = lines.firstIndex(of: voiceReading) else {
+                return PhoneAuthored(author: author, time: time, parts: [Part(head: head, text: trimmed(lines[...]))])
+            }
+            return PhoneAuthored(
+                author: author, time: time,
+                parts: [Part(head: head, text: trimmed(lines[..<split])), Part(head: voiceReading, text: trimmed(lines[(split + 1)...]))])
+        }
+        let text = author.text(whole)
+        let events = thread && author == .bastion ? text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.allSatisfy(\.isWhitespace) } : []
+        return PhoneAuthored(author: author, time: time, parts: [Part(head: nil, text: text)], events: events.count > 1 ? events : [])
+    }
 }
 
 /// A block of the chat with the identity that the list keeps it by.
@@ -647,7 +704,74 @@ enum PhoneVoicesSample {
     static var sheet: VoiceSheetValues {
         VoiceSheetValues(
             music: .more, voiceID: Limits.voiceDefaultID, voiceName: Limits.voiceDefaultName, voices: voices, list: .loaded, ready: true,
-            host: PhoneSample.host.name, failure: nil)
+            host: PhoneSample.host.name, failure: nil, dictation: PhoneDictationSample.setting, dictationList: .loaded)
+    }
+}
+
+/// Card A2803: the mic of a chat in the pictures, and the dictation choices
+/// of the pictures and of the fixture host (CONTRACTS-28.md 1).
+enum PhoneDictationSample {
+    /// The menu of a host with Azure and OpenRouter in its vault.
+    static let choices: [PhoneVoiceChoice] = [
+        PhoneVoiceChoice(
+            id: "azure", label: "Azure Speech", group: "Microsoft Azure", note: "words as you speak, English and French, about $1 an hour"),
+        PhoneVoiceChoice(
+            id: "openrouter:microsoft/mai-transcribe-2", label: "MAI-Transcribe 2", group: "OpenRouter",
+            note: "words when you stop, in about 0.7 s, $0.10 an hour"),
+        PhoneVoiceChoice(
+            id: "openrouter:openai/gpt-transcribe", label: "GPT Transcribe", group: "OpenRouter", note: "words when you stop, in about 1.1 s, $0.27 an hour"),
+        PhoneVoiceChoice(
+            id: "openrouter:mistralai/voxtral-small-transcribe-3-0", label: "Voxtral Small Transcribe 3", group: "OpenRouter",
+            note: "words when you stop, in about 1.2 s, $0.24 an hour"),
+        PhoneVoiceChoice(id: "openrouter:elevenlabs/scribe-v2", label: "Scribe v2", group: "OpenRouter", note: "words when you stop, in about 0.9 s, $0.22 an hour"),
+        PhoneVoiceChoice(
+            id: "openrouter:openai/gpt-4o-mini-transcribe", label: "GPT-4o mini Transcribe", group: "OpenRouter",
+            note: "words when you stop, in about 0.9 s, $0.11 an hour"),
+        PhoneVoiceChoice(
+            id: "openrouter:openai/whisper-large-v3-turbo", label: "Whisper Large v3 Turbo", group: "OpenRouter",
+            note: "words when you stop, in about 1.5 s, $0.05 an hour"),
+    ]
+
+    /// The setting of the pictures: MAI-Transcribe 2.
+    static let setting = PhoneDictationSetting(chosen: choices[1].id, choices: choices)
+
+    /// The voice agent of the fixture host, as `read_voice_agent` gives it:
+    /// only its dictation slot is filled.
+    static func agent(dictation: String) -> BNVoiceAgent {
+        var agent = BNVoiceAgent()
+        agent.dictation = choices.contains { $0.id == dictation } ? dictation : choices[0].id
+        agent.dictationChoices = choices.map { choice in
+            var item = BNVoiceChoice()
+            item.id = choice.id
+            item.label = choice.label
+            item.group = choice.group
+            item.note = choice.note
+            return item
+        }
+        return agent
+    }
+
+    /// What the owner said so far, as the field shows it.
+    static let said = "Keep head to head as the first tie-break, then goal difference"
+    static let whole = said + ". Add a test where three teams end on the same points."
+
+    /// A voice that speaks, pauses and speaks again: the levels of the last
+    /// few seconds, oldest first.
+    static let wave: [Float] = [
+        0.12, 0.1, 0.14, 0.31, 0.52, 0.68, 0.47, 0.36, 0.58, 0.74, 0.55, 0.29, 0.16, 0.12, 0.4, 0.63, 0.79, 0.6, 0.42, 0.57,
+        0.38, 0.24, 0.15, 0.12, 0.11, 0.14, 0.44, 0.69, 0.51, 0.73, 0.84, 0.62, 0.35, 0.49, 0.71, 0.46, 0.27, 0.19, 0.33, 0.61,
+        0.76, 0.5, 0.37, 0.66, 0.54, 0.3,
+    ]
+
+    /// The text of the field and the look of the dictation of `screen`.
+    static func picture(of screen: PhoneScreen) -> (text: String, look: DictationPicture)? {
+        switch screen {
+        case .chatDictating: (said, DictationPicture(phase: .listening, wave: wave, seconds: 12))
+        case .chatTranscribing: (whole, DictationPicture(phase: .finishing, seconds: 16))
+        case .chatDictateError:
+            (said, DictationPicture(phase: .idle, failure: "The connection to the host ended. The words until then are in the text."))
+        default: nil
+        }
     }
 }
 

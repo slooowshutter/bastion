@@ -16,6 +16,8 @@ import { AgentMark, PageFrame, ToolMark } from "../kit";
 import { clockNow, selectAgent, toReal, useClock, useDashboard } from "../state";
 import { useLayout } from "../../notion-layout/store";
 import { NotionAgents } from "../../notion-layout/agents";
+import { BrandMark, ProjectPicker, projectOfWorkspace, useProjects, useScope } from "../../shared/project-tools";
+import { and, toolById as projectToolById } from "./projects.data";
 
 const treeStatus: Record<AgentStatus, TreeAgentStatus> = { running: "running", waiting: "waiting", failed: "failed", done: "done", idle: "done", paused: "stopped", stopped: "stopped" };
 const monitorState: Record<AgentStatus, AgentMonitorState> = { running: "running", waiting: "waiting", failed: "failed", done: "finished", idle: "finished", paused: "paused", stopped: "cancelled" };
@@ -66,8 +68,15 @@ function ClassicAgents() {
         if (!dash.selected && first) selectAgent(first.id);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-    const agent = dash.byId.get(dash.selected ?? "") ?? first;
+    const projects = useProjects();
+    const scope = useScope();
+    // A project shows its own workspaces' agents under Chief, who works across every project.
+    const leads = scope ? dash.leads.filter((item) => projectOfWorkspace(projects, item.workspace)?.id === scope.id) : dash.leads;
+    const family = new Set(["chief", ...leads.flatMap((item) => [item.id, ...subsOf(item.id, dash.agents).map((sub) => sub.id)])]);
+    const picked = dash.byId.get(dash.selected ?? "") ?? first;
+    const agent = picked && family.has(picked.id) ? picked : (leads.find((item) => item.status === "waiting") ?? leads[0] ?? chief);
     if (!chief || !agent) return null;
+    const project = projectOfWorkspace(projects, agent.workspace);
 
     const tree = (item: DashAgent): TreeAgent => ({
         id: item.id,
@@ -81,7 +90,7 @@ function ClassicAgents() {
         cost: item.cost,
         started: item.started,
         ended: item.ended,
-        children: (item.kind === "chief" ? dash.leads : subsOf(item.id, dash.agents)).map(tree),
+        children: (item.kind === "chief" ? leads : subsOf(item.id, dash.agents)).map(tree),
     });
     const select = (id: string) => {
         if (clicked.current) return;
@@ -110,7 +119,7 @@ function ClassicAgents() {
     }));
     // The tools show the agent with the ones that work with it: a workspace's agent and its sub-agents.
     const head = agent.kind === "sub" ? (dash.byId.get(agent.parent ?? "") ?? agent) : agent;
-    const family = agent.kind === "chief" ? [agent] : [head, ...subsOf(head.id, dash.agents)];
+    const teamOf = agent.kind === "chief" ? [agent] : [head, ...subsOf(head.id, dash.agents)];
     const calls = (owner: DashAgent, tool: ToolId) => [...owner.steps.filter((step) => step.tool === tool && step.state !== "waiting").map(callOf), ...(replays[`${owner.id}:${tool}`] ?? [])];
     const replay = (source: ToolCall, input: unknown, tool: string, ownerId: string) => {
         const owner = dash.byId.get(ownerId) ?? agent;
@@ -124,6 +133,12 @@ function ClassicAgents() {
 
     return (
         <PageFrame id="agents">
+            <div className="mb-3 flex items-center gap-3">
+                <p className="min-w-0 flex-1 text-[13px]" style={{ color: "var(--at-soft)" }}>
+                    {scope ? `${leads.length} ${leads.length === 1 ? "workspace" : "workspaces"} of ${scope.name}, under Chief.` : "Every project's workspaces, under Chief."}
+                </p>
+                <ProjectPicker />
+            </div>
             {/* The card of the agent in depth carries the accent, around the tree's own shadow. Written three attributes deep, to hold under the pointer too. */}
             <style>{`.aui-theme.aui-theme .ui-agtc__card[data-card="${agent.id}"][data-card][data-card] { box-shadow: 0 0 0 1.5px var(--at-accent), var(--ui-agtc-shadow); }`}</style>
             <div className="grid items-start gap-4 @[1040px]:grid-cols-[minmax(0,1fr)_548px]">
@@ -167,8 +182,12 @@ function ClassicAgents() {
                             key={`tools-${head.id}`}
                             className="!max-w-none"
                             title="Tools"
-                            tools={tools.map((tool) => ({ id: tool.id, name: tool.name, icon: <ToolMark tool={tool.id} />, description: tool.does }))}
-                            agents={family.map((member) => ({ id: member.id, name: member.name, model: member.model, avatar: <AgentMark agent={member} />, status: mapStatus[member.status], task: member.task, tools: toolsOf(member).map((tool) => ({ id: tool, calls: calls(member, tool) })) }))}
+                            tools={[
+                                ...tools.map((tool) => ({ id: tool.id, name: tool.name, icon: <ToolMark tool={tool.id} />, description: tool.does })),
+                                // The tools of the agent's project: only its own project's Jira, Notion or Slack.
+                                ...(project?.tools ?? []).map((connection) => ({ id: `project:${connection.tool}`, name: projectToolById.get(connection.tool)?.name ?? connection.tool, icon: <BrandMark id={connection.tool} size={14} bare />, description: `${project?.name}'s ${projectToolById.get(connection.tool)?.name}: ${connection.write ? "reads and writes" : "reads"} ${and(connection.sees)}` })),
+                            ]}
+                            agents={teamOf.map((member) => ({ id: member.id, name: member.name, model: member.model, avatar: <AgentMark agent={member} />, status: mapStatus[member.status], task: member.task, tools: [...toolsOf(member).map((tool) => ({ id: tool, calls: calls(member, tool) })), ...(member.kind === "chief" ? [] : (project?.tools ?? []).map((connection) => ({ id: `project:${connection.tool}`, calls: [] })))] }))}
                             agent={agent.id}
                             onAgentChange={selectAgent}
                             formatTime={fmt.clock}

@@ -62,6 +62,7 @@ fn project_row(main: &Path, kind: pb::ProjectKind) -> ProjectRow {
         },
         branch_prefix: String::new(),
         created_ms: 1,
+        chief: false,
     }
 }
 

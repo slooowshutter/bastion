@@ -1,0 +1,5 @@
+{"t":0.107,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"bastion-recorder\",\"title\":\"Bastion recorder\",\"version\":\"0.1\"}}}"}
+{"t":0.204,"step":4,"p":1,"line":"{\"method\":\"initialized\"}"}
+{"t":0.204,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/private/tmp/pw-p5rec/steer-text\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\"}}"}
+{"t":0.36,"step":7,"p":1,"line":"{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a245a0-6c50-7c92-b97f-0433a33c69ea\",\"input\":[{\"type\":\"text\",\"text\":\"Count from 1 to 300, one number on each line, no other text. No tools.\"}],\"effort\":\"low\"}}"}
+{"t":4.075,"step":11,"p":1,"line":"{\"id\":10,\"method\":\"turn/steer\",\"params\":{\"threadId\":\"01a245a0-6c50-7c92-b97f-0433a33c69ea\",\"expectedTurnId\":\"01a245a0-6ce9-7ea0-a8bb-34598603bdaa\",\"input\":[{\"type\":\"text\",\"text\":\"Also reply with the single word: after\"}]}}"}

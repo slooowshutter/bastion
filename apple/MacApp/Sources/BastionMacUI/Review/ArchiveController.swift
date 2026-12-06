@@ -252,7 +252,7 @@ public final class ArchiveController {
                     state = .archived
                 }
                 return ArchivedRow(
-                    id: id, name: workspace.name,
+                    id: id, name: workspace.label,
                     date: ArchivedRow.dateText(archivedMs: workspace.archivedMs, now: now(), timeZone: timeZone, locale: locale), state: state)
             }
     }

@@ -56,12 +56,28 @@ extension Connection {
     /// `promptID` is made here, by the client. The same ID sent again
     /// changes nothing and answers with the state of that prompt
     /// (CONTRACTS-3.md 7.3 rule 1).
-    public func sendPrompt(_ blocks: [BNPromptBlock], to chatID: String, promptID: String = BastionID.make()) async throws -> BNPromptStatus {
+    /// Card A318. `steer`: give it to the turn that runs, when the host can;
+    /// else it waits in the queue as with false (CONTRACTS-3.md 18.4 rule 1).
+    public func sendPrompt(
+        _ blocks: [BNPromptBlock], to chatID: String, promptID: String = BastionID.make(), steer: Bool = false
+    ) async throws -> BNPromptStatus {
         var send = BNSendPrompt()
         send.chatID = chatID
         send.promptID = promptID
         send.blocks = blocks
+        send.steer = steer
         guard case .prompt(let status) = try await result(of: .sendPrompt(send)) else { throw Self.otherKind }
+        return status
+    }
+
+    /// Card A318. Gives an accepted prompt of the queue to the turn that
+    /// runs (CONTRACTS-3.md 18.4 rule 2). `DELIVERED`: it was given;
+    /// `ACCEPTED`: it is on its way (Codex) and still in the queue.
+    public func steerPrompt(_ promptID: String, in chatID: String) async throws -> BNPromptStatus {
+        var steer = BNSteerPrompt()
+        steer.chatID = chatID
+        steer.promptID = promptID
+        guard case .prompt(let status) = try await result(of: .steerPrompt(steer)) else { throw Self.otherKind }
         return status
     }
 

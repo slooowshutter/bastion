@@ -60,6 +60,8 @@ import BastionMacUI
 //                                              memory), at the fixture's moment. Shell → Dashboard, "+" and the command bar open
 //                                              it in the app and in every fixture
 //   BastionApp --fixture --sidebar             the dock window with the Sidebar's sample: stages and lines (part 22, A2205)
+//   BastionApp --fixture --rename-workspace    the dock window with "Rename…" picked on the selected workspace's row: its
+//                                              field over the name, the title selected (CONTRACTS-2.md 6.7)
 //   BastionApp --fixture --home [page]         the dock window with Home on that page (Overview at first), beside the
 //                                              Sidebar (part 22, card A2206). With --screenshot: drawn into the PNG
 //   BastionApp --fixture --env <path>          the dock window with that env file of the sample in front, in its `.env` view
@@ -250,6 +252,7 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     .separator(),
                     commands.item(.newChat),
                     commands.item(.newTerminal),
+                    commands.item(.toggleTerminal),
                     commands.item(.closeTerminal),
                     .separator(),
                     commands.item(.nextUnread),
@@ -547,6 +550,11 @@ MainActor.assumeIsolated {
             if arguments.contains("--get-started") { dock.showGetStartedSample(choice(after: "--get-started")) }
             // Card A955. The Dashboard's tab, in every fixture window; with `--dashboard`, in front and alone.
             dock.attachDashboardSample()
+            // Card A3000. `--chief`: the fixture's Home Mac knows Chief (the sample of `ChiefSamples`), also for the
+            // page "Plans" asked alone (`--dashboard plans`, `--home plans`). Any other fixture window shows a host
+            // that knows no Chief, as before part 30.
+            let plansAsked = [choice(after: "--dashboard"), choice(after: "--home")].contains(DashboardPageID.plans.rawValue)
+            if arguments.contains("--chief") || plansAsked { dock.attachChiefSample() }
             if arguments.contains("--dashboard") {
                 // The window takes the picture's size: SwiftUI draws the tab only inside its window.
                 dock.window?.setContentSize(size)
@@ -554,10 +562,17 @@ MainActor.assumeIsolated {
             }
             // Part 22, card A2205. The Sidebar's sample: card A1711's stages and the lines of each workspace.
             if arguments.contains("--sidebar") { dock.showSidebarSample() }
+            // CONTRACTS-2.md 6.7. "Rename…" of the selected workspace's row, its field open.
+            if arguments.contains("--rename-workspace") { dock.showRenameSample() }
             if arguments.contains("--home") {
                 // Part 22, card A2206. Home on that page (Overview at first), beside the Sidebar.
                 dock.window?.setContentSize(size)
                 dock.showHomeSample(choice(after: "--home"))
+            }
+            // Card A3000. `--chief` alone: Chief's place in front (card A3001 builds it).
+            if arguments.contains("--chief"), !arguments.contains("--dashboard"), !arguments.contains("--home") {
+                dock.window?.setContentSize(size)
+                dock.showChiefSample()
             }
             // Card A962. The tour on the sample: from `--tour`, from "Start the tour" of the sample's tab "Get started",
             // and from the Dev menu. Its layouts are never saved.

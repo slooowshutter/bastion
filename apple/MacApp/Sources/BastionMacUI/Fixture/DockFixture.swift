@@ -64,8 +64,12 @@ extension Fixture {
         // Made after the window, whose theme is then in front: the views of
         // the work, the chat and the review take its colors from the start.
         let workHosts = chips.map { WorkHost(chip: $0, work: $0.id == workHostID ? sample : WorkState()) }
+        // Card A3000. Chief's sample on Home Mac, off until `attachChiefSample` (`--chief`): the work, the chats
+        // and through the work the Dashboard read their hosts through it.
+        let chief = ChiefFixture(hostID: workHostID, work: sample)
+        window.chiefSample = chief
         let work = WorkController(shell: workShell)
-        work.hosts = { workHosts }
+        work.hosts = { chief.hosts(workHosts) }
         work.notice = { text in NSLog("Bastion: %@", text) }
         window.work = work
         window.workShell = workShell
@@ -79,7 +83,7 @@ extension Fixture {
         let chat = dockChat(
             on: chatHost,
             hosts: {
-                workHosts.map { host in
+                chief.hosts(workHosts).map { host in
                     guard host.chip.id == workHostID else { return host }
                     var work = host.work
                     work.chats += made.chats
@@ -91,6 +95,11 @@ extension Fixture {
         window.dock.plusSource = plusSource(
             style: style, chips: chips, hostNames: hosts, made: made, dock: window.dock, chat: chat, chatHost: chatHost)
         chatHost.join(window.dock, chat: chat)
+        // Card A3000. A command changed Chief's sample: the list of workspaces and the chats are drawn again.
+        chief.onChange = { [weak work, weak chat] in
+            work?.render()
+            chat?.changed()
+        }
         let review = dockReview(on: reviewHost, hosts: workHosts, selection: selection, chat: chat, work: work)
         review.showWorkspaces = { [weak dock = window.dock] in dock?.change { $0.add(DockWorkShell.panelID) } }
         reviewHost.home = { [weak chatHost] in chatHost?.home }
@@ -120,6 +129,8 @@ extension Fixture {
         window.showA1704bSamples(CommandLine.arguments)
         // Card A1711: `--stage [state]`, from its own file.
         window.showA1711Samples(CommandLine.arguments)
+        // Card A318: `--steer [state]`, from its own file.
+        window.showSteerSample(arguments: CommandLine.arguments)
         return window
     }
 

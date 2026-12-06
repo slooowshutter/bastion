@@ -201,7 +201,7 @@ impl EngineWorld {
         let created = match self
             .run(Body::CreateWorkspace(pb::CreateWorkspace {
                 project_id: project_id.to_string(),
-                start: None,
+                ..Default::default()
             }))
             .await
         {

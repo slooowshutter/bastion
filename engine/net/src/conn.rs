@@ -384,11 +384,29 @@ async fn run<R: CarrierRx>(
             "the client has another build"
         );
     }
-    tracing::info!(peer, device = device_id, session = hello.session_id, version, "connection ready");
+    // CONTRACTS-30.md 4.3: a caller of the local socket names the process at
+    // its other end. One with none would look like a caller that the engine
+    // makes itself, which the tool hub trusts: it is not served.
+    let peer_pid = match via {
+        Via::Local => match rx.peer() {
+            Some(peer) => Some(peer),
+            None => return Ok("the process at the other end of the local socket is not known"),
+        },
+        Via::Tailnet => None,
+    };
+    tracing::info!(
+        peer,
+        device = device_id,
+        session = hello.session_id,
+        version,
+        ?peer_pid,
+        "connection ready"
+    );
     let caller = Caller {
         device_id,
         local: via == Via::Local,
         connection: NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed),
+        peer_pid,
     };
     // The command loop ends at once when it is gone, and then nothing waits.
     let _ = caller_tx.send((caller.clone(), version));
@@ -614,6 +632,16 @@ async fn subscribe_to(
             session: None,
             talk: None,
         },
+        StreamName::Phone => {
+            if version < 2 {
+                return send(outbox, refuse(EngineError::invalid("This command needs protocol 2."))).await;
+            }
+            Subscription {
+                task: tokio::spawn(phone_stream(host.registry.clone(), caller.clone(), handle, outbox.clone())),
+                session: None,
+                talk: None,
+            }
+        }
         StreamName::Git(id) => Subscription {
             task: tokio::spawn(git_stream(host.registry.clone(), id, handle, version, outbox.clone())),
             session: None,
@@ -663,8 +691,9 @@ async fn subscribe_to(
             }
         }
         // Part 11 (CONTRACTS-11.md 3.1): one part of a talk, from an app
-        // device on protocol 2. The upper engine runs it.
-        StreamName::Talk(talk_id) => {
+        // device on protocol 2. The upper engine runs it. Part 28: a
+        // dictation is the same to the connection.
+        StreamName::Talk(_) | StreamName::Dictate(_) => {
             // An agent on the host can speak as `cli` (CONTRACTS-10.md 2.2).
             if caller.device_id == CLI_DEVICE_ID {
                 return send(outbox, refuse(EngineError::new(ErrorCode::FailedPrecondition, "Use the app."))).await;
@@ -677,14 +706,21 @@ async fn subscribe_to(
             };
             let (mic, heard) = mpsc::channel(limits::TALK_AUDIO_QUEUE);
             let (let_go, letting_go) = oneshot::channel();
-            let events = upper.talk(
-                caller,
-                talk_id,
-                TalkInput {
-                    mic: heard,
-                    let_go: letting_go,
-                },
-            );
+            let input = TalkInput {
+                mic: heard,
+                let_go: letting_go,
+            };
+            let events = match stream {
+                StreamName::Dictate(id) => upper.dictate(caller, id, input),
+                StreamName::Talk(talk_id) => upper.talk(caller, talk_id, input),
+                _ => {
+                    return send(
+                        outbox,
+                        refuse(EngineError::internal("a stream of a talk", "another stream came here")),
+                    )
+                    .await;
+                }
+            };
             Subscription {
                 task: tokio::spawn(talk_stream(events, host.registry.epoch(), handle, outbox.clone())),
                 session: None,
@@ -856,6 +892,57 @@ async fn device_stream(registry: Registry, caller: Caller, handle: u16, outbox: 
                 event: Some(event),
             };
             if send(&outbox, FromHost::DeviceEvent(event)).await.is_err() {
+                return;
+            }
+        }
+        again = true;
+    }
+}
+
+/// The `phone` stream of one paired phone (CONTRACTS-26.md section 4).
+async fn phone_stream(registry: Registry, caller: Caller, handle: u16, outbox: Outbox) {
+    let handle = u32::from(handle);
+    let ended = |error: EngineError| {
+        FromHost::StreamError(pb::StreamError {
+            handle,
+            error: Some(error.to_pb()),
+            ended: true,
+        })
+    };
+    let mut again = false;
+    loop {
+        let watched = match registry.upper() {
+            Some(upper) => upper.watch_phone(&caller).await,
+            None => Err(EngineError::new(ErrorCode::FailedPrecondition, "no phone stream on this engine")),
+        };
+        let mut subscription = match watched {
+            Ok(subscription) => subscription,
+            Err(error) if again && error.code == ErrorCode::FailedPrecondition => {
+                tracing::info!(%error, "a phone stream ends: Phone Bridge is off");
+                let off = EngineError::new(ErrorCode::FailedPrecondition, "Phone Bridge is off for this phone.");
+                let _ = send(&outbox, ended(off)).await;
+                return;
+            }
+            Err(error) => {
+                let _ = send(&outbox, ended(error)).await;
+                return;
+            }
+        };
+        let reset = pb::ResumeReset {
+            handle,
+            epoch: registry.epoch(),
+            reason: pb::ResetReason::SnapshotOnly as i32,
+            state: Some(pb::resume_reset::State::Phone(subscription.reset)),
+        };
+        if send(&outbox, FromHost::ResumeReset(reset)).await.is_err() {
+            return;
+        }
+        while let Some(event) = subscription.events.recv().await {
+            let event = pb::PhoneEvent {
+                handle,
+                event: Some(event),
+            };
+            if send(&outbox, FromHost::PhoneEvent(event)).await.is_err() {
                 return;
             }
         }

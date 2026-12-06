@@ -85,6 +85,26 @@ pub(crate) struct CodexState {
     nested: Option<NestedRepos>,
 }
 
+impl CodexState {
+    /// The answer to the `turn/start` of the open turn came: a steer can
+    /// name the native turn (CONTRACTS-3.md 18.3).
+    pub(super) fn turn_known(&self) -> bool {
+        self.run.as_ref().is_some_and(|conversation| !conversation.native_turn.is_empty())
+    }
+
+    /// A `turn/steer` waits for its answer (18.6 rule 2).
+    pub(super) fn steering(&self) -> bool {
+        self.run.as_ref().is_some_and(|conversation| !conversation.steering.is_empty())
+    }
+
+    /// A `turn/steer` of this prompt waits for its answer (18.4 rule 4).
+    pub(crate) fn in_flight(&self, prompt_id: &str) -> bool {
+        self.run
+            .as_ref()
+            .is_some_and(|conversation| conversation.steering.values().any(|steered| steered == prompt_id))
+    }
+}
+
 /// The conversation of one process: what the engine asked and what the
 /// agent said that the session manager needs.
 struct Conversation {
@@ -106,6 +126,9 @@ struct Conversation {
     native_turn: String,
     /// `interrupt_chat` came before that answer (5.4).
     interrupt_pending: bool,
+    /// The `turn/steer` requests with no answer yet, by `rpc::id_text` of
+    /// their `id`: the prompt of each, in flight (CONTRACTS-3.md 18.5 rule 2).
+    steering: HashMap<String, String>,
     /// The project's own config was allowed for this process (5.10): a
     /// server that starts is a warning, not a stop (5.8).
     allowed_config: bool,
@@ -128,6 +151,18 @@ struct Conversation {
 pub(crate) struct CodexPrep {
     program: Program,
     bastion_off: Vec<String>,
+}
+
+/// The `input` of `turn/start` and `turn/steer` from `codex_parts`.
+fn codex_input(parts: &[(Option<String>, String)]) -> Vec<Input<'_>> {
+    parts
+        .iter()
+        .map(|(absolute, text)| match absolute {
+            None => Input::Text(text),
+            Some(absolute) if !absolute.is_empty() => Input::Picture { absolute, relative: text },
+            Some(_) => Input::File { relative: text },
+        })
+        .collect()
 }
 
 /// Why a handshake failed (5.2).
@@ -375,13 +410,18 @@ impl Engine {
                 "retry",
             ),
         })?;
-        let args = with_profile(args, &profile).ok_or_else(|| {
+        let mut args = with_profile(args, &profile).ok_or_else(|| {
             tracing::error!(chat = %chat.chat_id, "the sandbox flags are not where the wire wrote them");
             Failed::new(
                 "The agent did not start: its command line could not be made. The log of the engine has the cause.",
                 "retry",
             )
         })?;
+        // CONTRACTS-30.md 4.3: a thread reads nothing of its folder. Its
+        // flags go before `app-server`, as flags of `codex` itself.
+        if let Some(thread) = self.thread_spec(&project, Some(bastion_agent::tools::Family::Codex)) {
+            args.splice(rest.len()..rest.len(), thread.args);
+        }
         let login = self.login_of(&project.organization_id).map_err(Failed::retry)?;
         let place = workspace_env(self.paths(), &project, &workspace, &login);
         let env = chat_env(&engine_env(), agent, &self.inner.options.home, account, &place, &[]);
@@ -435,6 +475,7 @@ impl Engine {
             thread_id: String::new(),
             native_turn: String::new(),
             interrupt_pending: false,
+            steering: HashMap::new(),
             allowed_config: allowed,
             warned: HashSet::new(),
             server_stopped: false,
@@ -591,6 +632,7 @@ impl Engine {
                     tracing::warn!(%error, chat = %chat.chat_id, "the interrupt of a Codex turn could not be written");
                 }
             }
+            ("turn/steer", answer) => self.codex_steer_answered(chat, st, id, answer).await,
             // An error answer to `turn/start` ends the turn in the decoder
             // (6.3); an interrupt that waited for it has nothing to stop.
             ("turn/start", Err(_)) => {
@@ -610,7 +652,8 @@ impl Engine {
         let folder = workspace_folder(self.paths(), &project, &workspace);
         Ok((
             folder.to_string_lossy().into_owned(),
-            super::start_instruction(&project, &workspace),
+            // CONTRACTS-30.md 4.3 rule 1: Chief's prompt for a thread.
+            self.instruction_of(&project, &workspace, Some(bastion_agent::tools::Family::Codex)),
         ))
     }
 
@@ -821,11 +864,94 @@ impl Engine {
     /// set.
     pub(super) async fn codex_prompt(&self, chat: &Arc<Chat>, st: &mut State, blocks: &[pb::PromptBlock]) -> Result<(), EngineError> {
         st.codex.nested = self.nested_start(chat).await;
+        let parts = self.codex_parts(chat, blocks)?;
+        let input = codex_input(&parts);
+        let conversation = st
+            .codex
+            .run
+            .as_ref()
+            .ok_or_else(|| EngineError::internal("the Codex conversation", "it has no process"))?;
+        let (generation, thread) = (conversation.generation, conversation.thread_id.clone());
+        let (model, effort) = (st.row.model.clone(), st.row.effort.clone());
+        let id = self
+            .codex_send(chat, st, "turn/start", |id| wire::turn_start(id, &thread, &input, &model, &effort))
+            .await?;
+        // A model set back to empty later stops this process (5.6).
+        if let Some(run) = st.run.as_mut() {
+            run.model = model;
+        }
+        self.codex_request_timer(chat, generation, id);
+        Ok(())
+    }
+
+    /// `turn/steer` of an accepted prompt into the open turn
+    /// (CONTRACTS-3.md 18.5 rule 2). The prompt stays in the queue, in
+    /// flight, until the answer (`codex_steer_answered`).
+    pub(super) async fn codex_steer(
+        &self,
+        chat: &Arc<Chat>,
+        st: &mut State,
+        prompt_id: &str,
+        blocks: &[pb::PromptBlock],
+    ) -> Result<(), EngineError> {
+        let parts = self.codex_parts(chat, blocks)?;
+        let input = codex_input(&parts);
+        let conversation = st
+            .codex
+            .run
+            .as_ref()
+            .ok_or_else(|| EngineError::internal("the Codex conversation", "it has no process"))?;
+        let (generation, thread, turn) = (
+            conversation.generation,
+            conversation.thread_id.clone(),
+            conversation.native_turn.clone(),
+        );
+        let id = self
+            .codex_send(chat, st, "turn/steer", |id| wire::turn_steer(id, &thread, &turn, &input))
+            .await?;
+        if let Some(conversation) = st.codex.run.as_mut() {
+            conversation.steering.insert(id.to_string(), prompt_id.to_string());
+        }
+        self.codex_request_timer(chat, generation, id);
+        Ok(())
+    }
+
+    /// The answer to a `turn/steer` (18.5 rule 2): a result steers the
+    /// prompt (the note, the row, out of the queue); an error leaves it in
+    /// the queue, with the cause in the log. Either way, what waited for it
+    /// goes on (18.6 rule 2).
+    async fn codex_steer_answered(&self, chat: &Arc<Chat>, st: &mut State, id: &str, answer: Result<Value, String>) {
+        let Some(prompt_id) = st.codex.run.as_mut().and_then(|conversation| conversation.steering.remove(id)) else {
+            return;
+        };
+        let row = st
+            .queue
+            .iter()
+            .find(|queued| queued.row.prompt_id == prompt_id)
+            .map(|queued| queued.row.clone());
+        match (answer, row) {
+            (Ok(_), Some(row)) => {
+                let steered = tokio::task::block_in_place(|| self.prompt_blocks(chat, &row))
+                    .and_then(|blocks| self.steered(chat, st, &prompt_id, &blocks));
+                if let Err(error) = steered {
+                    tracing::error!(%error, chat = %chat.chat_id, "a prompt that Codex took could not be noted");
+                }
+            }
+            (Ok(_), None) => {}
+            (Err(message), _) => {
+                tracing::info!(chat = %chat.chat_id, %message, "Codex did not take a steered prompt: it waits in the queue");
+            }
+        }
+        self.steer_released(chat, st).await;
+    }
+
+    /// The parts of the `input` of `turn/start` and `turn/steer` (5.3),
+    /// owned: `Input` borrows them. A picture is a path, never its bytes.
+    fn codex_parts(&self, chat: &Chat, blocks: &[pb::PromptBlock]) -> Result<Vec<(Option<String>, String)>, EngineError> {
         let workspace = self.workspace(&chat.workspace_id)?;
         let project = self.project(&workspace.project_id)?;
         let folder = workspace_folder(self.paths(), &project, &workspace);
-        // Owned first: `Input` borrows. A picture is a path, never its bytes.
-        let parts: Vec<(Option<String>, String)> = tokio::task::block_in_place(|| {
+        Ok(tokio::task::block_in_place(|| {
             blocks
                 .iter()
                 .filter_map(|block| match &block.block {
@@ -844,31 +970,7 @@ impl Engine {
                     None => None,
                 })
                 .collect()
-        });
-        let input: Vec<Input<'_>> = parts
-            .iter()
-            .map(|(absolute, text)| match absolute {
-                None => Input::Text(text),
-                Some(absolute) if !absolute.is_empty() => Input::Picture { absolute, relative: text },
-                Some(_) => Input::File { relative: text },
-            })
-            .collect();
-        let conversation = st
-            .codex
-            .run
-            .as_ref()
-            .ok_or_else(|| EngineError::internal("the Codex conversation", "it has no process"))?;
-        let (generation, thread) = (conversation.generation, conversation.thread_id.clone());
-        let (model, effort) = (st.row.model.clone(), st.row.effort.clone());
-        let id = self
-            .codex_send(chat, st, "turn/start", |id| wire::turn_start(id, &thread, &input, &model, &effort))
-            .await?;
-        // A model set back to empty later stops this process (5.6).
-        if let Some(run) = st.run.as_mut() {
-            run.model = model;
-        }
-        self.codex_request_timer(chat, generation, id);
-        Ok(())
+        }))
     }
 
     /// `interrupt_chat` with a turn that runs (5.4): `turn/interrupt` with
@@ -1023,6 +1125,14 @@ impl Engine {
             kept.insert(key, (Instant::now(), models.clone(), cut));
         }
         Ok((models, cut))
+    }
+
+    /// Names of the owner's configured Codex MCP servers via `config/read`.
+    pub(crate) async fn codex_mcp_names(&self, agent: &pb::Agent, account: &str) -> Vec<String> {
+        match self.side_ask(agent, account, Ask::McpNames).await {
+            Ok(result) => codex_side::parse_mcp_names(&result).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// One ask of a side process (5.9) for an entry and an account: one

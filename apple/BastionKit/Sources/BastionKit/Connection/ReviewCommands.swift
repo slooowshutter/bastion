@@ -204,6 +204,45 @@ extension Connection {
         }
     }
 
+    /// `merge_pull_request` (CONTRACTS-6.md 5.7.1, card A28d): GitHub merges
+    /// the open pull request of the workspace's branch, only on the owner's
+    /// click. The answer is the pull request read back after the merge:
+    /// `merged`, or still `open` when a merge queue took it. A refusal of
+    /// the host (a draft, conflicts, a check that failed or runs, a commit
+    /// that is not pushed) is a `CommandError` with its fixed text.
+    @discardableResult
+    public func mergePullRequest(workspaceID: String, method: BNMergeMethod) async throws -> BNPullRequest {
+        var merge = BNMergePullRequest()
+        merge.workspaceID = workspaceID
+        merge.method = method
+        guard case .pullRequest(let pullRequest) = try await result(of: .mergePullRequest(merge)) else { throw Self.otherKind }
+        return pullRequest
+    }
+
+    /// `read_pull_request` (5.7.2): the body, comments, reviews and checks
+    /// of the pull request of the workspace's branch. Reads only. An answer
+    /// with no `pullRequest`: the branch has none.
+    public func readPullRequest(workspaceID: String) async throws -> BNPullRequestDetails {
+        var read = BNReadPullRequest()
+        read.workspaceID = workspaceID
+        guard case .pullRequestDetails(let details) = try await result(of: .readPullRequest(read)) else { throw Self.otherKind }
+        return details
+    }
+
+    /// `refresh_pull_request` (5.7.3): asks GitHub now, for an app that comes
+    /// to the front, and not at the next round of the `git:` stream, which
+    /// shows the answer too. `nil`: the branch has no pull request.
+    @discardableResult
+    public func refreshPullRequest(workspaceID: String) async throws -> BNPullRequest? {
+        var refresh = BNRefreshPullRequest()
+        refresh.workspaceID = workspaceID
+        switch try await result(of: .refreshPullRequest(refresh)) {
+        case .pullRequest(let pullRequest): return pullRequest
+        case .done: return nil
+        default: throw Self.otherKind
+        }
+    }
+
     public func usageQuery(fromMs: UInt64, toMs: UInt64, groupBy: [UsageKeyName], utcOffsetMinutes: Int) async throws -> BNUsageReport {
         var query = BNUsageQuery()
         query.fromMs = fromMs

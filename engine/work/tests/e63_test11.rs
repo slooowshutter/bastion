@@ -125,6 +125,19 @@ fn e63_schema_every_method_and_param_key_of_wire_is_in_the_schema() {
             "low",
         ),
         wire::turn_interrupt(4, "t", "turn"),
+        // CONTRACTS-3.md 18.5 rule 2: the `input` of `turn/start`.
+        wire::turn_steer(
+            8,
+            "t",
+            "turn",
+            &[
+                Input::Text("hi"),
+                Input::Picture {
+                    absolute: "/w/a.png",
+                    relative: ".context/a.png",
+                },
+            ],
+        ),
         wire::config_read(5),
         wire::rate_limits_read(6),
         wire::model_list(7, None),
@@ -166,7 +179,7 @@ fn e63_schema_every_method_and_param_key_of_wire_is_in_the_schema() {
     // No method that this test does not build: a new one in `wire.rs`
     // must come here, or it would go to the agent unchecked.
     assert_eq!(written, methods_in_source(), "the methods that wire.rs writes");
-    assert_eq!(written.len(), 9);
+    assert_eq!(written.len(), 10);
 }
 
 /// The checker itself: a key that the schema does not have is found, at

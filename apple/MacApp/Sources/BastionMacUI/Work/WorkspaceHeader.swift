@@ -6,10 +6,10 @@ import BastionKit
 // section 20 (option A: a chip in the header says where the code runs).
 
 public enum WorkspaceHeader {
-    /// The title of the window: the name of the workspace, or "New
-    /// workspace" while it has none.
+    /// The title of the window: `BNWorkspace.label`, its title, else its
+    /// city name, else "New workspace".
     public static func title(_ workspace: BNWorkspace) -> String {
-        workspace.name.isEmpty ? "New workspace" : workspace.name
+        workspace.label
     }
 
     /// The line beside the title: the name of the project, then the branch
@@ -37,6 +37,12 @@ public enum WorkspaceHeader {
         model.title = title(workspace)
         model.subtitle = subtitle(workspace, project: project)
         model.headerHostID = hostID
+        // Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 2): Chief's workspace is "Chief", with no project, branch or
+        // port beside it; the title bar adds the mark and the host (`DockRootView.chiefHost`).
+        if project?.chief == true {
+            model.title = ChiefText.title
+            model.subtitle = ""
+        }
         return model
     }
 

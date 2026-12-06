@@ -7,6 +7,8 @@ import BastionKit
 // forward and on pull to refresh, the list the host has, then a sync of X,
 // then the list again when new posts came; the asks; the pictures of the
 // posts, from the host when it downloaded them, else from X's address.
+// Card A1805 (CONTRACTS-18.md 11): the owner's marks of a post, read and a
+// category, and the two filters of the host that follow them.
 
 /// Why a picture or a video of a post cannot be read.
 enum XMediaError: Error, Equatable, CustomStringConvertible {
@@ -67,6 +69,16 @@ final class XStore {
     private(set) var asksList: IdeasListState = .notLoaded
     /// Grows each time a link asks for the Asks page.
     private(set) var asksRequest = 0
+    /// Card A1805: every category in use on the host, by name, as the last
+    /// answer gave them.
+    private(set) var categories: [PhoneXCategory] = []
+    /// The posts of the host not read, whatever the filters.
+    private(set) var unread = 0
+    /// What the host filters the list by: every page is asked with it.
+    private(set) var filter = XPostFilter()
+    /// Why the last mark of a post did not hold, by post: until its next mark
+    /// or the next read of the list.
+    private(set) var markFailures: [String: String] = [:]
     /// The pictures of the posts: authors, photos and the stills of videos.
     @ObservationIgnored private(set) var pictures = IdeaPhotoCache(bytes: { _ in throw XMediaError.unknown })
 
@@ -83,6 +95,24 @@ final class XStore {
     @ObservationIgnored private let videos: URL
     /// The reads of videos on their way: one for each key.
     @ObservationIgnored private var videoReads: [String: Task<URL, any Error>] = [:]
+    /// In-flight marks of a post, tracked per mark kind so overlapping marks
+    /// never overwrite a newer mark, drop a failure on the other kind, or roll
+    /// back to an unconfirmed optimistic value.
+    private struct MarkFlight {
+        var readTurn = 0
+        var categoryTurn = 0
+        var readInFlight = 0
+        var categoryInFlight = 0
+        var confirmedReadMs: Int64?
+        var confirmedCategory: String?
+        var appliedReadTurn = 0
+        var appliedCategoryTurn = 0
+    }
+    @ObservationIgnored private var markFlights: [String: MarkFlight] = [:]
+    /// Monotonic mark counters so out-of-order mark replies never overwrite
+    /// newer host counts.
+    @ObservationIgnored private var hostMarkTurn = 0
+    @ObservationIgnored private var appliedHostMark = 0
 
     /// `fetch` reads an address of X (`XStore.download`); `defaults` keeps
     /// the project and the agent of the last Build it; `videos` holds the
@@ -126,7 +156,9 @@ final class XStore {
     }
 
     /// The newest posts of the host (`list_x_posts` from the top), with the
-    /// folders and the account. While the host is not ready, the last list stays.
+    /// folders and the account. While the host is not ready, the last list
+    /// stays. Card A1805: with the filters; when they change on the way, the
+    /// answer is dropped and the list is read again with them.
     func refreshPosts() async {
         guard !listing else { return }
         guard host.isReady() else {
@@ -136,25 +168,55 @@ final class XStore {
         listing = true
         defer { listing = false }
         if list != .loaded { list = .loading }
-        do {
-            let result = try await host.run(.listXPosts(BNListXPosts()))
-            switch result.result {
-            case .xPosts(let page)?:
-                olderHost = false
-                take(page, after: nil)
-                list = .loaded
-            case .error(let error)?:
-                ideasLog.error("list_x_posts failed: \(error.message, privacy: .public)")
-                olderHost = IdeasStore.isOlderHost(error)
-                list = .failed(error.message)
-            default:
-                ideasLog.error("list_x_posts got another result")
-                list = .failed(IdeasError.unexpected.description)
+        while true {
+            let asked = filter
+            do {
+                let result = try await host.run(.listXPosts(listCommand(before: 0, asked)))
+                if asked != filter { continue }
+                switch result.result {
+                case .xPosts(let page)?:
+                    olderHost = false
+                    take(page, after: nil)
+                    markFailures = [:]
+                    list = .loaded
+                case .error(let error)?:
+                    ideasLog.error("list_x_posts failed: \(error.message, privacy: .public)")
+                    olderHost = IdeasStore.isOlderHost(error)
+                    list = .failed(error.message)
+                default:
+                    ideasLog.error("list_x_posts got another result")
+                    list = .failed(IdeasError.unexpected.description)
+                }
+            } catch {
+                if asked != filter, host.isReady() { continue }
+                ideasLog.error("list_x_posts failed: \(String(describing: error), privacy: .public)")
+                list = .failed(IdeasStore.reason(error, host: host.name()))
             }
-        } catch {
-            ideasLog.error("list_x_posts failed: \(String(describing: error), privacy: .public)")
-            list = .failed(IdeasStore.reason(error, host: host.name()))
+            return
         }
+    }
+
+    /// Card A1805 (CONTRACTS-18.md 11.2): the list read again with `next`,
+    /// from the top. The posts of the other filters go at once.
+    func setFilter(_ next: XPostFilter) async {
+        guard next != filter else { return }
+        filter = next
+        posts = []
+        more = false
+        moreFailure = nil
+        cursor = 0
+        markFailures = [:]
+        list = .loading
+        await refreshPosts()
+    }
+
+    /// `list_x_posts` below `seq` (0: from the top) with `filter`.
+    private func listCommand(before seq: Int64, _ filter: XPostFilter) -> BNListXPosts {
+        var command = BNListXPosts()
+        command.beforeSeq = seq
+        command.category = filter.category
+        command.unread = filter.unread
+        return command
     }
 
     /// The next page of older posts, once the end of the list shows. A page
@@ -166,10 +228,13 @@ final class XStore {
         defer { loadingMore = false }
         while more {
             let before = posts.count
-            var command = BNListXPosts()
-            command.beforeSeq = cursor
+            let asked = filter
+            let command = listCommand(before: cursor, asked)
             do {
                 let result = try await host.run(.listXPosts(command))
+                // The list was read again with other filters: this page is of
+                // none, and the next one is of the new list, if it holds more.
+                guard asked == filter else { continue }
                 switch result.result {
                 case .xPosts(let page)?:
                     take(page, after: cursor)
@@ -183,6 +248,7 @@ final class XStore {
                     return
                 }
             } catch {
+                if asked != filter { continue }
                 moreFailure = IdeasStore.reason(error, host: host.name())
                 return
             }
@@ -201,8 +267,9 @@ final class XStore {
         // The cursor follows the host's page, not what of it reads.
         let end = page.posts.last?.seq
         if seq == nil {
-            // Posts are never changed on the host (4.1): the older ones read before still hold.
-            let kept = page.more ? posts.filter { $0.seq < (end ?? .max) } : []
+            // Posts are never changed on the host (4.1): the older ones read before still hold,
+            // except those whose marks took them out of the filter (11.5).
+            let kept = page.more ? posts.filter { $0.seq < (end ?? .max) && filter.keeps($0) } : []
             posts = read + kept
             if kept.isEmpty {
                 more = page.more && end != nil
@@ -215,7 +282,15 @@ final class XStore {
             more = page.more && end != nil
             cursor = end ?? cursor
         }
+        takeCounts(page)
+    }
+
+    /// The folders, the categories, the count of unread posts and the
+    /// account of an answer: of a list or of a mark.
+    private func takeCounts(_ page: BNXPosts) {
         folders = page.folders.map { PhoneXFolder(id: $0.folderID, name: $0.name, count: Int($0.count)) }
+        categories = page.categories.map { PhoneXCategory(name: $0.name, count: Int($0.count), unread: Int($0.unread)) }
+        unread = Int(page.unread)
         if page.hasAccount { account = page.account }
     }
 
@@ -251,6 +326,152 @@ final class XStore {
             // Stopped: the note of the list says that the host is not connected.
             ideasLog.notice("sync_x waits: \(String(describing: error), privacy: .public)")
         }
+    }
+
+    // MARK: Read and categories (11.3)
+
+    /// Marks a post read or not, or files it in a category: on the list at
+    /// once, then on the host. The answer gives the post as the host keeps
+    /// it, its categories and its count of unread posts; a refusal puts the
+    /// mark back and says why under the post. A post that leaves the filters
+    /// by its mark stays in the list until the list is read again.
+    func mark(_ postID: String, _ asked: XMark) async {
+        guard let before = post(postID) else { return }
+        var mark = asked
+        if case .category(let name) = asked {
+            let name = XCategoryName.trimmed(name)
+            if let problem = XCategoryName.problem(name) {
+                markFailures[postID] = XMarkWords.failed(asked, reason: problem)
+                return
+            }
+            // A category in use, its case ignored, keeps its spelling, as on the host.
+            mark = .category(categories.first { XCategoryName.same($0.name, name) }?.name ?? name)
+        }
+        guard host.isReady() else {
+            markFailures[postID] = XMarkWords.failed(mark, reason: IdeasError.notConnected(host: host.name()).description)
+            return
+        }
+        var flight = markFlights[postID] ?? MarkFlight()
+        let isRead: Bool
+        let fieldTurn: Int
+        switch mark {
+        case .read:
+            isRead = true
+            flight.readTurn += 1
+            flight.readInFlight += 1
+            if flight.confirmedReadMs == nil { flight.confirmedReadMs = before.readMs }
+            fieldTurn = flight.readTurn
+        case .category:
+            isRead = false
+            flight.categoryTurn += 1
+            flight.categoryInFlight += 1
+            if flight.confirmedCategory == nil { flight.confirmedCategory = before.category }
+            fieldTurn = flight.categoryTurn
+        }
+        markFlights[postID] = flight
+        hostMarkTurn += 1
+        let hostTurn = hostMarkTurn
+        markFailures[postID] = nil
+        replace(postID) { $0.applying(mark, nowMs: PhoneIdea.milliseconds(Date())) }
+        var command = BNMarkXPost()
+        command.postID = postID
+        command.mark = mark
+        let reason: String
+        do {
+            let result = try await host.run(.markXPost(command))
+            switch result.result {
+            case .xPosts(let answer)?:
+                var flight = markFlights[postID] ?? MarkFlight()
+                let isLatest = finish(&flight, isRead: isRead, fieldTurn: fieldTurn)
+                let isNewestReply = hostTurn > appliedHostMark
+                if isNewestReply {
+                    appliedHostMark = hostTurn
+                    takeCounts(answer)
+                }
+                if let now = answer.posts.first(where: { $0.postID == postID }) {
+                    if isRead {
+                        if fieldTurn > flight.appliedReadTurn {
+                            flight.appliedReadTurn = fieldTurn
+                            flight.confirmedReadMs = flight.readInFlight > 0 ? now.readMs : nil
+                        } else if flight.readInFlight == 0 {
+                            flight.confirmedReadMs = nil
+                        }
+                    } else {
+                        if fieldTurn > flight.appliedCategoryTurn {
+                            flight.appliedCategoryTurn = fieldTurn
+                            flight.confirmedCategory = flight.categoryInFlight > 0 ? now.category : nil
+                        } else if flight.categoryInFlight == 0 {
+                            flight.confirmedCategory = nil
+                        }
+                    }
+                    if isLatest {
+                        replace(postID) { existing in
+                            let keptRead = isRead ? now.readMs : ((flight.readInFlight > 0 || !isNewestReply) ? existing.readMs : now.readMs)
+                            let keptCategory = isRead ? ((flight.categoryInFlight > 0 || !isNewestReply) ? existing.category : now.category) : now.category
+                            var updated = existing.taking(now)
+                            updated.readMs = keptRead
+                            updated.category = keptCategory
+                            return updated
+                        }
+                    }
+                } else {
+                    if isRead, flight.readInFlight == 0 { flight.confirmedReadMs = nil }
+                    if !isRead, flight.categoryInFlight == 0 { flight.confirmedCategory = nil }
+                }
+                markFlights[postID] = (flight.readInFlight == 0 && flight.categoryInFlight == 0) ? nil : flight
+                return
+            case .error(let error)?:
+                ideasLog.error("mark_x_post \(postID, privacy: .public) refused: \(error.message, privacy: .public)")
+                reason = IdeasStore.isOlderHost(error) ? XMarkWords.olderHost : error.message
+            default:
+                ideasLog.error("mark_x_post \(postID, privacy: .public) got another result")
+                reason = IdeasError.unexpected.description
+            }
+        } catch {
+            ideasLog.error("mark_x_post \(postID, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            reason = IdeasStore.reason(error, host: host.name())
+        }
+        var done = markFlights[postID] ?? MarkFlight()
+        let isLatest = finish(&done, isRead: isRead, fieldTurn: fieldTurn)
+        if isLatest {
+            if isRead {
+                let saved = done.confirmedReadMs ?? before.readMs
+                done.confirmedReadMs = nil
+                replace(postID) { post in
+                    var back = post
+                    back.readMs = saved
+                    return back
+                }
+            } else {
+                let saved = done.confirmedCategory ?? before.category
+                done.confirmedCategory = nil
+                replace(postID) { post in
+                    var back = post
+                    back.category = saved
+                    return back
+                }
+            }
+            markFailures[postID] = XMarkWords.failed(mark, reason: reason)
+        } else {
+            if isRead, done.readInFlight == 0 { done.confirmedReadMs = nil }
+            if !isRead, done.categoryInFlight == 0 { done.confirmedCategory = nil }
+        }
+        markFlights[postID] = (done.readInFlight == 0 && done.categoryInFlight == 0) ? nil : done
+    }
+
+    private func finish(_ flight: inout MarkFlight, isRead: Bool, fieldTurn: Int) -> Bool {
+        if isRead {
+            flight.readInFlight = max(0, flight.readInFlight - 1)
+            return fieldTurn == flight.readTurn
+        } else {
+            flight.categoryInFlight = max(0, flight.categoryInFlight - 1)
+            return fieldTurn == flight.categoryTurn
+        }
+    }
+
+    private func replace(_ postID: String, _ change: (PhoneXPost) -> PhoneXPost) {
+        guard let index = posts.firstIndex(where: { $0.id == postID }) else { return }
+        posts[index] = change(posts[index])
     }
 
     /// The line under the filter (CONTRACTS-18.md 6.2, 7); nil when there is

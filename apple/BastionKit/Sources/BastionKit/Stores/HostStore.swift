@@ -206,7 +206,7 @@ public enum HostStore {
         // The events of part 2 and the chats of part 3 belong to `WorkStore`
         // (cards A10 and A17). They change no terminal.
         case .organizationUpserted, .gitLoginUpserted, .projectUpserted, .projectRemoved, .workspaceUpserted, .workspaceRemoved,
-             .chatUpserted, .chatRemoved, .workspaceProgressUpserted, .none:
+             .chatUpserted, .chatRemoved, .workspaceProgressUpserted, .workspaceGroupUpserted, .workspaceGroupRemoved, .none:
             break
         // Part 6: the ports of a workspace (card A33). They change no terminal.
         case .workspacePorts:
@@ -214,8 +214,13 @@ public enum HostStore {
         // Part 5: the registry of agents. It changes no terminal.
         case .agentUpserted, .agentRemoved:
             break
-        // Part 4: the tools of a host belong to `ToolsStore` (card A401).
-        case .mcpServerUpserted, .mcpServerRemoved, .subagentUpserted, .subagentRemoved, .deviceUpserted, .deviceRemoved, .toolsChanged:
+        // Part 4 & Part 26: the tools and Phone Bridge entries of a host belong to `ToolsStore`.
+        case .mcpServerUpserted, .mcpServerRemoved, .subagentUpserted, .subagentRemoved, .deviceUpserted, .deviceRemoved,
+            .phoneUpserted, .phoneRemoved, .toolsChanged:
+            break
+        // Part 30: Chief's actions, items and plans belong to `WorkStore`
+        // (card A3000, `WorkState.chief`). They change no terminal.
+        case .chiefActionUpserted, .chiefItemUpserted, .planUpserted:
             break
         }
     }

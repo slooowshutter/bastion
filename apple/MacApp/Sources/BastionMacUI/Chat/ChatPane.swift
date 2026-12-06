@@ -280,7 +280,94 @@ final class ChatPaneView: FlippedView {
     /// A pane that leaves its window takes its rows with it.
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if newWindow !== window { closeStagePopover(animated: false) }
+        if newWindow !== window {
+            closeStagePopover(animated: false)
+            closeLevelMenu(animated: false)
+        }
+    }
+
+    // MARK: Chief (card A3002)
+
+    /// The strip above the message box (`ChiefStrip.swift`): in the pane
+    /// only while it has a row, so it takes no room with none.
+    let chiefStrip = ChiefStripView()
+    /// The height of the strip at the last layout: a strip that grows or
+    /// shrinks under the pointer never moves the list there.
+    private var laidStripHeight: CGFloat = 0
+
+    /// The rows of the strip, from the top down.
+    var chiefRows: [ChiefStripRow] {
+        get { chiefStrip.rows }
+        set {
+            guard newValue != chiefStrip.rows else { return }
+            chiefStrip.rows = newValue
+            if newValue.isEmpty {
+                chiefStrip.removeFromSuperview()
+            } else if chiefStrip.superview == nil {
+                addSubview(chiefStrip, positioned: .below, relativeTo: composer)
+            }
+            needsLayout = true
+        }
+    }
+
+    /// The level chip on the stage's row (`LevelChip.swift`). `nil`: no
+    /// chip, as in Chief's own workspace, a plain folder, or on a host that
+    /// knows no level.
+    var level: LevelChipModel? {
+        didSet {
+            guard level != oldValue else { return }
+            if let level {
+                levelChip.show(level)
+                if levelChip.superview == nil { addSubview(levelChip) }
+                // A level that changed under an open menu, or a pick on its way: the menu goes.
+                if level.level != oldValue?.level || level.sending { closeLevelMenu(animated: false) }
+            } else {
+                closeLevelMenu(animated: false)
+                levelChip.removeFromSuperview()
+            }
+            needsLayout = true
+        }
+    }
+    let levelChip = LevelChipButton()
+    /// The menu of the chip, while it is open.
+    private(set) var levelMenu: LevelMenu?
+    /// A level picked in the menu.
+    var onPickLevel: (@MainActor (BNWorkspaceLevel) -> Void)?
+
+    /// A click on the chip: its menu opens under it, or closes.
+    func toggleLevelMenu(animated: Bool = true) {
+        if levelMenu != nil {
+            closeLevelMenu(animated: animated)
+            return
+        }
+        guard let level, !level.sending, levelChip.superview != nil else { return }
+        closeStagePopover(animated: false)
+        // Over the whole window, as the stage's rows; with no window (a test), over the pane's top view.
+        var root: NSView = self
+        while let parent = root.superview { root = parent }
+        let open = LevelMenu(anchor: levelChip, level: level.level) { [weak self] picked in self?.onPickLevel?(picked) }
+        open.onClose = { [weak self, weak open] in
+            guard let self, self.levelMenu === open else { return }
+            self.levelMenu = nil
+            self.levelChip.isOpen = false
+        }
+        levelMenu = open
+        levelChip.isOpen = true
+        layoutSubtreeIfNeeded()
+        open.show(in: window?.contentView ?? root, animated: animated)
+    }
+
+    func closeLevelMenu(animated: Bool = true) {
+        levelMenu?.close(animated: animated)
+        levelMenu = nil
+        levelChip.isOpen = false
+    }
+
+    /// True when the pointer is over the list, in a window on the screen.
+    private var pointerIsOverList: Bool {
+        guard let window, window.isVisible else { return false }
+        let point = list.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return list.bounds.contains(point)
     }
 
     /// A click on the head of a nested chat: the parent chat to open.
@@ -380,7 +467,11 @@ final class ChatPaneView: FlippedView {
             guard let self, let parent = self.parent, parent.title != nil else { return }
             self.onOpenParent?(parent.chatID)
         }
-        stageLine.onClick = { [weak self] in self?.toggleStagePopover() }
+        stageLine.onClick = { [weak self] in
+            self?.closeLevelMenu(animated: false)
+            self?.toggleStagePopover()
+        }
+        levelChip.onClick = { [weak self] in self?.toggleLevelMenu() }
 
         registerForDraggedTypes([.fileURL])
         list.onPress = { [weak self] in self?.onPress?() }
@@ -403,6 +494,9 @@ final class ChatPaneView: FlippedView {
         stageLine.applyColors()
         stageFade.applyColors()
         stagePopover?.applyColors()
+        levelChip.applyColors()
+        levelMenu?.applyColors()
+        chiefStrip.applyColors()
         limitView?.applyColors()
         composer.applyColors()
         list.applyColors()
@@ -444,6 +538,22 @@ final class ChatPaneView: FlippedView {
         composer.frame = NSRect(x: 0, y: bounds.height - composerHeight, width: width, height: composerHeight)
 
         var listBottom = composer.frame.minY
+        // Card A3002. The strip right above the message box (and the prompts that wait), growing upward from it.
+        var stripHeight: CGFloat = 0
+        if chiefStrip.superview != nil {
+            let boxWidth = min(width - 2 * Theme.Chat.composerSidePadding, Theme.Chat.composerMaxWidth)
+            stripHeight = chiefStrip.preferredHeight
+            let top = composer.frame.minY - (composer.model.queue.isEmpty ? Theme.ChiefChat.bottom : Theme.Chat.queueGap) - stripHeight
+            let frame = NSRect(x: ((width - boxWidth) / 2).rounded(), y: top, width: boxWidth, height: stripHeight)
+            if chiefStrip.frame != frame {
+                chiefStrip.frame = frame
+                chiefStrip.layoutSubtreeIfNeeded()
+                chiefStrip.scrollToBottom()
+            }
+            listBottom = top
+        }
+        let stripMoved = stripHeight != laidStripHeight
+        laidStripHeight = stripHeight
         if notice != nil {
             // As wide as the box of the composer, and on the line of its text.
             let boxWidth = min(width - 2 * Theme.Chat.composerSidePadding, Theme.Chat.composerMaxWidth)
@@ -459,7 +569,7 @@ final class ChatPaneView: FlippedView {
                 let textWidth = min(fittedSize(noticeField).width, room)
                 let textHeight = ceil(noticeField.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: textWidth, height: 10_000)).height ?? 0)
                 let lineHeight = max(Theme.Chat.noticeLineHeight, Theme.Chat.noticeButtonHeight, textHeight)
-                let top = composer.frame.minY - Theme.Chat.queueBottom - lineHeight
+                let top = listBottom - Theme.Chat.queueBottom - lineHeight
                 noticeField.frame = NSRect(x: left, y: top + ((lineHeight - textHeight) / 2).rounded(), width: textWidth, height: textHeight)
                 connectButton.frame = NSRect(
                     x: noticeField.frame.maxX + gap, y: top + ((lineHeight - Theme.Chat.noticeButtonHeight) / 2).rounded(), width: buttonWidth,
@@ -469,7 +579,7 @@ final class ChatPaneView: FlippedView {
                 listBottom = top - Theme.Chat.queueBottom
             } else {
                 let lineHeight = Theme.Chat.noticeLineHeight
-                let top = composer.frame.minY - Theme.Chat.queueBottom - lineHeight
+                let top = listBottom - Theme.Chat.queueBottom - lineHeight
                 let size = fittedSize(noticeField)
                 noticeField.frame = NSRect(
                     x: left, y: top + ((lineHeight - size.height) / 2).rounded(), width: max(0, min(size.width, right - closeSide - 8 - left)),
@@ -492,30 +602,56 @@ final class ChatPaneView: FlippedView {
         let column = min(Theme.Chat.columnWidth, width)
         let left = ((width - column) / 2).rounded() + Theme.Chat.sidePadding
         let inner = max(0, column - 2 * Theme.Chat.sidePadding)
+        let rowTop = Theme.Chat.gapBlock - ((Theme.Stage.lineHeight - Theme.Chat.approvalDetailHeight) / 2).rounded()
+        var chipRoom: CGFloat = 0
+        if levelChip.superview != nil {
+            // Card A3002. The level chip on the stage's row, at the right of the column; its wash runs past its words
+            // as the line's does.
+            let pad = Theme.ChiefChat.chipPaddingX
+            let chipWidth = min(inner + 2 * pad, levelChip.naturalWidth)
+            levelChip.frame = NSRect(x: left + inner + pad - chipWidth, y: rowTop, width: chipWidth, height: Theme.ChiefChat.chipHeight)
+            chipRoom = chipWidth + Theme.ChiefChat.chipLeftGap
+            listTop = rowTop + Theme.ChiefChat.chipHeight
+        }
         if stageLine.superview != nil {
             // Card A1711. The workspace's line first, its words where the head
             // of a nested chat has its own; its wash under the pointer runs
             // past them on each side.
             let pad = Theme.Stage.linePaddingX
-            let lineWidth = min(inner + 2 * pad, stageLine.naturalWidth)
-            let top = Theme.Chat.gapBlock - ((Theme.Stage.lineHeight - Theme.Chat.approvalDetailHeight) / 2).rounded()
-            stageLine.frame = NSRect(x: left - pad, y: top, width: lineWidth, height: Theme.Stage.lineHeight)
-            listTop = top + Theme.Stage.lineHeight
+            let lineWidth = max(0, min(inner + 2 * pad - chipRoom, stageLine.naturalWidth))
+            stageLine.frame = NSRect(x: left - pad, y: rowTop, width: lineWidth, height: Theme.Stage.lineHeight)
+            listTop = rowTop + Theme.Stage.lineHeight
+        }
+        // Under the line or the chip, the list's top dissolves (card A1711): the fade comes and goes with them.
+        if stageLine.superview != nil || levelChip.superview != nil {
+            if stageFade.superview == nil { addSubview(stageFade, positioned: .above, relativeTo: list) }
+        } else if stageFade.superview != nil {
+            stageFade.removeFromSuperview()
         }
         if parent != nil {
-            let top = listTop == 0 ? Theme.Chat.gapBlock : listTop + Theme.Stage.lineGap
-            parentButton.frame = NSRect(
-                x: left, y: top, width: min(inner, ceil(parentButton.fittingSize.width)), height: Theme.Chat.approvalDetailHeight)
-            listTop = parentButton.frame.maxY
+            if stageLine.superview == nil, levelChip.superview != nil {
+                // Card A3002. No stage: "Started by" shares the chip's row, at its left.
+                let top = rowTop + ((Theme.ChiefChat.chipHeight - Theme.Chat.approvalDetailHeight) / 2).rounded()
+                parentButton.frame = NSRect(
+                    x: left, y: top, width: max(0, min(inner - chipRoom, ceil(parentButton.fittingSize.width))),
+                    height: Theme.Chat.approvalDetailHeight)
+            } else {
+                let top = listTop == 0 ? Theme.Chat.gapBlock : listTop + Theme.Stage.lineGap
+                parentButton.frame = NSRect(
+                    x: left, y: top, width: min(inner, ceil(parentButton.fittingSize.width)), height: Theme.Chat.approvalDetailHeight)
+                listTop = parentButton.frame.maxY
+            }
         }
         let frame = NSRect(x: 0, y: listTop, width: width, height: max(0, listBottom - listTop))
         if list.frame != frame {
             // The composer grew or the window changed: a list that showed
-            // its end still shows it.
+            // its end still shows it. Card A3002: but a strip that grows or
+            // shrinks under the pointer leaves the rows where they are.
             let wasAtBottom = list.isAtBottom
+            let holdStill = stripMoved && pointerIsOverList
             list.frame = frame
             list.layoutSubtreeIfNeeded()
-            if wasAtBottom { list.scrollToBottom() }
+            if wasAtBottom, !holdStill { list.scrollToBottom() }
         }
         if stageFade.superview != nil {
             // Card A1711. Over the list's top, under the line; a new list goes under it too.
@@ -526,6 +662,7 @@ final class ChatPaneView: FlippedView {
         }
         // Card A1711. Open rows stay under their line when the pane moves or changes its size.
         if let stagePopover, let root = stagePopover.superview { stagePopover.place(in: root.bounds) }
+        if let levelMenu, let root = levelMenu.superview { levelMenu.place(in: root.bounds) }
         applyOffScreen()
     }
 

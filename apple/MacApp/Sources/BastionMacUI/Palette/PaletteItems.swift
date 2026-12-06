@@ -343,10 +343,15 @@ extension PaletteController {
             list.append(PaletteCommand(id: "home.toggle", title: HomeText.title, keys: ["⇧", "⌘", "H"]) { [weak owner] in owner?.home.toggle() })
             list.append(PaletteCommand(id: "home.needsYou", title: HomeText.needsYou) { [weak owner] in owner?.home.show(page: .needsYou) })
         }
+        // Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 1). Chief's place, as its row of the Sidebar; and a new thread there.
+        list.append(PaletteCommand(id: "chief.show", title: ChiefText.title) { [weak owner] in owner?.chief.show() })
+        if owner.work?.currentHostID != nil {
+            list.append(PaletteCommand(id: "chief.newThread", title: ChiefText.newThread) { [weak owner] in owner?.chief.newThread() })
+        }
         // Card A955. The Dashboard's tab, on the page it keeps, or on each page.
         if owner.dashboard != nil {
             list.append(PaletteCommand(id: "dashboard.open", title: "Dashboard: Open") { [weak owner] in owner?.openDashboard() })
-            for page in DashboardPage.listed {
+            for page in DashboardPage.shown {
                 list.append(
                     PaletteCommand(id: "dashboard.\(page.id.rawValue)", title: "Dashboard: \(page.title)") { [weak owner] in
                         owner?.openDashboard(page: page.id)
@@ -582,8 +587,11 @@ extension PaletteController {
         guard let work = owner?.work else { return [] }
         let hosts = work.hosts()
         let labels = Self.machineLabels(hosts.map { ($0.chip.id, $0.chip.name) }, local: Self.localMachines())
+        // Card A3001: Chief's workspace is Chief's place, not a workspace to switch to.
         return hosts.flatMap { host in
-            host.work.workspaces.filter { !WorkController.isArchived($0) }.map { (host.chip.id, labels[host.chip.id] ?? host.chip.name, $0) }
+            WorkController.withoutChief(host.work).workspaces.filter { !WorkController.isArchived($0) }.map {
+                (host.chip.id, labels[host.chip.id] ?? host.chip.name, $0)
+            }
         }
     }
 

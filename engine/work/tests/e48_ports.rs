@@ -645,6 +645,7 @@ async fn e48_a_listener_under_an_agent_process_is_a_port_of_its_workspace() {
     };
     let sent =
         p.w.run(Body::SendPrompt(pb::SendPrompt {
+            steer: false,
             chat_id: chat.chat_id.clone(),
             prompt_id: new_id(),
             blocks: vec![pb::PromptBlock {
@@ -730,7 +731,7 @@ async fn e48_the_port_blocks_start_where_the_settings_of_the_engine_say() {
         let Ok(Outcome::Workspace(created)) = w
             .run(Body::CreateWorkspace(pb::CreateWorkspace {
                 project_id: project.project_id.clone(),
-                start: None,
+                ..Default::default()
             }))
             .await
         else {

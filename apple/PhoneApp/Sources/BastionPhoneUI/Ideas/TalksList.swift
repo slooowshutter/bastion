@@ -51,6 +51,8 @@ extension PhoneTheme {
         static let barIcon: CGFloat = 17
         // The Voice sheet.
         static let checkSize: CGFloat = 15
+        /// Card A2803: the space between the capitals of a provider's name.
+        static let providerTracking: CGFloat = 0.6
         static let rowHeight: CGFloat = 52
         static let groupTop: CGFloat = 22
     }

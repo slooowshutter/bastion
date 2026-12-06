@@ -393,6 +393,13 @@ private struct WorkspaceRow: View {
                         .truncationMode(.tail)
                     // The name gives way first: the chip is never cut.
                     if let stage { StageChipView(chip: stage) }
+                    // Card A3011 (CONTRACTS-30.md 11.1 rule 5): Chief's mark where Chief steers, outlined where it drafts.
+                    if WorkspaceLevels.showsMark(workspace.level) {
+                        LevelMark(level: workspace.level, size: PhoneTheme.Level.rowMark)
+                            .offset(y: PhoneTheme.Level.rowMark * PhoneTheme.Level.rowMarkDrop * PhoneTheme.factor(setting))
+                            .padding(.leading, PhoneTheme.Level.rowMarkGap - W.detailGap)
+                            .accessibilityIdentifier("workspace.chief")
+                    }
                     Spacer(minLength: 0)
                     Text(workspace.age)
                         .phoneFont(W.ageSize)
@@ -427,6 +434,8 @@ extension PhoneWorkspace {
     func spoken(host: PhoneMachine, stage: PhoneStageChip? = nil) -> String {
         var parts = [state.spoken, name]
         if let stage { parts.append(stage.spoken) }
+        // Card A3011: the level, where Chief does something.
+        if WorkspaceLevels.showsMark(level) { parts.append(WorkspaceLevels.name(level)) }
         parts += [detail, age]
         if machine != host { parts.append(machine.name) }
         if added > 0 || removed > 0 { parts.append(PhoneFormat.spokenCounts(added: added, removed: removed)) }

@@ -29,13 +29,26 @@ extension SettingsPage {
 /// The rows of the page for the window's search and the command bar ("Voice: Brain").
 enum VoicePageRows {
     static let ears = "voice.ears"
+    /// Part 28: the speech to text of the mic of every chat.
+    static let dictation = "voice.dictation"
     static let brain = "voice.brain"
     static let voice = "voice.voice"
     static let prompt = "voice.prompt"
-    static let note = "Talk's voice agent, on each server Mac. The providers and their keys are in the Vault."
+    static let note = "Talk's voice agent and the mic of every chat, on each server Mac. The providers and their keys are in the Vault."
+
+    /// The note of the chosen item: how fast and how dear, with its provider.
+    static func note(of id: String, in choices: [BNVoiceChoice], none: String) -> String {
+        guard let choice = choices.first(where: { $0.id == id }) else { return none }
+        return choice.note.isEmpty ? choice.group : "\(choice.group): \(choice.note)."
+    }
     static let rows = [
         SettingsPage.Row(id: ears, label: "Ears", description: "Speech to text", keywords: "stt speech to text transcription azure listen"),
-        SettingsPage.Row(id: brain, label: "Brain", description: "The model that answers", keywords: "model haiku sonnet opus claude openrouter azure llm"),
+        SettingsPage.Row(
+            id: dictation, label: "Dictation", description: "The mic of every chat",
+            keywords: "dictation dictate mic microphone speech to text transcription whisper scribe"),
+        SettingsPage.Row(
+            id: brain, label: "Brain", description: "The model that answers",
+            keywords: "model haiku sonnet opus claude codex opencode antigravity openrouter azure llm"),
         SettingsPage.Row(id: voice, label: "Voice", description: "Text to speech", keywords: "tts text to speech voice mai iris gemini elevenlabs preview"),
         SettingsPage.Row(id: prompt, label: "System prompt", description: "Who the agent is and how it talks", keywords: "prompt instructions persona"),
     ]
@@ -344,6 +357,10 @@ private struct VoiceRows: View {
             .settingsRow(VoicePageRows.ears, model: model)
             VoiceDivider(tokens: tokens)
 
+            VoiceDictationRow(feed: feed, hostID: hostID, agent: agent, tokens: tokens)
+                .settingsRow(VoicePageRows.dictation, model: model)
+            VoiceDivider(tokens: tokens)
+
             VoiceRow(tokens: tokens, label: "Brain", description: note(of: agent.brain, in: agent.brainChoices, none: "The model that answers.")) {
                 VoiceMenu(
                     items: agent.brainChoices.map { VoiceMenu.Item(id: $0.id, label: $0.label, group: $0.group) },
@@ -377,7 +394,7 @@ private struct VoiceRows: View {
                 VoiceLine(text: "Not done: \(refused)", color: AgentsMetrics.red(tokens), tokens: tokens)
             }
             VoiceLine(
-                text: "A change applies to the next talk. English and French are both heard: the agent answers in the one you speak.",
+                text: "A change applies to the next talk or dictation. English and French are both heard: the agent answers in the one you speak.",
                 color: Color(tokens.soft), tokens: tokens
             )
             .padding(.top, NetworkMetrics.footTop - SettingsMetrics.rowSpacing)
@@ -386,8 +403,7 @@ private struct VoiceRows: View {
 
     /// The note of the chosen item: how fast and how dear, with its provider.
     private func note(of id: String, in choices: [BNVoiceChoice], none: String) -> String {
-        guard let choice = choices.first(where: { $0.id == id }) else { return none }
-        return choice.note.isEmpty ? choice.group : "\(choice.group): \(choice.note)."
+        VoicePageRows.note(of: id, in: choices, none: none)
     }
 
     private var voiceItems: [VoiceMenu.Item] {
@@ -408,12 +424,68 @@ private struct VoiceRows: View {
     }
 }
 
+/// Part 28 (CONTRACTS-28.md 1). The speech to text of the mic of every chat
+/// on this server Mac: its own slot of the voice agent, apart from the ears
+/// of Talk. The menu is the host's choices under their provider; a pick is
+/// sent at once.
+struct VoiceDictationRow: View {
+    @ObservedObject var feed: VoiceFeed
+    let hostID: String
+    let agent: BNVoiceAgent
+    let tokens: StyleTokens
+
+    /// With no provider for it in the Vault.
+    static let none = "The mic of every chat. Add Microsoft Azure or OpenRouter in the Vault."
+
+    /// The choices of the host, in its order, under their provider.
+    var items: [VoiceMenu.Item] {
+        agent.dictationChoices.map { VoiceMenu.Item(id: $0.id, label: $0.label, group: $0.group) }
+    }
+
+    /// The note of the choice ("Microsoft Azure: words as you speak, …"), or what is missing.
+    var description: String {
+        VoicePageRows.note(of: agent.dictation, in: agent.dictationChoices, none: Self.none)
+    }
+
+    /// A choice of the menu: the host keeps it, the other slots stay.
+    func pick(_ id: String) {
+        feed.setAgent(hostID) { $0.dictation = id }
+    }
+
+    var body: some View {
+        VoiceRow(tokens: tokens, label: "Dictation", description: description) {
+            VoiceMenu(items: items, value: agent.dictation, label: "Dictation", empty: "No provider", tokens: tokens) { pick($0) }
+        }
+    }
+}
+
 /// A menu of items under the heading of their provider, drawn as `MenuField`.
 struct VoiceMenu: View {
-    struct Item: Hashable {
+    nonisolated struct Item: Hashable, Sendable {
         let id: String
         let label: String
         let group: String
+    }
+
+    nonisolated struct GroupSection: Equatable, Sendable {
+        let group: String
+        let items: [Item]
+        let asSubmenu: Bool
+    }
+
+    nonisolated static let submenuThreshold = 12
+
+    nonisolated static func sections(from items: [Item]) -> [GroupSection] {
+        var groups: [String] = []
+        var grouped: [String: [Item]] = [:]
+        for item in items {
+            if grouped[item.group] == nil { groups.append(item.group) }
+            grouped[item.group, default: []].append(item)
+        }
+        return groups.map { group in
+            let groupItems = grouped[group] ?? []
+            return GroupSection(group: group, items: groupItems, asSubmenu: groupItems.count > submenuThreshold)
+        }
     }
 
     let items: [Item]
@@ -425,16 +497,23 @@ struct VoiceMenu: View {
 
     var body: some View {
         let chosen = items.first { $0.id == value }?.label ?? (items.isEmpty ? empty : value)
-        var groups: [String] = []
-        for item in items where !groups.contains(item.group) { groups.append(item.group) }
+        let sections = Self.sections(from: items)
         return Menu {
-            ForEach(groups, id: \.self) { group in
-                Section(group) {
-                    ForEach(items.filter { $0.group == group }, id: \.id) { item in
-                        Button {
-                            onChange(item.id)
-                        } label: {
-                            if item.id == value { Label(item.label, systemImage: "checkmark") } else { Text(item.label) }
+            ForEach(sections, id: \.group) { section in
+                if section.asSubmenu {
+                    let hasChosen = section.items.contains { $0.id == value }
+                    Menu {
+                        ForEach(section.items, id: \.id) { item in
+                            menuItemButton(item)
+                        }
+                    } label: {
+                        let title = "\(section.group) (\(section.items.count))"
+                        if hasChosen { Label(title, systemImage: "checkmark") } else { Text(title) }
+                    }
+                } else {
+                    Section(section.group) {
+                        ForEach(section.items, id: \.id) { item in
+                            menuItemButton(item)
                         }
                     }
                 }
@@ -462,6 +541,14 @@ struct VoiceMenu: View {
         .disabled(items.isEmpty)
         .opacity(items.isEmpty ? SettingsMetrics.offAlpha : 1)
         .accessibilityLabel("\(label): \(chosen)")
+    }
+
+    @ViewBuilder private func menuItemButton(_ item: Item) -> some View {
+        Button {
+            onChange(item.id)
+        } label: {
+            if item.id == value { Label(item.label, systemImage: "checkmark") } else { Text(item.label) }
+        }
     }
 }
 

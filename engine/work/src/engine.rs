@@ -21,7 +21,9 @@ use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_protocol::pb::host_event::Event;
 use bastion_store::{GitLoginRow, IntentRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
-use bastion_term::registry::{Caller, DeviceSubscription, OpenSpec, Registry, RestartPlace, TalkEvents, TalkInput, Upper};
+use bastion_term::registry::{
+    Caller, DeviceSubscription, OpenSpec, PhoneSubscription, Registry, RestartPlace, TalkEvents, TalkInput, Upper,
+};
 use bastion_term::session::State as SessionState;
 use prost::Message;
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -31,6 +33,7 @@ use crate::chats::hub_calls::HubCalls;
 use crate::device_tool::DeviceTools;
 use crate::folders::FolderTokens;
 use crate::mcp_servers::Servers;
+use crate::phone_tool::PhoneTools;
 use crate::secrets::SecretStore;
 use crate::tool_memory::ToolMemory;
 use crate::tools::Tools;
@@ -151,6 +154,8 @@ pub(crate) struct Inner {
     pub(crate) servers: Servers,
     /// Part 4: the devices of the device tool (section 14).
     pub(crate) devices: DeviceTools,
+    /// Part 26: paired phones registered for Phone Bridge (CONTRACTS-26.md).
+    pub(crate) phones: PhoneTools,
     /// Part 4: the workspaces where a nested run runs now (13.2 rule 4).
     pub(crate) run_locks: Mutex<HashSet<String>>,
     /// Part 7: what push keeps in memory (CONTRACTS-7.md 7.4, 12.3).
@@ -173,6 +178,11 @@ pub(crate) struct Inner {
     /// Part 19: the health of this machine, "Keep this Mac awake" and its
     /// restart (CONTRACTS-8.md section 19, `machine.rs`).
     pub(crate) machine: crate::machine::Machine,
+    /// Cached model lists for Codex / OpenCode / Antigravity voice brains.
+    pub(crate) voice_agents: crate::voice_providers::AgentBrainCache,
+    /// Part 30: the events of Chief's cards, the lines that wait for each
+    /// thread, and what each card keeps (CONTRACTS-30.md, `chief/`).
+    pub(crate) chief: crate::chief::Chief,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -524,6 +534,7 @@ impl Engine {
                 questions: Default::default(),
                 servers: Servers::new(),
                 devices: DeviceTools::new(),
+                phones: PhoneTools::new(),
                 run_locks: Mutex::new(HashSet::new()),
                 push: crate::push_rows::PushState::default(),
                 apns: std::sync::OnceLock::new(),
@@ -532,6 +543,8 @@ impl Engine {
                 data: Default::default(),
                 progress: Default::default(),
                 machine: Default::default(),
+                voice_agents: Default::default(),
+                chief: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -584,6 +597,8 @@ impl Engine {
         // Part 4: a device whose token was revoked loses its row before the
         // snapshot is made (14.2 rule 4).
         engine.forget_revoked_devices().await;
+        // Part 26 (CONTRACTS-26.md section 5): revoked phones lose their Phone Bridge row.
+        engine.forget_revoked_phones().await;
         // Part 7 (CONTRACTS-7.md 12.2): the push rows of a device that is
         // revoked or gone. Card E707b writes it; until then it does nothing.
         engine.forget_push_of_revoked().await;
@@ -624,6 +639,8 @@ impl Engine {
         crate::progress::start(&engine);
         // Part 19 (CONTRACTS-8.md 19.4), card E1903: "Keep this Mac awake" and the samples of the hot rule.
         crate::machine::start(&engine);
+        // Part 30 (CONTRACTS-30.md 5.2 step 7, sections 6 and 8.5), card S3001: the held actions, the wakes and the plans go on.
+        crate::chief::start(&engine);
         // The terminal of a login that lived through the restart, or got a
         // new shell: its end is still the sign to ask `gh` again.
         for row in engine.store(|s| s.terminals())? {
@@ -640,6 +657,9 @@ impl Engine {
                 }
             });
         }
+        // CONTRACTS-2.md 6.7 rule 6: a workspace with no title yet gets one
+        // from the first message of its first chat, beside the start.
+        engine.title_workspaces_at_start();
         Ok(engine)
     }
 
@@ -856,6 +876,8 @@ impl Engine {
                         .store(|s| s.approved_setup(&row.project_id))
                         .is_ok_and(|approved| approved == command)
             },
+            // Part 30 (CONTRACTS-30.md section 1).
+            chief: row.chief,
         }
     }
 
@@ -913,20 +935,30 @@ impl Engine {
             projects.push(self.pb_project(&row).await);
         }
         let workspaces = self.store(|s| s.workspaces())?;
+        let workspace_groups = self.store(|s| s.workspace_groups())?;
         let chats = self.chats_for_snapshot().await?;
         // Part 4 (section 2): each list in its order.
         let mcp_servers = self.mcp_server_snapshot();
         let subagents = self.subagent_snapshot().await?;
         let devices = self.device_snapshot().await?;
+        let phones = self.phone_snapshot().await?;
+        // Part 30 (CONTRACTS-30.md 2.3): what is open of Chief's.
+        let chief = self.chief_snapshot()?;
         self.registry().publish(|snapshot| {
+            snapshot.chief = chief.home;
+            snapshot.chief_actions = chief.actions;
+            snapshot.chief_items = chief.items;
+            snapshot.plans = chief.plans;
             snapshot.mcp_servers = mcp_servers;
             snapshot.subagents = subagents;
             snapshot.devices = devices;
+            snapshot.phones = phones;
             snapshot.chats = chats;
             snapshot.organizations = organizations;
             snapshot.git_logins = logins;
             snapshot.projects = projects;
             snapshot.workspaces = workspaces;
+            snapshot.workspace_groups = workspace_groups;
             None
         });
         Ok(())
@@ -970,18 +1002,62 @@ impl Engine {
     }
 
     pub(crate) fn publish_workspace(&self, workspace: &pb::Workspace) {
+        self.publish_workspace_as(workspace, false);
+    }
+
+    /// `own_group`: the group of `workspace` is its new one (CONTRACTS-2.md
+    /// 6.8). Else the group that the snapshot holds stays: only the group
+    /// commands change it, and a long task (the steps, an archive, a move)
+    /// publishes a copy that it read before.
+    pub(crate) fn publish_workspace_as(&self, workspace: &pb::Workspace, own_group: bool) {
+        // Part 30 (CONTRACTS-30.md section 3), card E3003: the read of the
+        // level and the publish are one step, in the line of the publishes
+        // of a workspace. Else a caller that read the level before
+        // `set_workspace_level` could publish it after, and the apps would
+        // show a level that the store no longer holds. The line is held for
+        // these two calls only, never across an await, and no caller holds
+        // the store or the registry when it comes here.
+        let line = self.inner.chief.act.publish_line();
+        let workspace = &self.with_stored_level(workspace);
         self.registry().publish(|snapshot| {
-            upsert(&mut snapshot.workspaces, workspace, |old| {
+            let mut workspace = workspace.clone();
+            if !own_group && let Some(old) = snapshot.workspaces.iter().find(|old| old.workspace_id == workspace.workspace_id) {
+                workspace.group_id.clone_from(&old.group_id);
+            }
+            upsert(&mut snapshot.workspaces, &workspace, |old| {
                 old.workspace_id == workspace.workspace_id
             });
             // Part 17 (CONTRACTS-17.md 7.6): an archived workspace has no progress.
-            if !crate::progress::has_progress_state(workspace) {
+            if !crate::progress::has_progress_state(&workspace) {
                 snapshot.workspace_progress.retain(|old| old.workspace_id != workspace.workspace_id);
             }
-            Some(Event::WorkspaceUpserted(workspace.clone()))
+            Some(Event::WorkspaceUpserted(workspace))
         });
+        drop(line);
         // Part 17 (CONTRACTS-17.md 7.6): its `workspace_progress` follows.
         self.inner.progress.changed(&workspace.workspace_id);
+        // Part 30 (CONTRACTS-30.md section 6): Chief's cards hear of it.
+        self.chief_event(crate::chief::ChiefEvent::WorkspaceChanged {
+            workspace_id: workspace.workspace_id.clone(),
+        });
+    }
+
+    /// Part 30 (CONTRACTS-30.md section 3): a workspace as it is published,
+    /// with the level and the thread of Chief that the store holds now.
+    /// Only `set_workspace_level` and `set_chief_thread` change them, so a
+    /// step that read the workspace before the owner changed its level
+    /// never publishes the old one. A workspace with no row is as given.
+    fn with_stored_level(&self, workspace: &pb::Workspace) -> pb::Workspace {
+        let mut published = workspace.clone();
+        match self.store(|s| s.workspace(&workspace.workspace_id)) {
+            Ok(Some(stored)) => {
+                published.level = stored.level;
+                published.chief_thread_id = stored.chief_thread_id;
+            }
+            Ok(None) => {}
+            Err(error) => tracing::error!(%error, workspace = %workspace.workspace_id, "the level of a workspace could not be read"),
+        }
+        published
     }
 
     fn publish_organization(&self, organization: &pb::Organization) {
@@ -1018,9 +1094,17 @@ impl Engine {
             // An agent on the host speaks as `cli`.
             _ if cli && rule.app_only => refused("Use the app."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
+            // Part 30 (CONTRACTS-30.md section 3 rule 5 and 4.3): the command
+            // line is not the owner for Chief, so no agent of a workspace
+            // gives a thread an order, answers in it, stops it or makes one.
+            _ if cli && self.touches_chief(body)? => refused("Use the app."),
             // A device is a Mac in front of the owner that reaches the host over the tailnet.
             Body::RegisterDevice(_) | Body::UnregisterDevice(_) | Body::AnswerDeviceRun(_) if caller.local || cli => {
                 refused("the device tool is only for a device over the tailnet")
+            }
+            // Part 26: Phone Bridge commands are only from a paired phone over the network.
+            Body::RegisterPhone(_) | Body::UnregisterPhone(_) | Body::AnswerPhoneQuery(_) if caller.local || cli => {
+                refused("Phone Bridge is only for a paired phone over the network")
             }
             // Only the app shows the card, and it speaks to its Local engine on the local socket.
             Body::RunDeviceCommand(_) if self.inner.role == EngineRole::Host || !caller.local || cli => {
@@ -1076,6 +1160,8 @@ impl Engine {
             Body::OpenProject(open) => {
                 let folder = self.folder_of(&open.folder_token)?;
                 check_folder_access(&folder, &self.inner.options.home).await?;
+                // Part 30 (CONTRACTS-30.md 4.2): never Chief's own folder.
+                crate::chief::home::refuse_own_folder(self.paths(), &folder)?;
                 let context = self.add_context()?;
                 let env = organization_env(self.paths(), &self.organization_or_first(&open.organization_id)?, "");
                 let row = add_open::open_project(&context, &folder, &open.organization_id, &env).await?;
@@ -1130,6 +1216,12 @@ impl Engine {
             Body::RemoveProject(remove) => self.remove_project(&remove.project_id).await.map(|()| Outcome::Done(pb::Done {})),
             Body::CreateWorkspace(create) => self.create_workspace(create).await.map(Outcome::Workspace),
             Body::RetryWorkspace(retry) => self.retry_workspace(&retry.workspace_id).await.map(Outcome::Workspace),
+            Body::RenameWorkspace(rename) => self.rename_workspace(rename).map(Outcome::Workspace),
+            // CONTRACTS-2.md 6.8: `groups.rs`.
+            Body::UpsertWorkspaceGroup(upsert) => self.upsert_workspace_group(upsert).map(Outcome::WorkspaceGroup),
+            Body::RemoveWorkspaceGroup(remove) => self.remove_workspace_group(remove).map(done),
+            Body::ReorderWorkspaceGroups(reorder) => self.reorder_workspace_groups(reorder).map(done),
+            Body::SetWorkspaceGroup(set) => self.set_workspace_group(set).map(Outcome::Workspace),
             Body::DiscardWorkspace(discard) => self
                 .discard_workspace(&discard.workspace_id)
                 .await
@@ -1145,8 +1237,17 @@ impl Engine {
             // Part 3 (CONTRACTS-3.md section 11.1).
             Body::CreateChat(create) => self.create_chat(create).await.map(Outcome::Chat),
             Body::UpdateChat(update) => self.update_chat(update).await.map(Outcome::Chat),
-            Body::SendPrompt(send) => self.send_prompt(send).await.map(Outcome::Prompt),
+            Body::SendPrompt(send) => {
+                // Part 30 (CONTRACTS-30.md 2.1): a prompt of the command
+                // line is stored as such, and is never the owner's word.
+                let author = match caller.device_id == CLI_DEVICE_ID {
+                    true => crate::chief::home::AUTHOR_CLI,
+                    false => "",
+                };
+                self.send_prompt_as(send, author).await.map(Outcome::Prompt)
+            }
             Body::CancelPrompt(cancel) => self.cancel_prompt(cancel).await.map(done),
+            Body::SteerPrompt(steer) => self.steer_prompt(steer).await.map(Outcome::Prompt),
             Body::InterruptChat(interrupt) => self.interrupt_chat(interrupt).await.map(done),
             Body::AnswerApproval(answer) => self.answer_approval(answer).await.map(done),
             Body::StopChat(stop) => self.stop_chat(&stop.chat_id).await.map(done),
@@ -1172,6 +1273,10 @@ impl Engine {
             Body::DiffFile(ask) => self.diff_file(ask).await.map(Outcome::FileDiff),
             Body::PushBranch(push) => self.push_branch(push).await,
             Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
+            // CONTRACTS-6.md 5.7, card E44d: `review.rs`.
+            Body::MergePullRequest(merge) => self.merge_pull_request(merge).await.map(Outcome::PullRequest),
+            Body::ReadPullRequest(read) => self.read_pull_request(read).await.map(Outcome::PullRequestDetails),
+            Body::RefreshPullRequest(refresh) => self.refresh_pull_request(refresh).await,
             Body::UsageQuery(query) => self
                 .store_blocking(move |engine| engine.store(|s| s.usage_query(&query)))
                 .await
@@ -1211,6 +1316,10 @@ impl Engine {
             Body::UnregisterDevice(_) => self.unregister_device(caller).await.map(done),
             Body::AnswerDeviceRun(answer) => self.answer_device_run(caller, answer).await.map(done),
             Body::RunDeviceCommand(run) => device_run::run(&run, &self.inner.options.home).await.map(Outcome::DeviceRunResult),
+            // Part 26 (CONTRACTS-26.md section 4): Phone Bridge.
+            Body::RegisterPhone(reg) => self.register_phone(caller, reg).await.map(Outcome::PhoneBridge),
+            Body::UnregisterPhone(_) => self.unregister_phone(caller).await.map(done),
+            Body::AnswerPhoneQuery(answer) => self.answer_phone_query(caller, answer).await.map(done),
             // Part 7 (CONTRACTS-7.md 8.1): the commands of push.
             Body::RegisterPush(_) | Body::RemovePush(_) | Body::SetPresence(_) | Body::SetPushKey(_) => {
                 self.push_command(body, caller).await.map(done)
@@ -1245,8 +1354,8 @@ impl Engine {
             Body::ReadTalk(read) => self.read_talk(&read.talk_id).map(Outcome::Talk),
             Body::ReadVoiceSettings(_) => self.voice_settings().map(Outcome::VoiceSettings),
             Body::SetVoiceSettings(set) => self.set_voice_settings(set).map(Outcome::VoiceSettings),
-            Body::ReadVoiceAgent(_) => Ok(Outcome::VoiceAgent(self.voice_agent())),
-            Body::SetVoiceAgent(set) => self.set_voice_agent(set).map(Outcome::VoiceAgent),
+            Body::ReadVoiceAgent(_) => Ok(Outcome::VoiceAgent(self.voice_agent_async().await)),
+            Body::SetVoiceAgent(set) => self.set_voice_agent_async(set).await.map(Outcome::VoiceAgent),
             Body::ListVoiceProviders(_) => self.list_voice_providers().await.map(Outcome::VoiceProviders),
             Body::SetVoiceProvider(set) => self.set_voice_provider(set).await.map(Outcome::VoiceProviders),
             Body::RemoveVoiceProvider(remove) => self.remove_voice_provider(&remove.provider_id).await.map(Outcome::VoiceProviders),
@@ -1287,6 +1396,7 @@ impl Engine {
             Body::ReadXAccount(_) => self.read_x_account().await.map(Outcome::XAccount),
             Body::SyncX(_) => self.sync_x().await.map(Outcome::XSync),
             Body::ListXPosts(list) => self.list_x_posts(list).await.map(Outcome::XPosts),
+            Body::MarkXPost(mark) => self.mark_x_post(mark).await.map(Outcome::XPosts),
             Body::ReadXMedia(read) => self.read_x_media(read).await.map(Outcome::XMediaChunk),
             // Part 18 (CONTRACTS-18.md section 5), card E1802: `builds.rs`.
             Body::StartBuild(start) => self.start_build(start, caller).await.map(Outcome::Ask),
@@ -1298,6 +1408,18 @@ impl Engine {
             Body::CancelRestart(_) => Ok(Outcome::MachineRestart(self.cancel_restart())),
             // Part 21 (CONTRACTS-8.md section 21): `machine/access.rs`.
             Body::ReadAccess(_) => self.read_access().await.map(Outcome::Access),
+            // Part 30 (CONTRACTS-30.md 2.3), card S3001: each command to the
+            // function of the card that owns it, in `chief/`: `home.rs`
+            // (E3001), `act.rs` (E3003), `wake.rs` (E3004), `plan.rs` (E3005).
+            Body::OpenChief(_) => self.open_chief().await.map(Outcome::Chief),
+            Body::SetWorkspaceLevel(set) => self.set_workspace_level(set).await.map(Outcome::Workspace),
+            Body::DecideChiefAction(decide) => self.decide_chief_action(decide).await.map(Outcome::ChiefAction),
+            Body::AnswerChiefItem(answer) => self.answer_chief_item(answer).await.map(Outcome::ChiefItem),
+            Body::ReadPlan(read) => self.read_plan(read).await.map(Outcome::Plan),
+            Body::ListPlans(_) => self.list_plans().await.map(Outcome::Plans),
+            Body::ChangePlan(change) => self.change_plan(change).await.map(Outcome::Plan),
+            Body::StartPlan(start) => self.start_plan(start).await.map(Outcome::Plan),
+            Body::StopPlan(stop) => self.stop_plan(stop).await.map(Outcome::Plan),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) | Body::ReadTailnet(_) | Body::TestLink(_) => {
                 Err(EngineError::internal(
@@ -1419,6 +1541,8 @@ impl Engine {
 
     async fn update_project(&self, update: pb::UpdateProject) -> Result<pb::Project, EngineError> {
         let mut row = self.project(&update.project_id)?;
+        // Part 30 (CONTRACTS-30.md 4.2): never for Chief's own project.
+        crate::chief::home::refuse_own(&row)?;
         row.name = check_name("a project", &update.name)?;
         check_branch_prefix(&update.branch_prefix)?;
         row.branch_prefix = update.branch_prefix;
@@ -1473,6 +1597,8 @@ impl Engine {
 
     async fn remove_project(&self, project_id: &str) -> Result<(), EngineError> {
         let row = self.project(project_id)?;
+        // Part 30 (CONTRACTS-30.md 4.2): never for Chief's own project.
+        crate::chief::home::refuse_own(&row)?;
         let workspaces = self.store(|s| s.workspaces_of(project_id))?;
         if row.kind == pb::ProjectKind::Git && !workspaces.is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, "this project still has workspaces"));
@@ -1897,8 +2023,20 @@ impl Upper for Engine {
         Box::pin(async move { engine.watch_device(&caller).await })
     }
 
+    fn watch_phone(
+        &self,
+        caller: &Caller,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<PhoneSubscription, EngineError>> + Send>> {
+        let (engine, caller) = (self.clone(), caller.clone());
+        Box::pin(async move { engine.watch_phone(&caller).await })
+    }
+
     fn talk(&self, caller: &Caller, talk_id: String, input: TalkInput) -> TalkEvents {
         Engine::talk(self, &caller.device_id, talk_id, input)
+    }
+
+    fn dictate(&self, _caller: &Caller, id: String, input: TalkInput) -> TalkEvents {
+        Engine::dictate(self, id, input)
     }
 
     fn connection_closed(&self, caller: &Caller) {
@@ -2650,6 +2788,7 @@ mod part7_tests {
             device_id: device_id.to_string(),
             local,
             connection,
+            peer_pid: None,
         };
         let tool = caller(CLI_DEVICE_ID, true, 1);
         let phone_on_local = caller(&phone, true, 2);
@@ -2910,6 +3049,7 @@ mod part7_tests {
             device_id: CLI_DEVICE_ID.into(),
             local: true,
             connection: 1,
+            peer_pid: None,
         };
         let listed = Upper::execute_from(
             &engine,
@@ -2948,6 +3088,7 @@ mod part7_tests {
             device_id: phone.clone(),
             local: false,
             connection: 7,
+            peer_pid: None,
         };
         let register = Body::RegisterPush(pb::RegisterPush {
             token: "ab".repeat(32),
@@ -3090,6 +3231,7 @@ mod part8_tests {
             device_id: device_id.to_string(),
             local,
             connection: 1,
+            peer_pid: None,
         }
     }
 

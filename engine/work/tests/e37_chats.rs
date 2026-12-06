@@ -260,7 +260,7 @@ impl World {
         let project = self.open(&main).await;
         let create = Body::CreateWorkspace(pb::CreateWorkspace {
             project_id: project.project_id,
-            start: None,
+            ..Default::default()
         });
         let Ok(Outcome::Workspace(created)) = self.run(create).await else {
             panic!("create_workspace");
@@ -312,6 +312,7 @@ impl World {
 
     async fn send_blocks(&self, chat_id: &str, prompt_id: &str, blocks: Vec<pb::PromptBlock>) -> Result<pb::PromptStatus, pb::Error> {
         let send = Body::SendPrompt(pb::SendPrompt {
+            steer: false,
             chat_id: chat_id.to_string(),
             prompt_id: prompt_id.to_string(),
             blocks,
@@ -1372,7 +1373,8 @@ async fn lead_a_send_stores_the_windows_of_a_limit_probe() {
     let chat_id = w.chat(&workspace.workspace_id).await;
     let usage = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/limit-probe/usage-b.txt");
     w.claude(&format!(
-        "#!/bin/sh\nif [ \"$1\" = -p ]; then echo probe >> '{top}/probes'; BASTION_FAKE_USAGE='{usage}' exec python3 '{REPLAY}' \"$@\"; fi\nexec python3 '{REPLAY}' --fixture text \"$@\"\n",
+        // The small call for a chat's title (CONTRACTS-2.md 6.7 rule 8) is no probe.
+        "#!/bin/sh\ncase \"$*\" in *--json-schema*) exit 0;; esac\nif [ \"$1\" = -p ]; then echo probe >> '{top}/probes'; BASTION_FAKE_USAGE='{usage}' exec python3 '{REPLAY}' \"$@\"; fi\nexec python3 '{REPLAY}' --fixture text \"$@\"\n",
         top = w.top.display(),
         usage = usage.display(),
     ));

@@ -4,10 +4,12 @@ import BastionKit
 // Part 22, card A2205 (CONTRACTS-22.md 5). The web's Sidebar (`testing-ui/app/variants/v11-sidebar.tsx`,
 // `design/reference/part21/web-workspace.png`) in the dock's tab while the layout is Notion: the search, Home and
 // Needs you, New workspace, then every workspace of the host picked by status, with its project's icon, the
-// agent's state on the icon's corner and the lines it changed, and the footer with the organization and the
+// agent's state on the icon's corner (no count of lines: the owner's ask, 5 Dec 2026), and the footer with the organization and the
 // 5-hour window. It changes nothing itself: a row sends the old list's `WorkspaceListAction`s, Home and Needs you
 // ask the window through the responder chain (`HomeActions`), and the window says when Home is on
-// (`HomeEvents.didChange`).
+// (`HomeEvents.didChange`). Part 30, card A3001: the row "Chief" between Home and Needs you asks for Chief's place
+// the same way (`ChiefActions`, `ChiefEvents.didChange`), and a workspace where Chief drafts or steers ends its row
+// with Chief's mark.
 
 /// The identifiers of the Sidebar's views, for tests.
 enum SidebarID {
@@ -17,7 +19,6 @@ enum SidebarID {
     static let needsYou = "sidebar.needsYou"
     static let needsYouCount = "sidebar.needsYouCount"
     static let newWorkspace = "sidebar.newWorkspace"
-    static let hover = "sidebar.hover"
     static let list = "sidebar.list"
     static func group(_ id: String) -> String { "sidebar.group.\(id)" }
     static func groupCount(_ id: String) -> String { "sidebar.groupCount.\(id)" }
@@ -25,8 +26,6 @@ enum SidebarID {
     static func rowIcon(_ workspaceID: String) -> String { "sidebar.rowIcon.\(workspaceID)" }
     static func rowName(_ workspaceID: String) -> String { "sidebar.rowName.\(workspaceID)" }
     static func rowDetail(_ workspaceID: String) -> String { "sidebar.rowDetail.\(workspaceID)" }
-    static func rowAdded(_ workspaceID: String) -> String { "sidebar.rowAdded.\(workspaceID)" }
-    static func rowRemoved(_ workspaceID: String) -> String { "sidebar.rowRemoved.\(workspaceID)" }
     static func rowRetrying(_ workspaceID: String) -> String { "sidebar.rowRetrying.\(workspaceID)" }
     static func retry(_ workspaceID: String) -> String { "sidebar.retry.\(workspaceID)" }
     static func discard(_ workspaceID: String) -> String { "sidebar.discard.\(workspaceID)" }
@@ -84,6 +83,23 @@ final class SidebarView: FlippedView {
     var needsYouCount = 0 {
         didSet { needsYouRow.count = needsYouCount }
     }
+    /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 1). The count of Chief's row: the open items and the drafts of
+    /// Chief on the host of the list (`ChiefState.count`); 0 shows no pill.
+    var chiefCount = 0 {
+        didSet { chiefRow.count = chiefCount }
+    }
+    /// Card A3001. A thread of Chief works: the mark of its row twinkles.
+    var chiefWorking = false {
+        didSet {
+            chiefMark.working = chiefWorking
+            chiefRow.spokenState = chiefWorking ? "working" : nil
+        }
+    }
+    /// Card A3001 (10.2 rule 4). The level of each workspace where Chief drafts or steers: the mark at the end of
+    /// its row.
+    var levels: [String: BNWorkspaceLevel] = [:] {
+        didSet { if levels != oldValue { invalidate() } }
+    }
     /// The 5-hour window of the account in front, as the status bar's item says it. `nil`: unknown.
     var usage: SidebarUsage? {
         didSet { if usage != oldValue { footer.usage = usage } }
@@ -93,27 +109,37 @@ final class SidebarView: FlippedView {
     var onArchivedAction: ((ArchivedListAction) -> Void)?
     /// The menu of a row: the old list's items, before "Project settings…".
     var rowMenu: ((String) -> NSMenu?)?
+    /// CONTRACTS-2.md 6.7: the field of a workspace renamed from its row.
+    let renamer = WorkspaceRenamer()
 
     /// True while the window shows Home (`HomeEvents.didChange`).
     private(set) var isHomeOn = false
+    /// Part 30, card A3001. True while the window shows Chief's place (`ChiefEvents.didChange`).
+    private(set) var isChiefOn = false
 
     let searchRow = SidebarSearchRow()
     let homeRow = SidebarNavRow(symbol: "house", title: "Home", id: SidebarID.home)
+    /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 1): "Chief" with its mark, between Home and Needs you.
+    let chiefMark: ChiefMarkView
+    let chiefRow: SidebarNavRow
     let needsYouRow = SidebarNavRow(symbol: "tray", title: "Needs you", id: SidebarID.needsYou, countID: SidebarID.needsYouCount)
     let newRow = SidebarNavRow(symbol: "plus", title: "New workspace", id: SidebarID.newWorkspace)
     let footer = SidebarFooter()
-    let slab = SidebarSlab()
     private let scroll = NSScrollView()
     private let content = SidebarListView()
     /// The views of the list from the top, with their key (to keep the hover across a build), height and gap above.
     private var blocks: [(view: SidebarButton, key: String, height: CGFloat, gap: CGFloat)] = []
     private var needsRebuild = true
-    /// The key of the row under the pointer, while the list's background is on it.
+    /// The key of the row under the pointer, so a row made again under it keeps its hover.
     private(set) var hoveredKey: String?
     /// The menu of New workspace while it is open: a menu keeps its targets weakly.
     private var shownMenu: NSMenu?
 
     init() {
+        let mark = ChiefMarkView(side: ChiefMetrics.rowGlyph)
+        mark.identifier = NSUserInterfaceItemIdentifier(ChiefID.rowGlyph)
+        chiefMark = mark
+        chiefRow = SidebarNavRow(glyph: mark, title: ChiefText.title, id: ChiefID.row, countID: ChiefID.rowCount)
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(SidebarID.view)
         wantsLayer = true
@@ -123,6 +149,8 @@ final class SidebarView: FlippedView {
 
         searchRow.onClick = { [weak self] in self?.search() }
         homeRow.onClick = { [weak self] in self?.ask(#selector(HomeActions.showHome(_:))) }
+        chiefRow.onClick = { [weak self] in self?.ask(#selector(ChiefActions.showChief(_:))) }
+        chiefRow.toolTip = ChiefText.rowTip
         needsYouRow.onClick = { [weak self] in self?.ask(#selector(HomeActions.showNeedsYou(_:))) }
         newRow.onClick = { [weak self] in self?.showNewWorkspaceMenu() }
         newRow.toolTip = "New workspace in a project"
@@ -135,9 +163,8 @@ final class SidebarView: FlippedView {
         scroll.documentView = content
         content.identifier = NSUserInterfaceItemIdentifier(SidebarID.list)
         content.setAccessibilityLabel("Workspaces")
-        content.onLeave = { [weak self] in self?.leave() }
-        content.addSubview(slab)
-        [searchRow, homeRow, needsYouRow, newRow, scroll, footer].forEach(addSubview)
+        content.onLeave = { [weak self] in self?.hover(nil) }
+        [searchRow, homeRow, chiefRow, needsYouRow, newRow, scroll, footer].forEach(addSubview)
         applyColors()
     }
 
@@ -164,10 +191,9 @@ final class SidebarView: FlippedView {
     /// The colors of the theme in front, after the window changed it.
     func applyColors() {
         layer?.backgroundColor = SidebarColors.frame.cgColor
-        for part in [searchRow, homeRow, needsYouRow, newRow, footer] as [SidebarButton] {
+        for part in [searchRow, homeRow, chiefRow, needsYouRow, newRow, footer] as [SidebarButton] {
             part.changed(animated: false)
         }
-        slab.applyColors()
         invalidate()
     }
 
@@ -176,8 +202,10 @@ final class SidebarView: FlippedView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self, name: HomeEvents.didChange, object: nil)
+        NotificationCenter.default.removeObserver(self, name: ChiefEvents.didChange, object: nil)
         guard let window else { return }
         NotificationCenter.default.addObserver(self, selector: #selector(homeChanged(_:)), name: HomeEvents.didChange, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(chiefChanged(_:)), name: ChiefEvents.didChange, object: window)
     }
 
     /// Home on lights its row, and draws the selected workspace lighter: its tabs are still the ones open.
@@ -185,6 +213,15 @@ final class SidebarView: FlippedView {
         guard let on = note.userInfo?[HomeEvents.onKey] as? Bool, on != isHomeOn else { return }
         isHomeOn = on
         homeRow.isActive = on
+        invalidate()
+    }
+
+    /// Part 30, card A3001. Chief's place lights its row as Home does, and draws the selected workspace lighter:
+    /// Chief's workspace is in front of it, and it comes back when the place goes.
+    @objc private func chiefChanged(_ note: Notification) {
+        guard let on = note.userInfo?[ChiefEvents.onKey] as? Bool, on != isChiefOn else { return }
+        isChiefOn = on
+        chiefRow.isActive = on
         invalidate()
     }
 
@@ -277,8 +314,6 @@ final class SidebarView: FlippedView {
             let open = !folds.isFolded(group)
             let heading = SidebarHeading(group: group, count: count, open: open)
             heading.onClick = { [weak self] in self?.fold(group) }
-            // On a heading the list's background leaves, as the web's `onPointerEnter={leave}`.
-            heading.onHover = { [weak self] on in if on { self?.leave() } }
             add(heading, key: "g:" + group.rawValue, height: M.headingHeight, gap: blocks.isEmpty ? 0 : M.groupGap)
             guard open else { continue }
             if group == .archived {
@@ -294,9 +329,9 @@ final class SidebarView: FlippedView {
                 let id = item.row.id
                 let moving = moveStates[id]
                 let view = SidebarWorkspaceRow(
-                    item: item, selected: id == selectedWorkspaceID, homeOn: isHomeOn,
+                    item: item, selected: id == selectedWorkspaceID, homeOn: isHomeOn || isChiefOn,
                     mark: WorkspaceListView.mark(of: item.row, dot: agentDots[id], moving: moving == .moving), readOnly: moving != nil,
-                    retrying: retrying.contains(id))
+                    retrying: retrying.contains(id), level: levels[id])
                 view.onClick = { [weak self] in self?.pick(id) }
                 view.onRetry = { [weak self] in self?.onAction?(.retry(workspaceID: id)) }
                 view.onDiscard = { [weak self] in self?.onAction?(.discard(workspaceID: id)) }
@@ -304,14 +339,14 @@ final class SidebarView: FlippedView {
                 add(view, key: "r:" + id, height: SidebarWorkspaceRow.height(item.row), gap: M.rowGap)
             }
         }
-        if let hoveredKey, !blocks.contains(where: { $0.key == hoveredKey }) { leave() }
+        if let hoveredKey, !blocks.contains(where: { $0.key == hoveredKey }) { self.hoveredKey = nil }
     }
 
     private func add(_ view: SidebarButton, key: String, height: CGFloat, gap: CGFloat) {
         if !(view is SidebarHeading) {
-            view.onHover = { [weak self, weak view] on in
-                guard on, let self, let view else { return }
-                self.hover(key, view: view)
+            view.onHover = { [weak self] on in
+                guard let self else { return }
+                if on { self.hover(key) } else if self.hoveredKey == key { self.hoveredKey = nil }
             }
         }
         // Made again under the pointer: it keeps its hover, at once.
@@ -331,16 +366,11 @@ final class SidebarView: FlippedView {
         invalidate()
     }
 
-    /// The pointer came on a row: the list's one background slides there, or fades in there when it was off.
-    private func hover(_ key: String, view: NSView) {
+    /// The row of `key` takes the hover, or none. A row made again under a still pointer gets no exit from AppKit,
+    /// so the last one is let go here.
+    private func hover(_ key: String?) {
+        if let old = hoveredKey, old != key { block(old)?.setHovered(false, animated: false) }
         hoveredKey = key
-        slab.show(view.frame, moves: Motion.moves)
-    }
-
-    /// The pointer left the list, or came on a heading: the background fades out.
-    private func leave() {
-        hoveredKey = nil
-        slab.hide(moves: Motion.moves)
     }
 
     /// The view of `key` in the list, for tests.
@@ -361,7 +391,7 @@ final class SidebarView: FlippedView {
         var y = M.top
         searchRow.frame = NSRect(x: M.inset, y: y, width: inner, height: M.searchHeight)
         y += M.searchHeight + M.navTop
-        for row in [homeRow, needsYouRow, newRow] {
+        for row in [homeRow, chiefRow, needsYouRow, newRow] {
             row.frame = NSRect(x: M.inset, y: y, width: inner, height: M.rowHeight)
             y += M.rowHeight + M.rowGap
         }
@@ -383,9 +413,14 @@ final class SidebarView: FlippedView {
             y += block.height
         }
         content.frame = NSRect(x: 0, y: 0, width: width, height: max(y + M.listBottom, scroll.contentSize.height))
-        slab.frame = content.bounds
-        if let hoveredKey, let view = block(hoveredKey) { slab.place(view.frame) } else { slab.place() }
         content.layoutSubtreeIfNeeded()
+        renamer.place(in: self)
+    }
+
+    /// CONTRACTS-2.md 6.7: the field over the name of `workspaceID`'s row, with `title` selected.
+    func beginRename(_ workspaceID: String, title: String) {
+        layoutSubtreeIfNeeded()
+        renamer.begin(workspaceID, title: title, nameID: SidebarID.rowName(workspaceID), in: self)
     }
 }
 

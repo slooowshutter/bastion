@@ -157,6 +157,13 @@ impl Body {
             Body::UsageQuery(_) => v1("usage_query").beside(),
             Body::LimitHistory(_) => v1("limit_history").beside(),
             Body::PushBranch(_) => v1("push_branch").stored().beside(),
+            // CONTRACTS-6.md 5.7: `gh`, as above. A merge is the owner's click,
+            // and a resend after a cut must not merge twice; an agent on the
+            // host speaks as `cli` and merges with `gh` itself (5.6). The
+            // two reads are anyone's.
+            Body::MergePullRequest(_) => v2("merge_pull_request").stored().beside().app_only(),
+            Body::ReadPullRequest(_) => v2("read_pull_request").beside(),
+            Body::RefreshPullRequest(_) => v2("refresh_pull_request").beside(),
             // Part 5 (the table of CONTRACTS-5.md section 2): a program of an
             // agent, the files of a workspace, git, a side process. An agent
             // entry names the program that the engine starts, and an allowed
@@ -285,6 +292,10 @@ impl Body {
             Body::ReadXMedia(_) => v2("read_x_media").app_only(),
             Body::StartBuild(_) => v2("start_build").app_only(),
             Body::ListAsks(_) => v2("list_asks").app_only(),
+            // CONTRACTS-18.md 11.3: the owner's marks, from any of his devices.
+            Body::MarkXPost(_) => v2("mark_x_post").app_only(),
+            // CONTRACTS-3.md section 18.
+            Body::SteerPrompt(_) => v2("steer_prompt"),
             // Part 19 (CONTRACTS-8.md 19.1): `sysctl`, `ps`, `pmset`,
             // `fdesetup` and `defaults`, each up to `MACHINE_READ_TIMEOUT`.
             // An agent on the host speaks as `cli`: it may read the health,
@@ -293,6 +304,15 @@ impl Body {
             Body::SetKeepAwake(_) => v2("set_keep_awake").beside().app_only(),
             Body::RestartMachine(_) => v2("restart_machine").beside().app_only(),
             Body::CancelRestart(_) => v2("cancel_restart").beside().app_only(),
+            // CONTRACTS-2.md 6.7: a title is the owner's, as `update_chat`'s
+            // title: any device may set it.
+            Body::RenameWorkspace(_) => v2("rename_workspace"),
+            // CONTRACTS-2.md 6.8: the groups are the owner's arrangement, as
+            // a title: any device may change them.
+            Body::UpsertWorkspaceGroup(_) => v2("upsert_workspace_group"),
+            Body::RemoveWorkspaceGroup(_) => v2("remove_workspace_group"),
+            Body::ReorderWorkspaceGroups(_) => v2("reorder_workspace_groups"),
+            Body::SetWorkspaceGroup(_) => v2("set_workspace_group"),
             // Part 20 (CONTRACTS-8.md 20.1): the connection layer answers
             // them, beside the later commands: it alone knows which device
             // is connected from where. It refuses a test from the device
@@ -304,6 +324,23 @@ impl Body {
             // the owner's: it names his folders and what macOS lets the
             // engine do.
             Body::ReadAccess(_) => v2("read_access").beside().app_only(),
+            // Part 26 (CONTRACTS-26.md section 4): Phone Bridge.
+            Body::RegisterPhone(_) => v2("register_phone"),
+            Body::UnregisterPhone(_) => v2("unregister_phone"),
+            Body::AnswerPhoneQuery(_) => v2("answer_phone_query"),
+            // Part 30 (CONTRACTS-30.md 2.3): an agent of a workspace can run
+            // the `bastion` command line, and must not raise a level, send a
+            // draft, answer an item or start a plan. Nor make Chief's
+            // project (4.3, card E3010): `open_chief` is the app's.
+            Body::OpenChief(_) => v2("open_chief").app_only(),
+            Body::SetWorkspaceLevel(_) => v2("set_workspace_level").app_only(),
+            Body::DecideChiefAction(_) => v2("decide_chief_action").app_only(),
+            Body::AnswerChiefItem(_) => v2("answer_chief_item").app_only(),
+            Body::ReadPlan(_) => v2("read_plan"),
+            Body::ListPlans(_) => v2("list_plans"),
+            Body::ChangePlan(_) => v2("change_plan").app_only(),
+            Body::StartPlan(_) => v2("start_plan").app_only(),
+            Body::StopPlan(_) => v2("stop_plan").app_only(),
         }
     }
 }
@@ -363,6 +400,39 @@ mod tests {
             assert_eq!(row.name, name, "arm {number}");
             let protocol = if old.contains(name) { 1 } else { 2 };
             assert_eq!(row.protocol, protocol, "{name}");
+        }
+    }
+
+    /// CONTRACTS-30.md 2.3: the nine commands of Chief, each with its arm,
+    /// its name and its rule. Protocol 2, answered by the engine; app only
+    /// where an agent of a workspace must not send it from the command line
+    /// (`open_chief` too since 4.3 of commit a55ad0ed, card E3010).
+    #[test]
+    fn s3001_the_rules_of_the_nine_commands() {
+        let table = [
+            (300, "open_chief", true),
+            (301, "set_workspace_level", true),
+            (302, "decide_chief_action", true),
+            (303, "answer_chief_item", true),
+            (304, "read_plan", false),
+            (305, "list_plans", false),
+            (306, "change_plan", true),
+            (307, "start_plan", true),
+            (308, "stop_plan", true),
+        ];
+        let arms = command_arms("../../proto/bastion/v1/bastion.proto");
+        let of_part_30: Vec<(String, u32)> = arms.into_iter().filter(|(_, number)| (300..=319).contains(number)).collect();
+        let expected: Vec<(String, u32)> = table.iter().map(|(number, name, _)| (name.to_string(), *number)).collect();
+        assert_eq!(of_part_30, expected, "the arms 300 to 319 of the schema");
+        for (number, name, app_only) in table {
+            let row = body_of(number).rule();
+            let rule = CommandRule { app_only, ..v2(name) };
+            assert_eq!(row, rule, "{name}");
+            assert_eq!(
+                (row.protocol, row.answerer, row.stored, row.beside, row.needs_approver),
+                (2, Answerer::Engine, false, false, false),
+                "{name}"
+            );
         }
     }
 

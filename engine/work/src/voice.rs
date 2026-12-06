@@ -563,6 +563,7 @@ mod tests {
             device_id: "mac-app".into(),
             local: true,
             connection: 1,
+            peer_pid: None,
         }
     }
 
@@ -572,6 +573,7 @@ mod tests {
             device_id: CLI_DEVICE_ID.into(),
             local: true,
             connection: 3,
+            peer_pid: None,
         }
     }
 
@@ -647,6 +649,7 @@ mod tests {
             device_id: "phone".into(),
             local: false,
             connection: 2,
+            peer_pid: None,
         };
         let error = set_voice_key(&paths, &remote, &set(KEY, "agent")).expect_err("remote");
         assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, LOCAL_ONLY));

@@ -13,6 +13,8 @@ public enum ToolsChange: Equatable, Sendable {
     case subagents
     /// `device_upserted` or `device_removed`.
     case devices
+    /// `phone_upserted` or `phone_removed` (part 26).
+    case phones
     /// `tools_changed`. `workspaceID` empty: the entry of the organization
     /// changed, which counts for every workspace of it.
     case tools(organizationID: String, workspaceID: String)
@@ -32,7 +34,7 @@ public enum ToolsChange: Equatable, Sendable {
         case .tools(let organization, let workspace):
             if organizationID != organization { return false }
             return workspace.isEmpty || workspaceID == workspace
-        case .subagents, .devices:
+        case .subagents, .devices, .phones:
             return false
         }
     }
@@ -51,6 +53,8 @@ public final class ToolsStore {
     public private(set) var subagents: [BNSubAgent] = []
     /// By `name` with no case.
     public private(set) var devices: [BNDeviceTool] = []
+    /// Part 26: paired phones registered for Phone Bridge, by `name` with no case.
+    public private(set) var phones: [BNPhoneBridge] = []
 
     public init() {}
 
@@ -61,6 +65,7 @@ public final class ToolsStore {
         servers = snapshot.mcpServers.sorted { $0.name < $1.name }
         subagents = snapshot.subagents.map(Self.withoutPrompt).sorted(by: Self.subagentOrder)
         devices = snapshot.devices.sorted { $0.name.lowercased() < $1.name.lowercased() }
+        phones = snapshot.phones.sorted { $0.name.lowercased() < $1.name.lowercased() }
     }
 
     /// One event of the `host` stream, in order and with no gap.
@@ -95,6 +100,12 @@ public final class ToolsStore {
         case .deviceRemoved(let removed):
             devices.removeAll { $0.deviceID == removed.id }
             return .devices
+        case .phoneUpserted(let phone):
+            upsert(phone, in: &phones, by: { $0.deviceID }, sortedBy: { $0.name.lowercased() < $1.name.lowercased() })
+            return .phones
+        case .phoneRemoved(let removed):
+            phones.removeAll { $0.deviceID == removed.id }
+            return .phones
         case .toolsChanged(let changed):
             return .tools(organizationID: changed.organizationID, workspaceID: changed.workspaceID)
         default:

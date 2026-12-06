@@ -42,6 +42,30 @@
 	<string>Bastion uses the camera to read the pairing code that your Mac shows.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Bastion listens while you talk to your voice agent.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Bastion lets your Mac agents read and manage your Reminders when you turn Reminders on in Phone Bridge.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Bastion lets your Mac agents read and manage your Calendar events when you turn Calendar on in Phone Bridge.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Bastion lets your Mac agents read your Apple Health data when you turn Health on in Phone Bridge.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Bastion lets your Mac agents log Apple Health entries when you turn Health on in Phone Bridge.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Bastion lets your Mac agents search your Photos and inspect thumbnails when you turn Photos on in Phone Bridge.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Bastion lets your Mac agents create photo albums when you turn Photos on in Phone Bridge.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Bastion lets your Mac agents search and manage your Contacts when you turn Contacts on in Phone Bridge.</string>
+	<key>NSHomeKitUsageDescription</key>
+	<string>Bastion lets your Mac agents inspect and control HomeKit devices when you turn Home on in Phone Bridge.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Bastion lets your Mac agents read recent step counts and activity when you turn Motion on in Phone Bridge.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Bastion lets your Mac agents read your current location and visits when you turn Location on in Phone Bridge.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Bastion lets your Mac agents inspect your Music library and control playback when you turn Apple Music on in Phone Bridge.</string>
+	<key>NSFocusStatusUsageDescription</key>
+	<string>Bastion lets your Mac agents check whether Focus mode is active when you turn Focus Status on in Phone Bridge.</string>
 	<key>BastionPush</key>
 	<true/>
 	<key>UIBackgroundModes</key>

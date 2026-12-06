@@ -100,12 +100,18 @@ struct MachinesSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// Part 20: the Network sheet is open over this one.
     @State private var showingNetwork = false
+    /// Part 26: the Phone Bridge sheet is open over this one.
+    @State private var showingPhoneBridge = false
 
     var body: some View {
         VStack(spacing: 0) {
             MachinesSheetHead { dismiss() }
             ScrollView {
-                MachinesSheetList(machines: machines, actions: actions, openNetwork: { showingNetwork = true })
+                MachinesSheetList(
+                    machines: machines,
+                    actions: actions,
+                    openNetwork: { showingNetwork = true },
+                    openPhoneBridge: { showingPhoneBridge = true })
             }
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
         }
@@ -118,9 +124,11 @@ struct MachinesSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)
-        .preferredColorScheme(.dark)
         .sheet(isPresented: $showingNetwork) {
             if let network = actions.network { NetworkSheet(machines: machines, network: network) }
+        }
+        .sheet(isPresented: $showingPhoneBridge) {
+            if let bridge = actions.phoneBridge { PhoneBridgeSheet(bridge: bridge) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.machines")
@@ -158,6 +166,8 @@ struct MachinesSheetList: View {
     var actions: WorkspacesActions
     /// Part 20: "Network speed", under the Macs; shown when `actions.network` is there.
     var openNetwork: @MainActor () -> Void = {}
+    /// Part 26: "This iPhone" opens Phone Bridge when `actions.phoneBridge` is there.
+    var openPhoneBridge: @MainActor () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -190,13 +200,37 @@ struct MachinesSheetList: View {
                 NetworkEntryRow(tap: openNetwork)
             }
             WorkspaceGroupHead(title: "Phones", count: 1, first: false)
-            MachineRowView(
-                glyph: "iphone", tint: C.soft, name: "This iPhone", stateWord: "Screen only", stateColor: C.mute, pulses: false, address: "",
-                workLine: "Work runs on your Macs"
-            )
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("This iPhone, screen only. Work runs on your Macs.")
-            .accessibilityIdentifier("machines.thisPhone")
+            if let bridge = actions.phoneBridge {
+                let on = bridge.config.enabled
+                let count = bridge.config.enabledSources.count
+                Button(action: openPhoneBridge) {
+                    MachineRowView(
+                        glyph: "iphone",
+                        tint: on ? C.add : C.soft,
+                        name: "This iPhone",
+                        stateWord: on ? "Bridge on" : "Screen only",
+                        stateColor: on ? C.add : C.mute,
+                        pulses: on && !bridge.activeHostIDs.isEmpty,
+                        address: on ? "\(count) \(count == 1 ? "app" : "apps")" : "",
+                        workLine: on ? "Mac agents can query enabled apps · Tap to configure" : "Tap to connect iPhone apps to your Macs"
+                    )
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(
+                    on
+                        ? "This iPhone, bridge on, \(count) apps enabled. Tap to configure."
+                        : "This iPhone, screen only. Tap to connect iPhone apps to your Macs.")
+                .accessibilityIdentifier("machines.thisPhone")
+            } else {
+                MachineRowView(
+                    glyph: "iphone", tint: C.soft, name: "This iPhone", stateWord: "Screen only", stateColor: C.mute, pulses: false, address: "",
+                    workLine: "Work runs on your Macs"
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("This iPhone, screen only. Work runs on your Macs.")
+                .accessibilityIdentifier("machines.thisPhone")
+            }
         }
     }
 }

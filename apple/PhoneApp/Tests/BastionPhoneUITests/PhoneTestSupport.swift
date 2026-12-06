@@ -247,7 +247,7 @@ func phoneNear(_ p: (r: Int, g: Int, b: Int), _ color: (r: Int, g: Int, b: Int),
     typealias C = PhoneTheme.Color
     let texts = [C.text, C.body, C.soft, C.mute].map { drawnColor($0) }
     // Black: the app behind the card of the share extension, in its pictures.
-    let grounds = [drawnColor(C.bg), drawnColor(C.surface), drawnColor(C.bg, dimmed: 0.6), (r: 0, g: 0, b: 0)]
+    let grounds = [drawnColor(C.bg), drawnColor(C.drawer), drawnColor(C.surface), drawnColor(C.bg, dimmed: 0.55), drawnColor(C.bg, dimmed: 0.6), (r: 0, g: 0, b: 0)]
     var (minX, minY, maxX, maxY) = (Int.max, Int.max, -1, -1)
     for y in stride(from: 0, to: bitmap.pixelsHigh, by: 3) {
         for x in stride(from: 0, to: bitmap.pixelsWide, by: 3) where phoneRGBA(bitmap, x, y).a > 0 {

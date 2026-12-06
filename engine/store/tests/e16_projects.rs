@@ -25,6 +25,7 @@ fn project(store: &Store, name: &str, created_ms: u64) -> ProjectRow {
         },
         branch_prefix: "marc/".into(),
         created_ms,
+        chief: false,
     }
 }
 

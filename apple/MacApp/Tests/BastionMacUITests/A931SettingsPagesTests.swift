@@ -264,9 +264,11 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
     walk(try #require(scene.model.appMenu()))
     #expect(Set(shortcuts.compactMap(\.menuTitle)) == keyed)
     #expect(shortcuts.count == Set(shortcuts.map(\.title)).count)
-    #expect(shortcuts.filter { $0.menuTitle == nil }.map(\.title) == ["Give a panel the whole window", "Send a message", "A new line in a message"])
-    #expect(Shortcut.all(in: NSMenu()).map(\.title) == ["Give a panel the whole window", "Send a message", "A new line in a message"])
-    #expect(Shortcut.all(in: nil).count == 3)
+    // Card A318: and "Steer or queue, the other way" after "Send a message".
+    let outside = ["Give a panel the whole window", "Send a message", "Steer or queue, the other way", "A new line in a message"]
+    #expect(shortcuts.filter { $0.menuTitle == nil }.map(\.title) == outside)
+    #expect(Shortcut.all(in: NSMenu()).map(\.title) == outside)
+    #expect(Shortcut.all(in: nil).count == 4)
     // An item that the page has no words for keeps its own, and its key in upper case holds Shift, as AppKit reads it.
     let extra = NSMenu()
     extra.addItem(NSMenuItem(title: "Fold All…", action: nil, keyEquivalent: "K"))

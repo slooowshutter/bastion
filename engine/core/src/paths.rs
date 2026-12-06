@@ -188,6 +188,12 @@ impl Paths {
         self.state().join("voice-providers.json")
     }
 
+    /// Part 28 (CONTRACTS-28.md 1). `state/dictation.json`, mode 0600: the
+    /// speech to text of the mic of a composer. No file: the default.
+    pub fn dictation_file(&self) -> PathBuf {
+        self.state().join("dictation.json")
+    }
+
     // Part 18 (CONTRACTS-18.md 2.1).
 
     /// `state/vault.json`, mode 0600: the keys of the Vault but the
@@ -203,6 +209,12 @@ impl Paths {
     pub fn machine_file(&self) -> PathBuf {
         self.state().join("machine.json")
     }
+
+    /// The folder of Chief's project: `<root>/chief` (CONTRACTS-30.md
+    /// section 1). `open_chief` makes it.
+    pub fn chief(&self) -> PathBuf {
+        self.root.join("chief")
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +226,12 @@ mod tests {
         let paths = Paths::new("/opt/bastion");
         assert_eq!(paths.chats(), Path::new("/opt/bastion/state/chats"));
         assert_eq!(paths.chat("abc"), Path::new("/opt/bastion/state/chats/abc"));
+    }
+
+    #[test]
+    fn s3001_the_folder_of_chief_is_under_the_root() {
+        let paths = Paths::new("/opt/bastion");
+        assert_eq!(paths.chief(), Path::new("/opt/bastion/chief"));
     }
 
     #[test]

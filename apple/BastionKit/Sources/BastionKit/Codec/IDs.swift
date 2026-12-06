@@ -39,9 +39,14 @@ public enum StreamName: Equatable, Hashable, Sendable {
     /// "device" (part 4): the requests of the device tool for the device of
     /// this connection (CONTRACTS-4.md section 2).
     case device
+    /// "phone" (part 26): Phone Bridge live queries for this phone (CONTRACTS-26.md).
+    case phone
     /// "talk:<talk_id>" (part 11): one part of a talk with the voice agent
     /// (CONTRACTS-11.md 3.1). It has no position.
     case talk(String)
+    /// "dictate:<id>" (part 28): the mic of a composer, its words back
+    /// (CONTRACTS-28.md 2). It has no position.
+    case dictate(String)
 
     /// Reads a stream name. `nil` for any other text, and for an ID that
     /// `BastionID.isValid` refuses.
@@ -54,12 +59,17 @@ public enum StreamName: Equatable, Hashable, Sendable {
             self = .device
             return
         }
+        if name == "phone" {
+            self = .phone
+            return
+        }
         let parts = name.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2, BastionID.isValid(String(parts[1])) else { return nil }
         switch parts[0] {
         case "term": self = .terminal(String(parts[1]))
         case "session": self = .session(String(parts[1]))
         case "talk": self = .talk(String(parts[1]))
+        case "dictate": self = .dictate(String(parts[1]))
         default: return nil
         }
     }
@@ -71,7 +81,9 @@ public enum StreamName: Equatable, Hashable, Sendable {
         case .terminal(let id): return "term:\(id)"
         case .session(let id): return "session:\(id)"
         case .device: return "device"
+        case .phone: return "phone"
         case .talk(let id): return "talk:\(id)"
+        case .dictate(let id): return "dictate:\(id)"
         }
     }
 }

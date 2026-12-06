@@ -13,6 +13,10 @@ import SwiftUI
 // first) and "To do" (a setup that failed, a machine that needs an update), whose cards are in
 // NeedsYouTestsFront.swift and keep the A959 blocker's rules; under the list, "Workspaces by stage"
 // (NeedsYouStages.swift). The head of the list and the page's count count them too.
+//
+// Card A3003 (CONTRACTS-30.md 10.4). Chief's open items come first of all, under a head with Chief's mark, "From
+// Chief", the oldest first; their cards are in NeedsYouChiefFront.swift and keep the A959 blocker's rules too. The
+// head of the list, the page's count and the Sidebar's count them.
 
 extension DashboardPage {
     static let needsYou = DashboardPage(id: .needsYou, title: "Needs you") { model in AnyView(DashboardNeedsYouPage(model: model)) }
@@ -127,6 +131,9 @@ private struct NeedsYouPageBody: View {
         .background(NeedsYouCoverWatch(model: model))
         .onAppear { work.watch(true) }
         .onDisappear { work.watch(false) }
+        // Card A3003: each part a container, so the IDs of its rows and buttons stay theirs (an ID on a plain stack
+        // goes to every element in it).
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(NeedsYouID.page)
     }
 }
@@ -162,6 +169,17 @@ enum NeedsYouWords {
         let rest = failed == 0 ? "Nothing else waits." : "\(word(failed)) \(failed == 1 ? "agent" : "agents") failed."
         if waiting == 0 { return (failed == 0 ? "Nothing waits on you." : "No agent needs you.", failed == 0 ? "What comes up shows here." : rest) }
         return ("\(word(waiting)) \(waiting == 1 ? "agent needs" : "agents need") you.", rest)
+    }
+
+    /// Card A3003. The head with Chief's items first: "Three things from Chief.", then what else waits, in the words
+    /// of A955d and A1712; with none of Chief's, theirs alone.
+    static func head(chief: Int, waiting: Int, failed: Int, more: Int) -> (String, String) {
+        guard chief > 0 else { return head(waiting: waiting, failed: failed, more: more) }
+        var rest: [String] = []
+        if waiting > 0 { rest.append("\(word(waiting)) \(waiting == 1 ? "agent needs" : "agents need") you.") }
+        if failed > 0 { rest.append("\(word(failed)) \(failed == 1 ? "agent" : "agents") failed.") }
+        if more > 0 { rest.append("\(word(more)) more \(more == 1 ? "thing" : "things") can wait.") }
+        return ("\(word(chief)) \(chief == 1 ? "thing" : "things") from Chief.", rest.isEmpty ? "Nothing else waits." : rest.joined(separator: " "))
     }
 
     /// Card A1712. The head with `more` test items and to-dos: they can wait, as the web's "Three more things can
@@ -206,7 +224,9 @@ private struct NeedsYouList: View {
         // Card A1712: then the test items, then the to-dos.
         let tests = entries.compactMap { entry -> NeedsYouTest? in if case .test(let test) = entry { test } else { nil } }
         let todos = entries.compactMap { entry -> NeedsYouToDo? in if case .todo(let todo) = entry { todo } else { nil } }
-        let (head, rest) = NeedsYouWords.head(waiting: waiting.count, failed: failed.count, more: tests.count + todos.count)
+        // Card A3003: Chief's items before all of them.
+        let chief = entries.compactMap { entry -> NeedsYouChief? in if case .chief(let item) = entry { item } else { nil } }
+        let (head, rest) = NeedsYouWords.head(chief: chief.count, waiting: waiting.count, failed: failed.count, more: tests.count + todos.count)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(head).font(look.ui(13, .medium)).foregroundStyle(look.strong)
@@ -218,26 +238,33 @@ private struct NeedsYouList: View {
             .padding(.top, 16)
             .padding(.bottom, 12)
             VStack(alignment: .leading, spacing: 0) {
+                if !chief.isEmpty {
+                    NeedsYouGroupHead(title: NeedsYouChiefWords.head, count: chief.count, look: look, chief: true).padding(.top, 6)
+                    ForEach(chief) { item in
+                        NeedsYouOwnRow(model: model, work: work, entry: .chief(item), isOn: front?.id == item.id)
+                    }
+                }
                 if !waiting.isEmpty {
-                    NeedsYouGroupHead(title: "Needs you", count: waiting.count, look: look).padding(.top, 6)
+                    NeedsYouGroupHead(title: "Needs you", count: waiting.count, look: look).padding(.top, chief.isEmpty ? 6 : 12)
                     ForEach(waiting) { item in
                         NeedsYouRow(model: model, item: item, isOn: front?.id == item.id)
                     }
                 }
                 if !failed.isEmpty {
-                    NeedsYouGroupHead(title: "Failed", count: failed.count, look: look).padding(.top, waiting.isEmpty ? 6 : 12)
+                    NeedsYouGroupHead(title: "Failed", count: failed.count, look: look).padding(.top, chief.isEmpty && waiting.isEmpty ? 6 : 12)
                     ForEach(failed) { item in
                         NeedsYouRow(model: model, item: item, isOn: front?.id == item.id)
                     }
                 }
                 if !tests.isEmpty {
-                    NeedsYouGroupHead(title: "To test", count: tests.count, look: look).padding(.top, items.isEmpty ? 6 : 12)
+                    NeedsYouGroupHead(title: "To test", count: tests.count, look: look).padding(.top, chief.isEmpty && items.isEmpty ? 6 : 12)
                     ForEach(tests) { test in
                         NeedsYouOwnRow(model: model, work: work, entry: .test(test), isOn: front?.id == test.id)
                     }
                 }
                 if !todos.isEmpty {
-                    NeedsYouGroupHead(title: "To do", count: todos.count, look: look).padding(.top, items.isEmpty && tests.isEmpty ? 6 : 12)
+                    NeedsYouGroupHead(title: "To do", count: todos.count, look: look)
+                        .padding(.top, chief.isEmpty && items.isEmpty && tests.isEmpty ? 6 : 12)
                     ForEach(todos) { todo in
                         NeedsYouOwnRow(model: model, work: work, entry: .todo(todo), isOn: front?.id == todo.id)
                     }
@@ -256,6 +283,7 @@ private struct NeedsYouList: View {
             .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(NeedsYouID.list)
     }
 }
@@ -264,9 +292,12 @@ struct NeedsYouGroupHead: View {
     let title: String
     let count: Int
     let look: DashboardLook
+    /// Card A3003. Chief's group: Chief's mark before its title.
+    var chief = false
 
     var body: some View {
         HStack(spacing: 6) {
+            if chief { ChiefMark(color: look.accent, size: NeedsYouChiefMetrics.headMark) }
             Text(title)
             Text("\(count)").monospacedDigit().opacity(0.7)
         }
@@ -324,7 +355,8 @@ private struct NeedsYouRow: View {
 }
 
 /// Card A1712. A test item or a to-do of the list: its workspace's mark (a machine's alert for a machine), its title
-/// (two lines at most), and its workspace and project; "Sending…" while its answer is on its way.
+/// (two lines at most), and its workspace and project; "Sending…" while its answer is on its way. Card A3003: an item
+/// of Chief, with Chief's mark, its kind and where it is, and how long it has waited.
 private struct NeedsYouOwnRow: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
@@ -349,6 +381,8 @@ private struct NeedsYouOwnRow: View {
                 Spacer(minLength: 8)
                 if work.sending[entry.id] != nil {
                     Text("Sending…").font(look.ui(12)).foregroundStyle(look.soft).padding(.top, 2)
+                } else if case .chief(let item) = entry, let waited = NeedsYouChiefWords.waited(item.item, nowMs: model.nowMs) {
+                    Text(waited).font(look.ui(12)).monospacedDigit().foregroundStyle(look.amber).padding(.top, 2)
                 }
             }
             .padding(.horizontal, 10)
@@ -370,6 +404,7 @@ private struct NeedsYouOwnRow: View {
         case .test(let test): [test.workspace, test.project].filter { !$0.isEmpty }.joined(separator: ", ")
         case .todo(let todo): todo.place
         case .agent(let item): [item.agent.name, item.project].filter { !$0.isEmpty }.joined(separator: ", ")
+        case .chief(let item): item.place
         }
     }
 
@@ -384,6 +419,7 @@ private struct NeedsYouOwnRow: View {
                 DashboardAgentMark(id: todo.markID, look: look, size: 20)
             }
         case .agent(let item): DashboardAgentMark(id: item.agent.id, look: look, size: 20)
+        case .chief: NeedsYouChiefMark(look: look, size: 20)
         }
     }
 }
@@ -421,17 +457,19 @@ private struct NeedsYouPane: View {
     var body: some View {
         if let front {
             // Card A959b: the item drawn in front is pinned there; a wait that arrives later takes nothing from it.
-            // Card A1712: a test item or a to-do in its own block, pinned the same way.
+            // Card A1712: a test item or a to-do in its own block, pinned the same way; card A3003: an item of Chief too.
             Group {
                 switch front {
                 case .agent(let item): NeedsYouFront(model: model, item: item)
                 case .test(let test): NeedsYouTestFront(model: model, work: work, test: test)
                 case .todo(let todo): NeedsYouToDoFront(model: model, work: work, todo: todo)
+                case .chief(let item): NeedsYouChiefFront(model: model, work: work, chief: item)
                 }
             }
             .id(front.id)
             .frame(maxWidth: NeedsYouMetrics.front)
             .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier(NeedsYouID.front)
             .onAppear { model.pinNeedsYou(front.id) }
             .onChange(of: front.id) { _, id in model.pinNeedsYou(id) }

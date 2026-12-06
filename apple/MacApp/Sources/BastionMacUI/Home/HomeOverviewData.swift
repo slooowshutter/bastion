@@ -35,6 +35,8 @@ enum HomeNeedKind: CaseIterable, Sendable {
         case .agent: self = .decide
         case .test: self = .test
         case .todo: self = .todo
+        // Card A3003: an item of Chief is a test of a lane, or something to decide.
+        case .chief(let item): self = item.item.kind == .test ? .test : .decide
         }
     }
 }
@@ -146,7 +148,7 @@ enum HomeOverviewData {
     ) -> [HomeWorkspace] {
         var rows: [HomeWorkspace] = []
         for host in hosts {
-            let work = WorkController.active(host.work)
+            let work = WorkController.withoutChief(WorkController.active(host.work))
             let order = WorkspaceList.sections(work).flatMap(\.projects).flatMap(\.rows).map(\.id)
             let byID = Dictionary(work.workspaces.map { ($0.workspaceID, $0) }, uniquingKeysWith: { first, _ in first })
             for id in order {
@@ -157,7 +159,7 @@ enum HomeOverviewData {
                 let dots = agents.filter { $0.hostID == host.chip.id && $0.workspaceID == id }.map { dot(of: $0.status) }
                 rows.append(
                     HomeWorkspace(
-                        hostID: host.chip.id, hostName: host.chip.name, workspaceID: id, name: workspace.name.isEmpty ? "New workspace" : workspace.name,
+                        hostID: host.chip.id, hostName: host.chip.name, workspaceID: id, name: workspace.label,
                         projectID: project?.projectID ?? "", project: project?.name ?? "", touchedMs: changed ?? made, progress: work.progress[id],
                         mark: mark(of: workspace, dots: dots), ports: ports(host.chip.id, id)))
             }

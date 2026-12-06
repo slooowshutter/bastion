@@ -6,7 +6,7 @@
 //! `usage.rs` (E35), `usage_query.rs` (E47), `agents.rs` (E56), `tools.rs`
 //! (E401), `subagents.rs` (E402), `push.rs` (E707b), `ideas.rs` and
 //! `feedback.rs` (E1001), `talks.rs` and `voice_settings.rs` (E1101), the
-//! photos of `ideas.rs` (E1501). `chats.rs` is the lead's
+//! photos of `ideas.rs` (E1501), `chief.rs` (S3001). `chats.rs` is the lead's
 //! (CONTRACTS-3.md section 9), and so is `schema_migrations.rs`, the record
 //! of the migrations (E1902, CONTRACTS-2.md 2.1).
 //!
@@ -30,6 +30,8 @@ mod backup;
 // Part 12 (CONTRACTS-12.md 4.1): the table `chat_start`, card E1201.
 pub mod chat_start;
 pub mod chats;
+// Part 30 (CONTRACTS-30.md 2.4): the tables of Chief, card S3001.
+pub mod chief;
 // Part 10 (CONTRACTS-10.md 2.1): the tables `idea` and `feedback`, card E1001.
 pub mod feedback;
 pub mod ideas;
@@ -38,6 +40,8 @@ pub mod log_settings;
 // Part 8 (CONTRACTS-8.md 10.1): the table `move`, card E806a.
 pub mod moves;
 pub mod orgs;
+// Part 26 (CONTRACTS-26.md section 5): Phone Bridge table.
+pub mod phones;
 pub mod projects;
 pub mod push;
 // To-do 13 (CONTRACTS-2.md 2.1): the record of the migrations, card E1902.
@@ -54,6 +58,8 @@ pub mod tools;
 pub mod usage;
 pub mod usage_query;
 pub mod voice_settings;
+// CONTRACTS-2.md 6.8: the owner's groups of workspaces.
+pub mod workspace_groups;
 pub mod workspaces;
 // Part 18 (CONTRACTS-18.md section 9): the posts of X, card E1801.
 pub mod x_posts;
@@ -62,6 +68,7 @@ pub use chat_start::ChatStartRow;
 pub use chats::{ChatPromptRow, ChatRow, ChatTurnRow, CheckpointRow};
 pub use moves::{MoveRow, MoveRowState, MoveSide};
 pub use orgs::GitLoginRow;
+pub use phones::PhoneBridgeRow;
 pub use projects::ProjectRow;
 pub use push::PushTargetRow;
 pub use subagents::{DeviceToolRow, SubAgentRow};
@@ -73,7 +80,7 @@ pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 17] = [
+const MIGRATIONS: [&str; 22] = [
     include_str!("../../migrations/0001_part2.sql"),
     include_str!("../../migrations/0002_part3.sql"),
     include_str!("../../migrations/0003_part6.sql"),
@@ -109,6 +116,21 @@ const MIGRATIONS: [&str; 17] = [
     // To-do 23 (CONTRACTS-6.md 9.4): continue at the reset. It merged
     // after part 17, so it runs after it.
     include_str!("../../migrations/0016_continue_at_reset.sql"),
+    // CONTRACTS-2.md 6.7: the title of a workspace. 0026 to 0028 are held
+    // by parts 26 to 28 in other workspaces.
+    include_str!("../../migrations/0029_workspace_title.sql"),
+    // CONTRACTS-18.md section 11: read, and categories, on posts from X.
+    include_str!("../../migrations/0030_x_marks.sql"),
+    // Part 26 (CONTRACTS-26.md section 5): Phone Bridge registered phones.
+    include_str!("../../migrations/0031_phone_bridge.sql"),
+    // CONTRACTS-2.md 6.8: the owner's groups of workspaces. It merged after
+    // part 26, so it runs after it.
+    include_str!("../../migrations/0032_workspace_groups.sql"),
+    // Part 30 (CONTRACTS-30.md 2.4): Chief, merged after the groups of
+    // workspaces, so it runs after them. Its actions, its items, the
+    // decisions it took, the plans, the level of a workspace, the project
+    // of its threads and the author of a prompt.
+    include_str!("../../migrations/0033_part30.sql"),
 ];
 
 /// The file of each place of `MIGRATIONS`, in the same order: the row of
@@ -133,6 +155,11 @@ const MIGRATION_FILES: [&str; MIGRATIONS.len()] = [
     "0025_part18.sql",
     "0021_part17.sql",
     "0016_continue_at_reset.sql",
+    "0029_workspace_title.sql",
+    "0030_x_marks.sql",
+    "0031_phone_bridge.sql",
+    "0032_workspace_groups.sql",
+    "0033_part30.sql",
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md
@@ -441,7 +468,7 @@ mod tests {
         let path = dir.path().join("bastion.db");
         let store = Store::open(&path, 1_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 17);
+        assert_eq!(SCHEMA_VERSION, 22);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -474,7 +501,7 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 17, .. })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 22, .. })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
@@ -545,7 +572,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 17);
+        assert_eq!(SCHEMA_VERSION, 22);
         // The old rows read with the defaults of the new columns.
         let organization = store.organization("o").expect("read").expect("the organization");
         assert_eq!(
@@ -634,7 +661,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 17);
+        assert_eq!(SCHEMA_VERSION, 22);
         assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
         assert_eq!(store.chats().expect("all").len(), 1);
         // The new table is there, empty, with the check of 12.2.
@@ -738,6 +765,115 @@ mod tests {
         let store = Store::open(&path, 9_001).expect("open again");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
         assert_eq!(store.workspace("w").expect("read").expect("it"), workspace);
+    }
+
+    /// CONTRACTS-30.md 2.4: a store of the build before part 30 (the 21
+    /// files, with rows of part 18 and a prompt that waits) moves to the
+    /// version of `0033_part30.sql` and keeps its rows, which read with the
+    /// defaults of the four new columns.
+    #[test]
+    fn s3001_a_store_of_version_21_moves_to_22_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("bastion.db");
+        let conn = Connection::open(&path).expect("raw");
+        for sql in &MIGRATIONS[..21] {
+            conn.execute_batch(sql).expect("a file of before");
+        }
+        assert_eq!(MIGRATION_FILES[20], "0032_workspace_groups.sql");
+        assert_eq!(MIGRATION_FILES[21], "0033_part30.sql");
+        conn.pragma_update(None, "user_version", 21).expect("set");
+        conn.execute_batch(
+            "INSERT INTO organization (organization_id, name, created_ms) VALUES ('o', 'Old', 5);
+             INSERT INTO project (project_id, name, organization_id, kind, main_path, base_branch, copy_list,
+                 shared_folders, rebuildable, created_ms) VALUES ('p', 'app', 'o', 'git', '/x', 'main', '[]', '[]', '[]', 6);
+             INSERT INTO workspace (workspace_id, project_id, name, state, created_ms) VALUES ('w', 'p', 'caracas', 2, 7);
+             INSERT INTO ask (ask_id, door, source_id, source_title, project_id, agent, model, effort, note, device_id,
+                 created_ms, state) VALUES ('a1', 'idea', 'i1', 'An idea', 'p', 'claude', '', '', '', 'mac', 9, 'started');",
+        )
+        .expect("rows of before");
+        // The chat goes in through the code of the store: its table did not change.
+        let old = Store { conn };
+        let chat = ChatRow {
+            chat_id: "c".into(),
+            workspace_id: "w".into(),
+            agent: "claude".into(),
+            account: "a".into(),
+            title: "Fix it".into(),
+            model: String::new(),
+            effort: String::new(),
+            native_session_id: "session-1".into(),
+            last_seq: 12,
+            cuts: 0,
+            created_ms: 8,
+            active_ms: 9,
+        };
+        old.insert_chat(&chat).expect("a chat of before");
+        old.conn()
+            .execute_batch(
+                "INSERT INTO chat_prompt (chat_id, prompt_id, state, segment, \"offset\", accepted_ms)
+                     VALUES ('c', 'p1', 'accepted', 1, 40, 7);
+                 INSERT INTO chat_prompt (chat_id, prompt_id, state, segment, \"offset\", accepted_ms)
+                     VALUES ('c', 'p2', 'delivered', 1, 10, 6);",
+            )
+            .expect("prompts of before");
+        drop(old);
+
+        let store = Store::open(&path, 9_000).expect("open");
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 22);
+        // Every row of before is there, with the default of each new column.
+        let project = store.project("p").expect("read").expect("the project");
+        assert_eq!((project.name.as_str(), project.chief), ("app", false));
+        assert_eq!(store.chief_project().expect("read"), None);
+        let workspace = store.workspace("w").expect("read").expect("the workspace");
+        assert_eq!(
+            (workspace.name.as_str(), workspace.level(), workspace.chief_thread_id.as_str()),
+            ("caracas", bastion_protocol::pb::WorkspaceLevel::YouSteer, "")
+        );
+        assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
+        let waiting = store.chat_prompt("c", "p1").expect("read").expect("the prompt");
+        assert_eq!(
+            (waiting.state, waiting.offset, waiting.author.as_str()),
+            (bastion_protocol::pb::PromptState::Accepted, 40, "")
+        );
+        assert_eq!(store.chat_prompt("c", "p2").expect("read").expect("the prompt").author, "");
+        assert_eq!(store.accepted_chat_prompts("c").expect("the queue"), [waiting]);
+        assert_eq!(store.ask("a1").expect("read").expect("the ask").source_title, "An idea");
+
+        // The four tables are there, empty and STRICT, each with its index.
+        for (table, index) in [
+            ("chief_action", "chief_action_state"),
+            ("chief_item", "chief_item_open"),
+            ("chief_decision", "chief_decision_workspace"),
+            ("plan", "plan_state"),
+        ] {
+            let (strict, rows): (i64, i64) = store
+                .conn()
+                .query_row(
+                    &format!("SELECT (SELECT strict FROM pragma_table_list WHERE name = '{table}'), (SELECT count(*) FROM {table})"),
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap_or_else(|error| panic!("the table {table}: {error}"));
+            assert_eq!((strict, rows), (1, 0), "{table}");
+            let on: String = store
+                .conn()
+                .query_row(
+                    "SELECT tbl_name FROM sqlite_schema WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .unwrap_or_else(|error| panic!("the index {index}: {error}"));
+            assert_eq!(on, table);
+        }
+        // A backup of version 21 was written before the migration ran.
+        assert!(dir.path().join("bastion.db.v21.bak").exists());
+        drop(store);
+
+        // A second open runs nothing again.
+        let store = Store::open(&path, 9_001).expect("open again");
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
+        assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
     }
 
     #[test]

@@ -124,7 +124,8 @@ use crate::tools::Family;
 /// 5: the note `start_steps`, a login that failed as an ERROR notice, and a
 /// `result` with `is_error` as a FAILED turn (CONTRACTS-12.md 2.3, section 7).
 /// 6: `system` `api_retry` as an `api_retry` event (CONTRACTS-3.md 5.11).
-pub const DECODER_VERSION: u32 = 6;
+/// 7: the note `steer` (CONTRACTS-3.md 18.5).
+pub const DECODER_VERSION: u32 = 7;
 
 /// The action of the notice of a login that failed (CONTRACTS-5.md 18.6).
 const LOGIN: &str = "login";

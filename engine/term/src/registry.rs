@@ -163,6 +163,19 @@ pub trait Upper: Send + Sync + 'static {
             ))
         })
     }
+    /// A client subscribes to the `phone` stream (CONTRACTS-26.md section 4):
+    /// the live Phone Bridge requests for the phone of `caller`.
+    fn watch_phone(
+        &self,
+        _caller: &Caller,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<PhoneSubscription, EngineError>> + Send>> {
+        Box::pin(async move {
+            Err(EngineError::new(
+                pb::ErrorCode::FailedPrecondition,
+                "no phone stream on this engine",
+            ))
+        })
+    }
     /// The connection of `caller` ended. Called once, after its last command.
     fn connection_closed(&self, _caller: &Caller) {}
     /// A client subscribes to `talk:<talk_id>` (CONTRACTS-11.md 3.1): the
@@ -173,6 +186,16 @@ pub trait Upper: Send + Sync + 'static {
     fn talk(&self, _caller: &Caller, _talk_id: String, _input: TalkInput) -> TalkEvents {
         let (phone, events) = talk_channel();
         let refused = EngineError::new(pb::ErrorCode::FailedPrecondition, "no talk on this engine");
+        phone.send(TalkOut::Refused(refused));
+        events
+    }
+    /// Part 28 (CONTRACTS-28.md 2): a client subscribes to
+    /// `dictate:<id>`. As `talk`: the dictation runs in a task of its own,
+    /// `input` is the mic, the answer its words. An upper engine with no
+    /// dictation refuses it.
+    fn dictate(&self, _caller: &Caller, _id: String, _input: TalkInput) -> TalkEvents {
+        let (phone, events) = talk_channel();
+        let refused = EngineError::new(pb::ErrorCode::FailedPrecondition, "no dictation on this engine");
         phone.send(TalkOut::Refused(refused));
         events
     }
@@ -296,6 +319,13 @@ pub struct Caller {
     pub local: bool,
     /// The number of the connection, from 1, unique in this run of the engine. 0: none.
     pub connection: u64,
+    /// The process at the other end of the local socket, its pid with its
+    /// start time, read when the connection was accepted (CONTRACTS-30.md
+    /// 4.3): a later process that gets the same pid is not it. Every
+    /// connection of the local socket has one: `conn.rs` serves none
+    /// without it. `None`: a connection of the tailnet, or a caller that the
+    /// engine makes itself (`Upper::execute`, a test).
+    pub peer_pid: Option<crate::pty::ProcessIdentity>,
 }
 
 /// What a subscriber of the `device` stream gets.
@@ -306,6 +336,15 @@ pub struct DeviceSubscription {
     /// tool is off for this device, or because the subscriber was too slow
     /// for its queue. A new `watch_device` tells which.
     pub events: tokio::sync::mpsc::Receiver<pb::device_event::Event>,
+}
+
+/// What a subscriber of the `phone` stream gets (CONTRACTS-26.md section 4).
+pub struct PhoneSubscription {
+    /// The requests for this phone that wait.
+    pub reset: pb::PhoneReset,
+    /// Each later event. `None`: this subscription ended, because Phone Bridge
+    /// was turned off for this phone or because the subscriber fell behind.
+    pub events: tokio::sync::mpsc::Receiver<pb::phone_event::Event>,
 }
 
 /// What a subscriber of a `session:` stream gets, taken in one step, so

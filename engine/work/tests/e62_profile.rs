@@ -59,6 +59,7 @@ fn project(kind: pb::ProjectKind, main: &Path, shared: &[&str]) -> ProjectRow {
         },
         branch_prefix: String::new(),
         created_ms: 0,
+        chief: false,
     }
 }
 

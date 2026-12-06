@@ -1,0 +1,708 @@
+import BastionKit
+import SwiftUI
+
+#if canImport(UIKit)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+// The agent's work between two texts, as Conductor draws it (5 Dec 2026): the thoughts and tool calls that follow
+// each other make one pill, "› 4 tools, 2 thoughts" with an icon for each kind. Open, each step shows its icon, its
+// label and a one-line preview. A tap on a thought shows it inline; on a call, its input and output, clamped. A tap on
+// one of those blocks pushes it full screen, with Copy.
+
+private typealias C = PhoneTheme.Color
+private typealias S = PhoneTheme.Steps
+
+extension PhoneTheme {
+    enum Steps {
+        static let pillHeight: CGFloat = 32
+        static let pillSide: CGFloat = 12
+        static let chevron: CGFloat = 10
+        static let titleSize: CGFloat = 14
+        static let kindIcon: CGFloat = 11
+        static let kindGap: CGFloat = 6
+        static let gap: CGFloat = 8
+        static let markSize: CGFloat = 12.5
+        /// The rule at the left of the open steps runs under the chevron of the pill.
+        static let ruleInset: CGFloat = 17
+        static let listIndent: CGFloat = 10
+        static let listTop: CGFloat = 4
+        static let rowHeight: CGFloat = 36
+        static let icon: CGFloat = 13
+        static let iconWidth: CGFloat = 18
+        static let labelSize: CGFloat = 14
+        static let previewSize: CGFloat = 12.5
+        static let previewSide: CGFloat = 7
+        static let previewVertical: CGFloat = 3
+        static let previewRadius: CGFloat = 6
+        static let thoughtSize: CGFloat = 14
+        static let thoughtLine: CGFloat = 21
+        /// A thought inline, and a call's input or output: past these lines, the rest is a tap away.
+        static let thoughtLines = 12
+        static let blockLines = 6
+        static let blockSize: CGFloat = 12.5
+        static let blockLine: CGFloat = 17
+        static let blockInside: CGFloat = 10
+        static let blockRadius: CGFloat = 10
+        static let blockGap: CGFloat = 10
+        static let captionSize: CGFloat = 11.5
+        static let captionGap: CGFloat = 5
+        static let expandIcon: CGFloat = 10
+        static let detailBottom: CGFloat = 10
+        /// The characters of one line of a block at the standard text size. ponytail: a guess that only decides
+        /// whether "Show all" shows; the clamp itself is the text's own `lineLimit`.
+        static let lineChars = 40
+        static let open: Double = 0.22
+        static let screenSize: CGFloat = 13
+        static let screenLine: CGFloat = 19
+        static let screenTitle: CGFloat = 16
+        static let screenSubtitle: CGFloat = 12
+        static let screenVertical: CGFloat = 14
+        /// The title of the full screen keeps clear of Back and Copy.
+        static let screenTitleSide: CGFloat = 116
+        static let copySize: CGFloat = 14
+        static let copyHeight: CGFloat = 32
+        static let copySide: CGFloat = 12
+        static let copied: Double = 1.6
+    }
+}
+
+// MARK: Values
+
+/// One step of the agent's work: a thought, or one tool call.
+struct PhoneStep: Sendable, Equatable, Identifiable {
+    enum Kind: Sendable, Equatable {
+        case thought, run, read, edit, search, tool
+
+        var symbol: String {
+            switch self {
+            case .thought: "brain"
+            case .run: "terminal"
+            case .read: "doc.text"
+            case .edit: "pencil"
+            case .search: "magnifyingglass"
+            case .tool: "wrench.adjustable"
+            }
+        }
+
+        /// A call's kind from its verb (`ToolLine.verb`). Fetch, agent, question, plan and outside tools share the
+        /// wrench.
+        static func of(verb: String) -> Kind {
+            switch verb {
+            case "Ran": .run
+            case "Read": .read
+            case "Edited": .edit
+            case "Searched": .search
+            default: .tool
+            }
+        }
+    }
+
+    var id: String
+    var kind: Kind
+    /// "Thinking", "Thought"; for a call, its verb: "Ran", "Read", "Edited".
+    var label: String
+    /// The line in the pill: the start of a thought, a command, a file, a pattern.
+    var preview: String
+    /// A thought whole. Empty for a call and for a hidden thought.
+    var text = ""
+    /// A call's input as the owner reads it: the command of a run, else the input printed again.
+    var input = ""
+    var output = ""
+    var outputCut = false
+    var status = ToolLineStatus.done
+    var redacted = false
+
+    init(
+        id: String, kind: Kind, label: String, preview: String, text: String = "", input: String = "", output: String = "",
+        outputCut: Bool = false, status: ToolLineStatus = .done, redacted: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.preview = preview
+        self.text = text
+        self.input = input
+        self.output = output
+        self.outputCut = outputCut
+        self.status = status
+        self.redacted = redacted
+    }
+
+    init(_ row: ReasoningRow) {
+        self.init(
+            id: row.id, kind: .thought, label: row.title, preview: row.preview, text: row.text,
+            status: row.isStreaming ? .running : .done, redacted: row.redacted)
+    }
+
+    init(_ line: ToolLine) {
+        self.init(
+            id: line.id, kind: .of(verb: line.verb), label: line.verb, preview: line.name,
+            input: line.command.isEmpty ? Self.printed(line.inputJSON) : line.command, output: line.output,
+            outputCut: line.outputCut, status: line.status)
+    }
+
+    /// A JSON input printed again, a key a line, as the approval card prints one; the text as it is when it is no
+    /// JSON object, and nothing for `{}`.
+    static func printed(_ json: String) -> String {
+        guard let data = json.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return json }
+        guard !object.isEmpty,
+            let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        else { return "" }
+        return String(decoding: pretty, as: UTF8.self)
+    }
+
+    /// The lines of `text`, between its line ends.
+    static func lineCount(_ text: String) -> Int {
+        text.split(separator: "\n", omittingEmptySubsequences: false).count
+    }
+
+    /// The lines `text` takes when a line holds `chars` characters.
+    static func lines(of text: String, chars: Int) -> Int {
+        let chars = max(1, chars)
+        return text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + max(1, ($1.count + chars - 1) / chars) }
+    }
+}
+
+/// Thoughts and tool groups that follow each other, gathered into one block of the chat (`PhoneRoot.chatBlocks`).
+struct PhoneStepGroup {
+    private(set) var id = ""
+    private(set) var steps: [PhoneStep] = []
+    private var rows = 0
+    /// The title of a group of one row: the tool group's own (`ToolsRow.title`) for one call, the thought's.
+    private var single = ""
+    private var running = false
+    private var failed = false
+
+    var isEmpty: Bool { rows == 0 }
+
+    mutating func add(_ row: ReasoningRow) {
+        begin(row.id)
+        single = row.title
+        running = running || row.isStreaming
+        steps.append(PhoneStep(row))
+    }
+
+    mutating func add(_ row: ToolsRow) {
+        begin(row.id)
+        single = row.lines.count <= 1 ? row.title : ""
+        running = running || row.running
+        failed = failed || row.failed > 0
+        steps += row.lines.map(PhoneStep.init)
+    }
+
+    private mutating func begin(_ rowID: String) {
+        if rows == 0 { id = rowID }
+        rows += 1
+    }
+
+    /// One row: its own title. More: "4 tools, 2 thoughts".
+    var title: String {
+        if rows == 1, !single.isEmpty { return single }
+        let thoughts = steps.filter { $0.kind == .thought }.count
+        let tools = steps.count - thoughts
+        return [(tools, "tool"), (thoughts, "thought")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
+            .joined(separator: ", ")
+    }
+
+    var status: String { running ? "running" : failed ? "failed" : "done" }
+
+    var entry: PhoneChatEntry { PhoneChatEntry(id: id, block: .tool(title: title, status: status, steps: steps)) }
+}
+
+/// A block of a step that the chat pushes full screen.
+struct PhoneStepDetail: Hashable, Sendable {
+    /// "Output", "Input", "Thought".
+    var title: String
+    /// The step: "Ran npm test".
+    var step: String
+    var text: String
+
+    var lines: String {
+        let count = PhoneStep.lineCount(text)
+        return count == 1 ? "1 line" : "\(count) lines"
+    }
+
+    var subtitle: String { [step, lines].filter { !$0.isEmpty }.joined(separator: " · ") }
+}
+
+private struct PhoneOpenStepKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable (PhoneStepDetail) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// Pushes a block of a step full screen. Set by the chat; nil in the pictures, where a tap does nothing.
+    var phoneOpenStep: (@MainActor @Sendable (PhoneStepDetail) -> Void)? {
+        get { self[PhoneOpenStepKey.self] }
+        set { self[PhoneOpenStepKey.self] = newValue }
+    }
+}
+
+// MARK: The pill and its steps
+
+struct PhoneStepsView: View {
+    var title: String
+    var status: String
+    var steps: [PhoneStep]
+
+    @State private var open: Bool
+    @State private var shown: Set<String>
+    @Environment(\.phoneOpenStep) private var push
+    @Environment(\.dynamicTypeSize) private var setting
+
+    /// `open` and `shown`: how the pictures draw it.
+    init(title: String, status: String, steps: [PhoneStep], open: Bool = false, shown: Set<String> = []) {
+        self.title = title
+        self.status = status
+        self.steps = steps
+        _open = State(initialValue: open)
+        _shown = State(initialValue: shown)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            pill
+            if open && !steps.isEmpty {
+                list.transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// One icon for each kind, in the order they first came.
+    private var kinds: [PhoneStep.Kind] {
+        steps.reduce(into: []) { if !$0.contains($1.kind) { $0.append($1.kind) } }
+    }
+
+    private var failures: Int { steps.filter { $0.status == .failed || $0.status == .declined }.count }
+
+    private var pill: some View {
+        Button {
+            withAnimation(.snappy(duration: S.open)) { open.toggle() }
+        } label: {
+            HStack(spacing: S.gap) {
+                Image(systemName: "chevron.right")
+                    .phoneFont(S.chevron, .bold)
+                    .foregroundStyle(C.mute)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                Text(title)
+                    .phoneFont(S.titleSize)
+                    .foregroundStyle(C.soft)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                if !kinds.isEmpty {
+                    HStack(spacing: S.kindGap) {
+                        ForEach(kinds, id: \.self) { kind in
+                            Image(systemName: kind.symbol).phoneFont(S.kindIcon, .medium).foregroundStyle(C.mute)
+                        }
+                    }
+                    .fixedSize()
+                    .accessibilityHidden(true)
+                }
+                if status == "running" {
+                    ProgressView().controlSize(.mini).tint(C.mute)
+                } else if status == "failed" {
+                    Label(failures > 1 ? "\(failures) failed" : "failed", systemImage: "xmark.circle.fill")
+                        .labelStyle(PhoneStepMarkStyle())
+                        .phoneFont(S.markSize, .medium)
+                        .foregroundStyle(C.del)
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, S.pillSide)
+            .frame(minHeight: S.pillHeight)
+            .background(Capsule().fill(C.surface))
+            .overlay(Capsule().strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline))
+            .contentShape(Capsule())
+            .tapTarget(height: S.pillHeight)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(steps.isEmpty)
+        .accessibilityLabel(Text(verbatim: [title, status == "done" ? "" : status].filter { !$0.isEmpty }.joined(separator: ", ")))
+        .accessibilityValue(steps.isEmpty ? "" : open ? "Open" : "Closed")
+        .accessibilityIdentifier("chat.steps")
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(steps) { step in
+                row(step)
+                if shown.contains(step.id) {
+                    detail(step).transition(.opacity)
+                }
+            }
+        }
+        .padding(.leading, S.listIndent)
+        .overlay(alignment: .leading) { Rectangle().fill(C.lineStrong).frame(width: PhoneTheme.Metric.hairline) }
+        .padding(.leading, S.ruleInset)
+        .padding(.top, S.listTop)
+    }
+
+    private func row(_ step: PhoneStep) -> some View {
+        Button {
+            withAnimation(.snappy(duration: S.open)) {
+                if shown.contains(step.id) { shown.remove(step.id) } else { shown.insert(step.id) }
+            }
+        } label: {
+            HStack(spacing: S.gap) {
+                Image(systemName: step.kind.symbol)
+                    .phoneFont(S.icon)
+                    .foregroundStyle(C.soft)
+                    .frame(width: S.iconWidth)
+                Text(step.label)
+                    .phoneFont(S.labelSize)
+                    .foregroundStyle(C.text)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                if !step.preview.isEmpty, !step.redacted {
+                    Text(verbatim: step.preview)
+                        .phoneFont(S.previewSize, mono: step.kind != .thought)
+                        .foregroundStyle(C.soft)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, S.previewSide)
+                        .padding(.vertical, S.previewVertical)
+                        .background(RoundedRectangle(cornerRadius: S.previewRadius, style: .continuous).fill(C.codeWash))
+                }
+                Spacer(minLength: 0)
+                mark(step.status)
+            }
+            .frame(maxWidth: .infinity, minHeight: S.rowHeight, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(Text(verbatim: [step.label, step.redacted ? "" : step.preview, step.status.label].filter { !$0.isEmpty }.joined(separator: ", ")))
+        .accessibilityValue(shown.contains(step.id) ? "Shown" : "")
+        .accessibilityIdentifier("chat.step.\(step.id)")
+    }
+
+    @ViewBuilder private func mark(_ status: ToolLineStatus) -> some View {
+        switch status {
+        case .running:
+            ProgressView().controlSize(.mini).tint(C.mute)
+        case .failed, .declined, .cancelled:
+            Label(status.label, systemImage: status == .cancelled ? "stop.circle" : "xmark.circle.fill")
+                .labelStyle(PhoneStepMarkStyle())
+                .phoneFont(S.markSize)
+                .foregroundStyle(status == .cancelled ? C.mute : C.del)
+                .fixedSize()
+        case .waiting:
+            Text(status.label).phoneFont(S.markSize).foregroundStyle(C.amber).fixedSize()
+        case .done:
+            EmptyView()
+        }
+    }
+
+    // MARK: A step shown
+
+    private var chars: Int { Int(CGFloat(S.lineChars) / PhoneTheme.factor(setting)) }
+
+    @ViewBuilder private func detail(_ step: PhoneStep) -> some View {
+        VStack(alignment: .leading, spacing: S.blockGap) {
+            if step.kind == .thought {
+                thought(step)
+            } else {
+                block("Input", step.input, empty: "No input.", step: step)
+                block(
+                    step.outputCut ? "Output, cut by the host" : "Output", step.output,
+                    empty: step.status == .running ? "Running…" : step.status == .waiting ? "Waiting for your answer." : "No output.",
+                    step: step)
+            }
+        }
+        .padding(.leading, S.iconWidth + S.gap)
+        .padding(.bottom, S.detailBottom)
+    }
+
+    @ViewBuilder private func thought(_ step: PhoneStep) -> some View {
+        if step.redacted || step.text.isEmpty {
+            Text(step.redacted ? "The agent kept this thought hidden." : step.status == .running ? "Thinking…" : "No text.")
+                .phoneFont(S.thoughtSize)
+                .foregroundStyle(C.faint)
+        } else {
+            let lines = PhoneStep.lines(of: step.text, chars: chars)
+            Button {
+                push?(PhoneStepDetail(title: "Thought", step: step.label, text: step.text))
+            } label: {
+                VStack(alignment: .leading, spacing: S.captionGap) {
+                    Text(verbatim: step.text)
+                        .phoneFont(S.thoughtSize, lineHeight: S.thoughtLine)
+                        .foregroundStyle(C.body)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(S.thoughtLines)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if lines > S.thoughtLines { showAll(nil) }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityHint("Opens the whole thought")
+            .accessibilityIdentifier("chat.step.\(step.id).thought")
+        }
+    }
+
+    private func block(_ caption: String, _ text: String, empty: String, step: PhoneStep) -> some View {
+        let lines = PhoneStep.lines(of: text, chars: chars)
+        let title = caption.hasPrefix("Output") ? "Output" : caption
+        return VStack(alignment: .leading, spacing: S.captionGap) {
+            Text(caption)
+                .phoneFont(S.captionSize, .medium)
+                .foregroundStyle(C.mute)
+                .accessibilityAddTraits(.isHeader)
+            if text.isEmpty {
+                Text(empty).phoneFont(S.blockSize).foregroundStyle(C.faint)
+            } else {
+                Button {
+                    push?(PhoneStepDetail(title: title, step: [step.label, step.preview].joined(separator: " "), text: text))
+                } label: {
+                    VStack(alignment: .leading, spacing: S.captionGap) {
+                        Text(verbatim: text)
+                            .phoneFont(S.blockSize, mono: true, lineHeight: S.blockLine)
+                            .foregroundStyle(C.text)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(S.blockLines)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if lines > S.blockLines { showAll(PhoneStep.lineCount(text)) }
+                    }
+                    .padding(S.blockInside)
+                    .background(RoundedRectangle(cornerRadius: S.blockRadius, style: .continuous).fill(C.surface))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: S.blockRadius, style: .continuous)
+                            .strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline))
+                    .overlay(alignment: .topTrailing) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .phoneFont(S.expandIcon, .semibold)
+                            .foregroundStyle(C.faint)
+                            .padding(S.blockInside - 2)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel(Text(verbatim: "\(title): \(text)"))
+                .accessibilityHint("Opens it full screen")
+                .accessibilityIdentifier("chat.step.\(step.id).\(title.lowercased())")
+            }
+        }
+    }
+
+    /// "Show all", with the count of lines of a block (what the full screen counts too).
+    private func showAll(_ lines: Int?) -> some View {
+        HStack(spacing: 4) {
+            Text(lines.map { "Show all · \($0) lines" } ?? "Show all")
+            Image(systemName: "chevron.right").phoneFont(S.expandIcon, .semibold)
+        }
+        .phoneFont(S.markSize, .medium)
+        .foregroundStyle(C.soft)
+    }
+}
+
+/// The icon and the word of a status, close together.
+private struct PhoneStepMarkStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon
+            configuration.title
+        }
+    }
+}
+
+// MARK: Full screen
+
+/// A thought, an input or an output whole: monospaced, selectable, with Copy. Pushed over the chat.
+struct PhoneStepDetailScreen: View {
+    var detail: PhoneStepDetail
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.phoneDrawerHold) private var holdDrawer
+    @State private var copied = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            head
+            PhoneHairline()
+            ScrollView {
+                Text(verbatim: detail.text)
+                    .phoneFont(S.screenSize, mono: true, lineHeight: S.screenLine)
+                    .foregroundStyle(C.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, PhoneTheme.Metric.side)
+                    .padding(.vertical, S.screenVertical)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(C.bg.ignoresSafeArea())
+        .phoneKeepsSwipeBack()
+        // While it shows, a drag to the right goes back to the chat; it does not open the drawer.
+        .onAppear { holdDrawer?(true) }
+        .onDisappear { holdDrawer?(false) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("screen.step")
+    }
+
+    private var head: some View {
+        ZStack {
+            VStack(spacing: 1) {
+                Text(detail.title)
+                    .phoneFont(S.screenTitle, .semibold)
+                    .foregroundStyle(C.text)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                // A long step gives way; the count of lines stays whole.
+                HStack(spacing: 0) {
+                    if !detail.step.isEmpty {
+                        Text(verbatim: detail.step).truncationMode(.tail)
+                        Text(verbatim: " · ").fixedSize()
+                    }
+                    Text(verbatim: detail.lines).fixedSize()
+                }
+                .phoneFont(S.screenSubtitle)
+                .foregroundStyle(C.soft)
+                .lineLimit(1)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: detail.subtitle))
+            }
+            .padding(.horizontal, S.screenTitleSide)
+            HStack(spacing: 0) {
+                PhoneBackButton { dismiss() }
+                Spacer(minLength: 0)
+                copyButton
+            }
+            .padding(.horizontal, 4)
+        }
+        .frame(minHeight: PhoneTheme.Head.height)
+    }
+
+    private var copyButton: some View {
+        Button {
+            PhoneStepDetailScreen.copy(detail.text)
+            copied = true
+            Task {
+                try? await Task.sleep(for: .seconds(S.copied))
+                copied = false
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc").phoneFont(S.copySize - 1, .medium)
+                Text(copied ? "Copied" : "Copy").phoneFont(S.copySize, .medium)
+            }
+            .foregroundStyle(copied ? C.add : C.text)
+            .padding(.horizontal, S.copySide)
+            .frame(minHeight: S.copyHeight)
+            .background(Capsule().fill(C.surface))
+            .overlay(Capsule().strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline))
+            .tapTarget(height: S.copyHeight)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .padding(.trailing, PhoneTheme.Metric.side - 4)
+        .accessibilityLabel(copied ? "Copied" : "Copy")
+        .accessibilityIdentifier("step.copy")
+    }
+
+    static func copy(_ text: String) {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        #elseif os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
+    }
+}
+
+// MARK: The sample (pictures and tests)
+
+extension PhoneChatSample {
+    /// The work behind "Fixed." of the sample chat: two thoughts and four calls.
+    static let steps: [PhoneStep] = [
+        PhoneStep(
+            id: "think-1", kind: .thought, label: "Thought",
+            preview: "The tie rule lives in competitionRank; the standings route only sorts what it returns.",
+            text: """
+                The tie rule lives in competitionRank; the standings route only sorts what it returns.
+                Today it gives each row its index plus one, so two people at 9,000 come out as #1 and #2.
+                A competition rank counts the people strictly above you and adds one: both are #1, the next is #3.
+                The order inside a tie should not jump between refreshes, so sort ties by user id as well.
+                """),
+        PhoneStep(
+            id: "read-1", kind: .read, label: "Read", preview: "src/lib/score-fight.ts",
+            input: "{\n  \"file_path\" : \"src/lib/score-fight.ts\"\n}",
+            output: """
+                 1  import type { Score } from "./types";
+                 2
+                 3  export function competitionRank(scores: Score[]) {
+                 4    const sorted = [...scores].sort((a, b) => b.points - a.points);
+                 5    return sorted.map((score, index) => ({ ...score, rank: index + 1 }));
+                 6  }
+                """),
+        PhoneStep(
+            id: "search-1", kind: .search, label: "Searched", preview: "competitionRank",
+            input: "{\n  \"pattern\" : \"competitionRank\"\n}",
+            output: "src/lib/score-fight.ts:3\nsrc/app/api/standings/route.ts:19\nsrc/lib/score-fight.test.ts:1"),
+        PhoneStep(
+            id: "edit-1", kind: .edit, label: "Edited", preview: "src/lib/score-fight.ts",
+            input: """
+                {
+                  "file_path" : "src/lib/score-fight.ts",
+                  "new_string" : "rank: sorted.filter((other) => other.points > score.points).length + 1",
+                  "old_string" : "rank: index + 1"
+                }
+                """,
+            output: "The file src/lib/score-fight.ts has been updated."),
+        PhoneStep(
+            id: "think-2", kind: .thought, label: "Thought", preview: "Two tests: a tie at the top, and the rank after a tie.",
+            text: "Two tests: a tie at the top, and the rank after a tie. Then run the scoring suite alone, it is fast."),
+        PhoneStep(
+            id: "run-1", kind: .run, label: "Ran", preview: "npm test -- score-fight", input: "npm test -- score-fight",
+            output: """
+                > standings@0.4.0 test
+                > vitest run score-fight
+
+                 RUN  v2.1.4 /Users/marc/standings
+
+                 ✓ src/lib/score-fight.test.ts (6 tests) 14ms
+                   ✓ ranks a tie at the top as #1 and #1
+                   ✓ ranks the person after a tie as #3
+                   ✓ keeps the order of a tie by user id
+
+                 Test Files  1 passed (1)
+                      Tests  6 passed (6)
+                   Duration  412ms
+                """),
+    ]
+
+    /// The chat of the pictures `chat-steps`: the pill closed, then a turn that still works.
+    static let stepsBlocks: [PhoneChatEntry] = [
+        PhoneChatEntry(id: "ask-fix", block: .owner(time: "2:14 PM", text: "Two people at 9,000 get #1 and #2. Fix the tie-break.")),
+        PhoneChatEntry(id: "work", block: .tool(title: "4 tools, 2 thoughts", status: "done", steps: steps)),
+        blocks[0],
+        blocks[3],
+        PhoneChatEntry(id: "ask-badge", block: .owner(time: "2:16 PM", text: "Show a small “tied” badge next to the rank.")),
+        PhoneChatEntry(
+            id: "work-2",
+            block: .tool(
+                title: "2 tools, 1 thought", status: "running",
+                steps: [
+                    PhoneStep(id: "think-3", kind: .thought, label: "Thought", preview: "The row already has tiedWith; the badge only reads it."),
+                    PhoneStep(id: "read-2", kind: .read, label: "Read", preview: "src/app/standings/Row.tsx"),
+                    PhoneStep(id: "run-2", kind: .run, label: "Ran", preview: "npm run lint", status: .running),
+                ])),
+    ]
+
+    /// The chat of the picture `chat-steps-open`: the pill open, the run shown.
+    static let stepsOpenBlocks: [PhoneChatEntry] = [
+        PhoneChatEntry(id: "work", block: .tool(title: "4 tools, 2 thoughts", status: "done", steps: steps)),
+        blocks[0],
+    ]
+
+    /// What `chat-steps-open` draws open: the pill, and the run.
+    static let stepsOpen: Set<String> = ["work", "run-1"]
+
+    /// The output of the run, full screen.
+    static var stepDetail: PhoneStepDetail {
+        PhoneStepDetail(title: "Output", step: "Ran npm test -- score-fight", text: steps.last?.output ?? "")
+    }
+}

@@ -99,6 +99,12 @@ public enum Limits {
     /// The title of a pull request, in characters (`PR_TITLE_MAX` of
     /// CONTRACTS-6.md section 14).
     public static let prTitleMax = 256
+    /// The title of a workspace, in characters (`WORKSPACE_TITLE_MAX` of
+    /// CONTRACTS-2.md section 10).
+    public static let workspaceTitleMax = 60
+    /// The name of a group of workspaces, and its glyph and its color, in characters (`WORKSPACE_GROUP_NAME_MAX` of
+    /// CONTRACTS-2.md section 10).
+    public static let workspaceGroupNameMax = 40
     /// The body of a pull request, in bytes (64 KiB, `PR_BODY_MAX_BYTES` of
     /// CONTRACTS-6.md section 14).
     public static let prBodyMaxBytes = 65_536
@@ -353,6 +359,10 @@ public enum Limits {
     /// After a part ends, when the host asks for its title and summary, in
     /// seconds from the end (`TALK_SUMMARY_WAITS`).
     public static let talkSummaryWaits: [TimeInterval] = [30, 120, 600]
+    /// Part 28 (CONTRACTS-28.md 5): after ✓, how long the app waits for the
+    /// last words of a dictation, in seconds. More than the host's waits
+    /// (`DICTATION_DONE_WAIT`, `DICTATION_BATCH_WAIT`).
+    public static let dictationEndWait: TimeInterval = 70
     /// `voice_name` of the voice settings, in UTF-8 bytes (`VOICE_NAME_MAX_BYTES`).
     public static let voiceNameMaxBytes = 100
     /// Voices in one `voices` (`VOICES_MAX`).
@@ -535,6 +545,8 @@ public enum Limits {
     public static let xPostJSONMaxBytes = 262_144
     /// The posts of one `list_x_posts` answer, their JSON counted, in bytes (`X_POST_LIST_BYTES`).
     public static let xPostListBytes = 786_432
+    /// The owner's category of a post from X, in UTF-8 bytes (`X_CATEGORY_MAX_BYTES`, CONTRACTS-18.md 11.3).
+    public static let xCategoryMaxBytes = 64
     /// One downloaded photo or video, in bytes (512 MiB, `X_MEDIA_MAX_BYTES`).
     public static let xMediaMaxBytes: UInt64 = 536_870_912
     /// `data` of one `read_x_media` answer, in bytes (896 KiB, `X_MEDIA_CHUNK`).
@@ -574,4 +586,33 @@ public enum Limits {
     /// changes, in seconds (`RetryLine.nextTick`), so the text it reads then
     /// is the new one. Client only.
     public static let retryTickSlack: TimeInterval = 0.01
+
+    // Part 26 (CONTRACTS-26.md section 3): Phone Bridge.
+
+    /// The name of a phone in Phone Bridge, in characters (`PHONE_NAME_MAX`).
+    public static let phoneNameMax = 40
+    /// Enabled capability tags per phone (`PHONE_CAPABILITIES_MAX`).
+    public static let phoneCapabilitiesMax = 32
+    /// In-flight queries waiting on one phone at once (`PHONE_PENDING_MAX`).
+    public static let phonePendingMax = 8
+    /// Maximum UTF-8 bytes of `params_json` (`PHONE_PARAMS_MAX_BYTES`).
+    public static let phoneParamsMaxBytes = 16_384
+    /// Maximum UTF-8 bytes of `data_json` (`PHONE_RESULT_MAX_BYTES`).
+    public static let phoneResultMaxBytes = 262_144
+    /// Maximum bytes of `image_jpeg` (`PHONE_IMAGE_MAX_BYTES`).
+    public static let phoneImageMaxBytes = 524_288
+    /// Default time limit of a phone query, in seconds (`PHONE_QUERY_DEFAULT_TIMEOUT`).
+    public static let phoneQueryDefaultTimeout: TimeInterval = 30
+    /// Longest time limit of a phone query, in seconds (`PHONE_QUERY_MAX_TIMEOUT`).
+    public static let phoneQueryMaxTimeout: TimeInterval = 120
+
+    // Part 30 (CONTRACTS-30.md 2.5): Chief.
+
+    /// A held action of Chief runs this long after it was asked, unless the
+    /// owner undoes it, in seconds (`CHIEF_UNDO_WAIT`).
+    public static let chiefUndoWait: TimeInterval = 5
+    /// The strip above the message box shows a failed action of Chief for
+    /// this long after it ended, in seconds ("of the last minute",
+    /// CONTRACTS-30.md 10.3 rule 1). Client only.
+    public static let chiefFailedShown: TimeInterval = 60
 }

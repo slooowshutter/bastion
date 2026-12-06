@@ -225,15 +225,24 @@ pub fn profile_args(table: &str) -> [String; 3] {
     ]
 }
 
+/// The table of Codex's read-only sandbox, for a thread of Chief
+/// (CONTRACTS-30.md 4.3): the two entries of 5.7 that read, and none that
+/// writes, so no folder can be changed, the temp folders neither. Codex has
+/// no switch that turns `apply_patch` off alone.
+const READ_ONLY_TABLE: &str = r#"{":minimal" = "read", ":root" = "read"}"#;
+
 /// The sandbox profile of a Codex process of the workspace in the folder
 /// `workspace` of `project` (5.7), built at each start of a process: the
 /// three values of `profile_args`. A project of kind `FOLDER` gets no git
 /// read. A shared folder that is `<common>` or `<gitdir>` or inside one
-/// of them is left out, with the reason in the log. Errors: those of
+/// of them is left out, with the reason in the log. Chief's own project
+/// (`project.chief`) gets `READ_ONLY_TABLE`. Errors: those of
 /// `git_folders` and `shared_folders`, and
 /// `INVALID_ARGUMENT` for a path that is not UTF-8.
 pub async fn sandbox_profile(tools: &Tools, env: &Env, workspace: &Path, project: &ProjectRow) -> Result<[String; 3], EngineError> {
-    let table = if project.kind == pb::ProjectKind::Folder {
+    let table = if project.chief {
+        READ_ONLY_TABLE.to_string()
+    } else if project.kind == pb::ProjectKind::Folder {
         filesystem_table(None, &[])?
     } else {
         let git = git_folders(tools, workspace, env).await?;

@@ -1,0 +1,121 @@
+{
+  "title": "Ten things from the walk",
+  "items": [
+    {"number": 1, "said": "In Settings it says Recieve, fix that", "kind": "task"},
+    {"number": 2, "said": "The orange of the Run button is too bright", "kind": "task"},
+    {"number": 3, "said": "The Voice row in the Settings sidebar has the wrong icon", "kind": "task"},
+    {"number": 4, "said": "A button in an idea that starts a workspace", "kind": "task"},
+    {"number": 5, "said": "And a badge of where each idea is", "kind": "task"},
+    {"number": 6, "said": "Share from Instagram straight into an idea", "kind": "task"},
+    {"number": 7, "said": "Maybe one day Bastion in the car", "kind": "idea"},
+    {
+      "number": 8,
+      "said": "Is the phone PR green?",
+      "kind": "question_to_chief",
+      "note": "Yes: every check of the phone PR passed."
+    },
+    {
+      "number": 9,
+      "said": "Make the accent darker",
+      "kind": "question_for_owner",
+      "note": "The accent of the Mac app, or the orange of 2?"
+    },
+    {"number": 10, "said": "The Talks page says No talk yet, make it No talks yet", "kind": "task"}
+  ],
+  "lanes": [
+    {
+      "lane_id": "A",
+      "title": "Small fixes: Settings, the Run button, Talks",
+      "project_id": "5a1f2c3d-4b5e-4f60-8a7b-9c0d1e2f3a4b",
+      "queue": true,
+      "tasks": [
+        {
+          "items": [1],
+          "title": "Fix \"Recieve\"",
+          "kind": "copy",
+          "size": "S",
+          "high_risk": false,
+          "prompt": "In the Settings window of the Mac app a label says \"Recieve\". Make it \"Receive\", there and wherever else the app says it. Done: no \"Recieve\" is left in apple/.",
+          "files": ["apple/MacApp/Sources/BastionApp/Settings/SettingsStrings.swift"]
+        },
+        {
+          "items": [2],
+          "title": "Run button orange",
+          "kind": "style",
+          "size": "S",
+          "high_risk": false,
+          "prompt": "The orange of the Run button is too bright. Make it darker, as the owner's answer says. Done: the button uses the new color in light and in dark mode.",
+          "files": ["apple/BastionKit/Sources/BastionKit/Design/Colors.swift"],
+          "waits_for_item": 9
+        },
+        {
+          "items": [3],
+          "title": "Voice icon, Settings",
+          "kind": "style",
+          "size": "S",
+          "high_risk": false,
+          "prompt": "The Voice row of the Settings sidebar shows the wrong icon. Give it a microphone, in the style of the other rows. Done: the row shows it.",
+          "files": ["apple/MacApp/Sources/BastionApp/Settings/SettingsSidebar.swift"]
+        },
+        {
+          "items": [10],
+          "title": "\"No talks yet\"",
+          "kind": "copy",
+          "size": "S",
+          "high_risk": false,
+          "prompt": "The empty Talks page says \"No talk yet\". Make it \"No talks yet\". Done: the page says it, and so does its test.",
+          "files": ["apple/MacApp/Sources/BastionApp/Talks/TalksPage.swift"]
+        }
+      ]
+    },
+    {
+      "lane_id": "B",
+      "title": "An idea starts a workspace and shows where it is",
+      "project_id": "5a1f2c3d-4b5e-4f60-8a7b-9c0d1e2f3a4b",
+      "why": "5 after 4: both change the screen of one idea",
+      "tasks": [
+        {
+          "items": [4],
+          "title": "Start a workspace",
+          "kind": "feature",
+          "size": "M",
+          "high_risk": false,
+          "prompt": "Add a button to the screen of one idea that starts a workspace with the idea as its first prompt (docs/TODO.md 88). Done: a click makes the workspace, and the idea remembers it.",
+          "files": ["apple/MacApp/Sources/BastionApp/Ideas/IdeaView.swift", "engine/work/src/ideas.rs"]
+        },
+        {
+          "items": [5],
+          "title": "Badge of an idea",
+          "kind": "feature",
+          "size": "M",
+          "high_risk": false,
+          "prompt": "Show a badge on each idea that says where it is: new, in a workspace, merged (docs/TODO.md 88.3). Done: the list and the screen of one idea show it.",
+          "files": [
+            "apple/MacApp/Sources/BastionApp/Ideas/IdeaView.swift",
+            "apple/BastionKit/Sources/BastionKit/Ideas/IdeaBadge.swift"
+          ]
+        }
+      ]
+    },
+    {
+      "lane_id": "C",
+      "title": "Share from Instagram into an idea",
+      "project_id": "5a1f2c3d-4b5e-4f60-8a7b-9c0d1e2f3a4b",
+      "tasks": [
+        {
+          "items": [6],
+          "title": "Share into an idea",
+          "kind": "feature",
+          "size": "L",
+          "high_risk": true,
+          "prompt": "A share extension of the iPhone app that takes a post of Instagram and saves it as an idea on the host (docs/TODO.md 89). It uses the token of the host: keep it in the keychain group of the app. Done: a share from Instagram shows up in Ideas.",
+          "files": [
+            "apple/PhoneApp/ShareExtension/ShareViewController.swift",
+            "apple/BastionKit/Sources/BastionKit/Connection/HostToken.swift"
+          ]
+        }
+      ],
+      "steps": [{"kind": "review", "agent": "codex"}]
+    }
+  ]
+}

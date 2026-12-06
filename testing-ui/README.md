@@ -32,6 +32,8 @@ http://localhost:4318/?show=dashboard:machines/machines-history       a Dashboar
 http://localhost:4318/?show=data:postgres                             a page of the Data tab
 http://localhost:4318/?show=project:environment                       a tab inside the Settings tab of the dock (General, Scripts, Agent, Environment, Icon)
 http://localhost:4318/?show=project:project.check                     the Settings tab of the dock, that setting's row lit up
+http://localhost:4318/?show=sidebar:group-ui&layout=notion            the Sidebar, the block with that data-demo lit up (a group, ws-<id>, sidebar-group-by, sidebar-new-workspace)
+http://localhost:4318/?show=artifact:model-race                       that artifact open in its viewer, from the chat in front or Dashboard → Artifacts
 ...&layout=notion or &layout=classic                                  first picks how the pages are built
 ```
 
@@ -46,6 +48,34 @@ An artifact is a page an agent makes in a chat: a chart, a diagram, a report, sl
 ```
 http://localhost:4318/?show=chat:chat-artifact                       the card in the chat in front, lit up
 http://localhost:4318/?show=dashboard:artifacts/artifacts-views      Dashboard → Artifacts, Saved and Archived lit up
+```
+
+## Live artifacts: a page that reads Bastion
+
+A live page reads Bastion each time it opens, so it shows today's numbers, its thumbnail too. It names what it reads when it is saved (`reads` of an artifact): a database of the Data tab (`bastion.sql("pg-prod", "select ...")`, one SELECT or WITH, Production read only), the workspaces (`bastion.workspace()`, `bastion.workspaces()`), the agents (`bastion.agents()`), or opening a workspace (`bastion.open(id)`). It asks through the same `bastion.js` as the keys below, by a message between windows, from a closed frame. Beside the page, "What this page reads" has a switch for each read and every call the page made; a call to something turned off is refused, the page says why, and Bastion offers to turn it on. The switches are kept in localStorage `testing-ui.artifact-reads.off`. Three are saved in Dashboard → Artifacts: FitFight at a glance (Production), Agents today, Waiting for review (it opens a workspace). `app/shared/artifact-reads.tsx` is the bridge and the panel. `node tests/dashboard/artifacts.mjs [--theme clay] [--shots]` proves it.
+
+```
+http://localhost:4318/?show=artifact:fitfight-glance                  a live page open, with what it reads beside it
+```
+
+## An artifact that uses a key of the Vault (Model race)
+
+The last message of the Tie-break rule chat has "Model race", a page that races three models on a prompt through OpenRouter (docs/TODO.md 109). The page calls `bastion.api("openrouter", path, body)` (`public/artifacts/bastion.js`); the viewer asks the owner the first time, holds a cap in dollars for each day, and `app/api/artifact-keys` adds the key and calls only openrouter.ai, so the key never enters the page. Five ways to show the ask, the spend and the revoke, in the Designs tray as "Key UI": Info bar, Sheet, Inspector, Pill, Address bar (`app/shared/artifact-keys.tsx`). The calls are real and cost about $0.0001 a race.
+
+## Projects (Dashboard → Projects)
+
+A project (Lexenso, Blend AI, Personal) owns its repositories and its tools. A repository is in one project at most; moving it moves its workspaces. A tool (Jira, Linear, Notion, Confluence, Google Drive, Slack, Sentry, PostHog, Figma, Vercel, Supabase, Stripe) is connected to one project, with the account and the part of it that project uses (Jira projects, Notion pages, Slack channels), Read or Read and write; the agents of that project's workspaces see it, no other project does. The same tool can sit in two projects with two accounts, or with one account and different picks. `app/dashboard/pages/projects.tsx` and `projects.data.ts`; the brand marks are Simple Icons paths (CC0). Made up: a sign in waits a moment and calls nothing.
+
+```
+http://localhost:4318/?show=dashboard:projects/projects-tools        a project's tools, lit up
+http://localhost:4318/?show=dashboard:projects/projects-list         the projects
+```
+
+The rest of the app reads the same projects (`app/shared/project-tools.tsx`): the switcher at the foot of the Sidebar (it shows only the project's workspaces, and Agents and Needs you follow it), the project before the workspace's title in the title bar, the tools button of each chat's message box, a call through a project's tool in a chat ("Personal's Supabase", "Lexenso's Jira"), the project of each agent and its tools on Agents, the project of each item on Needs you and of each idea on Bookmarks, and Security's "By project".
+
+```
+http://localhost:4318/?show=chat:chat-project-tools                  the tools button of the chat in front
+http://localhost:4318/?show=dashboard:agents/project-picker          Agents, by project
 ```
 
 ## The Vault (Settings → Vault)
@@ -86,6 +116,14 @@ npm run jarvis      # then http://localhost:4377/jarvis
 
 Graphite, the chosen look, where every panel is a tab that can be dragged anywhere, as in VS Code. The docking is the library Dockview (`dockview-react`); `app/variants/v11-graphite-dock.tsx` gives it the Graphite look and feeds it the panels. The layout is kept in localStorage under `testing-ui.v11.layout`. The gear after Changes, Files, Checks and Search is the Settings tab: the settings of the workspace's project, one per line in five tabs (General, Scripts, Agent, Environment, Icon), the same values as Settings → Projects (`v11-project-settings.tsx`, TODO 50.2). An icon picked there shows at once in the Sidebar and Home.
 
+## The Feed tab (v11)
+
+What happened in a workspace, in order: who started it and from where, each chat and its agent, model and account, what each turn did, each commit, each run of the checks on the Mac and on GitHub, the stage, the time and the usage, with what waits on the owner on top (notes/2026-12-05-owner-notes-workspace-feed.md). A tab beside Checks; a click on an event brings its chat, Checks or Changes forward. Six designs of the same feed, in the Designs tray as "Feed": Timeline, Log, Cards, By chat, Report, Lanes (`app/variants/feed/`: `data.ts` is the feed and its sums, `parts.tsx` the words and marks every design shares, `index.tsx` the picker, one file per design). The Standings tie-break feed is written by hand; every other workspace's is read from its chats. `node scripts/feed-shot.mjs <design> [--workspace admin-charts]` shoots it.
+
+```
+http://localhost:4318/?show=feed:feed-header                         the Feed tab, its header lit up
+```
+
 ## The status bar (v11)
 
 A bar along the whole bottom of the window, as in VS Code and Cursor. `app/variants/statusbar/`: `catalog.ts` lists its 22 items (each from a section of `docs/TODO.md` on main: the Mac, the branch, the checks, what runs in the workspace, who needs you, the model, the 5-hour window, an update…), the presets and the 20 looks; `items.tsx` makes the items from the shared state, so they follow the workspace (allow the dev server in the chat and the bar warns that web runs twice); `v01-classic.tsx` to `v20-well.tsx` are the looks; `index.tsx` holds the bar, its menus and its picker (the third floating picker, "Bar"). Settings (⌘,) → Status bar shows or hides it, picks its look, and turns each item on or off, with five sets in one click (Calm, Agents, Code, Usage, Everything) and the bar live on top. A right-click on the bar does the same, as in VS Code. The bar is off in the frame of the landing page.
@@ -118,3 +156,11 @@ One tour of the live app: the real v11 window runs in a frame that stays on scre
 ## The Dashboard (`/dashboard`, and a tab of the dock)
 
 Every workspace, agent and Mac on one page, built from affectUI's blocks (`components/ui/`, copied unchanged by `scripts/aui-sync.mjs`) wearing the app's theme (`app/dashboard/aui-theme.tsx`). `app/dashboard/CONVENTIONS.md` says how a page is built. The theme "Affect" in the theme picker is affectUI's own dark palette, corners and face.
+
+## The phone (`/phone`)
+
+The iPhone app redesigned around the Drawer (Claude-style) design the owner picked on 28 Nov, in five takes, each in light and dark: D1 Claude (the reference), D2 Home (opens on Home with the usage), D3 Stages (the way to main organizes everything), D4 Rail (a rail of projects, as in Slack), D5 Command (one search that is also a command bar). No tab bar: Dashboard, Needs you, Ideas (Talks, Asks, Build it), Machines and Settings live in the drawer. Each design shows how a workspace becomes a pull request and is merged (`stage` in `data.ts`).
+
+- `/phone` shows one design in an iPhone with what it is about; ← → or the list switch, D or the switch flips light and dark. `?v=d3&mode=dark` opens one, `&bare` shows the phone alone. On a phone the design fills the screen, with a small switcher on top.
+- `app/phone/data.ts` the fake world (from `SamplePhoneData.swift` on develop), `state.tsx` what the owner does (archive, approve, send, create PR, merge, ideas, Build it), shared by all five, `kit.tsx` the phone frame, the swipe row and `useDark`. `variants/d1-…d5-…tsx` one design per file; `base-drawer.tsx.txt` the first Drawer, their common start.
+- `node scripts/phone-shot.mjs d2 [steps.json]` (`MODE=dark` for dark): screenshots in `shots/phone/` (needs the dev server; `PORT` if not 41150).

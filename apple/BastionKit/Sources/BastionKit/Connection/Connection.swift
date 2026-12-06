@@ -183,6 +183,18 @@ public enum DeviceStreamEvent: Sendable {
     case ended(code: BNErrorCode, message: String)
 }
 
+/// What the `phone` stream of a connection tells (part 26, CONTRACTS-26.md).
+public enum PhoneStreamEvent: Sendable {
+    /// The `PhoneReset` of a subscribe: any pending queries waiting for this phone.
+    case reset(pending: [BNPhoneQueryRequest], hostOffset: TimeInterval)
+    /// One `phone_event` (`request` or `cancelled`).
+    case event(BNPhoneEvent)
+    /// The connection carrying the `phone` stream ended.
+    case disconnected
+    /// The host ended the stream or refused `register_phone`.
+    case ended(code: BNErrorCode, message: String)
+}
+
 /// What the `talk:` stream of one talk tells (card A1101, CONTRACTS-11.md
 /// 3.1). After `failed`, `lost` or the event `ended`, nothing more comes and
 /// the stream of the talk ends.
@@ -211,11 +223,18 @@ public struct TalkLink: Sendable {
     public let send: @Sendable (Data) -> Void
     /// Stop: the stream is unsubscribed and `events` ends.
     public let stop: @Sendable () -> Void
+    /// Part 28 (CONTRACTS-28.md 2): done, an empty `talk_audio` after the
+    /// pieces sent before it. The host sends the last words, then `ended`.
+    public let finish: @Sendable () -> Void
 
-    public init(events: AsyncStream<TalkStreamEvent>, send: @escaping @Sendable (Data) -> Void, stop: @escaping @Sendable () -> Void) {
+    public init(
+        events: AsyncStream<TalkStreamEvent>, send: @escaping @Sendable (Data) -> Void, stop: @escaping @Sendable () -> Void,
+        finish: @escaping @Sendable () -> Void = {}
+    ) {
         self.events = events
         self.send = send
         self.stop = stop
+        self.finish = finish
     }
 }
 
@@ -355,6 +374,9 @@ public actor Connection {
     /// The `device` stream of this connection (card A406). One reader.
     public nonisolated let deviceEvents: AsyncStream<DeviceStreamEvent>
     private let emitDevice: AsyncStream<DeviceStreamEvent>.Continuation
+    /// The `phone` stream of this connection (part 26, CONTRACTS-26.md). One reader.
+    public nonisolated let phoneEvents: AsyncStream<PhoneStreamEvent>
+    private let emitPhone: AsyncStream<PhoneStreamEvent>.Continuation
 
     private var state: ConnectionState = .disconnected
 
@@ -426,6 +448,11 @@ public actor Connection {
     /// True while `syncDevice` works through a command.
     private var deviceSyncing = false
     private var deviceHandle: UInt16?
+    /// Part 26: Phone Bridge config & state on this connection.
+    private var phoneConfig: PhoneBridgeConfig?
+    private var phoneHave: PhoneWant?
+    private var phoneSyncing = false
+    private var phoneHandle: UInt16?
     /// `Welcome.host_id` and the clock of the host minus the clock of this
     /// Mac, both from the `welcome` of this connection.
     private var welcomeHostID = ""
@@ -456,6 +483,7 @@ public actor Connection {
         (chatEvents, emitChat) = AsyncStream<ChatEvent>.makeStream()
         (gitEvents, emitGit) = AsyncStream<GitStreamEvent>.makeStream()
         (deviceEvents, emitDevice) = AsyncStream<DeviceStreamEvent>.makeStream()
+        (phoneEvents, emitPhone) = AsyncStream<PhoneStreamEvent>.makeStream()
         // The reader pulls each event through the taker, so the connection
         // knows what the reader took. The queue itself has no limit: the
         // read loop stops before it grows.
@@ -530,6 +558,15 @@ public actor Connection {
     public func setDeviceTool(_ switches: DeviceToolSwitches, name: String, expectedHostID: String) {
         deviceConfig = DeviceConfig(enabled: switches.enabled, name: name, expectedHostID: expectedHostID)
         syncDevice()
+    }
+
+    /// Configures Phone Bridge on this connection (part 26, CONTRACTS-26.md).
+    /// When enabled, registers this phone with `name` and `capabilities` and
+    /// subscribes to the `phone` stream on every ready connection; when off,
+    /// unsubscribes and unregisters.
+    public func setPhoneBridge(enabled: Bool, name: String, capabilities: [String]) {
+        phoneConfig = PhoneBridgeConfig(enabled: enabled, name: name, capabilities: capabilities.sorted())
+        syncPhone()
     }
 
     /// The wake probe of CONTRACTS.md section 4.3: one ping now. With no pong
@@ -649,6 +686,18 @@ public actor Connection {
     /// at the next connection. On a connection that is not ready, `events`
     /// gives `lost` at once and nothing is sent.
     public func talk(_ talkID: String) -> TalkLink {
+        listen(on: .talk(talkID))
+    }
+
+    /// Part 28 (CONTRACTS-28.md 2). One dictation: subscribes
+    /// `dictate:<a new ID>` as `talk` subscribes a talk, with the same
+    /// events. `finish` sends done.
+    public func dictate() -> TalkLink {
+        listen(on: .dictate(BastionID.make()))
+    }
+
+    /// A `talk:` or `dictate:` stream on a new handle.
+    private func listen(on stream: StreamName) -> TalkLink {
         let (events, emit) = AsyncStream<TalkStreamEvent>.makeStream()
         let (pieces, mic) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(Self.micWaiting))
         guard state == .ready, let handle = takeHandle() else {
@@ -666,11 +715,13 @@ public actor Connection {
         talks[handle] = TalkWatch(number: number, emit: emit, mic: mic)
         var message = BNClientMessage()
         message.subscribe.handle = UInt32(handle)
-        message.subscribe.stream = StreamName.talk(talkID).name
+        message.subscribe.stream = stream.name
         send(message)
         return TalkLink(
-            events: events, send: { mic.yield($0) },
-            stop: { [weak self] in Task { await self?.stopTalk(handle: handle, number: number) } })
+            events: events, send: { if !$0.isEmpty { mic.yield($0) } },
+            stop: { [weak self] in Task { await self?.stopTalk(handle: handle, number: number) } },
+            // Through the queue of the mic: done never passes a piece sent before it.
+            finish: { mic.yield(Data()) })
     }
 
     // MARK: - The life of one connection
@@ -937,6 +988,7 @@ public actor Connection {
         // host never gets more than its queue holds.
         for (id, _) in commands.sorted(by: { $0.value.number < $1.value.number }) { sendCommand(id) }
         syncDevice()
+        syncPhone()
     }
 
     /// The end of a connection, in one step with no wait in it, so that
@@ -968,6 +1020,9 @@ public actor Connection {
         if deviceHandle != nil { emitDevice.yield(.disconnected) }
         deviceHandle = nil
         deviceHave = nil
+        if phoneHandle != nil { emitPhone.yield(.disconnected) }
+        phoneHandle = nil
+        phoneHave = nil
         // A talk ends with its connection (CONTRACTS-11.md 3.5): Resume is the owner's tap.
         for handle in talks.keys.sorted() { endTalk(handle, with: .lost) }
         let ended = transport
@@ -1224,11 +1279,83 @@ public actor Connection {
         sendUnsubscribe(handle)
     }
 
+    // MARK: - Phone Bridge (part 26, CONTRACTS-26.md)
+
+    private struct PhoneBridgeConfig {
+        var enabled: Bool
+        var name: String
+        var capabilities: [String]
+    }
+
+    private enum PhoneWant: Equatable {
+        case on(String, [String])
+        case off
+    }
+
+    private static let phoneLog = Logger(subsystem: "bastion", category: "phone")
+
+    private var phoneWant: PhoneWant? {
+        guard let config = phoneConfig else { return nil }
+        return config.enabled ? .on(config.name, config.capabilities) : .off
+    }
+
+    private func syncPhone() {
+        guard !phoneSyncing, state == .ready, phoneConfig != nil else { return }
+        phoneSyncing = true
+        Task { await self.syncPhoneSteps() }
+    }
+
+    private func syncPhoneSteps() async {
+        defer { phoneSyncing = false }
+        while state == .ready, let want = phoneWant, want != phoneHave {
+            let current = generation
+            switch want {
+            case .off:
+                dropPhoneStream()
+                do {
+                    try await unregisterPhone()
+                } catch {
+                    Self.phoneLog.error("unregister_phone failed: \(String(describing: error), privacy: .public)")
+                }
+                if current == generation { phoneHave = .off }
+            case .on(let name, let capabilities):
+                do {
+                    _ = try await registerPhone(name: name, capabilities: capabilities)
+                    guard current == generation else { continue }
+                    phoneHave = want
+                    if phoneHandle == nil, phoneWant == want { subscribePhone() }
+                } catch {
+                    Self.phoneLog.error("register_phone failed: \(String(describing: error), privacy: .public)")
+                    if let refused = error as? CommandError {
+                        emitPhone.yield(.ended(code: refused.code, message: refused.message))
+                    }
+                    if current == generation { phoneHave = want }
+                }
+            }
+        }
+    }
+
+    private func subscribePhone() {
+        guard let handle = takeHandle() else { return }
+        phoneHandle = handle
+        var message = BNClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = StreamName.phone.name
+        send(message)
+    }
+
+    private func dropPhoneStream() {
+        guard let handle = phoneHandle else { return }
+        phoneHandle = nil
+        sendUnsubscribe(handle)
+    }
+
     // MARK: - The talk (card A1101)
 
-    /// One piece of the mic of the talk `number`, while it still runs on this connection.
+    /// One piece of the mic of the talk `number`, while it still runs on
+    /// this connection. An empty one is the done of a dictation.
     private func sendTalkAudio(_ pcm: Data, handle: UInt16, number: Int) {
-        guard state == .ready, talks[handle]?.number == number, !pcm.isEmpty else { return }
+        guard state == .ready, talks[handle]?.number == number else { return }
         var message = BNClientMessage()
         message.talkAudio.handle = UInt32(handle)
         message.talkAudio.pcm = pcm
@@ -1416,6 +1543,9 @@ public actor Connection {
             case .device(let device)?:
                 guard let handle = deviceHandle, UInt32(handle) == reset.handle else { return }
                 emitDevice.yield(.reset(pending: device.pending, hostOffset: hostOffset))
+            case .phone(let phone)?:
+                guard let handle = phoneHandle, UInt32(handle) == reset.handle else { return }
+                emitPhone.yield(.reset(pending: phone.pending, hostOffset: hostOffset))
             case .talk(let talk)?:
                 guard let handle = UInt16(exactly: reset.handle), let watch = talks[handle] else { return }
                 watch.emit.yield(.reset(talk))
@@ -1463,6 +1593,9 @@ public actor Connection {
             // A handle that is not the current one is a stream that the tool turned off.
             guard let handle = deviceHandle, UInt32(handle) == event.handle else { return }
             emitDevice.yield(.event(event))
+        case .phoneEvent(let event):
+            guard let handle = phoneHandle, UInt32(handle) == event.handle else { return }
+            emitPhone.yield(.event(event))
         case .talkEvent(let message):
             // A handle that is not a talk that runs is a talk that the phone stopped.
             guard let handle = UInt16(exactly: message.handle), let watch = talks[handle], let event = message.event else { return }
@@ -1482,6 +1615,13 @@ public actor Connection {
                 deviceHandle = nil
                 Self.deviceLog.error("the host ended the device stream: \(error.error.message, privacy: .public)")
                 emitDevice.yield(.ended(code: error.error.code, message: error.error.message))
+                return
+            }
+            if let handle = phoneHandle, UInt32(handle) == error.handle {
+                guard error.ended else { return }
+                phoneHandle = nil
+                Self.phoneLog.error("the host ended the phone stream: \(error.error.message, privacy: .public)")
+                emitPhone.yield(.ended(code: error.error.code, message: error.error.message))
                 return
             }
             if let handle = UInt16(exactly: error.handle), let workspaceID = gitHandles[handle] {

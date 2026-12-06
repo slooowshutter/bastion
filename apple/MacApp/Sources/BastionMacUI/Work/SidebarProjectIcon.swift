@@ -26,9 +26,6 @@ enum SidebarColors {
     /// Words on the apricot pill: the window's color, as the status bar writes on its colored bar.
     static var onApricot: NSColor { Theme.style.window.color() }
     static var red: NSColor { Theme.Color.del }
-    /// The lines a workspace adds and removes, in the colors of the diff.
-    static var added: NSColor { Theme.Color.add }
-    static var removed: NSColor { Theme.Color.del }
 
     static func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
         Theme.style.font(size, weight)

@@ -544,7 +544,7 @@ extension AppModel {
             return
         }
         let model = OldCopyModel(
-            kind: kind, workspaceID: workspace.workspaceID, workspaceName: workspace.name, hostName: hosts[hostID]?.record.name ?? "")
+            kind: kind, workspaceID: workspace.workspaceID, workspaceName: workspace.label, hostName: hosts[hostID]?.record.name ?? "")
         oldCopy = (hostID, model)
         render()
     }

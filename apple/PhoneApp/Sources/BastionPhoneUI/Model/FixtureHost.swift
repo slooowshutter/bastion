@@ -93,10 +93,11 @@ enum FixtureHost {
     static let awayEndpoint = URL(string: "ws://100.101.102.103:\(Limits.portStable)\(Limits.socketPath)")
 
     /// The dialer of an endpoint in fixture mode: the away Mac never
-    /// answers, every other endpoint is the fixture host.
-    static func dialer(_ url: URL, newer: Bool = false) -> any TransportDialer {
+    /// answers, every other endpoint is the fixture host. `chief` (card
+    /// A3000, `--fixture --chief`): the host knows Chief.
+    static func dialer(_ url: URL, newer: Bool = false, chief: Bool = false) -> any TransportDialer {
         if url == awayEndpoint { return FixtureAwayDialer() }
-        return FixtureDialer(world: FixtureWorld(newer: newer))
+        return FixtureDialer(world: FixtureWorld(newer: newer, chief: chief))
     }
 
     /// Where the app keeps the folder of fixture mode: a temporary folder,
@@ -144,6 +145,16 @@ enum FixtureHost {
 ///   before `before_seq` (none when there are none). Every other command of the
 ///   phone (`interrupt_chat`, `set_presence`) `done`. Input of a terminal comes
 ///   back as its output, as a shell echoes it.
+/// - Card A3000, part 30. A world made with `chief` (`--fixture --chief`) is a
+///   host that knows Chief: its snapshot holds the sample of `ChiefSamples`
+///   (the held action and the draft, the three items, the three plans; no home
+///   yet), the failed action follows it as one event the first time, and the
+///   nine commands of CONTRACTS-30.md 2.3 are answered at once by
+///   `ChiefSampleHost`, each with its `host` events. `open_chief` makes
+///   Chief's project, its workspace and its two threads, which then take a
+///   `create_chat` and a `session:` stream as any chat. Without `chief` the
+///   host is older than part 30: its snapshot says nothing of Chief and each
+///   of the nine is refused with `INVALID_ARGUMENT`.
 /// - `host`: a reset whose snapshot holds the organization
 ///   `PhoneSample.organization`, one project, and one ready workspace for
 ///   each of `PhoneSample.workspaces` with its `id`, `name` and `branch`,
@@ -237,6 +248,14 @@ struct FixturePhoto: Sendable {
     var data: Data?
 }
 
+/// Card A1805: the owner's two marks of a post on the fixture host.
+struct FixtureXMarks: Sendable {
+    /// 0: not read.
+    var readMs: Int64 = 0
+    /// Empty: none.
+    var category = ""
+}
+
 /// The state of the fixture host, the same for all its connections.
 actor FixtureWorld {
     /// The epoch of every stream.
@@ -257,26 +276,44 @@ actor FixtureWorld {
     /// and its voice settings (none stored at first, as a new host).
     private var talks: [BNTalk] = []
     private var voiceSettings: BNVoiceSettings = FixtureContent.defaultVoiceSettings
+    /// Card A2803: the dictation slot of the voice agent; empty is the first choice.
+    private var dictation = ""
     /// Card A1803: the posts of X are dated from this moment, as the ideas;
     /// the account, the syncs so far, and the asks, newest first.
     private let xNow: Date
     private var xAccount: BNXAccount
     private var syncs = 0
     private var asks: [BNAsk]
+    /// Card A1805: the owner's marks of the sample posts, by post
+    /// (CONTRACTS-18.md 11.1). A post with none is not read and has no category.
+    private var xMarks: [String: FixtureXMarks]
     private var chatsMade = 0
     private var workspacesMade = 0
+    /// The Ship sheet: the branch of each workspace and the words of its pull request, as the host and GitHub keep
+    /// them (`PhoneShipSample`), and the pull requests made here.
+    private var gits: [String: BNGitState] = [:]
+    private var pullWords: [String: BNPullRequestDetails] = [:]
+    private var pullsMade: UInt32 = 0
+    private var gitSeq: UInt64 = 0
+    /// Card A3000: the host of Chief's sample. `nil`: a host older than part 30.
+    private var chief: ChiefSampleHost?
+    /// The failed action of the sample was told, after the first snapshot.
+    private var chiefFailedTold = false
     private let terminalSample: Result<Data, any Error>
     /// Set when the sample cannot be built: the dial fails with it.
     let failure: FixtureError?
 
     /// `newer` (card A725, `--fixture --newer-host`): a host of a newer
     /// schema. Its snapshot holds a state, and its approval an option, that
-    /// this build does not know (CONTRACTS-7.md 2.6).
-    init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false) {
+    /// this build does not know (CONTRACTS-7.md 2.6). `chief` (card A3000,
+    /// `--fixture --chief`): a host that knows Chief, with the sample of
+    /// `ChiefSamples` dated from `now`.
+    init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false, chief: Bool = false) {
         self.terminalSample = terminalSample
         xNow = now
         xAccount = PhoneXSample.account(now: now)
         asks = FixtureContent.asks(now: now)
+        xMarks = FixtureContent.xMarks(now: now)
         do {
             let content = try FixtureContent.make(now: now)
             base = content.snapshot
@@ -299,9 +336,19 @@ actor FixtureWorld {
                     }
                 }
             }
+            for space in base.workspaces {
+                var git = PhoneShipSample.git(of: space.workspaceID)
+                git.branch = space.branch
+                gits[space.workspaceID] = git
+                pullWords[space.workspaceID] = PhoneShipSample.details(of: space.workspaceID, now: now)
+            }
             ideas = FixtureContent.ideas(now: now)
             photos = FixtureContent.photos()
             talks = FixtureContent.talks(now: now)
+            if chief {
+                self.chief = ChiefSampleHost(
+                    nowMs: Self.ms(now), organizationID: base.organizations.first?.organizationID ?? "", workspaces: base.workspaces)
+            }
             failure = nil
         } catch {
             base = BNHostSnapshot()
@@ -317,7 +364,67 @@ actor FixtureWorld {
         var snapshot = base
         snapshot.chats = chats
         snapshot.terminals = terminals
+        // Card A3000: the four fields of part 30. The level of a workspace is in its own record (`told`).
+        chief?.fill(&snapshot)
         return (snapshot, hostSeq)
+    }
+
+    // MARK: Chief (card A3000)
+
+    private static func ms(_ date: Date) -> UInt64 {
+        UInt64(max(0, date.timeIntervalSince1970) * 1000)
+    }
+
+    /// A `host` event of Chief with its number.
+    typealias ChiefEvent = (seq: UInt64, event: BNHostEvent.OneOf_Event)
+
+    /// One of the nine commands of part 30: its result, and the `host` events
+    /// that tell what it changed. `nil` for a command of another part. A
+    /// world with no Chief refuses each of the nine, as a host older than
+    /// part 30 does not know them.
+    func chiefCommand(_ command: BNCommand.OneOf_Body, now: Date) -> (result: BNCommandResult.OneOf_Result, events: [ChiefEvent])? {
+        guard ChiefSampleHost.isCommand(command) else { return nil }
+        guard let answer = chief?.answer(command, nowMs: Self.ms(now)) else {
+            var error = BNError()
+            error.code = .invalidArgument
+            error.message = "This fixture host knows no Chief. Start the app with --fixture --chief."
+            return (.error(error), [])
+        }
+        return (answer.result, answer.events.map(told))
+    }
+
+    /// The events that follow the first snapshot of a host with Chief: the
+    /// action that failed, which no snapshot holds. Empty after that, and
+    /// for a host with no Chief.
+    func chiefAfterSnapshot() -> [ChiefEvent] {
+        guard let chief, !chiefFailedTold else { return [] }
+        chiefFailedTold = true
+        return chief.afterSnapshot.map(told)
+    }
+
+    /// Gives an event its number, and keeps what it made: Chief's project,
+    /// its workspace and its threads are then in the lists of the host, so
+    /// that a thread takes a `session:` stream and its workspace a chat.
+    private func told(_ event: BNHostEvent.OneOf_Event) -> ChiefEvent {
+        switch event {
+        case .projectUpserted(let project):
+            base.projects.removeAll { $0.projectID == project.projectID }
+            base.projects.append(project)
+        case .workspaceUpserted(let workspace):
+            if let index = base.workspaces.firstIndex(where: { $0.workspaceID == workspace.workspaceID }) {
+                base.workspaces[index] = workspace
+            } else {
+                base.workspaces.append(workspace)
+            }
+        case .chatUpserted(let chat):
+            chats.removeAll { $0.chatID == chat.chatID }
+            chats.append(chat)
+            if stored[chat.chatID] == nil { stored[chat.chatID] = [] }
+        default:
+            break
+        }
+        hostSeq += 1
+        return (hostSeq, event)
     }
 
     func events(chat id: String) -> [BNAgentEvent]? { stored[id] }
@@ -407,6 +514,8 @@ actor FixtureWorld {
         space.step = .worktree
         space.createdMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         base.workspaces.append(space)
+        // Card A3000: its level can change, as that of a sample workspace.
+        chief?.track(space)
         hostSeq += 1
         return FixtureChange(workspace: space, hostSeq: hostSeq)
     }
@@ -422,6 +531,7 @@ actor FixtureWorld {
             base.workspaces[index].state = .ready
             base.workspaces[index].step = .unspecified
         }
+        chief?.track(base.workspaces[index])
         hostSeq += 1
         return (FixtureChange(workspace: base.workspaces[index], hostSeq: hostSeq), base.workspaces[index].state == .ready)
     }
@@ -565,12 +675,70 @@ actor FixtureWorld {
     // MARK: Card A1803: posts of X, Build it and Asks
 
     /// `list_x_posts`: the sample posts below `beforeSeq` (0: all), of
-    /// `folderID` when it is set, with the folders and the account.
-    func xPosts(beforeSeq: Int64, folderID: String) -> BNXPosts {
+    /// `folderID` when it is set, with the folders and the account. Card
+    /// A1805: with the owner's marks, of `category` (its case ignored) and
+    /// not read when asked, with the categories and the count of unread posts.
+    func xPosts(beforeSeq: Int64, folderID: String, category: String = "", unread: Bool = false) -> BNXPosts {
         var page = PhoneXSample.page(now: xNow)
-        page.posts = page.posts.filter { (beforeSeq == 0 || $0.seq < beforeSeq) && (folderID.isEmpty || $0.folderIds.contains(folderID)) }
+        let all = page.posts.map(marked)
+        page.posts = all.filter {
+            (beforeSeq == 0 || $0.seq < beforeSeq) && (folderID.isEmpty || $0.folderIds.contains(folderID))
+                && (category.isEmpty || XCategoryName.same($0.category, category)) && (!unread || $0.readMs == 0)
+        }
         page.account = xAccount
+        Self.count(all, into: &page)
         return page
+    }
+
+    /// Card A1805: `mark_x_post` as a host answers it (CONTRACTS-18.md 11.3):
+    /// the post as it is now, the folders, the categories and the count of
+    /// unread posts.
+    func markXPost(_ mark: BNMarkXPost, now: Date) -> Result<BNXPosts, FixtureRefusal> {
+        guard let kind = mark.mark else { return .failure(FixtureRefusal(code: .invalidArgument, message: "Say what to mark.")) }
+        var page = PhoneXSample.page(now: xNow)
+        guard let post = page.posts.first(where: { $0.postID == mark.postID }) else {
+            return .failure(FixtureRefusal(code: .notFound, message: "This post is not on this Mac."))
+        }
+        var marks = xMarks[mark.postID] ?? FixtureXMarks()
+        switch kind {
+        case .read(let read):
+            marks.readMs = read ? (marks.readMs > 0 ? marks.readMs : PhoneIdea.milliseconds(now)) : 0
+        case .category(let name):
+            let name = XCategoryName.trimmed(name)
+            if let problem = XCategoryName.problem(name) { return .failure(FixtureRefusal(code: .invalidArgument, message: problem)) }
+            marks.category = xMarks.values.map(\.category).first { !$0.isEmpty && XCategoryName.same($0, name) } ?? name
+        }
+        xMarks[mark.postID] = marks
+        let all = page.posts.map(marked)
+        page.posts = [marked(post)]
+        page.account = xAccount
+        Self.count(all, into: &page)
+        return .success(page)
+    }
+
+    /// A sample post with its marks.
+    private func marked(_ post: BNXPost) -> BNXPost {
+        var post = post
+        let marks = xMarks[post.postID] ?? FixtureXMarks()
+        post.readMs = marks.readMs
+        post.category = marks.category
+        return post
+    }
+
+    /// Every category of `posts` by name, its case ignored, with its counts;
+    /// and the posts not read.
+    private static func count(_ posts: [BNXPost], into page: inout BNXPosts) {
+        var categories: [String: BNXCategory] = [:]
+        for post in posts where !post.category.isEmpty {
+            let key = post.category.lowercased()
+            var category = categories[key] ?? BNXCategory()
+            if category.name.isEmpty { category.name = post.category }
+            category.count += 1
+            if post.readMs == 0 { category.unread += 1 }
+            categories[key] = category
+        }
+        page.categories = categories.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        page.unread = UInt32(posts.filter { $0.readMs == 0 }.count)
     }
 
     func readXAccount() -> BNXAccount { xAccount }
@@ -628,6 +796,78 @@ actor FixtureWorld {
         return .success(ask)
     }
 
+    // MARK: Pull requests (CONTRACTS-6.md 5.2, 5.3, 5.7), with the host's refusals
+
+    /// The state of the `git:` stream of a workspace, with the number of its event; nil for a workspace the host does
+    /// not hold.
+    func git(_ workspaceID: String) -> (state: BNGitState, seq: UInt64)? {
+        gits[workspaceID].map { ($0, gitSeq) }
+    }
+
+    /// `read_pull_request` (5.7.2): the open PR of the branch, else the newest; empty for none.
+    func readPull(_ workspaceID: String) -> BNPullRequestDetails? {
+        guard let git = gits[workspaceID] else { return nil }
+        guard git.hasPullRequest else { return BNPullRequestDetails() }
+        var details = pullWords[workspaceID] ?? BNPullRequestDetails()
+        details.pullRequest = git.pullRequest
+        return details
+    }
+
+    /// `merge_pull_request` with the checks of 5.7.1 rules 1 to 5, in their order and words.
+    func merge(_ workspaceID: String, method: BNMergeMethod) -> Result<BNPullRequest, FixtureRefusal> {
+        guard [.merge, .squash, .rebase].contains(method) else { return .failure(FixtureRefusal(code: .invalidArgument, message: "the merge method is not known")) }
+        guard var git = gits[workspaceID], git.hasPullRequest, git.pullRequest.state == .open || git.pullRequest.state == .draft else {
+            return .failure(FixtureRefusal(code: .failedPrecondition, message: "this branch has no open pull request"))
+        }
+        let pullRequest = git.pullRequest
+        let refusal: String? =
+            if pullRequest.state == .draft { "a draft pull request cannot be merged" }
+            else if pullRequest.conflicts || pullRequest.mergeState == "DIRTY" { "the pull request has conflicts with its base branch" }
+            else if pullRequest.checksFailed > 0 || pullRequest.checksPending > 0 { "a check of the pull request failed or still runs" }
+            else if !["CLEAN", "HAS_HOOKS", "UNSTABLE"].contains(pullRequest.mergeState) { "GitHub does not allow this merge yet" }
+            else if git.unpushed > 0 { "the pull request does not end at the last commit of this branch" }
+            else { nil }
+        if let refusal { return .failure(FixtureRefusal(code: .failedPrecondition, message: refusal)) }
+        git.pullRequest.state = .merged
+        git.pullRequest.mergeState = ""
+        git.ahead = 0
+        gits[workspaceID] = git
+        gitSeq += 1
+        return .success(git.pullRequest)
+    }
+
+    /// `push_branch` (5.2): origin gets every commit. The open PR of the branch, or nil.
+    func push(_ workspaceID: String) -> Result<BNPullRequest?, FixtureRefusal> {
+        guard var git = gits[workspaceID] else { return .failure(FixtureRefusal(code: .notFound, message: "The fixture host holds no such workspace.")) }
+        git.unpushed = 0
+        gits[workspaceID] = git
+        gitSeq += 1
+        let open = git.hasPullRequest && (git.pullRequest.state == .open || git.pullRequest.state == .draft)
+        return .success(open ? git.pullRequest : nil)
+    }
+
+    /// `create_pull_request` (5.3): pushed, then made with its checks passed at once (the fixture runs no CI).
+    func createPull(_ create: BNCreatePullRequest) -> Result<BNPullRequest, FixtureRefusal> {
+        guard var git = gits[create.workspaceID] else { return .failure(FixtureRefusal(code: .notFound, message: "The fixture host holds no such workspace.")) }
+        if let off = PhoneShip.createOff(title: create.title, body: create.body) { return .failure(FixtureRefusal(code: .invalidArgument, message: off)) }
+        if git.hasPullRequest, git.pullRequest.state == .open || git.pullRequest.state == .draft {
+            var existed = git.pullRequest
+            existed.existed = true
+            return .success(existed)
+        }
+        guard git.ahead > 0 else { return .failure(FixtureRefusal(code: .failedPrecondition, message: "the branch has no commit to propose")) }
+        pullsMade += 1
+        git.unpushed = 0
+        git.pullRequest = PhoneShipSample.pullRequest(220 + pullsMade, state: create.draft ? .draft : .open, mergeState: create.draft ? "DRAFT" : "CLEAN")
+        gits[create.workspaceID] = git
+        var words = BNPullRequestDetails()
+        words.title = create.title
+        words.body = create.body
+        pullWords[create.workspaceID] = words
+        gitSeq += 1
+        return .success(git.pullRequest)
+    }
+
     /// The workspace of an ask is made: it started there.
     func asked(_ askID: String, startedIn workspaceID: String) {
         guard let index = asks.firstIndex(where: { $0.askID == askID }) else { return }
@@ -650,6 +890,18 @@ actor FixtureWorld {
     func talk(_ id: String) -> BNTalk? { talks.first { $0.talkID == id } }
 
     func readVoiceSettings() -> BNVoiceSettings { voiceSettings }
+
+    /// Card A2803: `read_voice_agent`, with only its dictation slot.
+    func readVoiceAgent() -> BNVoiceAgent { PhoneDictationSample.agent(dictation: dictation) }
+
+    /// `set_voice_agent`: a dictation of the menu is kept; nil for another.
+    func setVoiceAgent(_ set: BNSetVoiceAgent) -> BNVoiceAgent? {
+        if set.hasDictation {
+            guard set.dictation.isEmpty || PhoneDictationSample.choices.contains(where: { $0.id == set.dictation }) else { return nil }
+            dictation = set.dictation
+        }
+        return readVoiceAgent()
+    }
 
     /// `set_voice_settings` with the checks of CONTRACTS-11.md 5; nil when one fails.
     func setVoiceSettings(_ set: BNSetVoiceSettings) -> BNVoiceSettings? {
@@ -752,6 +1004,22 @@ enum FixtureContent {
     }
     /// Card A1101: the voice settings of a host that has none stored
     /// (CONTRACTS-11.md 1).
+    /// Card A1805: the owner's marks of the sample posts at `now`, so that
+    /// the list shows both states: four read, four not; three categories.
+    static func xMarks(now: Date) -> [String: FixtureXMarks] {
+        func read(hoursAgo: Double) -> Int64 { PhoneIdea.milliseconds(now.addingTimeInterval(-hoursAgo * 3_600)) }
+        return [
+            "2124171199002345472": FixtureXMarks(category: "To try"),
+            "2124118306529101824": FixtureXMarks(category: "To try"),
+            "2124160442118455296": FixtureXMarks(readMs: read(hoursAgo: 2), category: "Design system"),
+            "2123790123488317440": FixtureXMarks(category: "Design system"),
+            "2123877010265882624": FixtureXMarks(readMs: read(hoursAgo: 20), category: "Reference"),
+            "2123020566781374464": FixtureXMarks(readMs: read(hoursAgo: 40)),
+            "2123500000000000016": FixtureXMarks(readMs: read(hoursAgo: 70)),
+            "2123300000000000007": FixtureXMarks(category: "Reference"),
+        ]
+    }
+
     /// Card A1803: the sample asks, on the projects and workspaces of the fixture.
     static func asks(now: Date) -> [BNAsk] {
         let spaces = ["w-review": "ws-ide", "w-leagues": "ws-tie", "w-pair": "ws-voice"]
@@ -841,6 +1109,8 @@ enum FixtureContent {
 
     /// What a host with no voice key says to a talk.
     static let voiceOff = "Voice is off on this host. Run: bastion voice key"
+    /// Card A2803: the line of a `dictate:` stream on the fixture host.
+    static let dictationOff = "The fixture host has no speech to text. Dictate on a Mac with Azure or OpenRouter in its Vault."
 
     /// The names of the workspaces that the fixture makes, in turn.
     static let madeNames = ["lisbon", "porto", "oslo", "kyoto"]
@@ -863,12 +1133,15 @@ enum FixtureContent {
         account.agent = "claude"
         account.name = "Claude account b"
         organization.accounts = [account]
+        // The Ship sheet: a GitHub login, and a GitHub origin for the project (CONTRACTS-6.md 5.1).
+        organization.gitLoginID = "login-fixture"
         snapshot.organizations = [organization]
         var project = BNProject()
         project.projectID = "proj-fixture"
         project.name = "bastion"
         project.organizationID = organization.organizationID
         project.kind = .git
+        project.originURL = PhoneShipSample.repository + ".git"
         // A second project, so "New workspace" offers a choice.
         var other = BNProject()
         other.projectID = "proj-fitfight"
@@ -1004,7 +1277,7 @@ enum FixtureContent {
             return found.block
         }
         guard case .agentText(let answer) = try entry("answer"), case .agentList(let list) = try entry("changes"),
-            case .tool(let toolTitle, _) = try entry("tests"), case .owner(_, let ownerText) = try entry("owner"),
+            case .tool(let toolTitle, _, _) = try entry("tests"), case .owner(_, let ownerText) = try entry("owner"),
             case .agentText(let ask) = try entry("ask"), case .approval(let approval) = try entry("approval")
         else { throw FixtureError(description: "a block of the sample chat has another kind") }
 
@@ -1307,6 +1580,11 @@ actor FixtureTransport: Transport {
 
     private func run(_ command: BNCommand) async -> [HostFrame] {
         var reply = result(command)
+        // Card A3000: the nine commands of part 30, with the `host` events of each.
+        if let body = command.body, let answer = await world.chiefCommand(body, now: Date()) {
+            reply.commandResult.result = answer.result
+            return [.message(reply)] + hostEvents(answer.events)
+        }
         switch command.body {
         case .sendPrompt(let send):
             guard let change = await world.prompt(chat: send.chatID, promptID: send.promptID, blocks: send.blocks, now: Date()) else {
@@ -1372,6 +1650,15 @@ actor FixtureTransport: Transport {
         case .listVoices:
             reply.commandResult.voices.voices = FixtureContent.voices
             return [.message(reply)]
+        case .readVoiceAgent:
+            reply.commandResult.voiceAgent = await world.readVoiceAgent()
+            return [.message(reply)]
+        case .setVoiceAgent(let set):
+            guard let agent = await world.setVoiceAgent(set) else {
+                return failed(command, .invalidArgument, "The fixture host offers only the choices of its menu.")
+            }
+            reply.commandResult.voiceAgent = agent
+            return [.message(reply)]
         case .updateChat(let update):
             guard let change = await world.updateChat(update), let chat = change.chat else {
                 return failed(command, .notFound, "The fixture host holds no such chat.")
@@ -1409,7 +1696,15 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + told(change)
         // Card A1803 (CONTRACTS-18.md 4, 5).
         case .listXPosts(let list):
-            reply.commandResult.xPosts = await world.xPosts(beforeSeq: list.beforeSeq, folderID: list.folderID)
+            reply.commandResult.xPosts = await world.xPosts(
+                beforeSeq: list.beforeSeq, folderID: list.folderID, category: list.category, unread: list.unread)
+            return [.message(reply)]
+        // Card A1805 (CONTRACTS-18.md 11.3).
+        case .markXPost(let mark):
+            switch await world.markXPost(mark, now: Date()) {
+            case .success(let posts): reply.commandResult.xPosts = posts
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
             return [.message(reply)]
         case .readXAccount:
             reply.commandResult.xAccount = await world.readXAccount()
@@ -1448,6 +1743,33 @@ actor FixtureTransport: Transport {
             case .failure(let refusal):
                 return failed(command, refusal.code, refusal.message)
             }
+        case .readPullRequest(let read):
+            guard let details = await world.readPull(read.workspaceID) else { return failed(command, .notFound, "The fixture host holds no such workspace.") }
+            reply.commandResult.pullRequestDetails = details
+            return [.message(reply)]
+        case .refreshPullRequest(let refresh):
+            guard let git = await world.git(refresh.workspaceID) else { return failed(command, .notFound, "The fixture host holds no such workspace.") }
+            if git.state.hasPullRequest { reply.commandResult.pullRequest = git.state.pullRequest } else { reply.commandResult.done = BNDone() }
+            return [.message(reply)] + (await gitTold(refresh.workspaceID))
+        case .mergePullRequest(let merge):
+            switch await world.merge(merge.workspaceID, method: merge.method) {
+            case .success(let pullRequest): reply.commandResult.pullRequest = pullRequest
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
+            return [.message(reply)] + (await gitTold(merge.workspaceID))
+        case .pushBranch(let push):
+            switch await world.push(push.workspaceID) {
+            case .success(let pullRequest?): reply.commandResult.pullRequest = pullRequest
+            case .success(nil): reply.commandResult.done = BNDone()
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
+            return [.message(reply)] + (await gitTold(push.workspaceID))
+        case .createPullRequest(let create):
+            switch await world.createPull(create) {
+            case .success(let pullRequest): reply.commandResult.pullRequest = pullRequest
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
+            return [.message(reply)] + (await gitTold(create.workspaceID))
         case .readEvents(let read):
             guard let events = await world.events(chat: read.chatID) else { return failed(command, .notFound, "The fixture host holds no such chat.") }
             let page = events.filter { $0.seq < read.beforeSeq }
@@ -1501,8 +1823,30 @@ actor FixtureTransport: Transport {
         return frames
     }
 
+    /// The new state of a workspace's branch, to the `git:` stream that watches it, as a host tells it at once.
+    private func gitTold(_ workspaceID: String) async -> [HostFrame] {
+        guard let handle = handle(of: "git:\(workspaceID)"), let git = await world.git(workspaceID) else { return [] }
+        var message = BNHostMessage()
+        message.gitEvent.handle = handle
+        message.gitEvent.seq = git.seq
+        message.gitEvent.state = git.state
+        return [.message(message)]
+    }
+
     private func handle(of stream: String) -> UInt32? {
         streams.first { $0.value == stream }?.key
+    }
+
+    /// Card A3000. The events of Chief as frames of the `host` stream that this connection follows.
+    private func hostEvents(_ events: [FixtureWorld.ChiefEvent]) -> [HostFrame] {
+        guard let handle = handle(of: "host") else { return [] }
+        return events.map { told in
+            var message = BNHostMessage()
+            message.hostEvent.handle = handle
+            message.hostEvent.seq = told.seq
+            message.hostEvent.event = told.event
+            return .message(message)
+        }
     }
 
     /// Typed bytes come back as the output of the terminal, as a shell echoes them.
@@ -1562,7 +1906,8 @@ actor FixtureTransport: Transport {
             reply.resumeReset.reason = .snapshotOnly
             reply.resumeReset.host.seq = held.seq
             reply.resumeReset.host.snapshot = held.snapshot
-            return [.message(reply)]
+            // Card A3000: the failed action of Chief's sample is in no snapshot; its event follows the first one.
+            return [.message(reply)] + hostEvents(await world.chiefAfterSnapshot())
         }
         if stream.hasPrefix("session:") {
             let id = String(stream.dropFirst("session:".count))
@@ -1628,9 +1973,21 @@ actor FixtureTransport: Transport {
             reply.resumeReset.terminal.snapshotBytes = total
             return [.message(reply)] + output(bytes, stream: handle, from: 0, snapshot: true)
         }
+        if stream.hasPrefix("git:") {
+            let id = String(stream.dropFirst("git:".count))
+            guard let git = await world.git(id) else { return stop(subscribe, .notFound, "The fixture host holds no such workspace.") }
+            streams[subscribe.handle] = stream
+            reply.resumeReset.git.seq = git.seq
+            reply.resumeReset.git.state = git.state
+            return [.message(reply)]
+        }
         if stream.hasPrefix("talk:") {
             // As a host with no voice key (CONTRACTS-11.md 3.2): the fixture never calls ElevenLabs.
             return stop(subscribe, .notFound, FixtureContent.voiceOff)
+        }
+        if stream.hasPrefix("dictate:") {
+            // Card A2803: the fixture calls no speech to text either.
+            return stop(subscribe, .failedPrecondition, FixtureContent.dictationOff)
         }
         return stop(subscribe, .notFound, "The fixture host holds no such stream.")
     }
