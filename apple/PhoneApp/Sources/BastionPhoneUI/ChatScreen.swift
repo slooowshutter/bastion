@@ -52,6 +52,8 @@ struct ChatScreen: View {
     var openSteps: Set<String> = []
     /// A block of a step pushed full screen.
     @State private var step: PhoneStepDetail?
+    /// The pull request of the workspace, in the Chats sheet: a host's chat only.
+    var ship: PhoneShipEntry? = nil
 
     /// Part 30 (CONTRACTS-30.md 11.1): a thread of Chief, the level of the
     /// workspace for the chip of the head, and the strip over the composer,
@@ -138,7 +140,7 @@ struct ChatScreen: View {
         }
         return ChatsSheet(
             workspace: workspace, tabs: tabs, select: select, add: addChat, adding: making, addOff: addOff,
-            failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal)
+            failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship)
     }
 
     /// The buttons of the row of a host do what they do on the list; the
@@ -244,11 +246,12 @@ extension ChatScreen {
     /// `editing` a draft of the strip in the field, for a picture.
     init(
         values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
-        editing: ChiefStripRow? = nil
+        editing: ChiefStripRow? = nil, ship: PhoneShipEntry? = nil
     ) {
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
         self.editing = editing
+        self.ship = ship
         workspace = values.workspace
         tabs = values.tabs
         blocks = values.blocks
@@ -834,7 +837,7 @@ private struct BlockRow: View, Equatable {
 /// A block of code of the agent: its own lines, on the wash of the command
 /// box of the approval. A long line wraps; a long block scrolls inside the
 /// list with the list.
-private struct CodeBlock: View {
+struct CodeBlock: View {
     var code: String
 
     var body: some View {

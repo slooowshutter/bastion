@@ -118,6 +118,9 @@ enum ConnectionCall: Equatable, Sendable {
     case unwatchChat(String)
     case watchTerminal(String)
     case unwatchTerminal(String)
+    /// The `git:` stream of a workspace, for the Ship sheet.
+    case watchGit(String)
+    case unwatchGit(String)
     /// "Fit to this phone": one `resize_terminal` (11.3), run as a command.
     case resize(terminalID: String, cols: Int, rows: Int)
 }
@@ -180,6 +183,8 @@ final class ConnectionQueue {
         case .unwatchChat(let chatID): await connection.unwatchChat(chatID)
         case .watchTerminal(let terminalID): await connection.watchTerminal(terminalID)
         case .unwatchTerminal(let terminalID): await connection.unwatchTerminal(terminalID)
+        case .watchGit(let workspaceID): await connection.watchGit(workspaceID)
+        case .unwatchGit(let workspaceID): await connection.unwatchGit(workspaceID)
         case .resize(let terminalID, let cols, let rows):
             var resize = BNResizeTerminal()
             resize.terminalID = terminalID
@@ -285,6 +290,11 @@ public final class PhoneModel {
     /// One for each record of `records`, in the order of the file, after
     /// `start()`. Empty before.
     public private(set) var hosts: [PhoneHost] = []
+
+    /// The Ship sheet: the last state of each watched `git:` stream
+    /// (`PhoneShipModel.swift`), and how many screens watch each.
+    var gits: [PhoneGitKey: PhoneGit] = [:]
+    @ObservationIgnored var gitWatchers: [PhoneGitKey: Int] = [:]
 
     /// The state of the pairing request that runs, or nil when none does
     /// (4.6). Card A709 shows its screen; on `.paired(record)` the pairing
@@ -638,8 +648,15 @@ extension PhoneModel {
                     self?.phoneBridge?.receive(event, recordID: recordID, hostName: hostShortName, connection: connection)
                 }
             },
+            Task { [weak self] in
+                for await event in connection.gitEvents {
+                    self?.received(event, recordID: recordID)
+                }
+            },
         ]
         links[recordID] = link
+        // A Ship sheet open over a connection that was replaced follows its workspace on the new one.
+        for workspaceID in watchedGits(of: recordID) { link.queue.send(.watchGit(workspaceID)) }
         phoneBridge?.apply(to: connection)
         hosts[index].catchingUp = start
         if start { link.then { await connection.start() } }

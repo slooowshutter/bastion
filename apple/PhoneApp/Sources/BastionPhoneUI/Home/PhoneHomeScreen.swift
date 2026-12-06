@@ -62,6 +62,8 @@ struct PhoneHomeActions {
     var openNeedsYou: @MainActor () -> Void = {}
     var open: @MainActor (PhoneDrawerRow) -> Void = { _ in }
     var openMachines: @MainActor () -> Void = {}
+    /// The button of a row of Ready to ship: its Ship sheet.
+    var ship: @MainActor (PhoneDrawerRow) -> Void = { _ in }
 }
 
 struct PhoneHomeScreen: View {
@@ -201,32 +203,68 @@ struct PhoneHomeScreen: View {
             heading(title)
             VStack(spacing: 0) {
                 ForEach(rows) { row in
-                    Button { actions.open(row) } label: {
-                        HStack(spacing: H.gap) {
-                            PhoneProjectBadge(projectID: row.projectID, size: H.project, state: row.workspace.state)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text).lineLimit(1)
-                                Text(row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail)
-                                    .phoneFont(H.detailSize)
-                                    .foregroundStyle(row.stage == .readyToMerge ? C.add : C.soft)
-                                    .lineLimit(1)
+                    HStack(spacing: 0) {
+                        Button { actions.open(row) } label: {
+                            HStack(spacing: H.gap) {
+                                PhoneProjectBadge(projectID: row.projectID, size: H.project, state: row.workspace.state)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text).lineLimit(1)
+                                    Text(row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail)
+                                        .phoneFont(H.detailSize)
+                                        .foregroundStyle(row.stage == .readyToMerge ? C.accent : C.soft)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                if PhoneHomeScreen.shipWord(row.stage) == nil {
+                                    Text(row.workspace.age).phoneFont(12.5).monospacedDigit().foregroundStyle(C.faint)
+                                }
                             }
-                            Spacer(minLength: 0)
-                            Text(row.workspace.age).phoneFont(12.5).monospacedDigit().foregroundStyle(C.faint)
+                            .padding(.leading, H.gap + 2)
+                            .padding(.trailing, PhoneHomeScreen.shipWord(row.stage) == nil ? H.gap + 2 : 8)
+                            .frame(minHeight: H.rowHeight)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, H.gap + 2)
-                        .frame(minHeight: H.rowHeight)
-                        .contentShape(Rectangle())
+                        .buttonStyle(PhonePlainStyle())
+                        .accessibilityIdentifier("home.row.\(row.id)")
+                        // Beside the row's button, not in it: a tap on it opens the Ship sheet, not the chat.
+                        shipButton(row)
                     }
-                    .buttonStyle(PhonePlainStyle())
                     .overlay(alignment: .bottom) {
                         if row.id != rows.last?.id { Rectangle().fill(C.line).frame(height: 1).padding(.leading, H.gap * 2 + H.project) }
                     }
-                    .accessibilityIdentifier("home.row.\(row.id)")
                 }
             }
             .background(RoundedRectangle(cornerRadius: H.cardRadius, style: .continuous).fill(C.surface))
             .overlay(RoundedRectangle(cornerRadius: H.cardRadius, style: .continuous).stroke(C.line))
+        }
+    }
+
+    /// The design's `ShipList`: the next step of a workspace that is ready, beside its row. Create PR and Merge both
+    /// open its Ship sheet, where the PR is made or the merge confirmed.
+    static func shipWord(_ stage: BNWorkspaceStage?) -> String? {
+        switch stage {
+        case .readyForPr?: "Create PR"
+        case .readyToMerge?: "Merge"
+        default: nil
+        }
+    }
+
+    @ViewBuilder private func shipButton(_ row: PhoneDrawerRow) -> some View {
+        if let word = PhoneHomeScreen.shipWord(row.stage) {
+            let merge = row.stage == .readyToMerge
+            Button { actions.ship(row) } label: {
+                Text(word)
+                    .phoneFont(13.5, .semibold)
+                    .foregroundStyle(merge ? Color.white : C.text)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 32)
+                    .background(Capsule().fill(merge ? C.accent : C.hover))
+                    .tapTarget(height: 32)
+            }
+            .buttonStyle(PhonePlainStyle())
+            .padding(.trailing, H.gap)
+            .accessibilityLabel("\(word), \(row.workspace.name)")
+            .accessibilityIdentifier("home.ship.\(row.id)")
         }
     }
 

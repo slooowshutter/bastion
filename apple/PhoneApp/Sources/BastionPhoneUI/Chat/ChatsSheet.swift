@@ -166,6 +166,11 @@ struct ChatsSheet: View {
     /// Why the last New chat made none.
     var failure: String?
     var openTerminal: @MainActor () -> Void
+    /// The row of the workspace's pull request, and the Ship sheet it opens over this one. Nil: no row (a project
+    /// with no GitHub, a plain folder).
+    var ship: PhoneShipEntry? = nil
+
+    @State private var showingShip = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: S.gap) {
@@ -201,6 +206,7 @@ struct ChatsSheet: View {
                 .buttonStyle(PhonePlainStyle())
                 .accessibilityIdentifier("open-terminal")
             }
+            if let ship { shipRow(ship.summary) }
             VStack(spacing: 0) {
                 ForEach(tabs) { tab in row(tab) }
             }
@@ -224,6 +230,47 @@ struct ChatsSheet: View {
         .presentationBackground(C.bg)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.chats")
+        .sheet(isPresented: $showingShip) { ship?.sheet() }
+        .onAppear { ship?.watch(true) }
+        .onDisappear { ship?.watch(false) }
+    }
+
+    /// The pull request of the workspace: where it stands, and a tap opens the Ship sheet.
+    private func shipRow(_ summary: PhoneShip.Summary) -> some View {
+        let tint: Color =
+            switch summary.tone {
+            case .plain: C.soft
+            case .ready: C.accent
+            case .working: C.amber
+            case .merged: C.accent
+            case .failed: C.del
+            }
+        return Button { showingShip = true } label: {
+            HStack(spacing: S.gap) {
+                Image(systemName: summary.tone == .merged ? "arrow.triangle.merge" : "arrow.triangle.pull")
+                    .phoneFont(15, .semibold)
+                    .foregroundStyle(tint)
+                    .frame(width: 32, height: 32)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.14)))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(summary.title).phoneFont(S.rowSize, .medium).foregroundStyle(C.text).lineLimit(1)
+                    Text(summary.detail).phoneFont(S.subSize).foregroundStyle(summary.tone == .plain ? C.soft : tint).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").phoneFont(13, .semibold).foregroundStyle(C.faint)
+            }
+            .padding(.horizontal, S.gap + 2)
+            .frame(minHeight: S.rowHeight + 8)
+            .background(RoundedRectangle(cornerRadius: S.actionRadius, style: .continuous).fill(C.surface))
+            .overlay(RoundedRectangle(cornerRadius: S.actionRadius, style: .continuous).stroke(C.line))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: summary.title + ", " + summary.detail))
+        .accessibilityHint("Shows the checks, the review and the merge")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("chats.ship")
     }
 
     private func chip<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {

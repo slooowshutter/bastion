@@ -101,6 +101,16 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     case chatTranscribing = "chat-transcribing"
     /// The chat after a dictation that failed, with the words it kept.
     case chatDictateError = "chat-dictate-error"
+    /// The Ship sheet of a workspace ready to merge: its checks, its review, its words and its thread.
+    case ship
+    /// The Ship sheet while a check runs: Merge is off and says why.
+    case shipRunning = "ship-running"
+    /// The form of a new pull request.
+    case shipCreate = "ship-create"
+    /// The Ship sheet after the merge.
+    case shipMerged = "ship-merged"
+    /// The Chats sheet with the row of the workspace's pull request.
+    case chatsShip = "chats-ship"
     /// Card A3000 (CONTRACTS-30.md 11): the Chief tab. Card A3011 builds it.
     case chief
     /// A thread of Chief, over its tab (card A3011).
@@ -137,11 +147,28 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .workspaces, .chat, .chatRetry, .chatSteps, .chatStepsOpen, .stepDetail, .terminal, .drawer, .home, .chats, .idea, .talk,
             .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard, .addToIdea, .machines, .machinesSick,
             .machinesRestarting, .machinesBack, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt, .network, .networkTesting, .chatDictating,
-            .chatTranscribing, .chatDictateError, .chief, .chiefThread, .plan, .chiefEmpty, .chiefDrafts, .chiefLevel, .planProposed,
-            .planChanged, .needsYouChief:
+            .chatTranscribing, .chatDictateError, .ship, .shipRunning, .shipCreate, .shipMerged, .chatsShip, .chief, .chiefThread, .plan,
+            .chiefEmpty, .chiefDrafts, .chiefLevel, .planProposed, .planChanged, .needsYouChief:
             nil
         }
     }
+
+    /// The Ship sheet of a picture.
+    @MainActor @ViewBuilder var shipSample: some View {
+        switch self {
+        case .shipRunning: PhoneShipSheet(values: PhoneShipSample.values(of: "ws-f1"), details: PhoneShipSample.details(of: "ws-f1", now: PhoneShipSample.now), now: PhoneShipSample.now)
+        case .shipCreate: PhoneShipSheet(values: PhoneShipSample.values(of: "ws-images"), details: BNPullRequestDetails(), now: PhoneShipSample.now, formOpen: true)
+        case .shipMerged:
+            PhoneShipSheet(values: PhoneShipSample.merged.values, details: PhoneShipSample.merged.details, now: PhoneShipSample.now)
+        default:
+            PhoneShipSheet(
+                values: PhoneShipSample.values(of: PhoneShipSample.readyID), details: PhoneShipSample.details(of: PhoneShipSample.readyID, now: PhoneShipSample.now),
+                now: PhoneShipSample.now)
+        }
+    }
+
+    /// The pictures of the Ship sheet: drawn as they are, with no stack.
+    static let shipPictures: [PhoneScreen] = [.ship, .shipRunning, .shipCreate, .shipMerged, .chatsShip]
 
     /// The pictures of the steps of a chat: drawn as they are, with no stack.
     static let stepsPictures: [PhoneScreen] = [.chatSteps, .chatStepsOpen, .stepDetail]
@@ -190,6 +217,16 @@ extension PhoneScreen {
         case .chats:
             ChatsSheet(
                 workspace: PhoneSample.chatWorkspace, tabs: PhoneChatSample.tabs, select: { _ in }, add: {}, openTerminal: {})
+        case .chatsShip:
+            ChatsSheet(
+                workspace: PhoneSample.chatWorkspace, tabs: PhoneChatSample.tabs, select: { _ in }, add: {}, openTerminal: {},
+                ship: PhoneShipSample.entry)
+        case .ship, .shipRunning, .shipCreate, .shipMerged:
+            PhoneSheetPicture {
+                PhoneHomeScreen(values: PhoneDrawerSample.home).environment(\.phoneDrawerMenu, {})
+            } sheet: {
+                shipSample
+            }
         case .chatSteps:
             ChatScreen(blocks: PhoneChatSample.stepsBlocks).environment(\.phoneDrawerMenu, {})
         case .chatStepsOpen:
@@ -437,7 +474,8 @@ public struct PhoneRoot: View {
         // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
         case .ideas, .ideasEmpty, .ideasTalking, .idea, .ideasTalks, .ideasOffline, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
             .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea, .machines, .machinesSick, .machinesRestarting, .machinesBack,
-            .ideasX, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt, .asks, .network, .networkTesting:
+            .ideasX, .xPostPhotos, .xPostVideo, .xPostQuote, .buildIt, .asks, .network, .networkTesting, .ship, .shipRunning, .shipCreate,
+            .shipMerged, .chatsShip:
             return []
         // Card A3000: the Chief tab has no workspace either.
         case .chief, .chiefThread, .plan, .chiefEmpty, .chiefDrafts, .chiefLevel, .planProposed, .planChanged, .needsYouChief:
@@ -454,8 +492,9 @@ public struct PhoneRoot: View {
         else { return nil }
         let alone =
             PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil || PhoneScreen.machinesPictures.contains(screen)
-            || PhoneScreen.stepsPictures.contains(screen) || PhoneScreen.chiefPictures.contains(screen)
-            || PhoneScreen.chiefMorePictures.contains(screen) || PhoneScreen.planPictures.contains(screen)
+            || PhoneScreen.stepsPictures.contains(screen) || PhoneScreen.shipPictures.contains(screen)
+            || PhoneScreen.chiefPictures.contains(screen) || PhoneScreen.chiefMorePictures.contains(screen)
+            || PhoneScreen.planPictures.contains(screen)
         return alone ? screen : nil
     }
 
@@ -836,7 +875,8 @@ struct PhoneLiveRoot: View {
                                     rows: rows, needsYou: needs.count, machines: values.machines, talking: talk.phase != .idle),
                                 actions: PhoneHomeActions(
                                     talk: startTalk, openNeedsYou: { tab = .needsYou }, open: { openRow($0, chatID: nil) },
-                                    openMachines: { showing = .machines }))
+                                    openMachines: { showing = .machines },
+                                    ship: { showing = .ship(PhoneGitKey(recordID: $0.recordID, workspaceID: $0.workspace.id)) }))
                         }
                     }
                     // Card A1713: the stage chip of each row.
@@ -907,6 +947,8 @@ struct PhoneLiveRoot: View {
                     make: { [actions] in try await actions.makeWorkspace($0) })
             case .machines:
                 MachinesSheet(machines: values.machines, actions: actions)
+            case .ship(let key):
+                PhoneShipLive(model: model, key: key)
             case .settings:
                 let account = PhoneRoot.drawerAccount(hosts: model.hosts)
                 PhoneSettingsSheet(accountName: account.name, accountDetail: account.detail, usage: nil, machines: values.machines, actions: actions) {
@@ -1146,9 +1188,11 @@ struct PhoneLiveRoot: View {
 }
 
 /// The sheets the drawer opens over every place.
-enum PhoneRootSheet: String, Identifiable {
+enum PhoneRootSheet: Hashable, Identifiable {
     case newWorkspace, machines, settings
-    var id: String { rawValue }
+    /// The Ship sheet of a workspace, from a row of Ready to ship.
+    case ship(PhoneGitKey)
+    var id: Self { self }
 }
 
 extension PhoneRoot {
@@ -1375,7 +1419,9 @@ private struct PhoneChatLive: View {
     var body: some View {
         Group {
             if let values = PhoneRoot.chatValues(of: model, recordID: recordID, workspaceID: workspaceID) {
-                ChatScreen(values: values, actions: actions, focusOnOpen: madeFirst)
+                ChatScreen(
+                    values: values, actions: actions, focusOnOpen: madeFirst,
+                    ship: PhoneRoot.shipEntry(of: model, PhoneGitKey(recordID: recordID, workspaceID: workspaceID)))
             } else if let values = PhoneRoot.startValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 WorkspaceStartScreen(
                     values: values, back: back, openTerminal: openTerminal, hostActions: hostRow,
