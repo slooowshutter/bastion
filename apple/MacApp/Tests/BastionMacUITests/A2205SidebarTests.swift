@@ -439,12 +439,12 @@ private func notionColors(_ scene: A905Scene) {
         let row = try tab.row("ws-f1")
         let menu = try #require(row.contextMenu?())
         // CONTRACTS-2.md 6.7 (2 Dec 2026): "Rename…" comes first.
-        #expect(menu.items.map(\.title) == ["Rename…", "", "Move to This Mac…", "", "Project settings…"])
+        #expect(menu.items.map(\.title) == ["Rename…", "", "Move to This Mac…", "", "Project settings…", "Archive Workspace…"])
         menu.performActionForItem(at: 4)
         #expect(opened == [.projects])
         #expect(tab.work.settingsProject == ProjectSettingsRef(hostID: Fixture.workHostID, projectID: "p-pitlane"))
         // A row with no item of part 8 has the settings alone.
-        #expect(try tab.row("ws-admin").contextMenu?()?.items.map(\.title) == ["Rename…", "", "Project settings…"])
+        #expect(try tab.row("ws-admin").contextMenu?()?.items.map(\.title) == ["Rename…", "", "Project settings…", "Archive Workspace…"])
     }
 }
 
