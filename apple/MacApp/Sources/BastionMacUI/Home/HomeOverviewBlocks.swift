@@ -123,14 +123,7 @@ private struct HomeWorkspaceRow: View {
 private struct HomeProjectIcon: NSViewRepresentable {
     let projectID: String?
     let state: AgentDot
-    /// The face of now, read as the row draws.
-    private let face: ProjectFace?
-
-    init(projectID: String?, state: AgentDot) {
-        self.projectID = projectID
-        self.state = state
-        face = ProjectFaces.face(of: projectID)
-    }
+    @ObservedObject private var observed = ProjectFaces.observed
 
     func makeNSView(context: Context) -> Box {
         let box = Box(frame: NSRect(x: 0, y: 0, width: SidebarMetrics.iconBox, height: SidebarMetrics.iconBox))
@@ -139,6 +132,8 @@ private struct HomeProjectIcon: NSViewRepresentable {
     }
 
     func updateNSView(_ box: Box, context: Context) {
+        _ = observed.revision
+        let face = ProjectFaces.face(of: projectID)
         guard let icon = box.subviews.first as? ProjectIconView, icon.face == face else { return show(in: box) }
         icon.state = state
     }

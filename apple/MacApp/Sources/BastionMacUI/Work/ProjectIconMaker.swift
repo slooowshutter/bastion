@@ -13,6 +13,13 @@ private let iconLogger = Logger(subsystem: "bastion", category: "work.project-ic
 /// menus draw the face of now.
 @MainActor
 enum ProjectFaces {
+    /// Signals SwiftUI views (Home's Overview) whenever a project's face changes.
+    @MainActor
+    final class Observed: ObservableObject {
+        @Published fileprivate(set) var revision = 0
+    }
+
+    static let observed = Observed()
     private static var faces: [String: ProjectFace] = [:]
 
     /// The face of the project `projectID` (`ProjectFace.of`); nil for nil, or when no host has the project.
@@ -26,7 +33,9 @@ enum ProjectFaces {
         for project in hosts.flatMap(\.work.projects) {
             next[project.projectID] = ProjectFace.of(project)
         }
+        guard next != faces else { return }
         faces = next
+        observed.revision &+= 1
     }
 }
 

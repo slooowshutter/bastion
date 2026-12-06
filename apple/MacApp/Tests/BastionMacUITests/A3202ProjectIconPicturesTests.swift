@@ -116,6 +116,7 @@ private func a3202Pictures(light: Bool) throws -> (letters: Data, images: Data) 
         }
     }
     dock.workShell?.render()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     let shown = try a3202Shot(dock, "\(look)-images")
     try a3202Faces(work.hosts().flatMap(\.work.projects), look)
     #expect(ProjectFaces.face(of: "p-pitlane") == images["p-pitlane"].map(ProjectFace.image))
