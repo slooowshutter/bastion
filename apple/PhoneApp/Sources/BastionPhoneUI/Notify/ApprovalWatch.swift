@@ -89,7 +89,7 @@ struct PhoneChatFollow: Equatable, Sendable {
 }
 
 /// The follows of the `session:` streams that the phone reads, and the look
-/// of 7.2. `PhoneModel.notifyChatEvent` hands it every event; `LocalNotifier`
+/// of 7.2. `PhoneModel.notifyChatEvents` hands it every event; `LocalNotifier`
 /// reads what it knows.
 @MainActor
 public final class ApprovalWatch {
@@ -121,14 +121,20 @@ public final class ApprovalWatch {
         return follow
     }
 
-    /// One event of a `session:` stream of `recordID` (`PhoneModel.notifyChatEvent`).
-    /// An event of a chat that is not followed is dropped.
-    func received(recordID: String, _ event: ChatEvent) {
-        let ref = PhoneChatRef(recordID: recordID, chatID: Self.chatID(of: event))
-        guard isFollowed(ref) else { return }
-        let before = follows[ref]
-        follows[ref, default: PhoneChatFollow()].apply(event)
-        if follows[ref] != before { changed?() }
+    /// Events of the `session:` streams of `recordID` that came together, in
+    /// order (`PhoneModel.notifyChatEvents`). An event of a chat that is not
+    /// followed is dropped. `changed` once at most, after all of them, not
+    /// once for each event of a replay.
+    func received(recordID: String, _ events: [ChatEvent]) {
+        var moved = false
+        for event in events {
+            let ref = PhoneChatRef(recordID: recordID, chatID: Self.chatID(of: event))
+            guard isFollowed(ref) else { continue }
+            let before = follows[ref]
+            follows[ref, default: PhoneChatFollow()].apply(event)
+            if follows[ref] != before { moved = true }
+        }
+        if moved { changed?() }
     }
 
     /// Forgets what is kept of chats that are not followed any more.

@@ -20,6 +20,8 @@ final class ChatPaneSlot {
     var model: ChatModel?
     /// The rows of the list are older than the state.
     var rowsAreStale = true
+    /// How many times its rows were made (`ChatRows.make`). A test reads it.
+    var rowsMade = 0
     /// The nested runs from the records that the rows of the list were made with.
     var nested: [BNAgentEvent] = []
     /// The turns that had a tool call of the kind `EDIT` (CONTRACTS-6.md 3.5).
