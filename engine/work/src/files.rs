@@ -26,9 +26,6 @@
 //! goes through `open_checked`, and every new file through
 //! `create_exclusive`. Both never follow a link at the last part.
 //!
-//! `check_path` is the lead's and is written. Every other function is a
-//! stub of card E42.
-//!
 //! `check_path`, `resolve`, `revision` and `git_state` are not async: they
 //! are pure, or they only look at the disk. The three commands are async:
 //! they use `tokio::fs`, or `tokio::task::spawn_blocking` around the
@@ -532,7 +529,7 @@ async fn list_folder(workspace: &Path, project: &ProjectRow, after: &str) -> Res
     let workspace = workspace.to_path_buf();
     let project = project.clone();
     let after = after.to_string();
-    tokio::task::spawn_blocking(move || {
+    crate::helpers::blocking(move || {
         let mut items = Vec::new();
         let mut skipped = 0u32;
         let mut cut = false;
@@ -541,7 +538,6 @@ async fn list_folder(workspace: &Path, project: &ProjectRow, after: &str) -> Res
         Ok(make_page(items, &workspace, &after, skipped, cut))
     })
     .await
-    .map_err(|error| EngineError::internal("the file list", error))?
 }
 
 /// A page of a project of kind `GIT`: four git runs, each through a file
@@ -589,9 +585,7 @@ async fn list_git(
     let workspace = workspace.to_path_buf();
     let project = project.clone();
     let after = after.to_string();
-    tokio::task::spawn_blocking(move || build_git_list(&workspace, &project, &first, &second, &copies, staged_links.as_deref(), &after))
-        .await
-        .map_err(|error| EngineError::internal("the file list", error))?
+    crate::helpers::blocking(move || build_git_list(&workspace, &project, &first, &second, &copies, staged_links.as_deref(), &after)).await
 }
 
 /// The tree of `HEAD`, for the staged state of the gitlinks (CONTRACTS-5.md
@@ -1169,15 +1163,13 @@ pub async fn read_file(workspace: &Path, project: &ProjectRow, read: &pb::ReadFi
     let workspace = workspace.to_path_buf();
     let project = project.clone();
     let read = read.clone();
-    tokio::task::spawn_blocking(move || read_blocking(&workspace, &project, &read))
-        .await
-        .map_err(|error| EngineError::internal("read_file", error))?
+    crate::helpers::blocking(move || read_blocking(&workspace, &project, &read)).await
 }
 
-/// The disk work of `read_file`, off the runtime.
-fn read_blocking(workspace: &Path, project: &ProjectRow, read: &pb::ReadFile) -> Result<pb::FileContent, EngineError> {
-    let place = resolve(workspace, project, &read.path)?;
-    let seen = match std::fs::symlink_metadata(&place) {
+/// The metadata of a plain file, with no link followed: `NOT_FOUND` when it
+/// is not there, `FAILED_PRECONDITION` when it is another kind of path.
+fn look_plain(place: &Path) -> Result<std::fs::Metadata, EngineError> {
+    let seen = match std::fs::symlink_metadata(place) {
         Ok(metadata) => metadata,
         Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
             return Err(EngineError::not_found("the file is not there"));
@@ -1187,6 +1179,13 @@ fn read_blocking(workspace: &Path, project: &ProjectRow, read: &pb::ReadFile) ->
     if !seen.file_type().is_file() {
         return Err(EngineError::new(ErrorCode::FailedPrecondition, "the path is not a plain file"));
     }
+    Ok(seen)
+}
+
+/// The disk work of `read_file`, off the runtime.
+fn read_blocking(workspace: &Path, project: &ProjectRow, read: &pb::ReadFile) -> Result<pb::FileContent, EngineError> {
+    let place = resolve(workspace, project, &read.path)?;
+    let seen = look_plain(&place)?;
     let mut file = open_checked(&place, &seen)?;
     let metadata = file.metadata().map_err(read_failed)?;
     let mode = metadata.permissions().mode() & 0o7777;
@@ -1361,9 +1360,7 @@ pub async fn write_file(workspace: &Path, project: &ProjectRow, write: &pb::Writ
     let workspace = workspace.to_path_buf();
     let project = project.clone();
     let write = write.clone();
-    tokio::task::spawn_blocking(move || write_blocking(&workspace, &project, &write))
-        .await
-        .map_err(|error| EngineError::internal("write_file", error))?
+    crate::helpers::blocking(move || write_blocking(&workspace, &project, &write)).await
 }
 
 /// The disk work of `write_file`, off the runtime.
@@ -1382,16 +1379,7 @@ fn write_blocking(workspace: &Path, project: &ProjectRow, write: &pb::WriteFile)
         return Err(EngineError::invalid("a write needs the revision that was read"));
     }
     let target = resolve(workspace, project, &write.path)?;
-    let seen = match std::fs::symlink_metadata(&target) {
-        Ok(metadata) => metadata,
-        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
-            return Err(EngineError::not_found("the file is not there"));
-        }
-        Err(error) => return Err(read_failed(error)),
-    };
-    if !seen.file_type().is_file() {
-        return Err(EngineError::new(ErrorCode::FailedPrecondition, "the path is not a plain file"));
-    }
+    let seen = look_plain(&target)?;
     if seen.len() > FILE_READ_MAX_BYTES {
         return Err(EngineError::new(
             ErrorCode::FailedPrecondition,
@@ -1410,18 +1398,7 @@ fn write_blocking(workspace: &Path, project: &ProjectRow, write: &pb::WriteFile)
     }
     let now = revision(&all);
     if now != write.base_revision {
-        let binary = all.iter().take(BINARY_SNIFF_BYTES).any(|&byte| byte == 0);
-        return Ok(pb::FileContent {
-            path: write.path.clone(),
-            revision: now,
-            bytes: all.len() as u64,
-            offset: 0,
-            data: Vec::new(),
-            binary,
-            mode,
-            text: std::str::from_utf8(&all).is_ok(),
-            written: false,
-        });
+        return Ok(content(&write.path, now, &all, mode, false));
     }
     let folder = target
         .parent()
@@ -1597,17 +1574,22 @@ fn fill(mode: u32, data: &[u8]) -> impl FnOnce(&mut std::fs::File) -> std::io::R
 
 /// The answer of a write that was made: the revision of `write.data`.
 fn write_answer(write: &pb::WriteFile, mode: u32) -> pb::FileContent {
-    let binary = write.data.iter().take(BINARY_SNIFF_BYTES).any(|&byte| byte == 0);
+    content(&write.path, revision(&write.data), &write.data, mode, true)
+}
+
+/// An answer of a write with no data: `bytes` are the whole file that the
+/// `revision` is of.
+fn content(path: &str, revision: String, bytes: &[u8], mode: u32, written: bool) -> pb::FileContent {
     pb::FileContent {
-        path: write.path.clone(),
-        revision: revision(&write.data),
-        bytes: write.data.len() as u64,
+        path: path.to_string(),
+        revision,
+        bytes: bytes.len() as u64,
         offset: 0,
         data: Vec::new(),
-        binary,
+        binary: bytes.iter().take(BINARY_SNIFF_BYTES).any(|&byte| byte == 0),
         mode,
-        text: std::str::from_utf8(&write.data).is_ok(),
-        written: true,
+        text: std::str::from_utf8(bytes).is_ok(),
+        written,
     }
 }
 
