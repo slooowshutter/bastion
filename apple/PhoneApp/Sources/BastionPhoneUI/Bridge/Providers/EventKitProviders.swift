@@ -6,6 +6,14 @@ import Foundation
 
 private final class EventStoreBox: @unchecked Sendable {
     let store = EKEventStore()
+
+    /// Calendars of one kind whose title or id is `name`, in any letter case.
+    func calendars(for type: EKEntityType, named name: String) -> [EKCalendar] {
+        let lower = name.lowercased()
+        return store.calendars(for: type).filter {
+            $0.title.lowercased() == lower || $0.calendarIdentifier.lowercased() == lower
+        }
+    }
 }
 
 /// Reminders provider (`source: "reminders"`).
@@ -66,9 +74,7 @@ public final class RemindersProvider: PhoneSourceProvider, Sendable {
         let targetList = params["list"]?.stringValue?.lowercased()
         let calendars: [EKCalendar]?
         if let targetList, !targetList.isEmpty {
-            let matched = box.store.calendars(for: .reminder).filter {
-                $0.title.lowercased() == targetList || $0.calendarIdentifier.lowercased() == targetList
-            }
+            let matched = box.calendars(for: .reminder, named: targetList)
             if matched.isEmpty {
                 return .failure("No reminder list matching '\(targetList)'.")
             }
@@ -118,10 +124,7 @@ public final class RemindersProvider: PhoneSourceProvider, Sendable {
             reminder.addAlarm(EKAlarm(absoluteDate: dueDate))
         }
         if let listName = params["list"]?.stringValue, !listName.isEmpty {
-            let lower = listName.lowercased()
-            if let cal = box.store.calendars(for: .reminder).first(where: {
-                $0.title.lowercased() == lower || $0.calendarIdentifier.lowercased() == lower
-            }) {
+            if let cal = box.calendars(for: .reminder, named: listName).first {
                 reminder.calendar = cal
             } else {
                 return .failure("No reminder list matching '\(listName)'.")
@@ -278,9 +281,7 @@ public final class CalendarProvider: PhoneSourceProvider, Sendable {
         let targetCal = params["calendar"]?.stringValue?.lowercased()
         let calendars: [EKCalendar]?
         if let targetCal, !targetCal.isEmpty {
-            let matched = box.store.calendars(for: .event).filter {
-                $0.title.lowercased() == targetCal || $0.calendarIdentifier.lowercased() == targetCal
-            }
+            let matched = box.calendars(for: .event, named: targetCal)
             if matched.isEmpty { return .failure("No calendar matching '\(targetCal)'.") }
             calendars = matched
         } else {
@@ -323,10 +324,7 @@ public final class CalendarProvider: PhoneSourceProvider, Sendable {
         if let notes = params["notes"]?.stringValue { event.notes = notes }
         if let urlStr = params["url"]?.stringValue, let url = URL(string: urlStr) { event.url = url }
         if let calName = params["calendar"]?.stringValue, !calName.isEmpty {
-            let lower = calName.lowercased()
-            guard let cal = box.store.calendars(for: .event).first(where: {
-                $0.title.lowercased() == lower || $0.calendarIdentifier.lowercased() == lower
-            }) else {
+            guard let cal = box.calendars(for: .event, named: calName).first else {
                 return .failure("No calendar matching '\(calName)'.")
             }
             event.calendar = cal

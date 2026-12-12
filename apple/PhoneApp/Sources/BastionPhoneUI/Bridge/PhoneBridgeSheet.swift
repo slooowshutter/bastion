@@ -8,7 +8,6 @@ import SwiftUI
 private typealias C = PhoneTheme.Color
 private typealias N = PhoneTheme.NewWorkspace
 private typealias W = PhoneTheme.Workspaces
-private typealias M = PhoneTheme.Machines
 
 struct PhoneBridgeSheet: View {
     @Bindable var bridge: PhoneBridgeManager
