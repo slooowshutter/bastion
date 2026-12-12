@@ -175,6 +175,7 @@ impl LocalAgent {
             account_index: 0,
             history: Vec::new(),
             in_flight_message: None,
+            in_flight_words: 0,
             server,
             calls,
             inputs: taken,
@@ -283,6 +284,8 @@ struct Core {
     history: Vec<String>,
     /// The message of the turn currently in flight, replayed on failover.
     in_flight_message: Option<String>,
+    /// How many of his phrases that message holds.
+    in_flight_words: usize,
     /// Serves the tools to the brain process while the part runs.
     server: Option<ToolServer>,
     calls: mpsc::UnboundedReceiver<ToolCall>,
@@ -350,7 +353,7 @@ impl Core {
                     self.ask_again = None;
                     self.asked_again = true;
                     let message = format!("[pause {} s: he is still silent]", VOICE_ASK_AGAIN.as_secs());
-                    self.send_turn(message).await;
+                    self.send_turn(message, 0).await;
                     true
                 }
             };
@@ -506,18 +509,20 @@ impl Core {
         if self.turn.is_some() || self.unsent.is_empty() {
             return;
         }
+        let words = self.unsent.len();
         let text = std::mem::take(&mut self.unsent).join(" ");
         let pause = Instant::now().saturating_duration_since(self.last_end).as_secs_f32();
-        self.send_turn(format!("{text} [pause {pause:.1} s]")).await;
+        self.send_turn(format!("{text} [pause {pause:.1} s]"), words).await;
     }
 
-    async fn send_turn(&mut self, message: String) {
+    async fn send_turn(&mut self, message: String, words: usize) {
         let message = match self.note.take() {
             Some(note) => format!("{note}\n{message}"),
             None => message,
         };
         self.ask_again = None;
         self.in_flight_message = Some(message.clone());
+        self.in_flight_words = words;
         self.turn = Some(Turn::new());
         self.brain.say(&message).await;
     }
@@ -599,7 +604,22 @@ impl Core {
         self.account_index += 1;
         tracing::warn!(kind = kind.name(), from = %current, to = %next, "voice brain hit a usage limit; switching account");
         self.brain.stop();
-        let system = append_talk_history(&self.setup.system, &self.history);
+        let prev_turn = self.turn.take();
+        let replay = self
+            .in_flight_message
+            .take()
+            .filter(|_| prev_turn.is_some_and(|turn| turn.answers.is_none() && !turn.cancelled));
+        // His earlier phrases that no answer stored yet, except the ones that the new brain gets now.
+        let sent_again = if replay.is_some() {
+            self.in_flight_words
+        } else {
+            self.unsent.len()
+        };
+        let mut history = self.history.clone();
+        if let Some(kept) = self.unsaid.len().checked_sub(sent_again).filter(|kept| *kept > 0) {
+            history.push(format!("Owner: {}", self.unsaid[..kept].join(" ")));
+        }
+        let system = append_talk_history(&self.setup.system, &history);
         let server = self.server.as_ref();
         match Brain::restart(&self.setup, self.account_index, &system, server).await {
             Ok(brain) => self.brain = brain,
@@ -611,13 +631,7 @@ impl Core {
                 return false;
             }
         }
-        let prev_turn = self.turn.take();
-        let replay = self.in_flight_message.take();
-        if let Some(turn) = prev_turn
-            && turn.answers.is_none()
-            && !turn.cancelled
-            && let Some(message) = replay
-        {
+        if let Some(message) = replay {
             self.in_flight_message = Some(message.clone());
             self.turn = Some(Turn::new());
             self.brain.say(&message).await;
@@ -1571,6 +1585,7 @@ for line in sys.stdin:
             account_index: 0,
             history: Vec::new(),
             in_flight_message: None,
+            in_flight_words: 0,
             server,
             calls,
             inputs: taken,
@@ -1669,6 +1684,88 @@ for line in sys.stdin:
         let sys_b_text = std::fs::read_to_string(&sys_b).expect("system prompt of b");
         assert!(sys_b_text.contains("Owner: First question."), "{sys_b_text}");
         assert!(sys_b_text.contains("Agent: First answer."), "{sys_b_text}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bug_failover_keeps_a_phrase_that_the_brain_answered_with_dots() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let dir_b = dir.path().join(".claude-b");
+        std::fs::create_dir_all(&dir_b).expect("dir_b");
+        let (sys_b, got_b) = (dir.path().join("sys_b.txt"), dir.path().join("got_b.txt"));
+        let program = dir.path().join("fake-claude-dots");
+        let body = format!(
+            r#"#!/usr/bin/python3
+import json, os, sys
+args = sys.argv[1:]
+is_b = os.environ.get("CLAUDE_CONFIG_DIR", "") == {dir_b:?}
+if is_b:
+    open({sys_b:?}, "w").write(open(args[args.index("--system-prompt-file") + 1]).read())
+turn = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") != "user":
+        continue
+    turn += 1
+    if is_b:
+        open({got_b:?}, "a").write(line)
+        sys.stdout.write(json.dumps({{"type":"stream_event","event":{{"delta":{{"type":"text_delta","text":"Done."}}}}}}) + "\n")
+        sys.stdout.write(json.dumps({{"type":"result","is_error":False}}) + "\n")
+    elif turn == 1:
+        sys.stdout.write(json.dumps({{"type":"stream_event","event":{{"delta":{{"type":"text_delta","text":"..."}}}}}}) + "\n")
+        sys.stdout.write(json.dumps({{"type":"result","is_error":False}}) + "\n")
+    else:
+        sys.stdout.write(json.dumps({{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","rateLimitType":"five_hour","resetsAt":1796500000}}}}) + "\n")
+        sys.stdout.write(json.dumps({{"type":"result","is_error":True,"result":"You've hit your 5-hour limit"}}) + "\n")
+        sys.stdout.flush()
+        sys.exit(1)
+    sys.stdout.flush()
+"#,
+            dir_b = dir_b.to_string_lossy(),
+            sys_b = sys_b.to_string_lossy(),
+            got_b = got_b.to_string_lossy()
+        );
+        std::fs::write(&program, body).expect("write claude script");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let accounts = vec![
+            AccountChoice {
+                name: "a".into(),
+                config_dir: None,
+            },
+            AccountChoice {
+                name: "b".into(),
+                config_dir: Some(dir_b),
+            },
+        ];
+        let setup = test_setup(program, dir.path().join("brain"), accounts, None);
+        let (brain, server, calls) = Brain::start(&setup).await.expect("brain starts");
+        let (_mic, mut events, inputs, handle) = spawn_core_no_ears(setup, brain, server, calls);
+
+        let say = |text: &str| {
+            Input::Heard(Heard::Phrase {
+                text: text.into(),
+                end_ms: 0,
+            })
+        };
+        inputs.send(say("First thought.")).expect("send phrase 1");
+        // The brain answers "..." to the first phrase: it keeps listening.
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        inputs.send(say("Second thought.")).expect("send phrase 2");
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("wait") {
+            if let Received::Message(FromAgent::AgentResponse(text)) = ev
+                && text == "Done."
+            {
+                break;
+            }
+        }
+        let _ = inputs.send(Input::Close);
+        let _ = handle.await;
+
+        let sys_b_text = std::fs::read_to_string(&sys_b).expect("system prompt of b");
+        assert!(sys_b_text.contains("Owner: First thought."), "{sys_b_text}");
+        assert!(!sys_b_text.contains("Second thought."), "{sys_b_text}");
+        let got = std::fs::read_to_string(&got_b).expect("messages of b");
+        assert_eq!(got.matches("Second thought.").count(), 1, "{got}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
