@@ -609,33 +609,24 @@ public actor LocalEngine {
         if !process.isRunning { return true }
         let resumed = OSAllocatedUnfairLock(initialState: false)
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            process.terminationHandler = { _ in
+            @Sendable func finish(_ value: Bool) {
                 let first = resumed.withLock { state -> Bool in
                     if state { return false }
                     state = true
                     return true
                 }
-                if first { continuation.resume(returning: true) }
+                if first { continuation.resume(returning: value) }
             }
+            process.terminationHandler = { _ in finish(true) }
             // The process may have ended before the handler was set: then the
             // handler never runs.
             if !process.isRunning {
-                let first = resumed.withLock { state -> Bool in
-                    if state { return false }
-                    state = true
-                    return true
-                }
-                if first { continuation.resume(returning: true) }
+                finish(true)
                 return
             }
             Task {
                 try? await Task.sleep(for: .seconds(seconds))
-                let first = resumed.withLock { state -> Bool in
-                    if state { return false }
-                    state = true
-                    return true
-                }
-                if first { continuation.resume(returning: false) }
+                finish(false)
             }
         }
     }

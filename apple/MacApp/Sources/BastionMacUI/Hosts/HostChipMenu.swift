@@ -39,10 +39,7 @@ extension HostChipMenu {
     public static func addDeviceItems(
         to menu: NSMenu?, hostName: String, switches: DeviceToolSwitches, change: @escaping @MainActor (DeviceToolSwitches) -> Void
     ) -> NSMenu {
-        _ = NSApplication.shared
-        let menu = menu ?? NSMenu()
-        menu.autoenablesItems = false
-        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let menu = prepared(menu)
         let device = MenuAction { change(DeviceToolSwitches(enabled: !switches.enabled, allowAlways: switches.allowAlways)) }
         menu.addItem(
             item(
@@ -56,10 +53,7 @@ extension HostChipMenu {
 
     /// The item "MCP servers…" that opens the servers sheet of the host.
     static func addServersItem(to menu: NSMenu?, open: @escaping @MainActor () -> Void) -> NSMenu {
-        _ = NSApplication.shared
-        let menu = menu ?? NSMenu()
-        menu.autoenablesItems = false
-        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let menu = prepared(menu)
         menu.addItem(item("MCP servers…", id: HostChipMenuID.mcpServers, on: false, enabled: true, action: MenuAction(open)))
         return menu
     }
@@ -75,10 +69,7 @@ extension HostChipMenu {
     public static func addPhoneItem(
         to menu: NSMenu?, host: HostRecord, isApprover: Bool, open: @escaping @MainActor (HostRecord) -> Void
     ) -> NSMenu {
-        _ = NSApplication.shared
-        let menu = menu ?? NSMenu()
-        menu.autoenablesItems = false
-        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let menu = prepared(menu)
         var isLocal = false
         if case .local = host.endpoint { isLocal = true }
         let enabled = isLocal || isApprover
@@ -96,10 +87,7 @@ extension HostChipMenu {
     /// `performActionForItem(at:)` picks it as a click does. A pick calls
     /// `open` one time; the wiring (card A806) opens the sheet.
     public static func addMachineItem(to menu: NSMenu?, open: @escaping @MainActor () -> Void) -> NSMenu {
-        _ = NSApplication.shared
-        let menu = menu ?? NSMenu()
-        menu.autoenablesItems = false
-        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let menu = prepared(menu)
         menu.addItem(item("Add a machine…", id: HostChipMenuID.addMachine, on: false, enabled: true, action: MenuAction(open)))
         return menu
     }
@@ -111,11 +99,18 @@ extension HostChipMenu {
     /// `performActionForItem(at:)` picks it as a click does. A pick calls
     /// `connect` one time.
     public static func addConnectAgainItem(to menu: NSMenu?, enabled: Bool, connect: @escaping @MainActor () -> Void) -> NSMenu {
+        let menu = prepared(menu, separator: false)
+        if !menu.items.isEmpty { menu.insertItem(.separator(), at: 0) }
+        menu.insertItem(item("Connect again", id: HostChipMenuID.connectAgain, on: false, enabled: enabled, action: MenuAction(connect)), at: 0)
+        return menu
+    }
+
+    /// The menu to add to, with `autoenablesItems` off, and a separator when it has items.
+    private static func prepared(_ menu: NSMenu?, separator: Bool = true) -> NSMenu {
         _ = NSApplication.shared
         let menu = menu ?? NSMenu()
         menu.autoenablesItems = false
-        if !menu.items.isEmpty { menu.insertItem(.separator(), at: 0) }
-        menu.insertItem(item("Connect again", id: HostChipMenuID.connectAgain, on: false, enabled: enabled, action: MenuAction(connect)), at: 0)
+        if separator, !menu.items.isEmpty { menu.addItem(.separator()) }
         return menu
     }
 

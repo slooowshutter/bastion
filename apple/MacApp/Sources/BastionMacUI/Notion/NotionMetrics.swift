@@ -81,7 +81,6 @@ enum NotionMetrics {
     // The fold triangle: 9 wide (8 in a row) in a square of 20.
     static let caretBox: CGFloat = 20
     static let caret: CGFloat = 9
-    static let caretRowSize: CGFloat = 8
 
     // The segmented choices: a well of 28, 2 inside, 7 round; each choice 24 high, 10 at each side.
     static let segmentedHeight: CGFloat = 28

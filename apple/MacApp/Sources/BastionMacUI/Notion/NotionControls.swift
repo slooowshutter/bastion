@@ -135,7 +135,7 @@ struct NotionCaret: View {
     let size: CGFloat
     @Environment(\.notionTokens) private var tokens
 
-    /// `size`: 9, or 8 in a row of a list (`NotionMetrics.caretRowSize`).
+    /// `size`: 9, or 8 in a row of a list.
     init(open: Bool, size: CGFloat = NotionMetrics.caret) {
         self.open = open
         self.size = size
