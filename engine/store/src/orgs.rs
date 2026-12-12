@@ -70,6 +70,31 @@ fn write_error(error: rusqlite::Error, exists: &[(&str, &str)], foreign: Option<
     StoreError::Sql(error)
 }
 
+const ORG_COLUMNS: &str = "organization_id, name, git_login_id, git_name, git_email, created_ms, account_change, continue_at_reset";
+
+/// An organization with no accounts: they come from another table.
+fn organization_of(row: &rusqlite::Row<'_>) -> Result<pb::Organization> {
+    Ok(pb::Organization {
+        organization_id: row.get(0)?,
+        name: row.get(1)?,
+        git_login_id: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        git_name: row.get(3)?,
+        git_email: row.get(4)?,
+        accounts: Vec::new(),
+        created_ms: ms_to_u64(row.get(5)?)?,
+        account_change: row.get(6)?,
+        continue_at_reset: row.get(7)?,
+    })
+}
+
+fn login_of(row: &rusqlite::Row<'_>) -> Result<GitLoginRow> {
+    Ok(GitLoginRow {
+        git_login_id: row.get(0)?,
+        name: row.get(1)?,
+        created_ms: ms_to_u64(row.get(2)?)?,
+    })
+}
+
 impl Store {
     /// A value of the table `engine`, for example `host_id`.
     pub fn engine_value(&self, key: &str) -> Result<Option<String>> {
@@ -117,77 +142,24 @@ impl Store {
     /// Every organization with its accounts in the order of `position`. The
     /// organizations are in the order of `created_ms`, then of their ID.
     pub fn organizations(&self) -> Result<Vec<pb::Organization>> {
-        let mut stmt = self.conn().prepare(
-            "SELECT organization_id, name, git_login_id, git_name, git_email, created_ms, account_change, continue_at_reset
-             FROM organization ORDER BY created_ms, organization_id",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, i64>(5)?,
-                row.get::<_, String>(6)?,
-                row.get::<_, String>(7)?,
-            ))
-        })?;
-        let mut organizations = Vec::new();
-        for row in rows {
-            let (organization_id, name, git_login_id, git_name, git_email, created_ms, account_change, continue_at_reset) = row?;
-            let mut organization = pb::Organization {
-                organization_id,
-                name,
-                git_login_id: git_login_id.unwrap_or_default(),
-                git_name,
-                git_email,
-                accounts: Vec::new(),
-                created_ms: ms_to_u64(created_ms)?,
-                account_change,
-                continue_at_reset,
-            };
+        let sql = format!("SELECT {ORG_COLUMNS} FROM organization ORDER BY created_ms, organization_id");
+        let mut stmt = self.conn().prepare(&sql)?;
+        let mut organizations = stmt.query_and_then([], organization_of)?.collect::<Result<Vec<_>>>()?;
+        for organization in &mut organizations {
             organization.accounts = self.orgs_accounts_of(&organization.organization_id)?;
-            organizations.push(organization);
         }
         Ok(organizations)
     }
 
     /// `None` when there is none with that ID.
     pub fn organization(&self, organization_id: &str) -> Result<Option<pb::Organization>> {
-        let row = self
+        let sql = format!("SELECT {ORG_COLUMNS} FROM organization WHERE organization_id = ?1");
+        let found = self
             .conn()
-            .query_row(
-                "SELECT organization_id, name, git_login_id, git_name, git_email, created_ms, account_change, continue_at_reset
-                 FROM organization WHERE organization_id = ?1",
-                [organization_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, i64>(5)?,
-                        row.get::<_, String>(6)?,
-                        row.get::<_, String>(7)?,
-                    ))
-                },
-            )
+            .query_row(&sql, [organization_id], |row| Ok(organization_of(row)))
             .optional()?;
-        let Some((organization_id, name, git_login_id, git_name, git_email, created_ms, account_change, continue_at_reset)) = row else {
+        let Some(mut organization) = found.transpose()? else {
             return Ok(None);
-        };
-        let mut organization = pb::Organization {
-            organization_id,
-            name,
-            git_login_id: git_login_id.unwrap_or_default(),
-            git_name,
-            git_email,
-            accounts: Vec::new(),
-            created_ms: ms_to_u64(created_ms)?,
-            account_change,
-            continue_at_reset,
         };
         organization.accounts = self.orgs_accounts_of(&organization.organization_id)?;
         Ok(Some(organization))
@@ -296,38 +268,19 @@ impl Store {
         let mut stmt = self
             .conn()
             .prepare("SELECT git_login_id, name, created_ms FROM git_login ORDER BY created_ms, git_login_id")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
-        })?;
-        let mut logins = Vec::new();
-        for row in rows {
-            let (git_login_id, name, created_ms) = row?;
-            logins.push(GitLoginRow {
-                git_login_id,
-                name,
-                created_ms: ms_to_u64(created_ms)?,
-            });
-        }
-        Ok(logins)
+        stmt.query_and_then([], login_of)?.collect()
     }
 
     pub fn git_login(&self, git_login_id: &str) -> Result<Option<GitLoginRow>> {
-        let row = self
+        let found = self
             .conn()
             .query_row(
                 "SELECT git_login_id, name, created_ms FROM git_login WHERE git_login_id = ?1",
                 [git_login_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
+                |row| Ok(login_of(row)),
             )
             .optional()?;
-        match row {
-            Some((git_login_id, name, created_ms)) => Ok(Some(GitLoginRow {
-                git_login_id,
-                name,
-                created_ms: ms_to_u64(created_ms)?,
-            })),
-            None => Ok(None),
-        }
+        found.transpose()
     }
 
     /// `Exists` when the ID or the name is taken.
