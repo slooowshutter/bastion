@@ -391,8 +391,8 @@ struct NeedsYouAnswerState: Equatable, Sendable {
     var sending: [NeedsYouAnswerKey: BNTestAnswer] = [:]
     /// Not taken: the item says why, and takes an answer again.
     var failed: [NeedsYouAnswerKey: String] = [:]
-    /// Taken (`done`): `updated_ms` of the item's progress when it was
-    /// sent. The engine publishes the item's new answer at most
+    /// Taken (`done`): `updated_ms` of the item's progress when the Mac took
+    /// it. The engine publishes the item's new answer at most
     /// `PROGRESS_EVERY` later; until a newer progress comes, the item stays
     /// hidden, so that it never comes back for a moment.
     var answered: [NeedsYouAnswerKey: UInt64] = [:]
@@ -461,7 +461,9 @@ final class NeedsYouAnswers {
             if let failure {
                 self.state.failed[key] = failure
             } else {
-                self.state.answered[key] = progressMs
+                // A progress that came while the answer was on its way may not hold it yet.
+                let now = model.hosts.first { $0.id == key.recordID }?.work.progress[key.workspaceID]?.updatedMs ?? 0
+                self.state.answered[key] = max(progressMs, now)
             }
         }
     }
