@@ -19,8 +19,8 @@ use bastion_protocol::pb::command::Body;
 use bastion_protocol::pb::{LostChoice, WorkspaceState};
 use bastion_term::registry::Upper;
 use common::archive_world::{
-    Work, archive_body, archive_columns, archive_keeping_all, checkpoint_refs, choices, delete_body, in_state, kept, open_intents, picture,
-    preview, restore, restore_body, status, stored_when, submodule, work, work_in,
+    Work, archive, archive_body, archive_columns, archive_keeping_all, checkpoint_refs, choices, delete_body, in_state, kept, open_intents,
+    picture, preview, restore, restore_body, status, stored_when, submodule, work, work_in,
 };
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::{git, write};
@@ -434,5 +434,32 @@ async fn bug_a_failed_write_of_ready_closes_the_intent() {
     w.restart(false).await;
     in_state(&w, &id, WorkspaceState::Ready).await;
     assert!(open_intents(&w).is_empty());
+    w.registry.shutdown().await;
+}
+
+/// The write of ARCHIVED fails once: the row says ARCHIVING with the
+/// error, and a resend ends the archive.
+#[tokio::test(flavor = "multi_thread")]
+async fn bug_a_failed_last_write_leaves_the_row_archived_with_an_error() {
+    let (mut w, work) = world().await;
+    let id = work.id().to_string();
+    let seen = preview(&w, &id).await.expect("the preview");
+    stop_at(&w, "archive:8", archive_body(&id, choices(&seen, &[]))).await;
+    break_writes(
+        &w,
+        &format!("NEW.state = {} AND NEW.error_code = 0", WorkspaceState::Archived as i32),
+    );
+    w.restart(false).await;
+    let stuck = stored_when(&w, &id, "the error of the archive", |now| {
+        now.is_some_and(|now| now.error.is_some())
+    })
+    .await
+    .expect("the workspace");
+    assert_eq!(stuck.state, WorkspaceState::Archiving as i32);
+    repair_writes(&w);
+    let done = archive(&w, &id, vec![]).await.expect("the resend");
+    assert_eq!(done.state, WorkspaceState::Archived as i32);
+    assert!(done.error.is_none());
+    stored_when(&w, &id, "the end of the intent", |_| open_intents(&w).is_empty()).await;
     w.registry.shutdown().await;
 }

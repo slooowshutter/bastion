@@ -627,11 +627,14 @@ impl Engine {
         }
         step(8).map_err(stay)?;
         self.crash_point("archive:8").await;
-        workspace.state = WorkspaceState::Archived as i32;
-        workspace.step = WorkspaceStep::Unspecified as i32;
-        workspace.error = None;
-        workspace.archived_ms = now_ms();
-        self.store(|s| s.update_workspace(workspace)).map_err(stay)?;
+        // A copy: a write that fails must leave the row as it was.
+        let mut done = workspace.clone();
+        done.state = WorkspaceState::Archived as i32;
+        done.step = WorkspaceStep::Unspecified as i32;
+        done.error = None;
+        done.archived_ms = now_ms();
+        self.store(|s| s.update_workspace(&done)).map_err(stay)?;
+        *workspace = done;
         // CONTRACTS-12.md section 3: the debug files of its chats go.
         self.remove_debug_files_of(&id).await;
         self.publish_workspace(workspace);
