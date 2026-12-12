@@ -238,41 +238,27 @@ private struct AppearanceRowView: View {
     let row: AppearanceRow
 
     var body: some View {
+        ApprovalsRow(label: row.label, note: row.description, tokens: model.tokens) { control }
+    }
+
+    @ViewBuilder private var control: some View {
         let tokens = model.tokens
-        HStack(spacing: SettingsMetrics.rowSpacing) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(row.label)
-                    .foregroundStyle(Color(tokens.text))
-                    .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                if let description = row.description {
-                    Text(description)
-                        .foregroundStyle(Color(tokens.soft))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .text(tokens, SettingsMetrics.descriptionFont)
-                        .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
-                        .padding(.top, SettingsMetrics.descriptionGap)
-                }
+        switch row.control {
+        case .chatSize:
+            SegmentedControl(choices: AppearanceRow.chatSizes, value: AppearanceSettings.text(of: settings.chatSize), label: row.label, tokens: tokens) {
+                value in
+                if let size = Double(value) { settings.chatSize = CGFloat(size) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            switch row.control {
-            case .chatSize:
-                SegmentedControl(choices: AppearanceRow.chatSizes, value: AppearanceSettings.text(of: settings.chatSize), label: row.label, tokens: tokens) {
-                    value in
-                    if let size = Double(value) { settings.chatSize = CGFloat(size) }
-                }
-            case .toggle:
-                SettingsSwitch(on: settings.tabCounts, label: row.label) { settings.tabCounts = $0 }
-            case .motion:
-                SegmentedControl(choices: AppearanceRow.motions, value: settings.motion.rawValue, label: row.label, tokens: tokens) { value in
-                    if let choice = Motion.Choice(rawValue: value) { settings.motion = choice }
-                }
-            case .layout:
-                SegmentedControl(choices: AppearanceRow.layouts, value: settings.layout.rawValue, label: row.label, tokens: tokens) {
-                    settings.pickLayout($0)
-                }
+        case .toggle:
+            SettingsSwitch(on: settings.tabCounts, label: row.label) { settings.tabCounts = $0 }
+        case .motion:
+            SegmentedControl(choices: AppearanceRow.motions, value: settings.motion.rawValue, label: row.label, tokens: tokens) { value in
+                if let choice = Motion.Choice(rawValue: value) { settings.motion = choice }
+            }
+        case .layout:
+            SegmentedControl(choices: AppearanceRow.layouts, value: settings.layout.rawValue, label: row.label, tokens: tokens) {
+                settings.pickLayout($0)
             }
         }
-        .padding(.vertical, SettingsMetrics.rowPadding)
     }
 }

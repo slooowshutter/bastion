@@ -164,10 +164,6 @@ final class McpServersState: ObservableObject {
     /// Where its actions go. The page's feed sets its own once it is made.
     var sender: @MainActor (McpServersAction) -> Void
 
-    private func send(_ action: McpServersAction) {
-        sender(action)
-    }
-
     init(model: McpServersModel, send: @escaping @MainActor (McpServersAction) -> Void) {
         self.model = model
         sender = send
@@ -197,14 +193,14 @@ final class McpServersState: ObservableObject {
 
     var rows: [McpServerRow] { model.rows }
 
-    func add() { send(.add) }
-    func edit(_ serverID: String) { send(.edit(serverID: serverID)) }
-    func reconnect(_ serverID: String) { send(.reconnect(serverID: serverID)) }
+    func add() { sender(.add) }
+    func edit(_ serverID: String) { sender(.edit(serverID: serverID)) }
+    func reconnect(_ serverID: String) { sender(.reconnect(serverID: serverID)) }
 
     /// "Log in", only for a server that logs in with OAuth.
     func logIn(_ serverID: String) {
         guard rows.first(where: { $0.serverID == serverID })?.canLogIn == true else { return }
-        send(.logIn(serverID: serverID))
+        sender(.logIn(serverID: serverID))
     }
 
     /// "Remove" asks first, in its row.
@@ -214,7 +210,7 @@ final class McpServersState: ObservableObject {
     func confirmRemove(_ serverID: String) {
         guard confirming == serverID else { return }
         confirming = nil
-        send(.remove(serverID: serverID))
+        sender(.remove(serverID: serverID))
     }
 
     static func confirmText(_ name: String) -> String { "Remove \(name)? Its tools, their settings and its secrets go." }
@@ -279,16 +275,16 @@ final class McpServersState: ObservableObject {
     /// secret; then no field and no copy keeps a value.
     func save() {
         guard let form, form.validate().isEmpty else { return }
-        send(.upsert(form.server()))
+        sender(.upsert(form.server()))
         if form.isNew {
             for organization in model.organizations where organization.organizationID != form.onIn {
-                send(.setToolState(organizationID: organization.organizationID, key: "server:\(form.name)", state: .off))
+                sender(.setToolState(organizationID: organization.organizationID, key: "server:\(form.name)", state: .off))
             }
         }
         // Only the slots of the form now (card A948b).
         for slot in Self.slots(of: form).map(\.slot).sorted() {
             guard let value = form.typedSecrets[slot], !value.isEmpty else { continue }
-            send(.setSecret(serverID: form.serverID, slot: slot, value: value, seenTarget: form.target(of: slot)))
+            sender(.setSecret(serverID: form.serverID, slot: slot, value: value, seenTarget: form.target(of: slot)))
         }
         self.form?.typedSecrets = [:]
         replacing = []
@@ -303,7 +299,7 @@ final class McpServersState: ObservableObject {
         confirming = nil
     }
 
-    func cancel() { send(.cancel) }
+    func cancel() { sender(.cancel) }
 }
 
 struct McpServerFormView: View {
@@ -416,10 +412,6 @@ final class SubAgentsState: ObservableObject {
     /// Where its actions go. The page's feed sets its own once it is made.
     var sender: @MainActor (SubAgentsAction) -> Void
 
-    private func send(_ action: SubAgentsAction) {
-        sender(action)
-    }
-
     init(model: SubAgentsModel, send: @escaping @MainActor (SubAgentsAction) -> Void) {
         self.model = model
         sender = send
@@ -465,8 +457,8 @@ final class SubAgentsState: ObservableObject {
         }
     }
 
-    func add() { send(.add) }
-    func open(_ subagentID: String) { send(.read(subagentID: subagentID)) }
+    func add() { sender(.add) }
+    func open(_ subagentID: String) { sender(.read(subagentID: subagentID)) }
 
     var title: String { form.map { $0.isNew ? "Add a sub-agent" : "Edit \($0.name)" } ?? "" }
     var problems: [String] { form?.validate() ?? [] }
@@ -485,15 +477,15 @@ final class SubAgentsState: ObservableObject {
 
     func save() {
         guard let form, form.validate().isEmpty else { return }
-        send(.upsert(form.subagent()))
+        sender(.upsert(form.subagent()))
     }
 
     func remove() {
         guard let form, !form.isNew else { return }
-        send(.remove(subagentID: form.subagentID))
+        sender(.remove(subagentID: form.subagentID))
     }
 
-    func cancel() { send(.cancel) }
+    func cancel() { sender(.cancel) }
 }
 
 struct SubAgentFormView: View {

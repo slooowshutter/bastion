@@ -217,14 +217,6 @@ private struct ApprovalsPageView: View {
         SettingsPane(model: model, title: "Approvals") {
             ApprovalsContent(model: model, feed: feed, modes: modes, found: nil)
         }
-        .onAppear {
-            feed?.appeared()
-            modes?.appeared()
-        }
-        .onDisappear {
-            feed?.disappeared()
-            modes?.disappeared()
-        }
     }
 }
 
@@ -237,14 +229,6 @@ private struct ApprovalsResults: View {
 
     var body: some View {
         ApprovalsContent(model: model, feed: feed, modes: modes, found: found)
-            .onAppear {
-                feed?.appeared()
-                modes?.appeared()
-            }
-            .onDisappear {
-                feed?.disappeared()
-                modes?.disappeared()
-            }
     }
 }
 
@@ -286,6 +270,14 @@ struct ApprovalsContent: View {
                     .accessibilityElement(children: .combine)
                 }
             }
+        }
+        .onAppear {
+            feed?.appeared()
+            modes?.appeared()
+        }
+        .onDisappear {
+            feed?.disappeared()
+            modes?.disappeared()
         }
     }
 }
