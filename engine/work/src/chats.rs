@@ -1048,13 +1048,6 @@ pub(crate) fn family_of(agent: &pb::Agent) -> Option<Family> {
     kind_of_entry(agent)?.family(&agent.flavor)
 }
 
-/// The kind of the agent of a chat, from the registry (`Store::agent`,
-/// card E56). `None` when the registry has no entry with that ID: a
-/// process of that chat does not start (CONTRACTS-5.md section 21 rule 2).
-fn kind_of_agent(store: &Store, agent: &str) -> Result<Option<AgentKind>, EngineError> {
-    Ok(store.agent(agent)?.as_ref().and_then(kind_of_entry))
-}
-
 /// `CLAUDE_CODE_MAX_RETRIES` of a Claude process (CONTRACTS-3.md 5.11): the
 /// most tries that Claude takes, so a short outage costs no turn; or the
 /// value that the owner gave the engine's own environment, which wins.
@@ -1067,7 +1060,7 @@ fn max_retries(owner: Option<String>) -> String {
 /// The kind whose decoder reads a chat. A chat of an agent that is gone
 /// still opens and reads: every journal of part 3 is of `claude`.
 fn read_kind(store: &Store, agent: &str) -> Result<AgentKind, EngineError> {
-    Ok(kind_of_agent(store, agent)?.unwrap_or(AgentKind::Claude))
+    Ok(store.agent(agent)?.as_ref().and_then(kind_of_entry).unwrap_or(AgentKind::Claude))
 }
 
 /// The model of a chat of an entry with a model provider whose model is
@@ -2395,17 +2388,12 @@ impl Engine {
                 // turn would never end: so the process ends, and its end
                 // closes the turn.
                 if st.process.is_some() {
-                    self.notice_with(
+                    self.fail_process(
                         chat,
                         &mut st,
-                        pb::NoticeLevel::Error,
                         "A frame of the agent could not be written to the journal. The agent was stopped. \
                          The log of the engine has the cause.",
-                        "retry",
-                        "",
                     );
-                    self.end_start(chat, &mut st, steps::Outcome::Failed);
-                    self.begin_stop(chat, &mut st, "stopped");
                     self.publish_chat(&mut st);
                 }
                 return;
@@ -2568,9 +2556,7 @@ impl Engine {
             // failed. This is the reader task, which writes the note
             // `exit`: it must not wait for that note.
             Some(false) => {
-                self.notice_with(chat, st, pb::NoticeLevel::Error, REFUSED_START, "retry", "");
-                self.end_start(chat, st, steps::Outcome::Failed);
-                self.begin_stop(chat, st, "stopped");
+                self.fail_process(chat, st, REFUSED_START);
             }
             None => self.claude_toggled(chat, st, recorded).await,
         }
@@ -2709,7 +2695,13 @@ impl Engine {
                      The log of the engine has the cause."
                 .to_string(),
         };
-        self.notice_with(chat, st, pb::NoticeLevel::Error, &text, "retry", "");
+        self.fail_process(chat, st, &text);
+    }
+
+    /// The notice `text` with `retry`, the start ended as failed, and the
+    /// process stopped: the end of a process that cannot go on.
+    fn fail_process(&self, chat: &Chat, st: &mut State, text: &str) {
+        self.notice_with(chat, st, pb::NoticeLevel::Error, text, "retry", "");
         self.end_start(chat, st, steps::Outcome::Failed);
         self.begin_stop(chat, st, "stopped");
     }
@@ -2744,16 +2736,7 @@ impl Engine {
             return;
         }
         tracing::warn!(chat = %chat.chat_id, "the agent did not read a line of the engine: it is stopped");
-        self.notice_with(
-            chat,
-            &mut st,
-            pb::NoticeLevel::Error,
-            "The agent does not read what the engine writes. It was stopped.",
-            "retry",
-            "",
-        );
-        self.end_start(chat, &mut st, steps::Outcome::Failed);
-        self.begin_stop(chat, &mut st, "stopped");
+        self.fail_process(chat, &mut st, "The agent does not read what the engine writes. It was stopped.");
         self.publish_chat(&mut st);
     }
 
