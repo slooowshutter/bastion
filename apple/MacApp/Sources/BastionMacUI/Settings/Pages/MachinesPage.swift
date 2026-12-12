@@ -296,7 +296,7 @@ private struct MachinesButtons: View {
     }
 }
 
-/// The web's `Button`: white at 0.08, at 0.12 under the pointer.
+/// The web's `Button`: the text color at 0.08, at 0.12 under the pointer.
 private struct MachinesButton: View {
     let tokens: StyleTokens
     let title: String
@@ -313,7 +313,7 @@ private struct MachinesButton: View {
                 .frame(height: SettingsMetrics.buttonHeight)
                 .background(
                     RoundedRectangle(cornerRadius: SettingsMetrics.buttonRadius)
-                        .fill(Color(SettingsMetrics.white, alpha: hovered && on ? MachinesMetrics.buttonHoverAlpha : MachinesMetrics.buttonAlpha)))
+                        .fill(Color(tokens.text, alpha: hovered && on ? MachinesMetrics.buttonHoverAlpha : MachinesMetrics.buttonAlpha)))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

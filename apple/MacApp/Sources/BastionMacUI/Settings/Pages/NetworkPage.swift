@@ -421,7 +421,7 @@ struct NetworkFoot: View {
     }
 }
 
-/// The web's `Button`: white at 0.08, at 0.12 under the pointer; `small` for a row.
+/// The web's `Button`: the text color at 0.08, at 0.12 under the pointer; `small` for a row.
 private struct NetworkButton: View {
     let tokens: StyleTokens
     let title: String
@@ -440,7 +440,7 @@ private struct NetworkButton: View {
                 .frame(height: small ? NetworkMetrics.smallButtonHeight : SettingsMetrics.buttonHeight)
                 .background(
                     RoundedRectangle(cornerRadius: SettingsMetrics.buttonRadius)
-                        .fill(Color(SettingsMetrics.white, alpha: hovered && on ? MachinesMetrics.buttonHoverAlpha : MachinesMetrics.buttonAlpha)))
+                        .fill(Color(tokens.text, alpha: hovered && on ? MachinesMetrics.buttonHoverAlpha : MachinesMetrics.buttonAlpha)))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
