@@ -671,35 +671,18 @@ private final class ListRow: HoverButton {
         detailField?.identifier = NSUserInterfaceItemIdentifier(WorkID.rowDetail(row.id))
         markView = mark == .idle ? nil : MarkView(dot: mark)
         markView?.identifier = NSUserInterfaceItemIdentifier(WorkID.mark(row.id))
-        if let machine {
-            let field = shellLabel(machine.shortName, font: Theme.Font.ui(Theme.List.chipSize), color: Theme.Color.soft)
-            field.identifier = NSUserInterfaceItemIdentifier(WorkID.rowMachine(row.id))
-            let box = FlippedView()
-            box.wantsLayer = true
-            box.layer?.backgroundColor = Theme.Color.hoverWash.cgColor
-            box.layer?.cornerRadius = Theme.List.chipRadius
-            box.addSubview(field)
-            chip = box
-            chipField = field
-        } else {
-            chip = nil
-            chipField = nil
+        let machineChip = machine.map {
+            Self.makeChip($0.shortName, id: WorkID.rowMachine(row.id), color: Theme.Color.soft, wash: Theme.Color.hoverWash)
         }
-        if retrying {
-            let field = shellLabel("retrying", font: Theme.Font.ui(Theme.List.chipSize), color: Theme.Color.amber)
-            field.identifier = NSUserInterfaceItemIdentifier(WorkID.rowRetrying(row.id))
-            let box = FlippedView()
-            box.wantsLayer = true
-            box.layer?.backgroundColor = Theme.Color.amber.withAlphaComponent(Self.retryWash).cgColor
-            box.layer?.cornerRadius = Theme.List.chipRadius
-            box.addSubview(field)
-            box.toolTip = "An agent of this workspace retries a request"
-            retryChip = box
-            retryField = field
-        } else {
-            retryChip = nil
-            retryField = nil
-        }
+        chip = machineChip?.box
+        chipField = machineChip?.field
+        let retry = retrying
+            ? Self.makeChip(
+                "retrying", id: WorkID.rowRetrying(row.id), color: Theme.Color.amber, wash: Theme.Color.amber.withAlphaComponent(Self.retryWash))
+            : nil
+        retry?.box.toolTip = "An agent of this workspace retries a request"
+        retryChip = retry?.box
+        retryField = retry?.field
         super.init()
         identifier = NSUserInterfaceItemIdentifier(WorkID.row(row.id))
         // Card A1711: the tooltip says what is next under the name.
@@ -738,6 +721,18 @@ private final class ListRow: HoverButton {
         return shownMenu
     }
 
+    /// A small label on a wash of its own, as the machine's chip and "retrying".
+    private static func makeChip(_ text: String, id: String, color: NSColor, wash: NSColor) -> (box: NSView, field: NSTextField) {
+        let field = shellLabel(text, font: Theme.Font.ui(Theme.List.chipSize), color: color)
+        field.identifier = NSUserInterfaceItemIdentifier(id)
+        let box = FlippedView()
+        box.wantsLayer = true
+        box.layer?.backgroundColor = wash.cgColor
+        box.layer?.cornerRadius = Theme.List.chipRadius
+        box.addSubview(field)
+        return (box, field)
+    }
+
     override func hoverChanged() {
         // The selected row is on `press`; another under the pointer on `tint`.
         layer?.backgroundColor = selected ? Theme.Color.hover.cgColor : (isHovered ? Theme.Color.hoverWash.cgColor : nil)
@@ -762,22 +757,14 @@ private final class ListRow: HoverButton {
             right -= width + Theme.List.buttonGap
         }
         right = showsActions ? right - Theme.List.rowInnerGap + Theme.List.buttonGap : bounds.width - Theme.List.rowPaddingX
-        chip?.isHidden = showsActions
-        if let chip, let chipField, !showsActions {
-            let size = fittedSize(chipField)
+        for (chip, field) in [(chip, chipField), (retryChip, retryField)] {
+            chip?.isHidden = showsActions
+            guard let chip, let field, !showsActions else { continue }
+            let size = fittedSize(field)
             let width = size.width + 2 * Theme.List.chipPaddingX
             chip.frame = NSRect(
                 x: right - width, y: (nameMiddle - Theme.List.chipHeight / 2).rounded(), width: width, height: Theme.List.chipHeight)
-            chipField.frame = NSRect(x: Theme.List.chipPaddingX, y: ((Theme.List.chipHeight - size.height) / 2).rounded(), width: size.width, height: size.height)
-            right -= width + Theme.List.rowInnerGap
-        }
-        retryChip?.isHidden = showsActions
-        if let retryChip, let retryField, !showsActions {
-            let size = fittedSize(retryField)
-            let width = size.width + 2 * Theme.List.chipPaddingX
-            retryChip.frame = NSRect(
-                x: right - width, y: (nameMiddle - Theme.List.chipHeight / 2).rounded(), width: width, height: Theme.List.chipHeight)
-            retryField.frame = NSRect(x: Theme.List.chipPaddingX, y: ((Theme.List.chipHeight - size.height) / 2).rounded(), width: size.width, height: size.height)
+            field.frame = NSRect(x: Theme.List.chipPaddingX, y: ((Theme.List.chipHeight - size.height) / 2).rounded(), width: size.width, height: size.height)
             right -= width + Theme.List.rowInnerGap
         }
         if let markView {
@@ -809,7 +796,7 @@ private final class ListRow: HoverButton {
 /// apricot (needs the owner, with its ring), red (error) or `text`
 /// (unread). Its tooltip and accessibility label say the state.
 @MainActor
-private final class MarkView: NSView {
+final class MarkView: NSView {
     let dot: AgentDot
     /// The side of the view: the ring of the apricot dot is wider than the slot.
     let side: CGFloat

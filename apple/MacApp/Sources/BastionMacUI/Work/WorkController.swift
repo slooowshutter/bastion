@@ -172,7 +172,7 @@ public final class WorkController: ObservableObject {
     /// Card A927b. The last form sent for each project, until the host has its values: the next change of the
     /// page starts from it, so that a second save made before the host's update never sends the first one's
     /// row back as it was.
-    private var settingsSent: [ProjectSettingsRef: SentSettings] = [:]
+    private var settingsSent: [ProjectSettingsRef: Sent<ProjectSettingsForm, BNProject>] = [:]
     /// Counts the saves, so that each answer knows whether it is the last one's.
     private var saveNumber = 0
 
@@ -186,29 +186,19 @@ public final class WorkController: ObservableObject {
     /// Counts the visits of the Account page: the answer of a command sent in one before shows nothing.
     private var organizationVisit = 0
     /// The last form sent for each organization, until the host has its values (as `settingsSent`).
-    private var organizationSent: [OrganizationRef: SentOrganization] = [:]
+    private var organizationSent: [OrganizationRef: Sent<OrganizationForm, BNOrganization>] = [:]
     private var organizationSaves = 0
     /// Card A949. Brings the app's window in front of the Settings window: "New login" opened its terminal there.
     /// The app sets it; a test gives its own.
     var bringForward: @MainActor () -> Void = {}
 
-    /// A form sent with `update_organization`, as the host has it once saved.
-    private struct SentOrganization {
-        var form: OrganizationForm
+    /// A form sent with `update_organization` or `update_project`, as the host has it once saved. `hostAtSend` is
+    /// the organization or project as its host had it when the form went: once the host's is another one, the
+    /// host has sent its update.
+    private struct Sent<Form, Host> {
+        var form: Form
         var number: Int
-        /// The organization as its host had it when the form went: once the host's is another one, the host has
-        /// sent its update.
-        var hostAtSend: BNOrganization
-        var inFlight = true
-    }
-
-    /// A form sent with `update_project`, as the host has it once saved (`ProjectSettingsForm.asSaved`).
-    private struct SentSettings {
-        var form: ProjectSettingsForm
-        var number: Int
-        /// The project as its host had it when the form went: once the host's project is another one, the host
-        /// has sent its update, and its project is the newer.
-        var hostAtSend: BNProject
+        var hostAtSend: Host
         var inFlight = true
     }
 
@@ -1221,7 +1211,7 @@ public final class WorkController: ObservableObject {
         saveNumber += 1
         let save = saveNumber
         if let form, let project = settingsHost(of: ref)?.project {
-            settingsSent[ref] = SentSettings(form: form.asSaved(), number: save, hostAtSend: project)
+            settingsSent[ref] = Sent(form: form.asSaved(), number: save, hostAtSend: project)
         }
         objectWillChange.send()
         let number = settingsNumber
@@ -1380,7 +1370,7 @@ public final class WorkController: ObservableObject {
         organizationSaves += 1
         let save = organizationSaves
         if let organization = organizationHost(of: ref)?.organization {
-            organizationSent[ref] = SentOrganization(form: OrganizationForm(organization: update.organization), number: save, hostAtSend: organization)
+            organizationSent[ref] = Sent(form: OrganizationForm(organization: update.organization), number: save, hostAtSend: organization)
         }
         objectWillChange.send()
         let visit = organizationVisit
@@ -1564,7 +1554,6 @@ final class WorkPanelView: FlippedView {
     private var chips: [HostChipButton] = []
     private var shownHosts: [HostChip] = []
     private var shownHostID: String?
-    private let chipLine = shellLine()
     private let edgeLine = shellLine()
     /// Card A35, round 3: the group "Archived" under the list. It scrolls
     /// by itself when it is taller than a third of the panel.
@@ -1583,7 +1572,6 @@ final class WorkPanelView: FlippedView {
         // The list draws on the color of the panel, not on the window.
         list.layer?.backgroundColor = Theme.Color.surface.cgColor
         addSubview(list)
-        addSubview(chipLine)
         addSubview(edgeLine)
         archivedScroll.drawsBackground = false
         archivedScroll.borderType = .noBorder
@@ -1705,7 +1693,7 @@ final class WorkPanelView: FlippedView {
         layer?.backgroundColor = Theme.Color.surface.cgColor
         list.applyColors()
         list.layer?.backgroundColor = Theme.Color.surface.cgColor
-        for line in [chipLine, edgeLine, archivedLine] {
+        for line in [edgeLine, archivedLine] {
             line.layer?.backgroundColor = Theme.Color.line.cgColor
         }
         makeChips()
@@ -1731,7 +1719,6 @@ final class WorkPanelView: FlippedView {
             }
             top = Theme.List.machineTop + Theme.List.machineHeight
         }
-        chipLine.isHidden = true
         edgeLine.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
         if layoutShown == .notion {
             layoutSidebar(top: top, width: width)

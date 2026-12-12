@@ -219,7 +219,7 @@ private final class WorkBarParts {
     private static let barShare: CGFloat = 1.0 / 3
     private static let barMost: CGFloat = 160
 
-    private var mark: WorkBarMark?
+    private var mark: MarkView?
     private let textField = shellLabel("", font: Theme.Font.ui(Theme.List.headingSize), color: Theme.Color.soft)
     private var bar: DialogBar?
     private var buttons: [WorkBarButton] = []
@@ -232,7 +232,7 @@ private final class WorkBarParts {
         buttons list: [(title: String, id: String, action: @MainActor () -> Void)]
     ) {
         for subview in view.subviews { subview.removeFromSuperview() }
-        let mark = WorkBarMark(state)
+        let mark = MarkView(dot: state)
         view.addSubview(mark)
         self.mark = mark
 
@@ -299,66 +299,6 @@ private final class WorkBarParts {
             textRight = max(textX, bar.frame.minX - Theme.List.rowInnerGap)
         }
         textField.frame = NSRect(x: textX, y: (middle - text.height / 2).rounded(), width: textRight - textX, height: text.height)
-    }
-}
-
-/// The mark of a bar, as the marks of the list's rows (`StateMark`, A914):
-/// the web's turning arc (`Working`), or the red dot of a failure. Its
-/// tooltip and its words for VoiceOver say which.
-@MainActor
-private final class WorkBarMark: NSView {
-    let side: CGFloat
-    private let state: AgentDot
-
-    init(_ state: AgentDot) {
-        self.state = state
-        side = state == .working ? Theme.List.arc : Theme.List.dot
-        super.init(frame: NSRect(x: 0, y: 0, width: side, height: side))
-        wantsLayer = true
-        toolTip = state.label
-        setAccessibilityElement(true)
-        setAccessibilityRole(.image)
-        setAccessibilityLabel(state.label)
-        if state == .working { addArc() }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("WorkBarMark is made in code")
-    }
-
-    override var isFlipped: Bool { true }
-
-    /// A ring at 28 percent with a quarter in `soft` that turns, still when
-    /// the person asked for less motion.
-    private func addArc() {
-        let line = Theme.List.arcLine
-        let path = CGPath(ellipseIn: bounds.insetBy(dx: line / 2, dy: line / 2), transform: nil)
-        let track = CAShapeLayer()
-        let head = CAShapeLayer()
-        for (shape, color) in [(track, Theme.Color.soft.withAlphaComponent(Theme.List.arcTrackAlpha)), (head, Theme.Color.soft)] {
-            shape.frame = bounds
-            shape.path = path
-            shape.fillColor = nil
-            shape.lineWidth = line
-            shape.strokeColor = color.cgColor
-            layer?.addSublayer(shape)
-        }
-        head.strokeEnd = 0.25
-        head.lineCap = .round
-        guard Motion.moves else { return }
-        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
-        turn.fromValue = 0
-        turn.toValue = -2 * CGFloat.pi
-        turn.duration = Theme.List.arcTurn
-        turn.repeatCount = .infinity
-        head.add(turn, forKey: "turn")
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard state != .working else { return }
-        Theme.Color.del.setFill()
-        NSBezierPath(ovalIn: bounds).fill()
     }
 }
 
