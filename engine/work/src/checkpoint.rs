@@ -804,9 +804,13 @@ async fn take_all(
         worktree,
         env,
         // A move carries the work as an archive keeps it (CONTRACTS-8.md 7.3 step 3).
+        // A restore rewrites the marked files, so its checkpoint holds them too.
         if matches!(
             kind,
-            pb::CheckpointKind::BeforeArchive | pb::CheckpointKind::BeforeMove | pb::CheckpointKind::BeforeMoveIn
+            pb::CheckpointKind::BeforeArchive
+                | pb::CheckpointKind::BeforeMove
+                | pb::CheckpointKind::BeforeMoveIn
+                | pb::CheckpointKind::BeforeRestore
         ) {
             Unmark::Present
         } else {
@@ -1657,6 +1661,48 @@ mod tests {
                 assert_eq!(git(&["show", &format!("{}:{name}", taken.commit_id)]), bytes, "{kind:?} {name}");
             }
             assert_eq!(git(&["ls-files", "-v"]), marks, "{kind:?}: the marks of the owner stay");
+        }
+    }
+
+    // A restore replaces a marked file with the checkpoint's bytes, so the
+    // `BEFORE_RESTORE` checkpoint must hold the owner's edit of it.
+    #[tokio::test]
+    async fn bug_restore_loses_edit_of_marked_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder = &std::fs::canonicalize(dir.path()).expect("resolve");
+        let git = |args: &[&str]| {
+            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            String::from_utf8(git_bytes(folder, &args)).expect("utf-8")
+        };
+        let names = ["skipped.txt", "assumed.txt"];
+        git(&["init", "-q", "-b", "main"]);
+        for name in names {
+            std::fs::write(folder.join(name), "before\n").expect("write");
+        }
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "files",
+        ]);
+        git(&["update-index", "--skip-worktree", "skipped.txt"]);
+        git(&["update-index", "--assume-unchanged", "assumed.txt"]);
+        for name in names {
+            std::fs::write(folder.join(name), "after!\n").expect("write");
+        }
+        let workspace_id = "44444444-4444-4444-8444-444444444444";
+        let tools = git_tools();
+        take(&tools, folder, &env(), workspace_id, pb::CheckpointKind::TurnEnd, "", 0)
+            .await
+            .expect("the checkpoint");
+        let saved = restore(&tools, folder, &env(), workspace_id, 1, 1).await.expect("the restore");
+        for name in names {
+            assert_eq!(git(&["show", &format!("{}:{name}", saved.commit_id)]), "after!\n", "{name}");
         }
     }
 
