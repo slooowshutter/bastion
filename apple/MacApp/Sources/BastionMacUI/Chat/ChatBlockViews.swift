@@ -314,7 +314,7 @@ public enum ChatBlockViews {
         case .reasoning(let reasoning):
             return makeReasoning(reasoning, width: width, expanded: expanded, scale: scale, onAction: onAction)
         case .approval(let approval):
-            let card = makeApproval(approval, width: width, expanded: expanded, host: host, onAction: onAction)
+            let card = makeApproval(approval, width: width, host: host, onAction: onAction)
             if let off { turnOffButtons(in: card, reason: off) }
             return card
         default:
@@ -333,7 +333,7 @@ public enum ChatBlockViews {
         case .reasoning(let reasoning):
             return reasoningHeight(reasoning, width: width, expanded: expanded, scale: chatSize / Theme.Chat.textSize)
         case .approval(let approval):
-            return approvalHeight(approval, width: width, expanded: expanded)
+            return approvalHeight(approval, width: width)
         default:
             return 0
         }
@@ -728,8 +728,7 @@ public enum ChatBlockViews {
         }
     }
 
-    private static func approvalHeight(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
-        _ = expanded
+    private static func approvalHeight(_ approval: ApprovalRow, width: CGFloat) -> CGFloat {
         let summary = shownSummary(approval.summary)
         let inner = min(width, Theme.Chat.approvalMaxWidth) - 2 * (1 + Theme.Chat.approvalPadding)
         let boxTextWidth = inner - 2 * Theme.Chat.approvalBoxPaddingX
@@ -756,9 +755,9 @@ public enum ChatBlockViews {
     /// title in `text` after a warm dot, "on <machine>" in `soft`; the box on
     /// `approvalBoxFill` with no line; "Allow" a light pill at the left and
     /// "Deny" a plain word at the right end. No hint of the keys.
-    private static func makeApproval(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>, host: HostChip?, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+    private static func makeApproval(_ approval: ApprovalRow, width: CGFloat, host: HostChip?, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
         let summary = shownSummary(approval.summary)
-        let height = approvalHeight(approval, width: width, expanded: expanded)
+        let height = approvalHeight(approval, width: width)
         let cardWidth = min(width, Theme.Chat.approvalMaxWidth)
         // The row is as wide as the column; the card sits at its left.
         let row = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))

@@ -799,12 +799,6 @@ extension ChatController {
 
     // MARK: - Approvals (18.3, section 9)
 
-    /// A button of an approval card of part 5, of the chat in front.
-    func answer(_ requestID: String, with answer: ApprovalAnswer) {
-        guard let shown else { return }
-        self.answer(requestID, with: answer, in: shown)
-    }
-
     /// A button of an approval card of part 5, of a chat on the screen.
     func answer(_ requestID: String, with answer: ApprovalAnswer, in chat: ShownChat) {
         switch answer {
