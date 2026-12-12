@@ -99,3 +99,43 @@ async fn lead_a_command_that_takes_longer_than_the_ping_timeout_gets_its_answer(
     let nothing = tokio::time::timeout(Duration::from_millis(300), client.next()).await;
     assert!(nothing.is_err(), "{nothing:?}");
 }
+
+#[tokio::test]
+async fn bug_a_command_in_flight_keeps_the_writer_open_at_the_end() {
+    let dir = tempfile::Builder::new().prefix("pw-slow-").tempdir_in("/tmp").expect("temp dir");
+    let paths = Paths::new(dir.path());
+    let mut options = RegistryOptions::new(paths.clone());
+    options.shell = vec!["/bin/sh".into()];
+    let registry = Registry::load(options).await.expect("the registry");
+    registry.set_upper(Arc::new(Slow {
+        wait: Duration::from_secs(30),
+    }));
+    let devices = DeviceStore::open(&paths.devices_file()).expect("the device store");
+    let device_id = new_id();
+    let token = devices.issue(&device_id, "test device").expect("a token");
+    let (_stopping, stopped) = watch::channel(false);
+    let host = Host {
+        name: "Test Host".into(),
+        build: bastion_core::BUILD.into(),
+        devices,
+        registry,
+        stopping: stopped,
+    };
+    let listener = LocalListener::bind(&paths.socket()).expect("the local socket");
+    let credentials = Credentials {
+        device_id,
+        token,
+        build: bastion_core::BUILD.into(),
+    };
+    let served = tokio::spawn(async move {
+        let (rx, tx) = listener.accept().await.expect("accept");
+        conn::serve(rx, tx, "local test client".into(), Via::Local, host).await;
+    });
+    let mut client = Client::connect_local(&paths.socket(), &credentials).await.expect("connect");
+    let body = pb::command::Body::ReadEvents(pb::ReadEvents::default());
+    let _ = tokio::time::timeout(Duration::from_millis(300), client.command(body)).await;
+    drop(client);
+    // The writer ends when the queue closes, not after the last words wait.
+    let ended = tokio::time::timeout(Duration::from_millis(1000), served).await;
+    assert!(ended.is_ok(), "the connection stayed open for the command in flight");
+}

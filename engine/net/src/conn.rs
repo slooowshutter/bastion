@@ -141,7 +141,7 @@ pub async fn serve_from<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer_info:
     // The caller and the version of the connection are known after a good
     // `hello`; no command comes before it.
     let (caller_tx, caller_rx) = oneshot::channel::<(Caller, u32)>();
-    tokio::spawn(command_loop(host.clone(), caller_rx, waiting, outbox.clone()));
+    tokio::spawn(command_loop(host.clone(), caller_rx, waiting, outbox.downgrade()));
 
     let start = Start {
         opened,
@@ -209,7 +209,12 @@ async fn write_loop<T: CarrierTx>(mut tx: T, mut queue: mpsc::Receiver<Bytes>) {
 
 /// Runs the commands of one connection in the order of their arrival. At
 /// the end, the upper engine learns that the connection is gone.
-async fn command_loop(host: Host, caller: oneshot::Receiver<(Caller, u32)>, mut waiting: mpsc::Receiver<pb::Command>, outbox: Outbox) {
+async fn command_loop(
+    host: Host,
+    caller: oneshot::Receiver<(Caller, u32)>,
+    mut waiting: mpsc::Receiver<pb::Command>,
+    outbox: mpsc::WeakSender<Bytes>,
+) {
     // No good `hello`: the connection never took a command.
     let Ok((caller, version)) = caller.await else { return };
     let local = caller.local;
@@ -280,7 +285,9 @@ async fn command_loop(host: Host, caller: oneshot::Receiver<(Caller, u32)>, mut 
 /// (CONTRACTS-8.md 3.3). One that fits in no message frame is answered with
 /// an error for that command: a client must not wait for ever for a result
 /// that cannot come.
-async fn send_result(outbox: &Outbox, mut result: pb::CommandResult, version: u32) {
+async fn send_result(outbox: &mpsc::WeakSender<Bytes>, mut result: pb::CommandResult, version: u32) {
+    // The connection is over when no sender is left: nobody waits for the result.
+    let Some(outbox) = &outbox.upgrade() else { return };
     version::rewrite_result(version, &mut result);
     let command_id = result.command_id.clone();
     match send(outbox, FromHost::CommandResult(result)).await {
