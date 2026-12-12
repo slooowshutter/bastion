@@ -750,7 +750,7 @@ struct PhoneLiveRoot: View {
         .onChange(of: PhoneRoot.lastChatRoute(lastChat, hosts: model.hosts), initial: true) { _, route in
             guard !restoredLastChat, let route else { return }
             restoredLastChat = true
-            if path.isEmpty && needsPath.isEmpty { path = [route] }
+            if PhoneRoot.canRestoreLastChat(path: path, needsPath: needsPath, chiefPath: chiefPath, tab: tab) { path = [route] }
         }
         .onChange(of: needsPath) { _, routes in
             let other = routes.isEmpty ? path : []
@@ -1196,6 +1196,11 @@ enum PhoneRootSheet: Hashable, Identifiable {
 }
 
 extension PhoneRoot {
+    /// Whether the last chat may open now: only from an empty Workspaces tab, as opening it brings that tab forward.
+    static func canRestoreLastChat(path: [PhoneLiveRoute], needsPath: [PhoneLiveRoute], chiefPath: [PhoneChiefRoute], tab: PhoneTab) -> Bool {
+        path.isEmpty && needsPath.isEmpty && chiefPath.isEmpty && tab == .workspaces
+    }
+
     /// The route of the chat kept in `lastChat` ("record\nworkspace"), once its host has caught up and still holds
     /// it; nil before, and for a workspace that is gone.
     static func lastChatRoute(_ kept: String, hosts: [PhoneHost]) -> PhoneLiveRoute? {
