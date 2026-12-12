@@ -1794,7 +1794,8 @@ fn shown_config(walk: &Walk) -> pb::ProjectConfig {
                 };
                 // U+FFFD is longer than the byte it stands for.
                 let shortened = bastion_core::text::shorten(&mut text, PROJECT_CONFIG_SHOW_BYTES);
-                (text, shortened || (end as u64) < found.bytes)
+                // A `.lock` file is not read: nothing is cut off what was never shown.
+                (text, shortened || (!content.is_empty() && (end as u64) < found.bytes))
             }
             _ => (String::new(), false),
         };
@@ -2392,6 +2393,16 @@ mod tests {
         std::fs::write(w.join(".codex/config.toml"), vec![0xff; PROJECT_CONFIG_SHOW_BYTES + 1]).expect("write");
         let file = &shown_config(&walk(w, pb::AgentKind::Codex)).files[1];
         assert!(file.cut && !file.text.is_empty() && file.text.len() <= PROJECT_CONFIG_SHOW_BYTES);
+    }
+
+    #[test]
+    fn bug_a_claude_lock_file_is_shown_as_cut() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = dir.path();
+        write(&w.join(".claude/scheduled_tasks.lock"), "123");
+        let shown = shown_config(&walk(w, pb::AgentKind::Claude));
+        let lock = shown.files.iter().find(|file| file.path.ends_with(".lock")).expect("the lock");
+        assert!(lock.bytes == 3 && lock.text.is_empty() && !lock.cut);
     }
 
     #[test]
