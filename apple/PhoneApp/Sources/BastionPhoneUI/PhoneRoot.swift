@@ -971,9 +971,7 @@ struct PhoneLiveRoot: View {
 
     /// Card A3000. A screen over Chief's place.
     @ViewBuilder private func chiefDestination(_ route: PhoneChiefRoute) -> some View {
-        let back: @MainActor @Sendable () -> Void = { [$chiefPath] in
-            if !$chiefPath.wrappedValue.isEmpty { $chiefPath.wrappedValue.removeLast() }
-        }
+        let back: @MainActor @Sendable () -> Void = { [$chiefPath] in _ = $chiefPath.wrappedValue.popLast() }
         switch route {
         case .thread(let recordID, let chatID):
             PhoneChiefThreadLive(
@@ -1110,9 +1108,7 @@ struct PhoneLiveRoot: View {
     }
 
     @ViewBuilder private func ideasDestination(_ route: IdeasRoute) -> some View {
-        let back: @MainActor @Sendable () -> Void = { [$ideaPath] in
-            if !$ideaPath.wrappedValue.isEmpty { $ideaPath.wrappedValue.removeLast() }
-        }
+        let back: @MainActor @Sendable () -> Void = { [$ideaPath] in _ = $ideaPath.wrappedValue.popLast() }
         // Card A1803: the link of "Started in <project>" goes back to the Asks page.
         let showAsks: @MainActor @Sendable () -> Void = { [$ideaPath, ideas] in
             $ideaPath.wrappedValue = []
@@ -1172,9 +1168,7 @@ struct PhoneLiveRoot: View {
 
     /// A screen of `stack`: the path of the Workspaces tab, or of Needs you.
     @ViewBuilder private func destination(_ route: PhoneLiveRoute, in stack: Binding<[PhoneLiveRoute]>) -> some View {
-        let back: @MainActor @Sendable () -> Void = {
-            if !stack.wrappedValue.isEmpty { stack.wrappedValue.removeLast() }
-        }
+        let back: @MainActor @Sendable () -> Void = { _ = stack.wrappedValue.popLast() }
         switch route {
         case .chat(let recordID, let id):
             PhoneChatLive(
@@ -1923,6 +1917,15 @@ extension PhoneRoot {
         openTerminal: @escaping @MainActor @Sendable () -> Void, hostRow: WorkspacesActions = .none, dictation: Dictation? = nil,
         talking: @escaping @MainActor @Sendable () -> Bool = { false }
     ) -> ChatActions {
+        // The record and workspace to act on: those given, else those of the chat on screen.
+        let target: @MainActor @Sendable () -> (record: String, workspace: String)? = { [model] in
+            guard let record = recordID ?? model.chatRecordID,
+                let workspace = workspaceID ?? model.chat.flatMap({ chat in
+                    model.hosts.first { $0.id == record }?.work.chats.first { $0.chatID == chat.chatID }?.workspaceID
+                })
+            else { return nil }
+            return (record, workspace)
+        }
         var actions = ChatActions(
             back: back, openTerminal: openTerminal,
             selectChat: { [model] chatID in
@@ -1937,13 +1940,8 @@ extension PhoneRoot {
             },
             loadOlder: { [model] in model.loadOlder() }, hostRow: hostRow,
             newChat: { [model] in
-                guard
-                    let record = recordID ?? model.chatRecordID,
-                    let workspace = workspaceID ?? model.chat.flatMap({ chat in
-                        model.hosts.first { $0.id == record }?.work.chats.first { $0.chatID == chat.chatID }?.workspaceID
-                    })
-                else { throw PhoneCreateError.notConnected }
-                try await model.newChat(inWorkspace: workspace, on: record)
+                guard let t = target() else { throw PhoneCreateError.notConnected }
+                try await model.newChat(inWorkspace: t.workspace, on: t.record)
             },
             choices: { [model] chatID in
                 guard let record = recordID ?? model.chatRecordID else { return PhoneChoices() }
@@ -1954,12 +1952,8 @@ extension PhoneRoot {
                 try await model.pick(model: picked, effort: effort, chat: chatID, on: record)
             },
             startModelChat: { [model] choice in
-                guard let record = recordID ?? model.chatRecordID,
-                    let workspace = workspaceID ?? model.chat.flatMap({ current in
-                        model.hosts.first { $0.id == record }?.work.chats.first { $0.chatID == current.chatID }?.workspaceID
-                    })
-                else { throw PhoneCreateError.notConnected }
-                try await model.newChat(inWorkspace: workspace, on: record, choosing: choice)
+                guard let t = target() else { throw PhoneCreateError.notConnected }
+                try await model.newChat(inWorkspace: t.workspace, on: t.record, choosing: choice)
             },
             defaultModel: { [model] in model.defaultNewChatModel },
             saveDefaultModel: { [model] in model.saveDefaultModel($0) },
@@ -1975,12 +1969,8 @@ extension PhoneRoot {
             try await model.decideChiefAction(actionID, decision, text: text, on: record)
         }
         actions.setLevel = { [model] level in
-            guard let record = recordID ?? model.chatRecordID,
-                let workspace = workspaceID ?? model.chat.flatMap({ current in
-                    model.hosts.first { $0.id == record }?.work.chats.first { $0.chatID == current.chatID }?.workspaceID
-                })
-            else { throw PhoneCreateError.notConnected }
-            try await model.setLevel(level, ofWorkspace: workspace, on: record)
+            guard let t = target() else { throw PhoneCreateError.notConnected }
+            try await model.setLevel(level, ofWorkspace: t.workspace, on: t.record)
         }
         return actions
     }
