@@ -60,13 +60,7 @@ impl FolderTokens {
 
 /// 32 random bytes as 64 lower-case hex characters.
 fn random_token() -> String {
-    let bytes = rand::random::<[u8; 32]>();
-    let mut token = String::with_capacity(64);
-    for byte in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(token, "{byte:02x}");
-    }
-    token
+    crate::helpers::hex(&rand::random::<[u8; 32]>())
 }
 
 /// The answer to `list_folder` for `folder`: its crumbs, the token of its

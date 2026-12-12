@@ -176,6 +176,11 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Two lower-case hex digits for each byte, in order.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The bytes of a field of tag 1 to 15 that holds `len` bytes in a
 /// protobuf message: the tag, the length, the bytes.
 pub(crate) fn field_len(len: usize) -> usize {

@@ -317,14 +317,7 @@ pub fn create_exclusive(place: &Path, mode: u32) -> Result<std::fs::File, Engine
 /// The revision of no bytes is
 /// `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
 pub fn revision(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = Sha256::digest(bytes);
-    let mut text = String::with_capacity(64);
-    for byte in digest {
-        text.push(HEX[(byte >> 4) as usize] as char);
-        text.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    text
+    crate::helpers::hex(&Sha256::digest(bytes))
 }
 
 /// The state of a path from the two letters `XY` of one record of
