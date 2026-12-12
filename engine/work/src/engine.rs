@@ -599,8 +599,7 @@ impl Engine {
         engine.forget_revoked_devices().await;
         // Part 26 (CONTRACTS-26.md section 5): revoked phones lose their Phone Bridge row.
         engine.forget_revoked_phones().await;
-        // Part 7 (CONTRACTS-7.md 12.2): the push rows of a device that is
-        // revoked or gone. Card E707b writes it; until then it does nothing.
+        // Part 7 (CONTRACTS-7.md 12.2): the push rows of a device that is revoked or gone.
         engine.forget_push_of_revoked().await;
         // Part 11 (CONTRACTS-11.md 2.1, 3.6): a part of a talk that ran
         // when the engine stopped ends now; the parts of the last day with
@@ -610,8 +609,7 @@ impl Engine {
         engine.publish_everything().await?;
         engine.publish_agents()?;
         engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
-        // Part 7 (7.3): push, beside the engine. It spawns its task and
-        // returns; card E707a writes it, until then it does nothing.
+        // Part 7 (7.3): push, beside the engine. It spawns its task and returns.
         crate::push::start(&engine);
         // Part 4 (21.4), beside the rest: a slow server never holds the start.
         let starting = engine.clone();
@@ -2129,9 +2127,9 @@ fn body_name(body: &Body) -> &'static str {
 
 impl Engine {
     /// Runs a command of push (CONTRACTS-7.md 8.1) on a blocking thread:
-    /// each reads or writes the store or a file. A panic there (a body that
-    /// is not built yet, or a fault) answers this one command with
-    /// `INTERNAL` and its cause, and the connection serves on.
+    /// each reads or writes the store or a file. A panic there (a fault)
+    /// answers this one command with `INTERNAL` and its cause, and the
+    /// connection serves on.
     ///
     /// What a panic does to the store lock: the lock is a std `Mutex`, so a
     /// panic while the card's code holds it poisons it, and every store call
@@ -2239,8 +2237,8 @@ impl Engine {
     /// the engine is whole. The rules are those of the cards E806c
     /// (`move_out_end::intent_at_start`) and E809a
     /// (`move_finish::intent_at_start`). They run as a task of their own: a
-    /// panic there (a card that is not built yet, or a fault) is logged with
-    /// its cause, the intent stays open as it is, and the start goes on.
+    /// panic there (a fault) is logged with its cause, the intent stays open
+    /// as it is, and the start goes on.
     /// Nothing is removed at a start.
     async fn move_intent_at_start(&self, intent: IntentRow) -> Option<IntentRow> {
         let (engine, kind, step) = (self.clone(), intent.kind.clone(), intent.step);
@@ -2274,9 +2272,8 @@ impl Engine {
 
     /// Runs a command of a move as a task of its own (CONTRACTS-8.md 3.1): a
     /// client that goes away does not stop it between two steps. A panic of
-    /// the task (a body of a card that is not built yet, or a fault) answers
-    /// this one command with `INTERNAL` and its cause, and the connection
-    /// serves on.
+    /// the task (a fault) answers this one command with `INTERNAL` and its
+    /// cause, and the connection serves on.
     async fn move_task(&self, body: Body) -> Result<Outcome, EngineError> {
         let engine = self.clone();
         match tokio::spawn(async move { engine.move_command(body).await }).await {
