@@ -305,7 +305,7 @@ public enum ChatSamples {
         return log.events
     }
 
-    private static func user(_ promptID: String, _ text: String) -> BNItem {
+    static func user(_ promptID: String, _ text: String) -> BNItem {
         var block = BNPromptBlock()
         block.text = text
         var item = BNItem()
@@ -315,7 +315,7 @@ public enum ChatSamples {
         return item
     }
 
-    private static func tool(_ id: String, _ name: String, _ kind: BNToolKind, title: String = "", input: String = "", output: String = "", status: BNToolStatus = .completed) -> BNItem {
+    static func tool(_ id: String, _ name: String, _ kind: BNToolKind, title: String = "", input: String = "", output: String = "", status: BNToolStatus = .completed) -> BNItem {
         var item = BNItem()
         item.itemID = id
         item.kind = .toolCall
@@ -328,19 +328,19 @@ public enum ChatSamples {
         return item
     }
 
-    private static func completed(_ item: BNItem) -> BNItemCompleted {
+    static func completed(_ item: BNItem) -> BNItemCompleted {
         var body = BNItemCompleted()
         body.item = item
         return body
     }
 
-    private static func updated(_ item: BNItem) -> BNItemUpdated {
+    static func updated(_ item: BNItem) -> BNItemUpdated {
         var body = BNItemUpdated()
         body.item = item
         return body
     }
 
-    private static func sessionState(_ state: BNSessionState) -> BNSessionStateChanged {
+    static func sessionState(_ state: BNSessionState) -> BNSessionStateChanged {
         var body = BNSessionStateChanged()
         body.state = state
         return body

@@ -134,14 +134,14 @@ public enum AgentSamples {
         reset.chat = codexChat
         ChatStore.reset(&state, reset)
         var log = Log(turn: "t1")
-        log.stored(.itemCompleted(completed(user("p1", "Commit the tie-break fix with a short message."))), item: "prompt-p1")
-        log.stored(.sessionState(sessionState(.running)))
+        log.stored(.itemCompleted(ChatSamples.completed(ChatSamples.user("p1", "Commit the tie-break fix with a short message."))), item: "prompt-p1")
+        log.stored(.sessionState(ChatSamples.sessionState(.running)))
         var started = BNItemStarted()
         started.item = runningTest
         log.stored(.itemStarted(started), item: runningTest.itemID)
-        log.stored(.itemCompleted(completed(commit)), item: commit.itemID)
+        log.stored(.itemCompleted(ChatSamples.completed(commit)), item: commit.itemID)
         log.stored(.approvalRequested(denyAndStopApproval), item: commit.itemID)
-        log.stored(.sessionState(sessionState(.requiresAction)))
+        log.stored(.sessionState(ChatSamples.sessionState(.requiresAction)))
         for event in log.events { ChatStore.apply(&state, event) }
         return state
     }
@@ -155,15 +155,15 @@ public enum AgentSamples {
         reset.chat = openCodeChat
         ChatStore.reset(&state, reset)
         var log = Log(turn: "t1")
-        log.stored(.itemCompleted(completed(user("p1", "Rename the tie badge to \"Shared place\"."))), item: "prompt-p1")
-        log.stored(.sessionState(sessionState(.running)))
-        var edit = tool("call-1", "edit", .edit, title: "web/components/TieBadge.tsx", input: choicesApproval.inputJson, status: .pending)
-        log.stored(.itemCompleted(completed(edit)), item: edit.itemID)
+        log.stored(.itemCompleted(ChatSamples.completed(ChatSamples.user("p1", "Rename the tie badge to \"Shared place\"."))), item: "prompt-p1")
+        log.stored(.sessionState(ChatSamples.sessionState(.running)))
+        var edit = ChatSamples.tool("call-1", "edit", .edit, title: "web/components/TieBadge.tsx", input: choicesApproval.inputJson, status: .pending)
+        log.stored(.itemCompleted(ChatSamples.completed(edit)), item: edit.itemID)
         log.stored(.approvalRequested(choicesApproval), item: edit.itemID)
         edit.inputJson = ""
         edit.status = .awaitingApproval
-        log.stored(.itemUpdated(updated(edit)), item: edit.itemID)
-        log.stored(.sessionState(sessionState(.requiresAction)))
+        log.stored(.itemUpdated(ChatSamples.updated(edit)), item: edit.itemID)
+        log.stored(.sessionState(ChatSamples.sessionState(.requiresAction)))
         for event in log.events { ChatStore.apply(&state, event) }
         return state
     }
@@ -217,7 +217,7 @@ public enum AgentSamples {
     }()
 
     /// The tool call `exec-1` of `codexState` while it runs.
-    public static let runningTest: BNItem = tool("exec-1", "shell", .execute, title: "npm test", input: #"{"command":"npm test"}"#, status: .running)
+    public static let runningTest: BNItem = ChatSamples.tool("exec-1", "shell", .execute, title: "npm test", input: #"{"command":"npm test"}"#, status: .running)
 
     /// Two transient `item_delta` events of the channel `OUTPUT` for
     /// `exec-1` (CONTRACTS-5.md 22, row 5.3/5.5): "PASS score-fight.test.ts\n"
@@ -352,7 +352,7 @@ public enum AgentSamples {
     /// 12 Nov 2026, 2:30 PM in UTC.
     private static let start: UInt64 = 1_794_493_800_000
 
-    private static let commit: BNItem = tool(
+    private static let commit: BNItem = ChatSamples.tool(
         "exec-2", "shell", .execute, title: "git commit -m \"Fix the tie-break rank\"", input: denyAndStopApproval.inputJson, status: .awaitingApproval)
 
     private struct Log {
@@ -436,45 +436,5 @@ public enum AgentSamples {
         model.note = note
         model.isDefault = isDefault
         return model
-    }
-
-    private static func user(_ promptID: String, _ text: String) -> BNItem {
-        var block = BNPromptBlock()
-        block.text = text
-        var item = BNItem()
-        item.itemID = "prompt-\(promptID)"
-        item.kind = .userMessage
-        item.blocks = [block]
-        return item
-    }
-
-    private static func tool(_ id: String, _ name: String, _ kind: BNToolKind, title: String, input: String, status: BNToolStatus) -> BNItem {
-        var item = BNItem()
-        item.itemID = id
-        item.kind = .toolCall
-        item.name = name
-        item.toolKind = kind
-        item.title = title
-        item.inputJson = input
-        item.status = status
-        return item
-    }
-
-    private static func completed(_ item: BNItem) -> BNItemCompleted {
-        var body = BNItemCompleted()
-        body.item = item
-        return body
-    }
-
-    private static func updated(_ item: BNItem) -> BNItemUpdated {
-        var body = BNItemUpdated()
-        body.item = item
-        return body
-    }
-
-    private static func sessionState(_ state: BNSessionState) -> BNSessionStateChanged {
-        var body = BNSessionStateChanged()
-        body.state = state
-        return body
     }
 }
