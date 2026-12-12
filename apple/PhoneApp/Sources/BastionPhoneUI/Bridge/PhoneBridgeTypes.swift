@@ -231,7 +231,7 @@ public enum BridgeJSON: Sendable, Equatable {
     public var intValue: Int? {
         switch self {
         case .int(let v): return v
-        case .double(let v): return Int(v)
+        case .double(let v): return Int(exactly: v.rounded(.towardZero))
         default: return nil
         }
     }
