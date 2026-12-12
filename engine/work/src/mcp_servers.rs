@@ -479,7 +479,6 @@ fn lost_trust(old: &McpServerRow, new: &McpServerRow, slots: &[String]) -> (Vec<
         }
     }
     lost.retain(|slot| slots.contains(slot));
-    lost.dedup();
     (lost, reset_always)
 }
 
