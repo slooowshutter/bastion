@@ -163,7 +163,6 @@ struct ShareCardValues: Equatable, Sendable {
 
     /// Save waits for every photo, and for the rest of what came.
     var ready: Bool { photosComing == 0 && !reading }
-    var kept: Bool { phase == .keptForLater || phase == .keptNoHost }
 }
 
 /// What the card does.
@@ -551,8 +550,6 @@ private struct ShareKeptNotice: View {
 private struct SharePhotoRow: View {
     var photos: [ShareThumb]
     var coming: Int
-
-    @Environment(\.dynamicTypeSize) private var setting
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {

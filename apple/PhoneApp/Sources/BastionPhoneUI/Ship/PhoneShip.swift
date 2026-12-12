@@ -7,8 +7,6 @@ import Foundation
 /// What the Ship sheet of one workspace shows, from the host.
 struct PhoneShipValues: Equatable, Sendable {
     var workspace: PhoneWorkspace
-    /// Empty when the host has not said which project holds it.
-    var projectID = ""
     /// The base branch of the project, "main" when it names none.
     var base = "main"
     /// The last state of the workspace's `git:` stream; nil until it answers.

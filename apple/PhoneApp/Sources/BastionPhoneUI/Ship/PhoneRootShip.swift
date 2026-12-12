@@ -16,7 +16,7 @@ extension PhoneRoot {
         let base = project?.settings.baseBranch ?? ""
         return PhoneShipValues(
             workspace: workspace(space, on: host, chats: chats, facts: model.chatFacts, now: now, progress: host.work.progress[key.workspaceID]),
-            projectID: space.projectID, base: base.isEmpty ? "main" : base, git: git?.state, gitEnded: git?.ended,
+            base: base.isEmpty ? "main" : base, git: git?.state, gitEnded: git?.ended,
             gitHub: hasGitHub(project, in: host.work), connected: host.state == .ready,
             chatTitles: chats.sorted { $0.createdMs > $1.createdMs }.map(\.title))
     }

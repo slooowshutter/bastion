@@ -217,7 +217,7 @@ struct PhoneShipSheet: View {
                 .accessibilityIdentifier("ship.noGitHub")
         } else {
             if step == .merged, let pullRequest { mergedBanner(pullRequest) }
-            if hasStatusRows { statusCard }
+            statusCard
             if case .nothingYet = step, git != nil {
                 note("No commits to propose yet. Once the agent commits on this branch, Create pull request appears here.")
             }
@@ -344,27 +344,19 @@ struct PhoneShipSheet: View {
 
     // MARK: Status card (Reviews, collapsible Checks, branch state)
 
-    private var hasStatusRows: Bool {
-        if let pullRequest, PhoneShip.isOpen(pullRequest) || pullRequest.state == .closed {
-            if PhoneShip.checksSummary(pullRequest) != nil || PhoneShip.reviewWord(pullRequest.reviewDecision) != nil || pullRequest.conflicts {
-                return true
-            }
-        }
-        guard let git else { return false }
-        return (pullRequest == nil && step != .merged) || git.uncommitted > 0 || (git.unpushed > 0 && step != .merged) || (git.behind > 0 && step != .merged)
-    }
-
-    private var statusCard: some View {
+    @ViewBuilder private var statusCard: some View {
         let rows = statusItems
-        return VStack(spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
-                if index > 0 { hairline }
-                item
+        if !rows.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
+                    if index > 0 { hairline }
+                    item
+                }
             }
+            .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.surface))
+            .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.line))
+            .padding(.top, 16)
         }
-        .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.surface))
-        .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.line))
-        .padding(.top, 16)
     }
 
     private var statusItems: [AnyView] {

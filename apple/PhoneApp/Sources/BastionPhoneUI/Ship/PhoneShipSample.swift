@@ -123,7 +123,7 @@ enum PhoneShipSample {
     static func values(of workspaceID: String, git: BNGitState? = nil) -> PhoneShipValues {
         let workspace = PhoneSample.workspaces.first { $0.id == workspaceID } ?? PhoneSample.chatWorkspace
         return PhoneShipValues(
-            workspace: workspace, projectID: "p-ide", base: "main", git: git ?? self.git(of: workspaceID), gitHub: true, connected: true,
+            workspace: workspace, base: "main", git: git ?? self.git(of: workspaceID), gitHub: true, connected: true,
             chatTitles: [workspace.name])
     }
 

@@ -56,22 +56,18 @@ struct AddToIdeaSheet: View {
     var pick: @MainActor (_ ideaID: String) -> Void = { _ in }
     var cancel: @MainActor () -> Void = {}
     var loadPhoto: @MainActor (_ photoID: String) async -> Void = { _ in }
-    /// What the field holds at first: the pictures.
-    var query = ""
 
-    @State private var typed: String
+    @State private var typed = ""
     @FocusState private var searching: Bool
 
     init(
         values: AddToIdeaValues, pick: @escaping @MainActor (String) -> Void = { _ in }, cancel: @escaping @MainActor () -> Void = {},
-        loadPhoto: @escaping @MainActor (String) async -> Void = { _ in }, query: String = ""
+        loadPhoto: @escaping @MainActor (String) async -> Void = { _ in }
     ) {
         self.values = values
         self.pick = pick
         self.cancel = cancel
         self.loadPhoto = loadPhoto
-        self.query = query
-        _typed = State(initialValue: query)
     }
 
     var body: some View {
