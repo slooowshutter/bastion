@@ -621,6 +621,10 @@ impl Registry {
         if stored {
             {
                 let mut state = self.lock_state();
+                // A run of the same command ID that ended first answers for both.
+                if let Some(first) = state.results.get(&command_id) {
+                    return first.result.clone();
+                }
                 state.results.insert(
                     command_id.clone(),
                     StoredResult {
@@ -2103,6 +2107,78 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         registry.shutdown().await;
+    }
+
+    /// A close sent twice with one command ID answers `done` both times,
+    /// also when the first finishes while the second reads the store.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bug_a_resent_close_answers_the_stored_done() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store: SharedStore = Arc::new(Mutex::new(bastion_store::Store::open_in_memory(1).expect("store")));
+        let mut with_store = options(dir.path());
+        with_store.store = Some(store.clone());
+        let registry = Registry::load(with_store).await.expect("load");
+        let opened = registry
+            .execute(pb::Command {
+                command_id: new_id(),
+                body: Some(Body::OpenTerminal(pb::OpenTerminal {
+                    folder: "/tmp".into(),
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                })),
+            })
+            .await;
+        let Some(Outcome::Terminal(info)) = opened.result else {
+            panic!("not a terminal: {opened:?}");
+        };
+        let close = pb::Command {
+            command_id: new_id(),
+            body: Some(Body::CloseTerminal(pb::CloseTerminal {
+                terminal_id: info.terminal_id,
+            })),
+        };
+        let first = tokio::spawn({
+            let (registry, close) = (registry.clone(), close.clone());
+            async move { registry.execute(close).await }
+        });
+        // The first close has let go of the gate when it is in its stop sequence.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        while registry.inner.gate.try_lock().is_err() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        // The store is busy: the second close waits in its read, and the first
+        // finishes in memory but cannot write.
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        let (locked, is_locked) = std::sync::mpsc::channel::<()>();
+        let busy = std::thread::spawn({
+            let store = store.clone();
+            move || {
+                let _guard = store.lock().expect("lock");
+                let _ = locked.send(());
+                let _ = hold.recv();
+            }
+        });
+        is_locked.recv().expect("the store is locked");
+        let writing = registry.inner.write_lock.lock().await;
+        let second = tokio::spawn({
+            let (registry, close) = (registry.clone(), close.clone());
+            async move { registry.execute(close).await }
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !registry.lock_state().results.contains_key(&close.command_id) {
+            assert!(std::time::Instant::now() < deadline, "the first close never ended");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        release.send(()).expect("release");
+        busy.join().expect("the thread");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(writing);
+        let (first, second) = (first.await.expect("first"), second.await.expect("second"));
+        assert!(matches!(first.result, Some(Outcome::Done(_))), "{first:?}");
+        assert!(matches!(second.result, Some(Outcome::Done(_))), "{second:?}");
+        let kept = registry.lock_state().results[&close.command_id].result.clone();
+        assert!(matches!(kept.result, Some(Outcome::Done(_))), "the stored result: {kept:?}");
     }
 
     #[tokio::test]
