@@ -1970,6 +1970,8 @@ impl Engine {
                 }
             }
         };
+        // Takes the ID out of `running` at the end, also when a panic drops this run.
+        let _running = done.is_some().then(|| Running(&self.inner.running, command_id.clone()));
         if let Some(mut waiting) = waiting {
             return match waiting.wait_for(Option::is_some).await {
                 Ok(result) => result
@@ -2005,10 +2007,16 @@ impl Engine {
         if let Some(done) = done {
             let _ = done.send(Some(result.clone()));
         }
-        if let Ok(mut running) = self.inner.running.lock() {
-            running.remove(&command_id);
-        }
         result
+    }
+}
+
+/// A command ID in `running`, for as long as its run lives.
+struct Running<'a>(&'a Mutex<HashMap<String, watch::Receiver<Option<pb::CommandResult>>>>, String);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        crate::helpers::lock(self.0).remove(&self.1);
     }
 }
 
@@ -3281,6 +3289,32 @@ mod part8_tests {
             "{created:?}"
         );
         assert_eq!(engine.execute_command(command, &caller).await, created, "the second resend replays");
+    }
+
+    /// A run that is dropped (as by a panic) must not keep its ID in `running`.
+    #[tokio::test]
+    async fn bug_a_command_id_whose_run_was_dropped_never_runs_again() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (engine, _) = s8_engine(dir.path()).await;
+        let workspace_id = new_id();
+        let command = pb::Command {
+            command_id: new_id(),
+            body: Some(Body::ArchiveWorkspace(pb::ArchiveWorkspace {
+                workspace_id: workspace_id.clone(),
+                ..Default::default()
+            })),
+        };
+        let caller = caller("", true);
+        let line = engine.archive_line(&workspace_id);
+        let held = line.lock().await;
+        let first = tokio::time::timeout(Duration::from_millis(100), engine.execute_command(command.clone(), &caller)).await;
+        assert!(first.is_err(), "the run waits for the line");
+        drop(held);
+        let again = engine.execute_command(command, &caller).await;
+        assert!(
+            matches!(&again.result, Some(Outcome::Error(e)) if e.code == ErrorCode::NotFound as i32),
+            "{again:?}"
+        );
     }
 
     /// The text of the guard that refused `body` from `caller` with the
