@@ -65,7 +65,8 @@ struct DashboardIdeaRow: Equatable, Identifiable {
     /// A line without the marks of a list that the agent may write ("- ", "• ", "1. ").
     static func bare(_ line: String) -> String {
         for mark in ["- ", "• ", "* "] where line.hasPrefix(mark) { return String(line.dropFirst(mark.count)) }
-        if let dot = line.firstIndex(of: "."), line[..<dot].allSatisfy(\.isNumber), !line[..<dot].isEmpty {
+        if let dot = line.firstIndex(of: "."), line[..<dot].allSatisfy(\.isNumber), !line[..<dot].isEmpty,
+            line[line.index(after: dot)...].first == " " {
             return line[line.index(after: dot)...].trimmingCharacters(in: .whitespaces)
         }
         return line
