@@ -13,6 +13,7 @@ use std::path::Path;
 
 use bastion_core::EngineError;
 use bastion_core::limits::{REVIEW_FILE_MAX_BYTES, TEST_ITEMS_MAX, TEST_LATER_FOR, TEST_NOTE_MAX_BYTES, TEST_TEXT_MAX_BYTES};
+use bastion_core::text::head;
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
 use bastion_protocol::pb::prompt_block::Block;
@@ -43,9 +44,6 @@ pub const MERGE: &str = "merge";
 
 /// The text of a row whose fact needs the first `GitState` (7.2).
 pub const READING_GIT: &str = "Reading git…";
-
-/// The file that the agent writes (7.4 rule 1), in the worktree.
-pub const REVIEW_FILE: &str = ".context/review.json";
 
 /// The facts of one workspace (7.1).
 #[derive(Debug, Clone, Default)]
@@ -492,18 +490,6 @@ pub fn test_items(review: &Review, answers: &[TestAnswerRow], now_ms: u64) -> Ve
         .collect()
 }
 
-/// `text` cut to `max` bytes at a character boundary.
-fn cut(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_string();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_string()
-}
-
 /// The `id` of an item, in bytes. A number of this card, as asked by the
 /// lead's review: CONTRACTS-17.md cuts the texts, not the ID.
 const TEST_ID_MAX_BYTES: usize = 64;
@@ -551,7 +537,7 @@ fn kept_url(url: &str) -> String {
     let full = url.starts_with("http://") || url.starts_with("https://");
     let plain = !url.chars().any(|c| c.is_control() || c.is_whitespace() || is_bidi(c));
     match (path || full) && plain {
-        true => cut(url, TEST_TEXT_MAX_BYTES),
+        true => head(url, TEST_TEXT_MAX_BYTES).to_string(),
         false => String::new(),
     }
 }
@@ -683,25 +669,25 @@ fn read_open(file: std::fs::File, stat: &rustix::fs::Stat) -> Result<Review, Rev
         return Err(ReviewError::TooBig(bytes.len() as u64));
     }
     let shape: FileShape =
-        serde_json::from_slice(&bytes).map_err(|error| ReviewError::Shape(cut(&error.to_string(), PARSE_ERROR_MAX_BYTES)))?;
+        serde_json::from_slice(&bytes).map_err(|error| ReviewError::Shape(head(&error.to_string(), PARSE_ERROR_MAX_BYTES).to_string()))?;
     let mut ids = std::collections::HashSet::new();
     let items = shape
         .items
         .into_iter()
         .enumerate()
         .map(|(index, item)| {
-            let id = cut(&clean(&item.id, true), TEST_ID_MAX_BYTES);
+            let id = head(&clean(&item.id, true), TEST_ID_MAX_BYTES).to_string();
             ReviewItem {
                 id: if id.is_empty() { index.to_string() } else { id },
-                title: cut(&clean(&item.title, true), TEST_TEXT_MAX_BYTES),
+                title: head(&clean(&item.title, true), TEST_TEXT_MAX_BYTES).to_string(),
                 url: kept_url(&item.url),
                 steps: item
                     .steps
                     .iter()
                     .take(TEST_STEPS_MAX)
-                    .map(|step| cut(&clean(step, false), TEST_TEXT_MAX_BYTES))
+                    .map(|step| head(&clean(step, false), TEST_TEXT_MAX_BYTES).to_string())
                     .collect(),
-                expect: cut(&clean(&item.expect, false), TEST_TEXT_MAX_BYTES),
+                expect: head(&clean(&item.expect, false), TEST_TEXT_MAX_BYTES).to_string(),
             }
         })
         // Two items with one ID: the first one counts.
@@ -760,7 +746,7 @@ impl Engine {
             .ok_or_else(|| EngineError::not_found(format!("no test item {}", answer.item_id)))?;
         let now = now_ms();
         let note = match given {
-            TestAnswer::DoesNotWork => cut(&answer.note, TEST_NOTE_MAX_BYTES),
+            TestAnswer::DoesNotWork => head(&answer.note, TEST_NOTE_MAX_BYTES).to_string(),
             _ => String::new(),
         };
         match given {
@@ -852,10 +838,10 @@ mod tests {
 
     #[test]
     fn e1712_a_text_is_cut_at_a_character_boundary() {
-        assert_eq!(cut("abc", 5), "abc");
-        assert_eq!(cut("abcdef", 3), "abc");
+        assert_eq!(head("abc", 5), "abc");
+        assert_eq!(head("abcdef", 3), "abc");
         // "é" is two bytes: a cut in its middle goes before it.
-        assert_eq!(cut("aé", 2), "a");
+        assert_eq!(head("aé", 2), "a");
     }
 
     #[test]

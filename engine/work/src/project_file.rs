@@ -248,29 +248,13 @@ fn is_forbidden_control(c: char) -> bool {
 /// One entry of the file: 2 spaces, the quoted key, `: `, and the pretty
 /// value with every line after the first one indented by 2 more spaces.
 fn entry(key: &str, value: &serde_json::Value) -> String {
-    format!("  {}: {}", quote(key), indent_pretty(value))
+    let pretty = serde_json::to_string_pretty(value).unwrap_or_default();
+    format!("  {}: {}", quote(key), pretty.replace('\n', "\n  "))
 }
 
 /// The JSON text of a key, with its quotes and its escapes.
 fn quote(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_default()
-}
-
-/// `to_string_pretty` of a value, with every line after the first one
-/// indented by 2 more spaces. A scalar is one line and stays as it is.
-fn indent_pretty(value: &serde_json::Value) -> String {
-    let text = serde_json::to_string_pretty(value).unwrap_or_default();
-    let mut lines = text.lines();
-    let mut out = String::new();
-    if let Some(first) = lines.next() {
-        out.push_str(first);
-        for line in lines {
-            out.push('\n');
-            out.push_str("  ");
-            out.push_str(line);
-        }
-    }
-    out
 }
 
 /// A new file beside the target, then a rename. No temp file stays behind.

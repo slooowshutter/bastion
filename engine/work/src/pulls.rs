@@ -19,8 +19,7 @@
 //! token. Every error here has one of the fixed texts below, exactly, and
 //! what the tool printed goes to the log with `tracing::warn!`.
 //!
-//! `github_repo` is the lead's and is written: the `git:` stream needs it.
-//! Every other function is a stub of card E44.
+//! `github_repo` is the lead's: the `git:` stream needs it.
 //!
 //! Part 17 (CONTRACTS-17.md 8.2), card E1711: `round_with_reviews`, the
 //! round of the `git:` loops, also reads the review of each watched branch.
@@ -690,6 +689,15 @@ fn commit_push_args(commit: &str, branch: &str) -> Vec<String> {
         .collect()
 }
 
+/// The open pull request after a push. An error of the read is not the error
+/// of the push: it goes to the log, and the answer is `None`.
+async fn open_after_push(place: Place<'_>) -> Option<pb::PullRequest> {
+    open_pull_request(place).await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "the pull requests could not be read after a push");
+        None
+    })
+}
+
 /// The push of one commit (CONTRACTS-30.md 5.2, "What the yes is for"):
 /// `commit` (a whole SHA) to the branch of `place` at origin, with no
 /// force, then `open_pull_request(place)`, as `push_branch`. The errors
@@ -697,13 +705,7 @@ fn commit_push_args(commit: &str, branch: &str) -> Vec<String> {
 /// `ORIGIN_MOVED`. For Chief's `push_branch`, after the owner's yes.
 pub async fn push_commit(place: Place<'_>, commit: &str) -> Result<Option<pb::PullRequest>, EngineError> {
     run_push(place, &commit_push_args(commit, place.branch)).await?;
-    match open_pull_request(place).await {
-        Ok(found) => Ok(found),
-        Err(error) => {
-            tracing::warn!(%error, "the pull requests could not be read after a push");
-            Ok(None)
-        }
-    }
+    Ok(open_after_push(place).await)
 }
 
 /// `push_branch` (5.2): `push(place, force)`, whose error is returned, and
@@ -715,13 +717,7 @@ pub async fn push_commit(place: Place<'_>, commit: &str) -> Result<Option<pb::Pu
 /// error of the push: it goes to the log, and the answer is `Ok(None)`.
 pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::PullRequest>, EngineError> {
     push(place, force).await?;
-    match open_pull_request(place).await {
-        Ok(found) => Ok(found),
-        Err(error) => {
-            tracing::warn!(%error, "the pull requests could not be read after a push");
-            Ok(None)
-        }
-    }
+    Ok(open_after_push(place).await)
 }
 
 /// `create_pull_request` (5.3). The answer is the pull request of the

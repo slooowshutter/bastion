@@ -15,7 +15,7 @@
 //! neither.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bastion_core::EngineError;
@@ -29,6 +29,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use super::{Facts, Review, Stamp, has_progress_state, look_review, progress, test_items};
 use crate::engine::{Engine, Inner, now_ms};
+use crate::helpers::lock;
 
 /// A loop that ended with a panic starts again, at most this often. A
 /// number of this card ("at most once per minute", the lead's review).
@@ -62,12 +63,6 @@ struct Shared {
     /// One computation and publish at a time: an older result never
     /// takes the place of a newer one.
     turn: tokio::sync::Mutex<()>,
-}
-
-/// A lock that a panic did not make useless: the data of these maps stays
-/// right when a holder panicked (each change is one call).
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Shared {
