@@ -1014,19 +1014,36 @@ struct Process {
 impl Process {
     /// The stop sequence of an agent (CONTRACTS-3.md 6.2): stdin is closed by
     /// the end of the client, then `AGENT_STOP_WAIT`, `SIGTERM` to the group,
-    /// `AGENT_KILL_WAIT`, `SIGKILL`.
+    /// `AGENT_KILL_WAIT`, `SIGKILL`. A leader that ended by itself can leave
+    /// background commands in its group: the group gets the same two signals.
     async fn stop(mut self) {
-        if tokio::time::timeout(AGENT_STOP_WAIT, self.child.wait()).await.is_ok() {
+        let mut ended = tokio::time::timeout(AGENT_STOP_WAIT, self.child.wait()).await.is_ok();
+        if !ended {
+            self.signal(Signal::TERM);
+            ended = tokio::time::timeout(AGENT_KILL_WAIT, self.child.wait()).await.is_ok();
+        }
+        if !ended {
+            self.signal(Signal::KILL);
+            if let Err(error) = self.child.wait().await {
+                tracing::warn!(%error, "a server process was not reaped");
+            }
             return;
         }
-        self.signal(Signal::TERM);
-        if tokio::time::timeout(AGENT_KILL_WAIT, self.child.wait()).await.is_ok() {
-            return;
+        if self.group_lives() {
+            self.signal(Signal::TERM);
+            let deadline = tokio::time::Instant::now() + AGENT_KILL_WAIT;
+            while self.group_lives() && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if self.group_lives() {
+                self.signal(Signal::KILL);
+            }
         }
-        self.signal(Signal::KILL);
-        if let Err(error) = self.child.wait().await {
-            tracing::warn!(%error, "a server process was not reaped");
-        }
+    }
+
+    /// Whether the group has a member, also after the end of its leader.
+    fn group_lives(&self) -> bool {
+        self.group.is_some_and(|group| rustix::process::test_kill_process_group(group).is_ok())
     }
 
     fn signal(&self, signal: Signal) {
@@ -2428,6 +2445,37 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         engine.stop_agents().await;
+    }
+
+    /// A leader that ends by itself when its stdin closes leaves its
+    /// background command in the group: the stop still ends it.
+    #[tokio::test]
+    async fn bug_stop_ends_the_group_of_a_leader_that_ended_by_itself() {
+        let dir = tempfile::Builder::new().prefix("pwb1").tempdir_in("/tmp").expect("temp dir");
+        let pidfile = dir.path().join("pid");
+        let script = format!("sleep 60 & echo $! > '{}'; read x", pidfile.display());
+        let mut child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .expect("sh");
+        let group = child.id().and_then(|pid| i32::try_from(pid).ok()).and_then(Pid::from_raw);
+        let stdin = child.stdin.take();
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&pidfile).ok().and_then(|text| text.trim().parse::<i32>().ok()) {
+                break Pid::from_raw(pid).expect("a pid");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        drop(stdin);
+        Process { child, group }.stop().await;
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while rustix::process::test_kill_process(pid).is_ok() {
+            assert!(std::time::Instant::now() < deadline, "a member of the group runs after the stop");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[test]
