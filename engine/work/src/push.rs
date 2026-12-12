@@ -1176,8 +1176,8 @@ where
 }
 
 /// Starts push (7.3) beside the engine, and returns at once. Called once by
-/// `Engine::start_with`, after the engine is set above the registry. A hook
-/// of the start (CONTRACTS-7.md 15.2): until card E707a it does nothing.
+/// `Engine::start_with`, after the engine is set above the registry
+/// (CONTRACTS-7.md 15.2).
 ///
 /// It spawns one task and does nothing else on the caller's path, so no
 /// fault of push ever stops a start; a panic in the task ends that task
@@ -1209,22 +1209,8 @@ where
 ///    poison of the store lock (`SharedStore::clear_poison`; see
 ///    `Engine::push_command` for why that is sound).
 ///
-/// The task of push is no viewer (S7d read every caller of `watch_session`
-/// and of the counts of subscribers):
-///
-/// - `watch_session` takes the chat lock for a moment, reads the store and
-///   subscribes to the broadcast of the chat's events. Nothing in the engine
-///   reads how many subscribe to that broadcast. The idle stop of an agent
-///   (`chats::idle_watcher`) looks at the queue and the idle time of the
-///   process only, so a follower never keeps an agent alive nor stops the
-///   idle stop. The host has no "read" mark of a chat (unread is a dot of
-///   the client), so a follower marks nothing as read.
-/// - `subscribe_host` counts: `Registry::host_watchers` is the number of
-///   its subscribers, and `ports::watch` scans the ports of every workspace
-///   while it is above 0. So the task sets `Inner::push_watches_host`, and
-///   `ports::watch` reads `Engine::host_clients`, which leaves the task of
-///   push out. That is the seam that this card uses; it needs no change of
-///   `ports.rs` or `engine.rs`.
+/// The task of push is no viewer of a chat, and `push_watches_host` keeps it
+/// out of `Engine::host_clients`, so `ports::watch` does not scan for it.
 ///
 /// The engine keeps the handle of that task in a second task, which waits
 /// for its end: an end by a panic or an error is one `error` line with its
