@@ -342,25 +342,11 @@ async fn elevenlabs_speaks(key: &str) -> Result<(), String> {
 
 impl Engine {
     fn read_providers_file(&self) -> ProvidersFile {
-        let file = self.paths().voice_providers_file();
-        match std::fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                tracing::warn!(file = %file.display(), %error, "the voice providers do not parse: none is used");
-                ProvidersFile::default()
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => ProvidersFile::default(),
-            Err(error) => {
-                tracing::warn!(file = %file.display(), %error, "the voice providers cannot be read: none is used");
-                ProvidersFile::default()
-            }
-        }
+        crate::voice_stack::read_json_or_default(&self.paths().voice_providers_file(), "the voice providers")
     }
 
     fn write_providers_file(&self, providers: &ProvidersFile) -> Result<(), EngineError> {
-        let file = self.paths().voice_providers_file();
-        let text = serde_json::to_vec_pretty(providers).map_err(|error| EngineError::internal("the voice providers", error))?;
-        crate::helpers::write_atomic(&file, 0o600, &text)
-            .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
+        crate::voice_stack::write_json(&self.paths().voice_providers_file(), "the voice providers", providers)
     }
 
     /// The providers that a talk can use now.

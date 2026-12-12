@@ -68,20 +68,32 @@ pub(crate) struct AgentSettings {
     pub prompt: String,
 }
 
-/// Reads `state/voice-agent.json`; none (or a file that does not parse,
-/// named in the log) is the defaults.
-pub(crate) fn read_settings(file: &Path) -> AgentSettings {
+/// Reads a JSON file of the voice settings; none (or one that does not
+/// parse, named in the log) is the defaults.
+pub(crate) fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(file: &Path, what: &str) -> T {
     match std::fs::read(file) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            tracing::warn!(file = %file.display(), %error, "the settings of the voice agent do not parse: the defaults are used");
-            AgentSettings::default()
+            tracing::warn!(file = %file.display(), %error, what, "the file does not parse: the defaults are used");
+            T::default()
         }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => AgentSettings::default(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => T::default(),
         Err(error) => {
-            tracing::warn!(file = %file.display(), %error, "the settings of the voice agent cannot be read: the defaults are used");
-            AgentSettings::default()
+            tracing::warn!(file = %file.display(), %error, what, "the file cannot be read: the defaults are used");
+            T::default()
         }
     }
+}
+
+/// Writes a JSON file of the voice settings, for its owner only.
+pub(crate) fn write_json<T: Serialize>(file: &Path, what: &str, value: &T) -> Result<(), EngineError> {
+    let text = serde_json::to_vec_pretty(value).map_err(|error| EngineError::internal(what, error))?;
+    crate::helpers::write_atomic(file, 0o600, &text)
+        .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
+}
+
+/// Reads `state/voice-agent.json`.
+pub(crate) fn read_settings(file: &Path) -> AgentSettings {
+    read_json_or_default(file, "the settings of the voice agent")
 }
 
 /// Writes the settings of part 23.
@@ -91,31 +103,16 @@ pub(crate) fn write_settings(file: &Path, settings: &AgentSettings) -> Result<()
             "the prompt must be at most {VOICE_PROMPT_MAX_BYTES} bytes"
         )));
     }
-    let text = serde_json::to_vec_pretty(settings).map_err(|error| EngineError::internal("the settings of the voice agent", error))?;
-    crate::helpers::write_atomic(file, 0o600, &text)
-        .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
+    write_json(file, "the settings of the voice agent", settings)
 }
 
-/// Reads `state/dictation.json`; none (or one that does not parse, named
-/// in the log) is the default.
+/// Reads `state/dictation.json`.
 pub(crate) fn read_dictation(file: &Path) -> DictationSettings {
-    match std::fs::read(file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            tracing::warn!(file = %file.display(), %error, "the setting of dictation does not parse: the default is used");
-            DictationSettings::default()
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DictationSettings::default(),
-        Err(error) => {
-            tracing::warn!(file = %file.display(), %error, "the setting of dictation cannot be read: the default is used");
-            DictationSettings::default()
-        }
-    }
+    read_json_or_default(file, "the setting of dictation")
 }
 
 fn write_dictation(file: &Path, settings: &DictationSettings) -> Result<(), EngineError> {
-    let text = serde_json::to_vec_pretty(settings).map_err(|error| EngineError::internal("the setting of dictation", error))?;
-    crate::helpers::write_atomic(file, 0o600, &text)
-        .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
+    write_json(file, "the setting of dictation", settings)
 }
 
 /// The prompt of `deploy/voice-agent/agent.json`.
