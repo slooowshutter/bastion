@@ -32,7 +32,7 @@ public final class HomeProvider: PhoneSourceProvider, Sendable {
 
     public func requestPermission() async -> PhonePermissionState {
         #if os(iOS)
-        return await helper.ensureLoadedAndState()
+        return await helper.ensureLoadedAndState(wait: .seconds(60))
         #else
         return .unavailable
         #endif
@@ -84,16 +84,18 @@ private final class HomeKitHelper: NSObject, HMHomeManagerDelegate {
         return .notAsked
     }
 
-    func ensureLoadedAndState() async -> PhonePermissionState {
+    /// `wait` is how long to wait for the homes to load. The first request shows the
+    /// system prompt and homes load only after the answer, so it waits much longer.
+    func ensureLoadedAndState(wait: Duration = .seconds(2)) async -> PhonePermissionState {
         let m = ensureManager()
         if !loaded {
-            await withCheckedContinuation { continuation in
-                waiters.append(continuation)
-                Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(2))
-                    self.flushWaiters()
-                }
+            // Cancelled on return so an old timer cannot flush a later wait early.
+            let timer = Task { @MainActor in
+                do { try await Task.sleep(for: wait) } catch { return }
+                self.flushWaiters()
             }
+            await withCheckedContinuation { waiters.append($0) }
+            timer.cancel()
         }
         let status = m.authorizationStatus
         if status.contains(.authorized) { return .allowed }
@@ -422,13 +424,13 @@ private final class LocationHelper: NSObject, CLLocationManagerDelegate {
             #endif
             return current
         }
+        // No timer: the owner may read the prompt as long as they like, and
+        // locationManagerDidChangeAuthorization always follows the answer. With
+        // Location Services off in Settings no prompt comes, so do not wait.
+        guard CLLocationManager.locationServicesEnabled() else { return .denied }
         return await withCheckedContinuation { continuation in
             authWaiters.append(continuation)
             m.requestWhenInUseAuthorization()
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(15))
-                self.finishAuthWaiters(with: self.mapLocAuth(m.authorizationStatus))
-            }
         }
     }
 
@@ -437,18 +439,20 @@ private final class LocationHelper: NSObject, CLLocationManagerDelegate {
         guard mapLocAuth(m.authorizationStatus) == .allowed else {
             return .failure("Location access is not granted on this iPhone.")
         }
+        // Cancelled on return so an old timer cannot end a later query early.
+        let timer = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            if let cached = m.location {
+                self.finishLocationWaiters(with: .success(cached))
+            } else {
+                self.finishLocationWaiters(with: .failure(NSError(domain: "Location", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out getting location."])))
+            }
+        }
         let result: Result<CLLocation, Error> = await withCheckedContinuation { continuation in
             locationWaiters.append(continuation)
             m.requestLocation()
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(10))
-                if let cached = m.location {
-                    self.finishLocationWaiters(with: .success(cached))
-                } else {
-                    self.finishLocationWaiters(with: .failure(NSError(domain: "Location", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out getting location."])))
-                }
-            }
         }
+        timer.cancel()
         switch result {
         case .failure(let error):
             return .failure("Could not get location: \(error.localizedDescription)")
