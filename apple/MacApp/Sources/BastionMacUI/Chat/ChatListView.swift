@@ -1129,14 +1129,14 @@ public final class ChatListView: NSView {
         let range = table.rows(in: table.visibleRect)
         guard range.location != NSNotFound, range.length > 0, range.location < tableRows.count else { return nil }
         let index = range.location
-        return (tableRows[index].id, table.rect(ofRow: index).minY - table.visibleRect.minY)
+        return (tableRows[index].id, table.rect(ofRow: index).minY - scroll.contentView.bounds.origin.y)
     }
 
     private func restoreAnchor(_ anchor: (id: String, offset: CGFloat)) {
         guard let index = tableRows.firstIndex(where: { $0.id == anchor.id }) else { return }
         let y = table.rect(ofRow: index).minY - anchor.offset
         let clip = scroll.contentView
-        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: max(0, y)))
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: max(-scroll.contentInsets.top, y)))
         scroll.reflectScrolledClipView(clip)
     }
 

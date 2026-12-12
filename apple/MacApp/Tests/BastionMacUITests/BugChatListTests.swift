@@ -48,6 +48,19 @@ private func codeRow(_ code: String) -> ChatRow {
     withExtendedLifetime(window) {}
 }
 
+@MainActor @Test func bug_aRowChangeKeepsTheTopInsetWhenScrolledToTheTop() throws {
+    let rows = (0..<30).map { textRowAt($0) }
+    let (list, window) = list(rows, size: NSSize(width: 680, height: 300))
+    let clip = try #require(list.tableView.enclosingScrollView?.contentView)
+    clip.scroll(to: NSPoint(x: 0, y: -Theme.Chat.topPadding))
+    list.tableView.enclosingScrollView?.reflectScrolledClipView(clip)
+    list.setRows(rows + [textRowAt(30)], hasOlder: false)
+    list.applyPending()
+    list.layoutSubtreeIfNeeded()
+    #expect(clip.bounds.origin.y == -Theme.Chat.topPadding)
+    withExtendedLifetime(window) {}
+}
+
 private func textRowAt(_ n: Int) -> ChatRow {
     .text(TextRow(id: "t#\(n)", gapAbove: .block, block: .paragraph([InlineRun("line \(n)")]), isStreaming: false))
 }
