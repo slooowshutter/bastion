@@ -923,21 +923,18 @@ public final class WorkController: ObservableObject {
                     return
                 }
                 self.closeSheet()
-            case .success:
-                self.changeAdd(sheet: number) {
+            case .success, .failure:
+                let message: String
+                if case .failure(let failure) = result { message = failure.message } else { message = "The host sent no project." }
+                let shown = self.changeAdd(sheet: number) {
                     $0.busy = false
-                    $0.error = "The host sent no project."
-                    self.endClone(&$0, commandID: commandID, failure: "The host sent no project.", onHost: hostID)
-                    if $0.clone != nil { $0.error = nil }
-                }
-            case .failure(let failure):
-                self.changeAdd(sheet: number) {
-                    $0.busy = false
-                    $0.error = failure.message
-                    self.endClone(&$0, commandID: commandID, failure: failure.message, onHost: hostID)
+                    $0.error = message
+                    self.endClone(&$0, commandID: commandID, failure: message, onHost: hostID)
                     // A failed step holds the cause, in red under it (3.4 rule 2).
                     if $0.clone != nil { $0.error = nil }
                 }
+                // The sheet was closed while it ran: the cause still shows.
+                if !shown { self.notice("\(self.name(of: hostID)) did not add the project: \(message)") }
             }
         }
     }

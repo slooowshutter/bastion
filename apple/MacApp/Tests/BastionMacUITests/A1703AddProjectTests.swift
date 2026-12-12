@@ -17,7 +17,7 @@ private let a1703Now = Date(timeIntervalSince1970: 1_794_493_380)
 private let a1703Home = HostChip(id: "home", name: "Home Mac", shortName: "Home", colorHex: "#89D185")
 private let a1703Air = HostChip(id: "air", name: "MacBook Air", shortName: "Air", colorHex: "#7AA2F7")
 private let a1703Off = HostChip(id: "off", name: "Work Mac", shortName: "Work", colorHex: "#E0AF68")
-private let a1703MachineLogin = "00000000-0000-4000-8000-00000000c1a0"
+let a1703MachineLogin = "00000000-0000-4000-8000-00000000c1a0"
 private let a1703Request = AddProjectRequest.clone(gitLoginID: a1703MachineLogin, repo: "acme/site", organizationID: "o1")
 
 private func a1703Step(_ id: String, _ state: BNStartStepState, _ detail: String = "", ms: UInt64? = nil) -> BNCommandStep {
@@ -353,7 +353,7 @@ private func a1703Sheet(_ model: AddProjectModel) -> (AddProjectSheet, NSWindow)
 /// A `WorkController` on hosts that the test gives, joined to a host in memory that answers each command as the test
 /// says. The steps of the host's commands are the test's (`steps`), as `HostState.commandSteps` holds them.
 @MainActor
-private final class A1703Rig {
+final class A1703Rig {
     var hosts: [WorkHost] {
         didSet { work.render() }
     }
@@ -445,7 +445,7 @@ private struct A1703Transport: Transport {
 }
 
 /// The `command_id` of the last clone that the host got.
-private final class A1703Box: @unchecked Sendable {
+final class A1703Box: @unchecked Sendable {
     private let lock = NSLock()
     private var id = ""
     var cloneID: String {
@@ -456,7 +456,7 @@ private final class A1703Box: @unchecked Sendable {
 
 /// What the host in memory answers: the repositories of a login, a project for a clone or a new project, a workspace,
 /// a login with its terminal, an organization back.
-private func a1703Answer(box: A1703Box, cloneFails: String? = nil) -> @Sendable (BNCommand) -> BNCommandResult.OneOf_Result? {
+func a1703Answer(box: A1703Box, cloneFails: String? = nil) -> @Sendable (BNCommand) -> BNCommandResult.OneOf_Result? {
     { command in
         switch command.body {
         case .listRepos(let list)?:
