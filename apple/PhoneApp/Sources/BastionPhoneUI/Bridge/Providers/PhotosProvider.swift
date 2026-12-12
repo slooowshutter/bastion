@@ -227,6 +227,7 @@ public final class PhotosProvider: PhoneSourceProvider, Sendable {
         }
         let assetIDs = params["asset_ids"]?.stringArray ?? []
         var createdID = ""
+        var addedCount = 0
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 let req = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
@@ -234,9 +235,10 @@ public final class PhotosProvider: PhoneSourceProvider, Sendable {
                 if !assetIDs.isEmpty {
                     let assets = PHAsset.fetchAssets(withLocalIdentifiers: assetIDs, options: nil)
                     req.addAssets(assets)
+                    addedCount = assets.count
                 }
             }
-            return .success(.object(["id": .string(createdID), "title": .string(title), "added": .int(assetIDs.count)]))
+            return .success(.object(["id": .string(createdID), "title": .string(title), "added": .int(addedCount)]))
         } catch {
             return .failure("Failed to create album: \(error.localizedDescription)")
         }
