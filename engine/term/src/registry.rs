@@ -785,19 +785,13 @@ impl Registry {
         } else {
             spec.folder.clone()
         };
-        let meta = tokio::fs::metadata(&spec.cwd)
-            .await
-            .map_err(|error| EngineError::not_found(format!("no folder {shown}: {error}")))?;
-        if !meta.is_dir() {
-            return Err(EngineError::not_found(format!("{shown} is not a folder")));
-        }
+        require_folder(&spec.cwd, &shown).await?;
 
         let id = new_id();
         let created_ms = now_ms();
         let mut env = self.environment();
         for (key, value) in &spec.env {
-            env.retain(|(name, _)| name != key);
-            env.push((key.clone(), value.clone()));
+            set_var(&mut env, key, value);
         }
         let spawn = SpawnSpec {
             argv: self.program(),
@@ -968,72 +962,20 @@ impl Registry {
                 return Err(error);
             }
         };
-        let status = session.status().borrow().clone();
-        let terminal = Terminal {
-            id: record.terminal_id.clone(),
-            folder: record.folder.clone(),
-            created_ms: record.created_ms,
-            // The same process: nothing started again.
-            restarts: record.restarts,
-            session: session.clone(),
-            status: status.clone(),
-            workspace_id: record.workspace_id.clone(),
-            name: record.name.clone(),
-            folder_private: record.folder_private,
-            git_login_id: record.git_login_id.clone(),
-            kept: true,
-        };
-        let info = terminal.info(&status);
-        {
-            let mut state = self.lock_state();
-            state.terminals.insert(record.terminal_id.clone(), terminal);
-            push_host_terminal(&mut state, info);
-        }
-        self.watch(record.terminal_id.clone(), session);
+        // The same process: nothing started again.
+        self.add_from_record(record, session, record.restarts, true);
         Ok(true)
     }
 
-    async fn restart_terminal(&self, record: &TerminalRecord) -> Result<(), EngineError> {
-        // A terminal of a workspace or of a login starts where the engine
-        // above says, with its variables. Any other in its folder.
-        let special = !record.workspace_id.is_empty() || !record.git_login_id.is_empty();
-        let (cwd, extra) = match (&self.inner.options.restart_place, special) {
-            (Some(place), true) => place(&record.to_row())?,
-            _ => (resolve_folder(&record.folder)?, Vec::new()),
-        };
-        let shown = if record.folder_private || special {
-            "the folder of the terminal".to_string()
-        } else {
-            record.folder.clone()
-        };
-        let meta = tokio::fs::metadata(&cwd)
-            .await
-            .map_err(|error| EngineError::not_found(format!("no folder {shown}: {error}")))?;
-        if !meta.is_dir() {
-            return Err(EngineError::not_found(format!("{shown} is not a folder")));
-        }
-
-        let mut env = self.environment();
-        for (key, value) in extra {
-            env.retain(|(name, _)| *name != key);
-            env.push((key, value));
-        }
-        let spec = SpawnSpec {
-            argv: self.program(),
-            cwd,
-            env,
-            cols: record.cols,
-            rows: record.rows,
-        };
-        let log_dir = self.inner.options.paths.terminal(&record.terminal_id);
-        let session = TerminalSession::start(spec, &log_dir, Some("host restarted"), self.inner.options.session.clone()).await?;
-        let kept = self.keep(&record.terminal_id, &session).await;
+    /// Puts the terminal of a record, with its new session, in the list of
+    /// terminals and on the `host` stream, and starts its watch.
+    fn add_from_record(&self, record: &TerminalRecord, session: TerminalSession, restarts: u32, kept: bool) {
         let status = session.status().borrow().clone();
         let terminal = Terminal {
             id: record.terminal_id.clone(),
             folder: record.folder.clone(),
             created_ms: record.created_ms,
-            restarts: record.restarts.saturating_add(1),
+            restarts,
             session: session.clone(),
             status: status.clone(),
             workspace_id: record.workspace_id.clone(),
@@ -1049,6 +991,38 @@ impl Registry {
             push_host_terminal(&mut state, info);
         }
         self.watch(record.terminal_id.clone(), session);
+    }
+
+    async fn restart_terminal(&self, record: &TerminalRecord) -> Result<(), EngineError> {
+        // A terminal of a workspace or of a login starts where the engine
+        // above says, with its variables. Any other in its folder.
+        let special = !record.workspace_id.is_empty() || !record.git_login_id.is_empty();
+        let (cwd, extra) = match (&self.inner.options.restart_place, special) {
+            (Some(place), true) => place(&record.to_row())?,
+            _ => (resolve_folder(&record.folder)?, Vec::new()),
+        };
+        let shown = if record.folder_private || special {
+            "the folder of the terminal".to_string()
+        } else {
+            record.folder.clone()
+        };
+        require_folder(&cwd, &shown).await?;
+
+        let mut env = self.environment();
+        for (key, value) in &extra {
+            set_var(&mut env, key, value);
+        }
+        let spec = SpawnSpec {
+            argv: self.program(),
+            cwd,
+            env,
+            cols: record.cols,
+            rows: record.rows,
+        };
+        let log_dir = self.inner.options.paths.terminal(&record.terminal_id);
+        let session = TerminalSession::start(spec, &log_dir, Some("host restarted"), self.inner.options.session.clone()).await?;
+        let kept = self.keep(&record.terminal_id, &session).await;
+        self.add_from_record(record, session, record.restarts.saturating_add(1), kept);
         Ok(())
     }
 
@@ -1400,14 +1374,10 @@ impl Registry {
         let mut env: Vec<(String, String)> = std::env::vars_os()
             .map(|(key, value)| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
             .collect();
-        let set = |env: &mut Vec<(String, String)>, key: &str, value: &str| {
-            env.retain(|(name, _)| name != key);
-            env.push((key.to_string(), value.to_string()));
-        };
         let lang_set = env.iter().any(|(name, _)| name == "LANG");
-        set(&mut env, "TERM", "xterm-256color");
-        set(&mut env, "COLORTERM", "truecolor");
-        set(&mut env, "TERM_PROGRAM", "Bastion");
+        set_var(&mut env, "TERM", "xterm-256color");
+        set_var(&mut env, "COLORTERM", "truecolor");
+        set_var(&mut env, "TERM_PROGRAM", "Bastion");
         if !lang_set {
             env.push(("LANG".to_string(), "en_US.UTF-8".to_string()));
         }
@@ -1453,22 +1423,39 @@ async fn watch_keeper(inner: std::sync::Weak<Inner>) {
     }
 }
 
+/// Sets a variable: an older one of the same name goes.
+fn set_var(env: &mut Vec<(String, String)>, key: &str, value: &str) {
+    env.retain(|(name, _)| name != key);
+    env.push((key.to_string(), value.to_string()));
+}
+
+/// `NOT_FOUND` unless `cwd` is a folder. `shown` is how an error names it.
+async fn require_folder(cwd: &Path, shown: &str) -> Result<(), EngineError> {
+    let meta = tokio::fs::metadata(cwd)
+        .await
+        .map_err(|error| EngineError::not_found(format!("no folder {shown}: {error}")))?;
+    if !meta.is_dir() {
+        return Err(EngineError::not_found(format!("{shown} is not a folder")));
+    }
+    Ok(())
+}
+
+fn parse_state_file(raw: &[u8]) -> Result<StateFileData, EngineError> {
+    let data: StateFileData = serde_json::from_slice(raw).map_err(|error| EngineError::internal("the state file does not parse", error))?;
+    // A file of a newer engine is never read by guesswork, and never written over.
+    if data.version != 1 {
+        return Err(EngineError::internal(
+            "the state file",
+            format!("it has version {}, and this engine reads version 1", data.version),
+        ));
+    }
+    Ok(data)
+}
+
 /// Reads the state file of part 1. `(empty, false)` when there is none.
 async fn read_state_file(path: &Path) -> Result<(StateFileData, bool), EngineError> {
     match tokio::fs::read(path).await {
-        Ok(raw) => {
-            let data: StateFileData =
-                serde_json::from_slice(&raw).map_err(|error| EngineError::internal("the state file does not parse", error))?;
-            // A file of a newer engine is never read by guesswork, and
-            // never written over.
-            if data.version != 1 {
-                return Err(EngineError::internal(
-                    "the state file",
-                    format!("it has version {}, and this engine reads version 1", data.version),
-                ));
-            }
-            Ok((data, true))
-        }
+        Ok(raw) => Ok((parse_state_file(&raw)?, true)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((StateFileData::empty(), false)),
         Err(error) => Err(EngineError::internal("the state file cannot be read", error)),
     }
@@ -1485,14 +1472,7 @@ fn load_from_store(store: &SharedStore, paths: &Paths, result_ttl: Duration) -> 
     if store.engine_value("host_id")?.is_none() {
         match std::fs::read(&state_file) {
             Ok(raw) => {
-                let data: StateFileData =
-                    serde_json::from_slice(&raw).map_err(|error| EngineError::internal("the state file does not parse", error))?;
-                if data.version != 1 {
-                    return Err(EngineError::internal(
-                        "the state file",
-                        format!("it has version {}, and this engine reads version 1", data.version),
-                    ));
-                }
+                let data = parse_state_file(&raw)?;
                 let terminals: Vec<TerminalRow> = data.terminals.iter().map(TerminalRecord::to_row).collect();
                 let results: Vec<(String, u64, Vec<u8>)> = data
                     .results

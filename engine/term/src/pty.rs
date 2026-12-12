@@ -439,14 +439,7 @@ impl PtyControl {
         if self.identity.start_time != 0 {
             recorded.push(self.identity);
         }
-        for pid in self.terminal_pids().await {
-            if pid == self.identity.pid {
-                continue;
-            }
-            if let Ok(start_time) = procinfo::start_time(pid) {
-                recorded.push(ProcessIdentity { pid, start_time });
-            }
-        }
+        self.record_more(&mut recorded).await;
         recorded
     }
 
@@ -544,7 +537,6 @@ fn report_kill(result: Result<(), rustix::io::Errno>, what: &str) {
     }
 }
 
-/// The cause of a `pty-process` error, as an `io::Error`.
 /// Opens a terminal pair. macOS sometimes fails the open of `/dev/ptmx` with
 /// the code -6 (EREDRIVEOPEN), which is internal to its kernel and means
 /// "open again": another terminal closed at the same moment. Measured here:

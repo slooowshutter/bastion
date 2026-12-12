@@ -119,7 +119,6 @@ pub struct ByteLog {
     day: u64,
     /// The offset of the last `day` record.
     day_start: u64,
-    /// The `to` of the current day's gap, once the daily limit removed bytes.
     /// The gap of the current day: whole segments, from its first byte to
     /// the byte after its last.
     day_gap: Option<(u64, u64)>,
