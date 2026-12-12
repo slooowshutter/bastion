@@ -115,16 +115,7 @@ public enum UnifiedDiff {
                 var newNumber = head.newStart
                 body: while index < lines.count, oldSeen < head.oldCount || newSeen < head.newCount {
                     let bodyLine = lines[index]
-                    guard let first = bodyLine.first else {
-                        hunk.lines.append(DiffLine(kind: .context, oldLine: oldNumber, newLine: newNumber, text: ""))
-                        oldNumber += 1
-                        newNumber += 1
-                        oldSeen += 1
-                        newSeen += 1
-                        index += 1
-                        continue body
-                    }
-                    switch first {
+                    switch bodyLine.first ?? " " {
                     case " ":
                         hunk.lines.append(DiffLine(kind: .context, oldLine: oldNumber, newLine: newNumber, text: String(bodyLine.dropFirst())))
                         oldNumber += 1

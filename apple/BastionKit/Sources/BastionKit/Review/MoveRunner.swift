@@ -349,11 +349,7 @@ public actor MoveRunner {
             // A cut, not a refusal: the target cannot be reached.
             return try await cancelSourceAlone(moveID, source: source, targetName: targetName)
         }
-        try await send("move \(moveID): source move_cancel") {
-            try await source.moveCancel(moveID: moveID)
-        } answer: { _ in
-            "done"
-        }
+        try await cancelSource(moveID, source: source)
         return .cancelled
     }
 
@@ -416,11 +412,7 @@ public actor MoveRunner {
                 return try await finishSource(token, manifest, source: source)
             case .cancelled:
                 show(token) { $0 = MoveProgress(moveID: moveID, phase: .cancelling, sent: 0, total: manifest.bytes) }
-                try await send("move \(moveID): source move_cancel, the target cancelled the move") {
-                    try await source.moveCancel(moveID: moveID)
-                } answer: { _ in
-                    "done"
-                }
+                try await cancelSource(moveID, ", the target cancelled the move", source: source)
                 return .cancelled
             case .UNRECOGNIZED(let value):
                 throw CommandError(code: .internal, message: "the target answered a state of a move that this app does not know: \(value)")
@@ -530,11 +522,7 @@ public actor MoveRunner {
             log("move \(moveID): the target opened the move and cannot be reached: the source is not cancelled alone")
             throw MoveRunnerError.unreachable("Connect to \(targetName) to cancel this move.")
         }
-        try await send("move \(moveID): source move_cancel, the target never opened the move") {
-            try await source.moveCancel(moveID: moveID)
-        } answer: { _ in
-            "done"
-        }
+        try await cancelSource(moveID, ", the target never opened the move", source: source)
         return .cancelled
     }
 
@@ -604,11 +592,7 @@ public actor MoveRunner {
         _ moveID: String, _ plan: MovePlan, owed: Bool, fresh: Bool, source: any MoveHost, target: any MoveHost
     ) async throws -> MoveOutcome {
         if fresh {
-            try await send("move \(moveID): source move_cancel, cancelled while it was prepared") {
-                try await source.moveCancel(moveID: moveID)
-            } answer: { _ in
-                "done"
-            }
+            try await cancelSource(moveID, ", cancelled while it was prepared", source: source)
             return .cancelled
         }
         guard owed else { return .cancelled }
@@ -648,6 +632,15 @@ public actor MoveRunner {
         guard current.shown != before else { return }
         run = current
         current.progress(current.shown)
+    }
+
+    /// `move_cancel` on the source, logged with the reason that the path had.
+    private func cancelSource(_ moveID: String, _ why: String = "", source: any MoveHost) async throws {
+        try await send("move \(moveID): source move_cancel\(why)") {
+            try await source.moveCancel(moveID: moveID)
+        } answer: { _ in
+            "done"
+        }
     }
 
     /// One command, with a log line for it and one for its answer or its

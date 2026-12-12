@@ -141,17 +141,11 @@ public enum NextUnread {
     /// current chat is never the answer. With `currentChatID` `nil` or not
     /// in the rail: the first chat of that dot from the top.
     public static func next(rail: [ChatDotInfo], currentChatID: String?) -> String? {
-        guard let currentIndex = currentChatID.flatMap({ id in rail.firstIndex(where: { $0.id == id }) }) else {
-            for dot in [AgentDot.needsYou, .unread, .error] {
-                if let hit = rail.first(where: { $0.dot == dot && $0.id != currentChatID }) { return hit.id }
-            }
-            return nil
-        }
+        let currentIndex = currentChatID.flatMap { id in rail.firstIndex(where: { $0.id == id }) } ?? -1
         for dot in [AgentDot.needsYou, .unread, .error] {
             let indices = rail.indices.filter { rail[$0].dot == dot && rail[$0].id != currentChatID }
-            guard !indices.isEmpty else { continue }
-            if let after = indices.first(where: { $0 > currentIndex }) { return rail[after].id }
-            return rail[indices[0]].id
+            guard let first = indices.first else { continue }
+            return rail[indices.first(where: { $0 > currentIndex }) ?? first].id
         }
         return nil
     }
