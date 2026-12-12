@@ -237,7 +237,8 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
     #expect(keys["Show or hide the workspaces"] == ["⇧", "⌘", "L"])
     #expect(keys["New chat"] == ["⌘", "N"])
     #expect(keys["New terminal"] == ["⌘", "T"])
-    #expect(keys["Next unread chat"] == ["⌘", "J"])
+    // Since #176 cmd-J toggles the terminal and Next Unread is shift-cmd-J (CONTRACTS-6.md section 8).
+    #expect(keys["Next unread chat"] == ["⇧", "⌘", "J"])
     #expect(keys["Show the usage"] == ["⇧", "⌘", "U"])
     #expect(keys["Close the terminal"] == ["⌘", "W"])
     #expect(keys["Next terminal"] == ["⇧", "⌘", "]"])
