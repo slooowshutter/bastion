@@ -479,6 +479,7 @@ fn lost_trust(old: &McpServerRow, new: &McpServerRow, slots: &[String]) -> (Vec<
         }
     }
     lost.retain(|slot| slots.contains(slot));
+    lost.dedup();
     (lost, reset_always)
 }
 
@@ -1047,8 +1048,7 @@ impl Process {
 
     /// Whether the group has a member, also after the end of its leader.
     fn group_lives(&self) -> bool {
-        self.group
-            .is_some_and(|group| rustix::process::test_kill_process_group(group).is_ok())
+        self.group.is_some_and(|group| rustix::process::test_kill_process_group(group).is_ok())
     }
 
     fn signal(&self, signal: Signal) {
@@ -2483,10 +2483,7 @@ mod tests {
         let group = child.id().and_then(|pid| i32::try_from(pid).ok()).and_then(Pid::from_raw);
         let stdin = child.stdin.take();
         let pid = loop {
-            if let Some(pid) = std::fs::read_to_string(&pidfile)
-                .ok()
-                .and_then(|text| text.trim().parse::<i32>().ok())
-            {
+            if let Some(pid) = std::fs::read_to_string(&pidfile).ok().and_then(|text| text.trim().parse::<i32>().ok()) {
                 break Pid::from_raw(pid).expect("a pid");
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2513,10 +2510,7 @@ mod tests {
             size: MCP_STDERR_LOG_BYTES,
         };
         let mut child = tokio::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                "echo a >&2; sleep 0.3; i=0; while [ $i -lt 100 ]; do echo x >&2; i=$((i+1)); done",
-            ])
+            .args(["-c", "echo a >&2; sleep 0.3; i=0; while [ $i -lt 100 ]; do echo x >&2; i=$((i+1)); done"])
             .stderr(Stdio::piped())
             .spawn()
             .expect("sh");
