@@ -15,10 +15,10 @@ extension SettingsPage {
         view: { model in
             AnyView(
                 SettingsPane(model: model, title: "Network", note: NetworkPageRows.note) {
-                    NetworkContent(model: model, found: nil)
+                    NetworkContent(model: model)
                 })
         },
-        results: { model, found in AnyView(NetworkContent(model: model, found: Set(found.map(\.id)))) })
+        results: { model, _ in AnyView(NetworkContent(model: model)) })
 }
 
 /// The rows of the page for the window's search and the command bar ("Network: Test the speed").
@@ -71,10 +71,9 @@ enum NetworkIDs {
     static func testAll(_ hostID: String) -> String { "network.testAll.\(hostID)" }
 }
 
-/// The page with an app: one part for each server Mac. With `found`, as the results of a search show it.
+/// The page with an app: one part for each server Mac.
 private struct NetworkContent: View {
     @ObservedObject var model: SettingsModel
-    let found: Set<String>?
 
     var body: some View {
         if let app = model.app {
@@ -142,7 +141,7 @@ struct NetworkHostPart: View {
 
     var body: some View {
         let state = feed.state(hostID)
-        let mute = MachinesMetrics.mute(tokens)
+        let mute = AgentsMetrics.mute(tokens)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: SettingsMetrics.buttonSpacing) {
                 Text("From \(name)")
@@ -241,7 +240,7 @@ private struct NetworkColumns: View {
                 .help("From the device to \(hostName)")
             Color.clear.frame(width: NetworkMetrics.actionWidth, height: 1)
         }
-        .foregroundStyle(MachinesMetrics.mute(tokens))
+        .foregroundStyle(AgentsMetrics.mute(tokens))
         .lineLimit(1)
         .text(tokens, NetworkMetrics.columnFont, .medium)
         .padding(.bottom, NetworkMetrics.noteTop)
@@ -323,7 +322,7 @@ struct NetworkDeviceRow: View {
 
     private func value(_ text: String?, help: String) -> some View {
         Text(text ?? "—")
-            .foregroundStyle(text == nil ? MachinesMetrics.mute(tokens) : Color(tokens.text))
+            .foregroundStyle(text == nil ? AgentsMetrics.mute(tokens) : Color(tokens.text))
             .monospacedDigit()
             .lineLimit(1)
             .opacity(testing ? SettingsMetrics.offAlpha : 1)
@@ -342,7 +341,7 @@ struct NetworkDeviceRow: View {
             // Nothing to test: no button, and its column keeps its room (a modified `EmptyView` takes none).
             Color.clear
         } else if waiting {
-            Text("Waiting").foregroundStyle(MachinesMetrics.mute(tokens)).lineLimit(1).text(tokens, NetworkMetrics.valueFont)
+            Text("Waiting").foregroundStyle(AgentsMetrics.mute(tokens)).lineLimit(1).text(tokens, NetworkMetrics.valueFont)
         } else {
             NetworkButton(tokens: tokens, title: "Test", on: canTest, small: true, action: test)
                 .help(device.testable ? "Ping \(device.name), then measure both ways" : "Ping \(device.name): open Bastion there to measure the speed")
@@ -361,11 +360,11 @@ private struct NetworkAppMark: View {
         let open = device.online && !device.apps.isEmpty
         HStack(spacing: MachinesMetrics.stateSpacing) {
             Circle()
-                .strokeBorder(open ? .clear : MachinesMetrics.mute(tokens), lineWidth: 1)
+                .strokeBorder(open ? .clear : AgentsMetrics.mute(tokens), lineWidth: 1)
                 .background(Circle().fill(open ? Color(MachinesHealthMetrics.green) : .clear))
                 .frame(width: MachinesMetrics.stateDot, height: MachinesMetrics.stateDot)
             Text(TailnetWords.app(device))
-                .foregroundStyle(open ? Color(tokens.soft) : MachinesMetrics.mute(tokens))
+                .foregroundStyle(open ? Color(tokens.soft) : AgentsMetrics.mute(tokens))
                 .lineLimit(1)
                 .text(tokens, NetworkMetrics.valueFont)
         }
@@ -388,7 +387,7 @@ private struct NetworkPathChip: View {
                 .fill(dot)
                 .frame(width: MachinesMetrics.stateDot, height: MachinesMetrics.stateDot)
             Text(words ?? "—")
-                .foregroundStyle(words == nil ? MachinesMetrics.mute(tokens) : Color(tokens.soft))
+                .foregroundStyle(words == nil ? AgentsMetrics.mute(tokens) : Color(tokens.soft))
                 .lineLimit(1)
                 .text(tokens, NetworkMetrics.valueFont)
         }
@@ -397,11 +396,11 @@ private struct NetworkPathChip: View {
     }
 
     private var dot: Color {
-        guard online else { return MachinesMetrics.mute(tokens).opacity(SettingsMetrics.offAlpha) }
+        guard online else { return AgentsMetrics.mute(tokens).opacity(SettingsMetrics.offAlpha) }
         switch path {
         case .direct: return Color(MachinesHealthMetrics.green)
         case .relay: return Color(AgentsMetrics.amber)
-        default: return MachinesMetrics.mute(tokens)
+        default: return AgentsMetrics.mute(tokens)
         }
     }
 }
@@ -414,7 +413,7 @@ struct NetworkFoot: View {
         Text(
             "The server measures both ways over the Bastion app's own connection, so a device needs Bastion open; any other device gets Tailscale's ping only. A test sends more the faster the link, up to a few hundred MB each way: on a phone's cellular plan it uses data."
         )
-        .foregroundStyle(MachinesMetrics.mute(tokens))
+        .foregroundStyle(AgentsMetrics.mute(tokens))
         .fixedSize(horizontal: false, vertical: true)
         .text(tokens, MachinesMetrics.detailFont, leading: MachinesMetrics.detailLeading)
         .padding(.top, NetworkMetrics.footTop - SettingsMetrics.rowSpacing)

@@ -16,8 +16,6 @@ private let healthLogger = Logger(subsystem: "bastion", category: "settings.mach
 /// One machine's health as the page holds it.
 struct MachineHealthState: Equatable {
     var health: BNMachineHealth?
-    /// Why the last read failed; nil: it did not.
-    var error: String?
     var reading = false
     /// Keep awake, a restart or its cancel was sent and has no answer yet.
     var busy = false
@@ -118,10 +116,9 @@ final class MachinesHealthFeed: ObservableObject {
             guard let self else { return }
             switch answer {
             case .success(.machineHealth(let health)): self.took(health, hostID: hostID)
-            case .success: self.change(hostID) { $0.error = DashboardCommandFailure.unexpected.text }
+            case .success: healthLogger.error("the health of a host was not read: \(DashboardCommandFailure.unexpected.text, privacy: .public)")
             case .failure(let failure):
                 healthLogger.error("the health of a host was not read: \(failure.text, privacy: .public)")
-                self.change(hostID) { $0.error = failure.text }
             }
             self.change(hostID) { $0.reading = false }
             self.lookAgainWhileUnderway(hostID)
@@ -193,7 +190,6 @@ final class MachinesHealthFeed: ObservableObject {
         let now = clock()
         change(hostID) {
             $0.health = health
-            $0.error = nil
             $0.track.took(health: health, at: now)
         }
     }

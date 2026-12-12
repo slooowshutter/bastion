@@ -153,7 +153,7 @@ private struct MachineHealthLines: View {
     let tokens: StyleTokens
 
     var body: some View {
-        let mute = MachinesMetrics.mute(tokens)
+        let mute = AgentsMetrics.mute(tokens)
         VStack(alignment: .leading, spacing: MachinesHealthMetrics.lineSpacing) {
             let facts = MachineHealthWords.facts(health)
             if !facts.isEmpty {
@@ -225,7 +225,7 @@ private struct MachineComeBackRow: View {
     }
 
     var body: some View {
-        let mute = MachinesMetrics.mute(tokens)
+        let mute = AgentsMetrics.mute(tokens)
         let known = row.state == .on || row.state == .off || row.state == .notOffered
         let color: Color = !known ? Color(tokens.soft) : row.good ? Color(MachinesHealthMetrics.green) : Color(AgentsMetrics.amber)
         HStack(alignment: .firstTextBaseline, spacing: MachinesHealthMetrics.dotSpacing) {
@@ -284,7 +284,7 @@ private struct MachineKeepAwakeRow: View {
             VStack(alignment: .leading, spacing: SettingsMetrics.descriptionGap) {
                 MachinesHealthTitle(text: "Keep awake", tokens: tokens)
                 Text("\(MachineHealthWords.keepAwakeAbout(value, held: health.awakeHeld)) \(MachineHealthWords.keepAwakeNote)")
-                    .foregroundStyle(MachinesMetrics.mute(tokens))
+                    .foregroundStyle(AgentsMetrics.mute(tokens))
                     .fixedSize(horizontal: false, vertical: true)
                     .text(tokens, SettingsMetrics.descriptionFont)
             }
@@ -328,7 +328,7 @@ private struct MachineRestartRow: View {
                             .text(tokens, SettingsMetrics.descriptionFont)
                     } else {
                         Text("Restarts \(name), then checks that it came back: the engine, the agents' accounts and their start time, the health.")
-                            .foregroundStyle(MachinesMetrics.mute(tokens))
+                            .foregroundStyle(AgentsMetrics.mute(tokens))
                             .fixedSize(horizontal: false, vertical: true)
                             .text(tokens, SettingsMetrics.descriptionFont)
                     }
@@ -364,7 +364,7 @@ private struct MachineRestartQuestion: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .text(tokens, SettingsMetrics.descriptionFont)
             Text("\(MachineHealthWords.whenIdle): \(MachineHealthWords.whenIdleAbout) \(MachineHealthWords.now): \(MachineHealthWords.nowAbout)")
-                .foregroundStyle(MachinesMetrics.mute(tokens))
+                .foregroundStyle(AgentsMetrics.mute(tokens))
                 .fixedSize(horizontal: false, vertical: true)
                 .text(tokens, SettingsMetrics.descriptionFont)
             HStack(spacing: AgentsMetrics.buttonSpacing) {
@@ -393,7 +393,7 @@ private struct MachineRestartView: View {
     let tokens: StyleTokens
 
     var body: some View {
-        let mute = MachinesMetrics.mute(tokens)
+        let mute = AgentsMetrics.mute(tokens)
         VStack(alignment: .leading, spacing: MachinesHealthMetrics.lineSpacing) {
             HStack(alignment: .center, spacing: SettingsMetrics.rowSpacing) {
                 HStack(alignment: .firstTextBaseline, spacing: MachinesHealthMetrics.dotSpacing) {
@@ -478,7 +478,7 @@ private struct MachineCheckRow: View {
                 .frame(width: MachinesHealthMetrics.settingWidth - MachinesHealthMetrics.mark - MachinesHealthMetrics.dotSpacing, alignment: .leading)
                 .text(tokens, SettingsMetrics.descriptionFont, .medium)
             Text(PairSheetModel.shown(check.detail))
-                .foregroundStyle(check.mark == .problem ? Color(tokens.text) : MachinesMetrics.mute(tokens))
+                .foregroundStyle(check.mark == .problem ? Color(tokens.text) : AgentsMetrics.mute(tokens))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .text(tokens, SettingsMetrics.descriptionFont)

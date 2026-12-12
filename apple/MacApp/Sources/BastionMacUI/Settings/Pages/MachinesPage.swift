@@ -91,11 +91,6 @@ enum MachinesMetrics {
     static let buttonsTop: CGFloat = 12
     /// A menu opens this far under its button.
     static let menuGap: CGFloat = 4
-
-    /// The web's `mute` (`#908F89` in Graphite): `soft` over `window` at 0.83, as the list's quiet text.
-    static func mute(_ tokens: StyleTokens) -> Color {
-        Color(RGB.mix(tokens.soft, tokens.window, 0.83))
-    }
 }
 
 /// The page's rows and buttons; with `found`, only the rows of those ids, as the results of a search show them.
@@ -174,7 +169,7 @@ struct MachineRowView: View {
     let openMenu: (NSView?) -> Void
 
     var body: some View {
-        let mute = MachinesMetrics.mute(tokens)
+        let mute = AgentsMetrics.mute(tokens)
         HStack(spacing: MachinesMetrics.rowSpacing) {
             line.glyph.view(size: MachinesMetrics.glyph, color: Color(tokens.soft))
                 .frame(width: MachinesMetrics.glyphBox, height: MachinesMetrics.glyphBox)
