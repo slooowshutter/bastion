@@ -215,7 +215,7 @@ struct TurnState {
 }
 
 /// The state of the decoder. The only thing that `state` writes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct State {
     decoder_version: u32,
     native_session_id: String,
@@ -247,19 +247,7 @@ impl Decoder {
         Decoder {
             state: State {
                 decoder_version: DECODER_VERSION,
-                native_session_id: String::new(),
-                agent_version: String::new(),
-                image: false,
-                model: String::new(),
-                mode: String::new(),
-                has_model: false,
-                has_effort: false,
-                commands: Vec::new(),
-                turn: None,
-                size: None,
-                costs: BTreeMap::new(),
-                requests: BTreeMap::new(),
-                process_count: 0,
+                ..State::default()
             },
         }
     }
