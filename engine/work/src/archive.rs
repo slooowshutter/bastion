@@ -780,6 +780,10 @@ impl Engine {
         }
         if !marked {
             if self.own_git_folder(main, folder, &env).await?.is_some() {
+                // Notes written to `.context` since step 6 go with the rest.
+                moved(folder.join(".context"), kept.join("context"), Conflict::Beside)
+                    .await
+                    .map_err(move_error)?;
                 let now = self.lost_of(workspace, project).await?;
                 let choices = self.stored_choices(id)?;
                 self.keep_and_share(id, project, folder, &now, &choices).await?;

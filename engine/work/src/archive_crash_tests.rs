@@ -383,3 +383,23 @@ async fn e45_check_work_done_while_the_engine_was_down_at_step_4_is_lost() {
 async fn e45_check_work_done_while_the_engine_was_down_at_step_5_is_lost() {
     work_while_the_engine_was_down("archive:5").await;
 }
+
+/// A note put into `.context` while an archive waited at step 7 (after the
+/// move of step 6) is kept by the last look, and a restore brings it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn bug_a_note_written_to_context_after_step_6_is_lost() {
+    let (mut w, work) = world().await;
+    let id = work.id().to_string();
+    let seen = preview(&w, &id).await.expect("the preview");
+    stop_at(&w, "archive:7", archive_body(&id, choices(&seen, &[]))).await;
+    write(&work.folder.join(".context/late.md"), "written while the archive waited\n");
+    w.restart(false).await;
+    in_state(&w, &id, WorkspaceState::Archived).await;
+    stored_when(&w, &id, "the end of the intent", |_| open_intents(&w).is_empty()).await;
+    restore(&w, &id).await.expect("the restore");
+    assert_eq!(
+        std::fs::read_to_string(work.folder.join(".context/late.md")).expect("the note is back"),
+        "written while the archive waited\n"
+    );
+    w.registry.shutdown().await;
+}
