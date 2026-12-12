@@ -45,6 +45,9 @@ struct Asked {
     running: bool,
     /// The pull request of each branch, as the last ask that worked gave it.
     by_branch: HashMap<String, pb::PullRequest>,
+    /// The branches that a command wrote into `by_branch` since the round
+    /// started: the round, which asked GitHub before, does not overwrite them.
+    pushed: HashSet<String>,
     /// Why the last ask failed. Empty: it worked.
     error: String,
 }
@@ -366,6 +369,7 @@ impl Engine {
             }
             asked.started = Some(Instant::now());
             asked.running = true;
+            asked.pushed.clear();
             // The views of the last round: a merged or closed pull request
             // keeps its own (`pulls::round_with_reviews`).
             asked.by_branch.clone()
@@ -398,7 +402,12 @@ impl Engine {
                     // Also after an error or a time limit: the next round may start.
                     asked.running = false;
                     match result {
-                        Ok(by_branch) => {
+                        Ok(mut by_branch) => {
+                            for branch in &asked.pushed {
+                                if let Some(pull_request) = asked.by_branch.get(branch) {
+                                    by_branch.insert(branch.clone(), pull_request.clone());
+                                }
+                            }
                             asked.by_branch = by_branch;
                             asked.error.clear();
                         }
@@ -428,7 +437,9 @@ impl Engine {
         if let Some(pull_request) = pull_request
             && let Ok(mut asks) = self.inner.git.pulls.lock()
         {
-            let by_branch = &mut asks.entry(project_id.to_string()).or_default().by_branch;
+            let asked = asks.entry(project_id.to_string()).or_default();
+            asked.pushed.insert(branch.to_string());
+            let by_branch = &mut asked.by_branch;
             let mut pull_request = pull_request.clone();
             // A command reads no review (`pulls::view_pull_request`): the
             // one of the last round stays until the next, for the same pull
@@ -1046,6 +1057,39 @@ esac"#;
                 assert!(tokio::time::Instant::now() < deadline, "no round after the end of the last");
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+            w.registry.shutdown().await;
+        }
+
+        /// A pull request that a command made while a round ran is not lost
+        /// when the round ends with the answer GitHub gave before it.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn bug_a_round_that_started_before_a_command_keeps_its_pull_request() {
+            let w = EngineWorld::new(GH).await;
+            let gh = gh_folder(&w.top);
+            let project = w.project("alpha", "").await;
+            let workspace = w.workspace(&project.project_id).await;
+            on_github(&w, &project);
+
+            write(&gh.join("hold"), "");
+            w.engine.pulls_if_old(&workspace.workspace_id).expect("a round");
+            let deadline = tokio::time::Instant::now() + PATIENCE;
+            while !calls(&gh).iter().any(|call| call.starts_with("[pr][list]")) {
+                assert!(tokio::time::Instant::now() < deadline, "the round never asked");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let made = pb::PullRequest {
+                number: 12,
+                state: pb::PullRequestState::Open as i32,
+                ..Default::default()
+            };
+            w.engine.pushed(&project.project_id, &workspace.branch, Some(&made));
+            std::fs::remove_file(gh.join("hold")).expect("go on");
+            let deadline = tokio::time::Instant::now() + PATIENCE;
+            while asked(&w.engine, &project.project_id).running {
+                assert!(tokio::time::Instant::now() < deadline, "the round never ended");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(asked(&w.engine, &project.project_id).by_branch.get(&workspace.branch), Some(&made));
             w.registry.shutdown().await;
         }
 
