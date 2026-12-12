@@ -702,7 +702,8 @@ public final class AddProjectSheet: NSView, NSTextFieldDelegate, DialogSizing {
         }
         for box in [filterBox, ownerBox] { box.isHidden = !repositories }
         if filterBox.field.stringValue != model.repoFilter { filterBox.field.stringValue = model.repoFilter }
-        if ownerBox.field.stringValue != model.repoOwner { ownerBox.field.stringValue = model.repoOwner }
+        // The owner is sent with Return only: a redraw must not wipe what he is typing.
+        if ownerBox.field.currentEditor() == nil, ownerBox.field.stringValue != model.repoOwner { ownerBox.field.stringValue = model.repoOwner }
         filterBox.field.isEnabled = !still
         ownerBox.field.isEnabled = !still
 
