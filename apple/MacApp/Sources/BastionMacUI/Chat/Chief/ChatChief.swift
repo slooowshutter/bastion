@@ -260,6 +260,8 @@ extension ChatController {
             renderChiefPanes(onHost: edit.key.hostID)
             return
         }
+        // A click on this draft is on its way: its answer ends the edit and gives the box back.
+        guard !chief.marks.sending.contains(edit.key), !chief.marks.answered.contains(edit.key) else { return }
         // When submitted from the composer box, the box is already cleared:
         // unbind `edits[chatID]` now so a follow-up message typed during flight
         // is neither dropped nor clobbered when this RPC finishes.
