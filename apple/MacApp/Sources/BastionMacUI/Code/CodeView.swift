@@ -615,14 +615,20 @@ public final class CodeView: NSView {
     private func contentSize() -> NSSize {
         let font = codeFont
         let column = ("0" as NSString).size(withAttributes: [.font: font]).width
-        let lines = textView.string.split(separator: "\n", omittingEmptySubsequences: false)
+        // By scalars: a "\r\n" is one Character in Swift and would not end the line.
+        var lines = 1
         var columns = 0
-        for line in lines {
-            var count = 0
-            for character in line { count += character == "\t" ? look.tabSize : 1 }
-            if count > columns { columns = count }
+        var count = 0
+        for scalar in textView.string.unicodeScalars {
+            if scalar == "\n" {
+                lines += 1
+                count = 0
+            } else {
+                count += scalar == "\t" ? look.tabSize : 1
+                if count > columns { columns = count }
+            }
         }
-        return NSSize(width: CGFloat(columns) * column, height: CGFloat(max(1, lines.count)) * lineHeight)
+        return NSSize(width: CGFloat(columns) * column, height: CGFloat(lines) * lineHeight)
     }
 
     // MARK: - The colors
