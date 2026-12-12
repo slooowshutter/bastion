@@ -1130,8 +1130,14 @@ impl Engine {
     /// Names of the owner's configured Codex MCP servers via `config/read`.
     pub(crate) async fn codex_mcp_names(&self, agent: &pb::Agent, account: &str) -> Vec<String> {
         match self.side_ask(agent, account, Ask::McpNames).await {
-            Ok(result) => codex_side::parse_mcp_names(&result).unwrap_or_default(),
-            Err(_) => Vec::new(),
+            Ok(result) => codex_side::parse_mcp_names(&result).unwrap_or_else(|| {
+                tracing::warn!(account, "the config of Codex has no list of MCP servers for the voice brain");
+                Vec::new()
+            }),
+            Err(cause) => {
+                tracing::warn!(%cause, account, "the MCP servers of Codex could not be read for the voice brain");
+                Vec::new()
+            }
         }
     }
 
