@@ -31,7 +31,7 @@ use bastion_term::session::State as SessionState;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::engine::{Engine, copy_step, failed, now_ms};
-use crate::helpers::{blocking, hidden};
+use crate::helpers::{blocking, hidden, remove_any};
 use crate::lost::{self, Choices, LostList};
 use crate::moves::{self, Conflict, MoveError};
 use crate::tools::{Tools, run, run_via_file};
@@ -934,10 +934,7 @@ impl Engine {
         // Only the folder of this workspace, by its ID: never another path.
         if folder == self.worktree_folder(id)? {
             let left = folder.to_path_buf();
-            blocking(move || {
-                crate::helpers::remove_any(&left).map_err(|error| EngineError::internal("remove the folder of a worktree", error))
-            })
-            .await?;
+            blocking(move || remove_any(&left).map_err(|error| EngineError::internal("remove the folder of a worktree", error))).await?;
         }
         run(&tools.git, &["worktree", "prune"], main, env, TOOL_TIMEOUT)
             .await?
@@ -1346,6 +1343,12 @@ impl Engine {
         self.crash_point("delete:kept").await;
         remove_tree(self.kept_folder(id)?).await?;
         self.crash_point("delete:rows").await;
+        self.drop_rows(id, intent, chats).await
+    }
+
+    /// The last step of a delete: the rows and the intent in one write, then
+    /// what the clients see.
+    async fn drop_rows(&self, id: &str, intent: &str, chats: Vec<String>) -> Result<(), EngineError> {
         // Before the store closure: the first load of the memory takes the store lock (4.2 rule 8).
         let memory = self.tool_memory().await?;
         self.store(|s| {
@@ -1361,10 +1364,10 @@ impl Engine {
             self.registry().publish(|_| Some(Event::ChatRemoved(pb::Removed { id: chat_id })));
         }
         self.registry().publish(|snapshot| {
-            snapshot.workspaces.retain(|old| old.workspace_id != *id);
+            snapshot.workspaces.retain(|old| old.workspace_id != id);
             // Part 17 (CONTRACTS-17.md 6.1): its progress goes with it.
-            snapshot.workspace_progress.retain(|old| old.workspace_id != *id);
-            Some(Event::WorkspaceRemoved(pb::Removed { id: id.clone() }))
+            snapshot.workspace_progress.retain(|old| old.workspace_id != id);
+            Some(Event::WorkspaceRemoved(pb::Removed { id: id.to_string() }))
         });
         if let Ok(mut lines) = self.inner.archive_lines.lock() {
             lines.remove(id);
@@ -1482,11 +1485,7 @@ impl Engine {
         let main = Path::new(&project.main_path);
         let env = self.project_env(project)?;
         // `Some(true)`: a folder; `Some(false)`: a link or a file.
-        let there = match tokio::fs::symlink_metadata(&folder).await {
-            Ok(meta) => Some(meta.is_dir()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(EngineError::internal("a look at a worktree", error)),
-        };
+        let there = look(&folder).await?.map(|meta| meta.is_dir());
         if let Some(is_dir) = there {
             if self.own_git_folder(main, &folder, &env).await?.is_some() {
                 return Ok(CopyWorktree::Own);
@@ -1617,13 +1616,13 @@ impl Engine {
         // there after the move counts too (7.12, after the check of E809d, a).
         if whole {
             let (context, since) = (folder.join(".context"), workspace.moved_ms);
-            let newer = tokio::task::spawn_blocking(move || {
+            let newer = blocking(move || {
                 let mut found = Vec::new();
-                context_changes(&context, b".context", since, &mut found).map(|_| found)
+                context_changes(&context, b".context", since, &mut found)
+                    .map(|_| found)
+                    .map_err(|error| EngineError::internal("a look at .context/ of an old copy", error))
             })
-            .await
-            .map_err(|error| EngineError::internal("a look at .context/ of an old copy", error))?
-            .map_err(|error| EngineError::internal("a look at .context/ of an old copy", error))?;
+            .await?;
             changed.extend(newer);
         }
         Ok(changed.len())
@@ -1702,10 +1701,7 @@ impl Engine {
             }
             remove_tree(self.paths().chat(&chat.chat_id)).await?;
         }
-        tokio::task::spawn_blocking(move || clear_half_made(&folder))
-            .await
-            .map_err(|error| EngineError::internal("the folder of a cancelled move", error))?
-            .map_err(|error| EngineError::internal("the folder of a cancelled move", error))?;
+        blocking(move || clear_half_made(&folder).map_err(|error| EngineError::internal("the folder of a cancelled move", error))).await?;
         let move_id = &workspace.move_id;
         self.store(|s| {
             let ours = s
@@ -1722,31 +1718,8 @@ impl Engine {
             Ok(())
         })?;
         self.crash_point("delete:cancelled").await;
-        // Before the store closure: the first load of the memory takes the store lock (4.2 rule 8).
-        let memory = self.tool_memory().await?;
-        self.store(|s| {
-            s.delete_workspace_rows(id, intent, now_ms())?;
-            memory.remove_workspace(id);
-            Ok(())
-        })?;
-        self.registry().publish(|snapshot| {
-            snapshot.chats.retain(|chat| chat.workspace_id != *id);
-            None
-        });
-        for chat in chats {
-            self.registry()
-                .publish(|_| Some(Event::ChatRemoved(pb::Removed { id: chat.chat_id })));
-        }
-        self.registry().publish(|snapshot| {
-            snapshot.workspaces.retain(|old| old.workspace_id != *id);
-            // Part 17 (CONTRACTS-17.md 6.1): its progress goes with it.
-            snapshot.workspace_progress.retain(|old| old.workspace_id != *id);
-            Some(Event::WorkspaceRemoved(pb::Removed { id: id.clone() }))
-        });
-        if let Ok(mut lines) = self.inner.archive_lines.lock() {
-            lines.remove(id);
-        }
-        Ok(())
+        self.drop_rows(id, intent, chats.into_iter().map(|chat| chat.chat_id).collect())
+            .await
     }
 
     /// The session files that step 12 of the finish wrote (CONTRACTS-8.md
@@ -1828,13 +1801,13 @@ impl Engine {
                         }
                     };
                     let projects = folder.join("projects").join(encoded_folder(&real.join(&id)));
-                    remove_path(&projects.join(format!("{session}.jsonl")))?;
-                    remove_path(&projects.join(&session))?;
+                    remove_any(&projects.join(format!("{session}.jsonl")))?;
+                    remove_any(&projects.join(&session))?;
                 } else if agent == "codex"
                     && let Some(folder) = codex_folder(&home, &account)
                     && let Some(relative) = find_codex_session(&folder, &session)?
                 {
-                    remove_path(&folder.join(relative))?;
+                    remove_any(&folder.join(relative))?;
                 }
             }
             Ok(())
@@ -2010,13 +1983,13 @@ async fn changed_by_filters(tools: &Tools, folder: &Path, env: &git::Env, tree: 
 /// Removes a folder of the engine's own state with everything in it.
 /// Nothing there is no error.
 async fn remove_tree(folder: PathBuf) -> Result<(), EngineError> {
-    let removed = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&folder) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+    blocking(move || match std::fs::remove_dir_all(&folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(EngineError::internal("remove a folder of a deleted workspace", error))
+        }
         _ => Ok(()),
     })
     .await
-    .map_err(|error| EngineError::internal("remove a folder of a deleted workspace", error))?;
-    removed.map_err(|error| EngineError::internal("remove a folder of a deleted workspace", error))
 }
 
 // ------------------------- the delete of a copy that moved (part 8), below
@@ -2101,17 +2074,6 @@ async fn modified_ms(path: &Path) -> u64 {
     }
 }
 
-/// Removes what is at `path`: a file, a link (never what it leads to) or
-/// a folder with everything in it. Nothing there is no error. Blocking.
-fn remove_path(path: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-        Ok(_) => std::fs::remove_file(path),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
 /// `state/moves/<move_id>/` of a half-made copy without the package and
 /// what was unpacked of it. What the move kept for the owner stays:
 /// `old-copy/` (step 6) and `kept-shared/` (step 11). The folder itself
@@ -2129,7 +2091,7 @@ fn clear_half_made(folder: &Path) -> std::io::Result<()> {
         if entry.file_name() == OLD_COPY || entry.file_name() == KEPT_SHARED {
             kept = true;
         } else {
-            remove_path(&entry.path())?;
+            remove_any(&entry.path())?;
         }
     }
     if !kept {
