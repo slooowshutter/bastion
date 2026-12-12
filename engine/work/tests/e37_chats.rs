@@ -3175,3 +3175,21 @@ async fn e37_a_reset_with_a_full_queue_and_big_approvals_fits_in_a_message() {
     assert_eq!(inputs[4], (true, "{\"cut\":true}".len()), "the budget is reached: the input is cut");
     w.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bug_remove_project_fails_when_its_folder_has_a_chat() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.send(&chat_id, "hello").await;
+    w.turns(&chat_id, 1).await;
+    w.done(Body::RemoveProject(pb::RemoveProject {
+        project_id: workspace.project_id.clone(),
+    }))
+    .await;
+    assert!(w.stored(|s| s.projects()).is_empty());
+    assert!(w.stored(|s| s.workspaces_of(&workspace.project_id)).is_empty());
+    assert!(w.stored(|s| s.chat(&chat_id)).is_none());
+    assert!(w.registry.subscribe_host().snapshot.chats.is_empty());
+    w.stop().await;
+}

@@ -1608,14 +1608,25 @@ impl Engine {
             for terminal in self.registry().terminals_of(&workspace.workspace_id) {
                 self.registry().close(&terminal).await;
             }
+            // Its chats go too: a chat row would block the delete of the workspace row.
+            self.stop_chats_of(&workspace.workspace_id).await;
+            let chats = self.store(|s| s.chats_of(&workspace.workspace_id))?;
+            self.forget_chats_of(&workspace.workspace_id);
             // Before the store closure: the first load of the memory takes the store lock (4.2 rule 8).
             let memory = self.tool_memory().await?;
             self.store(|s| {
-                s.remove_workspace(&workspace.workspace_id)?;
+                // No intent to close: the empty ID matches none.
+                s.delete_workspace_rows(&workspace.workspace_id, "", now_ms())?;
                 // Its tool profile went with the row (4.2 rule 3).
                 memory.remove_workspace(&workspace.workspace_id);
                 Ok(())
             })?;
+            for chat in chats {
+                self.registry().publish(|snapshot| {
+                    snapshot.chats.retain(|old| old.chat_id != chat.chat_id);
+                    Some(Event::ChatRemoved(pb::Removed { id: chat.chat_id }))
+                });
+            }
             self.registry().publish(|snapshot| {
                 snapshot.workspaces.retain(|old| old.workspace_id != workspace.workspace_id);
                 // Part 17 (CONTRACTS-17.md 6.1): its progress goes with it.
