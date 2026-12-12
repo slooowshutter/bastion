@@ -713,10 +713,7 @@ public actor Connection {
             for await pcm in pieces { await self?.sendTalkAudio(pcm, handle: handle, number: number) }
         }
         talks[handle] = TalkWatch(number: number, emit: emit, mic: mic)
-        var message = BNClientMessage()
-        message.subscribe.handle = UInt32(handle)
-        message.subscribe.stream = stream.name
-        send(message)
+        sendSubscribe(handle, to: stream.name)
         return TalkLink(
             events: events, send: { if !$0.isEmpty { mic.yield($0) } },
             stop: { [weak self] in Task { await self?.stopTalk(handle: handle, number: number) } },
@@ -1088,6 +1085,13 @@ public actor Connection {
         return nextHandle
     }
 
+    private func sendSubscribe(_ handle: UInt16, to stream: String) {
+        var message = BNClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = stream
+        send(message)
+    }
+
     private func sendUnsubscribe(_ handle: UInt16) {
         var message = BNClientMessage()
         message.unsubscribe.handle = UInt32(handle)
@@ -1098,10 +1102,7 @@ public actor Connection {
         guard let handle = takeHandle() else { return }
         hostHandle = handle
         hostSeq = nil
-        var message = BNClientMessage()
-        message.subscribe.handle = UInt32(handle)
-        message.subscribe.stream = StreamName.host.name
-        send(message)
+        sendSubscribe(handle, to: StreamName.host.name)
     }
 
     /// Subscribes a watched terminal with its position, on a new handle.
@@ -1185,10 +1186,7 @@ public actor Connection {
         }
         gits[workspaceID] = .some(handle)
         gitHandles[handle] = workspaceID
-        var message = BNClientMessage()
-        message.subscribe.handle = UInt32(handle)
-        message.subscribe.stream = "git:\(workspaceID)"
-        send(message)
+        sendSubscribe(handle, to: "git:\(workspaceID)")
     }
 
     // MARK: - The device tool (card A406)
@@ -1267,10 +1265,7 @@ public actor Connection {
     private func subscribeDevice() {
         guard let handle = takeHandle() else { return }
         deviceHandle = handle
-        var message = BNClientMessage()
-        message.subscribe.handle = UInt32(handle)
-        message.subscribe.stream = StreamName.device.name
-        send(message)
+        sendSubscribe(handle, to: StreamName.device.name)
     }
 
     private func dropDeviceStream() {
@@ -1338,10 +1333,7 @@ public actor Connection {
     private func subscribePhone() {
         guard let handle = takeHandle() else { return }
         phoneHandle = handle
-        var message = BNClientMessage()
-        message.subscribe.handle = UInt32(handle)
-        message.subscribe.stream = StreamName.phone.name
-        send(message)
+        sendSubscribe(handle, to: StreamName.phone.name)
     }
 
     private func dropPhoneStream() {

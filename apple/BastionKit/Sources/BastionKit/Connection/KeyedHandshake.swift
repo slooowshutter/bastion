@@ -77,13 +77,10 @@ public enum KeyedHandshake {
     ///   `unreachable`, as a LAN or public address does.
     /// - Anything else, a name such as `localhost` included: throws the row
     ///   `unreachable`. A keyed record always holds an IP literal (5.2 step 3).
-    public static func beforeDial(_ endpoint: URL) throws {
-        try beforeDial(endpoint, hasTailnet: TailnetCheck.hasTailnetAddress)
-    }
-
-    /// `beforeDial` with the check of the interfaces given: `Connection`
-    /// passes `KeyedCredentials.hasTailnet`, `PairingSession` its own, tests
-    /// their answer. `hasTailnet` is called only for a tailnet host.
+    ///
+    /// `hasTailnet` is the check of the interfaces: `Connection` passes
+    /// `KeyedCredentials.hasTailnet`, `PairingSession` its own, tests their
+    /// answer. It is called only for a tailnet host.
     public static func beforeDial(_ endpoint: URL, hasTailnet: () -> Bool) throws {
         try beforeDial(endpoint, hasTailnet: hasTailnet, dialsLoopback: dialsLoopback)
     }

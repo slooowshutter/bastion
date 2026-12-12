@@ -1,4 +1,5 @@
 import Foundation
+import SwiftProtobuf
 
 // Card A1. The frame codec. CONTRACTS.md section 2 is the contract, and the
 // head of `engine/protocol/src/frame.rs` shows the same layout.
@@ -131,24 +132,12 @@ public enum FrameCodec {
 
     /// Makes the message frame of `message`.
     public static func encode(_ message: BNClientMessage) throws(FrameError) -> Data {
-        let body: Data
-        do {
-            body = try message.serializedData()
-        } catch {
-            throw .badProtobuf(String(describing: error))
-        }
-        return try encodeMessage(body)
+        try encodeMessage(serialize(message))
     }
 
     /// Makes the message frame of `message`. For test servers.
     public static func encode(_ message: BNHostMessage) throws(FrameError) -> Data {
-        let body: Data
-        do {
-            body = try message.serializedData()
-        } catch {
-            throw .badProtobuf(String(describing: error))
-        }
-        return try encodeMessage(body)
+        try encodeMessage(serialize(message))
     }
 
     /// Reads a frame that a host sent. An unknown protobuf field is kept. An
@@ -156,12 +145,7 @@ public enum FrameCodec {
     public static func decodeFromHost(_ frame: Data) throws(FrameError) -> HostFrame {
         switch try decode(frame) {
         case .message(let body):
-            let message: BNHostMessage
-            do {
-                message = try BNHostMessage(serializedBytes: body)
-            } catch {
-                throw .badProtobuf(String(describing: error))
-            }
+            let message: BNHostMessage = try parse(body)
             guard message.body != nil else { throw .noBody }
             return .message(message)
         case .terminal(let header, let payload):
@@ -174,17 +158,28 @@ public enum FrameCodec {
     public static func decodeFromClient(_ frame: Data) throws(FrameError) -> ClientFrame {
         switch try decode(frame) {
         case .message(let body):
-            let message: BNClientMessage
-            do {
-                message = try BNClientMessage(serializedBytes: body)
-            } catch {
-                throw .badProtobuf(String(describing: error))
-            }
+            let message: BNClientMessage = try parse(body)
             guard message.body != nil else { throw .noBody }
             return .message(message)
         case .terminal(let header, let payload):
             guard header.flags & flagInput != 0 else { throw .wrongDirection }
             return .input(header, payload: payload)
+        }
+    }
+
+    private static func serialize(_ message: some SwiftProtobuf.Message) throws(FrameError) -> Data {
+        do {
+            return try message.serializedData()
+        } catch {
+            throw .badProtobuf(String(describing: error))
+        }
+    }
+
+    private static func parse<M: SwiftProtobuf.Message>(_ body: Data) throws(FrameError) -> M {
+        do {
+            return try M(serializedBytes: body)
+        } catch {
+            throw .badProtobuf(String(describing: error))
         }
     }
 

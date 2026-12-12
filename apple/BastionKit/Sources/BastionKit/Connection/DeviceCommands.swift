@@ -20,7 +20,7 @@ extension Connection {
     public func endPairing(offerID: String) async throws {
         var end = BNEndPairing()
         end.offerID = offerID
-        try await deviceDone(.endPairing(end))
+        try await done(.endPairing(end))
     }
 
     /// Allows or denies the device that asks on the offer (4.5).
@@ -29,7 +29,7 @@ extension Connection {
         answer.offerID = offerID
         answer.deviceID = deviceID
         answer.decision = decision
-        try await deviceDone(.answerPair(answer))
+        try await done(.answerPair(answer))
     }
 
     /// Gives the host the push token of this device (7.3). `token` is the
@@ -39,12 +39,12 @@ extension Connection {
         register.token = token
         register.environment = environment
         register.topic = topic
-        try await deviceDone(.registerPush(register))
+        try await done(.registerPush(register))
     }
 
     /// Takes the push token of this device back (7.3).
     public func removePush() async throws {
-        try await deviceDone(.removePush(BNRemovePush()))
+        try await done(.removePush(BNRemovePush()))
     }
 
     /// What this device shows now (7.4). `chatID` empty: no chat in front.
@@ -52,10 +52,6 @@ extension Connection {
         var presence = BNSetPresence()
         presence.active = active
         presence.chatID = chatID
-        try await deviceDone(.setPresence(presence))
-    }
-
-    private func deviceDone(_ command: BNCommand.OneOf_Body) async throws {
-        guard case .done = try await result(of: command) else { throw Self.otherKind }
+        try await done(.setPresence(presence))
     }
 }

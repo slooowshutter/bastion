@@ -61,7 +61,7 @@ extension Connection {
     public func moveCancel(moveID: String) async throws {
         var cancel = BNMoveCancel()
         cancel.moveID = moveID
-        try await moveDone(.moveCancel(cancel))
+        try await done(.moveCancel(cancel))
     }
 
     /// The checks of the target, and, with a whole manifest, no lack and not
@@ -116,10 +116,6 @@ extension Connection {
         delete.workspaceID = workspaceID
         delete.name = name
         delete.evenIfChanged = evenIfChanged
-        try await moveDone(.deleteWorkspace(delete))
-    }
-
-    private func moveDone(_ command: BNCommand.OneOf_Body) async throws {
-        guard case .done = try await result(of: command) else { throw Self.otherKind }
+        try await done(.deleteWorkspace(delete))
     }
 }

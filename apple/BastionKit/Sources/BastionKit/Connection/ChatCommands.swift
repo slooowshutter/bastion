@@ -176,7 +176,7 @@ extension Connection {
         }
     }
 
-    private func done(_ command: BNCommand.OneOf_Body) async throws {
+    func done(_ command: BNCommand.OneOf_Body) async throws {
         guard case .done = try await result(of: command) else { throw Self.otherKind }
     }
 }
