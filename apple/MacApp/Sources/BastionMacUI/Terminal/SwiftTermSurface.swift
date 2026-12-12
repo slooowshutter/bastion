@@ -511,13 +511,14 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     }
 
     /// Sends `text` as input, as a paste: inside the bracketed paste marks
-    /// when the program asked for them, plain when not.
+    /// when the program asked for them (an escape inside the text is dropped,
+    /// so that the text cannot end the paste itself), plain when not.
     public func paste(_ text: String) {
         onOwnerUsed?()
         let bracketed = terminalView.terminalStateSnapshot().bracketedPasteMode
         var out = Data()
         if bracketed { out.append(contentsOf: Self.bracketedPasteStart) }
-        out.append(contentsOf: text.utf8)
+        out.append(contentsOf: bracketed ? text.utf8.filter { $0 != 0x1b } : Array(text.utf8))
         if bracketed { out.append(contentsOf: Self.bracketedPasteEnd) }
         inputHandler?(out)
     }

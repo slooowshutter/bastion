@@ -229,3 +229,15 @@ private func size(_ cols: Int, _ rows: Int) -> TerminalSizeRule.Size {
     #expect(surface.screenLines().first == "abc")
     #expect(surface.subviews.first { !($0 is TerminalYieldBanner) }?.frame == surface.bounds)
 }
+
+/// A paste that holds an escape cannot end the bracketed paste itself: the
+/// escape is dropped, as on the iPhone (`PhoneTerminalModel.pasted`).
+@MainActor @Test func bug_aPasteCannotEndItsOwnBracket() async {
+    let surface = makeSurface()
+    let calls = Calls(surface)
+    surface.reset(cols: 80, rows: 24)
+    surface.feed(Data("\u{1b}[?2004h".utf8))
+    await letTheQueueRun()
+    surface.paste("a\u{1b}[201~b")
+    #expect(calls.input.last == Data("\u{1b}[200~a[201~b\u{1b}[201~".utf8))
+}
