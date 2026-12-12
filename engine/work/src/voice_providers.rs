@@ -773,7 +773,7 @@ impl Engine {
     pub(crate) async fn preview_voice(&self, voice_id: &str) -> Result<pb::VoicePreview, EngineError> {
         let now = self.voice_providers_now();
         let setup = voice_setup(voice_id, &now).ok_or_else(|| EngineError::invalid("No provider with a key speaks this voice."))?;
-        let name = voice_id.rsplit([':', '-']).next().unwrap_or("Bastion");
+        let name = preview_name(voice_id);
         let french = voice_id.contains("fr-FR");
         let text = match french {
             true => "Bonjour. Réfléchissons à voix haute, et je retiens vos idées.".to_string(),
@@ -1105,6 +1105,17 @@ pub(crate) fn chat_setup(brain: &str, now: &Providers) -> Option<ChatSetup> {
     })
 }
 
+/// The first name that a preview says: the one the menu shows for the voice.
+fn preview_name(voice_id: &str) -> &str {
+    if let Some(name) = voice_id.strip_prefix(&format!("{AZURE}:")) {
+        return name.split(':').next().and_then(|head| head.get(6..)).unwrap_or(name);
+    }
+    match voice_id.strip_prefix(&format!("{OPENROUTER_ID}:")) {
+        Some(rest) => rest.rsplit(':').next().unwrap_or("Bastion"),
+        None => "Bastion",
+    }
+}
+
 /// The voice a talk uses when the stored one is not spoken by any provider
 /// of now: Iris of Azure, else the first voice of the menu.
 pub(crate) fn default_voice(now: &Providers) -> Option<String> {
@@ -1265,6 +1276,14 @@ mod tests {
         let names: Vec<&str> = voices.iter().map(|voice| voice.name.as_str()).collect();
         assert_eq!(names, ["Iris (English)", "Marc (French)", "Ava (English)"]);
         assert_eq!(voices[0].voice_id, "azure:en-US-Iris:MAI-Voice-2.1-Flash");
+    }
+
+    #[test]
+    fn bug_preview_says_the_name_of_the_voice() {
+        assert_eq!(preview_name("azure:en-US-Iris:MAI-Voice-2.1-Flash"), "Iris");
+        assert_eq!(preview_name("azure:en-US-Ava:DragonHDLatestNeural"), "Ava");
+        assert_eq!(preview_name(&format!("{OPENROUTER_ID}:{GEMINI_TTS}:Kore")), "Kore");
+        assert_eq!(preview_name("elevenlabs:56bWURjYFHyYyVf490Dp"), "Bastion");
     }
 
     #[test]
