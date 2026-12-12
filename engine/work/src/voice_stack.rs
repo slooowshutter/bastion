@@ -287,7 +287,9 @@ impl Engine {
 
     /// `set_voice_agent` (1.1), probing installed CLI brains if needed.
     pub(crate) async fn set_voice_agent_async(&self, set: pb::SetVoiceAgent) -> Result<pb::VoiceAgent, EngineError> {
-        let agents = if set.brain.as_deref().is_some_and(is_cli_agent_brain) {
+        // The brain that the answer shows: the new one, else the stored one.
+        let brain = set.brain.clone().unwrap_or_else(|| self.voice_agent_settings().brain);
+        let agents = if is_cli_agent_brain(&brain) {
             self.agent_brains().await
         } else {
             self.cached_agent_brains()
