@@ -470,21 +470,20 @@ pub async fn remove_refs(tools: &Tools, main: &Path, env: &Env, workspace_id: &s
         .map(|_| ())
 }
 
-/// `git for-each-ref --format=%(refname) <prefix>`, whole: `run` keeps only
-/// the end of a long list.
+/// One git command in the worktree and its whole stdout: `run` keeps only
+/// the end of a long output.
+async fn git_whole(tools: &Tools, folder: &Path, env: &Env, args: &[&str]) -> Result<Vec<u8>, EngineError> {
+    let what = format!("git {}", args.first().copied().unwrap_or(""));
+    let (done, out) = run_to_vec(&tools.git, args, folder, env, TOOL_TIMEOUT)
+        .instrument(tracing::info_span!("git", command = %what))
+        .await?;
+    done.ok(&what)?;
+    Ok(out)
+}
+
+/// `git for-each-ref --format=%(refname) <prefix>`, whole.
 async fn list_refs(tools: &Tools, folder: &Path, env: &Env, prefix: &str) -> Result<Vec<u8>, EngineError> {
-    let what = "git for-each-ref";
-    let (done, listed) = run_to_vec(
-        &tools.git,
-        &["for-each-ref", "--format=%(refname)", prefix],
-        folder,
-        env,
-        TOOL_TIMEOUT,
-    )
-    .instrument(tracing::info_span!("git", command = %what))
-    .await?;
-    done.ok(what)?;
-    Ok(listed)
+    git_whole(tools, folder, env, &["for-each-ref", "--format=%(refname)", prefix]).await
 }
 
 /// What `tree_now` made.
@@ -985,7 +984,8 @@ async fn restore_all(
     let head_then = commit_of(tools, worktree, env, &format!("{commit}^1"))
         .await?
         .ok_or_else(|| EngineError::internal("a checkpoint", "it has no parent"))?;
-    let body = git(tools, worktree, env, &["log", "-1", "--format=%B", commit]).await?;
+    let body = git_whole(tools, worktree, env, &["log", "-1", "--format=%B", commit]).await?;
+    let body = String::from_utf8_lossy(&body);
     let branch_then = body.lines().find_map(|line| line.strip_prefix("branch: ")).unwrap_or("").trim();
     let (saved, left_out) = take_all(
         tools,
@@ -1076,10 +1076,8 @@ pub async fn verify(tools: &Tools, folder: &Path, env: &Env, n: u32, commit_id: 
     if !kind.success() || kind.stdout.trim() != "commit" {
         return Err(failed(ErrorCode::FailedPrecondition, gone_text(n)));
     }
-    let body = run(&tools.git, &["cat-file", "commit", commit_id], folder, env, TOOL_TIMEOUT)
-        .await?
-        .ok("git cat-file commit")?;
-    if !is_checkpoint_message(&body.stdout, n) {
+    let body = git_whole(tools, folder, env, &["cat-file", "commit", commit_id]).await?;
+    if !is_checkpoint_message(&String::from_utf8_lossy(&body), n) {
         return Err(failed(ErrorCode::FailedPrecondition, gone_text(n)));
     }
     Ok(())
@@ -1736,6 +1734,29 @@ mod tests {
             git: git_program(),
             gh: PathBuf::from("/no/such/gh"),
         }
+    }
+
+    // `verify` reads the whole commit: a long skipped list must not cut off
+    // the line that names the checkpoint.
+    #[tokio::test]
+    async fn bug_verify_reads_only_the_tail_of_a_long_commit() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder = dir.path();
+        let git = |args: &[&str]| {
+            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            String::from_utf8(git_bytes(folder, &args)).expect("utf-8")
+        };
+        git(&["init", "-q", "-b", "main"]);
+        let tree = git(&["hash-object", "-t", "tree", "-w", "/dev/null"]);
+        let message = format!(
+            "bastion checkpoint 1 turn_end\n\nbranch: main\nturn: \nskipped: {}",
+            "x".repeat(70_000)
+        );
+        let ident = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+        let commit = git(&[&ident[..], &["commit-tree", tree.trim(), "-m", &message]].concat());
+        verify(&git_tools(), folder, &env(), 1, commit.trim())
+            .await
+            .expect("a checkpoint commit");
     }
 
     /// The lead's finding 1: a symbolic checkpoint ref is removed itself;
