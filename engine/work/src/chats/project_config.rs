@@ -255,15 +255,10 @@ impl Walk {
     }
 
     /// Walks the place `name` of `folder` (a file or a folder with all that
-    /// is below it, never through a link), with the names relative to
-    /// `folder`. A folder named in `skip` is taken as one entry and not
+    /// is below it, never through a link), with `prefix` before the name of
+    /// each entry (`<main>/` for a place of the main folder of the project,
+    /// card E66b). A folder named in `skip` is taken as one entry and not
     /// walked (rule 6: `.opencode/node_modules`). Not async.
-    fn place(&mut self, folder: &Path, name: &str, skip: &[&str], plain: &PlainRule) {
-        self.place_as(folder, "", name, skip, plain);
-    }
-
-    /// `place`, with `prefix` before the name of each entry: `<main>/` for
-    /// a place of the main folder of the project (card E66b).
     fn place_as(&mut self, folder: &Path, prefix: &str, name: &str, skip: &[&str], plain: &PlainRule) {
         let mut stack = vec![name.to_string()];
         while let Some(rel) = stack.pop() {
@@ -325,29 +320,26 @@ impl Walk {
     /// ends it with nothing, as Claude Code finds nothing there. Then
     /// `place_as`. The names have `prefix` before them; an entry on the way
     /// that the walk has already (two places behind one link) is not taken
-    /// twice. The answer: something of the place, or on the way to it, is
-    /// there. Not async.
-    fn place_below(&mut self, folder: &Path, prefix: &str, rel: &str, plain: &PlainRule) -> bool {
+    /// twice. Not async.
+    fn place_below(&mut self, folder: &Path, prefix: &str, rel: &str, plain: &PlainRule) {
         let parts: Vec<&str> = rel.split('/').collect();
         for depth in 1..parts.len() {
             let way = parts[..depth].join("/");
             match std::fs::symlink_metadata(folder.join(&way)) {
                 Ok(meta) if meta.is_dir() => continue,
-                Ok(meta) if !meta.file_type().is_symlink() => return false,
-                Err(error) if absent(&error) => return false,
+                Ok(meta) if !meta.file_type().is_symlink() => return,
+                Err(error) if absent(&error) => return,
                 // A link, or an error: `take` looks again and keeps it.
                 _ => {
                     let shown = format!("{prefix}{way}");
                     if !self.found.iter().any(|found| found.entry.path == shown) {
                         self.take(&folder.join(&way), shown, plain);
                     }
-                    return true;
+                    return;
                 }
             }
         }
-        let before = self.found.len();
         self.place_as(folder, prefix, rel, &[], plain);
-        self.found.len() > before
     }
 }
 
@@ -1051,22 +1043,17 @@ impl Base {
         self.folder.join(OsStr::from_bytes(rel))
     }
 
-    /// The kind of the entry at `rel`, with no link followed (`lstat`), or
-    /// with every link followed; `None` when it cannot be looked at.
-    fn kind(&self, rel: &[u8], follow: bool) -> Option<rustix::fs::FileType> {
+    /// The kind of the entry at `rel`, with no link followed (`lstat`);
+    /// `None` when it cannot be looked at.
+    fn kind(&self, rel: &[u8]) -> Option<rustix::fs::FileType> {
         use rustix::fs::{AtFlags, FileType};
         let mode = match &self.open {
             Some(open) => {
-                let flags = if follow { AtFlags::empty() } else { AtFlags::SYMLINK_NOFOLLOW };
-                rustix::fs::statat(open, OsStr::from_bytes(rel), flags).ok()?.st_mode
+                rustix::fs::statat(open, OsStr::from_bytes(rel), AtFlags::SYMLINK_NOFOLLOW)
+                    .ok()?
+                    .st_mode
             }
-            None => {
-                let at = self.at(rel);
-                match follow {
-                    true => rustix::fs::stat(&at).ok()?.st_mode,
-                    false => rustix::fs::lstat(&at).ok()?.st_mode,
-                }
-            }
+            None => rustix::fs::lstat(self.at(rel)).ok()?.st_mode,
         };
         Some(FileType::from_raw_mode(mode))
     }
@@ -1134,7 +1121,7 @@ fn take_dot_claude(base: &Base, path: &[u8], below: &mut Below) {
             continue;
         }
         let place = [&parts[..=at].join(&b'/'), b"/skills".as_slice()].concat();
-        if below.asked.insert(place.clone()) && base.kind(&place, false).is_some() {
+        if below.asked.insert(place.clone()) && base.kind(&place).is_some() {
             take_place(&mut below.places, place);
         }
     }
@@ -1161,7 +1148,7 @@ fn take_link(base: &Base, path: &[u8], below: &mut Below) {
     }
     if count >= 3 && named(parts[count - 2], ".claude") {
         let place = [&parts[..count - 1].join(&b'/'), b"/skills".as_slice()].concat();
-        if base.kind(&place, false).is_some() {
+        if base.kind(&place).is_some() {
             take_place(&mut below.places, place);
         }
     }
@@ -1202,7 +1189,7 @@ fn take_listed(base: &Base, path: &[u8], below: &mut Below) {
     use rustix::fs::FileType;
     let repo = match path.strip_suffix(b"/") {
         Some(repo) => repo,
-        None => match base.kind(path, false) {
+        None => match base.kind(path) {
             Some(FileType::Symlink) => return take_link(base, path, below),
             Some(FileType::Directory) => path,
             _ => return,
@@ -1233,7 +1220,7 @@ fn take_ignored(base: &Base, path: &[u8], below: &mut Below) {
         return;
     }
     let entry = path.strip_suffix(b"/").unwrap_or(path);
-    match base.kind(entry, false) {
+    match base.kind(entry) {
         Some(rustix::fs::FileType::Symlink) => take_link(base, entry, below),
         Some(rustix::fs::FileType::Directory) if !entry.is_empty() => below.looks.push(entry.to_vec()),
         _ => {}
@@ -1262,7 +1249,7 @@ fn take_looked(base: &Base, rel: &[u8], path: &[u8], below: &mut Below) {
     };
     take_dot_claude(base, &path, below);
     let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
-    if !named(name, ".claude") || base.kind(&path, false) == Some(rustix::fs::FileType::Symlink) {
+    if !named(name, ".claude") || base.kind(&path) == Some(rustix::fs::FileType::Symlink) {
         take_link(base, &path, below);
     }
 }
@@ -1587,7 +1574,7 @@ fn places(folder: &Path, kind: pb::AgentKind, walk: &mut Walk) {
         pb::AgentKind::Unspecified => return,
     };
     for name in place_names(kind) {
-        walk.place(folder, name, skip, plain);
+        walk.place_as(folder, "", name, skip, plain);
     }
 }
 
@@ -2135,9 +2122,6 @@ impl Engine {
         Ok(Check::Refused(refused))
     }
 
-    // Card E60 calls it at the answer to `session/new` or `session/resume`.
-    // Rule 7 is for OpenCode only: Codex takes no digest again.
-    #[allow(dead_code)]
     /// Rule 7 for OpenCode (card E60): after a start that the owner
     /// allowed, the digest of now is taken once more when the session is up
     /// and stored as allowed, so the files that the agent writes there by
