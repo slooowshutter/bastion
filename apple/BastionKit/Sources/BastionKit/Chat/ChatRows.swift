@@ -1227,12 +1227,14 @@ public enum ChatRows {
         if index == 0 { return .none }
         let row = rows[index]
         let previous = rows[index - 1]
-        if isUser(row) || isWorking(row) { return .message }
-        if isUser(previous) || isTurnEnd(previous) { return .message }
-        if case .text(let text) = row, let block = blockIndex(text.id), block > 0 {
+        switch (previous, row) {
+        case (_, .user), (_, .working), (.user, _), (.turnEnd, _):
+            return .message
+        case (_, .text(let text)) where (blockIndex(text.id) ?? 0) > 0:
             return isListItem(previous) && isListItem(row) ? .listItem : .paragraph
+        default:
+            return .block
         }
-        return .block
     }
 
     private static func setGap(_ row: ChatRow, _ gap: ChatGap) -> ChatRow {
@@ -1247,21 +1249,6 @@ public enum ChatRows {
         case .restored(var value): value.gapAbove = gap; return .restored(value)
         case .working(var value): value.gapAbove = gap; return .working(value)
         }
-    }
-
-    private static func isUser(_ row: ChatRow) -> Bool {
-        if case .user = row { return true }
-        return false
-    }
-
-    private static func isWorking(_ row: ChatRow) -> Bool {
-        if case .working = row { return true }
-        return false
-    }
-
-    private static func isTurnEnd(_ row: ChatRow) -> Bool {
-        if case .turnEnd = row { return true }
-        return false
     }
 
     private static func isListItem(_ row: ChatRow) -> Bool {
