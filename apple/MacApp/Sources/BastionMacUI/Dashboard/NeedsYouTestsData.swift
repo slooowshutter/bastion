@@ -63,8 +63,6 @@ struct NeedsYouTest: Equatable, Identifiable, Sendable {
     /// The chat whose mark the row shows (the workspace's first chat), else the workspace.
     let markID: String
     let item: BNTestItem
-    /// Its place in its file.
-    let index: Int
     let link: NeedsYouLink
 
     var id: String { NeedsYouKey.test(hostID, workspaceID, item.id) }
@@ -242,9 +240,9 @@ struct NeedsYouWorkState: Equatable, Sendable {
         hosts: [WorkHost], machines: [NeedsYouMachine], ports: @MainActor (_ hostID: String, _ workspaceID: String) -> [BNListeningPort]
     ) -> NeedsYouWorkState {
         var state = NeedsYouWorkState()
-        var tests: [(created: UInt64, host: Int, test: NeedsYouTest)] = []
+        var tests: [(created: UInt64, test: NeedsYouTest)] = []
         var stages: [BNWorkspaceStage: [NeedsYouStageRow]] = [:]
-        for (hostIndex, host) in hosts.enumerated() {
+        for host in hosts {
             let work = WorkController.withoutChief(WorkController.active(host.work))
             // The order of the list of workspaces: each organization, each project, each row.
             let order = WorkspaceList.sections(work).flatMap(\.projects).flatMap(\.rows).map(\.id)
@@ -271,11 +269,11 @@ struct NeedsYouWorkState: Equatable, Sendable {
                             progress: progress))
                 }
                 let listening = ports(host.chip.id, id)
-                for (index, item) in progress.tests.enumerated() where NeedsYouTest.isOpen(item) {
+                for item in progress.tests where NeedsYouTest.isOpen(item) {
                     let test = NeedsYouTest(
                         hostID: host.chip.id, hostName: host.chip.name, workspaceID: id, workspace: name, project: project, markID: mark,
-                        item: item, index: index, link: link(item.url, workspace: workspace, ports: listening))
-                    tests.append((workspace.createdMs, hostIndex, test))
+                        item: item, link: link(item.url, workspace: workspace, ports: listening))
+                    tests.append((workspace.createdMs, test))
                 }
             }
         }

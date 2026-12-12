@@ -31,7 +31,7 @@ struct NeedsYouFront: View {
                 let key = NeedsYouKey.request(item.agent.hostID, item.agent.id, approval.requestID)
                 // Inside the identity of the request: a new request in the same place is a card drawn anew.
                 // Card A959c, A959d: the delay is of these very words, of this card drawn (its token), at this place.
-                NeedsYouDrawn(model: model, key: key, card: .approval(approval)) { token in
+                NeedsYouOwnDrawn(model: model, key: key, card: .approval(approval)) { token in
                     PermissionCard(model: model, item: item, approval: approval, key: key, token: token)
                 }
                 .id(key)
@@ -47,7 +47,7 @@ struct NeedsYouFront: View {
                     GhostButton(title: "Later", look: look) { model.setAside(item) }
                 }
                 WaitLine(model: model, item: item).padding(.top, 14).padding(.bottom, 16)
-                NeedsYouDrawn(model: model, key: item.frontKey, card: item.frontCard) { token in
+                NeedsYouOwnDrawn(model: model, key: item.frontKey, card: item.frontCard) { token in
                     StoppedCard(model: model, item: item, token: token)
                 }
                 .id(item.frontKey ?? item.id)
@@ -56,24 +56,6 @@ struct NeedsYouFront: View {
         .padding(.horizontal, NeedsYouMetrics.frontInset)
         .padding(.top, 20)
         .padding(.bottom, 32)
-    }
-}
-
-/// Card A959d. A card drawn in front, with a token of its own: a card drawn anew (the tab crossed 820 wide, a group
-/// was maximized: a new view, a new token) starts the delay, and one that goes clears only its own entry, whatever
-/// the order of the new one's appearing and the old one's going.
-private struct NeedsYouDrawn<Content: View>: View {
-    let model: DashboardModel
-    let key: String?
-    let card: NeedsYouCard?
-    @ViewBuilder let content: (UUID) -> Content
-    @State private var token = UUID()
-
-    var body: some View {
-        content(token)
-            .onAppear { if let key, let card { model.noteNeedsYouShown(key, card: card, token: token) } }
-            .onChange(of: card) { _, card in if let key, let card { model.noteNeedsYouShown(key, card: card, token: token) } }
-            .onDisappear { if let key { model.forgetNeedsYouShown(key, token: token) } }
     }
 }
 

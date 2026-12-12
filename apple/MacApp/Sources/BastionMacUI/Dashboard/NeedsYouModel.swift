@@ -344,20 +344,12 @@ extension DashboardModel {
 
     /// "Later": the item goes to the end of the list, and the next one comes in front.
     func setAside(_ item: NeedsYouItem) {
-        let next = nextNeedsYou(after: item.id)
+        let next = NeedsYouEntry.next(after: item.id, in: needsYouItems)
         objectWillChange.send()
         needsYou.later.removeAll { $0 == item.id }
         needsYou.later.append(item.id)
         needsYou.picked = next
         needsYou.refusal = nil
-    }
-
-    /// The item after `id` in the list, else the one before: what comes in front once `id` leaves.
-    func nextNeedsYou(after id: String) -> String? {
-        let items = needsYouItems
-        guard let at = items.firstIndex(where: { $0.id == id }) else { return items.first?.id }
-        if at + 1 < items.count { return items[at + 1].id }
-        return at > 0 ? items[at - 1].id : nil
     }
 
     /// A button of `drawn`, the item as its card was drawn. It sends only once the card has been in front for the

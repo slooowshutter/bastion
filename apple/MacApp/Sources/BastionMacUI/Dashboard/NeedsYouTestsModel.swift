@@ -187,10 +187,10 @@ enum NeedsYouEntry: Equatable, Identifiable {
     }
 
     /// The line after `id`, else the one before: what comes in front once `id` leaves.
-    static func next(after id: String, in entries: [NeedsYouEntry]) -> String? {
-        guard let at = entries.firstIndex(where: { $0.id == id }) else { return entries.first?.id }
-        if at + 1 < entries.count { return entries[at + 1].id }
-        return at > 0 ? entries[at - 1].id : nil
+    static func next<T: Identifiable>(after id: String, in lines: [T]) -> String? where T.ID == String {
+        guard let at = lines.firstIndex(where: { $0.id == id }) else { return lines.first?.id }
+        if at + 1 < lines.count { return lines[at + 1].id }
+        return at > 0 ? lines[at - 1].id : nil
     }
 }
 
@@ -255,23 +255,23 @@ final class NeedsYouWork: ObservableObject {
     /// The tests the list shows: the host's open ones, and an answer on its way kept in its place for the owner, also
     /// once the host took it from its list: the list does not move under the pointer.
     var tests: [NeedsYouTest] {
-        var tests = state.tests
+        kept(state.tests) { if case .test(let test) = $0 { test } else { nil } }
+    }
+
+    /// `list`, with each answer on its way (`pick` takes its line) put back in its place once the host took it away.
+    private func kept<T: Identifiable>(_ list: [T], _ pick: (NeedsYouEntry) -> T?) -> [T] where T.ID == String {
+        var list = list
         for sent in sending.values.sorted(by: { $0.place < $1.place }) {
-            guard case .test(let test) = sent.entry, !tests.contains(where: { $0.id == test.id }) else { continue }
-            tests.insert(test, at: min(sent.place, tests.count))
+            guard let line = pick(sent.entry), !list.contains(where: { $0.id == line.id }) else { continue }
+            list.insert(line, at: min(sent.place, list.count))
         }
-        return tests
+        return list
     }
 
     /// Card A3003. Chief's items the list shows: the hosts' open ones, the oldest first, and an answer on its way kept
     /// in its place, also once the host took it from its list.
     var chief: [NeedsYouChief] {
-        var items = state.chief
-        for sent in sending.values.sorted(by: { $0.place < $1.place }) {
-            guard case .chief(let item) = sent.entry, !items.contains(where: { $0.id == item.id }) else { continue }
-            items.insert(item, at: min(sent.place, items.count))
-        }
-        return items
+        kept(state.chief) { if case .chief(let item) = $0 { item } else { nil } }
     }
 
     /// Card A3003. What the list holds beyond the agents: Chief's items, the tests and the to-dos.
@@ -279,12 +279,7 @@ final class NeedsYouWork: ObservableObject {
 
     /// The to-dos the list shows, with one on its way kept in its place as well.
     var todos: [NeedsYouToDo] {
-        var todos = state.todos
-        for sent in sending.values.sorted(by: { $0.place < $1.place }) {
-            guard case .todo(let todo) = sent.entry, !todos.contains(where: { $0.id == todo.id }) else { continue }
-            todos.insert(todo, at: min(sent.place, todos.count))
-        }
-        return todos
+        kept(state.todos) { if case .todo(let todo) = $0 { todo } else { nil } }
     }
 
     /// "Done today": what was answered from here today, the newest first.

@@ -674,19 +674,19 @@ struct NeedsYouOwnWait: View {
 }
 
 /// A card drawn in front, with a token of its own (card A959d): drawn anew, it waits its delay; gone, it clears only
-/// its own entry.
+/// its own entry. Without a key or a card there is nothing to register.
 struct NeedsYouOwnDrawn<Content: View>: View {
     let model: DashboardModel
-    let key: String
-    let card: NeedsYouCard
+    let key: String?
+    let card: NeedsYouCard?
     @ViewBuilder let content: (UUID) -> Content
     @State private var token = UUID()
 
     var body: some View {
         content(token)
-            .onAppear { model.noteNeedsYouShown(key, card: card, token: token) }
-            .onChange(of: card) { _, card in model.noteNeedsYouShown(key, card: card, token: token) }
-            .onDisappear { model.forgetNeedsYouShown(key, token: token) }
+            .onAppear { if let key, let card { model.noteNeedsYouShown(key, card: card, token: token) } }
+            .onChange(of: card) { _, card in if let key, let card { model.noteNeedsYouShown(key, card: card, token: token) } }
+            .onDisappear { if let key { model.forgetNeedsYouShown(key, token: token) } }
     }
 }
 
