@@ -257,3 +257,26 @@ fn e22_a_branch_name_can_never_be_an_option_of_git() {
         .is_err()
     );
 }
+
+#[test]
+fn bug_a_project_file_that_is_a_link_to_a_pipe_hangs_read() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let pipe = dir.path().join("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().expect("mkfifo").success());
+    std::os::unix::fs::symlink(&pipe, dir.path().join(PROJECT_FILE)).expect("link");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let folder = dir.path().to_path_buf();
+    std::thread::spawn(move || {
+        let _ = sender.send(read(&folder));
+    });
+    let state = receiver
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("read must come back at once");
+    assert!(matches!(state, FileState::Broken(_)), "{state:?}");
+
+    let other = tempfile::tempdir().expect("temp dir");
+    write_file(other.path(), &settings()).expect("write");
+    std::fs::rename(other.path().join(PROJECT_FILE), other.path().join("real.json")).expect("move");
+    std::os::unix::fs::symlink("real.json", other.path().join(PROJECT_FILE)).expect("link");
+    assert_eq!(read(other.path()), FileState::Good(settings()));
+}

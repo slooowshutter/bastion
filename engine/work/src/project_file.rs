@@ -85,20 +85,35 @@ pub fn check_branch_name(name: &str) -> Result<(), EngineError> {
 /// Reads `<main>/bastion.json`. Never an error: a file that cannot be read
 /// is `Broken` (section 4 lists the cases, and `check_settings` is one).
 pub fn read(main: &Path) -> FileState {
-    let path = main.join(PROJECT_FILE);
-    let metadata = match std::fs::metadata(&path) {
-        Ok(metadata) => metadata,
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    // NONBLOCK so that a link to a pipe does not wait for a writer. The kind
+    // is checked on the open file: a device never ends, and a pipe never fills.
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(main.join(PROJECT_FILE));
+    let file = match opened {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return FileState::Missing,
         Err(error) => return FileState::Broken(one_line(&format!("the project file cannot be read: {error}"))),
     };
-    // The size of the file is checked before the whole file is read.
-    if metadata.len() > PROJECT_FILE_MAX_BYTES {
+    match file.metadata() {
+        Ok(metadata) if !metadata.is_file() => return FileState::Broken("the project file is not a regular file".to_string()),
+        Ok(metadata) if metadata.len() > PROJECT_FILE_MAX_BYTES => {
+            return FileState::Broken(format!("the project file is larger than {PROJECT_FILE_MAX_BYTES} bytes"));
+        }
+        Ok(_) => {}
+        Err(error) => return FileState::Broken(one_line(&format!("the project file cannot be read: {error}"))),
+    }
+    // One byte more than the limit shows a file that grew after the check.
+    let mut text = String::new();
+    if let Err(error) = file.take(PROJECT_FILE_MAX_BYTES + 1).read_to_string(&mut text) {
+        return FileState::Broken(one_line(&format!("the project file cannot be read: {error}")));
+    }
+    if text.len() as u64 > PROJECT_FILE_MAX_BYTES {
         return FileState::Broken(format!("the project file is larger than {PROJECT_FILE_MAX_BYTES} bytes"));
     }
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) => return FileState::Broken(one_line(&format!("the project file cannot be read: {error}"))),
-    };
     match settings_from_text(&text) {
         Ok(settings) => FileState::Good(settings),
         Err(reason) => FileState::Broken(reason),
