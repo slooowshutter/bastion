@@ -588,8 +588,13 @@ impl Engine {
 
         self.inner.servers.entries().ensure(&row.server_id, &row.name);
         if !row.enabled {
-            // The old runner stops its process by itself; nobody waits for it.
-            drop(self.inner.servers.halt(&row.server_id, State::Off));
+            // The old runner stops its process by itself. Its task stays, so a
+            // runner that comes soon after waits for its end.
+            if let Some(task) = self.inner.servers.halt(&row.server_id, State::Off)
+                && let Some(entry) = self.inner.servers.entries().by_id.get_mut(&row.server_id)
+            {
+                entry.task = Some(task);
+            }
             memory.set_server_state(&row.server_id, State::Off);
         } else if connect {
             self.launch(&row, memory);

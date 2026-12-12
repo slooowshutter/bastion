@@ -780,6 +780,28 @@ async fn e410_off_stops_the_process() {
     w.stop().await;
 }
 
+/// A server that is switched off and on again at once starts its new process
+/// only when the old one is gone (the module doc of `mcp_servers.rs`).
+#[tokio::test(flavor = "multi_thread")]
+async fn bug_off_then_on_waits_for_the_old_process() {
+    let w = P4World::new().await;
+    let pids = file(&w, "pids");
+    let script = format!("echo $$ >> '{pids}'; python3 '{MCP_ECHO}'; sleep 3");
+    let server = program("slow", &["/bin/sh", "-c", &script]);
+    let made = ready(&w, server.clone()).await;
+    let first = std::fs::read_to_string(&pids).expect("the pid").trim().to_string();
+    for enabled in [false, true] {
+        let step = pb::McpServer { enabled, ..server.clone() }.with_id(&made.server_id);
+        upsert(&w, &step).await.expect("upserted");
+    }
+    until("the second process did not start", || {
+        std::fs::read_to_string(&pids).is_ok_and(|text| text.lines().count() == 2)
+    })
+    .await;
+    assert!(!is_alive(&first), "the new process started while the old one runs");
+    w.stop().await;
+}
+
 /// `with_id` keeps the ID of a server that exists.
 trait WithId {
     fn with_id(self, server_id: &str) -> Self;
