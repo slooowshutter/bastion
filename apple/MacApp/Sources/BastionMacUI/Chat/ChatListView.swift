@@ -1832,7 +1832,7 @@ public final class ChatListView: NSView {
             copy.attributedTitle = NSAttributedString(string: "Copy", attributes: [.font: Theme.Font.mono(Theme.Chat.codeBlockHeadSize), .foregroundColor: Theme.Color.mute])
             copy.frame.size = copy.fittingSize
             copy.frame.origin = NSPoint(x: width - Theme.Chat.codeBlockPaddingX - copy.frame.width, y: (Theme.Chat.codeBlockHeadHeight - copy.frame.height) / 2 + 1)
-            copy.onClick = { [weak self] in self?.copyCode(code, button: copy) }
+            copy.onClick = { [weak self, weak copy] in if let copy { self?.copyCode(code, button: copy) } }
             box.addSubview(copy)
         }
 
