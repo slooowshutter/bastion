@@ -1254,18 +1254,6 @@ public final class ChatController {
         renderPane(slot)
     }
 
-    /// "Allow" or "Deny" of an approval of the chat in front.
-    public func answer(_ requestID: String, allow: Bool) {
-        answer(requestID, decision: allow ? .allowOnce : .deny)
-    }
-
-    /// An option of an approval of the chat in front: "Allow once",
-    /// "Always" or "Deny" of an engine question (CONTRACTS-4.md 9 rule 3).
-    public func answer(_ requestID: String, decision: BNApprovalOption) {
-        guard let shown else { return }
-        answer(requestID, decision: decision, in: shown)
-    }
-
     /// An option of an approval of a chat on the screen (card A924: a click
     /// on its card answers that chat, in front or not).
     func answer(_ requestID: String, decision: BNApprovalOption, in chat: ShownChat) {
