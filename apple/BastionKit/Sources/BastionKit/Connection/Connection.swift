@@ -1455,7 +1455,13 @@ public actor Connection {
     // MARK: - Receiving
 
     private func handle(_ frame: Data) {
-        guard let decoded = try? FrameCodec.decodeFromHost(frame) else {
+        let decoded: HostFrame
+        do {
+            decoded = try FrameCodec.decodeFromHost(frame)
+        } catch FrameError.noBody {
+            // An arm of a newer host that this build does not know: dropped (CONTRACTS-7.md 2.5).
+            return
+        } catch {
             // A frame that does not decode: this host and this client do not match. Start again.
             closeTransport()
             return
