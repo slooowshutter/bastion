@@ -423,7 +423,7 @@ extension DashboardModel {
     }
 
     /// Keeps what still means something: the answers of today (a failed one while its request stays), the items
-    /// set aside that still wait, the delays of the cards still shown.
+    /// set aside that still wait. A card clears its own place and delay when it leaves.
     private func pruneNeedsYou(now: Date) {
         let keys = needsYouKeys
         let items = Set(state.asks.map(\.id))
@@ -433,12 +433,6 @@ extension DashboardModel {
             return isToday(done.at, now: now)
         }
         needsYou.later = needsYou.later.filter(items.contains)
-        needsYou.shown = needsYou.shown.filter { keys.contains($0.key) }
-        needsYou.places = needsYou.places.filter { keys.contains($0.key) }
-        needsYou.seen = needsYou.seen.filter { keys.contains($0.key) }
-        needsYou.watched = needsYou.watched.filter { keys.contains($0.key) }
-        needsYou.inView = needsYou.inView.filter(keys.contains)
-        needsYou.tooTall = needsYou.tooTall.filter(keys.contains)
     }
 
     /// One redraw `after` seconds (the end of a delay or of a hold), each once, in their order, 50 ms past it so the
