@@ -316,12 +316,8 @@ impl ChatDot {
             .is_some_and(|(_, _, by_engine)| *by_engine)
     }
 
-    /// One end of a turn at `seq`. An end that is not above the newest one
-    /// is a repeat (a replay after a lag): `ends` stays sorted.
+    /// One end of a turn at `seq`.
     fn end(&mut self, seq: u64, failed: bool) {
-        if self.ends.back().is_some_and(|(last, _, _)| seq <= *last) {
-            return;
-        }
         self.ends.push_back((seq, failed, self.by_engine));
         if self.ends.len() > WAITING_UPSERTS_MAX
             && let Some((_, oldest, _)) = self.ends.pop_front()
@@ -970,22 +966,12 @@ enum SessionMessage {
     Event { chat_id: String, event: pb::AgentEvent },
 }
 
-/// True for the events that set a turn mark of `HostDots`.
-fn turn_mark(event: &pb::AgentEvent) -> bool {
-    matches!(
-        event.body,
-        Some(EventBody::TurnCompleted(_) | EventBody::Prompt(_) | EventBody::SessionState(_) | EventBody::SessionExited(_))
-    )
-}
-
 /// Follows `session:<chat_id>` and forwards its reset and its stored events
 /// to the task of push; a transient event (`seq` 0) moves nothing of
 /// `HostDots`, so it stays here. A lag is a new subscription with a reset,
-/// never an end (7.1). The first `replay` is dropped at once: the reset
-/// gives the approvals that wait and the position. After a lag the replay
-/// gives the turn ends that the lag hid (not the approvals, which the reset
-/// has), and they come before the reset. The handle ends the follower when
-/// the chat is removed.
+/// never an end (7.1). The `replay` receiver is dropped at once: the task
+/// needs no stored event of before (the reset gives the approvals that wait
+/// and the position). The handle ends the follower when the chat is removed.
 fn follow_chat(engine: &Engine, chat_id: &str, tx: &mpsc::Sender<SessionMessage>) -> AbortHandle {
     let engine = engine.clone();
     let chat_id = chat_id.to_string();
@@ -1000,30 +986,6 @@ fn follow_chat(engine: &Engine, chat_id: &str, tx: &mpsc::Sender<SessionMessage>
                     return;
                 }
             };
-            let mut replay = subscription.replay;
-            if lagged {
-                // The lag hid turn ends and prompts: their marks must be
-                // known before the reset raises the position past them.
-                while let Some(stored) = replay.recv().await {
-                    match stored {
-                        Ok(event) if turn_mark(&event) => {
-                            let message = SessionMessage::Event {
-                                chat_id: chat_id.clone(),
-                                event,
-                            };
-                            if tx.send(message).await.is_err() {
-                                return;
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            tracing::warn!(%error, chat_id, "the replay of a chat could not be read for push");
-                            break;
-                        }
-                    }
-                }
-            }
-            drop(replay);
             if let Some((_reason, reset)) = subscription.reset {
                 let message = SessionMessage::Reset {
                     chat_id: chat_id.clone(),
@@ -1033,6 +995,7 @@ fn follow_chat(engine: &Engine, chat_id: &str, tx: &mpsc::Sender<SessionMessage>
                     return;
                 }
             }
+            drop(subscription.replay);
             let mut events = subscription.events;
             loop {
                 match events.recv().await {
@@ -1197,11 +1160,11 @@ where
 ///    `session:<chat_id>` through the engine's `watch_session` (with no
 ///    position: a reset first), feeding `session_reset` and
 ///    `session_event`, and the host events to `host_event`, with
-///    `Instant::now()`. It drops the `replay` receiver of a first
-///    subscription at once (the reset gives the approvals that wait and the
-///    position); after a lag it forwards the turn ends of the replay first.
-///    A lag of a stream is a new subscription and a reset, never an end of
-///    the task.
+///    `Instant::now()`. It drops the `replay` receiver of each subscription
+///    at once: it needs no stored event of before (the reset gives the
+///    approvals that wait and the position), and the reader of the journal
+///    then stops at the first event that it would hand over. A lag of a stream is a new subscription
+///    and a reset, never an end of the task.
 /// 3. Hands each notification to `push_rows::deliver`, with the push state
 ///    of the engine, the store, the devices file and the host ID, on its own
 ///    task, so a slow `curl` never holds the stream. When that task ends
@@ -2015,33 +1978,6 @@ mod tests {
             dots.session_reset("c", &reset, t0),
             Some(note("c", "oslo", NotifyKind::NeedsYou, "Bash", "req-7"))
         );
-    }
-
-    /// A lag hides the end of a failed turn: the follower sends the turn
-    /// ends of the replay before the reset, so the end takes its own mark. An
-    /// end of an older turn that the replay repeats changes nothing.
-    #[test]
-    fn bug_lagged_turn_end_keeps_its_failed_mark() {
-        let t0 = Instant::now();
-        let mut dots = one_chat(S::Running, 4);
-        dots.session_event("c", &turn_end(5, pb::TurnStatus::Completed), t0);
-        assert_eq!(
-            dots.host_event(&upsert(chat("c", S::Idle, 0, 5)), t0),
-            Some(note("c", "oslo", NotifyKind::Finished, "", ""))
-        );
-        let t1 = t0 + NOTIFY_MIN_GAP;
-        dots.session_event("c", &turn_start(6), t1);
-        assert_eq!(dots.host_event(&upsert(chat("c", S::Running, 0, 6)), t1), None);
-        assert_eq!(dots.host_event(&upsert(chat("c", S::Idle, 0, 9)), t1), None);
-        dots.session_event("c", &turn_end(5, pb::TurnStatus::Completed), t1);
-        assert_eq!(
-            dots.session_event("c", &turn_end(9, pb::TurnStatus::Failed), t1),
-            Some(note("c", "oslo", NotifyKind::Failed, "", ""))
-        );
-        let mut ends = ChatDot::default();
-        ends.end(10, true);
-        ends.end(5, false);
-        assert_eq!((ends.failed_at(10), ends.ends.len()), (true, 1));
     }
 
     /// Finding 6: an upsert that comes after the session stream said that
