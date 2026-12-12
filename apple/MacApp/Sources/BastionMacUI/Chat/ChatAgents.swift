@@ -1053,9 +1053,12 @@ extension ChatController {
     /// checkpoint that is gone or damaged, show the question.
     func restore(_ chat: ShownChat, n: UInt32, check: BNCheckpointCheck) {
         // Card A945b: no restore in a workspace that moves or moved (CONTRACTS-8.md 7.12).
-        guard movedReason(of: chat) == nil else { return }
+        if let reason = movedReason(of: chat) {
+            stopWorking(reason, in: chat)
+            return
+        }
         guard let connection = connection(chat.hostID) else {
-            fail("The files were not restored", "no connection to this host", in: chat)
+            if !stopWorking("no connection to this host", in: chat) { fail("The files were not restored", "no connection to this host", in: chat) }
             return
         }
         let restore = enqueue(on: connection, ofHost: chat.hostID) {
@@ -1075,16 +1078,20 @@ extension ChatController {
             } catch let error as CommandError where error.code == .failedPrecondition && NoticeActions.checkpointProblem(fromMessage: error.message) != nil {
                 if let problem = NoticeActions.checkpointProblem(fromMessage: error.message) { self.showCheckpoint(problem, of: chat) }
             } catch {
-                if case .checkpoint(let open, var model)? = self.part5.sheet, open == chat {
-                    model.isWorking = false
-                    model.error = Self.text(of: error)
-                    self.part5.sheet = .checkpoint(chat: chat, model: model)
-                    self.renderSheet()
-                } else {
-                    self.fail("The files were not restored", error, in: chat)
-                }
+                if !self.stopWorking(Self.text(of: error), in: chat) { self.fail("The files were not restored", error, in: chat) }
             }
         }
+    }
+
+    /// Ends the "Restoring…" of the question with `message`. False when the question is not open for this chat.
+    @discardableResult
+    private func stopWorking(_ message: String, in chat: ShownChat) -> Bool {
+        guard case .checkpoint(let open, var model)? = part5.sheet, open == chat else { return false }
+        model.isWorking = false
+        model.error = message
+        part5.sheet = .checkpoint(chat: chat, model: model)
+        renderSheet()
+        return true
     }
 
     private func showCheckpoint(_ problem: CheckpointProblem, of chat: ShownChat) {
