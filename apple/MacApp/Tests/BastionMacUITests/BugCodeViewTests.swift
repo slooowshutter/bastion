@@ -33,3 +33,28 @@ private func bugCodeView(_ text: String) -> (view: CodeView, window: NSWindow) {
     #expect(!isShown(view, CodeViewID.lineBar) && !isShown(view, CodeViewID.findBar))
     window.close()
 }
+
+@MainActor @Test func bug_theUnderlineOfAnArmedNameGoesWhenTheTextChanges() throws {
+    let text = "struct Standings {}\n\nlet table = Standings()\n"
+    let (view, window) = bugCodeView(text)
+    defer { window.close() }
+    let textView = try #require(find(view, CodeViewID.text) as? NSTextView)
+    let manager = try #require(textView.layoutManager)
+    let container = try #require(textView.textContainer)
+    let use = (text as NSString).range(of: "Standings()").location
+    let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: use, length: 9), actualCharacterRange: nil)
+    let box = manager.boundingRect(forGlyphRange: glyphs, in: container)
+    let point = textView.convert(NSPoint(x: box.midX + textView.textContainerOrigin.x, y: box.midY + textView.textContainerOrigin.y), to: nil)
+    func move(_ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+    }
+    textView.mouseMoved(with: try move(.command))
+    #expect(manager.temporaryAttribute(.underlineStyle, atCharacterIndex: use, effectiveRange: nil) != nil, "the name is armed")
+    textView.insertText("xx", replacementRange: NSRange(location: 0, length: 0))
+    textView.mouseMoved(with: try move([]))
+    var underlined: [Int] = []
+    for offset in 0..<(textView.string as NSString).length where manager.temporaryAttribute(.underlineStyle, atCharacterIndex: offset, effectiveRange: nil) != nil {
+        underlined.append(offset)
+    }
+    #expect(underlined.isEmpty, "underlined at \(underlined)")
+}

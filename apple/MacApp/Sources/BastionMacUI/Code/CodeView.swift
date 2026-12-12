@@ -1286,6 +1286,13 @@ private final class CodeTextView: NSTextView {
         return super.performKeyEquivalent(with: event)
     }
 
+    /// Before the change, while `armed` still points at the name: the layout
+    /// manager moves its marks with the text, the stored range does not move.
+    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        disarm()
+        return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+    }
+
     override func didChangeText() {
         super.didChangeText()
         code?.textViewDidChange()
