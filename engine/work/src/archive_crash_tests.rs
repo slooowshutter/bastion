@@ -403,3 +403,36 @@ async fn bug_a_note_written_to_context_after_step_6_is_lost() {
     );
     w.registry.shutdown().await;
 }
+
+/// A second connection to the store of `w`, to make the next write of a
+/// workspace fail like a busy or full disk would.
+fn break_writes(w: &EngineWorld, only_when: &str) {
+    let conn = rusqlite::Connection::open(w.engine.paths().store()).expect("a second connection");
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER broken BEFORE UPDATE ON workspace WHEN {only_when} BEGIN SELECT RAISE(ABORT, 'broken'); END;"
+    ))
+    .expect("the trigger");
+}
+
+fn repair_writes(w: &EngineWorld) {
+    let conn = rusqlite::Connection::open(w.engine.paths().store()).expect("a second connection");
+    conn.execute_batch("DROP TRIGGER broken;").expect("drop the trigger");
+}
+
+/// The write of READY fails at the start of an engine: the intent stays
+/// open, so the next start puts the workspace back.
+#[tokio::test(flavor = "multi_thread")]
+async fn bug_a_failed_write_of_ready_closes_the_intent() {
+    let (mut w, work) = world().await;
+    let id = work.id().to_string();
+    let seen = preview(&w, &id).await.expect("the preview");
+    stop_at(&w, "archive:3", archive_body(&id, choices(&seen, &[]))).await;
+    break_writes(&w, "1");
+    w.restart(false).await;
+    assert_eq!(open_intents(&w).len(), 1, "the intent waits for a write that works");
+    repair_writes(&w);
+    w.restart(false).await;
+    in_state(&w, &id, WorkspaceState::Ready).await;
+    assert!(open_intents(&w).is_empty());
+    w.registry.shutdown().await;
+}

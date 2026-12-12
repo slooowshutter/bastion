@@ -534,8 +534,10 @@ impl Engine {
             s.update_workspace(workspace)?;
             s.clear_archive(&workspace.workspace_id)
         });
+        // The intent stays open: the next start puts the workspace back.
         if let Err(error) = written {
             tracing::error!(%error, "a workspace could not be put back to READY after an archive that stopped");
+            return;
         }
         self.publish_workspace(workspace);
         self.close(intent);
