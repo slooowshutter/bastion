@@ -437,17 +437,13 @@ impl Engine {
                 Err(why) => why,
             },
         };
-        providers.push(pb::VoiceProvider {
-            provider_id: ELEVENLABS_ID.to_string(),
-            name: "ElevenLabs".to_string(),
-            gives: "Voices".to_string(),
-            needs_endpoint: false,
-            endpoint: String::new(),
-            masked: String::new(),
-            found: eleven,
-            help_url: "https://elevenlabs.io/app/developers/api-keys".to_string(),
-            built_in: true,
-        });
+        providers.push(built_in(
+            ELEVENLABS_ID,
+            "ElevenLabs",
+            "Voices",
+            eleven,
+            "https://elevenlabs.io/app/developers/api-keys",
+        ));
         let (claude, codex_ok, opencode_ok, antigravity_ok, claude_accts, codex_accts) = tokio::join!(
             self.claude_installed(),
             self.agent_installed(CODEX_ID),
@@ -456,64 +452,31 @@ impl Engine {
             self.host_accounts_async(AgentKind::Claude),
             self.host_accounts_async(AgentKind::Codex),
         );
-        providers.push(pb::VoiceProvider {
-            provider_id: CLAUDE_ID.to_string(),
-            name: "Claude Code".to_string(),
-            gives: "Brains, on your Claude plan".to_string(),
-            needs_endpoint: false,
-            endpoint: String::new(),
-            masked: String::new(),
-            found: match (claude, claude_accts.len()) {
-                (true, n) if n > 1 => format!("Installed on this server Mac ({n} accounts). No key needed."),
-                (true, _) => "Installed on this server Mac. No key needed.".to_string(),
-                (false, _) => "Not installed on this server Mac.".to_string(),
-            },
-            help_url: String::new(),
-            built_in: true,
-        });
-        providers.push(pb::VoiceProvider {
-            provider_id: CODEX_ID.to_string(),
-            name: "Codex".to_string(),
-            gives: "Brains, on your ChatGPT plan".to_string(),
-            needs_endpoint: false,
-            endpoint: String::new(),
-            masked: String::new(),
-            found: match (codex_ok, codex_accts.len()) {
-                (true, n) if n > 1 => format!("Installed on this server Mac ({n} accounts). No key needed."),
-                (true, _) => "Installed on this server Mac. No key needed.".to_string(),
-                (false, _) => "Not installed on this server Mac.".to_string(),
-            },
-            help_url: String::new(),
-            built_in: true,
-        });
-        providers.push(pb::VoiceProvider {
-            provider_id: OPENCODE_ID.to_string(),
-            name: "OpenCode".to_string(),
-            gives: "Brains, via your OpenCode providers".to_string(),
-            needs_endpoint: false,
-            endpoint: String::new(),
-            masked: String::new(),
-            found: match opencode_ok {
-                true => "Installed on this server Mac. No key needed.".to_string(),
-                false => "Not installed on this server Mac.".to_string(),
-            },
-            help_url: String::new(),
-            built_in: true,
-        });
-        providers.push(pb::VoiceProvider {
-            provider_id: ANTIGRAVITY_ID.to_string(),
-            name: "Antigravity".to_string(),
-            gives: "Brains, on your Google plan".to_string(),
-            needs_endpoint: false,
-            endpoint: String::new(),
-            masked: String::new(),
-            found: match antigravity_ok {
-                true => "Installed on this server Mac. No key needed.".to_string(),
-                false => "Not installed on this server Mac.".to_string(),
-            },
-            help_url: String::new(),
-            built_in: true,
-        });
+        let mut brains = |id, name, gives, found| providers.push(built_in(id, name, gives, found, ""));
+        brains(
+            CLAUDE_ID,
+            "Claude Code",
+            "Brains, on your Claude plan",
+            installed_text(claude, claude_accts.len()),
+        );
+        brains(
+            CODEX_ID,
+            "Codex",
+            "Brains, on your ChatGPT plan",
+            installed_text(codex_ok, codex_accts.len()),
+        );
+        brains(
+            OPENCODE_ID,
+            "OpenCode",
+            "Brains, via your OpenCode providers",
+            installed_text(opencode_ok, 1),
+        );
+        brains(
+            ANTIGRAVITY_ID,
+            "Antigravity",
+            "Brains, on your Google plan",
+            installed_text(antigravity_ok, 1),
+        );
         Ok(pb::VoiceProviders { providers })
     }
 
@@ -1103,6 +1066,27 @@ pub(crate) fn chat_setup(brain: &str, now: &Providers) -> Option<ChatSetup> {
         model: name.to_string(),
         extra,
     })
+}
+
+/// A row of a provider that needs no key of its own.
+fn built_in(id: &str, name: &str, gives: &str, found: String, help_url: &str) -> pb::VoiceProvider {
+    pb::VoiceProvider {
+        provider_id: id.to_string(),
+        name: name.to_string(),
+        gives: gives.to_string(),
+        found,
+        help_url: help_url.to_string(),
+        built_in: true,
+        ..Default::default()
+    }
+}
+
+fn installed_text(installed: bool, accounts: usize) -> String {
+    match (installed, accounts) {
+        (true, n) if n > 1 => format!("Installed on this server Mac ({n} accounts). No key needed."),
+        (true, _) => "Installed on this server Mac. No key needed.".to_string(),
+        (false, _) => "Not installed on this server Mac.".to_string(),
+    }
 }
 
 /// The first name that a preview says: the one the menu shows for the voice.

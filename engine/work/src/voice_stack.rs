@@ -241,11 +241,7 @@ impl Engine {
             .or_else(|| ears_choices.first().map(|choice| choice.id.as_str()))
             .unwrap_or_default()
             .to_string();
-        let problem = match (ears.is_empty(), voice_providers::default_voice(&now).is_none()) {
-            (true, _) => NO_EARS.to_string(),
-            (false, true) => NO_VOICE.to_string(),
-            _ => String::new(),
-        };
+        let problem = if ears.is_empty() { NO_EARS.to_string() } else { String::new() };
         let dictation_choices = voice_providers::dictation_choices(&now);
         let dictation = self.dictation_choice(&dictation_choices).unwrap_or_default();
         pb::VoiceAgent {
